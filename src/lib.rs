@@ -448,19 +448,16 @@ fn start_session(path_arg: &str, dev: bool, force_fullscreen: bool) -> Result<()
     }
 
     let script_path = cli::resolve_script_path(path_arg)?;
+    let mut game = FsBacked::from_script_path(Path::new(&script_path));
+    if dev {
+        game = game.with_case_check();
+    }
+    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = std::rc::Rc::new(game);
     // A `luajit` game runs on `nekomata-jit` where the platform has it
     // (ADR 0012). Returns only when the game runs in this process.
     #[cfg(desktop)]
-    {
-        let game: std::rc::Rc<dyn vfs::VirtualFs> =
-            std::rc::Rc::new(FsBacked::from_script_path(Path::new(&script_path)));
-        jit_handoff::maybe_hand_off(&game)?;
-    }
-    let mut vfs = FsBacked::from_script_path(Path::new(&script_path));
-    if dev {
-        vfs = vfs.with_case_check();
-    }
-    session::run(std::rc::Rc::new(vfs), dev, force_fullscreen)
+    jit_handoff::maybe_hand_off(&vfs)?;
+    session::run(vfs, dev, force_fullscreen)
 }
 
 /// Runs a game from a bundle: fused mode and the bundle in an Android APK.

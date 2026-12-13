@@ -22,8 +22,9 @@
 //! error. A linked patch saved in the patch editor, or edited by hand,
 //! reloads into the playing preview.
 //!
-//! "+ new pattern" (the picker's last entry, `Ctrl+N`, or the empty
-//! state's button) saves `pattern_<n>` at once; `Ctrl+R` renames the file.
+//! The picker lists the pattern files; `+` beside it (or `Ctrl+N`, or the
+//! empty state's button) saves `pattern_<n>` at once, and `x` deletes the
+//! open one after a second click. `Ctrl+R` renames the file.
 //! The track headers ([`track_header`]) rename, mute, solo, relink, open
 //! and remove tracks, and `+` adds one from the patches in `patches/`.
 //! `F1`–`F8` jump to a track, `Shift` mutes it and `Ctrl` solos it; mute
@@ -124,8 +125,6 @@ struct Opened {
     doc: Result<Document, ReadOnly>,
     /// The pattern as last written to the file.
     on_disk: Option<Pattern>,
-    /// When the editor last wrote the file.
-    saved_at: Option<SystemTime>,
 }
 
 pub(super) struct State {
@@ -184,9 +183,23 @@ pub(super) struct State {
     menu: Option<Menu>,
     /// The patch "open in Patch editor" asked for, for the tools window.
     open_patch: Option<String>,
-    /// Whether the empty state's New pattern button was clicked.
+    /// Whether a New pattern button (the empty state's, or `+` beside the
+    /// picker) was clicked.
     new_pattern_clicked: bool,
+    /// Whether the delete button beside the picker was clicked.
+    delete_clicked: bool,
+    /// Seconds left to confirm a delete with a second click; 0 when none
+    /// was asked for.
+    delete_armed: f32,
+    /// Whether the pattern picker's list is open.
+    picker_open: bool,
 }
+
+/// The width of the picker with its `+` and `x` buttons.
+const PICKER_ROW_W: f32 = 220.0;
+
+/// How long a first click on delete waits for the second.
+const DELETE_CONFIRM_SECS: f32 = 3.0;
 
 /// The step Shift snaps a selection's volume change to: the snap of the
 /// step volume knob over one note.
@@ -267,6 +280,9 @@ impl State {
             menu: None,
             open_patch: None,
             new_pattern_clicked: false,
+            delete_clicked: false,
+            delete_armed: 0.0,
+            picker_open: false,
         };
         state.sync_selection();
         state
@@ -308,18 +324,12 @@ impl State {
         match std::fs::write(&opened.path, pattern_doc::save(&pattern)) {
             Ok(()) => {
                 opened.on_disk = Some(pattern);
-                opened.saved_at = Some(SystemTime::now());
                 opened.mtime = std::fs::metadata(&opened.path)
                     .and_then(|m| m.modified())
                     .ok();
             }
             Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
         }
-    }
-
-    /// When the editor last wrote the open file.
-    fn saved_at(&self) -> Option<SystemTime> {
-        self.opened.as_ref().and_then(|o| o.saved_at)
     }
 
     /// Applies an editing key. Outside edit mode only `Esc`, copy and undo
@@ -868,7 +878,6 @@ impl State {
             path,
             mtime,
             on_disk: pattern.as_ref().ok().cloned(),
-            saved_at: None,
             doc: pattern.map(Document::new),
         });
         if other_file || self.doc().is_none() {
@@ -944,6 +953,36 @@ impl State {
             .position(|n| n == name)
             .map_or(0, |i| i as i32);
         self.sync_selection();
+    }
+
+    /// The delete button: the first click asks for a second, which deletes
+    /// the open pattern's file within [`DELETE_CONFIRM_SECS`] and opens
+    /// the next pattern. There is no undo.
+    fn press_delete(&mut self) {
+        let Some(opened) = &self.opened else { return };
+        let name = opened.name.clone();
+        if self.delete_armed <= 0.0 {
+            self.delete_armed = DELETE_CONFIRM_SECS;
+            self.toast = Some(format!("click x again to delete patterns/{name}.lua"));
+            return;
+        }
+        self.delete_armed = 0.0;
+        let path = opened.path.clone();
+        self.stop();
+        if let Err(e) = std::fs::remove_file(&path) {
+            self.toast = Some(format!("can't delete {name}: {e}"));
+            return;
+        }
+        let at = self.active;
+        self.rescan();
+        self.active = at.min(self.names.len() as i32 - 1).max(0);
+        self.sync_selection();
+        self.toast = Some(format!("deleted patterns/{name}.lua"));
+    }
+
+    /// Counts down an unconfirmed delete.
+    fn tick_delete(&mut self, dt: f32) {
+        self.delete_armed = (self.delete_armed - dt).max(0.0);
     }
 
     /// Renames the open pattern's file to `patterns/<new>.lua`, keeping it
@@ -1198,7 +1237,12 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             state.active = (state.active + 1).rem_euclid(n);
         }
     }
+    state.tick_delete(dt);
     state.sync_selection();
+    // The picker's open list sits over the grid: clicks there are its.
+    if state.picker_open {
+        return state.toast.take();
+    }
     if state.naming.is_some() {
         return type_name(rl, state).or_else(|| state.toast.take());
     }
@@ -1485,16 +1529,6 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     problem
 }
 
-/// The header's saved mark for a file written `secs` ago.
-fn saved_mark(secs: u64) -> String {
-    match secs {
-        0..5 => "saved just now".into(),
-        5..60 => format!("saved {secs}s ago"),
-        60..3600 => format!("saved {}m ago", secs / 60),
-        _ => format!("saved {}h ago", secs / 3600),
-    }
-}
-
 /// Arrows move the cursor a step or a track; a click on a cell puts it
 /// there. With Shift, either extends the selection; a drag selects from
 /// the pressed cell to the one under the mouse.
@@ -1545,18 +1579,71 @@ fn grid_rows(lens: &[usize], cursor_row: usize) -> usize {
     lens.iter().copied().max().unwrap_or(0).max(cursor_row + 1)
 }
 
-/// Opens a pattern picked with the mouse during [`draw`], or creates one
-/// when "+ new pattern" (the picker's last entry) or the empty state's New
-/// pattern button was picked.
+/// Opens a pattern picked with the mouse during [`draw`], creates one
+/// when a New pattern button was clicked, or deletes the open one.
 pub(super) fn after_draw(state: &mut State) {
-    let new_picked = state.active as usize == state.names.len() && !state.names.is_empty();
-    if std::mem::take(&mut state.new_pattern_clicked) || new_picked {
+    if std::mem::take(&mut state.new_pattern_clicked) {
         state.toast = Some(state.create_pattern());
+    }
+    if std::mem::take(&mut state.delete_clicked) {
+        state.press_delete();
     }
     state.sync_selection();
 }
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    draw_tab(d, font, state);
+    if state.dir.is_none() || state.names.is_empty() {
+        return;
+    }
+    // While the pattern is renamed (Ctrl+R), the typed name takes the
+    // picker's place.
+    match &state.naming {
+        Some((Naming::Pattern, typed)) => draw_name_box(d, font, typed),
+        // Last, so its open list covers the grid.
+        _ => draw_picker(d, state),
+    }
+}
+
+/// The new name being typed for the pattern, in the picker's place.
+fn draw_name_box(d: &mut RaylibDrawHandle, font: &Font, typed: &str) {
+    let r = Rectangle::new(PANEL_X + 10.0, HEADER_Y + 14.0, PICKER_ROW_W, 32.0);
+    d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+    // Monogram's glyphs are half the text size wide; the end of a long
+    // name stays in view.
+    let fits = ((PICKER_ROW_W - 16.0) / (SMALL / 2.0)) as usize;
+    let shown = format!("{typed}_");
+    let skip = shown.chars().count().saturating_sub(fits);
+    let shown: String = shown.chars().skip(skip).collect();
+    text(d, font, &shown, r.x + 8.0, r.y + 4.0, theme::TEXT);
+}
+
+/// The pattern picker, a dropdown of the files in `patterns/`, with `+`
+/// (new pattern) and `x` (delete the open one) beside it.
+fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State) {
+    let x = PANEL_X + 10.0;
+    let y = HEADER_Y + 14.0;
+    if !state.picker_open {
+        if d.gui_button(Rectangle::new(x + 164.0, y, 26.0, 32.0), "+") {
+            state.new_pattern_clicked = true;
+        }
+        let delete = if state.delete_armed > 0.0 { "?" } else { "x" };
+        if d.gui_button(Rectangle::new(x + 194.0, y, 26.0, 32.0), delete) {
+            state.delete_clicked = true;
+        }
+    }
+    if d.gui_dropdown_box(
+        Rectangle::new(x, y, 160.0, 32.0),
+        &state.names.join(";"),
+        &mut state.active,
+        state.picker_open,
+    ) {
+        state.picker_open = !state.picker_open;
+    }
+}
+
+fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     d.gui_panel(
         Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
         "Patterns",
@@ -1627,15 +1714,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 
     let hint = match (state.editing, state.can_play) {
-        (true, _) => {
-            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+i: interp  ctrl+z: undo"
-        }
-        (false, true) => {
-            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection   ctrl+z: undo"
-        }
-        (false, false) => {
-            "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   ctrl+z: undo   (no audio)"
-        }
+        (true, _) => HINT_EDIT,
+        (false, true) => HINT_PLAY,
+        (false, false) => HINT_SILENT,
     };
     let hint = if state.naming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -1775,20 +1856,39 @@ fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, tracks: usize) {
     text(d, font, "+", r.x + 9.0, r.y + 12.0, theme::TEXT_DIM);
 }
 
-/// The track keys, at the foot of the Step panel.
+/// The hint line under the grid, by mode: the keys used most. The rest
+/// are in the Step panel's [`KEY_REFERENCE`].
+const HINT_EDIT: &str =
+    "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+z: undo";
+const HINT_PLAY: &str =
+    "esc: edit  shift+arrows: select  space: play  shift+space: from cursor  ctrl+z: undo";
+const HINT_SILENT: &str =
+    "esc: edit  arrows/click: cursor  PgUp/Dn: pattern  ctrl+z: undo  (no audio)";
+
+/// The shortcuts at the foot of the Step panel, one per line so each
+/// fits its width.
+const KEY_REFERENCE: [&str; 10] = [
+    "F1-F8: track",
+    "shift+F: mute",
+    "ctrl+F: solo",
+    "ctrl+a: select all",
+    "ctrl+c/v: copy/paste",
+    "ctrl+e: track end",
+    "ctrl+i: ramp volume",
+    "ctrl+space: loop sel",
+    "ctrl+n/r: new/rename",
+    "[ ]: piano octave",
+];
+
+/// The height of a key reference line.
+const KEY_LINE_H: f32 = 24.0;
+
+/// The shortcuts, at the foot of the Step panel.
 fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
-    let lines = [
-        "F1-F8: track",
-        "shift+F: mute  ctrl+F: solo",
-        "ctrl+n: new  ctrl+r: rename",
-        "[ ]: piano octave",
-        "ctrl+a: select track/all",
-        "ctrl+i: ramp step volumes",
-    ];
-    let mut y = HINT_Y - 18.0 - 26.0 * lines.len() as f32;
-    for line in lines {
+    let mut y = HINT_Y - 18.0 - KEY_LINE_H * KEY_REFERENCE.len() as f32;
+    for line in KEY_REFERENCE {
         text(d, font, line, STEP_X, y, theme::TEXT_MUTED);
-        y += 26.0;
+        y += KEY_LINE_H;
     }
 }
 
@@ -1800,27 +1900,13 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
 /// the header encoders and the loop toggle.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = PANEL_X + 10.0;
-    d.gui_combo_box(
-        Rectangle::new(x, HEADER_Y + 14.0, 220.0, 32.0),
-        &format!("{};+ new pattern", state.names.join(";")),
-        &mut state.active,
-    );
     let Some(opened) = &state.opened else { return };
     let (mark, color) = match &opened.doc {
         Err(_) => ("read-only".to_string(), theme::DANGER),
         Ok(doc) if opened.on_disk.as_ref() == Some(doc.pattern()) => {
-            let mark = match state.saved_at().and_then(|t| t.elapsed().ok()) {
-                Some(age) => saved_mark(age.as_secs()),
-                None => "saved".to_string(),
-            };
-            (mark, theme::TEXT_DIM)
+            ("saved".to_string(), theme::TEXT_DIM)
         }
         Ok(_) => ("unsaved".to_string(), theme::DANGER),
-    };
-    // While the pattern is renamed (Ctrl+R), the typed name takes its place.
-    let (mark, color) = match &state.naming {
-        Some((Naming::Pattern, typed)) => (format!("rename to: {typed}_"), theme::ACCENT),
-        _ => (mark, color),
     };
     text(d, font, &mark, x + 232.0, HEADER_Y + 4.0, color);
     // The mode badge: EDIT in red, PLAY lit while the preview plays.
@@ -2135,6 +2221,41 @@ mod tests {
         assert_eq!(grid_note(35), "B-1");
     }
 
+    fn text_width(s: &str) -> f32 {
+        crate::font::bundled_for_measuring()
+            .measure_text(s, SMALL, 0.0)
+            .x
+    }
+
+    #[test]
+    fn every_key_reference_line_fits_the_step_panel() {
+        for line in KEY_REFERENCE {
+            assert!(text_width(line) <= STEP_W - 6.0, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_key_reference_sits_below_the_step_details() {
+        // The Step panel's details end 32 + 64 + 3 lines of 26 below the
+        // track header row.
+        let details_end = TRACK_HEADER_Y + 32.0 + 64.0 + 3.0 * 26.0;
+        let keys_top = HINT_Y - 18.0 - KEY_LINE_H * KEY_REFERENCE.len() as f32;
+        assert!(keys_top >= details_end, "{keys_top} < {details_end}");
+    }
+
+    #[test]
+    fn every_hint_line_fits_the_panel() {
+        for hint in [
+            HINT_EDIT,
+            HINT_PLAY,
+            HINT_SILENT,
+            "type the new name   enter: rename   esc: cancel",
+            "click a patch to link it   esc: close",
+        ] {
+            assert!(text_width(hint) <= PANEL_W - 20.0, "{hint}");
+        }
+    }
+
     #[test]
     fn a_volume_change_reads_signed_in_the_volume_columns_units() {
         assert_eq!(signed_hundredths(0.15), "+15");
@@ -2219,7 +2340,6 @@ mod tests {
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
-        assert!(state.saved_at().is_some());
     }
 
     #[test]
@@ -2484,7 +2604,6 @@ mod tests {
         assert_eq!(state.edit_step, 0);
         assert_eq!(state.step_volume, 0.0);
         assert_eq!(on_disk(&dir), PATTERN);
-        assert!(state.saved_at().is_none());
         // Nothing to undo either.
         state.press(Key::ToggleEdit);
         state.press(Key::Undo);
@@ -2687,15 +2806,6 @@ mod tests {
         assert_eq!(looped.tracks[1].patch, "bass");
     }
 
-    #[test]
-    fn the_saved_mark_says_how_long_ago_the_file_was_written() {
-        assert_eq!(saved_mark(0), "saved just now");
-        assert_eq!(saved_mark(4), "saved just now");
-        assert_eq!(saved_mark(12), "saved 12s ago");
-        assert_eq!(saved_mark(150), "saved 2m ago");
-        assert_eq!(saved_mark(7300), "saved 2h ago");
-    }
-
     /// A project with `patterns/song.lua` (one `lead` track) and its patch.
     fn song_project(tag: &str) -> TempDir {
         let dir = TempDir::new(tag);
@@ -2800,6 +2910,50 @@ mod tests {
         assert_eq!(state.create_pattern(), "created patterns/pattern_2.lua");
         assert_eq!(state.selected_name(), Some("pattern_2"));
         assert_eq!(state.names, ["pattern_1", "pattern_2"]);
+    }
+
+    #[test]
+    fn deleting_a_pattern_takes_a_second_click_and_opens_the_next() {
+        let dir = TempDir::new("delete-pattern");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.create_pattern();
+        state.select_pattern("pattern_1");
+
+        // The first click only asks.
+        state.press_delete();
+        assert!(read(&dir, "patterns/pattern_1.lua").is_some());
+        assert!(state.toast.take().is_some_and(|t| t.contains("again")));
+
+        state.press_delete();
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
+        assert_eq!(state.names, ["pattern_2"]);
+        assert_eq!(state.selected_name(), Some("pattern_2"));
+    }
+
+    #[test]
+    fn an_unconfirmed_delete_lapses() {
+        let dir = TempDir::new("delete-lapses");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.press_delete();
+        state.tick_delete(DELETE_CONFIRM_SECS + 0.1);
+        state.press_delete();
+        assert!(
+            read(&dir, "patterns/pattern_1.lua").is_some(),
+            "asked again"
+        );
+    }
+
+    #[test]
+    fn deleting_the_last_pattern_leaves_the_empty_state() {
+        let dir = TempDir::new("delete-last");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.press_delete();
+        state.press_delete();
+        assert!(state.names.is_empty());
+        assert!(state.opened.is_none());
     }
 
     #[test]
@@ -2925,7 +3079,6 @@ mod tests {
             .and_then(|m| m.modified())
             .unwrap();
         assert_eq!(before, after);
-        assert!(state.saved_at().is_none());
     }
 
     #[test]

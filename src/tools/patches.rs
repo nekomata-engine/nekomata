@@ -6,7 +6,8 @@
 //! bank buttons, waveform icons and the AHD / ADSR / DRUM toggle. Tab
 //! cycles banks, F1–F4 select an encoder, the arrows turn it. Input becomes
 //! document [`Command`]s; each finished change is saved to the file.
-//! Edits don't play: Space plays the patch; PageUp / PageDown pick the file.
+//! Edits are silent, except that Randomize and Mutate play what they
+//! rolled. Space plays the patch; PageUp / PageDown pick the file.
 //! A file that isn't plain patch data opens read-only with its reason. Ctrl+R
 //! renames the selected patch file and rewrites the pattern files that
 //! link it ([`patch_rename`]). The two-octave [`piano`] plays the patch at
@@ -46,6 +47,10 @@ const RESCAN_SECS: f32 = 1.0;
 /// How long a turned field's name and value stay on the screen.
 const VALUE_SECS: f32 = 1.0;
 
+/// How long a sustained (ADSR) voice that Randomize or Mutate played holds
+/// before it is released: no key is holding it.
+const AUTO_RELEASE_SECS: f32 = 0.4;
+
 /// The editing area right of the file list: the screen, the encoders
 /// under it and the bottom strip.
 const EDIT_X: f32 = 430.0;
@@ -82,6 +87,9 @@ pub(super) struct State {
     opened: Option<Opened>,
     /// The voice Space started, released when Space comes up (ADSR).
     held_voice: Option<u32>,
+    /// Counts down to releasing `held_voice` when Randomize or Mutate, not
+    /// Space, played it.
+    auto_release: Option<f32>,
     can_play: bool,
     rescan_timer: f32,
     encoders: Encoders<Field>,
@@ -127,6 +135,7 @@ impl State {
             focus: -1,
             opened: None,
             held_voice: None,
+            auto_release: None,
             can_play,
             rescan_timer: RESCAN_SECS,
             encoders: Encoders::new(),
@@ -318,6 +327,15 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         edit_input(rl, state, dt);
     }
 
+    if let Some(t) = &mut state.auto_release {
+        *t -= dt;
+        if *t <= 0.0 {
+            state.auto_release = None;
+            if let Some(id) = state.held_voice.take() {
+                audition::note_off(id);
+            }
+        }
+    }
     if rl.is_key_released(KeyboardKey::KEY_SPACE)
         && let Some(id) = state.held_voice.take()
     {
@@ -609,6 +627,7 @@ fn play(state: &mut State) -> Option<String> {
     if let Some(id) = state.held_voice.take() {
         audition::note_off(id);
     }
+    state.auto_release = None;
     let id = audition::note_on(&doc);
     if doc.shape == ModShape::Adsr {
         state.held_voice = Some(id);
@@ -620,7 +639,16 @@ fn play(state: &mut State) -> Option<String> {
 /// picks up a mouse selection made in the list.
 pub(super) fn after_draw(state: &mut State) {
     for command in std::mem::take(&mut state.pending) {
-        state.run(command);
+        // Randomize and Mutate play what they rolled; other edits are silent.
+        let audition = matches!(command, Command::Randomize(_) | Command::Mutate(_));
+        if state.run(command) && audition {
+            if let Some(msg) = play(state) {
+                state.toast = Some(msg);
+            }
+            if state.held_voice.is_some() {
+                state.auto_release = Some(AUTO_RELEASE_SECS);
+            }
+        }
     }
     if std::mem::take(&mut state.new_patch) {
         state.toast = Some(state.create_patch());

@@ -1131,11 +1131,26 @@ fn draw_sprite<D: RaylibDraw>(d: &mut D, sprites: Sprites, spr: i64, dest: Recta
     d.draw_texture_pro(
         tex,
         Rectangle::new(cell.col as f32 * sz, cell.row as f32 * sz, sz, sz),
-        dest,
+        pixel_perfect_fit(sz, dest),
         Vector2::zero(),
         0.0,
         Color::WHITE,
     );
+}
+
+/// Where a `size`-pixel sprite draws inside `dest`: at the largest whole
+/// scale that fits, centered on whole pixels, so every sprite pixel comes
+/// out the same size. Only a box smaller than the sprite shrinks it to fit.
+fn pixel_perfect_fit(size: f32, dest: Rectangle) -> Rectangle {
+    let room = dest.width.min(dest.height);
+    let scale = (room / size).floor();
+    let side = if scale >= 1.0 { size * scale } else { room };
+    Rectangle::new(
+        (dest.x + (dest.width - side) / 2.0).floor(),
+        (dest.y + (dest.height - side) / 2.0).floor(),
+        side,
+        side,
+    )
 }
 
 /// Every animation playing side by side, and the transport.
@@ -1545,5 +1560,31 @@ mod tests {
     #[test]
     fn a_missing_animations_folder_lists_nothing() {
         assert!(animation_names(Path::new("/nonexistent/nekomata/animations")).is_empty());
+    }
+
+    #[test]
+    fn a_sprite_draws_at_the_largest_whole_scale_that_fits() {
+        // 56 / 16 is 3.5: drawing at 3.5x makes sprite pixels alternate 3 and 4 wide.
+        let r = pixel_perfect_fit(16.0, Rectangle::new(100.0, 40.0, 56.0, 56.0));
+        assert_eq!((r.width, r.height), (48.0, 48.0));
+        assert_eq!((r.x, r.y), (104.0, 44.0));
+    }
+
+    #[test]
+    fn a_sprite_that_fits_exactly_fills_its_box() {
+        let r = pixel_perfect_fit(8.0, Rectangle::new(10.0, 10.0, 56.0, 56.0));
+        assert_eq!((r.x, r.y, r.width, r.height), (10.0, 10.0, 56.0, 56.0));
+    }
+
+    #[test]
+    fn a_sprite_is_centered_on_whole_pixels() {
+        let r = pixel_perfect_fit(16.0, Rectangle::new(0.5, 0.0, 35.0, 35.0));
+        assert_eq!((r.x, r.y, r.width), (2.0, 1.0, 32.0));
+    }
+
+    #[test]
+    fn a_box_smaller_than_the_sprite_shrinks_it_to_fit() {
+        let r = pixel_perfect_fit(16.0, Rectangle::new(0.0, 0.0, 12.0, 12.0));
+        assert_eq!((r.width, r.height), (12.0, 12.0));
     }
 }

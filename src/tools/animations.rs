@@ -1427,10 +1427,10 @@ fn draw_track<D: RaylibDraw>(
     {
         let r = Rectangle::new(origin + block.x, block_y, block.w - 1.0, block_h);
         let current = showing.is_some_and(|f| std::ptr::eq(f, frame));
-        let fill = if selected_frame == Some(i) {
-            theme::SELECTION
+        let (fill, ink) = if selected_frame == Some(i) {
+            (theme::SELECTION, theme::ON_SELECTION)
         } else {
-            theme::SURFACE
+            (theme::SURFACE, theme::TEXT)
         };
         d.draw_rectangle_rec(r, fill);
         // The grab handle on the right edge: drag it to retime.
@@ -1468,7 +1468,7 @@ fn draw_track<D: RaylibDraw>(
                 Vector2::new(text_x, block_y + (block_h - TINY) * 0.5),
                 TINY,
                 0.0,
-                theme::TEXT,
+                ink,
             );
         }
         if let Some(event) = &frame.event {

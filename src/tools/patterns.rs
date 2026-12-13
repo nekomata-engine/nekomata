@@ -11,8 +11,9 @@
 //! `Ctrl+V` copy and paste it (or the cursor's step). The piano auditions
 //! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
 //! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
-//! deletes a step, Ctrl+arrows transpose and Ctrl+E sets the track's end
-//! at the cursor row, and every change is saved to the file at once. A file
+//! deletes a step, Ctrl+arrows transpose (the selection, or the cursor
+//! note) and Ctrl+E sets the track's end (each selected track's) at the
+//! cursor row, and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
@@ -88,9 +89,11 @@ enum Key {
     Insert,
     /// `Delete`: deletes the cursor step.
     Delete,
-    /// `Ctrl+arrows`: transposes the cursor note by this many semitones.
+    /// `Ctrl+arrows`: transposes the selected notes, or the cursor note,
+    /// by this many semitones.
     Transpose(i32),
-    /// `Ctrl+E`: the cursor row becomes its track's last step.
+    /// `Ctrl+E`: the cursor row becomes the last step of each selected
+    /// track, or the cursor's track.
     SetEnd,
     /// `Ctrl+C`: copies the selection, or the cursor's step.
     Copy,
@@ -271,9 +274,38 @@ impl State {
         self.clamp_cursor();
     }
 
-    /// An editing key that leaves the cursor where it is.
+    /// An editing key that leaves the cursor where it is. Transpose and
+    /// set-end act over the selection when there is one, as one gesture
+    /// (one undo).
     fn press_in_place(&mut self, key: Key) {
         let (track, row) = self.cursor;
+        if let Some(selection) = self.selection() {
+            let commands: Vec<Command> = match key {
+                Key::Transpose(semitones) => (selection.first_track..=selection.last_track)
+                    .flat_map(|track| {
+                        (selection.first_row..=selection.last_row).map(move |row| {
+                            Command::Transpose {
+                                track,
+                                row,
+                                semitones,
+                            }
+                        })
+                    })
+                    .collect(),
+                Key::SetEnd => (selection.first_track..=selection.last_track)
+                    .map(|track| Command::SetEnd { track, row })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if !commands.is_empty() {
+                self.run(Command::Begin);
+                for command in commands {
+                    self.run(command);
+                }
+                self.run(Command::End);
+                return;
+            }
+        }
         let command = match key {
             Key::Insert => Command::Insert { track, row },
             Key::Delete => Command::Delete { track, row },
@@ -1715,6 +1747,39 @@ mod tests {
             }]
         );
         assert!(state.selection().is_some(), "the selection stays");
+    }
+
+    #[test]
+    fn ctrl_arrows_transpose_every_selected_note_as_one_undo() {
+        let (dir, mut state) = opened("transpose-selection", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((1, 3), true);
+        state.press(Key::Transpose(2));
+        let n = |midi| Step::Note { midi, volume: None };
+        // Rests, ties and rows past bass's end stay as they are.
+        assert_eq!(steps(&state, 0), [n(62), Step::Rest, n(66), Step::Tie]);
+        assert_eq!(steps(&state, 1), [n(38)]);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), [n(60), Step::Rest, n(64), Step::Tie]);
+        assert_eq!(steps(&state, 1), [n(36)]);
+    }
+
+    #[test]
+    fn ctrl_e_sets_every_selected_tracks_end_as_one_undo() {
+        let (_dir, mut state) = opened("set-end-selection", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.move_cursor((1, 1), true);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0).len(), 2);
+        assert_eq!(steps(&state, 1).len(), 2);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(steps(&state, 1).len(), 1);
     }
 
     #[test]

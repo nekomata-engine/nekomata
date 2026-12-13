@@ -9,8 +9,8 @@
 
 use crate::api::{fallible, record_err, register_data_api, register_shader_api, setup_api, wrap};
 use crate::assets::{
-    MusicLibrary, SfxLibrary, SpriteSheet, check_lua_files, clear_user_modules,
-    compile_changed_lua, install_require, load_script, set_chunk_dialect,
+    MusicLibrary, SfxLibrary, SpriteSheet, clear_user_modules, compile_changed_lua,
+    install_require, load_script, set_chunk_dialect,
 };
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
@@ -1318,6 +1318,13 @@ fn build_game(
     crate::menu_items::register_api(&lua, &staged_menu_items)
         .map_err(|e| crate::Error::Cli(format!("registering neko.menu_item: {e}")))?;
 
+    // In dev, a `luajit` game's files get the **dialect check** as they
+    // load (main script, every `require`, live reload). Only files the
+    // game loads are checked: a flat-file game shares its folder with
+    // other scripts. The export gate covers every file before shipping.
+    if dev {
+        set_chunk_dialect(&lua, lua_vm);
+    }
     let mut last_error: Option<String> = None;
     record_err(
         &mut last_error,
@@ -1331,20 +1338,6 @@ fn build_game(
     // The VM this session runs on, which may differ from what `_config()`
     // now names until the game restarts (reported just above).
     let config = Config { lua_vm, ..parsed };
-    // In dev, a `luajit` game's files get the **dialect check** from now
-    // on (`require`, live reload). The script has already loaded, since
-    // `_config` is what declares the Lua VM, so check every file once now.
-    // A violation replaces a load error: on `lua55` that error is the
-    // same line failing to parse, and the dialect message says why.
-    if dev {
-        set_chunk_dialect(&lua, lua_vm);
-        record_err(
-            &mut last_error,
-            "initial load",
-            check_lua_files(&lua, vfs.as_ref()),
-        );
-    }
-
     let link = link(&config)?;
     link.images.borrow_mut().rescan(vfs);
     link.menu_items
@@ -5933,6 +5926,43 @@ mod tests {
                     && msg.contains("LuaJIT-only"),
                 "got: {msg}"
             );
+        }
+
+        /// A flat-file game's folder is shared with other scripts (like
+        /// `examples/`): only the files the game loads get the dialect
+        /// check, not every `.lua` file beside it.
+        #[test]
+        fn a_luajit_game_ignores_files_it_never_loads() {
+            let dir = TempDir::new().unwrap();
+            write(
+                &dir,
+                "jit_game.lua",
+                "function _config() return { lua_vm = 'luajit' } end\n",
+            );
+            write(&dir, "other_game.lua", "local half = 7 // 2\n");
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+                &dir.path().join("jit_game.lua"),
+            ));
+
+            let game = build_game_for(&vfs, true, headless_link).unwrap();
+
+            assert_eq!(game.last_error, None);
+        }
+
+        /// Saving a script the game never loads (another game in a shared
+        /// folder) doesn't hold back the next reload.
+        #[test]
+        fn a_luajit_game_reloads_past_a_file_it_never_loads() {
+            let main = "function _config() return { lua_vm = 'luajit' } end\n\
+                        function _update() Ran = 'old' end\n";
+            let mut dev = Dev::start(&[("main.lua", main)]);
+
+            dev.save("other_game.lua", "local half = 7 // 2\n");
+            dev.save("main.lua", &main.replace("'old'", "'new'"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            dev.update();
+            assert_eq!(dev.eval::<String>("return Ran"), "new");
         }
 
         /// On `lua55` that line keeps `main.lua` (and so `_config`) from

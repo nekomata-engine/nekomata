@@ -34,6 +34,30 @@ pub fn set_chunk_dialect(lua: &Lua, vm: LuaVm) {
     lua.set_app_data(ChunkDialect(vm));
 }
 
+/// Chunk names of the files the game has loaded (main script and every
+/// `require`d module), kept in the Lua state's app data. The live-reload
+/// pre-check compiles only these: a flat-file game shares its folder with
+/// other scripts it never loads. Compared as paths, so `/` and `\` match
+/// on Windows.
+#[derive(Default)]
+struct LoadedFiles(std::collections::HashSet<std::path::PathBuf>);
+
+/// Records that the game loads the file behind `chunk_name`, before it is
+/// prepared, so a file that fails to load is still re-checked once saved.
+fn note_loaded(lua: &Lua, chunk_name: &str) {
+    if lua.app_data_ref::<LoadedFiles>().is_none() {
+        lua.set_app_data(LoadedFiles::default());
+    }
+    if let Some(mut loaded) = lua.app_data_mut::<LoadedFiles>() {
+        loaded.0.insert(chunk_name.into());
+    }
+}
+
+fn is_loaded(lua: &Lua, chunk_name: &str) -> bool {
+    lua.app_data_ref::<LoadedFiles>()
+        .is_some_and(|loaded| loaded.0.contains(std::path::Path::new(chunk_name)))
+}
+
 /// Prepares `bytes`, the file behind chunk `chunk_name`, for loading
 /// into `lua` (see [`preprocess`]). A dialect-check failure becomes a
 /// syntax error that reads like Lua's own: `path:line: message`.
@@ -58,12 +82,14 @@ pub fn load_script(lua: &Lua, vfs: &dyn VirtualFs) -> LuaResult<()> {
         .read_script()
         .ok_or_else(|| LuaError::RuntimeError("script not found".to_string()))?;
     let name = vfs.script_name();
+    note_loaded(lua, &name);
     let prepared = prepare_chunk(lua, &bytes, &name)?;
     lua.load(&prepared).set_name(file_chunk_name(&name)).exec()
 }
 
-/// Compiles, without running, every `.lua` file changed since `since`
-/// (see `VirtualFs::lua_files_changed_since`), after the same
+/// Compiles, without running, every `.lua` file the game has loaded that
+/// changed since `since` (see `VirtualFs::lua_files_changed_since`); a
+/// file it hasn't loaded yet is checked when it is `require`d. Uses the same
 /// preprocessing `require` and `load_script` apply, so an error names the
 /// same chunk and line. Returns the first compile error.
 pub fn compile_changed_lua(
@@ -72,21 +98,13 @@ pub fn compile_changed_lua(
     since: Option<SystemTime>,
 ) -> LuaResult<()> {
     for source in vfs.lua_files_changed_since(since) {
+        if !is_loaded(lua, &source.chunk_name) {
+            continue;
+        }
         let prepared = prepare_chunk(lua, &source.bytes, &source.chunk_name)?;
         lua.load(prepared.as_slice())
             .set_name(file_chunk_name(&source.chunk_name))
             .into_function()?;
-    }
-    Ok(())
-}
-
-/// Prepares every `.lua` file in the project the way loading it into
-/// `lua` would, without compiling it, and returns the first error. After
-/// [`set_chunk_dialect`] this is the **dialect check** over the whole
-/// project, the same files the export gate compiles.
-pub fn check_lua_files(lua: &Lua, vfs: &dyn VirtualFs) -> LuaResult<()> {
-    for source in vfs.lua_files_changed_since(None) {
-        prepare_chunk(lua, &source.bytes, &source.chunk_name)?;
     }
     Ok(())
 }
@@ -136,6 +154,7 @@ pub fn install_require(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
                     // process with STATUS_STACK_BUFFER_OVERRUN. Keeping the loader
                     // Lua-only confines the longjmp to Lua/C frames back to the
                     // require pcall which is fine on every platform.
+                    note_loaded(lua, &chunk_name);
                     let compiled = prepare_chunk(lua, &bytes, &chunk_name).and_then(|prepared| {
                         lua.load(prepared.as_slice())
                             .set_name(file_chunk_name(&chunk_name))

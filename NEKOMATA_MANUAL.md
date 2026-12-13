@@ -1238,7 +1238,9 @@ right slider controls it. All `opts` fields are optional:
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
-  `slide_ms` then held (default `0`). The arcade jump/coin/laser knob.
+  `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
+  pattern step's `slide = true` is a different thing: a glide between notes
+  (see `pattern.compile`).
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
 
 The id-based controls are bus-agnostic (they act on a voice by `id` regardless
@@ -1247,9 +1249,9 @@ of which bus it plays on):
 - `synth.stop(id)` releases the voice with this `id` into its envelope release.
   A no-op if no live voice matches; self-terminating one-shots do not need it.
 - `synth.stop_all()` releases every active synth voice (both buses).
-- `synth.set_freq(id, hz)` glides a sounding voice's pitch click-free
-  (continuous oscillator phase). Call it every frame for portamento, vibrato, or
-  sirens.
+- `synth.set_freq(id, hz)` moves a sounding voice to a new pitch at once,
+  click-free (continuous oscillator phase). Call it every frame for portamento,
+  vibrato, or sirens.
 - `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
   (`0..1`), on top of its bus volume.
 
@@ -1311,6 +1313,17 @@ pattern is rebuilt from it when needed.
     element can be an override table such as
     `{ note = "A3", volume = 0.2, slide = true }`. Don't mix step strings and
     token arrays in one pattern.
+  - `slide = true` in an override table makes a glide between notes. On a note
+    it retriggers: the note starts at the pitch the track last played and
+    glides to its own over the patch's `slide_ms`. On a tie
+    (`{ note = "&", slide = true }`) it is legato: the held note glides to the
+    track's next note over one step, and that note carries on without a new
+    attack, so the patch needs `shape = synth.ADSR` to still be sounding. The
+    first note a pattern plays has nothing to glide from and plays plain; on a
+    loop wrap it glides from the previous pass, and after a rest from the note
+    before the rest. `slide` must be `true` or `false`, and a rest can't slide.
+    It's separate from the patch's `slide`, which bends each note away from its
+    own pitch. `examples/glide.lua` plays both kinds.
   - `opts.patches` maps each track name to a patch: the same fields as
     `synth.sfx` opts. Use `shape = synth.ADSR` to let tied notes ring out.
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default

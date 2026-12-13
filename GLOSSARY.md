@@ -84,6 +84,21 @@ details, no specs.
   positions, with flip, rotation, **tint** and **alpha** shared by every
   copy.
   _Avoid_: buffer, instancing.
+- **Animation** — a named, ordered list of **animation frames** played
+  back over time.
+  _Avoid_: clip, sequence, anim strip.
+- **Animation frame** — one step of an **animation**: a single **sprite
+  index** shown for its own duration.
+  _Avoid_: bare "frame" (that is one tick of a **session**), cel, key.
+- **Animation event** — a name attached to an **animation frame**,
+  marking a moment the game reacts to (a footstep, the hit of an
+  attack). Reported once each time playback crosses that frame.
+  _Avoid_: bare "event" (that is the audio **event ring**'s message),
+  trigger, callback, marker.
+- **Animation player** — an object that plays one **animation** at a
+  time from an **animation file**, keeping its own clock advanced by the
+  game's frame time.
+  _Avoid_: animator, animation controller, state machine.
 - **Engine font** — the bundled pixel font the engine uses for its own
   overlays (**pause menu**, **tools window**, error overlay). Never
   replaced by a game.
@@ -239,6 +254,15 @@ details, no specs.
   **bus**: the game picks the bus where it plays the patch. Its
   frequency is the patch's base pitch, which a **pattern**'s notes
   override.
+- **Animation editor** — the **tools window** tab for building
+  **animations** from cells of the **sprite sheet** and previewing them
+  as the game will play them. It reads and writes **animation files**.
+  It never paints pixels.
+  _Avoid_: sprite editor, graphics editor, pixel editor.
+- **Animation file** — a **module** under the **project**'s
+  `animations/` folder holding one character's or object's named
+  **animations**, named after the file. Owned by the **animation
+  editor**: plain data only, rewritten whole on save.
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.
@@ -288,6 +312,17 @@ details, no specs.
 - **Step volume** — a pitch **step**'s own volume, replacing its track's
   **patch** volume for that step only. The only per-step patch value.
   _Avoid_: parameter lock, p-lock, override, velocity.
+- **Step slide** — the per-step `slide = true` flag that makes a
+  **glide**. On a pitch **step** it retriggers: a new voice starts at the
+  track's previous note and glides to its own over the patch's
+  `slide_ms`. On a **tie** it is legato: the held voice glides to the
+  track's next note over one step, and that note continues the same
+  voice. Not allowed on a rest. Not a **patch** value (ADR 0016).
+  _Avoid_: portamento step, slide lock.
+- **Glide** — a pitch move from the note a **track** last played to a new
+  note, made by a **step slide**. Distinct from the **patch**'s
+  **slide**, which bends one note away from its own pitch.
+  _Avoid_: portamento, porta.
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer
@@ -346,12 +381,15 @@ details, no specs.
   envelope into its release. One-shots need no explicit note-off.
 - **Parameter change** — a live update to a sounding voice addressed by
   its id, posted as an event like note-on/off. Frequency
-  (`synth.set_freq`, a click-free glide) and volume (`synth.set_volume`)
-  only; the envelope and waveform stay baked from note-on.
+  (`synth.set_freq`, a click-free jump, not a **glide**) and volume
+  (`synth.set_volume`) only; the envelope and waveform stay baked from
+  note-on.
 - **Modulator** — a time-varying control applied to a voice, evaluated
   per sample in the callback. Realized as an **envelope** per target: an
   amplitude envelope scales gain (multiplicative), a pitch envelope (a
-  ramp-and-hold) scales a semitone **slide** depth (additive). Meant to
+  ramp-and-hold) scales a semitone **slide** depth (additive). The
+  patch's **slide** bends a note away from its own pitch; it never
+  moves between notes (that is a **glide**). Meant to
   extend to further targets (shape, filter) and contours (LFO) later.
 - **Envelope shape** — the named contour of a modulator: **AHD**
   (attack–hold–decay, self-terminating one-shot), **ADSR**

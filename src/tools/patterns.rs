@@ -1056,7 +1056,7 @@ fn grid_volume(volume: Option<f32>) -> String {
 pub(super) fn tick(state: &mut State, dt: f32) {
     reload_patches(state);
     let Some(p) = &state.playing else { return };
-    let (_, ended) = crate::pattern_registry::advance(dt);
+    let ended = crate::pattern_registry::advance(dt).ended;
     if ended.contains(&p.id()) {
         state.playing = None;
     }

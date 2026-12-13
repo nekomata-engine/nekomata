@@ -64,7 +64,7 @@ impl Track {
                     },
                 ),
                 Step::Rest => E::Rest,
-                Step::Tie => E::Tie,
+                Step::Tie => E::Tie { slide: false },
             })
             .collect()
     }
@@ -388,7 +388,7 @@ fn from_engine(step: crate::pattern::Step) -> Step {
             volume: params.volume,
         },
         crate::pattern::Step::Rest => Step::Rest,
-        crate::pattern::Step::Tie => Step::Tie,
+        crate::pattern::Step::Tie { .. } => Step::Tie,
     }
 }
 
@@ -1535,7 +1535,7 @@ return {{
         let lead = engine.tracks.iter().find(|t| t.name == "lead").unwrap();
         assert!(matches!(
             lead.steps[..2],
-            [crate::pattern::Step::Pitch(_, p), crate::pattern::Step::Tie] if p.volume == Some(0.5)
+            [crate::pattern::Step::Pitch(_, p), crate::pattern::Step::Tie { .. }] if p.volume == Some(0.5)
         ));
     }
 

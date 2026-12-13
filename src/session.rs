@@ -922,12 +922,32 @@ fn parse_token_table(
                 })?;
 
                 let volume: Option<f32> = override_tbl.get("volume")?;
-                let slide: Option<bool> = override_tbl.get("slide")?;
+                // Strict: mlua reads any non-nil value as `true`, so
+                // `slide = 0` would silently turn the slide on (ADR 0016).
+                let slide = match override_tbl.get::<LuaValue>("slide")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Boolean(b) => Some(b),
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': slide must be true or false, got {}",
+                            track_name,
+                            other.type_name()
+                        )));
+                    }
+                };
 
                 match base_step {
                     Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide }),
+                    Step::Rest if slide == Some(true) => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': a rest can't slide",
+                            track_name
+                        )));
+                    }
                     Step::Rest => Step::Rest,
-                    Step::Tie => Step::Tie,
+                    Step::Tie { .. } => Step::Tie {
+                        slide: slide == Some(true),
+                    },
                 }
             }
             _ => {
@@ -6369,6 +6389,71 @@ mod tests {
             assert!(game.last_error.is_none(), "{:?}", game.last_error);
             let speed: i32 = game.lua.load("return State.e:speed()").eval().unwrap();
             assert_eq!(speed, 3);
+        }
+    }
+
+    /// `pattern.compile`'s per-step `slide` flag (ADR 0016).
+    mod step_slide_compile {
+        use super::super::register_pattern_api;
+        use crate::audio_engine::ENGINE_TEST_LOCK;
+        use mlua::Lua;
+
+        fn compile(track: &str) -> mlua::Result<mlua::Value> {
+            let lua = Lua::new();
+            lua.globals()
+                .set("pattern", lua.create_table().unwrap())
+                .unwrap();
+            register_pattern_api(&lua).unwrap();
+            let src = format!(
+                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, patches = {{ lead = {{}} }} }})"
+            );
+            let result = lua.load(src).eval::<mlua::Value>();
+            let _ = crate::pattern_registry::stop_all();
+            result
+        }
+
+        fn error_of(track: &str) -> String {
+            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match compile(track) {
+                Ok(v) => panic!("expected {track} to fail, compiled to {v:?}"),
+                Err(e) => e.to_string(),
+            }
+        }
+
+        fn compiles(track: &str) {
+            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = compile(track) {
+                panic!("expected {track} to compile, got {e}");
+            }
+        }
+
+        #[test]
+        fn slide_accepts_booleans_and_nil_on_notes_and_ties() {
+            compiles(r#"{ "C4", { note = "E4", slide = true } }"#);
+            compiles(r#"{ "C4", { note = "E4", slide = false } }"#);
+            compiles(r#"{ "C4", { note = "E4" } }"#);
+            compiles(r#"{ "C4", { note = "&", slide = true }, "E4" }"#);
+            compiles(r#"{ "C4", { note = "&", slide = false }, "E4" }"#);
+        }
+
+        #[test]
+        fn a_non_boolean_slide_is_a_compile_error() {
+            for bad in ["0", "1", r#""yes""#, "{}"] {
+                let err = error_of(&format!(r#"{{ {{ note = "E4", slide = {bad} }} }}"#));
+                assert!(
+                    err.contains("track 'lead'") && err.contains("slide"),
+                    "slide = {bad}: {err}"
+                );
+            }
+        }
+
+        #[test]
+        fn slide_on_a_rest_is_a_compile_error() {
+            let err = error_of(r#"{ "C4", { note = "-", slide = true } }"#);
+            assert!(
+                err.contains("track 'lead'") && err.contains("rest"),
+                "{err}"
+            );
         }
     }
 }

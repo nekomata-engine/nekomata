@@ -136,6 +136,8 @@ impl PatchOpts {
             env,
             slide_semitones,
             slide_ms,
+            glide_from_semitones: 0.0,
+            glide_ms: 0.0,
             bus,
         }
     }
@@ -160,6 +162,12 @@ pub struct Patch {
     pub slide_semitones: f32,
     /// Slide window in ms; defaults to decay_ms if not specified.
     pub slide_ms: f32,
+    /// Glide start, in semitones from `freq_hz`: the voice starts this far
+    /// away and ramps to its own pitch over `glide_ms` (a pattern's step
+    /// slide, ADR 0016). Adds to the bend. `0` means no glide.
+    pub glide_from_semitones: f32,
+    /// Glide window in ms.
+    pub glide_ms: f32,
     /// Which master volume bus this voice rides (Sfx / Music slider).
     pub bus: Bus,
 }
@@ -188,6 +196,15 @@ pub enum Event {
         freq_hz: Option<f32>,
         volume: Option<f32>,
     },
+    /// Legato glide: move a held voice from its current pitch to `freq_hz`
+    /// over `glide_ms`, without a new attack (a pattern's sliding tie, ADR
+    /// 0016). Any bend carries on around the new pitch. A no-op if no live
+    /// voice matches.
+    Glide {
+        id: u32,
+        freq_hz: f32,
+        glide_ms: f32,
+    },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
 }
@@ -208,6 +225,11 @@ struct Voice {
     /// Pitch slide depth in semitones (see [`Patch::slide_semitones`]); `0`
     /// when the patch requested no slide.
     slide_semitones: f32,
+    /// Glide contour: a ramp-and-hold whose `0..1` output fades
+    /// `glide_from_semitones` out to zero.
+    glide: Envelope,
+    /// Where the glide starts, in semitones from `freq_hz`; `0` = no glide.
+    glide_from_semitones: f32,
     volume: f32,
     /// Which master volume bus scales this voice (Sfx / Music slider).
     bus: Bus,
@@ -228,6 +250,8 @@ impl Voice {
             pitch: Envelope::silent(),
             freq_hz: 0.0,
             slide_semitones: 0.0,
+            glide: Envelope::silent(),
+            glide_from_semitones: 0.0,
             volume: 0.0,
             bus: Bus::Sfx,
             gate: false,
@@ -258,6 +282,12 @@ impl Voice {
             pitch: Envelope::ramp_hold(p.slide_ms),
             freq_hz: p.freq_hz,
             slide_semitones: if has_slide { p.slide_semitones } else { 0.0 },
+            glide: Envelope::ramp_hold(p.glide_ms),
+            glide_from_semitones: if p.glide_ms > 0.0 {
+                p.glide_from_semitones
+            } else {
+                0.0
+            },
             volume: p.volume.clamp(0.0, 1.0),
             bus: p.bus,
             gate: true,
@@ -273,8 +303,14 @@ impl Voice {
         // Pitch envelope (ticked ungated: the bend holds through note-off)
         // ramps `0..1`; scaled by depth it's the live semitone offset. Linear
         // in semitones = exponential in Hz = a steady glide.
-        let eff_freq = if self.slide_semitones != 0.0 {
-            let semis = self.slide_semitones * self.pitch.tick(true);
+        let mut semis = 0.0;
+        if self.slide_semitones != 0.0 {
+            semis += self.slide_semitones * self.pitch.tick(true);
+        }
+        if self.glide_from_semitones != 0.0 {
+            semis += self.glide_from_semitones * (1.0 - self.glide.tick(true));
+        }
+        let eff_freq = if semis != 0.0 {
             self.freq_hz * 2.0f32.powf(semis / 12.0)
         } else {
             self.freq_hz
@@ -294,6 +330,24 @@ impl Voice {
         if let Some(v) = volume {
             self.volume = v.clamp(0.0, 1.0);
         }
+    }
+
+    /// Starts a legato glide from wherever the pitch is now (mid-glide
+    /// included) to `freq_hz`. The envelope keeps running: no new attack.
+    fn glide_to(&mut self, freq_hz: f32, glide_ms: f32) {
+        let now = if self.glide_from_semitones != 0.0 {
+            self.glide_from_semitones * (1.0 - self.glide.current_gain())
+        } else {
+            0.0
+        };
+        let from = now + 12.0 * (self.freq_hz / freq_hz).log2();
+        self.freq_hz = freq_hz;
+        self.glide = Envelope::ramp_hold(glide_ms);
+        self.glide_from_semitones = if glide_ms > 0.0 && from.is_finite() {
+            from
+        } else {
+            0.0
+        };
     }
 
     /// Drops the gate, sending the envelope into release.
@@ -527,6 +581,17 @@ impl AudioEngine {
                     }
                 }
             }
+            Event::Glide {
+                id,
+                freq_hz,
+                glide_ms,
+            } => {
+                for v in voices.iter_mut() {
+                    if v.active && v.id == id {
+                        v.glide_to(freq_hz, glide_ms);
+                    }
+                }
+            }
             Event::StopAll => {
                 for v in voices.iter_mut() {
                     if v.active {
@@ -633,6 +698,8 @@ mod tests {
             },
             slide_semitones: 0.0,
             slide_ms: 0.0,
+            glide_from_semitones: 0.0,
+            glide_ms: 0.0,
             bus: Bus::Sfx,
         }
     }
@@ -940,6 +1007,8 @@ mod tests {
                 },
                 slide_semitones: 0.0,
                 slide_ms: 0.0,
+                glide_from_semitones: 0.0,
+                glide_ms: 0.0,
                 bus: Bus::Sfx,
             }));
         }
@@ -975,6 +1044,8 @@ mod tests {
             },
             slide_semitones: 0.0,
             slide_ms: 0.0,
+            glide_from_semitones: 0.0,
+            glide_ms: 0.0,
             bus: Bus::Sfx,
         }));
         let mut q = vec![0.0f32; 4410 * 2];
@@ -1008,6 +1079,8 @@ mod tests {
             },
             slide_semitones: 24.0, // +2 octaves -> ~4x frequency
             slide_ms: 100.0,
+            glide_from_semitones: 0.0,
+            glide_ms: 0.0,
             bus: Bus::Sfx,
         }));
         let n = 4410; // 100ms at 44.1k
@@ -1119,5 +1192,125 @@ mod tests {
             buf3.iter().all(|&s| s == 0.0),
             "muted sfx bus must silence an sfx voice"
         );
+    }
+
+    /// A sustaining sine at `freq_hz` with no bend and no glide.
+    fn sine(id: u32, freq_hz: f32, attack_ms: f32) -> Patch {
+        Patch {
+            id,
+            owner: 0,
+            spec: SynthSpec::new(0, freq_hz.round() as i32, 0, 0.5),
+            freq_hz,
+            volume: 1.0,
+            shape: ModShape::Adsr,
+            env: EnvSpec {
+                attack_ms,
+                hold_ms: 0.0,
+                decay_ms: 0.0,
+                sustain: 1.0,
+                release_ms: 5.0,
+            },
+            slide_semitones: 0.0,
+            slide_ms: 0.0,
+            glide_from_semitones: 0.0,
+            glide_ms: 0.0,
+            bus: Bus::Sfx,
+        }
+    }
+
+    /// Renders `ms` milliseconds of mono output.
+    fn render_ms(e: &AudioEngine, ms: usize) -> Vec<f32> {
+        let n = ms * 441 / 10;
+        let mut buf = vec![0.0f32; n * 2];
+        unsafe { e.render(&mut buf, n) };
+        buf.iter().step_by(2).copied().collect()
+    }
+
+    /// Pitch in Hz over a mono segment, from its zero crossings.
+    fn pitch_hz(mono: &[f32]) -> f32 {
+        let crossings = mono
+            .windows(2)
+            .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+            .count();
+        crossings as f32 / 2.0 / (mono.len() as f32 / 44_100.0)
+    }
+
+    fn assert_near(hz: f32, want: f32, what: &str) {
+        assert!(
+            (hz - want).abs() < want * 0.08,
+            "{what}: measured {hz} Hz, want ~{want} Hz"
+        );
+    }
+
+    #[test]
+    fn a_glide_starts_at_the_previous_pitch_and_reaches_its_own_over_glide_ms() {
+        // An 880 Hz note gliding up from 440 Hz (12 semitones below) over 100 ms.
+        let e = fresh();
+        let mut p = sine(1, 880.0, 0.0);
+        p.glide_from_semitones = -12.0;
+        p.glide_ms = 100.0;
+        e.post(Event::NoteOn(p));
+        let mono = render_ms(&e, 200);
+        let ms = |a: usize, b: usize| &mono[a * 441 / 10..b * 441 / 10];
+        assert!(
+            pitch_hz(ms(0, 10)) < 520.0,
+            "starts near 440 Hz: {}",
+            pitch_hz(ms(0, 10))
+        );
+        assert_near(pitch_hz(ms(110, 200)), 880.0, "after the glide");
+    }
+
+    #[test]
+    fn a_glide_adds_to_the_patch_bend() {
+        // Glide up from -12 while the bend goes down to -12 over the same
+        // window: the two offsets cancel into a steady 220 Hz.
+        let e = fresh();
+        let mut p = sine(1, 440.0, 0.0);
+        p.glide_from_semitones = -12.0;
+        p.glide_ms = 100.0;
+        p.slide_semitones = -12.0;
+        p.slide_ms = 100.0;
+        e.post(Event::NoteOn(p));
+        let mono = render_ms(&e, 200);
+        assert_near(pitch_hz(&mono[..2205]), 220.0, "first 50 ms");
+        assert_near(pitch_hz(&mono[2205..4410]), 220.0, "50-100 ms");
+        assert_near(pitch_hz(&mono[4410..]), 220.0, "after both windows");
+    }
+
+    #[test]
+    fn a_legato_glide_moves_a_held_voice_without_a_new_attack() {
+        // A slow 50 ms attack: a retrigger would restart from silence.
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 50.0)));
+        let held = render_ms(&e, 100);
+        assert_near(pitch_hz(&held[2205..]), 440.0, "before the glide");
+
+        e.post(Event::Glide {
+            id: 1,
+            freq_hz: 880.0,
+            glide_ms: 100.0,
+        });
+        let mono = render_ms(&e, 250);
+        let first = mono[..441].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(first > 0.5, "no new attack: first 10 ms peak {first}");
+        assert!(
+            pitch_hz(&mono[..441]) < 520.0,
+            "starts at the held pitch: {}",
+            pitch_hz(&mono[..441])
+        );
+        assert_near(pitch_hz(&mono[4851..]), 880.0, "after the glide");
+    }
+
+    #[test]
+    fn a_legato_glide_ignores_unknown_voices() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(Event::Glide {
+            id: 99,
+            freq_hz: 880.0,
+            glide_ms: 10.0,
+        });
+        let mono = render_ms(&e, 100);
+        assert_near(pitch_hz(&mono[2205..]), 440.0, "untouched voice");
     }
 }

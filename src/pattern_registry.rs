@@ -1,4 +1,4 @@
-use crate::pattern::{NoteOn, Pattern, PatternClock, PatternHandle};
+use crate::pattern::{NoteOn, Pattern, PatternClock, PatternHandle, PitchGlide, Step};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -10,7 +10,45 @@ struct PatternRegistry {
     clocks: HashMap<u64, PatternClock>,
     next_id: u64,
     last_step: HashMap<u64, usize>,
-    track_voices: HashMap<(u64, u64), u32>,
+    /// Playback state per (pattern id, track index).
+    tracks: HashMap<(u64, usize), TrackPlayback>,
+}
+
+/// What one track of a playing pattern remembers between steps.
+#[derive(Debug, Default)]
+struct TrackPlayback {
+    /// The voice the track is sounding or holding.
+    voice: Option<u32>,
+    /// The pitch the track last played in this playback; rests keep it. A
+    /// sliding note glides from here (ADR 0016).
+    prev_pitch: Option<f32>,
+    /// A sliding tie has sent `voice` gliding to this pitch. The next note
+    /// continues the voice if it is that pitch; any other (a step skipped
+    /// on a long frame) retriggers.
+    legato_to: Option<f32>,
+}
+
+/// A legato glide posted to a held voice by a sliding tie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LegatoGlide {
+    pub voice_id: u32,
+    pub freq_hz: f32,
+    pub glide_ms: f32,
+}
+
+/// Everything one [`advance`] posted to the audio engine, by owning pattern.
+#[derive(Debug, Default)]
+pub struct Advanced {
+    /// Notes started, with the voice id each one got.
+    pub note_ons: Vec<(u64, NoteOn, u32)>,
+    /// Voices released.
+    pub note_offs: Vec<(u64, u32)>,
+    /// Held voices sent gliding by a sliding tie.
+    pub glides: Vec<(u64, LegatoGlide)>,
+    /// Step volumes applied to a voice a note continues after a sliding tie.
+    pub volume_changes: Vec<(u64, u32, f32)>,
+    /// One-shot patterns that finished.
+    pub ended: Vec<u64>,
 }
 
 #[allow(dead_code)]
@@ -20,7 +58,7 @@ impl PatternRegistry {
             clocks: HashMap::new(),
             next_id: 1,
             last_step: HashMap::new(),
-            track_voices: HashMap::new(),
+            tracks: HashMap::new(),
         }
     }
 
@@ -52,7 +90,7 @@ impl PatternRegistry {
         let pattern_id = handle.id();
         let existed = self.clocks.remove(&pattern_id).is_some();
         self.last_step.remove(&pattern_id);
-        self.track_voices.retain(|k, _| k.0 != pattern_id);
+        self.tracks.retain(|k, _| k.0 != pattern_id);
         existed
     }
 
@@ -60,99 +98,76 @@ impl PatternRegistry {
         let ids = self.clocks.keys().copied().collect();
         self.clocks.clear();
         self.last_step.clear();
-        self.track_voices.clear();
+        self.tracks.clear();
         ids
     }
 
-    fn advance(&mut self, dt: f32) -> (Vec<(u64, NoteOn)>, Vec<u64>) {
-        use crate::pattern::StepType;
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+    fn advance(&mut self, dt: f32) -> Advanced {
+        use crate::audio_engine::{Event, engine};
 
-        let mut to_remove = Vec::new();
-        let mut note_ons = Vec::new();
-        let mut voice_stops = Vec::new();
-        let mut ended = Vec::new();
+        let mut out = Advanced::default();
 
         for (id, clock) in self.clocks.iter_mut() {
             clock.advance(dt);
 
-            let prev_step = self.last_step[id];
-            if clock.current_step != prev_step {
-                let step_types = clock.current_step_types();
-
-                for (track_name, step_type) in step_types {
-                    let mut hasher = DefaultHasher::new();
-                    track_name.hash(&mut hasher);
-                    let track_hash = hasher.finish();
-
-                    match step_type {
-                        StepType::Pitch => {
-                            if let Some(&old_voice_id) = self.track_voices.get(&(*id, track_hash)) {
-                                voice_stops.push((*id, old_voice_id));
-                            }
-                        }
-                        StepType::Rest => {
-                            if let Some(&old_voice_id) = self.track_voices.get(&(*id, track_hash)) {
-                                voice_stops.push((*id, old_voice_id));
-                                self.track_voices.remove(&(*id, track_hash));
-                            }
-                        }
-                        StepType::Tie => {}
-                        StepType::Silent => {
-                            if let Some(&old_voice_id) = self.track_voices.get(&(*id, track_hash)) {
-                                voice_stops.push((*id, old_voice_id));
-                                self.track_voices.remove(&(*id, track_hash));
-                            }
-                        }
-                    }
-                }
-
-                for note in clock.current_note_ons(*id) {
-                    note_ons.push((*id, note));
+            if clock.current_step != self.last_step[id] {
+                let pattern = &clock.pattern;
+                let step_idx = clock.current_step;
+                for track in 0..pattern.tracks.len() {
+                    let state = self.tracks.entry((*id, track)).or_default();
+                    play_step(pattern, track, step_idx, *id, state, &mut out);
                 }
             }
 
             self.last_step.insert(*id, clock.current_step);
 
             if clock.is_finished() {
-                to_remove.push(*id);
-                ended.push(*id);
+                out.ended.push(*id);
             }
         }
 
-        for id in to_remove {
-            self.clocks.remove(&id);
-            self.last_step.remove(&id);
-            self.track_voices.retain(|k, _| k.0 != id);
+        for id in &out.ended {
+            self.clocks.remove(id);
+            self.last_step.remove(id);
+            self.tracks.retain(|k, _| k.0 != *id);
         }
 
-        for (_id, voice_id) in voice_stops {
-            use crate::audio_engine::engine;
-            engine().post(crate::audio_engine::Event::NoteOff { id: voice_id });
+        // Audio dispatch, in order: releases, new notes, glides, volumes.
+        let engine = engine();
+        for &(_, voice_id) in &out.note_offs {
+            engine.post(Event::NoteOff { id: voice_id });
         }
-
-        // Audio dispatch: allocate voice ids, resolve patches, and post events
-        {
-            use crate::audio_engine::engine;
-
-            for (pattern_id, note_on) in &note_ons {
-                let voice_id = engine().next_id();
-                self.register_track_voice(*pattern_id, note_on.track_name_hash, voice_id);
-                let mut patch = note_on.patch.resolve(voice_id, note_on.bus);
-                // Tag the voice with its owning pattern so StopOwner (stop /
-                // stop_all / end-of-pattern) can release it; resolve() leaves
-                // owner at 0.
-                patch.owner = *pattern_id;
-                engine().post(crate::audio_engine::Event::NoteOn(patch));
+        for (pattern_id, note_on, voice_id) in &out.note_ons {
+            let mut patch = note_on.patch.resolve(*voice_id, note_on.bus);
+            // Tag the voice with its owning pattern so StopOwner (stop /
+            // stop_all / end-of-pattern) can release it; resolve() leaves
+            // owner at 0.
+            patch.owner = *pattern_id;
+            if let Some(glide) = note_on.glide {
+                patch.glide_from_semitones = glide.from_semitones;
+                patch.glide_ms = glide.ms;
             }
-
-            for pattern_id in &ended {
-                engine().post(crate::audio_engine::Event::StopOwner { owner: *pattern_id });
-            }
+            engine.post(Event::NoteOn(patch));
+        }
+        for &(_, g) in &out.glides {
+            engine.post(Event::Glide {
+                id: g.voice_id,
+                freq_hz: g.freq_hz,
+                glide_ms: g.glide_ms,
+            });
+        }
+        for &(_, voice_id, volume) in &out.volume_changes {
+            engine.post(Event::SetParam {
+                id: voice_id,
+                freq_hz: None,
+                volume: Some(volume),
+            });
+        }
+        for pattern_id in &out.ended {
+            engine.post(Event::StopOwner { owner: *pattern_id });
         }
 
-        (note_ons, ended)
+        out
     }
 
     fn current_step(&self, handle: PatternHandle) -> usize {
@@ -182,6 +197,13 @@ impl PatternRegistry {
         clock.elapsed_seconds = (step as f32 + 1e-3) * clock.pattern.step_duration_seconds();
         clock.current_step = step;
         self.last_step.insert(handle.id(), usize::MAX);
+        // The seek breaks any phrase: no glide from before it, no legato
+        // continuation. Held voices stay so the next step releases them.
+        let id = handle.id();
+        for (_, state) in self.tracks.iter_mut().filter(|(k, _)| k.0 == id) {
+            state.prev_pitch = None;
+            state.legato_to = None;
+        }
     }
 
     fn set_track_patch(
@@ -215,9 +237,70 @@ impl PatternRegistry {
         t.steps = steps;
         true
     }
+}
 
-    fn register_track_voice(&mut self, pattern_id: u64, track_hash: u64, voice_id: u32) {
-        self.track_voices.insert((pattern_id, track_hash), voice_id);
+/// Plays one track's step: what it sounds, releases, or glides, given what
+/// the track did before (ADR 0016).
+fn play_step(
+    pattern: &Pattern,
+    track: usize,
+    step_idx: usize,
+    owner: u64,
+    state: &mut TrackPlayback,
+    out: &mut Advanced,
+) {
+    match pattern.track_step(track, step_idx) {
+        Some(Step::Pitch(freq, params)) => {
+            if state.legato_to == Some(freq)
+                && let Some(voice) = state.voice
+            {
+                // A sliding tie already glided the held voice here.
+                if let Some(volume) = params.volume {
+                    out.volume_changes.push((owner, voice, volume));
+                }
+            } else {
+                if let Some(voice) = state.voice.take() {
+                    out.note_offs.push((owner, voice));
+                }
+                let mut note_on = pattern.note_on(track, freq, params, owner);
+                if params.slide == Some(true)
+                    && let Some(prev) = state.prev_pitch
+                {
+                    let patch = pattern.tracks[track].patch;
+                    note_on.glide = Some(PitchGlide {
+                        from_semitones: 12.0 * (prev / freq).log2(),
+                        ms: patch.resolve(0, pattern.bus).slide_ms,
+                    });
+                }
+                let voice = crate::audio_engine::engine().next_id();
+                state.voice = Some(voice);
+                out.note_ons.push((owner, note_on, voice));
+            }
+            state.legato_to = None;
+            state.prev_pitch = Some(freq);
+        }
+        Some(Step::Tie { slide }) => {
+            if slide
+                && state.legato_to.is_none()
+                && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, step_idx))
+            {
+                out.glides.push((
+                    owner,
+                    LegatoGlide {
+                        voice_id: voice,
+                        freq_hz: to,
+                        glide_ms: pattern.step_duration_seconds() * 1000.0,
+                    },
+                ));
+                state.legato_to = Some(to);
+            }
+        }
+        Some(Step::Rest) | None => {
+            if let Some(voice) = state.voice.take() {
+                out.note_offs.push((owner, voice));
+            }
+            state.legato_to = None;
+        }
     }
 }
 
@@ -238,7 +321,7 @@ pub fn stop_all() -> Vec<u64> {
     PATTERN_REGISTRY.lock().unwrap().stop_all()
 }
 
-pub fn advance(dt: f32) -> (Vec<(u64, NoteOn)>, Vec<u64>) {
+pub fn advance(dt: f32) -> Advanced {
     PATTERN_REGISTRY.lock().unwrap().advance(dt)
 }
 
@@ -349,17 +432,22 @@ mod tests {
         assert_eq!(current_step(looping_handle), 0);
         assert_eq!(current_step(one_shot_handle), 0);
 
-        let (note_ons, ended) = advance(1.1);
+        let Advanced {
+            note_ons, ended, ..
+        } = advance(1.1);
         assert!(ended.is_empty());
         assert_eq!(current_step(looping_handle), 1);
         assert_eq!(current_step(one_shot_handle), 1);
-        assert!(note_ons.iter().any(
-            |(owner, note)| *owner == looping_handle.id() && note.owner == looping_handle.id()
-        ));
         assert!(
             note_ons
                 .iter()
-                .any(|(owner, note)| *owner == one_shot_handle.id()
+                .any(|(owner, note, _)| *owner == looping_handle.id()
+                    && note.owner == looping_handle.id())
+        );
+        assert!(
+            note_ons
+                .iter()
+                .any(|(owner, note, _)| *owner == one_shot_handle.id()
                     && note.owner == one_shot_handle.id())
         );
 
@@ -367,7 +455,11 @@ mod tests {
         assert_eq!(current_step(looping_handle), 0);
         assert_eq!(current_step(one_shot_handle), 1);
 
-        let (_note_ons, ended) = advance(2.1);
+        let Advanced {
+            note_ons: _note_ons,
+            ended,
+            ..
+        } = advance(2.1);
         assert!(ended.contains(&one_shot_handle.id()));
         assert_eq!(current_step(one_shot_handle), 0);
         assert_eq!(current_step(looping_handle), 0);
@@ -386,13 +478,13 @@ mod tests {
         let handle = compile_and_add(p);
         seek(handle, 2);
 
-        let (note_ons, _) = advance(0.016);
+        let note_ons = advance(0.016).note_ons;
         assert_eq!(current_step(handle), 2);
         let e4 = crate::pattern::midi_to_freq(64);
         assert!(
             note_ons
                 .iter()
-                .any(|(owner, n)| *owner == handle.id() && n.patch.freq_hz == Some(e4)),
+                .any(|(owner, n, _)| *owner == handle.id() && n.patch.freq_hz == Some(e4)),
             "step 2's note plays at once"
         );
         let _ = advance(1.0);
@@ -418,9 +510,9 @@ mod tests {
         assert!(set_track_patch(handle, &track, louder));
         assert!(!set_track_patch(handle, "nope", louder));
 
-        let (note_ons, _) = advance(1.0);
+        let note_ons = advance(1.0).note_ons;
         assert_eq!(current_step(handle), 1, "playback carried on");
-        let next = note_ons.iter().find(|(owner, _)| *owner == handle.id());
+        let next = note_ons.iter().find(|(owner, _, _)| *owner == handle.id());
         assert_eq!(next.unwrap().1.patch.volume, Some(0.9));
         assert_eq!(
             next.unwrap().1.patch.freq_hz,
@@ -443,7 +535,11 @@ mod tests {
         let a_handle = compile_and_add(a);
         let b_handle = compile_and_add(b);
 
-        let (_note_ons, _ended) = advance(1.1);
+        let Advanced {
+            note_ons: _note_ons,
+            ended: _ended,
+            ..
+        } = advance(1.1);
         assert_eq!(current_step(a_handle), 1);
         assert_eq!(current_step(b_handle), 1);
 
@@ -453,7 +549,9 @@ mod tests {
         assert_eq!(current_step(a_handle), 0);
         assert_eq!(current_step(b_handle), 0);
 
-        let (note_ons, ended) = advance(1.1);
+        let Advanced {
+            note_ons, ended, ..
+        } = advance(1.1);
         assert!(note_ons.is_empty());
         assert!(ended.is_empty());
         reset_registry();
@@ -468,7 +566,11 @@ mod tests {
         let one_shot = compile_pattern("A4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
         let handle = compile_and_add(one_shot);
 
-        let (_note_ons, ended) = advance(1.1);
+        let Advanced {
+            note_ons: _note_ons,
+            ended,
+            ..
+        } = advance(1.1);
         assert!(ended.contains(&handle.id()));
         assert_eq!(current_step(handle), 0);
         assert!(!stop(handle));
@@ -491,14 +593,22 @@ mod tests {
         let music_handle = compile_and_add(music);
         let sfx_handle = compile_and_add(sfx);
 
-        let (_note_ons, ended) = advance(1.1);
+        let Advanced {
+            note_ons: _note_ons,
+            ended,
+            ..
+        } = advance(1.1);
         assert!(ended.is_empty());
         assert_eq!(current_step(music_handle), 1);
         assert_eq!(current_step(sfx_handle), 1);
 
         set_paused_all(true);
 
-        let (note_ons_while_paused, ended_while_paused) = advance(1.1);
+        let Advanced {
+            note_ons: note_ons_while_paused,
+            ended: ended_while_paused,
+            ..
+        } = advance(1.1);
         assert!(note_ons_while_paused.is_empty());
         assert!(ended_while_paused.is_empty());
         assert_eq!(current_step(music_handle), 1);
@@ -506,7 +616,11 @@ mod tests {
 
         set_paused_all(false);
 
-        let (_note_ons_after_resume, ended_after_resume) = advance(1.1);
+        let Advanced {
+            note_ons: _note_ons_after_resume,
+            ended: ended_after_resume,
+            ..
+        } = advance(1.1);
         assert!(ended_after_resume.is_empty());
         assert_eq!(current_step(music_handle), 2);
         assert_eq!(current_step(sfx_handle), 2);
@@ -523,7 +637,11 @@ mod tests {
             compile_pattern("A4, C4, E4", 60.0, 1.0, patch, true, Bus::Music).unwrap();
         let old_handle = compile_and_add(old_pattern);
 
-        let (_note_ons, ended) = advance(1.1);
+        let Advanced {
+            note_ons: _note_ons,
+            ended,
+            ..
+        } = advance(1.1);
         assert!(ended.is_empty());
         assert_eq!(current_step(old_handle), 1);
 
@@ -534,13 +652,17 @@ mod tests {
             compile_pattern("G4, A4, B4", 60.0, 1.0, patch, true, Bus::Music).unwrap();
         let new_handle = compile_and_add(new_pattern);
 
-        let (note_ons_after_reload, ended_after_reload) = advance(1.1);
+        let Advanced {
+            note_ons: note_ons_after_reload,
+            ended: ended_after_reload,
+            ..
+        } = advance(1.1);
         assert!(ended_after_reload.is_empty());
         assert!(!note_ons_after_reload.is_empty());
         assert!(
             note_ons_after_reload
                 .iter()
-                .all(|(owner, note)| *owner == new_handle.id() && note.owner == new_handle.id())
+                .all(|(owner, note, _)| *owner == new_handle.id() && note.owner == new_handle.id())
         );
         assert_eq!(current_step(old_handle), 0);
         assert_eq!(current_step(new_handle), 1);
@@ -566,8 +688,12 @@ mod tests {
         let pattern = compile_pattern("A4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
         let handle = compile_and_add(pattern);
 
-        let (note_ons, _ended) = advance(0.1); // still step 0: fires A4
-        assert!(note_ons.iter().any(|(owner, _)| *owner == handle.id()));
+        let Advanced {
+            note_ons,
+            ended: _ended,
+            ..
+        } = advance(0.1); // still step 0: fires A4
+        assert!(note_ons.iter().any(|(owner, _, _)| *owner == handle.id()));
 
         let owners = engine().active_owners();
         assert!(
@@ -590,18 +716,277 @@ mod tests {
         let handle = compile_and_add(pattern);
 
         // dt under one step (1.0s): still on step 0.
-        let (note_ons, ended) = advance(0.1);
+        let Advanced {
+            note_ons, ended, ..
+        } = advance(0.1);
         assert!(ended.is_empty());
         assert_eq!(current_step(handle), 0);
         assert!(
-            note_ons.iter().any(|(owner, note)| *owner == handle.id()
+            note_ons.iter().any(|(owner, note, _)| *owner == handle.id()
                 && note.patch.freq_hz.is_some_and(|f| (f - 440.0).abs() < 0.5)),
             "step 0's note (A4 = 440 Hz) must sound on the first advance, got {:?}",
             note_ons
                 .iter()
-                .map(|(_, n)| n.patch.freq_hz)
+                .map(|(_, n, _)| n.patch.freq_hz)
                 .collect::<Vec<_>>()
         );
         reset_registry();
+    }
+
+    /// Per-step slide playback (ADR 0016). One step = 1 s (60 bpm, 1 step
+    /// per beat); the default patch's `slide_ms` falls back to its 100 ms decay.
+    mod step_slide {
+        use super::*;
+        use crate::pattern::{PitchGlide, Step, StepParams, parse_note_token};
+        use std::collections::BTreeMap;
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        fn slide(name: &str) -> Step {
+            match note(name) {
+                Step::Pitch(f, _) => Step::Pitch(
+                    f,
+                    StepParams {
+                        volume: None,
+                        slide: Some(true),
+                    },
+                ),
+                _ => unreachable!(),
+            }
+        }
+
+        fn tie() -> Step {
+            Step::Tie { slide: false }
+        }
+
+        fn slide_tie() -> Step {
+            Step::Tie { slide: true }
+        }
+
+        fn hz(name: &str) -> f32 {
+            match note(name) {
+                Step::Pitch(f, _) => f,
+                _ => unreachable!(),
+            }
+        }
+
+        fn play(steps: Vec<Step>, patch: PatchOpts, looping: bool) -> PatternHandle {
+            let mut tracks = BTreeMap::new();
+            tracks.insert("lead".to_string(), steps);
+            let mut patches = BTreeMap::new();
+            patches.insert("lead".to_string(), patch);
+            let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+                &tracks,
+                60.0,
+                1.0,
+                &patches,
+                looping,
+                Bus::Music,
+            )
+            .unwrap();
+            compile_and_add(pattern)
+        }
+
+        fn sustaining() -> PatchOpts {
+            let mut patch = default_patch();
+            patch.shape = Some(1); // ADSR
+            patch.sustain = Some(0.8);
+            patch
+        }
+
+        /// The glide on the one note-on this advance fired for `handle`.
+        fn glide_of(step: &Advanced, handle: PatternHandle) -> Option<PitchGlide> {
+            let ons: Vec<_> = step
+                .note_ons
+                .iter()
+                .filter(|(owner, _, _)| *owner == handle.id())
+                .collect();
+            assert_eq!(ons.len(), 1, "expected one note-on, got {ons:?}");
+            ons[0].1.glide
+        }
+
+        fn assert_glide(glide: Option<PitchGlide>, from_semitones: f32, ms: f32) {
+            let g = glide.expect("expected a glide");
+            assert!(
+                (g.from_semitones - from_semitones).abs() < 0.01 && (g.ms - ms).abs() < 0.01,
+                "glide {g:?}, want from {from_semitones} st over {ms} ms"
+            );
+        }
+
+        #[test]
+        fn a_sliding_note_glides_from_the_previous_note_over_the_patch_slide_ms() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let mut patch = default_patch();
+            patch.slide_ms = Some(40.0);
+            let h = play(vec![note("C4"), slide("E4")], patch, false);
+            assert_eq!(glide_of(&advance(0.1), h), None);
+            // C4 -> E4 is 4 semitones up, so the glide starts 4 below E4.
+            assert_glide(glide_of(&advance(1.0), h), -4.0, 40.0);
+            reset_registry();
+        }
+
+        #[test]
+        fn the_glide_time_falls_back_to_the_patch_decay() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(vec![note("C4"), slide("E4")], default_patch(), false);
+            let _ = advance(0.1);
+            assert_glide(glide_of(&advance(1.0), h), -4.0, 100.0);
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_first_step_plays_plain_then_glides_on_loop_wrap() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(vec![slide("C4"), note("E4")], default_patch(), true);
+            assert_eq!(glide_of(&advance(0.1), h), None, "first pass");
+            assert_eq!(glide_of(&advance(1.0), h), None, "plain E4");
+            assert_glide(glide_of(&advance(1.0), h), 4.0, 100.0);
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_note_after_a_rest_glides_from_the_note_before_it() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(
+                vec![note("C4"), Step::Rest, slide("E4")],
+                default_patch(),
+                false,
+            );
+            let _ = advance(0.1);
+            let _ = advance(1.0);
+            assert_glide(glide_of(&advance(1.0), h), -4.0, 100.0);
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_note_after_a_plain_tie_glides_from_the_held_note() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(vec![note("C4"), tie(), slide("E4")], sustaining(), false);
+            let _ = advance(0.1);
+            let _ = advance(1.0);
+            assert_glide(glide_of(&advance(1.0), h), -4.0, 100.0);
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_tie_glides_the_held_voice_and_the_next_note_continues_it() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(
+                vec![note("C4"), slide_tie(), note("E4")],
+                sustaining(),
+                false,
+            );
+            let first = advance(0.1);
+            let held_voice = first.note_ons[0].2;
+
+            let tie_step = advance(1.0);
+            assert!(tie_step.note_ons.is_empty() && tie_step.note_offs.is_empty());
+            assert_eq!(tie_step.glides.len(), 1, "{:?}", tie_step.glides);
+            let (owner, g) = tie_step.glides[0];
+            assert_eq!(owner, h.id());
+            assert_eq!(g.voice_id, held_voice);
+            assert!((g.freq_hz - hz("E4")).abs() < 0.01, "to E4: {g:?}");
+            assert!((g.glide_ms - 1000.0).abs() < 0.01, "one step: {g:?}");
+
+            let landing = advance(1.0);
+            assert!(
+                landing.note_ons.is_empty() && landing.note_offs.is_empty(),
+                "E4 continues the held voice: {landing:?}"
+            );
+            reset_registry();
+        }
+
+        #[test]
+        fn a_note_other_than_the_glide_target_retriggers_after_a_skipped_step() {
+            // A long frame skips the landing E4 and lands on G4: G4 isn't
+            // where the held voice glided, so it must start its own voice.
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(
+                vec![note("C4"), slide_tie(), note("E4"), note("G4")],
+                sustaining(),
+                false,
+            );
+            let _ = advance(0.1);
+            assert_eq!(advance(1.0).glides.len(), 1);
+            let skipped = advance(2.0);
+            assert_eq!(glide_of(&skipped, h), None);
+            assert_eq!(skipped.note_offs.len(), 1, "the held voice is released");
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_tie_with_no_next_note_holds() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let _ = play(
+                vec![note("C4"), slide_tie(), Step::Rest, note("E4")],
+                sustaining(),
+                true,
+            );
+            let _ = play(vec![note("C4"), slide_tie()], sustaining(), false);
+            let _ = advance(0.1);
+            let tie_step = advance(1.0);
+            assert!(tie_step.glides.is_empty(), "{:?}", tie_step.glides);
+            reset_registry();
+        }
+
+        #[test]
+        fn a_sliding_tie_on_the_last_step_glides_to_the_first_note_on_loop_wrap() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let _ = play(
+                vec![note("C4"), note("E4"), slide_tie()],
+                sustaining(),
+                true,
+            );
+            let _ = advance(0.1);
+            let _ = advance(1.0);
+            let tie_step = advance(1.0);
+            assert_eq!(tie_step.glides.len(), 1);
+            assert!((tie_step.glides[0].1.freq_hz - hz("C4")).abs() < 0.01);
+            let wrap = advance(1.0);
+            assert!(wrap.note_ons.is_empty(), "C4 continues: {wrap:?}");
+            reset_registry();
+        }
+
+        #[test]
+        fn later_ties_after_a_sliding_tie_hold_the_target() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let _ = play(
+                vec![note("C4"), slide_tie(), slide_tie(), tie(), note("E4")],
+                sustaining(),
+                false,
+            );
+            let _ = advance(0.1);
+            assert_eq!(advance(1.0).glides.len(), 1);
+            assert!(advance(1.0).glides.is_empty());
+            assert!(advance(1.0).glides.is_empty());
+            assert!(advance(1.0).note_ons.is_empty(), "E4 continues");
+            reset_registry();
+        }
+
+        #[test]
+        fn a_new_playback_starts_with_no_previous_note() {
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let steps = vec![slide("E4"), note("C4")];
+            let old = play(steps.clone(), default_patch(), true);
+            let _ = advance(0.1);
+            let _ = advance(1.0);
+            assert!(stop(old));
+            let new = play(steps, default_patch(), true);
+            assert_eq!(glide_of(&advance(0.1), new), None);
+            reset_registry();
+        }
     }
 }

@@ -184,6 +184,22 @@ impl PatternRegistry {
         self.last_step.insert(handle.id(), usize::MAX);
     }
 
+    fn set_track_patch(
+        &mut self,
+        handle: PatternHandle,
+        track: &str,
+        patch: crate::audio_engine::PatchOpts,
+    ) -> bool {
+        let Some(clock) = self.clocks.get_mut(&handle.id()) else {
+            return false;
+        };
+        let Some(t) = clock.pattern.tracks.iter_mut().find(|t| t.name == track) else {
+            return false;
+        };
+        t.patch = patch;
+        true
+    }
+
     fn register_track_voice(&mut self, pattern_id: u64, track_hash: u64, voice_id: u32) {
         self.track_voices.insert((pattern_id, track_hash), voice_id);
     }
@@ -229,6 +245,22 @@ pub fn set_paused_all(paused: bool) {
 #[cfg(desktop)]
 pub(crate) fn seek(handle: PatternHandle, step: usize) {
     PATTERN_REGISTRY.lock().unwrap().seek(handle, step)
+}
+
+/// Replaces the patch one track of a playing pattern sounds with, without
+/// stopping it: notes already sounding keep the old patch, the next note-on
+/// uses `patch`. Lets the pattern editor pick up a re-saved patch file.
+/// False when the handle or the track isn't there.
+#[cfg(desktop)]
+pub(crate) fn set_track_patch(
+    handle: PatternHandle,
+    track: &str,
+    patch: crate::audio_engine::PatchOpts,
+) -> bool {
+    PATTERN_REGISTRY
+        .lock()
+        .unwrap()
+        .set_track_patch(handle, track, patch)
 }
 
 /// The pattern a handle plays, as compiled: lets tests check what
@@ -333,6 +365,36 @@ mod tests {
         );
         let _ = advance(1.0);
         assert_eq!(current_step(handle), 3);
+
+        reset_registry();
+    }
+
+    #[test]
+    fn a_swapped_track_patch_sounds_from_the_next_note_without_stopping() {
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        reset_registry();
+
+        let p =
+            compile_pattern("A4, C4, E4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
+        let handle = compile_and_add(p);
+        let _ = advance(0.5);
+        let track = compiled(handle).unwrap().tracks[0].name.clone();
+        let louder = PatchOpts {
+            volume: Some(0.9),
+            ..default_patch()
+        };
+        assert!(set_track_patch(handle, &track, louder));
+        assert!(!set_track_patch(handle, "nope", louder));
+
+        let (note_ons, _) = advance(1.0);
+        assert_eq!(current_step(handle), 1, "playback carried on");
+        let next = note_ons.iter().find(|(owner, _)| *owner == handle.id());
+        assert_eq!(next.unwrap().1.patch.volume, Some(0.9));
+        assert_eq!(
+            next.unwrap().1.patch.freq_hz,
+            Some(crate::pattern::midi_to_freq(60)),
+            "the step's own pitch still applies"
+        );
 
         reset_registry();
     }

@@ -9,11 +9,13 @@
 //! player on the music bus. The piano auditions the cursor track's patch;
 //! `Esc` toggles edit mode, where it writes notes (`Backspace` a rest, the
 //! backtick a tie) and every change is saved to the file at once. A file
-//! that isn't plain pattern data opens
-//! read-only with its reason; a link to a missing patch is drawn as an
-//! error.
+//! that isn't plain pattern data opens read-only with its reason; a link
+//! to a patch that doesn't load (missing, or not plain data) is drawn as an
+//! error. A linked patch saved in the patch editor, or edited by hand,
+//! reloads into the playing preview.
 
 mod geometry;
+mod patch_watch;
 
 use super::audition;
 use super::encoder;
@@ -26,13 +28,14 @@ use crate::audio_engine::{Bus, Event, PatchOpts, engine};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
+use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// How often the file list and the linked patches are re-checked, so files
-/// added or removed outside the tools window show up.
+/// How often the file list is re-checked, so pattern files added or
+/// removed outside the tools window show up.
 const RESCAN_SECS: f32 = 1.0;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
@@ -119,8 +122,8 @@ pub(super) struct State {
     playing: Option<PatternHandle>,
     can_play: bool,
     rescan_timer: f32,
-    /// The patch names (file stems) in `patches/`, to mark missing links.
-    patch_names: Vec<String>,
+    /// The patches the open pattern links, re-read when their files change.
+    patches: PatchWatch,
     toast: Option<String>,
 }
 
@@ -133,7 +136,7 @@ impl State {
         let patches_dir = project_dir.map(|d| d.join("patches"));
         let mut state = Self {
             names: dir.as_deref().map(file_names).unwrap_or_default(),
-            patch_names: patches_dir.as_deref().map(file_names).unwrap_or_default(),
+            patches: PatchWatch::default(),
             dir,
             patches_dir,
             active: 0,
@@ -292,9 +295,6 @@ impl State {
     }
 
     fn rescan(&mut self) {
-        if let Some(dir) = &self.patches_dir {
-            self.patch_names = file_names(dir);
-        }
         let Some(dir) = &self.dir else { return };
         let selected = self.selected_name().map(str::to_string);
         self.names = file_names(dir);
@@ -428,10 +428,35 @@ fn grid_volume(volume: Option<f32>) -> String {
 /// Advances the preview. Runs every frame, whichever tab shows, so a
 /// pattern keeps time while it plays.
 pub(super) fn tick(state: &mut State, dt: f32) {
+    reload_patches(state);
     let Some(p) = &state.playing else { return };
     let (_, ended) = crate::pattern_registry::advance(dt);
     if ended.contains(&p.id()) {
         state.playing = None;
+    }
+}
+
+/// Re-reads the linked patches whose files changed (a save in the patch
+/// editor, or a hand edit) and swaps them into the playing preview, so the
+/// next note sounds the new patch. A patch that stops loading keeps its
+/// last good sound while playing and is marked on its track headers.
+fn reload_patches(state: &mut State) {
+    let (Some(dir), Some(pattern)) = (&state.patches_dir, state.pattern()) else {
+        return;
+    };
+    let tracks: Vec<(String, String)> = pattern
+        .tracks
+        .iter()
+        .map(|t| (t.name.clone(), t.patch.clone()))
+        .collect();
+    let reloaded = state
+        .patches
+        .refresh(dir, tracks.iter().map(|(_, patch)| patch.as_str()));
+    let Some(handle) = state.playing else { return };
+    for (patch, opts) in reloaded {
+        for (track, _) in tracks.iter().filter(|(_, p)| *p == patch) {
+            crate::pattern_registry::set_track_patch(handle, track, opts);
+        }
     }
 }
 
@@ -813,8 +838,8 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             TRACK_HEADER_Y + 2.0,
             theme::TEXT,
         );
-        let missing = !state.patch_names.contains(&track.patch);
-        let (patch, color) = if missing {
+        let broken = state.patches.error(&track.patch).is_some();
+        let (patch, color) = if broken {
             (format!("!{}", track.patch), theme::DANGER)
         } else {
             (track.patch.clone(), theme::TEXT_DIM)
@@ -1114,6 +1139,91 @@ mod tests {
         assert_eq!(saved_mark(12), "saved 12s ago");
         assert_eq!(saved_mark(150), "saved 2m ago");
         assert_eq!(saved_mark(7300), "saved 2h ago");
+    }
+
+    /// A project with `patterns/song.lua` (one `lead` track) and its patch.
+    fn song_project(tag: &str) -> TempDir {
+        let dir = TempDir::new(tag);
+        std::fs::create_dir_all(dir.0.join("patterns")).unwrap();
+        std::fs::create_dir_all(dir.0.join("patches")).unwrap();
+        std::fs::write(
+            dir.0.join("patterns/song.lua"),
+            r#"return {
+  tracks = { lead = "C4, E4, G4, C5" },
+  opts = { bpm = 120, patches = { lead = require("patches.lead") } },
+}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.25 }").unwrap();
+        dir
+    }
+
+    fn playing_lead_volume(state: &State) -> Option<f32> {
+        let compiled = crate::pattern_registry::compiled(state.playing?)?;
+        compiled
+            .tracks
+            .iter()
+            .find(|t| t.name == "lead")?
+            .patch
+            .volume
+    }
+
+    #[test]
+    fn a_saved_patch_reloads_into_the_playing_pattern() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("reload");
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state, 0.1);
+        assert_eq!(playing_lead_volume(&state), Some(0.25));
+
+        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.5 }").unwrap();
+        tick(&mut state, 0.1);
+        assert!(state.playing.is_some(), "playback carries on");
+        assert_eq!(playing_lead_volume(&state), Some(0.5));
+        assert_eq!(state.patches.error("lead"), None);
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_patch_that_stops_loading_is_an_error_until_it_is_fixed() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("broken");
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state, 0.1);
+
+        let lead = dir.0.join("patches/lead.lua");
+        std::fs::remove_file(&lead).unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(state.patches.error("lead"), Some("missing"));
+        assert!(state.playing.is_some(), "playback carries on");
+        assert_eq!(
+            playing_lead_volume(&state),
+            Some(0.25),
+            "with the last good patch"
+        );
+
+        std::fs::write(&lead, "return { volume = 2 * 0.5 }").unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(
+            state.patches.error("lead"),
+            Some("read-only: `*` on line 1 isn't plain data")
+        );
+
+        std::fs::write(&lead, "return { volume = 0.75 }").unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(state.patches.error("lead"), None);
+        assert_eq!(playing_lead_volume(&state), Some(0.75));
+
+        state.stop();
+        crate::pattern_registry::stop_all();
     }
 
     #[test]

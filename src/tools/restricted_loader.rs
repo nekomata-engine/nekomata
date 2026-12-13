@@ -1,10 +1,11 @@
-//! The restricted file loader (ADR 0014): reads a patch or pattern file as
-//! plain [`Data`] without running it. A file is one `return { ... }` table
-//! constructor whose values are literals (numbers, strings, booleans),
-//! `synth.<CONST>`, `require("patches.<name>")`, or nested tables of the
-//! same; comments are allowed. Anything else (arithmetic, a local, a loop,
-//! a call) becomes a reason string, never a crash, so an editor opens the
-//! file read-only instead of flattening what the user wrote on save.
+//! The restricted file loader (ADR 0014): reads a plain-data Lua file
+//! without running it. A file is one `return { ... }` table constructor
+//! whose values are literals (numbers, strings, booleans) or nested tables
+//! of the same; comments are allowed. Patch and pattern files ([`read`])
+//! may also use `synth.<CONST>` and `require("patches.<name>")`; animation
+//! files ([`read_plain`]) may not. Anything else (arithmetic, a local, a
+//! loop, a call) becomes a reason string, never a crash, so an editor opens
+//! the file read-only instead of flattening what the user wrote on save.
 
 /// What a file returned, as plain data. A table keeps its entries in the
 /// order the file wrote them.
@@ -29,12 +30,33 @@ const KEYWORDS: [&str; 22] = [
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];
 
-/// Reads `text` as plain [`Data`]: the table the file returns, or why the
-/// file isn't plain data.
+/// What a file may use beyond literals and tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// Patch and pattern files: synth constants and patch links too.
+    Synth,
+    /// Literals and tables only.
+    Plain,
+}
+
+/// Reads a patch or pattern file's `text` as [`Data`]: the table the file
+/// returns, or why the file isn't plain data. Synth constants and
+/// `require("patches.<name>")` are allowed.
 pub(crate) fn read(text: &str) -> Result<Data, String> {
+    parse(text, Dialect::Synth)
+}
+
+/// Reads `text` as [`Data`] made of literals and tables only: no synth
+/// constants, no `require`. An animation file is read this way.
+pub(crate) fn read_plain(text: &str) -> Result<Data, String> {
+    parse(text, Dialect::Plain)
+}
+
+fn parse(text: &str, dialect: Dialect) -> Result<Data, String> {
     let mut p = Parser {
         toks: lex(text)?,
         at: 0,
+        dialect,
     };
     if p.tok() == &Tok::Eof {
         return Err("it returns nothing; a file must return a table".into());
@@ -96,6 +118,7 @@ struct Parser {
     /// Every token with its line; the last is [`Tok::Eof`].
     toks: Vec<(Tok, usize)>,
     at: usize,
+    dialect: Dialect,
 }
 
 impl Parser {
@@ -124,9 +147,12 @@ impl Parser {
         let (tok, line) = &self.toks[self.at];
         match tok {
             Tok::Eof => "it ends before its table does".into(),
-            Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => format!(
-                "it uses `{n}`; only synth constants and require(\"patches.<name>\") are allowed"
-            ),
+            Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => match self.dialect {
+                Dialect::Synth => format!(
+                    "it uses `{n}`; only synth constants and require(\"patches.<name>\") are allowed"
+                ),
+                Dialect::Plain => format!("it uses `{n}`; only plain data is allowed"),
+            },
             t => format!("`{}` on line {line} isn't plain data", t.text()),
         }
     }
@@ -147,7 +173,7 @@ impl Parser {
             }
             Tok::Str(s) => Data::Str(s),
             Tok::Name(n) if n == "true" || n == "false" => Data::Bool(n == "true"),
-            Tok::Name(n) if n == "synth" => {
+            Tok::Name(n) if n == "synth" && self.dialect == Dialect::Synth => {
                 self.bump();
                 self.expect('.')?;
                 let Tok::Name(key) = self.tok().clone() else {
@@ -157,7 +183,7 @@ impl Parser {
                     format!("it uses `synth.{key}`; only synth constants are allowed")
                 })?
             }
-            Tok::Name(n) if n == "require" => {
+            Tok::Name(n) if n == "require" && self.dialect == Dialect::Synth => {
                 self.bump();
                 let paren = self.tok() == &Tok::Sym('(');
                 if paren {
@@ -633,6 +659,40 @@ return {
                 ),
                 (Data::Str("g".into()), Data::PatchLink("lead".into())),
                 (Data::Str("h".into()), Data::Str("long".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn plain_data_has_no_synth_constants_or_require() {
+        assert_eq!(
+            read_plain("return { wave = synth.SQUARE }").unwrap_err(),
+            "it uses `synth`; only plain data is allowed"
+        );
+        assert_eq!(
+            read_plain(r#"return { bass = require("patches.bass") }"#).unwrap_err(),
+            "it uses `require`; only plain data is allowed"
+        );
+        assert_eq!(
+            read_plain("return { n = tonumber(\"1\") }").unwrap_err(),
+            "it uses `tonumber`; only plain data is allowed"
+        );
+    }
+
+    #[test]
+    fn plain_data_reads_literals_and_nested_tables() {
+        let data = read_plain("-- c\nreturn { a = { 1, 'x' }, b = true }").unwrap();
+        assert_eq!(
+            data,
+            Data::Table(vec![
+                (
+                    Data::Str("a".into()),
+                    Data::Table(vec![
+                        (Data::Int(1), Data::Int(1)),
+                        (Data::Int(2), Data::Str("x".into())),
+                    ])
+                ),
+                (Data::Str("b".into()), Data::Bool(true)),
             ])
         );
     }

@@ -954,7 +954,7 @@ pub(super) fn draw(
         }
         Some(Ok(_)) => {
             draw_band(d, font, state, texture);
-            draw_actions(d, font, state);
+            draw_actions(d, state);
             draw_rows(d, font, state, texture);
         }
     }
@@ -997,7 +997,7 @@ pub(super) fn draw(
 /// The whole-animation actions beside the transport: undo, revert, add an
 /// animation, reverse the selected animation, and set all its frames to
 /// N fps.
-fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+fn draw_actions(d: &mut RaylibDrawHandle, state: &mut State) {
     let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
         return;
     };
@@ -1009,24 +1009,19 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if !can_undo {
         d.gui_disable();
     }
-    if d.gui_button(Rectangle::new(ACTIONS_X, row(0.0), 60.0, ACTION_H), "Undo") {
+    let [undo, revert, add] = action_row(&[UNDO_W, REVERT_W]);
+    if d.gui_button(undo.at(row(0.0)), "Undo") {
         state.pending.push(Command::Undo);
     }
     d.gui_enable();
     if !is_changed {
         d.gui_disable();
     }
-    if d.gui_button(
-        Rectangle::new(ACTIONS_X + 66.0, row(0.0), 64.0, ACTION_H),
-        "Revert",
-    ) {
+    if d.gui_button(revert.at(row(0.0)), "Revert") {
         state.pending.push(Command::Revert);
     }
     d.gui_enable();
-    if d.gui_button(
-        Rectangle::new(ACTIONS_X + 136.0, row(0.0), ACTIONS_W - 136.0, ACTION_H),
-        "Add",
-    ) {
+    if d.gui_button(add.at(row(0.0)), "Add") {
         state.naming = Some(TextEntry::new(Naming::Add, ""));
     }
 
@@ -1041,31 +1036,57 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             animation: state.selected,
         });
     }
+    // An fps stepper, and the button that sets every frame of the selected
+    // animation to it: "all frames at N fps".
     let y = row(2.0);
-    if d.gui_button(Rectangle::new(ACTIONS_X, y, ACTION_H, ACTION_H), "-") {
+    let [minus, plus, all] = action_row(&[ACTION_H, ACTION_H]);
+    if d.gui_button(minus.at(y), "-") {
         state.fps = state.fps.saturating_sub(1).max(1);
     }
-    d.draw_text_ex(
-        font,
-        &format!("{} fps", state.fps),
-        Vector2::new(ACTIONS_X + ACTION_H + 6.0, y + (ACTION_H - SMALL) * 0.5),
-        SMALL,
-        0.0,
-        theme::TEXT,
-    );
-    if d.gui_button(Rectangle::new(ACTIONS_X + 90.0, y, ACTION_H, ACTION_H), "+") {
+    if d.gui_button(plus.at(y), "+") {
         state.fps = (state.fps + 1).min(MAX_FPS);
     }
-    if d.gui_button(
-        Rectangle::new(ACTIONS_X + 122.0, y, ACTIONS_W - 122.0, ACTION_H),
-        "All",
-    ) {
+    if d.gui_button(all.at(y), &all_fps_label(state.fps)) {
         state.pending.push(Command::SetFps {
             animation: state.selected,
             fps: state.fps,
         });
     }
     d.gui_enable();
+}
+
+const UNDO_W: f32 = 60.0;
+const REVERT_W: f32 = 80.0;
+const ACTION_GAP: f32 = 6.0;
+
+/// A button's span across the actions column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Span {
+    x: f32,
+    w: f32,
+}
+
+impl Span {
+    fn at(self, y: f32) -> Rectangle {
+        Rectangle::new(self.x, y, self.w, ACTION_H)
+    }
+}
+
+/// One row of the actions column: buttons of the given widths, left to
+/// right, and a last one taking what's left.
+fn action_row<const N: usize>(widths: &[f32]) -> [Span; N] {
+    let mut x = ACTIONS_X;
+    std::array::from_fn(|i| {
+        let w = widths.get(i).copied().unwrap_or(ACTIONS_X + ACTIONS_W - x);
+        let span = Span { x, w };
+        x += w + ACTION_GAP;
+        span
+    })
+}
+
+/// The "all frames at N fps" button's label.
+fn all_fps_label(fps: u32) -> String {
+    format!("All {fps} fps")
 }
 
 /// The animation-event text box over the block being edited. Enter sets
@@ -1652,6 +1673,29 @@ mod tests {
             cursor(&state, far_away),
             MouseCursor::MOUSE_CURSOR_RESIZE_EW
         );
+    }
+
+    #[test]
+    fn every_action_label_fits_its_button() {
+        let font = crate::font::bundled_for_measuring();
+        let fits = |label: &str, span: Span| {
+            let w = font.measure_text(label, SMALL, 0.0).x;
+            assert!(w <= span.w - 2.0, "{label} is {w} px in {} px", span.w);
+        };
+        let [undo, revert, add] = action_row(&[UNDO_W, REVERT_W]);
+        fits("Undo", undo);
+        fits("Revert", revert);
+        fits("Add", add);
+        let [minus, plus, all] = action_row(&[ACTION_H, ACTION_H]);
+        fits("-", minus);
+        fits("+", plus);
+        fits(&all_fps_label(MAX_FPS), all);
+    }
+
+    #[test]
+    fn an_action_row_ends_at_the_column_edge() {
+        let [_, _, last] = action_row(&[UNDO_W, REVERT_W]);
+        assert_eq!(last.x + last.w, ACTIONS_X + ACTIONS_W);
     }
 
     #[test]

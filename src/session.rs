@@ -5200,6 +5200,37 @@ mod tests {
         assert!(count > 0, "_init spawns the first batch of cats");
     }
 
+    /// catmark's benchmark ramp (pause menu) adds 1,000 cats every 3
+    /// seconds and stops once frames average twice the 60 Hz budget, the
+    /// same steps on both Lua VMs.
+    #[test]
+    fn catmark_ramp_steps_and_stops_on_this_lua_vm() {
+        let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
+        let vfs = project(&[("main.lua", &main)]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let (start, after_step, still_on, after_stop, stopped): (i64, i64, bool, i64, bool) = game
+            .lua
+            .load(
+                "print = function() end
+                 local start = State.count
+                 State.ramp = true
+                 State.ramp_timer = 3
+                 for _ = 1, 181 do _update(1/60) end
+                 local after_step, still_on = State.count, State.ramp
+                 State.frame_ms = 50
+                 State.ramp_timer = 0
+                 _update(0)
+                 return start, after_step, still_on, State.count, State.ramp",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(after_step, start + 1000, "one step after 3 seconds");
+        assert!(still_on);
+        assert_eq!(after_stop, after_step, "no cats added once frames are over");
+        assert!(!stopped, "the ramp ends itself");
+    }
+
     /// The luajit example lists the portable standard library as on-screen
     /// checks (examples/luajit/checks.lua); every one has to pass on
     /// whichever Lua VM this build links, in dev, where live reload counts.

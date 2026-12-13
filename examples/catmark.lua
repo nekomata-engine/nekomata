@@ -11,10 +11,15 @@
 --   btn3 (L / pad-Y) switch between plain and batched drawing
 --   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
 --                    time (dev mode only: `just example catmark`)
+--   pause menu       "Benchmark ramp": add 1,000 cats every 3 seconds,
+--                    printing each new count to the log, until frames
+--                    average twice the 60 Hz budget; pick it again to stop
 --
 -- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
 -- and `just catmark luajit` on nekomata-jit: release builds with the
--- verbose per-second frame stats described below.
+-- verbose per-second frame stats described below. Start the benchmark
+-- ramp from the pause menu, and read each "[catmark] N cats" line
+-- against the stats lines that follow it.
 --
 -- Baseline, 2026-12-08, release builds, 60 Hz budget (16.7 ms), with
 -- the generated per-binding argument validators (#60).
@@ -62,6 +67,10 @@ local SPAWN_Y = 16
 local SPAWNER_SPEED = 240 -- px/s, dpad slide rate
 local BATCH_SIZE = 500
 local BTN_COOLDOWN = 0.13 -- seconds between spawn ticks while held
+-- Benchmark ramp: the stepped method the baselines below were taken with.
+local RAMP_STEP = 1000 -- cats per step, a whole number of batches
+local RAMP_INTERVAL = 3 -- seconds per step
+local RAMP_STOP_MS = 2000 / 60 -- smoothed frame time that ends the ramp
 -- Weight of the newest frame in the on-screen frame-time average. It
 -- reads _update's dt, which the engine caps at 0.1 s, so the readout
 -- tops out at 100 ms however slow a frame really is.
@@ -97,6 +106,38 @@ local function despawn_batch()
   State.count = n
 end
 
+local function mode_name()
+  return State.batched and "batched" or "plain"
+end
+
+local function toggle_ramp()
+  State.ramp = not State.ramp
+  State.ramp_timer = RAMP_INTERVAL
+  if State.ramp then
+    print(string.format("[catmark] ramp on %s: +%d cats every %ds from %d cats",
+      _VERSION, RAMP_STEP, RAMP_INTERVAL, State.count))
+  else
+    print(string.format("[catmark] ramp off at %d cats", State.count))
+  end
+end
+
+-- One step of the benchmark ramp, every RAMP_INTERVAL seconds.
+local function step_ramp(dt)
+  State.ramp_timer = State.ramp_timer - dt
+  if State.ramp_timer > 0 then return end
+  State.ramp_timer = RAMP_INTERVAL
+  if State.frame_ms > RAMP_STOP_MS then
+    State.ramp = false
+    print(string.format("[catmark] ramp done at %d cats %s (%.1f ms/frame)",
+      State.count, mode_name(), State.frame_ms))
+    return
+  end
+  for _ = 1, RAMP_STEP / BATCH_SIZE do
+    spawn_batch()
+  end
+  print(string.format("[catmark] %d cats %s", State.count, mode_name()))
+end
+
 function _config()
   return {
     name = "catmark",
@@ -116,8 +157,11 @@ function _init()
     batched = false,
     -- Batched mode's positions {x1, y1, x2, y2, ...}, reused every frame.
     positions = {},
+    ramp = false,
+    ramp_timer = 0,
   }
   spawn_batch()
+  neko.menu_item("Benchmark ramp", toggle_ramp)
 end
 
 function _update(dt)
@@ -132,6 +176,7 @@ function _update(dt)
   end
 
   if input.pressed(input.BTN3) then State.batched = not State.batched end
+  if State.ramp then step_ramp(dt) end
 
   -- Spawn / despawn while held, throttled by cooldown.
   if State.cooldown > 0 then
@@ -224,7 +269,7 @@ function _draw(_)
   gfx.line(sx, SPAWN_Y - 5, sx, SPAWN_Y + 5, gfx.COLOR_WHITE)
 
   -- The overlay is dev-only, so the count stays on screen for release runs.
-  local label = "Cats: " .. State.count .. (State.batched and " batched" or " plain")
-  gfx.rect_fill(0, neko.GAME_H - 14, 140, 14, gfx.COLOR_WHITE)
+  local label = "Cats: " .. State.count .. " " .. mode_name() .. (State.ramp and " ramp" or "")
+  gfx.rect_fill(0, neko.GAME_H - 14, 160, 14, gfx.COLOR_WHITE)
   gfx.text(label, 4, neko.GAME_H - 12, gfx.COLOR_BLACK)
 end

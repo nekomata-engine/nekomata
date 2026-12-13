@@ -1,0 +1,275 @@
+//! Renaming a patch file. The one cross-file operation of the patch editor
+//! (ADR 0014): every pattern file under `patterns/` that links the old name
+//! through `require("patches.<old>")` is rewritten to the new name.
+
+/// `text` with every `require` link to patch `old` pointed at `new`, or
+/// `None` when it has no such link (the file is then left untouched).
+pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find("require") {
+        let after = &rest[at + "require".len()..];
+        let starts_word = !rest[..at].chars().next_back().is_some_and(is_ident_char);
+        match link_name_span(after, old).filter(|_| starts_word) {
+            Some((name_at, name_len)) => {
+                let split = at + "require".len() + name_at;
+                out.push_str(&rest[..split]);
+                out.push_str(new);
+                rest = &rest[split + name_len..];
+                changed = true;
+            }
+            None => {
+                out.push_str(&rest[..at + "require".len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// After the word `require`: where the name `old` sits in a
+/// `("patches.<old>")`, `('patches.<old>')`, `"patches.<old>"` or
+/// `'patches.<old>'` argument, as (offset, length). `None` when the
+/// argument links some other module.
+fn link_name_span(after: &str, old: &str) -> Option<(usize, usize)> {
+    let trimmed = after.trim_start();
+    let mut at = after.len() - trimmed.len();
+    let mut arg = trimmed;
+    if let Some(inner) = arg.strip_prefix('(') {
+        let inner_trimmed = inner.trim_start();
+        at += 1 + inner.len() - inner_trimmed.len();
+        arg = inner_trimmed;
+    }
+    let quote = arg.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let name = arg[1..].strip_prefix("patches.")?.strip_prefix(old)?;
+    name.starts_with(quote)
+        .then_some((at + 1 + "patches.".len(), old.len()))
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+use super::restricted_loader::is_patch_name;
+use std::path::Path;
+
+/// What a rename changed.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Renamed {
+    /// The pattern files (stems) whose links were rewritten, sorted.
+    pub patterns: Vec<String>,
+}
+
+/// Renames `patches/<old>.lua` to `patches/<new>.lua` under `project_dir`
+/// and rewrites the links in `patterns/*.lua`. Refuses, changing nothing,
+/// when `new` isn't a valid patch name or a patch file already has it.
+pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
+    if !is_patch_name(new) {
+        return Err(format!(
+            "\"{new}\" isn't a patch name: use letters, digits, _ and -"
+        ));
+    }
+    if new == old {
+        return Err(format!("the patch is already named {old}"));
+    }
+    let patches = project_dir.join("patches");
+    let from = patches.join(format!("{old}.lua"));
+    let to = patches.join(format!("{new}.lua"));
+    // Case-insensitive, so the check holds on macOS and Windows file
+    // systems too; changing only the case of the patch's own name is fine.
+    if lua_files(&patches)
+        .iter()
+        .any(|(stem, _)| stem != old && stem.eq_ignore_ascii_case(new))
+    {
+        return Err(format!("a patch named {new} already exists"));
+    }
+
+    // Work out every rewrite before touching anything, so an unreadable
+    // pattern file stops the rename before the patch file moves.
+    let mut rewrites = Vec::new();
+    for (stem, path) in lua_files(&project_dir.join("patterns")) {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("can't read pattern {stem}: {e}"))?;
+        if let Some(text) = rewrite_links(&text, old, new) {
+            rewrites.push((stem, path, text));
+        }
+    }
+
+    std::fs::rename(&from, &to).map_err(|e| format!("can't rename {old}: {e}"))?;
+    let mut renamed = Renamed {
+        patterns: Vec::new(),
+    };
+    for (stem, path, text) in rewrites {
+        std::fs::write(&path, text)
+            .map_err(|e| format!("renamed {old} to {new}, but can't update pattern {stem}: {e}"))?;
+        renamed.patterns.push(stem);
+    }
+    Ok(renamed)
+}
+
+/// Every `*.lua` file in `dir` as (stem, path), sorted by stem. A missing
+/// folder has none.
+fn lua_files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lua"))
+        .filter_map(|p| {
+            let stem = p.file_stem()?.to_str()?.to_string();
+            Some((stem, p))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A throwaway project folder, removed on drop.
+    struct Project(PathBuf);
+
+    impl Project {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("nekomata-rename-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("patches")).unwrap();
+            std::fs::create_dir_all(dir.join("patterns")).unwrap();
+            Self(dir)
+        }
+        fn write(&self, rel: &str, text: &str) {
+            std::fs::write(self.0.join(rel), text).unwrap();
+        }
+        fn read(&self, rel: &str) -> Option<String> {
+            std::fs::read_to_string(self.0.join(rel)).ok()
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const BASS: &str = "return { wave = synth.SAW }\n";
+    const LINKS_BASS: &str = "return { patches = { b = require(\"patches.bass\") } }\n";
+    const LINKS_LEAD: &str = "return { patches = { l = require(\"patches.lead\") } }\n";
+
+    #[test]
+    fn rename_moves_the_patch_file_and_rewrites_the_linking_patterns() {
+        let p = Project::new("moves");
+        p.write("patches/bass.lua", BASS);
+        p.write("patterns/verse.lua", LINKS_BASS);
+        p.write("patterns/intro.lua", LINKS_LEAD);
+
+        let renamed = rename(&p.0, "bass", "sub").unwrap();
+
+        assert_eq!(renamed.patterns, ["verse"]);
+        assert_eq!(p.read("patches/bass.lua"), None);
+        assert_eq!(p.read("patches/sub.lua").as_deref(), Some(BASS));
+        assert_eq!(
+            p.read("patterns/verse.lua").as_deref(),
+            Some("return { patches = { b = require(\"patches.sub\") } }\n")
+        );
+        assert_eq!(p.read("patterns/intro.lua").as_deref(), Some(LINKS_LEAD));
+    }
+
+    #[test]
+    fn a_name_another_patch_has_is_refused_and_nothing_changes() {
+        let p = Project::new("clash");
+        p.write("patches/bass.lua", BASS);
+        p.write("patches/lead.lua", "return {}\n");
+        p.write("patterns/verse.lua", LINKS_BASS);
+
+        assert_eq!(
+            rename(&p.0, "bass", "lead"),
+            Err("a patch named lead already exists".into())
+        );
+        assert_eq!(p.read("patches/bass.lua").as_deref(), Some(BASS));
+        assert_eq!(p.read("patches/lead.lua").as_deref(), Some("return {}\n"));
+        assert_eq!(p.read("patterns/verse.lua").as_deref(), Some(LINKS_BASS));
+    }
+
+    #[test]
+    fn a_name_require_cant_link_is_refused() {
+        let p = Project::new("invalid");
+        p.write("patches/bass.lua", BASS);
+        for bad in ["", "low.bass", "low bass", "low/bass"] {
+            assert_eq!(
+                rename(&p.0, "bass", bad),
+                Err(format!(
+                    "\"{bad}\" isn't a patch name: use letters, digits, _ and -"
+                ))
+            );
+        }
+        assert_eq!(
+            rename(&p.0, "bass", "bass"),
+            Err("the patch is already named bass".into())
+        );
+        assert_eq!(p.read("patches/bass.lua").as_deref(), Some(BASS));
+    }
+
+    #[test]
+    fn a_link_to_the_old_name_is_rewritten() {
+        assert_eq!(
+            rewrite_links(
+                r#"return { patches = { bass = require("patches.bass") } }"#,
+                "bass",
+                "low_bass"
+            )
+            .as_deref(),
+            Some(r#"return { patches = { bass = require("patches.low_bass") } }"#)
+        );
+    }
+
+    #[test]
+    fn only_the_links_to_the_renamed_patch_are_rewritten_across_pattern_files() {
+        let files = [
+            // Two tracks on the renamed patch, in every call form, beside
+            // names that merely start with it.
+            concat!(
+                "return {\n",
+                "  patches = {\n",
+                "    a = require(\"patches.bass\"),\n",
+                "    b = require 'patches.bass',\n",
+                "    c = require ( 'patches.bass' ),\n",
+                "    d = require(\"patches.bassline\"),\n",
+                "    e = require(\"patches.bass_2\"),\n",
+                "  },\n",
+                "}\n",
+            ),
+            // Links only other patches.
+            "return { patches = { lead = require(\"patches.lead\") } }\n",
+            // Mentions the name, but not as a link.
+            "-- uses \"patches.bass\" later\nreturn { name = \"patches.bass\", x = myrequire(\"patches.bass\") }\n",
+        ];
+        let rewritten: Vec<Option<String>> = files
+            .iter()
+            .map(|t| rewrite_links(t, "bass", "sub"))
+            .collect();
+        assert_eq!(
+            rewritten[0].as_deref(),
+            Some(concat!(
+                "return {\n",
+                "  patches = {\n",
+                "    a = require(\"patches.sub\"),\n",
+                "    b = require 'patches.sub',\n",
+                "    c = require ( 'patches.sub' ),\n",
+                "    d = require(\"patches.bassline\"),\n",
+                "    e = require(\"patches.bass_2\"),\n",
+                "  },\n",
+                "}\n",
+            ))
+        );
+        assert_eq!(rewritten[1], None);
+        assert_eq!(rewritten[2], None);
+    }
+}

@@ -7,6 +7,7 @@ mod audition;
 mod color_palette;
 mod jukebox;
 mod patch_doc;
+mod patch_rename;
 mod patches;
 mod restricted_loader;
 mod save_inspector;

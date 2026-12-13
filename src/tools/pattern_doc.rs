@@ -431,13 +431,7 @@ const TOKENS_PER_LINE: usize = 4;
 /// A track name as a table key: bare when it's a Lua name, else
 /// `["..."]`.
 fn key(name: &str) -> String {
-    let mut chars = name.chars();
-    let lua_name = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !restricted_loader::KEYWORDS.contains(&name);
-    if lua_name {
+    if restricted_loader::is_lua_name(name) {
         name.to_string()
     } else {
         format!("[{}]", lua_string(name))
@@ -507,14 +501,13 @@ pub(crate) fn save(pattern: &Pattern) -> String {
 /// [`Command::Begin`] and [`Command::End`]; any other command is a gesture
 /// on its own. Undo takes back one gesture.
 ///
-/// Edits (notes, insert and delete, step volume, tracks, options, patch
-/// links) join this enum as variants, applied by [`apply`].
+/// Edits (notes, insert and delete, step volume, tracks, options) are
+/// applied by [`apply`]; [`Command::RewritePatchLink`] follows a patch rename.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (a key or mouse press).
     Begin,
     /// The gesture ends (the release).
-    #[allow(dead_code)] // sent by the editing gestures to come
     End,
     /// Takes back the last gesture.
     Undo,
@@ -597,13 +590,7 @@ pub(crate) fn new_pattern() -> Pattern {
 /// Why `name` can't be the name of track `track`, or `None` when it can.
 /// A track name is a lowercase Lua name no other track has.
 pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    let lua_name = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && !restricted_loader::KEYWORDS.contains(&name);
-    if !lua_name {
+    if !restricted_loader::is_lua_name(name) || name.chars().any(|c| c.is_ascii_uppercase()) {
         return Some(format!(
             "\"{name}\" isn't a track name: use lowercase letters, digits and _"
         ));

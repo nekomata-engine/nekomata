@@ -234,6 +234,26 @@ pub(crate) fn save(file: &AnimFile) -> String {
     out
 }
 
+/// What a new animation file starts with: one empty looping `idle`.
+pub(crate) fn new_file() -> AnimFile {
+    AnimFile {
+        animations: vec![Named {
+            name: "idle".into(),
+            animation: Animation {
+                mode: Mode::Loop,
+                frames: Vec::new(),
+            },
+        }],
+    }
+}
+
+/// The name (file stem) for a new animation file: the lowest-numbered
+/// `anim_<n>` no name in `existing` takes, ignoring case as some file
+/// systems do.
+pub(crate) fn new_file_name(existing: &[String]) -> String {
+    super::patch_presets::new_patch_name("anim", existing)
+}
+
 /// `s` as a double-quoted Lua string the restricted loader reads back.
 fn lua_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -309,6 +329,24 @@ pub(crate) enum Command {
     Reverse {
         animation: usize,
     },
+    /// Adds an empty looping animation called `name` at the end.
+    AddAnimation {
+        name: String,
+    },
+    /// Gives animation `animation` a new name.
+    RenameAnimation {
+        animation: usize,
+        name: String,
+    },
+    /// Inserts a copy of animation `animation` right after it, named
+    /// `<name>_copy`, or `<name>_copy_<n>` with the lowest free `n` from 2.
+    DuplicateAnimation {
+        animation: usize,
+    },
+    /// Removes animation `animation`. Refused for a file's last one.
+    DeleteAnimation {
+        animation: usize,
+    },
     /// Takes back the last gesture.
     Undo,
     /// Back to the file as it was when opened.
@@ -364,7 +402,49 @@ impl Document {
     }
 }
 
-/// The document after `command`.
+/// Why `command` can't be applied to `doc`, or `None` when it can. A
+/// refused command changes nothing.
+pub(crate) fn refusal(doc: &Document, command: &Command) -> Option<String> {
+    match command {
+        Command::AddAnimation { name } => name_refusal(&doc.file, name, None),
+        Command::RenameAnimation { animation, name } => {
+            name_refusal(&doc.file, name, Some(*animation))
+        }
+        Command::DeleteAnimation { animation }
+            if doc.file.animations.len() == 1 && *animation == 0 =>
+        {
+            Some("a file keeps at least one animation".into())
+        }
+        _ => None,
+    }
+}
+
+/// Why `name` can't name an animation in `file`, ignoring animation
+/// `renaming` (the one being renamed) when checking for duplicates.
+fn name_refusal(file: &AnimFile, name: &str, renaming: Option<usize>) -> Option<String> {
+    if name.is_empty() {
+        Some("an animation needs a name".into())
+    } else if KEYWORDS.contains(&name) {
+        Some(format!("`{name}` is a Lua keyword"))
+    } else if !is_animation_name(name) {
+        Some(format!(
+            "`{name}` isn't a snake_case Lua name (lowercase letters, digits and _, \
+             not starting with a digit)"
+        ))
+    } else if file
+        .animations
+        .iter()
+        .enumerate()
+        .any(|(i, n)| n.name == name && Some(i) != renaming)
+    {
+        Some(format!("there's already an animation called `{name}`"))
+    } else {
+        None
+    }
+}
+
+/// The document after `command`. A command [`refusal`] refuses changes
+/// nothing.
 pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     match command {
         Command::Begin => {
@@ -378,6 +458,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 doc.file = before;
             }
         }
+        edit if refusal(&doc, &edit).is_some() => {}
         edit => {
             let own_gesture = doc.gesture.is_none();
             if own_gesture {
@@ -398,6 +479,16 @@ fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<Frame>> {
         .animations
         .get_mut(animation)
         .map(|named| &mut named.animation.frames)
+}
+
+/// The name a copy of animation `name` gets: `<name>_copy`, or
+/// `<name>_copy_<n>` with the lowest `n` from 2 no animation in `file` has.
+fn copy_name(file: &AnimFile, name: &str) -> String {
+    let taken = |candidate: &str| file.animations.iter().any(|n| n.name == candidate);
+    std::iter::once(format!("{name}_copy"))
+        .chain((2..).map(|n| format!("{name}_copy_{n}")))
+        .find(|candidate| !taken(candidate))
+        .expect("some number is free")
 }
 
 /// Applies an edit inside the open gesture.
@@ -478,6 +569,34 @@ fn change(doc: &mut Document, edit: Command) {
         Command::Reverse { animation } => {
             if let Some(frames) = frames_mut(doc, animation) {
                 frames.reverse();
+            }
+        }
+        Command::AddAnimation { name } => doc.file.animations.push(Named {
+            name,
+            animation: Animation {
+                mode: Mode::Loop,
+                frames: Vec::new(),
+            },
+        }),
+        Command::RenameAnimation { animation, name } => {
+            if let Some(named) = doc.file.animations.get_mut(animation) {
+                named.name = name;
+            }
+        }
+        Command::DuplicateAnimation { animation } => {
+            let Some(original) = doc.file.animations.get(animation) else {
+                return;
+            };
+            let name = copy_name(&doc.file, &original.name);
+            let copy = Named {
+                name,
+                animation: original.animation.clone(),
+            };
+            doc.file.animations.insert(animation + 1, copy);
+        }
+        Command::DeleteAnimation { animation } => {
+            if animation < doc.file.animations.len() {
+                doc.file.animations.remove(animation);
             }
         }
         Command::Revert => doc.file = doc.opened.clone(),
@@ -970,6 +1089,158 @@ return {
     fn the_example_animation_file_opens_for_editing() {
         let text = include_str!("../../examples/animation/animations/cat.lua");
         assert!(!load(text).unwrap().animations.is_empty());
+    }
+
+    #[test]
+    fn add_animation_appends_an_empty_looping_animation() {
+        let saved = edit(
+            PLAYER_FILE,
+            &[Command::AddAnimation {
+                name: "idle".into(),
+            }],
+        );
+        assert_eq!(
+            saved,
+            PLAYER_FILE.replace(
+                "  },\n}\n",
+                "  },\n  idle = {\n    mode = \"loop\",\n    frames = {},\n  },\n}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_name_that_isnt_a_free_snake_case_lua_name_is_refused_with_a_reason() {
+        let doc = Document::new(load(PLAYER_FILE).unwrap());
+        let add = |name: &str| Command::AddAnimation { name: name.into() };
+        let cases = [
+            ("", "an animation needs a name"),
+            (
+                "Walk Left",
+                "`Walk Left` isn't a snake_case Lua name (lowercase letters, digits and _, \
+                 not starting with a digit)",
+            ),
+            (
+                "2nd",
+                "`2nd` isn't a snake_case Lua name (lowercase letters, digits and _, \
+                 not starting with a digit)",
+            ),
+            ("repeat", "`repeat` is a Lua keyword"),
+            ("attack", "there's already an animation called `attack`"),
+        ];
+        for (name, reason) in cases {
+            let command = add(name);
+            assert_eq!(refusal(&doc, &command).as_deref(), Some(reason), "{name}");
+            let after = apply(doc.clone(), command);
+            assert!(!after.is_changed() && !after.can_undo(), "{name}");
+        }
+        assert_eq!(refusal(&doc, &add("run_2")), None);
+    }
+
+    #[test]
+    fn rename_animation_renames_it_in_place_and_checks_the_new_name() {
+        let rename = |animation, name: &str| Command::RenameAnimation {
+            animation,
+            name: name.into(),
+        };
+        assert_eq!(
+            edit(PLAYER_FILE, &[rename(0, "run")]),
+            PLAYER_FILE.replace("  walk = {", "  run = {")
+        );
+        let doc = Document::new(load(PLAYER_FILE).unwrap());
+        assert_eq!(
+            refusal(&doc, &rename(0, "attack")).as_deref(),
+            Some("there's already an animation called `attack`")
+        );
+        assert_eq!(
+            refusal(&doc, &rename(1, "for")).as_deref(),
+            Some("`for` is a Lua keyword")
+        );
+        // Keeping its own name isn't a duplicate; it just changes nothing.
+        assert_eq!(refusal(&doc, &rename(0, "walk")), None);
+        assert!(!apply(doc, rename(0, "walk")).can_undo());
+    }
+
+    #[test]
+    fn duplicate_animation_inserts_a_copy_after_it_under_a_free_copy_name() {
+        let dup = |animation| Command::DuplicateAnimation { animation };
+        let walk = "  walk = {\n    mode = \"loop\",\n    frames = {\n".to_string() + WALK + "    },\n  },\n";
+        let copy = walk.replace("  walk = {", "  walk_copy = {");
+        assert_eq!(
+            edit(PLAYER_FILE, &[dup(0)]),
+            PLAYER_FILE.replace(&walk, &(walk.clone() + &copy))
+        );
+        // `walk_copy` is taken, so the next copy is `walk_copy_2`.
+        let twice = edit(PLAYER_FILE, &[dup(0), dup(0)]);
+        let names: Vec<String> = load(&twice)
+            .unwrap()
+            .animations
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names, ["walk", "walk_copy_2", "walk_copy", "attack"]);
+        assert_eq!(edit(PLAYER_FILE, &[dup(9)]), PLAYER_FILE);
+    }
+
+    #[test]
+    fn delete_animation_removes_it_but_never_the_last_one() {
+        let delete = |animation| Command::DeleteAnimation { animation };
+        let only_attack = edit(PLAYER_FILE, &[delete(0)]);
+        assert_eq!(
+            load(&only_attack).unwrap().animations[0].name,
+            "attack"
+        );
+        assert_eq!(load(&only_attack).unwrap().animations.len(), 1);
+        assert_eq!(edit(PLAYER_FILE, &[delete(9)]), PLAYER_FILE);
+
+        let doc = document(PLAYER_FILE, &[delete(0)]);
+        assert_eq!(
+            refusal(&doc, &delete(0)).as_deref(),
+            Some("a file keeps at least one animation")
+        );
+        assert_eq!(save(apply(doc, delete(0)).file()), only_attack);
+    }
+
+    #[test]
+    fn each_animation_command_undoes_in_one_step() {
+        let commands = [
+            Command::AddAnimation {
+                name: "idle".into(),
+            },
+            Command::RenameAnimation {
+                animation: 1,
+                name: "punch".into(),
+            },
+            Command::DuplicateAnimation { animation: 0 },
+            Command::DeleteAnimation { animation: 0 },
+        ];
+        for command in commands {
+            let doc = document(PLAYER_FILE, &[command.clone(), Command::Undo]);
+            assert_eq!(save(doc.file()), PLAYER_FILE, "{command:?}");
+            assert!(!doc.can_undo(), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_animation_file_holds_one_empty_animation() {
+        let expected = "\
+-- Animation file written by the nekomata animation editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  idle = {
+    mode = \"loop\",
+    frames = {},
+  },
+}
+";
+        assert_eq!(save(&new_file()), expected);
+    }
+
+    #[test]
+    fn a_new_animation_file_takes_the_next_free_name() {
+        let names = |ns: &[&str]| ns.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(new_file_name(&[]), "anim_1");
+        assert_eq!(new_file_name(&names(&["anim_1", "cat"])), "anim_2");
+        assert_eq!(new_file_name(&names(&["Anim_1", "anim_3"])), "anim_2");
     }
 
     #[test]

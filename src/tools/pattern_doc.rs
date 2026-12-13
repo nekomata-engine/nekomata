@@ -505,13 +505,19 @@ pub(crate) fn save(pattern: &Pattern) -> String {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (a key or mouse press).
-    #[allow(dead_code)] // sent by the editing gestures to come
     Begin,
     /// The gesture ends (the release).
     #[allow(dead_code)] // sent by the editing gestures to come
     End,
     /// Takes back the last gesture.
     Undo,
+    /// Writes `step` at `row` of track `track` (a note, a rest or a tie).
+    /// A cell outside the tracks changes nothing.
+    Set {
+        track: usize,
+        row: usize,
+        step: Step,
+    },
 }
 
 /// A pattern being edited: the [`Pattern`] plus its undo history. Editor
@@ -566,8 +572,41 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 doc.pattern = before;
             }
         }
+        edit => {
+            let own_gesture = doc.gesture.is_none();
+            if own_gesture {
+                doc = apply(doc, Command::Begin);
+            }
+            change(&mut doc.pattern, edit);
+            if own_gesture {
+                doc.end_gesture();
+            }
+        }
     }
     doc
+}
+
+/// Applies an edit inside the open gesture.
+fn change(pattern: &mut Pattern, edit: Command) {
+    match edit {
+        Command::Set { track, row, step } => {
+            let Some(cell) = pattern
+                .tracks
+                .get_mut(track)
+                .and_then(|t| t.steps.get_mut(row))
+            else {
+                return;
+            };
+            if *cell == step {
+                return;
+            }
+            *cell = step;
+        }
+        Command::Begin | Command::End | Command::Undo => unreachable!("not an edit"),
+    }
+    // Step strings can't hold step volumes, so an edited pattern is written
+    // as token arrays.
+    pattern.form = Form::Tokens;
 }
 
 #[cfg(test)]
@@ -909,6 +948,145 @@ return {
     #[test]
     fn undo_with_nothing_to_undo_changes_nothing() {
         assert_eq!(edit(TOKENS_FILE, &[Command::Undo]), TOKENS_FILE);
+    }
+
+    fn set(track: usize, row: usize, step: Step) -> Command {
+        Command::Set { track, row, step }
+    }
+
+    #[test]
+    fn setting_a_note_writes_it_with_its_step_volume() {
+        let note = Step::Note {
+            midi: 61,
+            volume: Some(1.0),
+        };
+        let expected = TOKENS_FILE.replace(
+            r#""A1", "-", "-""#,
+            r#""A1", { note = "C#4", volume = 1 }, "-""#,
+        );
+        assert_eq!(edit(TOKENS_FILE, &[set(1, 1, note)]), expected);
+    }
+
+    /// `STRINGS_FILE` as token arrays, with `lead`'s and `bass`'s first
+    /// line given.
+    fn strings_as_tokens(lead: &str, bass: &str) -> String {
+        format!(
+            r#"-- Pattern file written by the nekomata pattern editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {{
+  tracks = {{
+    lead = {{
+      {lead},
+      "G#4", "-", "-", "-",
+    }},
+    bass = {{
+      {bass},
+    }},
+  }},
+  opts = {{
+    bpm = 132,
+    steps_per_beat = 4,
+    loop = true,
+    patches = {{
+      lead = require("patches.lead"),
+      bass = require("patches.bass"),
+    }},
+  }},
+}}
+"#
+        )
+    }
+
+    #[test]
+    fn setting_a_rest_writes_every_track_as_a_token_array() {
+        assert_eq!(
+            edit(STRINGS_FILE, &[set(0, 2, Step::Rest)]),
+            strings_as_tokens(r#""C4", "-", "-", "&""#, r#""C2", "&", "-", "C2""#)
+        );
+    }
+
+    #[test]
+    fn setting_a_tie_writes_it_as_an_ampersand() {
+        assert_eq!(
+            edit(STRINGS_FILE, &[set(1, 2, Step::Tie)]),
+            strings_as_tokens(r#""C4", "-", "E4", "&""#, r#""C2", "&", "&", "C2""#)
+        );
+    }
+
+    #[test]
+    fn setting_a_step_to_what_it_already_is_or_outside_the_tracks_changes_nothing() {
+        assert_eq!(edit(STRINGS_FILE, &[set(0, 1, Step::Rest)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set(0, 8, Step::Rest)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set(2, 0, Step::Rest)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn one_undo_takes_back_one_gesture() {
+        let c5 = Step::Note {
+            midi: 72,
+            volume: Some(1.0),
+        };
+        // Two single-command gestures: one undo leaves the first.
+        let once = edit(TOKENS_FILE, &[set(1, 1, Step::Tie)]);
+        assert_eq!(
+            edit(
+                TOKENS_FILE,
+                &[set(1, 1, Step::Tie), set(1, 2, c5), Command::Undo]
+            ),
+            once
+        );
+        // A gesture of two sets: one undo takes both back.
+        assert_eq!(
+            edit(
+                TOKENS_FILE,
+                &[
+                    Command::Begin,
+                    set(1, 1, Step::Tie),
+                    set(1, 2, c5),
+                    Command::End,
+                    Command::Undo
+                ]
+            ),
+            TOKENS_FILE
+        );
+        // Undo back to an untouched step-string file writes it as before.
+        assert_eq!(
+            edit(STRINGS_FILE, &[set(0, 2, Step::Rest), Command::Undo]),
+            STRINGS_FILE
+        );
+    }
+
+    #[test]
+    fn edited_text_still_compiles_through_pattern_compile() {
+        let stubs = [
+            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
+            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+        ];
+        let mut doc = Document::new(load(STRINGS_FILE).unwrap());
+        for c in [
+            set(
+                0,
+                0,
+                Step::Note {
+                    midi: 64,
+                    volume: Some(0.5),
+                },
+            ),
+            set(0, 1, Step::Tie),
+            set(1, 0, Step::Rest),
+        ] {
+            doc = apply(doc, c);
+        }
+        let engine = compile_in_engine(&save(doc.pattern()), &stubs);
+        for track in &doc.pattern().tracks {
+            let compiled = engine.tracks.iter().find(|t| t.name == track.name).unwrap();
+            assert_eq!(compiled.steps, track.engine_steps(), "{}", track.name);
+        }
+        let lead = engine.tracks.iter().find(|t| t.name == "lead").unwrap();
+        assert!(matches!(
+            lead.steps[..2],
+            [crate::pattern::Step::Pitch(_, p), crate::pattern::Step::Tie] if p.volume == Some(0.5)
+        ));
     }
 
     #[test]

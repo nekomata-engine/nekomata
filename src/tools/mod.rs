@@ -242,8 +242,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
+        // The Patterns tab takes Escape for its edit mode.
         let typing = state.active == Tool::Patches && state.patches.is_typing();
-        rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
+        let quits = !typing && state.active != Tool::Patterns;
+        rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame. The Patches tab keeps the number

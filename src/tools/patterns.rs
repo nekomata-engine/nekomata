@@ -6,16 +6,21 @@
 //! track and its linked patch, and the Step panel for the cursor's step.
 //! Arrows and clicks move the cursor. Space plays the pattern from the top
 //! and stops it, Shift+Space plays from the cursor row, through the pattern
-//! player on the music bus. A file that isn't plain pattern data opens
+//! player on the music bus. The piano auditions the cursor track's patch;
+//! `Esc` toggles edit mode, where it writes notes (`Backspace` a rest, the
+//! backtick a tie) and every change is saved to the file at once. A file
+//! that isn't plain pattern data opens
 //! read-only with its reason; a link to a missing patch is drawn as an
 //! error.
 
 mod geometry;
 
+use super::audition;
 use super::encoder;
 use super::patch_doc::{self, ReadOnly};
 use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, Step};
+use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::audio_engine::{Bus, Event, PatchOpts, engine};
 use crate::pattern::PatternHandle;
@@ -57,10 +62,24 @@ const STEP_X: f32 =
     GRID.origin.x + GRID.gutter + GRID.col_w * pattern_doc::MAX_TRACKS as f32 + 14.0;
 const STEP_W: f32 = PANEL_X + PANEL_W - 10.0 - STEP_X;
 
-/// Editor state that isn't saved: the edit step and the step volume new
-/// notes get. Shown on their encoders; set by the editing tickets.
+/// The edit step and the default step volume a pattern opens with.
 const EDIT_STEP: usize = 1;
 const DEFAULT_STEP_VOLUME: f32 = 1.0;
+
+/// An editing key, as [`State::press`] takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Key {
+    /// `Esc`: edit mode on or off.
+    ToggleEdit,
+    /// A piano key, as the MIDI note it plays.
+    Piano(i32),
+    /// `Backspace`.
+    Rest,
+    /// The backtick key.
+    Tie,
+    /// `Ctrl+Z`.
+    Undo,
+}
 
 /// The picked pattern file as last read from disk.
 struct Opened {
@@ -70,6 +89,8 @@ struct Opened {
     doc: Result<Document, ReadOnly>,
     /// The pattern as last written to the file.
     on_disk: Option<Pattern>,
+    /// When the editor last wrote the file.
+    saved_at: Option<SystemTime>,
 }
 
 pub(super) struct State {
@@ -82,6 +103,16 @@ pub(super) struct State {
     opened: Option<Opened>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
+    /// Edit mode: the piano and the editing keys write to the grid. Off
+    /// when a pattern opens; never on for a read-only file.
+    editing: bool,
+    /// Rows the cursor moves down after a step is written.
+    edit_step: usize,
+    /// The step volume every new note gets.
+    step_volume: f32,
+    piano: Piano,
+    /// Sustained piano voices, by the key holding them.
+    piano_voices: Vec<(KeyboardKey, u32)>,
     /// The first grid row on screen.
     first_row: usize,
     /// The pattern playing in the preview.
@@ -108,6 +139,11 @@ impl State {
             active: 0,
             opened: None,
             cursor: (0, 0),
+            editing: false,
+            edit_step: EDIT_STEP,
+            step_volume: DEFAULT_STEP_VOLUME,
+            piano: Piano::new(),
+            piano_voices: Vec::new(),
             first_row: 0,
             playing: None,
             can_play,
@@ -143,12 +179,69 @@ impl State {
         match std::fs::write(&opened.path, pattern_doc::save(&pattern)) {
             Ok(()) => {
                 opened.on_disk = Some(pattern);
+                opened.saved_at = Some(SystemTime::now());
                 opened.mtime = std::fs::metadata(&opened.path)
                     .and_then(|m| m.modified())
                     .ok();
             }
             Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
         }
+    }
+
+    /// When the editor last wrote the open file.
+    fn saved_at(&self) -> Option<SystemTime> {
+        self.opened.as_ref().and_then(|o| o.saved_at)
+    }
+
+    /// Applies an editing key. Outside edit mode only `Esc` does anything,
+    /// so play mode never changes the file.
+    fn press(&mut self, key: Key) {
+        let step = match key {
+            Key::ToggleEdit => {
+                self.editing = !self.editing && self.doc().is_some();
+                return;
+            }
+            _ if !self.editing => return,
+            Key::Undo => return self.run(Command::Undo),
+            Key::Piano(midi) => Step::Note {
+                midi,
+                volume: Some(self.step_volume),
+            },
+            Key::Rest => Step::Rest,
+            Key::Tie => Step::Tie,
+        };
+        let (track, row) = self.cursor;
+        self.run(Command::Set { track, row, step });
+        self.cursor.1 = row + self.edit_step;
+        self.clamp_cursor();
+    }
+
+    /// Plays the cursor track's patch at `midi` for the piano `key`; a
+    /// sustained (ADSR) voice is held until the key comes up.
+    fn audition(&mut self, key: KeyboardKey, midi: i32) -> Option<String> {
+        if !self.can_play {
+            return None;
+        }
+        let track = self.pattern()?.tracks.get(self.cursor.0)?;
+        let path = self
+            .patches_dir
+            .as_ref()?
+            .join(format!("{}.lua", track.patch));
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Some(format!("patch `{}` is missing", track.patch));
+        };
+        let patch = match patch_doc::load(&text) {
+            Ok(patch) => patch,
+            Err(r) => return Some(format!("patch `{}` is read-only: {r}", track.patch)),
+        };
+        let id = audition::note_on(&patch_doc::PatchDoc {
+            freq: super::pitch::midi_to_hz(midi as f32),
+            ..patch
+        });
+        if patch.shape == crate::modulator::ModShape::Adsr {
+            self.piano_voices.push((key, id));
+        }
+        None
     }
 
     fn selected_name(&self) -> Option<&str> {
@@ -184,8 +277,12 @@ impl State {
             path,
             mtime,
             on_disk: pattern.as_ref().ok().cloned(),
+            saved_at: None,
             doc: pattern.map(Document::new),
         });
+        if other_file || self.doc().is_none() {
+            self.editing = false;
+        }
         if other_file {
             self.stop();
             self.cursor = (0, 0);
@@ -359,10 +456,14 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.press(Key::ToggleEdit);
+    }
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
-        state.run(Command::Undo);
+        state.press(Key::Undo);
     }
     cursor_input(rl, state, ctrl);
+    let toast = edit_input(rl, state, ctrl);
 
     if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
         let msg = if shift {
@@ -377,7 +478,56 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             return msg;
         }
     }
-    state.toast.take()
+    toast.or_else(|| state.toast.take())
+}
+
+/// The piano (audition, and a note in edit mode), `<` / `>` for its
+/// octave, `Backspace` for a rest and the backtick for a tie. Ctrl leaves
+/// the keys to shortcuts (Ctrl+Z).
+fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
+    state.piano_voices.retain(|&(key, id)| {
+        let held = rl.is_key_down(key);
+        if !held {
+            audition::note_off(id);
+        }
+        held
+    });
+    if ctrl {
+        return None;
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_COMMA) {
+        state.piano.shift(-1);
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_PERIOD) {
+        state.piano.shift(1);
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    if pressed(KeyboardKey::KEY_BACKSPACE) {
+        state.press(Key::Rest);
+    }
+    if pressed(KeyboardKey::KEY_GRAVE) {
+        state.press(Key::Tie);
+    }
+    let mut toast = None;
+    for key in piano::KEYS {
+        if rl.is_key_pressed(key)
+            && let Some(midi) = state.piano.note(key)
+        {
+            toast = toast.or(state.audition(key, midi));
+            state.press(Key::Piano(midi));
+        }
+    }
+    toast
+}
+
+/// The header's saved mark for a file written `secs` ago.
+fn saved_mark(secs: u64) -> String {
+    match secs {
+        0..5 => "saved just now".into(),
+        5..60 => format!("saved {secs}s ago"),
+        60..3600 => format!("saved {}m ago", secs / 60),
+        _ => format!("saved {}h ago", secs / 3600),
+    }
 }
 
 /// Arrows move the cursor a step or a track; a click on a cell puts it
@@ -490,10 +640,14 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
     }
 
-    let hint = if state.can_play {
-        "arrows/click: cursor   space: play/stop   shift+space: play from cursor   PgUp/Dn: pattern"
-    } else {
-        "arrows/click: cursor   PgUp/Dn: pattern   (no audio)"
+    let hint = match (state.editing, state.can_play) {
+        (true, _) => {
+            "esc: play mode   piano: note   bksp: rest   `: tie   </>: octave   ctrl+z: undo   space: play"
+        }
+        (false, true) => {
+            "esc: edit   piano: listen   </>: octave   space: play/stop   shift+space: from cursor   PgUp/Dn: pattern"
+        }
+        (false, false) => "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   (no audio)",
     };
     text(d, font, hint, x, HINT_Y, theme::TEXT_MUTED);
 }
@@ -502,8 +656,8 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
     d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
 }
 
-/// The picker, the saved mark, the PLAY badge and the option encoders
-/// (read-only for now).
+/// The picker, the saved mark, the PLAY/EDIT badge, the piano's octave and
+/// the option encoders (read-only for now).
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = PANEL_X + 10.0;
     d.gui_combo_box(
@@ -513,23 +667,36 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     );
     let Some(opened) = &state.opened else { return };
     let (mark, color) = match &opened.doc {
-        Err(_) => ("read-only", theme::DANGER),
-        Ok(doc) if opened.on_disk.as_ref() == Some(doc.pattern()) => ("saved", theme::TEXT_DIM),
-        Ok(_) => ("unsaved", theme::DANGER),
+        Err(_) => ("read-only".to_string(), theme::DANGER),
+        Ok(doc) if opened.on_disk.as_ref() == Some(doc.pattern()) => {
+            let mark = match state.saved_at().and_then(|t| t.elapsed().ok()) {
+                Some(age) => saved_mark(age.as_secs()),
+                None => "saved".to_string(),
+            };
+            (mark, theme::TEXT_DIM)
+        }
+        Ok(_) => ("unsaved".to_string(), theme::DANGER),
     };
-    text(d, font, mark, x + 232.0, HEADER_Y + 18.0, color);
-    if state.playing.is_some() {
-        let badge = Rectangle::new(x + 340.0, HEADER_Y + 16.0, 60.0, 28.0);
-        d.draw_rectangle_rec(badge, theme::ACCENT);
-        text(
-            d,
-            font,
-            "PLAY",
-            badge.x + 8.0,
-            badge.y + 2.0,
-            theme::ON_ACCENT,
-        );
-    }
+    text(d, font, &mark, x + 232.0, HEADER_Y + 4.0, color);
+    // The mode badge: EDIT in red, PLAY lit while the preview plays.
+    let (badge_text, fill, ink) = if state.editing {
+        ("EDIT", theme::DANGER, theme::ON_ACCENT)
+    } else if state.playing.is_some() {
+        ("PLAY", theme::ACCENT, theme::ON_ACCENT)
+    } else {
+        ("PLAY", theme::SURFACE_HIGH, theme::TEXT_DIM)
+    };
+    let badge = Rectangle::new(x + 232.0, HEADER_Y + 28.0, 60.0, 28.0);
+    d.draw_rectangle_rec(badge, fill);
+    text(d, font, badge_text, badge.x + 8.0, badge.y + 2.0, ink);
+    text(
+        d,
+        font,
+        &format!("oct {}", state.piano.octave()),
+        x + 304.0,
+        HEADER_Y + 30.0,
+        theme::TEXT_DIM,
+    );
     let Some(pattern) = state.pattern() else {
         return;
     };
@@ -545,11 +712,15 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             format_value(pattern.steps_per_beat),
             pattern.steps_per_beat / 16.0,
         ),
-        ("edit step", EDIT_STEP.to_string(), EDIT_STEP as f32 / 16.0),
+        (
+            "edit step",
+            state.edit_step.to_string(),
+            state.edit_step as f32 / 16.0,
+        ),
         (
             "note vol",
-            grid_volume(Some(DEFAULT_STEP_VOLUME)),
-            DEFAULT_STEP_VOLUME,
+            grid_volume(Some(state.step_volume)),
+            state.step_volume,
         ),
     ];
     let mut kx = x + 440.0;
@@ -589,10 +760,16 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
     let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
     let grid_h = GRID.row_h * GRID.rows_visible as f32;
+    // Edit mode turns the border and the cursor red.
+    let (border, border_w, cursor) = if state.editing {
+        (theme::DANGER, 2.0, theme::DANGER)
+    } else {
+        (theme::BORDER, 1.0, theme::ACCENT)
+    };
     d.draw_rectangle_lines_ex(
         Rectangle::new(GRID.origin.x, GRID.origin.y, grid_w, grid_h),
-        1.0,
-        theme::BORDER,
+        border_w,
+        border,
     );
 
     // Row numbers and beat lines.
@@ -666,7 +843,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
                 d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
             }
             if state.cursor == (t, row) {
-                d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+                d.draw_rectangle_lines_ex(r, 2.0, cursor);
             }
             let Some(step) = track.steps.get(row) else {
                 continue;
@@ -823,6 +1000,120 @@ mod tests {
         assert_eq!(lead.steps.len(), 4);
         let bass = compiled.tracks.iter().find(|t| t.name == "bass").unwrap();
         assert_eq!(bass.patch.volume, Some(0.75));
+    }
+
+    /// A project holding `patterns/song.lua` with `text`, opened in the
+    /// tab without audio.
+    fn opened(tag: &str, text: &str) -> (TempDir, State) {
+        let dir = TempDir::new(tag);
+        std::fs::create_dir_all(dir.0.join("patterns")).unwrap();
+        std::fs::write(dir.0.join("patterns/song.lua"), text).unwrap();
+        let state = State::new(Some(&dir.0), false);
+        (dir, state)
+    }
+
+    fn on_disk(dir: &TempDir) -> String {
+        std::fs::read_to_string(dir.0.join("patterns/song.lua")).unwrap()
+    }
+
+    fn steps(state: &State, track: usize) -> Vec<Step> {
+        state.pattern().unwrap().tracks[track].steps.clone()
+    }
+
+    #[test]
+    fn play_mode_never_changes_the_file() {
+        let (dir, mut state) = opened("play-mode", PATTERN);
+        for key in [Key::Piano(64), Key::Rest, Key::Tie] {
+            state.press(key);
+        }
+        assert!(!state.editing);
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert_eq!(state.cursor, (0, 0));
+    }
+
+    #[test]
+    fn in_edit_mode_the_piano_writes_a_note_and_the_cursor_moves_by_the_edit_step() {
+        let (dir, mut state) = opened("edit-note", PATTERN);
+        state.press(Key::ToggleEdit);
+        assert!(state.editing);
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(1.0)
+            }
+        );
+        assert_eq!(state.cursor, (0, 1));
+        // Autosaved: the file holds the edit.
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        assert!(state.saved_at().is_some());
+    }
+
+    #[test]
+    fn backspace_writes_a_rest_and_backtick_a_tie() {
+        let (_dir, mut state) = opened("rest-tie", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[..2], [Step::Rest, Step::Tie]);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_last_step_of_its_track() {
+        let (_dir, mut state) = opened("last-step", PATTERN);
+        state.press(Key::ToggleEdit);
+        for _ in 0..6 {
+            state.press(Key::Rest);
+        }
+        assert_eq!(state.cursor, (0, 3));
+    }
+
+    #[test]
+    fn undo_takes_back_one_edit_and_saves() {
+        let (dir, mut state) = opened("undo", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        state.press(Key::Tie);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(1.0)
+            }
+        );
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn esc_toggles_edit_mode_but_a_read_only_file_never_enters_it() {
+        let (_dir, mut state) = opened("toggle", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::ToggleEdit);
+        assert!(!state.editing);
+        let (dir, mut state) = opened("read-only", "return { tracks = 1 + 1 }");
+        state.press(Key::ToggleEdit);
+        assert!(!state.editing);
+        state.press(Key::Rest);
+        assert_eq!(on_disk(&dir), "return { tracks = 1 + 1 }");
+    }
+
+    #[test]
+    fn the_saved_mark_says_how_long_ago_the_file_was_written() {
+        assert_eq!(saved_mark(0), "saved just now");
+        assert_eq!(saved_mark(4), "saved just now");
+        assert_eq!(saved_mark(12), "saved 12s ago");
+        assert_eq!(saved_mark(150), "saved 2m ago");
+        assert_eq!(saved_mark(7300), "saved 2h ago");
     }
 
     #[test]

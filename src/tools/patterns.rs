@@ -2753,6 +2753,37 @@ mod tests {
     }
 
     #[test]
+    fn a_note_written_on_a_rest_while_playing_sounds_on_its_next_pass() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::pattern_registry::stop_all();
+        let dir = song_project("live-note");
+        let mut state = State::new(Some(&dir.0), true);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Rest);
+        assert_eq!(state.play(0), None);
+        let id = state.playing.unwrap().id();
+        let notes = |dt| {
+            let (ons, _) = crate::pattern_registry::advance(dt);
+            ons.iter().filter(|(owner, _)| *owner == id).count()
+        };
+        // 120 bpm, 4 steps a beat: a step is 0.125s.
+        assert_eq!(notes(0.01), 1, "row 0 plays");
+        state.move_cursor((0, 1), false);
+        state.press(Key::Piano(62));
+        assert_eq!(
+            notes(0.125),
+            1,
+            "row 1, a rest until now, plays the new note"
+        );
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
     fn a_patch_renamed_in_the_patch_editor_relinks_the_open_pattern_and_keeps_its_undo() {
         let (dir, mut state) = two_patch_project("patch-renamed");
         state.press(Key::ToggleEdit);

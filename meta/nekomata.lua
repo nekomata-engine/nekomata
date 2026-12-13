@@ -1115,6 +1115,98 @@ function _draw(dt) end
 ---@field y number
 ---@field r number
 
+---Animation playback mode: `"loop"` wraps forever; `"once"` plays one
+---pass and holds its last animation frame.
+---@alias Nekomata.AnimationMode "loop"|"once"
+
+---One step of an animation: a sprite index held for `ms` milliseconds.
+---@class Nekomata.AnimationFrame
+---@field spr integer  1-based sprite index, as `gfx.spr` takes
+---@field ms integer  how long the frame shows, in milliseconds (at least 1)
+---@field event? string  animation event fired as the frame starts
+
+---An animation: an ordered list of animation frames and how it plays
+---past its last one. Animation files under `animations/` return a table
+---of these by name (ADR 0015).
+---@class Nekomata.Animation
+---@field mode Nekomata.AnimationMode
+---@field frames Nekomata.AnimationFrame[]
+
+---Animation playback. Pure functions of time: they keep no state, so
+---many sprites can share one animation, each offset by its own phase.
+---Drive `t` from a clock summed from `dt`, not `neko.elapsed`, so
+---animations respect slow-mo, hitstop and the pause menu.
+---@class Nekomata.Anim
+anim = {}
+
+---Returns the sprite index of the animation frame showing at `t`
+---seconds. A `"loop"` animation wraps, negative `t` included; a
+---`"once"` animation holds its last frame from its end onward. Returns
+---nil for an animation with no frames.
+---@param a Nekomata.Animation
+---@param t number  seconds since the animation started
+---@return integer? spr
+function anim.frame(a, t) end
+
+---Returns the animation events of frames whose start falls in the
+---half-open range `[t0, t1)` seconds, in time order. A `"loop"`
+---animation reports every cycle the range spans; a `"once"` animation
+---only its first pass. An empty or backward range returns `{}`. Passing
+---consecutive ranges (`t_prev, t`) reports each event exactly once.
+---An animation with no events returns `{}` over any range. Raises an
+---error if the range spans more than 10000 cycles of a `"loop"`
+---animation with events (a 1 ms cycle still allows a 10 s range).
+---@param a Nekomata.Animation
+---@param t0 number  range start, seconds (inclusive)
+---@param t1 number  range end, seconds (exclusive)
+---@return string[] events
+function anim.events(a, t0, t1) end
+
+---An animation player: plays one animation at a time from a set of
+---animations by name, on its own clock advanced by the `dt` you give
+---`update`. Keep it in `State`: it holds only plain fields and looks the
+---animation up by name on every call, so it survives live reload and a
+---re-saved animation file takes effect without F5.
+---@class Nekomata.AnimationPlayer
+---@field name string?  the animation playing, nil before the first `play`
+---@field t number  seconds since the animation started
+---@field speed number  clock multiplier (default 1); 0 freezes, 2 doubles
+local AnimationPlayer = {}
+
+---Returns an animation player for `set`, a table of animations by name,
+---usually an animation file: `anim.player(require("animations.hero"))`.
+---Nothing plays until the first `play`.
+---@param set table<string, Nekomata.Animation>
+---@return Nekomata.AnimationPlayer
+function anim.player(set) end
+
+---Plays animation `name` from `set`. Playing the animation already
+---playing does nothing unless `restart` is true; a new name or a restart
+---starts from its first frame, and the next `update` reports that
+---frame's animation event. Raises an error naming `name` and listing the
+---animations that exist if `set` has no such animation.
+---@param name string
+---@param restart? boolean
+function AnimationPlayer:play(name, restart) end
+
+---Advances the clock by `dt * speed` seconds and returns the animation
+---events crossed, in time order. Pass the game's `dt`, so slow-mo,
+---hitstop and the pause menu slow or stop the animation too. Raises the
+---`anim.events` error if one update spans more than 10000 cycles of a
+---`"loop"` animation with events.
+---@param dt number  seconds
+---@return string[] events
+function AnimationPlayer:update(dt) end
+
+---The sprite index showing now, or nil before the first `play`.
+---@return integer? spr
+function AnimationPlayer:spr() end
+
+---True once a `"once"` animation has reached its end (it then holds its
+---last frame). Always false for a `"loop"` animation.
+---@return boolean
+function AnimationPlayer:done() end
+
 ---Drop-in math/geometry helpers. Pure Lua, no engine state. Source
 ---lives in `runtime/util.lua` — read it for full implementations or
 ---fork it if you want different semantics.

@@ -1,0 +1,166 @@
+//! Live reload of `sprites.png` for the tools window. [`LiveSheet`]
+//! owns the sheet texture shared by every tab that shows the sheet;
+//! [`ReloadWatch`] is the pure decision of when to (re)load it.
+
+use crate::vfs::VirtualFs;
+use sola_raylib::prelude::*;
+use std::time::SystemTime;
+
+/// Seconds between retries of a sheet that failed to load.
+pub(super) const RETRY_SECS: f64 = 0.5;
+
+/// Decides when to (re)load `sprites.png`. Pure: the caller stats the
+/// file, asks [`Self::should_load`], tries the load, and reports back
+/// with [`Self::loaded`] or [`Self::failed`].
+///
+/// A missing file is never loaded, so the old texture stays up while an
+/// editor rewrites the file. A load that fails (a half-written PNG) is
+/// retried every [`RETRY_SECS`] until one succeeds, even if the mtime
+/// doesn't move again.
+pub(super) struct ReloadWatch {
+    /// mtime of the last load attempted.
+    seen: Option<SystemTime>,
+    /// Clock time of the next retry, after a failed load.
+    retry_at: Option<f64>,
+}
+
+impl ReloadWatch {
+    /// A watch for a sheet already loaded (or found missing) at `mtime`.
+    pub fn new(mtime: Option<SystemTime>) -> Self {
+        Self {
+            seen: mtime,
+            retry_at: None,
+        }
+    }
+
+    /// Whether to try loading the sheet now, given its mtime on disk
+    /// and the clock in seconds.
+    pub fn should_load(&mut self, disk: Option<SystemTime>, now: f64) -> bool {
+        if disk.is_none() {
+            return false;
+        }
+        let retry_due = self.retry_at.is_some_and(|at| now >= at);
+        if disk == self.seen && !retry_due {
+            return false;
+        }
+        self.seen = disk;
+        self.retry_at = None;
+        true
+    }
+
+    /// The load just tried succeeded.
+    pub fn loaded(&mut self) {
+        self.retry_at = None;
+    }
+
+    /// The load just tried failed at clock time `now`.
+    pub fn failed(&mut self, now: f64) {
+        self.retry_at = Some(now + RETRY_SECS);
+    }
+}
+
+/// The project's sprite sheet texture, reloaded when `sprites.png`
+/// changes on disk. Tabs keep their zoom, pan and selection across a
+/// reload: they only hear the new size, through their
+/// `sheet_reloaded(w, h)`.
+pub(super) struct LiveSheet {
+    texture: Option<Texture2D>,
+    watch: ReloadWatch,
+}
+
+impl LiveSheet {
+    /// An empty sheet; the first [`Self::poll`] loads it.
+    pub fn new() -> Self {
+        Self {
+            texture: None,
+            watch: ReloadWatch::new(None),
+        }
+    }
+
+    pub fn texture(&self) -> Option<&Texture2D> {
+        self.texture.as_ref()
+    }
+
+    /// Loads the sheet if it changed on disk. Returns its new size
+    /// when this call swapped the texture. A failed load keeps the old
+    /// texture and is retried.
+    pub fn poll(
+        &mut self,
+        rl: &mut RaylibHandle,
+        thread: &RaylibThread,
+        vfs: &dyn VirtualFs,
+    ) -> Option<(i32, i32)> {
+        let now = rl.get_time();
+        if !self.watch.should_load(vfs.sprites_mtime(), now) {
+            return None;
+        }
+        let loaded = vfs
+            .read_sprites()
+            .and_then(|bytes| crate::assets::load_texture_and_pixels(rl, thread, &bytes));
+        let Some((texture, _)) = loaded else {
+            self.watch.failed(now);
+            return None;
+        };
+        self.watch.loaded();
+        let size = (texture.width, texture.height);
+        self.texture = Some(texture);
+        Some(size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn at(secs: u64) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    #[test]
+    fn an_unchanged_mtime_does_not_reload() {
+        let mut watch = ReloadWatch::new(at(10));
+        assert!(!watch.should_load(at(10), 0.0));
+        assert!(!watch.should_load(at(10), 5.0));
+    }
+
+    #[test]
+    fn a_changed_mtime_reloads_once() {
+        let mut watch = ReloadWatch::new(at(10));
+        assert!(watch.should_load(at(11), 0.0));
+        watch.loaded();
+        assert!(!watch.should_load(at(11), 0.1));
+    }
+
+    #[test]
+    fn a_missing_file_keeps_the_old_sheet_and_loads_when_it_returns() {
+        // An editor that saves by delete-and-rewrite leaves the file
+        // briefly missing: nothing to load, so the old texture stays.
+        let mut watch = ReloadWatch::new(at(10));
+        assert!(!watch.should_load(None, 0.0));
+        assert!(!watch.should_load(None, 1.0));
+        assert!(watch.should_load(at(12), 1.1));
+    }
+
+    #[test]
+    fn a_failed_load_retries_after_a_pause_at_the_same_mtime() {
+        // A half-written PNG fails to decode. The finished write can
+        // land within the same mtime tick, so the watch retries
+        // without waiting for the mtime to move, but not every frame.
+        let mut watch = ReloadWatch::new(at(10));
+        assert!(watch.should_load(at(11), 1.0));
+        watch.failed(1.0);
+        assert!(!watch.should_load(at(11), 1.1));
+        assert!(watch.should_load(at(11), 1.0 + RETRY_SECS));
+        watch.loaded();
+        assert!(!watch.should_load(at(11), 10.0));
+    }
+
+    #[test]
+    fn a_new_mtime_after_a_failed_load_loads_at_once() {
+        let mut watch = ReloadWatch::new(at(10));
+        assert!(watch.should_load(at(11), 1.0));
+        watch.failed(1.0);
+        assert!(watch.should_load(at(12), 1.05));
+    }
+}

@@ -48,17 +48,29 @@ impl MasterVolume {
 
     /// The encoder and a `vol` label, with the level while it turns.
     pub(super) fn draw(&self, d: &mut RaylibDrawHandle, font: &Font) {
-        const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
         let label = if self.encoders.dragging().is_some() {
             format!("{:.0}%", self.level * 100.0)
         } else {
             "vol".to_string()
         };
-        let w = font.measure_text(&label, SMALL, 0.0).x;
-        let at = Vector2::new(CENTER.x - RADIUS - 8.0 - w, CENTER.y - SMALL / 2.0);
+        let at = Vector2::new(label_x(font, &label), CENTER.y - SMALL / 2.0);
         d.draw_text_ex(font, &label, at, SMALL, 0.0, theme::TEXT_DIM);
         encoder::draw(d, CENTER, RADIUS, self.level, theme::ACCENT, true, false);
     }
+}
+
+const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+
+/// Where a label left of the encoder starts.
+fn label_x(font: &Font, label: &str) -> f32 {
+    CENTER.x - RADIUS - 8.0 - font.measure_text(label, SMALL, 0.0).x
+}
+
+/// The leftmost x the header's volume label ever reaches (at its widest,
+/// "100%" while turning), so the tab bar can stay clear of it.
+#[cfg(test)]
+pub(super) fn left_edge(font: &Font) -> f32 {
+    label_x(font, "100%").min(label_x(font, "vol"))
 }
 
 /// The level after the encoder `action`: turns move it, right-click

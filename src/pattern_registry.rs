@@ -200,6 +200,22 @@ impl PatternRegistry {
         true
     }
 
+    fn set_track_steps(
+        &mut self,
+        handle: PatternHandle,
+        track: &str,
+        steps: Vec<crate::pattern::Step>,
+    ) -> bool {
+        let Some(clock) = self.clocks.get_mut(&handle.id()) else {
+            return false;
+        };
+        let Some(t) = clock.pattern.tracks.iter_mut().find(|t| t.name == track) else {
+            return false;
+        };
+        t.steps = steps;
+        true
+    }
+
     fn register_track_voice(&mut self, pattern_id: u64, track_hash: u64, voice_id: u32) {
         self.track_voices.insert((pattern_id, track_hash), voice_id);
     }
@@ -261,6 +277,22 @@ pub(crate) fn set_track_patch(
         .lock()
         .unwrap()
         .set_track_patch(handle, track, patch)
+}
+
+/// Replaces the steps one track of a playing pattern plays, without
+/// stopping it: the next step change plays the new steps. Lets the pattern
+/// editor mute and solo tracks in its preview. False when the handle or the
+/// track isn't there.
+#[cfg(desktop)]
+pub(crate) fn set_track_steps(
+    handle: PatternHandle,
+    track: &str,
+    steps: Vec<crate::pattern::Step>,
+) -> bool {
+    PATTERN_REGISTRY
+        .lock()
+        .unwrap()
+        .set_track_steps(handle, track, steps)
 }
 
 /// The pattern a handle plays, as compiled: lets tests check what

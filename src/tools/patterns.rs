@@ -13,9 +13,17 @@
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
 //! reloads into the playing preview.
+//!
+//! "+ new pattern" (the picker's last entry, `Ctrl+N`, or the empty
+//! state's button) saves `pattern_<n>` at once; `Ctrl+R` renames the file.
+//! The track headers ([`track_header`]) rename, mute, solo, relink, open
+//! and remove tracks, and `+` adds one from the patches in `patches/`.
+//! `F1`–`F8` jump to a track, `Shift` mutes it and `Ctrl` solos it; mute
+//! and solo only change the preview, never the file.
 
 mod geometry;
 mod patch_watch;
+mod track_header;
 
 use super::audition;
 use super::encoder;
@@ -125,6 +133,31 @@ pub(super) struct State {
     /// The patches the open pattern links, re-read when their files change.
     patches: PatchWatch,
     toast: Option<String>,
+    /// Tracks muted and soloed in the preview, by column. Never saved.
+    muted: [bool; pattern_doc::MAX_TRACKS],
+    soloed: [bool; pattern_doc::MAX_TRACKS],
+    /// A pattern or track name being typed, and the text so far.
+    naming: Option<(Naming, String)>,
+    /// The open patch menu.
+    menu: Option<Menu>,
+    /// The patch "open in Patch editor" asked for, for the tools window.
+    open_patch: Option<String>,
+    /// Whether the empty state's New pattern button was clicked.
+    new_pattern_clicked: bool,
+}
+
+/// What a typed name renames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Naming {
+    Pattern,
+    Track(usize),
+}
+
+/// What the patch menu picks a patch for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Menu {
+    AddTrack,
+    SetPatch(usize),
 }
 
 impl State {
@@ -152,6 +185,12 @@ impl State {
             can_play,
             rescan_timer: RESCAN_SECS,
             toast: None,
+            muted: [false; pattern_doc::MAX_TRACKS],
+            soloed: [false; pattern_doc::MAX_TRACKS],
+            naming: None,
+            menu: None,
+            open_patch: None,
+            new_pattern_clicked: false,
         };
         state.sync_selection();
         state
@@ -290,6 +329,7 @@ impl State {
             self.stop();
             self.cursor = (0, 0);
             self.first_row = 0;
+            self.clear_mutes();
         }
         self.clamp_cursor();
     }
@@ -335,6 +375,7 @@ impl State {
                 crate::pattern_registry::seek(handle, from);
                 crate::pattern_registry::play(handle);
                 self.playing = Some(handle);
+                self.apply_mutes();
                 None
             }
             Err(msg) => Some(msg),
@@ -357,6 +398,233 @@ impl State {
             Some(step % track_len.max(1))
         } else {
             (step < track_len).then_some(step)
+        }
+    }
+}
+
+/// Patterns and tracks: creating and renaming pattern files, adding,
+/// renaming, removing and relinking tracks, and the preview's mute and
+/// solo (never saved).
+impl State {
+    /// Saves a new, empty pattern at once as the next free `pattern_<n>`,
+    /// creating `patterns/` if needed, and opens it. Returns the toast.
+    fn create_pattern(&mut self) -> String {
+        let Some(dir) = self.dir.clone() else {
+            return "no project: nowhere to save a pattern".into();
+        };
+        self.rescan();
+        let name = (1..)
+            .map(|n| format!("pattern_{n}"))
+            .find(|n| !self.names.iter().any(|m| m.eq_ignore_ascii_case(n)))
+            .expect("a free name");
+        let path = dir.join(format!("{name}.lua"));
+        let written = std::fs::create_dir_all(&dir).and_then(|()| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+                .write_all(pattern_doc::save(&pattern_doc::new_pattern()).as_bytes())
+        });
+        if let Err(e) = written {
+            return format!("can't save {name}: {e}");
+        }
+        self.rescan();
+        self.select_pattern(&name);
+        format!("created patterns/{name}.lua")
+    }
+
+    fn select_pattern(&mut self, name: &str) {
+        self.active = self
+            .names
+            .iter()
+            .position(|n| n == name)
+            .map_or(0, |i| i as i32);
+        self.sync_selection();
+    }
+
+    /// Renames the open pattern's file to `patterns/<new>.lua`, keeping it
+    /// open with its undo. Returns why it can't, or `None`.
+    fn rename_pattern(&mut self, new: &str) -> Option<String> {
+        let opened = self.opened.as_ref()?;
+        let old = opened.name.clone();
+        if new == old {
+            return None;
+        }
+        if !super::restricted_loader::is_patch_name(new) {
+            return Some(format!(
+                "\"{new}\" isn't a pattern name: use letters, digits, _ and -"
+            ));
+        }
+        // Case-insensitive, so the check holds on macOS and Windows too.
+        if self
+            .names
+            .iter()
+            .any(|n| *n != old && n.eq_ignore_ascii_case(new))
+        {
+            return Some(format!("a pattern named {new} already exists"));
+        }
+        let to = opened.path.with_file_name(format!("{new}.lua"));
+        if let Err(e) = std::fs::rename(&opened.path, &to) {
+            return Some(format!("can't rename {old}: {e}"));
+        }
+        let opened = self.opened.as_mut()?;
+        opened.name = new.to_string();
+        opened.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
+        opened.path = to;
+        self.rescan();
+        self.select_pattern(new);
+        None
+    }
+
+    /// The patches a track can link: the stems of `patches/*.lua`.
+    fn patch_names(&self) -> Vec<String> {
+        self.patches_dir
+            .as_deref()
+            .map(file_names)
+            .unwrap_or_default()
+    }
+
+    fn track_count(&self) -> usize {
+        self.pattern().map_or(0, |p| p.tracks.len())
+    }
+
+    /// Adds a track linking `patch` and moves the cursor to it.
+    fn add_track(&mut self, patch: &str) {
+        let before = self.track_count();
+        self.run(Command::AddTrack {
+            patch: patch.to_string(),
+        });
+        if self.track_count() > before {
+            self.cursor = (before, 0);
+            self.clamp_cursor();
+        }
+    }
+
+    /// Renames track `track`. Returns why it can't, or `None`.
+    fn rename_track(&mut self, track: usize, name: &str) -> Option<String> {
+        let pattern = self.pattern()?;
+        if pattern.tracks.get(track)?.name == name {
+            return None;
+        }
+        if let Some(problem) = pattern_doc::track_name_problem(pattern, track, name) {
+            return Some(problem);
+        }
+        self.run(Command::RenameTrack {
+            track,
+            name: name.to_string(),
+        });
+        None
+    }
+
+    /// Removes track `track`. Mute and solo start over: they're by column.
+    fn remove_track(&mut self, track: usize) {
+        let before = self.track_count();
+        self.run(Command::RemoveTrack { track });
+        if self.track_count() < before {
+            self.clear_mutes();
+            self.clamp_cursor();
+        }
+    }
+
+    /// Links track `track` to `patch`.
+    fn set_patch(&mut self, track: usize, patch: &str) {
+        self.run(Command::SetPatch {
+            track,
+            patch: patch.to_string(),
+        });
+    }
+
+    /// Asks the tools window to open track `track`'s patch in the Patch
+    /// editor.
+    fn open_patch(&mut self, track: usize) {
+        self.open_patch = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map(|t| t.patch.clone());
+    }
+
+    /// The patch "open in Patch editor" asked for, once.
+    pub(super) fn take_open_patch(&mut self) -> Option<String> {
+        self.open_patch.take()
+    }
+
+    /// The patch editor renamed patch `old` to `new`, rewriting the links
+    /// in the pattern files. Rewrites the open pattern's links the same
+    /// way, its undo history included, so it stays open with its undo and
+    /// never writes the old link back.
+    pub(super) fn patch_renamed(&mut self, old: &str, new: &str) {
+        let Some(opened) = self.opened.as_mut() else {
+            return;
+        };
+        // A read-only file isn't rewritten here: it reloads from disk.
+        let Ok(doc) = opened.doc.as_mut() else {
+            return;
+        };
+        let rewrite = Command::RewritePatchLink {
+            old: old.to_string(),
+            new: new.to_string(),
+        };
+        *doc = pattern_doc::apply(doc.clone(), rewrite.clone());
+        if let Some(on_disk) = opened.on_disk.take() {
+            let rewritten = pattern_doc::apply(Document::new(on_disk), rewrite);
+            opened.on_disk = Some(rewritten.pattern().clone());
+        }
+        opened.mtime = std::fs::metadata(&opened.path)
+            .and_then(|m| m.modified())
+            .ok();
+    }
+
+    /// `F1`–`F8`: the cursor jumps to track `track`, keeping its row.
+    fn select_track(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.cursor.0 = track;
+            self.clamp_cursor();
+        }
+    }
+
+    /// Whether track `track` sounds in the preview: when any track is
+    /// soloed, only the soloed ones; else every track not muted.
+    fn audible(&self, track: usize) -> bool {
+        if self.soloed.contains(&true) {
+            self.soloed.get(track) == Some(&true)
+        } else {
+            self.muted.get(track) != Some(&true)
+        }
+    }
+
+    fn toggle_mute(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.muted[track] = !self.muted[track];
+            self.apply_mutes();
+        }
+    }
+
+    fn toggle_solo(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.soloed[track] = !self.soloed[track];
+            self.apply_mutes();
+        }
+    }
+
+    fn clear_mutes(&mut self) {
+        self.muted = [false; pattern_doc::MAX_TRACKS];
+        self.soloed = [false; pattern_doc::MAX_TRACKS];
+    }
+
+    /// Silences the tracks that aren't audible in the playing preview (and
+    /// gives the others their steps back).
+    fn apply_mutes(&self) {
+        let (Some(handle), Some(pattern)) = (self.playing, self.pattern()) else {
+            return;
+        };
+        for (i, track) in pattern.tracks.iter().enumerate() {
+            let steps = if self.audible(i) {
+                track.engine_steps()
+            } else {
+                vec![crate::pattern::Step::Rest; track.steps.len()]
+            };
+            crate::pattern_registry::set_track_steps(handle, &track.name, steps);
         }
     }
 }
@@ -476,11 +744,19 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         }
     }
     state.sync_selection();
+    if state.naming.is_some() {
+        return type_name(rl, state).or_else(|| state.toast.take());
+    }
+    if state.menu.is_some() {
+        menu_input(rl, state);
+        return state.toast.take();
+    }
 
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    track_input(rl, state, ctrl, shift);
     if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
         state.press(Key::ToggleEdit);
     }
@@ -545,6 +821,144 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     toast
 }
 
+const F_KEYS: [KeyboardKey; pattern_doc::MAX_TRACKS] = [
+    KeyboardKey::KEY_F1,
+    KeyboardKey::KEY_F2,
+    KeyboardKey::KEY_F3,
+    KeyboardKey::KEY_F4,
+    KeyboardKey::KEY_F5,
+    KeyboardKey::KEY_F6,
+    KeyboardKey::KEY_F7,
+    KeyboardKey::KEY_F8,
+];
+
+/// The empty pattern's patch list sits under this.
+fn first_track_anchor() -> Rectangle {
+    Rectangle::new(PANEL_X + 10.0, TRACK_HEADER_Y, 180.0, 26.0)
+}
+
+/// Patterns and tracks: `Ctrl+N` a new pattern, `Ctrl+R` renames it,
+/// `F1`–`F8` jump to a track (`Shift` mutes it, `Ctrl` solos it), and the
+/// track headers' parts take clicks.
+fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_N) {
+        state.toast = Some(state.create_pattern());
+    }
+    if ctrl
+        && rl.is_key_pressed(KeyboardKey::KEY_R)
+        && let Some(opened) = &state.opened
+    {
+        state.naming = Some((Naming::Pattern, opened.name.clone()));
+    }
+    for (i, key) in F_KEYS.into_iter().enumerate() {
+        if rl.is_key_pressed(key) {
+            if shift {
+                state.toggle_mute(i);
+            } else if ctrl {
+                state.toggle_solo(i);
+            } else {
+                state.select_track(i);
+            }
+        }
+    }
+    if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        return;
+    }
+    let Some(tracks) = state.pattern().map(|p| p.tracks.len()) else {
+        return;
+    };
+    let mouse = rl.get_mouse_position();
+    if tracks == 0 {
+        let patches = state.patch_names();
+        if let Some(i) = track_header::menu_item_at(first_track_anchor(), patches.len(), mouse) {
+            state.add_track(&patches[i]);
+        }
+        return;
+    }
+    if tracks < pattern_doc::MAX_TRACKS
+        && track_header::add_rect(tracks).check_collision_point_rec(mouse)
+    {
+        state.menu = Some(Menu::AddTrack);
+        return;
+    }
+    use track_header::Part;
+    match track_header::part_at(mouse, tracks) {
+        Some((t, Part::Name)) => {
+            let name = state.pattern().map(|p| p.tracks[t].name.clone());
+            state.naming = name.map(|n| (Naming::Track(t), n));
+        }
+        Some((t, Part::Mute)) => state.toggle_mute(t),
+        Some((t, Part::Solo)) => state.toggle_solo(t),
+        Some((t, Part::Patch)) => state.menu = Some(Menu::SetPatch(t)),
+        Some((t, Part::Open)) => state.open_patch(t),
+        Some((t, Part::Remove)) => state.remove_track(t),
+        None => {}
+    }
+}
+
+/// Where the open patch menu hangs from.
+fn menu_anchor(state: &State, menu: Menu) -> Rectangle {
+    match menu {
+        Menu::AddTrack => track_header::add_rect(state.track_count()),
+        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Patch),
+    }
+}
+
+/// While the patch menu is open: a click on a patch picks it, any other
+/// click or `Esc` closes the menu.
+fn menu_input(rl: &RaylibHandle, state: &mut State) {
+    let Some(menu) = state.menu else { return };
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.menu = None;
+        return;
+    }
+    if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        return;
+    }
+    state.menu = None;
+    let patches = state.patch_names();
+    let anchor = menu_anchor(state, menu);
+    let Some(i) = track_header::menu_item_at(anchor, patches.len(), rl.get_mouse_position()) else {
+        return;
+    };
+    match menu {
+        Menu::AddTrack => state.add_track(&patches[i]),
+        Menu::SetPatch(t) => state.set_patch(t, &patches[i]),
+    }
+}
+
+/// Edits the name being typed: `Enter` renames, `Esc` cancels. A name
+/// that's refused stays open to be fixed, with the reason as the toast.
+fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
+    let (target, typed) = state.naming.as_mut()?;
+    while let Some(c) = rl.get_char_pressed() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            typed.push(c);
+        }
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE)
+    {
+        typed.pop();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.naming = None;
+        return None;
+    }
+    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        return None;
+    }
+    let (target, typed) = (*target, typed.clone());
+    let problem = match target {
+        Naming::Pattern => state.rename_pattern(&typed),
+        Naming::Track(t) => state.rename_track(t, &typed),
+    };
+    if problem.is_none() {
+        state.naming = None;
+    }
+    problem
+}
+
 /// The header's saved mark for a file written `secs` ago.
 fn saved_mark(secs: u64) -> String {
     match secs {
@@ -598,8 +1012,14 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
     }
 }
 
-/// Opens a pattern picked with the mouse during [`draw`].
+/// Opens a pattern picked with the mouse during [`draw`], or creates one
+/// when "+ new pattern" (the picker's last entry) or the empty state's New
+/// pattern button was picked.
 pub(super) fn after_draw(state: &mut State) {
+    let new_picked = state.active as usize == state.names.len() && !state.names.is_empty();
+    if std::mem::take(&mut state.new_pattern_clicked) || new_picked {
+        state.toast = Some(state.create_pattern());
+    }
     state.sync_selection();
 }
 
@@ -629,6 +1049,12 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             HEADER_Y,
             theme::TEXT_MUTED,
         );
+        if d.gui_button(
+            Rectangle::new(x, HEADER_Y + 36.0, 180.0, 32.0),
+            "New pattern",
+        ) {
+            state.new_pattern_clicked = true;
+        }
         return;
     }
 
@@ -652,16 +1078,18 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             text(
                 d,
                 font,
-                "this pattern has no tracks yet",
+                "no tracks yet: pick the first track's patch",
                 x,
                 TRACK_HEADER_Y,
                 theme::TEXT_MUTED,
             );
+            draw_patch_items(d, font, &state.patch_names(), first_track_anchor(), None);
         }
         Ok(doc) => {
             let pattern = doc.pattern().clone();
             draw_grid(d, font, state, &pattern);
             draw_step_panel(d, font, state, &pattern);
+            draw_track_keys(d, font);
         }
     }
 
@@ -674,7 +1102,156 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
         (false, false) => "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   (no audio)",
     };
+    let hint = if state.naming.is_some() {
+        "type the new name   enter: rename   esc: cancel"
+    } else if state.menu.is_some() {
+        "click a patch to link it   esc: close"
+    } else {
+        hint
+    };
     text(d, font, hint, x, HINT_Y, theme::TEXT_MUTED);
+    if let Some(menu) = state.menu {
+        let current = match menu {
+            Menu::SetPatch(t) => state.pattern().and_then(|p| p.tracks.get(t)),
+            Menu::AddTrack => None,
+        }
+        .map(|t| t.patch.clone());
+        let anchor = menu_anchor(state, menu);
+        draw_patch_items(d, font, &state.patch_names(), anchor, current.as_deref());
+    }
+}
+
+/// The patch menu's items under `anchor`, `current` (the linked patch)
+/// marked. No patches: a line saying so.
+fn draw_patch_items(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    patches: &[String],
+    anchor: Rectangle,
+    current: Option<&str>,
+) {
+    if patches.is_empty() {
+        let r = track_header::menu_item_rect(anchor, 0);
+        d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+        text(
+            d,
+            font,
+            "no patches: make one in Patches",
+            r.x + 4.0,
+            r.y,
+            theme::TEXT_MUTED,
+        );
+        return;
+    }
+    let mouse = d.get_mouse_position();
+    for (i, patch) in patches.iter().enumerate() {
+        let r = track_header::menu_item_rect(anchor, i);
+        let fill = if r.check_collision_point_rec(mouse) {
+            theme::SELECTION
+        } else {
+            theme::SURFACE_HIGH
+        };
+        d.draw_rectangle_rec(r, fill);
+        let color = if current == Some(patch.as_str()) {
+            theme::ACCENT
+        } else {
+            theme::TEXT
+        };
+        text(d, font, &clip(patch, 14), r.x + 4.0, r.y, color);
+    }
+}
+
+/// One track's header: number and name (or the name being typed), M and
+/// S, the linked patch (red when it doesn't load), `^` and `x`.
+fn draw_track_header(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    state: &State,
+    t: usize,
+    track: &pattern_doc::Track,
+) {
+    use track_header::{Part, rect};
+    let name = rect(t, Part::Name);
+    d.draw_rectangle_rec(
+        Rectangle::new(name.x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H),
+        theme::SURFACE_HIGH,
+    );
+    match &state.naming {
+        Some((Naming::Track(n), typed)) if *n == t => {
+            let typed = format!("{typed}_");
+            text(d, font, &typed, name.x + 2.0, name.y - 2.0, theme::ACCENT);
+        }
+        _ => {
+            let color = if state.audible(t) {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            let label = clip(&format!("{} {}", t + 1, track.name), 6);
+            text(d, font, &label, name.x + 2.0, name.y - 2.0, color);
+        }
+    }
+    for (part, label, on, lit) in [
+        (Part::Mute, "M", state.muted[t], theme::DANGER),
+        (Part::Solo, "S", state.soloed[t], theme::ACCENT),
+    ] {
+        let r = rect(t, part);
+        if on {
+            d.draw_rectangle_rec(r, lit);
+        } else {
+            d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+        }
+        let ink = if on {
+            theme::ON_ACCENT
+        } else {
+            theme::TEXT_DIM
+        };
+        text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
+    }
+    let patch = rect(t, Part::Patch);
+    let (label, color) = if state.patches.error(&track.patch).is_some() {
+        (format!("!{}", track.patch), theme::DANGER)
+    } else {
+        (track.patch.clone(), theme::TEXT_DIM)
+    };
+    d.draw_rectangle_lines_ex(patch, 1.0, theme::BORDER);
+    text(
+        d,
+        font,
+        &clip(&label, 6),
+        patch.x + 2.0,
+        patch.y - 2.0,
+        color,
+    );
+    for (part, label) in [(Part::Open, "^"), (Part::Remove, "x")] {
+        let r = rect(t, part);
+        d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+        text(d, font, label, r.x + 2.0, r.y - 2.0, theme::TEXT_DIM);
+    }
+}
+
+/// The `+` slot right of the last track, while a track can be added.
+fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, tracks: usize) {
+    if tracks >= pattern_doc::MAX_TRACKS {
+        return;
+    }
+    let r = track_header::add_rect(tracks);
+    d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+    text(d, font, "+", r.x + 9.0, r.y + 12.0, theme::TEXT_DIM);
+}
+
+/// The track keys, at the foot of the Step panel.
+fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
+    let lines = [
+        "F1-F8: track",
+        "shift+F: mute  ctrl+F: solo",
+        "ctrl+n: new  ctrl+r: rename",
+    ];
+    let mut y = HINT_Y - 18.0 - 26.0 * lines.len() as f32;
+    for line in lines {
+        text(d, font, line, STEP_X, y, theme::TEXT_MUTED);
+        y += 26.0;
+    }
 }
 
 fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
@@ -687,9 +1264,20 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = PANEL_X + 10.0;
     d.gui_combo_box(
         Rectangle::new(x, HEADER_Y + 14.0, 220.0, 32.0),
-        &state.names.join(";"),
+        &format!("{};+ new pattern", state.names.join(";")),
         &mut state.active,
     );
+    if let Some((Naming::Pattern, typed)) = &state.naming {
+        text(
+            d,
+            font,
+            &format!("rename to: {typed}_"),
+            x + 232.0,
+            HEADER_Y + 4.0,
+            theme::ACCENT,
+        );
+        return;
+    }
     let Some(opened) = &state.opened else { return };
     let (mark, color) = match &opened.doc {
         Err(_) => ("read-only".to_string(), theme::DANGER),
@@ -827,31 +1415,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
 
     for (t, track) in pattern.tracks.iter().enumerate() {
         let col_x = GRID.origin.x + GRID.gutter + t as f32 * GRID.col_w;
-        // Header: number and name, then the linked patch.
-        let header = Rectangle::new(col_x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H);
-        d.draw_rectangle_rec(header, theme::SURFACE_HIGH);
-        text(
-            d,
-            font,
-            &clip(&format!("{} {}", t + 1, track.name), 9),
-            col_x + 4.0,
-            TRACK_HEADER_Y + 2.0,
-            theme::TEXT,
-        );
-        let broken = state.patches.error(&track.patch).is_some();
-        let (patch, color) = if broken {
-            (format!("!{}", track.patch), theme::DANGER)
-        } else {
-            (track.patch.clone(), theme::TEXT_DIM)
-        };
-        text(
-            d,
-            font,
-            &clip(&patch, 9),
-            col_x + 4.0,
-            TRACK_HEADER_Y + 24.0,
-            color,
-        );
+        draw_track_header(d, font, state, t, track);
         if t > 0 {
             d.draw_line_ex(
                 Vector2::new(col_x, GRID.origin.y),
@@ -876,6 +1440,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             draw_step(d, font, *step, r);
         }
     }
+    draw_add_track(d, font, pattern.tracks.len());
 }
 
 /// One cell: the note column, then the volume column.
@@ -1224,6 +1789,211 @@ mod tests {
 
         state.stop();
         crate::pattern_registry::stop_all();
+    }
+
+    fn read(dir: &TempDir, rel: &str) -> Option<String> {
+        std::fs::read_to_string(dir.0.join(rel)).ok()
+    }
+
+    #[test]
+    fn a_new_pattern_is_saved_at_once_as_the_next_free_pattern_n() {
+        let dir = TempDir::new("new-pattern");
+        let mut state = State::new(Some(&dir.0), false);
+        assert!(state.names.is_empty(), "the empty state shows");
+
+        assert_eq!(state.create_pattern(), "created patterns/pattern_1.lua");
+        let empty = pattern_doc::save(&pattern_doc::new_pattern());
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), Some(empty));
+        assert_eq!(state.selected_name(), Some("pattern_1"));
+        assert!(state.pattern().unwrap().tracks.is_empty());
+
+        assert_eq!(state.create_pattern(), "created patterns/pattern_2.lua");
+        assert_eq!(state.selected_name(), Some("pattern_2"));
+        assert_eq!(state.names, ["pattern_1", "pattern_2"]);
+    }
+
+    #[test]
+    fn renaming_the_pattern_renames_its_file_and_keeps_it_open() {
+        let (dir, mut state) = opened("rename-pattern", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(state.rename_pattern("verse"), None);
+        assert_eq!(read(&dir, "patterns/song.lua"), None);
+        assert_eq!(state.selected_name(), Some("verse"));
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/verse.lua").unwrap()).unwrap(),
+            *state.pattern().unwrap()
+        );
+        // Still the same document: the edit undoes, into the renamed file.
+        state.press(Key::Undo);
+        assert_eq!(
+            read(&dir, "patterns/verse.lua").unwrap(),
+            pattern_doc::save(&pattern_doc::load(PATTERN).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_pattern_name_that_is_taken_or_not_a_file_name_is_refused() {
+        let (dir, mut state) = opened("rename-refused", PATTERN);
+        std::fs::write(dir.0.join("patterns/intro.lua"), PATTERN).unwrap();
+        state.rescan();
+        assert_eq!(
+            state.rename_pattern("Intro").as_deref(),
+            Some("a pattern named Intro already exists")
+        );
+        assert_eq!(
+            state.rename_pattern("my song").as_deref(),
+            Some("\"my song\" isn't a pattern name: use letters, digits, _ and -")
+        );
+        assert_eq!(state.rename_pattern("song"), None, "unchanged is fine");
+        assert_eq!(read(&dir, "patterns/song.lua").as_deref(), Some(PATTERN));
+    }
+
+    /// `song_project` plus a `bass` patch.
+    fn two_patch_project(tag: &str) -> (TempDir, State) {
+        let dir = song_project(tag);
+        std::fs::write(dir.0.join("patches/bass.lua"), "return { volume = 0.5 }").unwrap();
+        let state = State::new(Some(&dir.0), false);
+        (dir, state)
+    }
+
+    fn track_names(state: &State) -> Vec<String> {
+        let tracks = &state.pattern().unwrap().tracks;
+        tracks.iter().map(|t| t.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_track_picker_lists_the_patches_and_adds_a_track_outside_edit_mode() {
+        let (dir, mut state) = two_patch_project("add-track");
+        assert_eq!(state.patch_names(), ["bass", "lead"]);
+        state.add_track("bass");
+        state.add_track("bass");
+        assert_eq!(track_names(&state), ["lead", "bass", "bass_2"]);
+        assert_eq!(state.cursor, (2, 0), "the cursor moves to the new track");
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn tracks_are_renamed_and_removed_and_relinked_and_saved() {
+        let (dir, mut state) = two_patch_project("track-edits");
+        state.add_track("bass");
+        assert_eq!(state.rename_track(1, "low"), None);
+        assert_eq!(
+            state.rename_track(1, "lead").as_deref(),
+            Some("a track named lead already exists")
+        );
+        state.set_patch(0, "bass");
+        state.remove_track(1);
+        let pattern = state.pattern().unwrap();
+        assert_eq!(track_names(&state), ["lead"]);
+        assert_eq!(pattern.tracks[0].patch, "bass");
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).unwrap(),
+            *pattern
+        );
+    }
+
+    #[test]
+    fn a_read_only_pattern_takes_no_track_edits() {
+        let (dir, mut state) = opened("read-only-tracks", "return { tracks = 1 + 1 }");
+        state.add_track("lead");
+        state.remove_track(0);
+        assert_eq!(
+            read(&dir, "patterns/song.lua").as_deref(),
+            Some("return { tracks = 1 + 1 }")
+        );
+    }
+
+    #[test]
+    fn f_keys_jump_mute_and_solo_but_never_change_the_file() {
+        let (dir, mut state) = opened("mute-solo", PATTERN);
+        let before = std::fs::metadata(dir.0.join("patterns/song.lua"))
+            .and_then(|m| m.modified())
+            .unwrap();
+        state.select_track(1);
+        assert_eq!(state.cursor, (1, 0));
+        state.select_track(5);
+        assert_eq!(state.cursor, (1, 0), "no sixth track");
+
+        state.toggle_mute(0);
+        assert_eq!([state.audible(0), state.audible(1)], [false, true]);
+        state.toggle_solo(0);
+        assert_eq!([state.audible(0), state.audible(1)], [true, false]);
+        state.toggle_solo(1);
+        assert_eq!([state.audible(0), state.audible(1)], [true, true]);
+        state.toggle_solo(0);
+        state.toggle_solo(1);
+        state.toggle_mute(0);
+        assert_eq!([state.audible(0), state.audible(1)], [true, true]);
+        state.toggle_mute(7);
+
+        assert_eq!(on_disk(&dir), PATTERN);
+        let after = std::fs::metadata(dir.0.join("patterns/song.lua"))
+            .and_then(|m| m.modified())
+            .unwrap();
+        assert_eq!(before, after);
+        assert!(state.saved_at().is_none());
+    }
+
+    #[test]
+    fn muted_tracks_are_silent_in_the_preview() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("mute-preview");
+        let mut state = State::new(Some(&dir.0), true);
+        let lead_steps = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            compiled.tracks[0].steps.clone()
+        };
+        let rests = vec![crate::pattern::Step::Rest; 4];
+        state.toggle_mute(0);
+        assert_eq!(state.play(0), None);
+        assert_eq!(lead_steps(&state), rests);
+        // Unmuting while it plays brings the notes back.
+        state.toggle_mute(0);
+        assert_eq!(
+            lead_steps(&state),
+            state.pattern().unwrap().tracks[0].engine_steps()
+        );
+        state.toggle_solo(0);
+        assert_ne!(lead_steps(&state), rests, "the soloed track plays");
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_patch_renamed_in_the_patch_editor_relinks_the_open_pattern_and_keeps_its_undo() {
+        let (dir, mut state) = two_patch_project("patch-renamed");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        patch_rename::rename(&dir.0, "lead", "melody").unwrap();
+        state.patch_renamed("lead", "melody");
+        state.sync_selection();
+        assert_eq!(state.pattern().unwrap().tracks[0].patch, "melody");
+        assert_eq!(steps(&state, 0)[0], Step::Rest, "the edit is still there");
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        // Undo takes back the edit, but never the new link.
+        state.press(Key::Undo);
+        assert_ne!(steps(&state, 0)[0], Step::Rest);
+        assert!(on_disk(&dir).contains("require(\"patches.melody\")"));
+        assert!(!on_disk(&dir).contains("patches.lead"));
+    }
+
+    #[test]
+    fn open_in_patch_editor_asks_for_the_tracks_patch() {
+        let (_dir, mut state) = two_patch_project("open-patch");
+        state.add_track("bass");
+        state.open_patch(1);
+        assert_eq!(state.take_open_patch().as_deref(), Some("bass"));
+        assert_eq!(state.take_open_patch(), None);
     }
 
     #[test]

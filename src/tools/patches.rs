@@ -5,8 +5,8 @@
 //! current [`Bank`] picks ([`patch_banks`]), and a bottom strip with the
 //! bank buttons, waveform icons and the AHD / ADSR / DRUM toggle. Tab
 //! cycles banks, F1–F4 select an encoder, the arrows turn it. Input becomes
-//! document [`Command`]s; each finished change is saved to the file and
-//! played. Space plays the patch; PageUp / PageDown pick the file.
+//! document [`Command`]s; each finished change is saved to the file.
+//! Edits don't play: Space plays the patch; PageUp / PageDown pick the file.
 //! A file that isn't plain patch data opens read-only with its reason. Ctrl+R
 //! renames the selected patch file and rewrites the pattern files that
 //! link it ([`patch_rename`]). The two-octave [`piano`] plays the patch at
@@ -42,12 +42,6 @@ use std::time::SystemTime;
 /// How often the file list is re-read, so patches added or removed outside
 /// the tools window show up.
 const RESCAN_SECS: f32 = 1.0;
-
-/// How long the wheel must rest before the turned patch plays.
-const WHEEL_PLAY_SECS: f32 = 0.25;
-
-/// How long a sustained voice played after an edit holds before release.
-const AUTO_RELEASE_SECS: f32 = 0.4;
 
 /// How long a turned field's name and value stay on the screen.
 const VALUE_SECS: f32 = 1.0;
@@ -100,16 +94,10 @@ pub(super) struct State {
     arrow_turning: bool,
     /// The open text box, if a double-click opened one.
     entry: Option<TextEntry<Field>>,
-    /// The patch when the current drag began, to tell if it changed.
-    pressed: Option<PatchDoc>,
-    /// Counts down after a wheel turn; the patch plays at zero.
-    wheel_play: Option<f32>,
     /// Commands from raygui controls, run after the frame's draw.
     pending: Vec<Command>,
     /// A message for the next frame's toast.
     toast: Option<String>,
-    /// Counts down to releasing a sustained voice an edit played.
-    auto_release: Option<f32>,
     /// The new name being typed after Ctrl+R, while a rename is in progress.
     renaming: Option<String>,
     piano: Piano,
@@ -146,11 +134,8 @@ impl State {
             shown: None,
             arrow_turning: false,
             entry: None,
-            pressed: None,
-            wheel_play: None,
             pending: Vec::new(),
             toast: None,
-            auto_release: None,
             renaming: None,
             piano: Piano::new(),
             piano_voices: Vec::new(),
@@ -201,7 +186,7 @@ impl State {
             .position(|n| *n == name)
             .map_or(-1, |i| i as i32);
         self.sync_selection();
-        play_change(self).unwrap_or_else(|| format!("new patch {name}"))
+        format!("new patch {name}")
     }
 
     /// True while a rename or an encoder value is being typed: the tools
@@ -241,16 +226,6 @@ impl State {
         patch != before
     }
 
-    /// Runs a one-shot command (a click, a key) and plays the result if it
-    /// changed the patch.
-    fn run_and_play(&mut self, command: Command) {
-        if self.run(command)
-            && let Some(msg) = play_change(self)
-        {
-            self.toast = Some(msg);
-        }
-    }
-
     fn selected_name(&self) -> Option<&str> {
         usize::try_from(self.active)
             .ok()
@@ -286,8 +261,6 @@ impl State {
         // A new document: no gesture or text box carries over.
         self.encoders = Encoders::new();
         self.entry = None;
-        self.pressed = None;
-        self.wheel_play = None;
         self.arrow_turning = false;
         self.shown = None;
     }
@@ -345,15 +318,6 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         edit_input(rl, state, dt);
     }
 
-    if let Some(t) = &mut state.auto_release {
-        *t -= dt;
-        if *t <= 0.0 {
-            state.auto_release = None;
-            if let Some(id) = state.held_voice.take() {
-                audition::note_off(id);
-            }
-        }
-    }
     if rl.is_key_released(KeyboardKey::KEY_SPACE)
         && let Some(id) = state.held_voice.take()
     {
@@ -477,7 +441,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
-        state.run_and_play(Command::Undo);
+        state.run(Command::Undo);
     }
     if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
         state.banks.next_bank(shape);
@@ -514,32 +478,23 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         }
         match action {
             Action::Begin => {
-                state.pressed = state.doc().map(|d| *d.patch());
                 state.run(Command::Begin);
             }
             Action::Turn { travel, fine, snap } => {
-                let dragging = state.encoders.dragging().is_some();
-                let turn = Command::Turn {
+                state.shown = Some((field, VALUE_SECS));
+                state.run(Command::Turn {
                     field,
                     travel,
                     fine,
                     snap,
-                };
-                state.shown = Some((field, VALUE_SECS));
-                if state.run(turn) && !dragging {
-                    state.wheel_play = Some(WHEEL_PLAY_SECS);
-                }
+                });
             }
             Action::End => {
                 state.run(Command::End);
-                let changed = state.pressed.take() != state.doc().map(|d| *d.patch());
-                if changed && let Some(msg) = play_change(state) {
-                    state.toast = Some(msg);
-                }
             }
             Action::Reset => {
                 state.shown = Some((field, VALUE_SECS));
-                state.run_and_play(Command::Set(field, field.default_value()));
+                state.run(Command::Set(field, field.default_value()));
             }
             Action::Type => {
                 state.entry = Some(TextEntry::new(
@@ -550,15 +505,6 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         }
     }
 
-    if let Some(t) = &mut state.wheel_play {
-        *t -= dt;
-        if *t <= 0.0 {
-            state.wheel_play = None;
-            if let Some(msg) = play_change(state) {
-                state.toast = Some(msg);
-            }
-        }
-    }
     if let Some(field) = state.encoders.dragging() {
         state.shown = Some((field, VALUE_SECS));
     } else if let Some((_, t)) = &mut state.shown {
@@ -571,7 +517,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
 
 /// The arrows turn the selected encoder: Up / Down by a wheel tick,
 /// Left / Right by a fine one, Shift snapping. Holding arrows is one
-/// gesture (one undo step); the patch plays when they are let go.
+/// gesture (one undo step).
 fn arrow_input(rl: &RaylibHandle, state: &mut State, shape: ModShape, snap: bool) {
     const ARROWS: [(KeyboardKey, f32, bool); 4] = [
         (KeyboardKey::KEY_UP, 1.0, false),
@@ -591,8 +537,6 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, shape: ModShape, snap: bool
         }
         if !state.arrow_turning {
             state.arrow_turning = true;
-            state.wheel_play = None;
-            state.pressed = state.doc().map(|d| *d.patch());
             state.run(Command::Begin);
         }
         state.run(Command::Turn {
@@ -607,10 +551,6 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, shape: ModShape, snap: bool
     if state.arrow_turning && !held {
         state.arrow_turning = false;
         state.run(Command::End);
-        let changed = state.pressed.take() != state.doc().map(|d| *d.patch());
-        if changed && let Some(msg) = play_change(state) {
-            state.toast = Some(msg);
-        }
     }
 }
 
@@ -669,7 +609,6 @@ fn play(state: &mut State) -> Option<String> {
     if let Some(id) = state.held_voice.take() {
         audition::note_off(id);
     }
-    state.auto_release = None;
     let id = audition::note_on(&doc);
     if doc.shape == ModShape::Adsr {
         state.held_voice = Some(id);
@@ -677,21 +616,11 @@ fn play(state: &mut State) -> Option<String> {
     None
 }
 
-/// Plays the patch after an edit. No key holds a sustained voice then,
-/// so it is released after a moment.
-fn play_change(state: &mut State) -> Option<String> {
-    let msg = play(state);
-    if state.held_voice.is_some() {
-        state.auto_release = Some(AUTO_RELEASE_SECS);
-    }
-    msg
-}
-
 /// Runs the commands the raygui controls produced during [`draw`], and
 /// picks up a mouse selection made in the list.
 pub(super) fn after_draw(state: &mut State) {
     for command in std::mem::take(&mut state.pending) {
-        state.run_and_play(command);
+        state.run(command);
     }
     if std::mem::take(&mut state.new_patch) {
         state.toast = Some(state.create_patch());

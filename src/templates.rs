@@ -64,6 +64,9 @@ impl Target {
             // "wasm" (see `platform_str`).
             Target::Wasm => "web",
             Target::Android => "android",
+            // Cache ids (and cache directory names) say `x64`; the release
+            // assets follow `platform_str`'s `x86_64` like every other
+            // asset. Renaming either would orphan caches or break fetches.
             Target::LinuxLuajit => "linux-x64-luajit",
             Target::WindowsLuajit => "windows-x64-luajit",
         }

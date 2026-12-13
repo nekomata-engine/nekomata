@@ -402,8 +402,8 @@ prereleases following semver convention.
 | `nekomata-<ver>-macos.tar.gz` | macOS universal (Apple Silicon + Intel) |
 | `nekomata-<ver>-macos-aarch64.tar.gz` | Alias of the universal binary; kept so `nekomata update` from <= v1.2.x arm Macs still resolves |
 | `nekomata-<ver>-windows-x86_64.zip`   | Windows 10+                                          |
-| `nekomata-<ver>-linux-x86_64-luajit.tar.gz` | `nekomata-jit` (LuaJIT) for Linux x86_64: the template a `lua_vm = "luajit"` game exports onto, and what `nekomata run`/`dev` fetches to run one when no `nekomata-jit` is next to `nekomata` |
-| `nekomata-<ver>-windows-x86_64-luajit.zip`  | `nekomata-jit.exe` (LuaJIT) for Windows 10+, likewise |
+| `nekomata-<ver>-linux-x86_64-luajit.tar.gz` | `nekomata-jit` (LuaJIT) for Linux x86_64: the template a `lua_vm = "luajit"` game exports onto, and what `nekomata run`/`dev` fetches to run one when no `nekomata-jit` is next to `nekomata`. Cached as `linux-x64-luajit` |
+| `nekomata-<ver>-windows-x86_64-luajit.zip`  | `nekomata-jit.exe` (LuaJIT) for Windows 10+, likewise. Cached as `windows-x64-luajit` |
 | `nekomata-<ver>-wasm.tar.gz`          | Web runtime (`nekomata.js` + `nekomata.wasm` + shell.html) |
 | `nekomata-<ver>-android.tar.gz`       | Android runtime: `lib/<abi>/libnekomata.so` (arm64-v8a, x86_64) + `framework/android.jar` (API 34) |
 | `nekomata-<ver>-android-demo.apk`     | `hello_nekomata` exported from that template; what the emulator smoke test installs |
@@ -427,6 +427,11 @@ it. A `luajit` game exported to any other target uses that target's usual
 `nekomata-jit` installed next to it instead of downloading, as it does with
 itself for a `lua55` game; `--template-path <dir>` holding `nekomata-jit`
 overrides either.
+
+The LuaJIT flavors' cache ids (`linux-x64-luajit`, `windows-x64-luajit`, also
+the cache directory names) differ from their release asset names, which follow
+the `platform_str` scheme of the other assets (`linux-x86_64-luajit`,
+`windows-x86_64-luajit`).
 
 The installers and `nekomata update` install only `nekomata`: a user who never
 writes `lua_vm = "luajit"` never downloads LuaJIT. `nekomata run`/`dev` finds

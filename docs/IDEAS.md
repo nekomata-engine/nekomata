@@ -1,70 +1,70 @@
 # Ideas
 
 Features relevant for a basic 2D game engine (arcade, action, simple RPG, raycaster, racing).
+Terms follow `GLOSSARY.md`.
 
 ## Rust engine features
 
 Performance-critical or engine-level systems implemented in Rust:
 
-**Scene management:**
-- scene transitions (fade, slide — needs frame interpolation + render blending)
-- pause/resume (affects update loop, effect timers, audio)
-- asset loading/unloading (VFS, texture management)
-
-**UI:**
-- immediate-mode widgets (button, slider, checkbox, toggle — native rendering)
-- grid layout solver (fixed columns/rows with spacing)
-- stack layout solver (vstack/hstack with alignment)
-
-**Sprites:**
-- multiple spritesheet loading (asset management, texture atlas)
-
-**Physics:**
-- spatial partitioning (quadtree/grid for broad-phase — performance critical)
-- 3rd party physics integration layer (FFI to Box2D or similar)
+**Rendering:**
+- **Camera**: `gfx.camera(x, y)` offsets every `gfx` draw (except `gfx.clear`) by a whole-pixel world position; reset at the start of each `_draw`, `gfx.camera()` resets mid-frame for the HUD. No zoom or rotation. Add a scrolling example and `camera` in the Pico-8 shim (low-hanging) (#145)
+- render-target snapshot of the previous frame (enables crossfade/slide transitions; a plain fade needs nothing new)
 
 **Particles:**
-- particle system (emit from Lua, update/render in Rust)
-- high-volume support (thousands of particles, SIMD optimization)
+- particle system (emitters defined in Lua, simulated in Rust, drawn through the **Sprite batch**)
 
 **Tool authoring:**
-- schema validation (JSON parsing, strict type checking)
-  - animation data (frame sequences, fps, loop)
-  - spritesheet metadata (named regions, atlas info)
-  - tilemap data (layers, tiles, collision)
-  - UI layout (widget positions, constraints)
-  - synth patch presets (waveform, envelope params)
-  - enemy wave composition (spawn timing, types, counts)
-- native plugin system (integrate custom Rust tools into `nekomata tools`)
+- optional schema check for **Data files** read via `neko.read_json` (fails in **Dev mode**, like pattern parse errors)
 
 **Audio:**
-- finish sequencer (MML parser, music notation)
-- tracker tool with export
+- **MML** notation for `pattern.compile`
+- tracker tool with export (the jukebox only plays)
 
 ---
 
 ## Lua API/helpers
 
-Organizational helpers and game-logic utilities implemented in Lua:
+Organizational helpers and game-logic utilities implemented in Lua (`runtime/util.lua`, mirrored in `meta/nekomata.lua`):
 
-**Animation:**
-- frame sequencer (frame list + fps + loop + state tracking)
+**Low-hanging fruit:**
+- countdown timers with callbacks (dt accumulation + fire once) (#140)
+- reusable cooldown timers (reset + check expired) (#140)
+- frame sequencer (frame list + fps + loop + state tracking); refit the `images` example to use it (#141)
+- grid / vstack / hstack layout (fixed columns/rows with spacing and alignment, returns rects) (#143)
+- camera follow (target + deadzone + smoothing + clamp to level bounds; float position, feeds `gfx.camera`) (#145)
+- fade transition in the `scene_switching` example (`gfx.rect_ex` alpha + `util.ease`) (#144)
+
+**UI:**
+- immediate-mode widgets (button, slider, checkbox) built on `input.mouse_*`, laid out by the layout helpers
+
+**Collision:**
+- spatial hash (grid buckets + query by rect) for broad-phase
 
 **Entity management:**
-- entity pooling (reuse dead entities, reduce allocations)
-- lifecycle hooks (on_spawn, on_destroy callbacks)
 - parent/child hierarchy helpers (arbitrary depth)
   - transform propagation (position + rotation + scale inheritance)
   - auto-destroy children with parent
+  - calls optional `on_spawn` / `on_destroy` on the entity table
   - z-index for global sort, tree order within hierarchy
-
-**Timers:**
-- countdown timers with callbacks (dt accumulation + fire once)
-- reusable cooldown timers (reset + check expired)
 
 **Tool authoring:**
 - Lua-scripted tools (game devs build custom editors using engine API)
 - export helpers (validate + write to schema-compliant JSON)
+
+---
+
+## Already covered
+
+Ideas from earlier drafts that the engine already provides:
+
+- Multiple sprite sheets → **Images** (`gfx.img`, `gfx.img_sspr`, `gfx.img_sspr_ex`)
+- Pause/resume → **Pause menu**, **Focus pause**, **Background pause**, `effect.hitstop` / `effect.slow_mo`
+- Asset loading → **VFS** (`vfs.rs`, `assets.rs`)
+- Sequencer → **Pattern** (`pattern.compile`, **Step strings**)
+- JSON parsing → `neko.read_json` / `neko.to_json`
+- High-volume sprite rendering → **Sprite batch** (`gfx.spr_batch`, `examples/catmark.lua`)
+- Scene switching → `examples/scene_switching` (a Lua pattern, not an engine concept)
 
 ---
 
@@ -73,9 +73,12 @@ Organizational helpers and game-logic utilities implemented in Lua:
 Not needed for shipping complete games in target genres:
 
 - Full flexbox layout (grid/stack covers most cases)
-- Built-in rigid body physics (use integration hooks instead)
+- Built-in rigid body physics, or a native physics dependency like Box2D (must build for web and Android; `examples/mouse_physics` shows the Lua approach)
 - ECS/archetypes for Lua entities (performance not needed at target scale)
+- Entity pooling (Lua GC is fine at target scale)
 - Animation state machines (hand-coded logic is clearer)
 - Per-frame sprite metadata (hitboxes, anchors)
 - Runtime texture packing (use build-time tools)
+- Runtime asset unloading (games load everything up front)
+- Native Rust plugins for the **Tools window** (Lua-scripted tools cover it)
 - Pub/sub event system (direct calls clearer for small games)

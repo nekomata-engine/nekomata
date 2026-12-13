@@ -48,6 +48,13 @@ details, no specs.
   every drawing and mouse coordinate the game sees, regardless of window
   size.
   _Avoid_: screen pixel (that is a window pixel).
+- **Camera** — the whole-pixel world position drawn at the **render
+  target**'s top-left; every drawing coordinate is offset by it. Set
+  per frame (it starts each frame at the origin), position only (no
+  zoom or rotation). Mouse and **touch point** coordinates stay in
+  unshifted **game-space pixels**, and **screen shake** stacks on top
+  of it without moving any coordinate.
+  _Avoid_: viewport, scroll, view.
 - **Pixel-perfect scaling** — presenting the **render target** at integer
   multiples only, so every **game-space pixel** maps to an equal square
   of window pixels, with **letterbox** bars filling the rest.

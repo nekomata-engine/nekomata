@@ -664,6 +664,12 @@ return {
     }
 
     #[test]
+    fn the_example_animation_file_opens_for_editing() {
+        let text = include_str!("../../examples/animation/animations/cat.lua");
+        assert!(!load(text).unwrap().animations.is_empty());
+    }
+
+    #[test]
     fn animation_names_are_snake_case_lua_names() {
         for name in ["walk", "attack_2", "_hidden"] {
             assert!(is_animation_name(name), "{name}");

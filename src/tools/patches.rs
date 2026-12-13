@@ -843,7 +843,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
                 c,
                 KNOB_RADIUS,
                 field.scale().to_n(patch.get(field)),
-                theme::field_color(field),
+                field.color(),
                 true,
                 slot == selected,
             ),
@@ -1005,7 +1005,7 @@ fn draw_locks(
             (
                 Lock::Field(f),
                 Vector2::new(c.x - LOCK_SIZE / 2.0, c.y - KNOB_RADIUS - LOCK_SIZE - 2.0),
-                theme::field_color(f),
+                f.color(),
             )
         })
         .collect();
@@ -1013,7 +1013,7 @@ fn draw_locks(
         Lock::Wave,
         // In the gap between the wave and the envelope drawings.
         Vector2::new(WAVE_BOX.x + WAVE_BOX.width + 1.0, WAVE_BOX.y),
-        theme::field_color(Field::Param),
+        Field::Param.color(),
     ));
     for (lock, at, color) in buttons {
         let r = Rectangle::new(at.x, at.y, LOCK_SIZE, LOCK_SIZE);
@@ -1120,7 +1120,7 @@ fn draw_screen(
             Vector2::new(SCREEN.x + 20.0, SCREEN.y + 4.0),
             LARGE,
             0.0,
-            theme::field_color(field),
+            field.color(),
         );
     }
 }
@@ -1140,7 +1140,7 @@ fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
             Vector2::new(r.x + u * r.width, mid - s.clamp(-1.0, 1.0) * amp)
         })
         .collect();
-    d.draw_line_strip(&points, theme::field_color(Field::Param));
+    d.draw_line_strip(&points, Field::Param.color());
 }
 
 /// The envelope's outline over time, each stage in its field's colour and
@@ -1187,7 +1187,7 @@ fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
                 Vector2::new(x0 + (x1 - x0) * u, base - level * height)
             })
             .collect();
-        d.draw_line_strip(&points, theme::field_color(field));
+        d.draw_line_strip(&points, field.color());
     }
 }
 
@@ -1212,13 +1212,13 @@ fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
         Vector2::new(r.x, mid),
         end,
         3.0,
-        theme::field_color(Field::SlideMs),
+        Field::SlideMs.color(),
     );
     d.draw_line_ex(
         end,
         Vector2::new(r.x + r.width, end.y),
         3.0,
-        theme::field_color(Field::Slide),
+        Field::Slide.color(),
     );
 }
 

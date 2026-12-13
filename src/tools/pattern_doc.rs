@@ -19,6 +19,13 @@ const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
 /// The most tracks a pattern holds: the grid shows them side by side.
 pub(crate) const MAX_TRACKS: usize = 8;
 
+/// The notes the editor writes, as MIDI numbers: C0 to B8.
+pub(crate) const LOWEST_NOTE: i32 = 12;
+pub(crate) const HIGHEST_NOTE: i32 = 119;
+
+/// The most steps a track holds.
+pub(crate) const MAX_ROWS: usize = 64;
+
 /// One step of a track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
@@ -518,6 +525,25 @@ pub(crate) enum Command {
         row: usize,
         step: Step,
     },
+    /// Wrapping insert at `row` of track `track`: the steps from `row` on
+    /// shift down one and the track's last step wraps into `row`. The
+    /// track's length doesn't change.
+    Insert { track: usize, row: usize },
+    /// Deletes step `row` of track `track`: the steps below move up one
+    /// and a rest fills the end. The track's length doesn't change.
+    Delete { track: usize, row: usize },
+    /// Moves the note at `row` of track `track` by `semitones`, keeping its
+    /// step volume. Rests, ties and a note that would leave
+    /// [`LOWEST_NOTE`]..=[`HIGHEST_NOTE`] stay as they are.
+    Transpose {
+        track: usize,
+        row: usize,
+        semitones: i32,
+    },
+    /// Makes `row` the last step of track `track` (`Ctrl+E`): shortening
+    /// deletes the steps past it, lengthening adds rests. At most
+    /// [`MAX_ROWS`] steps.
+    SetEnd { track: usize, row: usize },
 }
 
 /// A pattern being edited: the [`Pattern`] plus its undo history. Editor
@@ -602,11 +628,91 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
             *cell = step;
         }
+        Command::Insert { track, row } => {
+            if !wrap_insert(pattern, track, row) {
+                return;
+            }
+        }
+        Command::Delete { track, row } => {
+            if !delete_step(pattern, track, row) {
+                return;
+            }
+        }
+        Command::Transpose {
+            track,
+            row,
+            semitones,
+        } => {
+            if !transpose_step(pattern, track, row, semitones) {
+                return;
+            }
+        }
+        Command::SetEnd { track, row } => {
+            if !set_track_end(pattern, track, row) {
+                return;
+            }
+        }
         Command::Begin | Command::End | Command::Undo => unreachable!("not an edit"),
     }
     // Step strings can't hold step volumes, so an edited pattern is written
     // as token arrays.
     pattern.form = Form::Tokens;
+}
+
+/// The steps of track `track` from `row` on, when `row` is one of its
+/// steps.
+fn steps_from(pattern: &mut Pattern, track: usize, row: usize) -> Option<&mut [Step]> {
+    let steps = pattern.tracks.get_mut(track)?.steps.get_mut(row..)?;
+    (!steps.is_empty()).then_some(steps)
+}
+
+/// [`Command::Insert`]; whether anything changed.
+fn wrap_insert(pattern: &mut Pattern, track: usize, row: usize) -> bool {
+    let Some(steps) = steps_from(pattern, track, row) else {
+        return false;
+    };
+    let before = steps.to_vec();
+    steps.rotate_right(1);
+    *steps != before[..]
+}
+
+/// [`Command::Transpose`]; whether anything changed.
+fn transpose_step(pattern: &mut Pattern, track: usize, row: usize, semitones: i32) -> bool {
+    let Some([Step::Note { midi, .. }, ..]) = steps_from(pattern, track, row) else {
+        return false;
+    };
+    let moved = *midi + semitones;
+    if moved == *midi || !(LOWEST_NOTE..=HIGHEST_NOTE).contains(&moved) {
+        return false;
+    }
+    *midi = moved;
+    true
+}
+
+/// [`Command::SetEnd`]; whether anything changed.
+fn set_track_end(pattern: &mut Pattern, track: usize, row: usize) -> bool {
+    let Some(track) = pattern.tracks.get_mut(track) else {
+        return false;
+    };
+    let len = (row + 1).min(MAX_ROWS);
+    if len == track.steps.len() {
+        return false;
+    }
+    track.steps.resize(len, Step::Rest);
+    true
+}
+
+/// [`Command::Delete`]; whether anything changed.
+fn delete_step(pattern: &mut Pattern, track: usize, row: usize) -> bool {
+    let Some(steps) = steps_from(pattern, track, row) else {
+        return false;
+    };
+    let before = steps.to_vec();
+    steps.rotate_left(1);
+    if let Some(last) = steps.last_mut() {
+        *last = Step::Rest;
+    }
+    *steps != before[..]
 }
 
 #[cfg(test)]
@@ -1087,6 +1193,140 @@ return {{
             lead.steps[..2],
             [crate::pattern::Step::Pitch(_, p), crate::pattern::Step::Tie] if p.volume == Some(0.5)
         ));
+    }
+
+    /// `STRINGS_FILE` after `commands`, as step names (`C4`, `-`, `&`) per
+    /// track.
+    fn rows(commands: &[Command]) -> Vec<String> {
+        let mut doc = Document::new(load(STRINGS_FILE).unwrap());
+        for &c in commands {
+            doc = apply(doc, c);
+        }
+        doc.pattern()
+            .tracks
+            .iter()
+            .map(|t| {
+                t.steps
+                    .iter()
+                    .map(|s| match *s {
+                        Step::Note { midi, .. } => note_name(midi),
+                        Step::Rest => "-".into(),
+                        Step::Tie => "&".into(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn insert_shifts_the_steps_below_down_and_wraps_the_last_into_the_cursor_row() {
+        let insert = |row| Command::Insert { track: 0, row };
+        assert_eq!(rows(&[insert(1)]), ["C4 - - E4 & G#4 - -", "C2 & - C2"]);
+        assert_eq!(rows(&[insert(0)]), ["- C4 - E4 & G#4 - -", "C2 & - C2"]);
+        // At the last step the track doesn't change.
+        assert_eq!(rows(&[insert(7)]), rows(&[]));
+        assert_eq!(edit(STRINGS_FILE, &[insert(7)]), STRINGS_FILE);
+        // Past the track's end, nothing.
+        assert_eq!(edit(STRINGS_FILE, &[insert(8)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn delete_pulls_the_steps_below_up_and_fills_the_end_with_a_rest() {
+        let delete = |row| Command::Delete { track: 0, row };
+        assert_eq!(rows(&[delete(0)]), ["- E4 & G#4 - - - -", "C2 & - C2"]);
+        assert_eq!(rows(&[delete(4)]), ["C4 - E4 & - - - -", "C2 & - C2"]);
+        // The last step becomes a rest.
+        assert_eq!(
+            rows(&[Command::Delete { track: 1, row: 3 }]),
+            ["C4 - E4 & G#4 - - -", "C2 & - -"]
+        );
+        // A rest at the end already: nothing changes.
+        assert_eq!(edit(STRINGS_FILE, &[delete(7)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[delete(8)]), STRINGS_FILE);
+    }
+
+    fn transpose(track: usize, row: usize, semitones: i32) -> Command {
+        Command::Transpose {
+            track,
+            row,
+            semitones,
+        }
+    }
+
+    #[test]
+    fn transpose_moves_a_note_by_a_semitone_or_an_octave() {
+        assert_eq!(
+            rows(&[transpose(0, 0, 1), transpose(0, 2, -1)]),
+            ["C#4 - D#4 & G#4 - - -", "C2 & - C2"]
+        );
+        assert_eq!(
+            rows(&[transpose(0, 4, 12), transpose(1, 3, -12)]),
+            ["C4 - E4 & G#5 - - -", "C2 & - C1"]
+        );
+    }
+
+    #[test]
+    fn transpose_keeps_the_step_volume() {
+        let file = edit(TOKENS_FILE, &[transpose(0, 0, 2)]);
+        assert!(file.contains(r#"{ note = "D3", volume = 0.8 }"#), "{file}");
+    }
+
+    #[test]
+    fn transpose_leaves_rests_ties_and_notes_at_the_range_s_ends_alone() {
+        for row in [1, 3] {
+            assert_eq!(edit(STRINGS_FILE, &[transpose(0, row, 1)]), STRINGS_FILE);
+        }
+        assert_eq!(edit(STRINGS_FILE, &[transpose(0, 9, 1)]), STRINGS_FILE);
+        // The range is C0 to B8: a note that would leave it stays put.
+        let low = edit(STRINGS_FILE, &[transpose(1, 0, -24)]);
+        assert_eq!(edit(&low, &[transpose(1, 0, -1)]), low);
+        let high = STRINGS_FILE.replace("G#4", "B8");
+        assert_eq!(edit(&high, &[transpose(0, 4, 1)]), high);
+    }
+
+    fn set_end(track: usize, row: usize) -> Command {
+        Command::SetEnd { track, row }
+    }
+
+    #[test]
+    fn setting_the_end_past_a_track_lengthens_it_with_rests() {
+        assert_eq!(
+            rows(&[set_end(1, 5)]),
+            ["C4 - E4 & G#4 - - -", "C2 & - C2 - -"]
+        );
+        // Not past the longest step count.
+        assert_eq!(rows(&[set_end(1, 100)])[1].split(' ').count(), MAX_ROWS);
+    }
+
+    #[test]
+    fn setting_the_end_inside_a_track_shortens_it_and_undo_restores_the_steps() {
+        assert_eq!(rows(&[set_end(0, 2)]), ["C4 - E4", "C2 & - C2"]);
+        assert_eq!(
+            edit(STRINGS_FILE, &[set_end(0, 2), Command::Undo]),
+            STRINGS_FILE
+        );
+        // At the track's last step: nothing changes.
+        assert_eq!(edit(STRINGS_FILE, &[set_end(1, 3)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set_end(2, 3)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn tracks_of_different_lengths_compile_and_loop_on_their_own() {
+        let stubs = [
+            ("lead", "return { wave = synth.SQUARE }"),
+            ("bass", "return { wave = synth.TRIANGLE }"),
+        ];
+        let mut doc = Document::new(load(STRINGS_FILE).unwrap());
+        for c in [set_end(0, 5), set_end(1, 11)] {
+            doc = apply(doc, c);
+        }
+        let engine = compile_in_engine(&save(doc.pattern()), &stubs);
+        let len = |name| {
+            let track = engine.tracks.iter().find(|t| t.name == name).unwrap();
+            track.steps.len()
+        };
+        assert_eq!((len("lead"), len("bass")), (6, 12));
     }
 
     #[test]

@@ -8,7 +8,9 @@
 //! and stops it, Shift+Space plays from the cursor row, through the pattern
 //! player on the music bus. The piano auditions the cursor track's patch;
 //! `Esc` toggles edit mode, where it writes notes (`Backspace` a rest, the
-//! backtick a tie) and every change is saved to the file at once. A file
+//! backtick a tie), `Enter` inserts and `Delete` deletes a step,
+//! Ctrl+arrows transpose and Ctrl+E sets the track's end at the cursor
+//! row, and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
@@ -82,6 +84,14 @@ enum Key {
     Tie,
     /// `Ctrl+Z`.
     Undo,
+    /// `Enter`: wrapping insert at the cursor.
+    Insert,
+    /// `Delete`: deletes the cursor step.
+    Delete,
+    /// `Ctrl+arrows`: transposes the cursor note by this many semitones.
+    Transpose(i32),
+    /// `Ctrl+E`: the cursor row becomes its track's last step.
+    SetEnd,
 }
 
 /// The picked pattern file as last read from disk.
@@ -212,10 +222,52 @@ impl State {
             },
             Key::Rest => Step::Rest,
             Key::Tie => Step::Tie,
+            Key::Insert | Key::Delete | Key::Transpose(_) | Key::SetEnd => {
+                return self.press_in_place(key);
+            }
         };
         let (track, row) = self.cursor;
+        let len = self.track_len(track);
+        if row >= len {
+            self.toast = Some("past the track end: Ctrl+E sets the end".into());
+            return;
+        }
         self.run(Command::Set { track, row, step });
-        self.cursor.1 = row + self.edit_step;
+        self.cursor.1 = (row + self.edit_step).min(len - 1);
+        self.clamp_cursor();
+    }
+
+    /// An editing key that leaves the cursor where it is.
+    fn press_in_place(&mut self, key: Key) {
+        let (track, row) = self.cursor;
+        let command = match key {
+            Key::Insert => Command::Insert { track, row },
+            Key::Delete => Command::Delete { track, row },
+            Key::Transpose(semitones) => Command::Transpose {
+                track,
+                row,
+                semitones,
+            },
+            Key::SetEnd => Command::SetEnd { track, row },
+            _ => return,
+        };
+        self.run(command);
+    }
+
+    /// The step count of track `track` (0 without one).
+    fn track_len(&self, track: usize) -> usize {
+        self.pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map_or(0, |t| t.steps.len())
+    }
+
+    /// Moves the cursor `tracks` tracks right and `rows` rows down.
+    fn move_cursor(&mut self, tracks: isize, rows: isize) {
+        let (track, row) = self.cursor;
+        self.cursor = (
+            track.saturating_add_signed(tracks),
+            row.saturating_add_signed(rows),
+        );
         self.clamp_cursor();
     }
 
@@ -303,13 +355,13 @@ impl State {
             .map_or(0, |i| i as i32);
     }
 
-    /// Keeps the cursor on a step of a track, and its row on screen.
+    /// Keeps the cursor on a track, on a row a track can have (past its
+    /// end, so `Ctrl+E` can lengthen it), and on screen.
     fn clamp_cursor(&mut self) {
-        let lens = self.pattern().map(track_lens).unwrap_or_default();
+        let tracks = self.pattern().map_or(0, |p| p.tracks.len());
         let (track, row) = self.cursor;
-        let track = track.min(lens.len().saturating_sub(1));
-        let len = lens.get(track).copied().unwrap_or(1);
-        self.cursor = (track, row.min(len.saturating_sub(1)));
+        let track = track.min(tracks.saturating_sub(1));
+        self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
         self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
     }
 
@@ -487,6 +539,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
         state.press(Key::Undo);
     }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_E) {
+        state.press(Key::SetEnd);
+    }
     cursor_input(rl, state, ctrl);
     let toast = edit_input(rl, state, ctrl);
 
@@ -533,6 +588,12 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     if pressed(KeyboardKey::KEY_GRAVE) {
         state.press(Key::Tie);
     }
+    if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
+        state.press(Key::Insert);
+    }
+    if pressed(KeyboardKey::KEY_DELETE) {
+        state.press(Key::Delete);
+    }
     let mut toast = None;
     for key in piano::KEYS {
         if rl.is_key_pressed(key)
@@ -565,37 +626,37 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
         return;
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
-    let (mut track, mut row) = state.cursor;
-    if !ctrl {
-        if pressed(KeyboardKey::KEY_UP) {
-            row = row.saturating_sub(1);
+    let arrow = |key, delta: isize| if pressed(key) { delta } else { 0 };
+    let tracks = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
+    let rows = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
+    if ctrl {
+        // Ctrl+Left/Right transpose by a semitone, Ctrl+Up/Down by an octave.
+        let semitones = tracks as i32 - rows as i32 * 12;
+        if semitones != 0 {
+            state.press(Key::Transpose(semitones));
         }
-        if pressed(KeyboardKey::KEY_DOWN) {
-            row += 1;
-        }
-        if pressed(KeyboardKey::KEY_LEFT) {
-            track = track.saturating_sub(1);
-        }
-        if pressed(KeyboardKey::KEY_RIGHT) {
-            track += 1;
-        }
+    } else if (tracks, rows) != (0, 0) {
+        state.move_cursor(tracks, rows);
     }
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
         && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
     {
-        (track, row) = cell;
+        state.cursor = cell;
+        state.clamp_cursor();
     }
     let wheel = rl.get_mouse_wheel_move();
     if wheel != 0.0 {
-        let rows = lens.iter().copied().max().unwrap_or(0);
+        let rows = grid_rows(&lens, state.cursor.1);
         let most = rows.saturating_sub(GRID.rows_visible);
         let scrolled = state.first_row as f32 - wheel.signum() * 3.0;
         state.first_row = (scrolled.max(0.0) as usize).min(most);
     }
-    if (track, row) != state.cursor {
-        state.cursor = (track, row);
-        state.clamp_cursor();
-    }
+}
+
+/// The rows the grid shows: down to the longest track's end, or the cursor
+/// when it sits past every track's end.
+fn grid_rows(lens: &[usize], cursor_row: usize) -> usize {
+    lens.iter().copied().max().unwrap_or(0).max(cursor_row + 1)
 }
 
 /// Opens a pattern picked with the mouse during [`draw`].
@@ -667,7 +728,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let hint = match (state.editing, state.can_play) {
         (true, _) => {
-            "esc: play mode   piano: note   bksp: rest   `: tie   </>: octave   ctrl+z: undo   space: play"
+            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+z: undo"
         }
         (false, true) => {
             "esc: edit   piano: listen   </>: octave   space: play/stop   shift+space: from cursor   PgUp/Dn: pattern"
@@ -776,12 +837,7 @@ fn format_value(v: f32) -> String {
 /// Track headers, the row gutter, the steps, beat lines, the cursor and
 /// the playhead.
 fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
-    let rows = pattern
-        .tracks
-        .iter()
-        .map(|t| t.steps.len())
-        .max()
-        .unwrap_or(0);
+    let rows = grid_rows(&track_lens(pattern), state.cursor.1);
     let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
     let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
     let grid_h = GRID.row_h * GRID.rows_visible as f32;
@@ -1130,6 +1186,90 @@ mod tests {
         assert!(!state.editing);
         state.press(Key::Rest);
         assert_eq!(on_disk(&dir), "return { tracks = 1 + 1 }");
+    }
+
+    fn note(midi: i32) -> Step {
+        Step::Note { midi, volume: None }
+    }
+
+    #[test]
+    fn enter_inserts_and_delete_deletes_at_the_cursor_without_moving_it() {
+        let (dir, mut state) = opened("insert-delete", PATTERN);
+        state.press(Key::Insert);
+        state.press(Key::Delete);
+        assert_eq!(on_disk(&dir), PATTERN, "play mode does nothing");
+
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 1);
+        state.press(Key::Insert);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), Step::Tie, Step::Rest, note(64)]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        state.press(Key::Delete);
+        state.press(Key::Delete);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), note(64), Step::Rest, Step::Rest]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn ctrl_arrows_transpose_the_cursor_note() {
+        let (_dir, mut state) = opened("transpose", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Transpose(1));
+        state.press(Key::Transpose(12));
+        assert_eq!(steps(&state, 0)[0], note(73));
+        assert_eq!(state.cursor, (0, 0));
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0)[0], note(61));
+    }
+
+    #[test]
+    fn ctrl_e_sets_the_track_end_at_the_cursor_row() {
+        let (dir, mut state) = opened("set-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 0);
+        state.move_cursor(0, 2);
+        assert_eq!(state.cursor, (1, 2), "the cursor goes past a track's end");
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 1), [note(36), Step::Rest, Step::Rest]);
+        state.cursor = (0, 1);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), [note(60), Step::Rest]);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_cursor_stops_at_the_last_row_a_track_can_have() {
+        let (_dir, mut state) = opened("max-rows", PATTERN);
+        state.move_cursor(0, 1000);
+        assert_eq!(state.cursor, (0, pattern_doc::MAX_ROWS - 1));
+        state.move_cursor(5, 0);
+        assert_eq!(state.cursor.0, 1);
+    }
+
+    #[test]
+    fn a_step_past_the_track_end_isnt_written() {
+        let (dir, mut state) = opened("past-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 3);
+        state.press(Key::Piano(64));
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert_eq!(state.cursor, (1, 3));
+        assert!(state.toast.take().is_some_and(|t| t.contains("Ctrl+E")));
     }
 
     #[test]

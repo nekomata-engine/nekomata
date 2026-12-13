@@ -7,6 +7,7 @@ mod audition;
 mod color_palette;
 mod encoder;
 mod jukebox;
+mod master_volume;
 mod patch_doc;
 mod patch_rename;
 mod patches;
@@ -69,6 +70,7 @@ struct State {
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     patches: patches::State,
+    master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
 
@@ -172,6 +174,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
 
@@ -255,6 +258,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
 
+        state.master_volume.update(&rl, audio);
+
         let tex = sprites.as_ref().and_then(|s| s.texture());
         match state.active {
             Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &sfx, &mut music_lib),
@@ -331,6 +336,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 ) {
                     state.active = Tool::Patches;
                 }
+
+                state.master_volume.draw(&mut d_rt, &font);
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(

@@ -1163,7 +1163,9 @@ return {
     #[test]
     fn duplicate_animation_inserts_a_copy_after_it_under_a_free_copy_name() {
         let dup = |animation| Command::DuplicateAnimation { animation };
-        let walk = "  walk = {\n    mode = \"loop\",\n    frames = {\n".to_string() + WALK + "    },\n  },\n";
+        let walk = "  walk = {\n    mode = \"loop\",\n    frames = {\n".to_string()
+            + WALK
+            + "    },\n  },\n";
         let copy = walk.replace("  walk = {", "  walk_copy = {");
         assert_eq!(
             edit(PLAYER_FILE, &[dup(0)]),
@@ -1185,10 +1187,7 @@ return {
     fn delete_animation_removes_it_but_never_the_last_one() {
         let delete = |animation| Command::DeleteAnimation { animation };
         let only_attack = edit(PLAYER_FILE, &[delete(0)]);
-        assert_eq!(
-            load(&only_attack).unwrap().animations[0].name,
-            "attack"
-        );
+        assert_eq!(load(&only_attack).unwrap().animations[0].name, "attack");
         assert_eq!(load(&only_attack).unwrap().animations.len(), 1);
         assert_eq!(edit(PLAYER_FILE, &[delete(9)]), PLAYER_FILE);
 

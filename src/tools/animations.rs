@@ -19,7 +19,10 @@
 //! Editing: picking sheet cells inserts frames into the selected row,
 //! dragging a block's right edge retimes it, dragging a block onto another
 //! moves it, Delete removes the selected frame, and double-clicking a
-//! block or its flag edits its animation event. Every finished gesture is
+//! block or its flag edits its animation event. Each row's `ren`, `dup`
+//! and `del` rename, duplicate and delete its animation; "Add" in the top
+//! band adds one, and "New file" under the list creates an animation file
+//! with the next free name. Every finished gesture is
 //! written to the file at once, as the patch editor does, so a game
 //! running in dev mode reloads it; Ctrl+Z undoes one gesture. A file that
 //! isn't plain animation data opens read-only and refuses edits, saying
@@ -60,6 +63,9 @@ const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
 const LIST_X: f32 = 30.0;
 const LIST_Y: f32 = PANEL_Y + 60.0;
 const LIST_W: f32 = 190.0;
+/// The "New file" button under the file list.
+const NEW_FILE_H: f32 = 30.0;
+const LIST_H: f32 = HINT_Y - 10.0 - NEW_FILE_H - 6.0 - LIST_Y;
 /// The area right of the file list.
 const AREA_X: f32 = LIST_X + LIST_W + 15.0;
 const AREA_R: f32 = PANEL_X + PANEL_W - 10.0;
@@ -84,6 +90,9 @@ const FLAG_H: f32 = 12.0;
 const LABEL_W: f32 = 150.0;
 /// The loop/once toggle under a row's name.
 const MODE_W: f32 = 40.0;
+/// The rename, duplicate and delete chips right of the mode toggle.
+const CHIP_W: f32 = 29.0;
+const CHIP_GAP: f32 = 3.0;
 const TIME_X: f32 = AREA_X + LABEL_W;
 const TIME_W: f32 = AREA_R - TIME_X;
 
@@ -129,6 +138,35 @@ enum Drag {
     Move { animation: usize, frame: usize },
 }
 
+/// What an open name box names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// A new animation, added at the end.
+    Add,
+    /// Animation `.0`, renamed.
+    Rename(usize),
+}
+
+/// A row control right of the mode toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowChip {
+    Rename,
+    Duplicate,
+    Delete,
+}
+
+impl RowChip {
+    const ALL: [RowChip; 3] = [RowChip::Rename, RowChip::Duplicate, RowChip::Delete];
+
+    fn label(self) -> &'static str {
+        match self {
+            RowChip::Rename => "ren",
+            RowChip::Duplicate => "dup",
+            RowChip::Delete => "del",
+        }
+    }
+}
+
 /// The last press on a block, to tell a double-click.
 #[derive(Debug, Clone, Copy)]
 struct Press {
@@ -162,6 +200,8 @@ pub(super) struct State {
     last_press: Option<Press>,
     /// The open animation-event text box, for (animation, frame).
     entry: Option<TextEntry<(usize, usize)>>,
+    /// The open animation-name text box.
+    naming: Option<TextEntry<Naming>>,
     /// The "all frames at N fps" value.
     fps: u32,
     /// Commands the raygui controls produced during the draw.
@@ -199,6 +239,7 @@ impl State {
             drag: None,
             last_press: None,
             entry: None,
+            naming: None,
             fps: DEFAULT_FPS,
             pending: Vec::new(),
             toast: None,
@@ -220,10 +261,72 @@ impl State {
         self.sheet.sheet_reloaded(sheet_w, sheet_h);
     }
 
-    /// True while an animation event's name is being typed: the tools
-    /// window then leaves letter and number keys (and Escape) to this tab.
+    /// True while an animation event's or an animation's name is being
+    /// typed: the tools window then leaves letter and number keys (and
+    /// Escape) to this tab.
     pub(super) fn is_typing(&self) -> bool {
-        self.entry.is_some()
+        self.entry.is_some() || self.naming.is_some()
+    }
+
+    /// Creates an animation file under the next free `anim_<n>` name, with
+    /// one empty animation, and opens it.
+    fn create_file(&mut self) {
+        let Some(dir) = self.dir.clone() else {
+            self.toast = Some("no project: nowhere to save an animation file".into());
+            return;
+        };
+        self.rescan();
+        let name = anim_doc::new_file_name(&self.names);
+        let path = dir.join(format!("{name}.lua"));
+        let written = std::fs::create_dir_all(&dir).and_then(|()| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+                .write_all(anim_doc::save(&anim_doc::new_file()).as_bytes())
+        });
+        if let Err(e) = written {
+            self.toast = Some(format!("can't save {name}: {e}"));
+            return;
+        }
+        self.rescan();
+        self.active = self
+            .names
+            .iter()
+            .position(|n| *n == name)
+            .map_or(-1, |i| i as i32);
+        self.sync_selection();
+        self.toast = Some(format!("new animation file {name}"));
+    }
+
+    /// Why the open document refuses `command`, if it does.
+    fn refusal(&self, command: &Command) -> Option<String> {
+        match self.opened.as_ref().map(|o| &o.doc) {
+            Some(Ok(doc)) => anim_doc::refusal(doc, command),
+            _ => None,
+        }
+    }
+
+    /// Runs `command`, then selects the animation it added or copied.
+    fn perform(&mut self, command: Command) {
+        let rows = self.animations().len();
+        let select = match &command {
+            Command::AddAnimation { .. } => Some(rows),
+            Command::DuplicateAnimation { animation } => Some(animation + 1),
+            _ => None,
+        };
+        let deletes = matches!(command, Command::DeleteAnimation { .. });
+        if self.run(command) {
+            if let Some(row) = select {
+                self.select_row(row);
+            }
+            if deletes {
+                self.selected_frame = None;
+                let rows = self.animations().len();
+                self.first_row = self.first_row.min(rows.saturating_sub(Self::rows_shown()));
+            }
+        }
     }
 
     /// Runs `command` on the open document and writes the file once no
@@ -241,6 +344,10 @@ impl State {
                 return false;
             }
         };
+        if let Some(reason) = anim_doc::refusal(doc, &command) {
+            self.toast = Some(reason);
+            return false;
+        }
         let before = doc.file().clone();
         *doc = anim_doc::apply(doc.clone(), command);
         let changed = *doc.file() != before;
@@ -351,6 +458,7 @@ impl State {
         // A new document: no gesture or text box carries over.
         self.drag = None;
         self.entry = None;
+        self.naming = None;
         self.last_press = None;
         if !same_file {
             // Another file: start its preview and views from the top. A
@@ -477,8 +585,8 @@ pub(super) fn handle_input(
     if state.drag.is_none() {
         state.sync_selection();
     }
-    if state.entry.is_some() {
-        // The event text box has the keyboard; the preview keeps playing.
+    if state.is_typing() {
+        // A text box has the keyboard; the preview keeps playing.
         state.advance(dt);
         return state.toast.take();
     }
@@ -569,6 +677,21 @@ pub(super) fn handle_input(
 /// and elsewhere it clears the block selection.
 fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
     let y = ROWS_Y + (row - state.first_row) as f32 * ROW_H;
+    if let Some(chip) = RowChip::ALL
+        .into_iter()
+        .find(|&c| inside(chip_rect(y, c), mouse))
+    {
+        state.last_press = None;
+        match chip {
+            RowChip::Rename => {
+                let name = state.animations()[row].name.clone();
+                state.naming = Some(TextEntry::new(Naming::Rename(row), &name));
+            }
+            RowChip::Duplicate => state.perform(Command::DuplicateAnimation { animation: row }),
+            RowChip::Delete => state.perform(Command::DeleteAnimation { animation: row }),
+        }
+        return;
+    }
     if inside(mode_rect(y), mouse) {
         if let Some(mode) = state.animations().get(row).map(|n| n.animation.mode) {
             let mode = match mode {
@@ -706,11 +829,23 @@ fn mode_rect(y: f32) -> Rectangle {
     Rectangle::new(AREA_X + 6.0, y + 4.0 + SMALL, MODE_W, TINY + 2.0)
 }
 
+/// A row's rename, duplicate or delete chip, in the row at `y`.
+fn chip_rect(y: f32, chip: RowChip) -> Rectangle {
+    let mode = mode_rect(y);
+    let i = RowChip::ALL.iter().position(|&c| c == chip).unwrap_or(0) as f32;
+    Rectangle::new(
+        mode.x + mode.width + CHIP_GAP + i * (CHIP_W + CHIP_GAP),
+        mode.y,
+        CHIP_W,
+        mode.height,
+    )
+}
+
 /// Runs the commands the raygui controls produced during [`draw`], and
 /// picks up a mouse selection made in the file list.
 pub(super) fn after_draw(state: &mut State) {
     for command in std::mem::take(&mut state.pending) {
-        state.run(command);
+        state.perform(command);
     }
     if state.drag.is_none() {
         state.sync_selection();
@@ -738,7 +873,7 @@ pub(super) fn draw(
     text(d, &dir_line, 30.0, PANEL_Y + 30.0, theme::TEXT_DIM);
 
     d.gui_list_view_ex(
-        Rectangle::new(LIST_X, LIST_Y, LIST_W, HINT_Y - 10.0 - LIST_Y),
+        Rectangle::new(LIST_X, LIST_Y, LIST_W, LIST_H),
         state.names.iter(),
         &mut state.scroll,
         &mut state.active,
@@ -786,16 +921,27 @@ pub(super) fn draw(
             draw_rows(d, font, state, texture);
         }
     }
+    if state.dir.is_none() {
+        d.gui_disable();
+    }
+    if d.gui_button(
+        Rectangle::new(LIST_X, LIST_Y + LIST_H + 6.0, LIST_W, NEW_FILE_H),
+        "New file",
+    ) {
+        state.create_file();
+    }
+    d.gui_enable();
     if state.opened.is_some() {
         draw_drawer(d, font, state, texture);
     }
     draw_entry(d, state);
+    draw_naming(d, state);
 
     for (i, hint) in [
         "PgUp/Dn file  up/down row  P play  Home restart  wheel zoom  shift+wheel scroll  \
          click/drag sheet cells: add frames",
         "drag block edge: retime (shift: 1 ms)  drag block: move  double-click block: event  \
-         Del: delete frame  click loop/once: mode  ctrl+Z: undo",
+         Del: delete frame  click loop/once: mode  ren/dup/del: animation  ctrl+Z: undo",
     ]
     .into_iter()
     .enumerate()
@@ -811,8 +957,9 @@ pub(super) fn draw(
     }
 }
 
-/// The whole-animation actions beside the transport: undo, reverse the
-/// selected animation, and set all its frames to N fps.
+/// The whole-animation actions beside the transport: undo, revert, add an
+/// animation, reverse the selected animation, and set all its frames to
+/// N fps.
 fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
         return;
@@ -825,7 +972,7 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if !can_undo {
         d.gui_disable();
     }
-    if d.gui_button(Rectangle::new(ACTIONS_X, row(0.0), 70.0, ACTION_H), "Undo") {
+    if d.gui_button(Rectangle::new(ACTIONS_X, row(0.0), 60.0, ACTION_H), "Undo") {
         state.pending.push(Command::Undo);
     }
     d.gui_enable();
@@ -833,12 +980,18 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         d.gui_disable();
     }
     if d.gui_button(
-        Rectangle::new(ACTIONS_X + 78.0, row(0.0), ACTIONS_W - 78.0, ACTION_H),
+        Rectangle::new(ACTIONS_X + 66.0, row(0.0), 64.0, ACTION_H),
         "Revert",
     ) {
         state.pending.push(Command::Revert);
     }
     d.gui_enable();
+    if d.gui_button(
+        Rectangle::new(ACTIONS_X + 136.0, row(0.0), ACTIONS_W - 136.0, ACTION_H),
+        "Add",
+    ) {
+        state.naming = Some(TextEntry::new(Naming::Add, ""));
+    }
 
     if !has_row {
         d.gui_disable();
@@ -908,6 +1061,40 @@ fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
                 frame,
                 event: Some(typed),
             });
+        }
+    }
+}
+
+/// The animation-name text box: over the actions when adding, over the
+/// row's name when renaming. Enter commits; a refused name keeps the box
+/// open and says why. Escape or a click away cancels.
+fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
+    let Some(mut entry) = state.naming.take() else {
+        return;
+    };
+    let bounds = match entry.key {
+        Naming::Add => Rectangle::new(ACTIONS_X, BAND_Y + ACTION_H + 6.0, ACTIONS_W, 30.0),
+        Naming::Rename(row) => {
+            let y = ROWS_Y + row.saturating_sub(state.first_row) as f32 * ROW_H;
+            Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
+        }
+    };
+    match entry.draw(d, bounds) {
+        None => state.naming = Some(entry),
+        Some(Entry::Cancel) => {}
+        Some(Entry::Commit(typed)) => {
+            let name = typed.trim().to_string();
+            let command = match entry.key {
+                Naming::Add => Command::AddAnimation { name },
+                Naming::Rename(animation) => Command::RenameAnimation { animation, name },
+            };
+            match state.refusal(&command) {
+                Some(reason) => {
+                    state.toast = Some(reason);
+                    state.naming = Some(TextEntry::new(entry.key, &typed));
+                }
+                None => state.pending.push(command),
+            }
         }
     }
 }
@@ -1066,6 +1253,24 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             0.0,
             theme::TEXT_DIM,
         );
+        for control in RowChip::ALL {
+            let r = chip_rect(y, control);
+            d.draw_rectangle_rec(r, theme::SURFACE);
+            d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+            let color = match control {
+                RowChip::Delete if animations.len() == 1 => theme::TEXT_MUTED,
+                RowChip::Delete => theme::DANGER,
+                _ => theme::TEXT_DIM,
+            };
+            d.draw_text_ex(
+                font,
+                control.label(),
+                Vector2::new(r.x + 4.0, r.y + 1.0),
+                TINY,
+                0.0,
+                color,
+            );
+        }
         let selected_frame = if i == state.selected {
             state.selected_frame
         } else {

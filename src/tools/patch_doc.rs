@@ -179,7 +179,7 @@ pub(crate) struct PatchDoc {
 impl Default for PatchDoc {
     /// The patch an empty options table plays.
     fn default() -> Self {
-        PatchDoc::from_opts(PatchOpts::from_fields(&[]), Waveform::Sine)
+        PatchDoc::from_opts(read_opts(None, None, &[]))
     }
 }
 
@@ -228,11 +228,7 @@ impl PatchDoc {
             .into_iter()
             .map(|f| (f, self.get(f)))
             .collect();
-        PatchOpts {
-            wave: Some(wave_value(self.wave)),
-            shape: Some(shape_value(self.shape)),
-            ..PatchOpts::from_fields(&written)
-        }
+        read_opts(Some(self.wave), Some(self.shape), &written)
     }
 
     /// The numeric fields the file holds, in file order.
@@ -253,17 +249,13 @@ impl PatchDoc {
     /// A patch with the given wave, shape and numeric fields; the rest
     /// hold the engine's defaults, as in a file that leaves them out.
     pub(crate) fn from_fields(wave: Waveform, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        let opts = PatchOpts {
-            shape: Some(shape_value(shape)),
-            ..PatchOpts::from_fields(fields)
-        };
-        PatchDoc::from_opts(opts, wave)
+        PatchDoc::from_opts(read_opts(Some(wave), Some(shape), fields))
     }
 
-    fn from_opts(opts: PatchOpts, wave: Waveform) -> Self {
+    fn from_opts(opts: PatchOpts) -> Self {
         let p = opts.resolve(0, Bus::Sfx);
         PatchDoc {
-            wave,
+            wave: Waveform::from_i32(p.spec.wave),
             shape: p.shape,
             param: opts.param.unwrap_or(DEFAULT_PARAM),
             freq: p.freq_hz,
@@ -279,25 +271,36 @@ impl PatchDoc {
     }
 }
 
-impl PatchOpts {
-    /// Options with only the given numeric fields set.
-    fn from_fields(fields: &[(Field, f32)]) -> Self {
-        let get = |field: Field| fields.iter().find(|(f, _)| *f == field).map(|(_, v)| *v);
-        PatchOpts {
-            wave: None,
-            freq_hz: get(Field::Freq),
-            volume: get(Field::Volume),
-            param: get(Field::Param),
-            shape: None,
-            attack_ms: get(Field::Attack),
-            hold_ms: get(Field::Hold),
-            decay_ms: get(Field::Decay),
-            sustain: get(Field::Sustain),
-            release_ms: get(Field::Release),
-            slide_semitones: get(Field::Slide),
-            slide_ms: get(Field::SlideMs),
-        }
-    }
+thread_local! {
+    /// Where the editor builds options tables. Lives as long as the thread,
+    /// so a note-on costs a small table, not a Lua state.
+    static OPTS_LUA: mlua::Lua = mlua::Lua::new();
+}
+
+/// The options a `synth.sfx` table holding `wave`, `shape` and `fields`
+/// means, read by the session's own reader ([`PatchOpts::from_lua_table`])
+/// so the editor and the game can't disagree about a patch.
+fn read_opts(
+    wave: Option<Waveform>,
+    shape: Option<ModShape>,
+    fields: &[(Field, f32)],
+) -> PatchOpts {
+    OPTS_LUA.with(|lua| {
+        let read = || -> mlua::Result<PatchOpts> {
+            let t = lua.create_table()?;
+            if let Some(wave) = wave {
+                t.set("wave", wave.lua_const().1)?;
+            }
+            if let Some(shape) = shape {
+                t.set("shape", shape.lua_const().1)?;
+            }
+            for (field, value) in fields {
+                t.set(field.key(), *value)?;
+            }
+            PatchOpts::from_lua_table(&t)
+        };
+        read().expect("a table of numbers reads as options")
+    })
 }
 
 /// Why a patch file opens read-only: it isn't plain patch data, so saving
@@ -318,7 +321,7 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
     let Data::Table(entries) = data else {
         return Err(ReadOnly("it doesn't return a table".into()));
     };
-    let mut wave = Waveform::Sine;
+    let mut wave = None;
     let mut shape = None;
     let mut fields = Vec::new();
     for (key, value) in entries {
@@ -331,18 +334,17 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
         match key.as_str() {
             "wave" => {
                 let v = constant(&key, &value)?;
-                wave = Waveform::LUA_CONSTS
-                    .iter()
-                    .find(|(_, n, _)| *n == v)
-                    .map(|(_, _, w)| *w)
-                    .ok_or_else(|| ReadOnly(format!("`wave = {v}` isn't a synth waveform")))?;
+                wave = Some(
+                    Waveform::from_lua_value(v)
+                        .ok_or_else(|| ReadOnly(format!("`wave = {v}` isn't a synth waveform")))?,
+                );
             }
             "shape" => {
                 let v = constant(&key, &value)?;
-                if !ModShape::LUA_CONSTS.iter().any(|(_, n, _)| *n == v) {
-                    return Err(ReadOnly(format!("`shape = {v}` isn't a synth shape")));
-                }
-                shape = Some(v);
+                shape = Some(
+                    ModShape::from_lua_value(v)
+                        .ok_or_else(|| ReadOnly(format!("`shape = {v}` isn't a synth shape")))?,
+                );
             }
             _ => {
                 let Some(field) = Field::from_key(&key) else {
@@ -352,21 +354,17 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
             }
         }
     }
-    let opts = PatchOpts {
-        shape,
-        ..PatchOpts::from_fields(&fields)
-    };
-    Ok(PatchDoc::from_opts(opts, wave))
+    Ok(PatchDoc::from_opts(read_opts(wave, shape, &fields)))
 }
 
 /// The file text for a document.
 pub(crate) fn save(doc: &PatchDoc) -> String {
-    let mut lines = vec![("wave", format!("synth.{}", wave_name(doc.wave)))];
+    let mut lines = vec![("wave", format!("synth.{}", doc.wave.lua_const().0))];
     let written = doc.written_fields();
     for field in Field::ALL {
         if field == Field::Attack {
             // `shape` sits between the oscillator and the envelope fields.
-            lines.push(("shape", format!("synth.{}", shape_name(doc.shape))));
+            lines.push(("shape", format!("synth.{}", doc.shape.lua_const().0)));
         }
         if written.contains(&field) {
             lines.push((field.key(), format_number(doc.get(field))));
@@ -386,38 +384,6 @@ pub(crate) fn save(doc: &PatchDoc) -> String {
 pub(crate) fn format_number(v: f32) -> String {
     let v = if v == 0.0 { 0.0 } else { v }; // no "-0"
     format!("{v}")
-}
-
-fn wave_name(wave: Waveform) -> &'static str {
-    Waveform::LUA_CONSTS
-        .iter()
-        .find(|(_, _, w)| *w == wave)
-        .map(|(name, _, _)| *name)
-        .unwrap_or("SINE")
-}
-
-fn wave_value(wave: Waveform) -> i32 {
-    Waveform::LUA_CONSTS
-        .iter()
-        .find(|(_, _, w)| *w == wave)
-        .map(|(_, v, _)| *v)
-        .unwrap_or(0)
-}
-
-fn shape_name(shape: ModShape) -> &'static str {
-    ModShape::LUA_CONSTS
-        .iter()
-        .find(|(_, _, s)| *s == shape)
-        .map(|(name, _, _)| *name)
-        .unwrap_or("AHD")
-}
-
-fn shape_value(shape: ModShape) -> i32 {
-    ModShape::LUA_CONSTS
-        .iter()
-        .find(|(_, _, s)| *s == shape)
-        .map(|(_, v, _)| *v)
-        .unwrap_or(0)
 }
 
 fn kind(data: &Data) -> &'static str {

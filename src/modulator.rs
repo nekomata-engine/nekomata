@@ -46,6 +46,26 @@ impl ModShape {
             .map(|(_, _, s)| *s)
             .unwrap_or(ModShape::Ahd)
     }
+
+    /// The variant for a Lua constant's value, or `None` when no constant
+    /// has it (unlike [`Self::from_i32`], which falls back).
+    #[cfg(desktop)]
+    pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, n, _)| *n == v)
+            .map(|(_, _, s)| *s)
+    }
+
+    /// The variant's Lua constant: its name under `synth.` and its value.
+    #[cfg(desktop)]
+    pub(crate) fn lua_const(self) -> (&'static str, i32) {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, _, s)| *s == self)
+            .map(|(name, v, _)| (*name, *v))
+            .expect("every shape has a Lua constant")
+    }
 }
 
 /// Which segment of the envelope a voice is currently in.

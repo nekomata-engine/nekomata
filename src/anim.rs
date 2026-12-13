@@ -30,7 +30,7 @@ impl Mode {
 /// One step of an **animation**: a sprite index held for `ms`
 /// milliseconds, with an optional **animation event** fired as it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Frame {
+pub struct AnimationFrame {
     pub spr: i64,
     /// Always at least 1.
     pub ms: u32,
@@ -42,7 +42,7 @@ pub struct Frame {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Animation {
     pub mode: Mode,
-    pub frames: Vec<Frame>,
+    pub frames: Vec<AnimationFrame>,
 }
 
 impl Animation {
@@ -55,7 +55,7 @@ impl Animation {
     /// frames. A `loop` animation wraps (negative `t` too); a `once`
     /// animation shows its first frame before 0 and holds its last frame
     /// from its end onward. `t` must be finite.
-    pub fn frame_at(&self, t: f64) -> Option<&Frame> {
+    pub fn frame_at(&self, t: f64) -> Option<&AnimationFrame> {
         let last = self.frames.last()?;
         let total = self.total_ms() as f64 / 1000.0;
         let t = match self.mode {

@@ -3,7 +3,7 @@
 //! afresh, so a re-saved animation file takes effect at once.
 
 use super::{fallible, wrap};
-use crate::anim::{Animation, Frame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode};
 use mlua::prelude::*;
 
 /// Builds the `anim` table: `anim.frame(a, t)` and
@@ -92,7 +92,7 @@ fn animation_from_lua(a: &LuaTable) -> Result<Animation, String> {
             Ok(LuaValue::String(s)) => Some(s.to_string_lossy()),
             _ => return Err(format!("frames[{i}].event must be a string or nil")),
         };
-        frames.push(Frame { spr, ms, event });
+        frames.push(AnimationFrame { spr, ms, event });
     }
     Ok(Animation { mode, frames })
 }

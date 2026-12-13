@@ -4,18 +4,18 @@
 //! one back into file text.
 
 use super::restricted_loader::{self, Data};
-use crate::anim::{Animation, Frame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode};
 use std::fmt;
 
 /// An animation file's named animations, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct AnimFile {
-    pub animations: Vec<Named>,
+    pub animations: Vec<NamedAnimation>,
 }
 
 /// One **animation** and the name a game looks it up by.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Named {
+pub(crate) struct NamedAnimation {
     pub name: String,
     pub animation: Animation,
 }
@@ -77,7 +77,7 @@ pub(crate) fn load(text: &str) -> Result<AnimFile, ReadOnly> {
             )));
         }
         let animation = animation(&name, value)?;
-        animations.push(Named { name, animation });
+        animations.push(NamedAnimation { name, animation });
     }
     Ok(AnimFile { animations })
 }
@@ -122,7 +122,7 @@ fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
     })
 }
 
-fn frame_list(name: &str, value: Data) -> Result<Vec<Frame>, ReadOnly> {
+fn frame_list(name: &str, value: Data) -> Result<Vec<AnimationFrame>, ReadOnly> {
     let not_a_list = || ReadOnly(format!("`{name}.frames` isn't a list of frames"));
     let Data::Table(entries) = value else {
         return Err(not_a_list());
@@ -137,7 +137,7 @@ fn frame_list(name: &str, value: Data) -> Result<Vec<Frame>, ReadOnly> {
     Ok(frames)
 }
 
-fn frame(at: &str, value: Data) -> Result<Frame, ReadOnly> {
+fn frame(at: &str, value: Data) -> Result<AnimationFrame, ReadOnly> {
     let Data::Table(fields) = value else {
         return Err(ReadOnly(format!(
             "`{at}` is a {}, not a frame table",
@@ -177,7 +177,7 @@ fn frame(at: &str, value: Data) -> Result<Frame, ReadOnly> {
             _ => return Err(ReadOnly(format!("`{at}.{k}` isn't a frame field"))),
         }
     }
-    Ok(Frame {
+    Ok(AnimationFrame {
         spr: spr.ok_or_else(|| ReadOnly(format!("`{at}` has no spr")))?,
         ms: ms.ok_or_else(|| ReadOnly(format!("`{at}` has no ms")))?,
         event,
@@ -209,7 +209,7 @@ fn kind(data: &Data) -> &'static str {
 pub(crate) fn save(file: &AnimFile) -> String {
     let mut out = String::from(HEADER);
     out.push_str("return {\n");
-    for Named { name, animation } in &file.animations {
+    for NamedAnimation { name, animation } in &file.animations {
         let mode = match animation.mode {
             Mode::Loop => "loop",
             Mode::Once => "once",
@@ -219,7 +219,7 @@ pub(crate) fn save(file: &AnimFile) -> String {
             out.push_str("    frames = {},\n");
         } else {
             out.push_str("    frames = {\n");
-            for Frame { spr, ms, event } in &animation.frames {
+            for AnimationFrame { spr, ms, event } in &animation.frames {
                 out.push_str(&format!("      {{ spr = {spr}, ms = {ms}"));
                 if let Some(event) = event {
                     out.push_str(&format!(", event = {}", lua_string(event)));
@@ -237,7 +237,7 @@ pub(crate) fn save(file: &AnimFile) -> String {
 /// What a new animation file starts with: one empty looping `idle`.
 pub(crate) fn new_file() -> AnimFile {
     AnimFile {
-        animations: vec![Named {
+        animations: vec![NamedAnimation {
             name: "idle".into(),
             animation: Animation {
                 mode: Mode::Loop,
@@ -474,7 +474,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 }
 
 /// The frames of animation `animation`, if there is one.
-fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<Frame>> {
+fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<AnimationFrame>> {
     doc.file
         .animations
         .get_mut(animation)
@@ -511,7 +511,7 @@ fn change(doc: &mut Document, edit: Command) {
             let at = at.min(frames.len());
             frames.splice(
                 at..at,
-                sprs.into_iter().map(|spr| Frame {
+                sprs.into_iter().map(|spr| AnimationFrame {
                     spr,
                     ms,
                     event: None,
@@ -571,7 +571,7 @@ fn change(doc: &mut Document, edit: Command) {
                 frames.reverse();
             }
         }
-        Command::AddAnimation { name } => doc.file.animations.push(Named {
+        Command::AddAnimation { name } => doc.file.animations.push(NamedAnimation {
             name,
             animation: Animation {
                 mode: Mode::Loop,
@@ -588,7 +588,7 @@ fn change(doc: &mut Document, edit: Command) {
                 return;
             };
             let name = copy_name(&doc.file, &original.name);
-            let copy = Named {
+            let copy = NamedAnimation {
                 name,
                 animation: original.animation.clone(),
             };
@@ -665,11 +665,11 @@ return {
     #[test]
     fn an_event_name_with_quotes_and_newlines_survives_a_save() {
         let file = AnimFile {
-            animations: vec![Named {
+            animations: vec![NamedAnimation {
                 name: "walk".into(),
                 animation: Animation {
                     mode: Mode::Loop,
-                    frames: vec![Frame {
+                    frames: vec![AnimationFrame {
                         spr: 1,
                         ms: 10,
                         event: Some("say \"hi\"\\\n\u{1}2 ✓".into()),
@@ -1071,7 +1071,7 @@ return {
 
         let file = load(PLAYER_FILE).unwrap();
         assert_eq!(file.animations.len(), 2);
-        for Named { name, animation } in &file.animations {
+        for NamedAnimation { name, animation } in &file.animations {
             let a: Table = in_lua.get(name.as_str()).unwrap();
             for i in -40..80 {
                 let t = f64::from(i) * 0.0125;

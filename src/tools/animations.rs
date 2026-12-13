@@ -410,7 +410,7 @@ impl State {
         }
     }
 
-    fn animations(&self) -> &[anim_doc::Named] {
+    fn animations(&self) -> &[anim_doc::NamedAnimation] {
         match self.opened.as_ref().map(|o| &o.doc) {
             Some(Ok(doc)) => &doc.file().animations,
             _ => &[],

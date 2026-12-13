@@ -485,8 +485,8 @@ function synth.stop(id) end
 ---Releases every active synth voice.
 function synth.stop_all() end
 
----Live-updates the frequency of a sounding voice. The pitch glides
----click-free (the oscillator phase is continuous), so call it every frame
+---Live-updates the frequency of a sounding voice. The pitch moves at once
+---but click-free (the oscillator phase is continuous), so call it every frame
 ---for portamento / vibrato / sirens. A no-op if the voice has ended.
 ---@param id   integer  an id returned by `synth.sfx` or `synth.music`
 ---@param freq number   new frequency in Hz
@@ -560,6 +560,17 @@ pattern = {}
 ---A track may instead be a token array (`{ "A3", "&", ... }`), whose
 ---elements may be per-step override tables (`{ note = "A3", volume =
 ---0.2, slide = true }`).
+---
+---`slide = true` makes a **glide**, and where it sits picks the kind:
+---on a note it retriggers, starting at the pitch the track last played
+---and gliding to its own over the patch's `slide_ms`; on a tie
+---(`{ note = "&", slide = true }`) it is legato, gliding the held note to
+---the track's next note over one step, and that note carries on without
+---a new attack (needs a sustaining patch, `synth.ADSR`). The first note a
+---pattern plays has nothing to glide from, so it plays plain; a loop
+---wrap glides from the previous pass. `slide` must be `true` or `false`
+---and can't go on a rest. This is not the patch's `slide`, which bends
+---every note away from its own pitch.
 ---
 ---Every track needs a matching entry in `opts.patches`; a patch is the
 ---synth voice shape (the same fields as `synth.sfx` opts, including a

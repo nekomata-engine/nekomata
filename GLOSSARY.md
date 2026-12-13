@@ -312,6 +312,17 @@ details, no specs.
 - **Step volume** — a pitch **step**'s own volume, replacing its track's
   **patch** volume for that step only. The only per-step patch value.
   _Avoid_: parameter lock, p-lock, override, velocity.
+- **Step slide** — the per-step `slide = true` flag that makes a
+  **glide**. On a pitch **step** it retriggers: a new voice starts at the
+  track's previous note and glides to its own over the patch's
+  `slide_ms`. On a **tie** it is legato: the held voice glides to the
+  track's next note over one step, and that note continues the same
+  voice. Not allowed on a rest. Not a **patch** value (ADR 0016).
+  _Avoid_: portamento step, slide lock.
+- **Glide** — a pitch move from the note a **track** last played to a new
+  note, made by a **step slide**. Distinct from the **patch**'s
+  **slide**, which bends one note away from its own pitch.
+  _Avoid_: portamento, porta.
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer
@@ -370,12 +381,15 @@ details, no specs.
   envelope into its release. One-shots need no explicit note-off.
 - **Parameter change** — a live update to a sounding voice addressed by
   its id, posted as an event like note-on/off. Frequency
-  (`synth.set_freq`, a click-free glide) and volume (`synth.set_volume`)
-  only; the envelope and waveform stay baked from note-on.
+  (`synth.set_freq`, a click-free jump, not a **glide**) and volume
+  (`synth.set_volume`) only; the envelope and waveform stay baked from
+  note-on.
 - **Modulator** — a time-varying control applied to a voice, evaluated
   per sample in the callback. Realized as an **envelope** per target: an
   amplitude envelope scales gain (multiplicative), a pitch envelope (a
-  ramp-and-hold) scales a semitone **slide** depth (additive). Meant to
+  ramp-and-hold) scales a semitone **slide** depth (additive). The
+  patch's **slide** bends a note away from its own pitch; it never
+  moves between notes (that is a **glide**). Meant to
   extend to further targets (shape, filter) and contours (LFO) later.
 - **Envelope shape** — the named contour of a modulator: **AHD**
   (attack–hold–decay, self-terminating one-shot), **ADSR**

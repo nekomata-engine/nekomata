@@ -36,6 +36,7 @@ mod geometry;
 mod knobs;
 mod patch_watch;
 mod playback;
+mod toolbar;
 mod track_header;
 
 use super::audition;
@@ -54,6 +55,7 @@ use sola_raylib::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use toolbar::Toolbar;
 
 /// How often the file list is re-checked, so pattern files added or
 /// removed outside the tools window show up.
@@ -191,11 +193,8 @@ pub(super) struct State {
     menu: Option<Menu>,
     /// The patch "open in Patch editor" asked for, for the tools window.
     open_patch: Option<String>,
-    /// Whether a New pattern button (the empty state's, or `+` beside the
-    /// picker) was clicked.
+    /// Whether the empty state's New pattern button was clicked.
     new_pattern_clicked: bool,
-    /// Whether the delete button beside the picker was clicked.
-    delete_clicked: bool,
     /// Seconds left to confirm a delete with a second click; 0 when none
     /// was asked for.
     delete_armed: f32,
@@ -203,35 +202,25 @@ pub(super) struct State {
     picker_open: bool,
 }
 
-/// The width of the picker with its `+` and `x` buttons.
-const PICKER_ROW_W: f32 = 220.0;
+/// The toolbar: the header's one row of controls.
+fn toolbar() -> Toolbar {
+    toolbar::layout(toolbar_metrics())
+}
 
-/// The PLAY/EDIT badge in the header: a button that switches the mode.
-const BADGE: Rectangle = Rectangle {
-    x: PANEL_X + 10.0 + 232.0,
-    y: HEADER_Y + 28.0,
-    width: 60.0,
-    height: 28.0,
-};
-/// The octave's `<` and `>` buttons, and the readout between them.
-const OCTAVE_DOWN: Rectangle = Rectangle {
-    x: BADGE.x + BADGE.width + 8.0,
-    y: BADGE.y,
-    width: 22.0,
-    height: 28.0,
-};
-const OCTAVE_READOUT: Rectangle = Rectangle {
-    x: OCTAVE_DOWN.x + OCTAVE_DOWN.width,
-    y: BADGE.y,
-    width: 66.0,
-    height: 28.0,
-};
-const OCTAVE_UP: Rectangle = Rectangle {
-    x: OCTAVE_READOUT.x + OCTAVE_READOUT.width,
-    y: BADGE.y,
-    width: 22.0,
-    height: 28.0,
-};
+fn toolbar_metrics() -> toolbar::Metrics {
+    // Monogram's glyphs are half the text size wide.
+    let width = |s: &str| s.len() as f32 * SMALL / 2.0;
+    toolbar::Metrics {
+        left: PANEL_X + 10.0,
+        centre_y: KNOB_Y,
+        glyph_w: SMALL / 2.0,
+        knob_radius: KNOB_RADIUS,
+        label_dx: KNOB_LABEL_DX,
+        // Each knob's label, or its widest value.
+        knob_text: Knob::HEADER.map(|k| width(k.label()).max(width("240.5"))),
+    }
+}
+
 /// The piano's lowest and highest octave.
 const OCTAVES: std::ops::RangeInclusive<i32> = 0..=7;
 
@@ -318,7 +307,6 @@ impl State {
             menu: None,
             open_patch: None,
             new_pattern_clicked: false,
-            delete_clicked: false,
             delete_armed: 0.0,
             picker_open: false,
         };
@@ -1056,16 +1044,24 @@ impl State {
         self.toast = Some(format!("deleted patterns/{name}.lua"));
     }
 
-    /// A click at `mouse` on the header's mode badge (switches play and
-    /// edit mode, as `Esc`) or octave buttons (as `[` and `]`); whether it
-    /// hit one.
+    /// A click at `mouse` on a toolbar button: `+` (new pattern), `x`
+    /// (delete), the mode (switches play and edit mode, as `Esc`), the
+    /// octave's arrows (as `[` and `]`) or LOOP; whether it hit one.
     fn click_header(&mut self, mouse: Vector2) -> bool {
-        if BADGE.check_collision_point_rec(mouse) {
+        let bar = toolbar();
+        let hit = |r: Rectangle| r.check_collision_point_rec(mouse);
+        if hit(bar.new) {
+            self.toast = Some(self.create_pattern());
+        } else if hit(bar.delete) {
+            self.press_delete();
+        } else if hit(bar.mode) {
             self.press(Key::ToggleEdit);
-        } else if OCTAVE_DOWN.check_collision_point_rec(mouse) {
+        } else if hit(bar.octave_down) {
             self.piano.shift(-1);
-        } else if OCTAVE_UP.check_collision_point_rec(mouse) {
+        } else if hit(bar.octave_up) {
             self.piano.shift(1);
+        } else if hit(bar.looping) {
+            self.toggle_loop();
         } else {
             return false;
         }
@@ -1075,11 +1071,23 @@ impl State {
     /// The mouse wheel over the octave readout or its buttons steps the
     /// octave.
     fn wheel_header(&mut self, mouse: Vector2, wheel: f32) {
-        let over = [OCTAVE_DOWN, OCTAVE_READOUT, OCTAVE_UP]
+        let bar = toolbar();
+        let over = [bar.octave_down, bar.octave, bar.octave_up]
             .iter()
             .any(|r| r.check_collision_point_rec(mouse));
         if over && wheel != 0.0 {
             self.piano.shift(wheel.signum() as i32);
+        }
+    }
+
+    /// Why the open file isn't being saved: it's read-only, or the last
+    /// write failed. `None` while every change is on disk.
+    fn file_mark(&self) -> Option<&'static str> {
+        let opened = self.opened.as_ref()?;
+        match &opened.doc {
+            Err(_) => Some("read-only"),
+            Ok(doc) if opened.on_disk.as_ref() != Some(doc.pattern()) => Some("unsaved"),
+            Ok(_) => None,
         }
     }
 
@@ -1420,26 +1428,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
 
 /// How far right of a header knob's centre its label and value start.
 const KNOB_LABEL_DX: f32 = 26.0;
-/// Room between a header knob's label and the next knob.
-const KNOB_GAP: f32 = 16.0;
-
-/// The centre of header knob `i` (`Knob::HEADER.len()` is the loop
-/// toggle's slot). Each knob leaves room for its label, or its widest
-/// value (`240.5`), before the next one: Monogram's glyphs are half the
-/// text size wide.
+/// The centre of header knob `i`, in `Knob::HEADER` order.
 fn knob_center(i: usize) -> Vector2 {
-    let width = |chars: usize| chars as f32 * SMALL / 2.0;
-    let x = Knob::HEADER.iter().take(i).fold(PANEL_X + 450.0, |x, k| {
-        let room = width(k.label().len()).max(width("240.5".len()));
-        x + KNOB_LABEL_DX + room + KNOB_GAP + KNOB_RADIUS
-    });
-    Vector2::new(x, KNOB_Y)
-}
-
-/// The loop toggle, right of the header knobs.
-fn loop_rect() -> Rectangle {
-    let c = knob_center(Knob::HEADER.len());
-    Rectangle::new(c.x - KNOB_RADIUS, KNOB_Y - 16.0, 80.0, 32.0)
+    toolbar().knobs[i]
 }
 
 /// The centre of the Step panel's step volume knob.
@@ -1709,9 +1700,6 @@ pub(super) fn after_draw(state: &mut State) {
     if std::mem::take(&mut state.new_pattern_clicked) {
         state.toast = Some(state.create_pattern());
     }
-    if std::mem::take(&mut state.delete_clicked) {
-        state.press_delete();
-    }
     state.sync_selection();
 }
 
@@ -1731,39 +1719,39 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
 /// The new name being typed for the pattern, in the picker's place.
 fn draw_name_box(d: &mut RaylibDrawHandle, font: &Font, typed: &str) {
-    let r = Rectangle::new(PANEL_X + 10.0, HEADER_Y + 14.0, PICKER_ROW_W, 32.0);
+    let bar = toolbar();
+    let r = Rectangle::new(
+        bar.picker.x,
+        bar.picker.y,
+        bar.delete.x + bar.delete.width - bar.picker.x,
+        bar.picker.height,
+    );
     d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
     d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
     // Monogram's glyphs are half the text size wide; the end of a long
     // name stays in view.
-    let fits = ((PICKER_ROW_W - 16.0) / (SMALL / 2.0)) as usize;
+    let fits = ((r.width - 16.0) / (SMALL / 2.0)) as usize;
     let shown = format!("{typed}_");
     let skip = shown.chars().count().saturating_sub(fits);
     let shown: String = shown.chars().skip(skip).collect();
     text(d, font, &shown, r.x + 8.0, r.y + 4.0, theme::TEXT);
 }
 
-/// The pattern picker, a dropdown of the files in `patterns/`, with `+`
-/// (new pattern) and `x` (delete the open one) beside it.
+/// The pattern picker, a dropdown of the files in `patterns/`, outlined
+/// red when the open file isn't being saved.
 fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State) {
-    let x = PANEL_X + 10.0;
-    let y = HEADER_Y + 14.0;
-    if !state.picker_open {
-        if d.gui_button(Rectangle::new(x + 164.0, y, 26.0, 32.0), "+") {
-            state.new_pattern_clicked = true;
-        }
-        let delete = if state.delete_armed > 0.0 { "?" } else { "x" };
-        if d.gui_button(Rectangle::new(x + 194.0, y, 26.0, 32.0), delete) {
-            state.delete_clicked = true;
-        }
-    }
+    let picker = toolbar().picker;
     if d.gui_dropdown_box(
-        Rectangle::new(x, y, 160.0, 32.0),
+        picker,
         &state.names.join(";"),
         &mut state.active,
         state.picker_open,
     ) {
         state.picker_open = !state.picker_open;
+    }
+    // A file the editor isn't saving (read-only, or a failed write).
+    if !state.picker_open && state.file_mark().is_some() {
+        d.draw_rectangle_lines_ex(picker, 2.0, theme::DANGER);
     }
 }
 
@@ -1987,6 +1975,56 @@ fn draw_track_header(
     }
 }
 
+/// How a toolbar button reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Look {
+    /// A plain button, as raygui draws one.
+    Plain,
+    /// Switched on (LOOP, a playing preview): the accent fill.
+    On,
+    /// Edit mode, or a delete waiting for its second click.
+    Danger,
+    /// Can't go further (an octave arrow at the end of the range).
+    Disabled,
+    /// A value shown inside a group (the octave), not a button.
+    Readout,
+}
+
+/// A toolbar button in the tools window's raygui style: a surface fill,
+/// a border that turns accent under the mouse, its label centred.
+fn draw_button(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    r: Rectangle,
+    label: &str,
+    look: Look,
+    hovered: bool,
+) {
+    let (fill, border, ink) = match look {
+        Look::Plain => (theme::SURFACE, theme::BORDER, theme::TEXT),
+        Look::On => (theme::ACCENT, theme::ACCENT, theme::ON_ACCENT),
+        Look::Danger => (theme::DANGER, theme::DANGER, theme::ON_ACCENT),
+        Look::Disabled => (theme::SURFACE, theme::BORDER, theme::TEXT_MUTED),
+        Look::Readout => (theme::BG, theme::BORDER, theme::TEXT_DIM),
+    };
+    let border = match (hovered, look) {
+        (true, Look::Plain) => theme::ACCENT,
+        (true, Look::On | Look::Danger) => theme::TEXT,
+        _ => border,
+    };
+    d.draw_rectangle_rec(r, fill);
+    d.draw_rectangle_lines_ex(r, 1.0, border);
+    let w = label.chars().count() as f32 * SMALL / 2.0;
+    text(
+        d,
+        font,
+        label,
+        r.x + ((r.width - w) / 2.0).round(),
+        r.y + ((r.height - SMALL) / 2.0).round(),
+        ink,
+    );
+}
+
 /// Whether the mouse is over header control `r`, and nothing (the patch
 /// menu, the pattern picker's list) is open over it.
 fn hovered(d: &RaylibDrawHandle, state: &State, r: Rectangle) -> bool {
@@ -2058,57 +2096,70 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
     d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
 }
 
-/// The picker, the read-only or unsaved mark, the PLAY/EDIT badge, the piano's octave and
-/// the header encoders and the loop toggle.
+/// The toolbar: `+` and `x` beside the picker (drawn last, over the
+/// grid), the mode button, the octave stepper, the pattern's options and
+/// the editor's settings, split by dividers.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
-    let x = PANEL_X + 10.0;
-    let Some(opened) = &state.opened else { return };
-    // Saving is automatic: only a file that isn't being saved is marked.
-    let mark = match &opened.doc {
-        Err(_) => Some("read-only"),
-        Ok(doc) if opened.on_disk.as_ref() != Some(doc.pattern()) => Some("unsaved"),
-        Ok(_) => None,
-    };
-    if let Some(mark) = mark {
-        text(d, font, mark, x + 232.0, HEADER_Y + 4.0, theme::DANGER);
+    if state.opened.is_none() {
+        return;
     }
-    // The mode badge: EDIT in red, PLAY lit while the preview plays.
-    // A button: a click switches the mode, as Esc.
-    let (badge_text, fill, ink) = if state.editing {
-        ("EDIT", theme::DANGER, theme::ON_ACCENT)
-    } else if state.playing.is_some() {
-        ("PLAY", theme::ACCENT, theme::ON_ACCENT)
+    let bar = toolbar();
+    let row = |x: f32| {
+        (
+            Vector2::new(x, bar.mode.y),
+            Vector2::new(x, bar.mode.y + bar.mode.height),
+        )
+    };
+    for x in bar.dividers {
+        let (top, bottom) = row(x);
+        d.draw_line_ex(top, bottom, 1.0, theme::BORDER);
+    }
+    let over = |d: &RaylibDrawHandle, r: Rectangle| hovered(d, state, r);
+
+    let delete = if state.delete_armed > 0.0 { "?" } else { "x" };
+    let delete_look = if state.delete_armed > 0.0 {
+        Look::Danger
     } else {
-        ("PLAY", theme::SURFACE_HIGH, theme::TEXT_DIM)
+        Look::Plain
     };
-    d.draw_rectangle_rec(BADGE, fill);
-    if hovered(d, state, BADGE) {
-        d.draw_rectangle_lines_ex(BADGE, 1.0, theme::TEXT);
-    }
-    text(d, font, badge_text, BADGE.x + 8.0, BADGE.y + 2.0, ink);
-    // The piano's octave between its `<` and `>` buttons.
-    let octave = state.piano.octave();
-    for (r, label, can) in [
-        (OCTAVE_DOWN, "<", octave > *OCTAVES.start()),
-        (OCTAVE_UP, ">", octave < *OCTAVES.end()),
-    ] {
-        let over = can && hovered(d, state, r);
-        draw_control(d, r, over);
-        let ink = match (can, over) {
-            (false, _) => theme::TEXT_MUTED,
-            (true, true) => theme::TEXT,
-            (true, false) => theme::TEXT_DIM,
-        };
-        text(d, font, label, r.x + 5.0, r.y + 2.0, ink);
-    }
-    text(
+    draw_button(d, font, bar.new, "+", Look::Plain, over(d, bar.new));
+    draw_button(
         d,
         font,
-        &format!("oct {octave}"),
-        OCTAVE_READOUT.x + 6.0,
-        OCTAVE_READOUT.y + 2.0,
-        theme::TEXT_DIM,
+        bar.delete,
+        delete,
+        delete_look,
+        over(d, bar.delete),
     );
+
+    // The mode: EDIT in red, PLAY lit while the preview plays.
+    let (mode, look) = if state.editing {
+        ("EDIT", Look::Danger)
+    } else if state.playing.is_some() {
+        ("PLAY", Look::On)
+    } else {
+        ("PLAY", Look::Plain)
+    };
+    draw_button(d, font, bar.mode, mode, look, over(d, bar.mode));
+
+    // The piano's octave between its arrows.
+    let octave = state.piano.octave();
+    for (r, label, can) in [
+        (bar.octave_down, "<", octave > *OCTAVES.start()),
+        (bar.octave_up, ">", octave < *OCTAVES.end()),
+    ] {
+        let look = if can { Look::Plain } else { Look::Disabled };
+        draw_button(d, font, r, label, look, can && over(d, r));
+    }
+    draw_button(
+        d,
+        font,
+        bar.octave,
+        &format!("oct {octave}"),
+        Look::Readout,
+        false,
+    );
+
     let Some(pattern_looping) = state.pattern().map(|p| p.looping) else {
         return;
     };
@@ -2116,7 +2167,7 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         let Some(value) = state.knob_value(knob) else {
             continue;
         };
-        let center = knob_center(i);
+        let center = bar.knobs[i];
         let n = knob.scale().to_n(value);
         let selected = state.knobs.dragging() == Some(knob);
         encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
@@ -2124,11 +2175,12 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         text(d, font, knob.label(), kx, KNOB_Y - 24.0, theme::TEXT_MUTED);
         text(d, font, &knob.format(value), kx, KNOB_Y - 2.0, theme::TEXT);
     }
-    let mut on = pattern_looping;
-    d.gui_toggle(loop_rect(), "LOOP", &mut on);
-    if on != pattern_looping {
-        state.toggle_loop();
-    }
+    let look = if pattern_looping {
+        Look::On
+    } else {
+        Look::Plain
+    };
+    draw_button(d, font, bar.looping, "LOOP", look, over(d, bar.looping));
 
     if let Some(entry) = &mut state.entry {
         let i = Knob::HEADER
@@ -2448,9 +2500,9 @@ mod tests {
     #[test]
     fn a_click_on_the_mode_badge_switches_play_and_edit_mode() {
         let (_dir, mut state) = opened("badge", PATTERN);
-        assert!(state.click_header(centre(BADGE)));
+        assert!(state.click_header(centre(toolbar().mode)));
         assert!(state.editing);
-        state.click_header(centre(BADGE));
+        state.click_header(centre(toolbar().mode));
         assert!(!state.editing);
     }
 
@@ -2458,12 +2510,13 @@ mod tests {
     fn the_octave_buttons_and_the_wheel_step_the_piano_octave() {
         let (_dir, mut state) = opened("octave", PATTERN);
         let start = state.piano.octave();
-        state.click_header(centre(OCTAVE_UP));
+        let bar = toolbar();
+        state.click_header(centre(bar.octave_up));
         assert_eq!(state.piano.octave(), start + 1);
-        state.click_header(centre(OCTAVE_DOWN));
-        state.click_header(centre(OCTAVE_DOWN));
+        state.click_header(centre(bar.octave_down));
+        state.click_header(centre(bar.octave_down));
         assert_eq!(state.piano.octave(), start - 1);
-        state.wheel_header(centre(OCTAVE_READOUT), 1.0);
+        state.wheel_header(centre(bar.octave), 1.0);
         assert_eq!(state.piano.octave(), start);
         // Elsewhere the wheel leaves it.
         state.wheel_header(Vector2::new(0.0, 0.0), 1.0);
@@ -2472,8 +2525,41 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_badge_and_octave_buttons_end_before_the_header_knobs() {
-        assert!(OCTAVE_UP.x + OCTAVE_UP.width < knob_center(0).x - KNOB_RADIUS);
+    fn the_toolbar_fits_the_panel_without_overlaps() {
+        let m = toolbar_metrics();
+        let bar = toolbar();
+        assert!(bar.right_edge(&m) <= PANEL_X + PANEL_W - 10.0);
+        for pair in bar.spans(&m).windows(2) {
+            assert!(
+                pair[0].1 <= pair[1].0,
+                "{:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn the_toolbar_buttons_make_patterns_delete_them_and_toggle_loop() {
+        let (dir, mut state) = opened("toolbar-buttons", PATTERN);
+        let bar = toolbar();
+        let looping = state.pattern().unwrap().looping;
+        assert!(state.click_header(centre(bar.looping)));
+        assert_eq!(state.pattern().unwrap().looping, !looping);
+        state.click_header(centre(bar.new));
+        assert_eq!(state.selected_name(), Some("pattern_1"));
+        state.click_header(centre(bar.delete));
+        state.click_header(centre(bar.delete));
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
+    }
+
+    #[test]
+    fn only_a_file_the_editor_isnt_saving_is_marked() {
+        let (_dir, state) = opened("mark-saved", PATTERN);
+        assert_eq!(state.file_mark(), None);
+        let text = PATTERN.replace("opts = {", "opts = { tempo = 1,");
+        let (_dir, state) = opened("mark-read-only", &text);
+        assert_eq!(state.file_mark(), Some("read-only"));
     }
 
     #[test]
@@ -2629,30 +2715,6 @@ mod tests {
             steps(&state, 0),
             pattern_doc::load(PATTERN).unwrap().tracks[0].steps
         );
-    }
-
-    #[test]
-    fn header_knob_labels_end_before_the_next_knob_and_all_fit_the_canvas() {
-        // Monogram is monospaced: a glyph is half its size wide.
-        let width = |s: &str| s.len() as f32 * SMALL / 2.0;
-        let slots = Knob::HEADER.len();
-        for i in 0..slots {
-            let knob = Knob::HEADER[i];
-            let widest = width(knob.label()).max(width("240.5"));
-            let label_end = knob_center(i).x + KNOB_LABEL_DX + widest;
-            let next_left = if i + 1 < slots {
-                knob_center(i + 1).x - KNOB_RADIUS
-            } else {
-                loop_rect().x
-            };
-            assert!(
-                label_end < next_left,
-                "{} runs into the next knob",
-                knob.label()
-            );
-        }
-        let r = loop_rect();
-        assert!(r.x + r.width <= PANEL_X + PANEL_W);
     }
 
     #[test]

@@ -1,0 +1,645 @@
+//! The restricted file loader (ADR 0014): reads a patch or pattern file as
+//! plain [`Data`] without running it. A file is one `return { ... }` table
+//! constructor whose values are literals (numbers, strings, booleans),
+//! `synth.<CONST>`, `require("patches.<name>")`, or nested tables of the
+//! same; comments are allowed. Anything else (arithmetic, a local, a loop,
+//! a call) becomes a reason string, never a crash, so an editor opens the
+//! file read-only instead of flattening what the user wrote on save.
+
+/// What a file returned, as plain data. A table keeps its entries in the
+/// order the file wrote them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Data {
+    Bool(bool),
+    Int(i64),
+    Num(f64),
+    Str(String),
+    Table(Vec<(Data, Data)>),
+    /// `require("patches.<name>")`: a link to a patch file, by name.
+    PatchLink(String),
+}
+
+/// Deepest table nesting accepted.
+const MAX_DEPTH: usize = 16;
+
+/// Lua's reserved words: never a field name, never a value but `true` and
+/// `false`.
+const KEYWORDS: [&str; 22] = [
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
+
+/// Reads `text` as plain [`Data`]: the table the file returns, or why the
+/// file isn't plain data.
+pub(crate) fn read(text: &str) -> Result<Data, String> {
+    let mut p = Parser {
+        toks: lex(text)?,
+        at: 0,
+    };
+    if p.tok() == &Tok::Eof {
+        return Err("it returns nothing; a file must return a table".into());
+    }
+    if p.tok() != &Tok::Name("return".into()) {
+        return Err(p.unexpected());
+    }
+    p.bump();
+    if p.tok() == &Tok::Eof {
+        return Err("it returns nothing; a file must return a table".into());
+    }
+    if p.tok() != &Tok::Sym('{') {
+        p.value(0)?;
+        return Err("it doesn't return a table".into());
+    }
+    let data = p.table(0)?;
+    if p.tok() == &Tok::Sym(';') {
+        p.bump();
+    }
+    if p.tok() != &Tok::Eof {
+        return Err(p.unexpected());
+    }
+    Ok(data)
+}
+
+/// A patch name as it appears after `patches.`: a plain file stem.
+pub(crate) fn is_patch_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Name(String),
+    /// A number literal and its source text.
+    Num(Data, String),
+    Str(String),
+    /// Punctuation the grammar uses: `{ } [ ] ( ) = , ; . -`.
+    Sym(char),
+    /// Anything else (an operator, a stray character).
+    Other(String),
+    Eof,
+}
+
+impl Tok {
+    fn text(&self) -> String {
+        match self {
+            Tok::Name(s) | Tok::Num(_, s) | Tok::Other(s) => s.clone(),
+            Tok::Str(s) => format!("{s:?}"),
+            Tok::Sym(c) => c.to_string(),
+            Tok::Eof => String::new(),
+        }
+    }
+}
+
+struct Parser {
+    /// Every token with its line; the last is [`Tok::Eof`].
+    toks: Vec<(Tok, usize)>,
+    at: usize,
+}
+
+impl Parser {
+    fn tok(&self) -> &Tok {
+        &self.toks[self.at].0
+    }
+
+    fn peek(&self) -> &Tok {
+        &self.toks[(self.at + 1).min(self.toks.len() - 1)].0
+    }
+
+    fn bump(&mut self) {
+        self.at = (self.at + 1).min(self.toks.len() - 1);
+    }
+
+    fn expect(&mut self, c: char) -> Result<(), String> {
+        if self.tok() != &Tok::Sym(c) {
+            return Err(self.unexpected());
+        }
+        self.bump();
+        Ok(())
+    }
+
+    /// Why the current token can't be here.
+    fn unexpected(&self) -> String {
+        let (tok, line) = &self.toks[self.at];
+        match tok {
+            Tok::Eof => "it ends before its table does".into(),
+            Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => format!(
+                "it uses `{n}`; only synth constants and require(\"patches.<name>\") are allowed"
+            ),
+            t => format!("`{}` on line {line} isn't plain data", t.text()),
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Data, String> {
+        let value = match self.tok().clone() {
+            Tok::Num(d, _) => d,
+            Tok::Sym('-') => {
+                self.bump();
+                match self.tok().clone() {
+                    Tok::Num(Data::Int(i), _) => i
+                        .checked_neg()
+                        .map(Data::Int)
+                        .unwrap_or(Data::Num(-(i as f64))),
+                    Tok::Num(Data::Num(n), _) => Data::Num(-n),
+                    _ => return Err(self.unexpected()),
+                }
+            }
+            Tok::Str(s) => Data::Str(s),
+            Tok::Name(n) if n == "true" || n == "false" => Data::Bool(n == "true"),
+            Tok::Name(n) if n == "synth" => {
+                self.bump();
+                self.expect('.')?;
+                let Tok::Name(key) = self.tok().clone() else {
+                    return Err(self.unexpected());
+                };
+                synth_constant(&key).ok_or_else(|| {
+                    format!("it uses `synth.{key}`; only synth constants are allowed")
+                })?
+            }
+            Tok::Name(n) if n == "require" => {
+                self.bump();
+                let paren = self.tok() == &Tok::Sym('(');
+                if paren {
+                    self.bump();
+                }
+                let Tok::Str(module) = self.tok().clone() else {
+                    return Err(self.unexpected());
+                };
+                let Some(name) = module.strip_prefix("patches.").filter(|n| is_patch_name(n))
+                else {
+                    return Err(format!(
+                        "it requires \"{module}\"; only require(\"patches.<name>\") is allowed"
+                    ));
+                };
+                if paren {
+                    self.bump();
+                    if self.tok() != &Tok::Sym(')') {
+                        return Err(self.unexpected());
+                    }
+                }
+                Data::PatchLink(name.to_string())
+            }
+            Tok::Sym('{') => return self.table(depth + 1),
+            _ => return Err(self.unexpected()),
+        };
+        self.bump();
+        Ok(value)
+    }
+
+    fn table(&mut self, depth: usize) -> Result<Data, String> {
+        if depth >= MAX_DEPTH {
+            return Err("its tables nest too deeply to be plain data".into());
+        }
+        self.expect('{')?;
+        let mut entries: Vec<(Data, Data)> = Vec::new();
+        let mut index = 0;
+        while self.tok() != &Tok::Sym('}') {
+            let (key, value) = match self.tok().clone() {
+                Tok::Sym('[') => {
+                    self.bump();
+                    let key = self.value(depth)?;
+                    self.expect(']')?;
+                    self.expect('=')?;
+                    (key, self.value(depth)?)
+                }
+                Tok::Name(n) if self.peek() == &Tok::Sym('=') => {
+                    if KEYWORDS.contains(&n.as_str()) {
+                        return Err(self.unexpected());
+                    }
+                    self.bump();
+                    self.bump();
+                    (Data::Str(n), self.value(depth)?)
+                }
+                _ => {
+                    index += 1;
+                    (Data::Int(index), self.value(depth)?)
+                }
+            };
+            let key = match key {
+                // Lua files an integral float key under the integer.
+                Data::Num(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(63) => Data::Int(n as i64),
+                k => k,
+            };
+            if entries.iter().any(|(k, _)| *k == key) {
+                let name = match &key {
+                    Data::Str(s) => s.clone(),
+                    Data::Int(i) => format!("[{i}]"),
+                    other => format!("{other:?}"),
+                };
+                return Err(format!("it sets `{name}` twice"));
+            }
+            entries.push((key, value));
+            match self.tok() {
+                Tok::Sym(',') | Tok::Sym(';') => self.bump(),
+                Tok::Sym('}') => {}
+                _ => return Err(self.unexpected()),
+            }
+        }
+        self.bump();
+        Ok(Data::Table(entries))
+    }
+}
+
+/// A `synth.<key>` constant's value.
+fn synth_constant(key: &str) -> Option<Data> {
+    let waves = crate::synth::Waveform::LUA_CONSTS
+        .iter()
+        .map(|(n, v, _)| (*n, *v));
+    let shapes = crate::modulator::ModShape::LUA_CONSTS
+        .iter()
+        .map(|(n, v, _)| (*n, *v));
+    waves
+        .chain(shapes)
+        .find(|(n, _)| *n == key)
+        .map(|(_, v)| Data::Int(v.into()))
+}
+
+/// Splits `text` into tokens, each with its line, ending in [`Tok::Eof`].
+fn lex(text: &str) -> Result<Vec<(Tok, usize)>, String> {
+    let mut lx = Lexer {
+        s: text.as_bytes(),
+        text,
+        pos: 0,
+        line: 1,
+    };
+    let mut toks = Vec::new();
+    loop {
+        lx.skip_space()?;
+        let line = lx.line;
+        let tok = lx.token()?;
+        let end = tok == Tok::Eof;
+        toks.push((tok, line));
+        if end {
+            return Ok(toks);
+        }
+    }
+}
+
+struct Lexer<'a> {
+    s: &'a [u8],
+    text: &'a str,
+    pos: usize,
+    line: usize,
+}
+
+impl Lexer<'_> {
+    fn at(&self, offset: usize) -> u8 {
+        self.s.get(self.pos + offset).copied().unwrap_or(0)
+    }
+
+    /// Skips whitespace and comments.
+    fn skip_space(&mut self) -> Result<(), String> {
+        loop {
+            match self.at(0) {
+                b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.pos += 1,
+                b'\n' => {
+                    self.pos += 1;
+                    self.line += 1;
+                }
+                b'-' if self.at(1) == b'-' => {
+                    self.pos += 2;
+                    if let Some(level) = self.long_open() {
+                        self.long_body(level)?;
+                    } else {
+                        while self.pos < self.s.len() && self.at(0) != b'\n' {
+                            self.pos += 1;
+                        }
+                    }
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// At `[[` or `[=*[`: steps past it and returns the number of `=`.
+    fn long_open(&mut self) -> Option<usize> {
+        if self.at(0) != b'[' {
+            return None;
+        }
+        let mut level = 0;
+        while self.at(1 + level) == b'=' {
+            level += 1;
+        }
+        if self.at(1 + level) != b'[' {
+            return None;
+        }
+        self.pos += level + 2;
+        Some(level)
+    }
+
+    /// The body of a long string or comment, up to its closing bracket.
+    fn long_body(&mut self, level: usize) -> Result<String, String> {
+        let start_line = self.line;
+        // A newline right after the opening bracket isn't part of it.
+        if self.at(0) == b'\r' {
+            self.pos += 1;
+        }
+        if self.at(0) == b'\n' {
+            self.pos += 1;
+            self.line += 1;
+        }
+        let close = format!("]{}]", "=".repeat(level));
+        let Some(len) = self.text[self.pos..].find(&close) else {
+            return Err(format!(
+                "a long string or comment on line {start_line} never ends"
+            ));
+        };
+        let body = &self.text[self.pos..self.pos + len];
+        self.line += body.matches('\n').count();
+        self.pos += len + close.len();
+        Ok(body.to_string())
+    }
+
+    fn token(&mut self) -> Result<Tok, String> {
+        let c = self.at(0);
+        if self.pos >= self.s.len() {
+            return Ok(Tok::Eof);
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = self.pos;
+            while self.at(0).is_ascii_alphanumeric() || self.at(0) == b'_' {
+                self.pos += 1;
+            }
+            return Ok(Tok::Name(self.text[start..self.pos].to_string()));
+        }
+        if c.is_ascii_digit() || (c == b'.' && self.at(1).is_ascii_digit()) {
+            return self.number();
+        }
+        if c == b'"' || c == b'\'' {
+            return self.short_string(c);
+        }
+        if let Some(level) = self.long_open() {
+            return self.long_body(level).map(Tok::Str);
+        }
+        let two = &self.s[self.pos..(self.pos + 2).min(self.s.len())];
+        if two == b"==" || two == b".." {
+            self.pos += 2;
+            return Ok(Tok::Other(String::from_utf8_lossy(two).into_owned()));
+        }
+        if b"{}[]()=,;.-".contains(&c) {
+            self.pos += 1;
+            return Ok(Tok::Sym(c as char));
+        }
+        let ch = self.text[self.pos..].chars().next().unwrap_or('?');
+        self.pos += ch.len_utf8();
+        Ok(Tok::Other(ch.to_string()))
+    }
+
+    fn number(&mut self) -> Result<Tok, String> {
+        let start = self.pos;
+        let malformed = |s: &str, line| format!("`{s}` on line {line} isn't a number");
+        let data = if self.at(0) == b'0' && matches!(self.at(1), b'x' | b'X') {
+            self.pos += 2;
+            while self.at(0).is_ascii_hexdigit() {
+                self.pos += 1;
+            }
+            let digits = &self.text[start + 2..self.pos];
+            u64::from_str_radix(digits, 16)
+                .map(|v| Data::Int(v as i64))
+                .map_err(|_| malformed(&self.text[start..self.pos], self.line))?
+        } else {
+            while self.at(0).is_ascii_digit() {
+                self.pos += 1;
+            }
+            let mut float = false;
+            if self.at(0) == b'.' {
+                float = true;
+                self.pos += 1;
+                while self.at(0).is_ascii_digit() {
+                    self.pos += 1;
+                }
+            }
+            if matches!(self.at(0), b'e' | b'E') {
+                float = true;
+                self.pos += 1;
+                if matches!(self.at(0), b'+' | b'-') {
+                    self.pos += 1;
+                }
+                while self.at(0).is_ascii_digit() {
+                    self.pos += 1;
+                }
+            }
+            let src = &self.text[start..self.pos];
+            match src.parse::<i64>() {
+                Ok(i) if !float => Data::Int(i),
+                _ => Data::Num(src.parse::<f64>().map_err(|_| malformed(src, self.line))?),
+            }
+        };
+        if self.at(0).is_ascii_alphanumeric() || matches!(self.at(0), b'_' | b'.') {
+            while self.at(0).is_ascii_alphanumeric() || matches!(self.at(0), b'_' | b'.') {
+                self.pos += 1;
+            }
+            return Err(malformed(&self.text[start..self.pos], self.line));
+        }
+        Ok(Tok::Num(data, self.text[start..self.pos].to_string()))
+    }
+
+    fn short_string(&mut self, quote: u8) -> Result<Tok, String> {
+        let line = self.line;
+        let unfinished = || format!("a string on line {line} never ends");
+        self.pos += 1;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            if self.pos >= self.s.len() {
+                return Err(unfinished());
+            }
+            let c = self.at(0);
+            self.pos += 1;
+            match c {
+                b'\n' => return Err(unfinished()),
+                c if c == quote => break,
+                b'\\' => {
+                    let e = self.at(0);
+                    self.pos += 1;
+                    match e {
+                        b'n' => out.push(b'\n'),
+                        b't' => out.push(b'\t'),
+                        b'r' => out.push(b'\r'),
+                        b'a' => out.push(0x07),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'v' => out.push(0x0b),
+                        b'\\' | b'"' | b'\'' => out.push(e),
+                        b'\n' => {
+                            self.line += 1;
+                            out.push(b'\n');
+                        }
+                        b'x' if self.at(0).is_ascii_hexdigit()
+                            && self.at(1).is_ascii_hexdigit() =>
+                        {
+                            let hex = &self.text[self.pos..self.pos + 2];
+                            out.push(u8::from_str_radix(hex, 16).unwrap_or(0));
+                            self.pos += 2;
+                        }
+                        d if d.is_ascii_digit() => {
+                            let mut v = u32::from(d - b'0');
+                            for _ in 0..2 {
+                                if !self.at(0).is_ascii_digit() {
+                                    break;
+                                }
+                                v = v * 10 + u32::from(self.at(0) - b'0');
+                                self.pos += 1;
+                            }
+                            let byte = u8::try_from(v)
+                                .map_err(|_| format!("`\\{v}` on line {line} is too large"))?;
+                            out.push(byte);
+                        }
+                        _ => {
+                            return Err(format!(
+                                "a string on line {line} has an escape this editor can't read"
+                            ));
+                        }
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        Ok(Tok::Str(String::from_utf8_lossy(&out).into_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_of_a_patch_resolves_to_a_link() {
+        let data = read(r#"return { bass = require("patches.bass") }"#).unwrap();
+        assert_eq!(
+            data,
+            Data::Table(vec![(
+                Data::Str("bass".into()),
+                Data::PatchLink("bass".into())
+            )])
+        );
+    }
+
+    #[test]
+    fn any_other_global_call_is_refused_with_a_reason() {
+        let reason = read(r#"print("hi") return {}"#).unwrap_err();
+        assert_eq!(
+            reason,
+            "it uses `print`; only synth constants and require(\"patches.<name>\") are allowed"
+        );
+    }
+
+    #[test]
+    fn requiring_anything_but_a_patch_is_refused_with_a_reason() {
+        let reason = read(r#"return require("player")"#).unwrap_err();
+        assert_eq!(
+            reason,
+            "it requires \"player\"; only require(\"patches.<name>\") is allowed"
+        );
+    }
+
+    #[test]
+    fn calling_the_synth_api_is_refused_with_a_reason() {
+        let reason = read(r#"return { synth.sfx({}) }"#).unwrap_err();
+        assert_eq!(
+            reason,
+            "it uses `synth.sfx`; only synth constants are allowed"
+        );
+    }
+
+    #[test]
+    fn synth_constants_are_available() {
+        let data = read("return { wave = synth.SQUARE, shape = synth.ADSR }").unwrap();
+        let Data::Table(entries) = data else {
+            panic!("expected a table, got {data:?}");
+        };
+        assert!(entries.contains(&(Data::Str("wave".into()), Data::Int(2))));
+        assert!(entries.contains(&(Data::Str("shape".into()), Data::Int(1))));
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn a_function_value_is_not_plain_data() {
+        let reason = read("return { f = function() end }").unwrap_err();
+        assert_eq!(reason, "`function` on line 1 isn't plain data");
+    }
+
+    #[test]
+    fn a_loop_that_never_ends_is_not_run() {
+        let reason = read("while true do end").unwrap_err();
+        assert_eq!(reason, "`while` on line 1 isn't plain data");
+    }
+
+    #[test]
+    fn a_syntax_error_is_a_reason_not_a_crash() {
+        assert!(read("return {").is_err());
+    }
+
+    #[test]
+    fn returning_nothing_is_a_reason() {
+        let reason = read("-- only a comment\n").unwrap_err();
+        assert_eq!(reason, "it returns nothing; a file must return a table");
+    }
+
+    #[test]
+    fn arithmetic_is_not_plain_data() {
+        let reason = read("return { freq = 220*2 }").unwrap_err();
+        assert_eq!(reason, "`*` on line 1 isn't plain data");
+    }
+
+    #[test]
+    fn a_local_is_not_plain_data() {
+        let reason = read("local f = 220\nreturn { freq = f }").unwrap_err();
+        assert_eq!(reason, "`local` on line 1 isn't plain data");
+    }
+
+    #[test]
+    fn a_loop_is_not_plain_data() {
+        let reason = read("for i = 1, 3 do end\nreturn {}").unwrap_err();
+        assert_eq!(reason, "`for` on line 1 isn't plain data");
+    }
+
+    #[test]
+    fn a_function_call_is_not_plain_data() {
+        let reason = read("return {\n  freq = tonumber(\"220\"),\n}").unwrap_err();
+        assert_eq!(
+            reason,
+            "it uses `tonumber`; only synth constants and require(\"patches.<name>\") are allowed"
+        );
+    }
+
+    #[test]
+    fn literals_comments_and_nested_tables_are_plain_data() {
+        let text = r#"-- header
+--[[ a block
+comment ]]
+return {
+  a = -1.5, b = 0x10; ["c d"] = 'it\'s', e = true,
+  f = { 1, -2, synth.DRUM }, -- trailing
+  g = require 'patches.lead',
+  h = [[long]],
+}
+"#;
+        let data = read(text).unwrap();
+        assert_eq!(
+            data,
+            Data::Table(vec![
+                (Data::Str("a".into()), Data::Num(-1.5)),
+                (Data::Str("b".into()), Data::Int(16)),
+                (Data::Str("c d".into()), Data::Str("it's".into())),
+                (Data::Str("e".into()), Data::Bool(true)),
+                (
+                    Data::Str("f".into()),
+                    Data::Table(vec![
+                        (Data::Int(1), Data::Int(1)),
+                        (Data::Int(2), Data::Int(-2)),
+                        (Data::Int(3), Data::Int(2)),
+                    ])
+                ),
+                (Data::Str("g".into()), Data::PatchLink("lead".into())),
+                (Data::Str("h".into()), Data::Str("long".into())),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_key_set_twice_is_refused() {
+        let reason = read("return { freq = 1, freq = 2 }").unwrap_err();
+        assert_eq!(reason, "it sets `freq` twice");
+    }
+}

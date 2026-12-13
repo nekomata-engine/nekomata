@@ -3,9 +3,21 @@
 //! sibling modules and expose a small `State` + `handle_input` + `draw`
 //! API.
 
+mod audition;
 mod color_palette;
+mod encoder;
 mod jukebox;
+mod master_volume;
+mod patch_banks;
+mod patch_doc;
+mod patch_presets;
+mod patch_rename;
+mod patches;
+mod piano;
+mod pitch;
+mod restricted_loader;
 mod save_inspector;
+mod scope;
 pub(super) mod theme;
 mod tilepicker;
 
@@ -36,6 +48,7 @@ enum Tool {
     TilePicker,
     SaveInspector,
     ColorPalette,
+    Patches,
 }
 
 pub(super) struct Toast {
@@ -44,9 +57,10 @@ pub(super) struct Toast {
 }
 
 impl Toast {
+    /// A multi-line message (`\n`) stays up longer, a line's worth each.
     pub fn new(message: String) -> Self {
         Self {
-            timer: TOAST_SECS,
+            timer: TOAST_SECS * message.lines().count().max(1) as f32,
             message,
         }
     }
@@ -58,6 +72,8 @@ struct State {
     tilepicker: tilepicker::State,
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
+    patches: patches::State,
+    master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
 
@@ -118,9 +134,15 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         .load_render_texture(&thread, CANVAS_W as u32, CANVAS_H as u32)
         .map_err(|e| crate::Error::Cli(format!("creating tools canvas: {e}")))?;
 
-    let audio = RaylibAudio::init_audio_device()
+    // Leaked: the callback mixer attached below must never outlive the
+    // device, and the window keeps it until the process exits anyway.
+    let audio: Option<&'static RaylibAudio> = RaylibAudio::init_audio_device()
         .map_err(|e| crate::msg::err!("audio init failed: {}", e))
-        .ok();
+        .ok()
+        .map(|a| &*Box::leak(Box::new(a)));
+    if let Some(a) = audio {
+        audition::attach_mixer(a);
+    }
 
     let mut sfx = match (&audio, &vfs) {
         (Some(a), Some(v)) => SfxLibrary::load(a, v),
@@ -154,6 +176,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         color_palette: color_palette::State::new(
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
+        patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
 
@@ -211,20 +235,33 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
 
+        // While a tab takes typed text, its keys are its own: no tab
+        // shortcuts, and Escape cancels the typing instead of quitting.
+        let typing = state.active == Tool::Patches && state.patches.is_typing();
+        rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
+
         // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame.
-        if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
-            state.active = Tool::Jukebox;
+        // takes effect on the same frame. The Patches tab keeps the number
+        // keys: they are its piano's sharps.
+        if !typing && state.active != Tool::Patches {
+            if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
+                state.active = Tool::Jukebox;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
+                state.active = Tool::TilePicker;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
+                state.active = Tool::SaveInspector;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
+                state.active = Tool::ColorPalette;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
+                state.active = Tool::Patches;
+            }
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
-            state.active = Tool::TilePicker;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
-            state.active = Tool::SaveInspector;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
-            state.active = Tool::ColorPalette;
-        }
+
+        state.master_volume.update(&rl, audio);
 
         let tex = sprites.as_ref().and_then(|s| s.texture());
         match state.active {
@@ -242,6 +279,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
             Tool::ColorPalette => {
                 if let Some(msg) = color_palette::handle_input(&mut rl, &mut state.color_palette) {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
+            Tool::Patches => {
+                if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -289,6 +331,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 ) {
                     state.active = Tool::ColorPalette;
                 }
+                if tab_button(
+                    &mut d_rt,
+                    Rectangle::new(920., 20., 170., 36.),
+                    "Patches [5]",
+                    state.active == Tool::Patches,
+                ) {
+                    state.active = Tool::Patches;
+                }
+
+                state.master_volume.draw(&mut d_rt, &font);
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(
@@ -321,6 +373,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     Tool::ColorPalette => {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
+                    Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
                 }
 
                 if let Some(toast) = &state.toast {
@@ -345,6 +398,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // list_view which we can't intercept until after the draw returns).
         if state.active == Tool::Jukebox {
             jukebox::auto_play(&mut state.jukebox, &sfx);
+        }
+        if state.active == Tool::Patches {
+            patches::after_draw(&mut state.patches);
         }
     }
 
@@ -547,17 +603,27 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
     // smaller than the surrounding labels, which made the toast read as
     // a tooltip rather than a confirmation.
     let text_size = (crate::font::MONOGRAM_SIZE * 2) as f32;
-    let w = 420.0;
-    let h = 56.0;
+    // One line per `\n`; the panel grows to fit the widest line.
+    let line_h = text_size + 4.0;
+    let lines: Vec<&str> = message.lines().collect();
+    let widest = lines
+        .iter()
+        .map(|l| font.measure_text(l, text_size, 0.0).x)
+        .fold(0.0, f32::max);
+    let w = (widest + 28.0).max(420.0);
+    let h = (56.0 - line_h) + line_h * lines.len().max(1) as f32;
     let x = CANVAS_W - w - 20.0;
     let y = CANVAS_H - h - 20.0;
     d.gui_panel(Rectangle::new(x, y, w, h), "");
-    d.draw_text_ex(
-        font,
-        message,
-        Vector2::new(x + 14.0, y + (h - text_size) * 0.5),
-        text_size,
-        0.0,
-        theme::TEXT,
-    );
+    let top = y + (h - line_h * lines.len() as f32) * 0.5 + 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        d.draw_text_ex(
+            font,
+            line,
+            Vector2::new(x + 14.0, top + line_h * i as f32),
+            text_size,
+            0.0,
+            theme::TEXT,
+        );
+    }
 }

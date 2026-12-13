@@ -139,12 +139,12 @@ impl Default for Effects {
     }
 }
 
-/// Tiny xorshift32 RNG. Used only for shake angle. Inlined to avoid
-/// pulling in the `rand` crate for one f32 per frame during shake.
-struct Xorshift32(u32);
+/// Tiny xorshift32 RNG, for the shake angle and the patch editor's
+/// Randomize and Mutate. Inlined to avoid pulling in the `rand` crate.
+pub(crate) struct Xorshift32(u32);
 
 impl Xorshift32 {
-    fn new(seed: u32) -> Self {
+    pub(crate) fn new(seed: u32) -> Self {
         Self(seed.max(1))
     }
 
@@ -157,7 +157,8 @@ impl Xorshift32 {
         x
     }
 
-    fn next_f32(&mut self) -> f32 {
+    /// A number in `0.0..1.0`.
+    pub(crate) fn next_f32(&mut self) -> f32 {
         (self.next_u32() >> 8) as f32 / (1u32 << 24) as f32
     }
 }

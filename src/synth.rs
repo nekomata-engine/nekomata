@@ -37,6 +37,26 @@ impl Waveform {
             .map(|(_, _, w)| *w)
             .unwrap_or(Waveform::Sine)
     }
+
+    /// The variant for a Lua constant's value, or `None` when no constant
+    /// has it (unlike [`Self::from_i32`], which falls back).
+    #[cfg(desktop)]
+    pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, n, _)| *n == v)
+            .map(|(_, _, w)| *w)
+    }
+
+    /// The variant's Lua constant: its name under `synth.` and its value.
+    #[cfg(desktop)]
+    pub(crate) fn lua_const(self) -> (&'static str, i32) {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, _, w)| *w == self)
+            .map(|(name, v, _)| (*name, *v))
+            .expect("every waveform has a Lua constant")
+    }
 }
 
 /// A waveform + shape request for building a [`LoopOsc`]. `param` is the
@@ -84,7 +104,7 @@ impl SynthSpec {
 
 /// One waveform sample in `-1.0..=1.0` for phase `t` in `0.0..1.0`
 /// (fraction of one cycle). `param` is the shape control.
-fn sample(wave: Waveform, t: f32, param: f32, rng: &mut u32) -> f32 {
+pub(crate) fn sample(wave: Waveform, t: f32, param: f32, rng: &mut u32) -> f32 {
     use std::f32::consts::TAU;
     match wave {
         Waveform::Sine => (TAU * (t + param)).sin(),

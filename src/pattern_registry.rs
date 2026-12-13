@@ -217,13 +217,9 @@ pub fn set_paused_all(paused: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
     use crate::audio_engine::{Bus, PatchOpts, engine};
     use crate::pattern::compile_pattern;
-    use std::sync::Mutex;
-
-    lazy_static::lazy_static! {
-        static ref TEST_GUARD: Mutex<()> = Mutex::new(());
-    }
 
     fn reset_registry() {
         let _ = stop_all();
@@ -248,7 +244,7 @@ mod tests {
 
     #[test]
     fn advance_reports_step_and_stop_only_affects_one_sequence() {
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();
@@ -290,7 +286,7 @@ mod tests {
 
     #[test]
     fn stop_all_halts_every_sequence_and_resets_step_polling() {
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();
@@ -318,7 +314,7 @@ mod tests {
 
     #[test]
     fn step_and_stop_on_unknown_or_ended_handles_are_sane_defaults() {
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();
@@ -338,7 +334,7 @@ mod tests {
 
     #[test]
     fn pause_resume_freezes_and_restores_step_for_music_and_sfx_buses() {
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();
@@ -372,7 +368,7 @@ mod tests {
 
     #[test]
     fn stop_all_before_recompile_prevents_old_sequence_doubling() {
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();
@@ -410,7 +406,7 @@ mod tests {
         // to the engine. resolve() leaves owner at 0, so the dispatch must tag
         // the voice with its pattern id — otherwise StopOwner (stop /
         // stop_all / end-of-pattern) matches nothing and voices ring forever.
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
         // Flush any voices left active by earlier tests so we only see ours.
         let _ = engine().active_owners();
@@ -439,7 +435,7 @@ mod tests {
     #[test]
     fn first_step_note_fires_on_initial_advance() {
         // The first advance, still within step 0, must emit step 0's note.
-        let _guard = TEST_GUARD.lock().unwrap();
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset_registry();
 
         let patch = default_patch();

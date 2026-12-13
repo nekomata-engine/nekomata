@@ -464,8 +464,8 @@ pub(crate) enum Command {
     SetShape(ModShape),
     /// Replaces the whole patch with a preset's, locks or not.
     Preset(Preset),
-    /// Sets every unlocked field, and the wave unless locked, to a random
-    /// value drawn from this seed. The envelope shape stays.
+    /// Sets every unlocked field, the wave and the envelope shape, to a
+    /// random value drawn from this seed.
     Randomize(u32),
     /// Nudges every unlocked numeric field a little along its sweep, by
     /// amounts drawn from this seed. Wave and shape stay.
@@ -483,6 +483,8 @@ pub(crate) enum Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lock {
     Wave,
+    /// The envelope shape (Mutate never changes it anyway).
+    Shape,
     Field(Field),
 }
 
@@ -659,6 +661,11 @@ fn randomize(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
             _ => field.scale().value_at(n, true),
         };
         p.set(field, v);
+    }
+    let shapes = ModShape::LUA_CONSTS;
+    let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
+    if !locks.contains(&Lock::Shape) {
+        p.shape = shape;
     }
 }
 
@@ -1036,11 +1043,22 @@ return {
     }
 
     #[test]
-    fn randomize_keeps_the_envelope_shape() {
-        for seed in 0..50 {
-            let doc = document(AHD_FILE, &[Command::Randomize(seed)]);
-            assert_eq!(doc.patch().shape, ModShape::Ahd);
+    fn randomize_rolls_the_envelope_shape_unless_it_is_locked() {
+        let shapes = |setup: &[Command]| -> Vec<ModShape> {
+            (0..30)
+                .map(|seed| {
+                    let mut commands = setup.to_vec();
+                    commands.push(Command::Randomize(seed));
+                    document(AHD_FILE, &commands).patch().shape
+                })
+                .collect()
+        };
+        let free = shapes(&[]);
+        for shape in [ModShape::Ahd, ModShape::Adsr, ModShape::Drum] {
+            assert!(free.contains(&shape), "{shape:?} never rolls");
         }
+        let locked = shapes(&[Command::ToggleLock(Lock::Shape)]);
+        assert!(locked.iter().all(|s| *s == ModShape::Ahd));
     }
 
     #[test]
@@ -1075,12 +1093,14 @@ return {
             .map(|&f| Command::ToggleLock(Lock::Field(f)))
             .collect();
         setup.push(Command::ToggleLock(Lock::Wave));
+        setup.push(Command::ToggleLock(Lock::Shape));
         for seed in 0..50 {
             for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                 let mut commands = setup.clone();
                 commands.extend([roll, roll, roll]);
                 let after = *document(AHD_FILE, &commands).patch();
                 assert_eq!(after.wave, before.wave, "{roll:?}");
+                assert_eq!(after.shape, before.shape, "{roll:?}");
                 for field in locked {
                     assert_eq!(after.get(field), before.get(field), "{field:?} {roll:?}");
                 }

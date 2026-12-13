@@ -536,11 +536,17 @@ impl State {
             self.selected_frame = None;
         }
         self.selected = row;
+        // The last row brings the add row after it into view too.
         let shown = Self::rows_shown();
+        let bottom = if row + 1 == self.animations().len() {
+            row + 1
+        } else {
+            row
+        };
         if row < self.first_row {
             self.first_row = row;
-        } else if row >= self.first_row + shown {
-            self.first_row = row + 1 - shown;
+        } else if bottom >= self.first_row + shown {
+            self.first_row = bottom + 1 - shown;
         }
     }
 }
@@ -639,6 +645,8 @@ pub(super) fn handle_input(
         if row < rows {
             state.select_row(row);
             press_row(state, row, mouse, rl.get_time());
+        } else if row == rows && inside(add_rect(row_y(state, rows)), mouse) {
+            state.naming = Some(TextEntry::new(Naming::Add, ""));
         }
     }
     drag_input(rl, state, mouse, shift);
@@ -863,6 +871,17 @@ fn drag_input(rl: &RaylibHandle, state: &mut State, mouse: Vector2, shift: bool)
     }
 }
 
+/// The "+ Add" button in the table's last slot, at `y`.
+fn add_rect(y: f32) -> Rectangle {
+    Rectangle::new(AREA_X + 6.0, y + 6.0, LABEL_W - 12.0, ROW_H - 14.0)
+}
+
+/// The top of table slot `slot` (a row, or the add row after the last
+/// one), as scrolled.
+fn row_y(state: &State, slot: usize) -> f32 {
+    ROWS_Y + slot.saturating_sub(state.first_row) as f32 * ROW_H
+}
+
 /// The loop/once toggle of the row at `y`.
 fn mode_rect(y: f32) -> Rectangle {
     Rectangle::new(AREA_X + 6.0, y + 4.0 + SMALL, MODE_W, TINY + 2.0)
@@ -1011,7 +1030,7 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if !can_undo {
         d.gui_disable();
     }
-    let [undo, revert, add] = action_row(&[UNDO_W, REVERT_W]);
+    let [undo, revert] = action_row(&[UNDO_W]);
     if d.gui_button(undo.at(row(0.0)), "Undo") {
         state.pending.push(Command::Undo);
     }
@@ -1023,9 +1042,6 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         state.pending.push(Command::Revert);
     }
     d.gui_enable();
-    if d.gui_button(add.at(row(0.0)), "Add") {
-        state.naming = Some(TextEntry::new(Naming::Add, ""));
-    }
 
     if !has_row {
         d.gui_disable();
@@ -1062,7 +1078,6 @@ const UNDO_W: f32 = 60.0;
 const REVERSE_W: f32 = 90.0;
 /// The "fps" caption after the frame-rate toggles.
 const FPS_CAPTION_W: f32 = 40.0;
-const REVERT_W: f32 = 80.0;
 const ACTION_GAP: f32 = 6.0;
 
 /// A button's span across the actions column.
@@ -1148,7 +1163,7 @@ fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
     }
 }
 
-/// The animation-name text box: over the actions when adding, over the
+/// The animation-name text box: over the add row when adding, over the
 /// row's name when renaming. Enter commits; a refused name keeps the box
 /// open and says why. Escape or a click away cancels.
 fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
@@ -1156,7 +1171,10 @@ fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
         return;
     };
     let bounds = match entry.key {
-        Naming::Add => Rectangle::new(ACTIONS_X, BAND_Y + ACTION_H + 6.0, ACTIONS_W, 30.0),
+        Naming::Add => {
+            let y = row_y(state, state.animations().len());
+            Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
+        }
         Naming::Rename(row) => {
             let y = ROWS_Y + row.saturating_sub(state.first_row) as f32 * ROW_H;
             Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
@@ -1419,15 +1437,23 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             },
         );
     }
-    if animations.is_empty() {
-        d.draw_text_ex(
-            font,
-            "this file has no animations",
-            Vector2::new(AREA_X, ROWS_Y + 8.0),
-            SMALL,
-            0.0,
-            theme::TEXT_MUTED,
-        );
+    // The add row after the last animation, when it's scrolled into view.
+    let slot = animations.len();
+    if slot >= state.first_row && slot - state.first_row < State::rows_shown() {
+        let y = row_y(state, slot);
+        if state.naming.as_ref().is_none_or(|n| n.key != Naming::Add) {
+            d.gui_button(add_rect(y), "+ Add");
+        }
+        if animations.is_empty() {
+            d.draw_text_ex(
+                font,
+                "this file has no animations",
+                Vector2::new(TIME_X + 6.0, y + (ROW_H - SMALL) * 0.5),
+                SMALL,
+                0.0,
+                theme::TEXT_MUTED,
+            );
+        }
     }
 }
 
@@ -1762,10 +1788,17 @@ mod tests {
             let w = font.measure_text(label, SMALL, 0.0).x;
             assert!(w <= span.w - 2.0, "{label} is {w} px in {} px", span.w);
         };
-        let [undo, revert, add] = action_row(&[UNDO_W, REVERT_W]);
+        let [undo, revert] = action_row(&[UNDO_W]);
         fits("Undo", undo);
         fits("Revert", revert);
-        fits("Add", add);
+        let add = add_rect(ROWS_Y);
+        fits(
+            "+ Add",
+            Span {
+                x: add.x,
+                w: add.width,
+            },
+        );
         let [reverse, even] = action_row(&[REVERSE_W]);
         fits("Reverse", reverse);
         fits("Even out", even);
@@ -1779,7 +1812,7 @@ mod tests {
 
     #[test]
     fn an_action_row_ends_at_the_column_edge() {
-        let [_, _, last] = action_row(&[UNDO_W, REVERT_W]);
+        let [_, last] = action_row(&[UNDO_W]);
         assert_eq!(last.x + last.w, ACTIONS_X + ACTIONS_W);
     }
 

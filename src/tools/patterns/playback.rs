@@ -38,11 +38,7 @@ impl State {
 
     /// Plays `pattern` (the open one, or a loop cut from it) from row
     /// `from`.
-    fn play_pattern(
-        &mut self,
-        pattern: Option<&Pattern>,
-        from: usize,
-    ) -> Option<String> {
+    fn play_pattern(&mut self, pattern: Option<&Pattern>, from: usize) -> Option<String> {
         self.stop();
         if !self.can_play {
             return Some("no audio device".into());

@@ -482,12 +482,10 @@ impl State {
     }
 
     /// The cursor note's step volume, or its patch's volume when it has
-    /// none (what it plays at). `None` outside edit mode and on a rest, a
-    /// tie or past the track's end: they have no step volume to set.
+    /// none (what it plays at). `None` on a read-only file and on a rest,
+    /// a tie or past the track's end: they have no step volume to set.
+    /// Like the header's encoders, it works in play mode too.
     fn cursor_volume(&self) -> Option<f32> {
-        if !self.editing {
-            return None;
-        }
         let (track, row) = self.cursor;
         let track = self.pattern()?.tracks.get(track)?;
         match track.steps.get(row)? {
@@ -1778,7 +1776,7 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         Some(Step::Tie) => ("tie".to_string(), None),
         None => ("-".to_string(), None),
     };
-    // The encoder turns in edit mode over a note; it shows what the note
+    // The encoder turns over a note, in play mode too; it shows what the note
     // plays at (its patch's volume until it gets a step volume).
     let turning = state.knob_value(Knob::StepVolume);
     let shown = turning.or(volume).unwrap_or(0.0);
@@ -2680,8 +2678,6 @@ mod tests {
     #[test]
     fn the_step_volume_encoder_sets_the_cursor_notes_volume() {
         let (dir, mut state) = opened("step-vol", RAMP);
-        // Play mode leaves it alone.
-        assert_eq!(state.knob_value(Knob::StepVolume), None);
         state.press(Key::ToggleEdit);
         // A note without one starts from its patch's volume.
         assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
@@ -2698,6 +2694,25 @@ mod tests {
         state.press(Key::Undo);
         assert_eq!(volume(&state, 0), Some(0.5));
         assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn the_step_volume_encoder_works_in_play_mode_too() {
+        let (dir, mut state) = opened("step-vol-play", RAMP);
+        assert!(!state.editing);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(volume(&state, 0), Some(0.4));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.4 }"#));
+    }
+
+    #[test]
+    fn a_read_only_file_has_no_step_volume_encoder() {
+        let text = RAMP.replace("opts = {", "opts = { tempo = 1,");
+        let (dir, mut state) = opened("step-vol-read-only", &text);
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(on_disk(&dir), text);
     }
 
     #[test]

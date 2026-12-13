@@ -92,8 +92,24 @@ pub struct Animation {
 
 impl Animation {
     /// Total length of one pass, in ms.
-    fn total_ms(&self) -> u64 {
+    pub fn total_ms(&self) -> u64 {
         self.frames.iter().map(|f| u64::from(f.ms)).sum()
+    }
+
+    /// How far into its current pass the animation is at `t` seconds, in
+    /// ms: a `loop` animation wraps back to 0 every pass (negative `t`
+    /// too), a `once` animation stops at its end. `None` with no frames.
+    /// `t` must be finite.
+    pub fn pass_ms(&self, t: f64) -> Option<f64> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let total = self.total_ms() as f64;
+        let ms = t * 1000.0;
+        Some(match self.mode {
+            Mode::Loop => ms.rem_euclid(total),
+            Mode::Once => ms.clamp(0.0, total),
+        })
     }
 
     /// The frame showing at `t` seconds, or `None` when there are no

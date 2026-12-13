@@ -1273,12 +1273,25 @@ fn draw_band(
     );
     d.draw_text_ex(
         font,
-        &format!("{:.0} ms", state.clock * 1000.0),
+        &pass_label(
+            state.animations().get(state.selected).map(|n| &n.animation),
+            state.clock,
+        ),
         Vector2::new(TRANSPORT_X, BAND_Y + 70.0),
         TINY,
         0.0,
         theme::TEXT_DIM,
     );
+}
+
+/// The transport's time readout: how far the selected animation is into
+/// its current pass, out of its length. It wraps with a `loop` animation
+/// and stops at the end of a `once` one, unlike the shared preview clock.
+fn pass_label(animation: Option<&Animation>, clock: f64) -> String {
+    match animation.and_then(|a| Some((a.pass_ms(clock)?, a.total_ms()))) {
+        Some((ms, total)) => format!("{:.0} / {total} ms", ms.floor()),
+        None => "no frames".to_string(),
+    }
 }
 
 /// The ruler and one row per animation: blocks, event flags, playhead.
@@ -1673,6 +1686,42 @@ mod tests {
             cursor(&state, far_away),
             MouseCursor::MOUSE_CURSOR_RESIZE_EW
         );
+    }
+
+    fn walk(mode: Mode) -> Animation {
+        Animation {
+            mode,
+            frames: [100, 150]
+                .map(|ms| crate::anim::AnimationFrame {
+                    spr: 1,
+                    ms,
+                    event: None,
+                })
+                .to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_time_readout_wraps_with_a_looping_animation() {
+        let a = walk(Mode::Loop);
+        assert_eq!(pass_label(Some(&a), 0.1), "100 / 250 ms");
+        assert_eq!(pass_label(Some(&a), 2.6), "100 / 250 ms");
+    }
+
+    #[test]
+    fn the_time_readout_stops_at_the_end_of_a_once_animation() {
+        let a = walk(Mode::Once);
+        assert_eq!(pass_label(Some(&a), 2.6), "250 / 250 ms");
+    }
+
+    #[test]
+    fn the_time_readout_says_so_when_there_is_nothing_to_play() {
+        let empty = Animation {
+            mode: Mode::Loop,
+            frames: Vec::new(),
+        };
+        assert_eq!(pass_label(Some(&empty), 1.0), "no frames");
+        assert_eq!(pass_label(None, 1.0), "no frames");
     }
 
     #[test]

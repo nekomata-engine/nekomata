@@ -3,7 +3,7 @@
 //! zoom, and where a row's playhead is. Pure: no drawing, no input. All
 //! x positions are relative to the start of the row's time area.
 
-use crate::anim::{Animation, AnimationFrame, Mode};
+use crate::anim::{Animation, AnimationFrame};
 
 /// The zoom a timeline opens at, in pixels per ms.
 const DEFAULT_PX_PER_MS: f32 = 0.5;
@@ -122,12 +122,7 @@ impl Timeline {
             .frames
             .iter()
             .position(|f| std::ptr::eq(f, showing))?;
-        let total_ms: f64 = animation.frames.iter().map(|f| f64::from(f.ms)).sum();
-        let ms = t * 1000.0;
-        let ms = match animation.mode {
-            Mode::Loop => ms.rem_euclid(total_ms),
-            Mode::Once => ms.clamp(0.0, total_ms),
-        };
+        let ms = animation.pass_ms(t)?;
         let start_ms: f64 = animation.frames[..index]
             .iter()
             .map(|f| f64::from(f.ms))

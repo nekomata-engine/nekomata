@@ -1,7 +1,7 @@
 //! Patterns tab: the pattern editor (layout A, a pattern grid). Lists the
 //! project's pattern files (`patterns/*.lua`), opens the picked one as a
 //! [`Document`] and shows it on a pattern grid: a header row (the picker,
-//! the saved mark, the PLAY badge and the pattern's options as encoders),
+//! a read-only or unsaved mark, the PLAY badge and the pattern's options as encoders),
 //! one column per track (notes and step volumes) under a header naming the
 //! track and its linked patch, and the Step panel for the cursor's step.
 //! Arrows and clicks move the cursor. Space plays the pattern from the top
@@ -205,6 +205,35 @@ pub(super) struct State {
 
 /// The width of the picker with its `+` and `x` buttons.
 const PICKER_ROW_W: f32 = 220.0;
+
+/// The PLAY/EDIT badge in the header: a button that switches the mode.
+const BADGE: Rectangle = Rectangle {
+    x: PANEL_X + 10.0 + 232.0,
+    y: HEADER_Y + 28.0,
+    width: 60.0,
+    height: 28.0,
+};
+/// The octave's `<` and `>` buttons, and the readout between them.
+const OCTAVE_DOWN: Rectangle = Rectangle {
+    x: BADGE.x + BADGE.width + 8.0,
+    y: BADGE.y,
+    width: 22.0,
+    height: 28.0,
+};
+const OCTAVE_READOUT: Rectangle = Rectangle {
+    x: OCTAVE_DOWN.x + OCTAVE_DOWN.width,
+    y: BADGE.y,
+    width: 66.0,
+    height: 28.0,
+};
+const OCTAVE_UP: Rectangle = Rectangle {
+    x: OCTAVE_READOUT.x + OCTAVE_READOUT.width,
+    y: BADGE.y,
+    width: 22.0,
+    height: 28.0,
+};
+/// The piano's lowest and highest octave.
+const OCTAVES: std::ops::RangeInclusive<i32> = 0..=7;
 
 /// How long a first click on delete waits for the second.
 const DELETE_CONFIRM_SECS: f32 = 3.0;
@@ -1027,6 +1056,33 @@ impl State {
         self.toast = Some(format!("deleted patterns/{name}.lua"));
     }
 
+    /// A click at `mouse` on the header's mode badge (switches play and
+    /// edit mode, as `Esc`) or octave buttons (as `[` and `]`); whether it
+    /// hit one.
+    fn click_header(&mut self, mouse: Vector2) -> bool {
+        if BADGE.check_collision_point_rec(mouse) {
+            self.press(Key::ToggleEdit);
+        } else if OCTAVE_DOWN.check_collision_point_rec(mouse) {
+            self.piano.shift(-1);
+        } else if OCTAVE_UP.check_collision_point_rec(mouse) {
+            self.piano.shift(1);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The mouse wheel over the octave readout or its buttons steps the
+    /// octave.
+    fn wheel_header(&mut self, mouse: Vector2, wheel: f32) {
+        let over = [OCTAVE_DOWN, OCTAVE_READOUT, OCTAVE_UP]
+            .iter()
+            .any(|r| r.check_collision_point_rec(mouse));
+        if over && wheel != 0.0 {
+            self.piano.shift(wheel.signum() as i32);
+        }
+    }
+
     /// Counts down an unconfirmed delete.
     fn tick_delete(&mut self, dt: f32) {
         self.delete_armed = (self.delete_armed - dt).max(0.0);
@@ -1309,6 +1365,11 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         return state.toast.take();
     }
     knob_input(rl, state);
+    let mouse = rl.get_mouse_position();
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        state.click_header(mouse);
+    }
+    state.wheel_header(mouse, rl.get_mouse_wheel_move());
 
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
@@ -1859,6 +1920,10 @@ fn draw_track_header(
         Rectangle::new(name.x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H),
         theme::SURFACE_HIGH,
     );
+    let hover = |d: &RaylibDrawHandle, r: Rectangle| hovered(d, state, r);
+    if hover(d, name) {
+        d.draw_rectangle_rec(name, theme::BORDER);
+    }
     match &state.naming {
         Some((Naming::Track(n), typed)) if *n == t => {
             let typed = format!("{typed}_");
@@ -1879,25 +1944,32 @@ fn draw_track_header(
         (Part::Solo, "S", state.soloed[t], theme::ACCENT),
     ] {
         let r = rect(t, part);
+        let over = hover(d, r);
         if on {
             d.draw_rectangle_rec(r, lit);
+            if over {
+                d.draw_rectangle_lines_ex(r, 1.0, theme::TEXT);
+            }
         } else {
-            d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+            draw_control(d, r, over);
         }
-        let ink = if on {
-            theme::ON_ACCENT
-        } else {
-            theme::TEXT_DIM
+        let ink = match (on, over) {
+            (true, _) => theme::ON_ACCENT,
+            (false, true) => theme::TEXT,
+            (false, false) => theme::TEXT_DIM,
         };
         text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
     }
     let patch = rect(t, Part::Patch);
+    let over = hover(d, patch);
     let (label, color) = if state.patches.error(&track.patch).is_some() {
         (format!("!{}", track.patch), theme::DANGER)
+    } else if over {
+        (track.patch.clone(), theme::TEXT)
     } else {
         (track.patch.clone(), theme::TEXT_DIM)
     };
-    d.draw_rectangle_lines_ex(patch, 1.0, theme::BORDER);
+    draw_control(d, patch, over);
     text(
         d,
         font,
@@ -1908,19 +1980,42 @@ fn draw_track_header(
     );
     for (part, label) in [(Part::Open, "^"), (Part::Remove, "x")] {
         let r = rect(t, part);
+        let over = hover(d, r);
+        draw_control(d, r, over);
+        let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
+        text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
+    }
+}
+
+/// Whether the mouse is over header control `r`, and nothing (the patch
+/// menu, the pattern picker's list) is open over it.
+fn hovered(d: &RaylibDrawHandle, state: &State, r: Rectangle) -> bool {
+    state.menu.is_none()
+        && !state.picker_open
+        && r.check_collision_point_rec(d.get_mouse_position())
+}
+
+/// A header control's frame: filled, with a brighter border, while the
+/// mouse is over it.
+fn draw_control(d: &mut RaylibDrawHandle, r: Rectangle, hovered: bool) {
+    if hovered {
+        d.draw_rectangle_rec(r, theme::BORDER);
+        d.draw_rectangle_lines_ex(r, 1.0, theme::TEXT_DIM);
+    } else {
         d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
-        text(d, font, label, r.x + 2.0, r.y - 2.0, theme::TEXT_DIM);
     }
 }
 
 /// The `+` slot right of the last track, while a track can be added.
-fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, tracks: usize) {
+fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, state: &State, tracks: usize) {
     if tracks >= pattern_doc::MAX_TRACKS {
         return;
     }
     let r = track_header::add_rect(tracks);
-    d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
-    text(d, font, "+", r.x + 9.0, r.y + 12.0, theme::TEXT_DIM);
+    let over = hovered(d, state, r);
+    draw_control(d, r, over);
+    let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
+    text(d, font, "+", r.x + 9.0, r.y + 12.0, ink);
 }
 
 /// The hint line under the grid, by mode: the keys used most. The rest
@@ -1963,20 +2058,22 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
     d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
 }
 
-/// The picker, the saved mark, the PLAY/EDIT badge, the piano's octave and
+/// The picker, the read-only or unsaved mark, the PLAY/EDIT badge, the piano's octave and
 /// the header encoders and the loop toggle.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = PANEL_X + 10.0;
     let Some(opened) = &state.opened else { return };
-    let (mark, color) = match &opened.doc {
-        Err(_) => ("read-only".to_string(), theme::DANGER),
-        Ok(doc) if opened.on_disk.as_ref() == Some(doc.pattern()) => {
-            ("saved".to_string(), theme::TEXT_DIM)
-        }
-        Ok(_) => ("unsaved".to_string(), theme::DANGER),
+    // Saving is automatic: only a file that isn't being saved is marked.
+    let mark = match &opened.doc {
+        Err(_) => Some("read-only"),
+        Ok(doc) if opened.on_disk.as_ref() != Some(doc.pattern()) => Some("unsaved"),
+        Ok(_) => None,
     };
-    text(d, font, &mark, x + 232.0, HEADER_Y + 4.0, color);
+    if let Some(mark) = mark {
+        text(d, font, mark, x + 232.0, HEADER_Y + 4.0, theme::DANGER);
+    }
     // The mode badge: EDIT in red, PLAY lit while the preview plays.
+    // A button: a click switches the mode, as Esc.
     let (badge_text, fill, ink) = if state.editing {
         ("EDIT", theme::DANGER, theme::ON_ACCENT)
     } else if state.playing.is_some() {
@@ -1984,15 +2081,32 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else {
         ("PLAY", theme::SURFACE_HIGH, theme::TEXT_DIM)
     };
-    let badge = Rectangle::new(x + 232.0, HEADER_Y + 28.0, 60.0, 28.0);
-    d.draw_rectangle_rec(badge, fill);
-    text(d, font, badge_text, badge.x + 8.0, badge.y + 2.0, ink);
+    d.draw_rectangle_rec(BADGE, fill);
+    if hovered(d, state, BADGE) {
+        d.draw_rectangle_lines_ex(BADGE, 1.0, theme::TEXT);
+    }
+    text(d, font, badge_text, BADGE.x + 8.0, BADGE.y + 2.0, ink);
+    // The piano's octave between its `<` and `>` buttons.
+    let octave = state.piano.octave();
+    for (r, label, can) in [
+        (OCTAVE_DOWN, "<", octave > *OCTAVES.start()),
+        (OCTAVE_UP, ">", octave < *OCTAVES.end()),
+    ] {
+        let over = can && hovered(d, state, r);
+        draw_control(d, r, over);
+        let ink = match (can, over) {
+            (false, _) => theme::TEXT_MUTED,
+            (true, true) => theme::TEXT,
+            (true, false) => theme::TEXT_DIM,
+        };
+        text(d, font, label, r.x + 5.0, r.y + 2.0, ink);
+    }
     text(
         d,
         font,
-        &format!("oct {}", state.piano.octave()),
-        x + 304.0,
-        HEADER_Y + 30.0,
+        &format!("oct {octave}"),
+        OCTAVE_READOUT.x + 6.0,
+        OCTAVE_READOUT.y + 2.0,
         theme::TEXT_DIM,
     );
     let Some(pattern_looping) = state.pattern().map(|p| p.looping) else {
@@ -2125,7 +2239,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             draw_step(d, font, *step, r);
         }
     }
-    draw_add_track(d, font, pattern.tracks.len());
+    draw_add_track(d, font, state, pattern.tracks.len());
 }
 
 /// One cell: the note column, then the volume column.
@@ -2325,6 +2439,41 @@ mod tests {
         ] {
             assert!(text_width(hint) <= PANEL_W - 20.0, "{hint}");
         }
+    }
+
+    fn centre(r: Rectangle) -> Vector2 {
+        Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
+    #[test]
+    fn a_click_on_the_mode_badge_switches_play_and_edit_mode() {
+        let (_dir, mut state) = opened("badge", PATTERN);
+        assert!(state.click_header(centre(BADGE)));
+        assert!(state.editing);
+        state.click_header(centre(BADGE));
+        assert!(!state.editing);
+    }
+
+    #[test]
+    fn the_octave_buttons_and_the_wheel_step_the_piano_octave() {
+        let (_dir, mut state) = opened("octave", PATTERN);
+        let start = state.piano.octave();
+        state.click_header(centre(OCTAVE_UP));
+        assert_eq!(state.piano.octave(), start + 1);
+        state.click_header(centre(OCTAVE_DOWN));
+        state.click_header(centre(OCTAVE_DOWN));
+        assert_eq!(state.piano.octave(), start - 1);
+        state.wheel_header(centre(OCTAVE_READOUT), 1.0);
+        assert_eq!(state.piano.octave(), start);
+        // Elsewhere the wheel leaves it.
+        state.wheel_header(Vector2::new(0.0, 0.0), 1.0);
+        assert_eq!(state.piano.octave(), start);
+        assert!(!state.click_header(Vector2::new(0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_mode_badge_and_octave_buttons_end_before_the_header_knobs() {
+        assert!(OCTAVE_UP.x + OCTAVE_UP.width < knob_center(0).x - KNOB_RADIUS);
     }
 
     #[test]

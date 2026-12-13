@@ -3,8 +3,12 @@
 //! sibling modules and expose a small `State` + `handle_input` + `draw`
 //! API.
 
+mod audition;
 mod color_palette;
 mod jukebox;
+mod patch_doc;
+mod patches;
+mod restricted_loader;
 mod save_inspector;
 pub(super) mod theme;
 mod tilepicker;
@@ -36,6 +40,7 @@ enum Tool {
     TilePicker,
     SaveInspector,
     ColorPalette,
+    Patches,
 }
 
 pub(super) struct Toast {
@@ -58,6 +63,7 @@ struct State {
     tilepicker: tilepicker::State,
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
+    patches: patches::State,
     toast: Option<Toast>,
 }
 
@@ -118,9 +124,15 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         .load_render_texture(&thread, CANVAS_W as u32, CANVAS_H as u32)
         .map_err(|e| crate::Error::Cli(format!("creating tools canvas: {e}")))?;
 
-    let audio = RaylibAudio::init_audio_device()
+    // Leaked: the callback mixer attached below must never outlive the
+    // device, and the window keeps it until the process exits anyway.
+    let audio: Option<&'static RaylibAudio> = RaylibAudio::init_audio_device()
         .map_err(|e| crate::msg::err!("audio init failed: {}", e))
-        .ok();
+        .ok()
+        .map(|a| &*Box::leak(Box::new(a)));
+    if let Some(a) = audio {
+        audition::attach_mixer(a);
+    }
 
     let mut sfx = match (&audio, &vfs) {
         (Some(a), Some(v)) => SfxLibrary::load(a, v),
@@ -154,6 +166,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         color_palette: color_palette::State::new(
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
+        patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
         toast: None,
     };
 
@@ -225,6 +238,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
             state.active = Tool::ColorPalette;
         }
+        if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
+            state.active = Tool::Patches;
+        }
 
         let tex = sprites.as_ref().and_then(|s| s.texture());
         match state.active {
@@ -242,6 +258,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
             Tool::ColorPalette => {
                 if let Some(msg) = color_palette::handle_input(&mut rl, &mut state.color_palette) {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
+            Tool::Patches => {
+                if let Some(msg) = patches::handle_input(&rl, &mut state.patches, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -289,6 +310,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 ) {
                     state.active = Tool::ColorPalette;
                 }
+                if tab_button(
+                    &mut d_rt,
+                    Rectangle::new(920., 20., 170., 36.),
+                    "Patches [5]",
+                    state.active == Tool::Patches,
+                ) {
+                    state.active = Tool::Patches;
+                }
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(
@@ -321,6 +350,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     Tool::ColorPalette => {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
+                    Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
                 }
 
                 if let Some(toast) = &state.toast {
@@ -345,6 +375,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // list_view which we can't intercept until after the draw returns).
         if state.active == Tool::Jukebox {
             jukebox::auto_play(&mut state.jukebox, &sfx);
+        }
+        if state.active == Tool::Patches {
+            patches::after_draw(&mut state.patches);
         }
     }
 

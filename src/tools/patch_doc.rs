@@ -1,0 +1,531 @@
+//! The Patch document: one patch file's contents as the patch editor sees
+//! them. No raylib: [`load`] turns file text into a document (or the reason
+//! the file opens read-only) and [`save`] turns a document back into file
+//! text. The Patches tab only translates input into document changes and
+//! draws the document.
+//!
+//! The file format: a header comment, then `return { ... }` with fields in
+//! a fixed order (`wave`, `param`, `freq`, `volume`, `shape`, `attack`,
+//! `hold`, `decay`, `sustain`, `release`, `slide`, `slide_ms`), waveforms
+//! and shapes written by `synth.*` name. `sustain` and `release` are
+//! written for ADSR only, `hold` for ADSR only when non-zero, and `slide` /
+//! `slide_ms` only when the slide is non-zero. No bus: the game picks it.
+
+use super::restricted_loader::{self, Data};
+use crate::audio_engine::{Bus, PatchOpts};
+use crate::modulator::ModShape;
+use crate::synth::Waveform;
+use std::fmt;
+
+/// The first lines of every file the editor writes.
+const HEADER: &str = "\
+-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+";
+
+/// The engine's `param` default (see [`PatchOpts::resolve`]); the one
+/// field `resolve` doesn't keep at full precision.
+const DEFAULT_PARAM: f32 = 0.5;
+
+/// A numeric patch field, named as in the file and in `synth.sfx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Field {
+    Param,
+    Freq,
+    Volume,
+    Attack,
+    Hold,
+    Decay,
+    Sustain,
+    Release,
+    Slide,
+    SlideMs,
+}
+
+impl Field {
+    pub(crate) const ALL: [Field; 10] = [
+        Field::Param,
+        Field::Freq,
+        Field::Volume,
+        Field::Attack,
+        Field::Hold,
+        Field::Decay,
+        Field::Sustain,
+        Field::Release,
+        Field::Slide,
+        Field::SlideMs,
+    ];
+
+    /// The field's key in a patch file and a `synth.sfx` options table.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Field::Param => "param",
+            Field::Freq => "freq",
+            Field::Volume => "volume",
+            Field::Attack => "attack",
+            Field::Hold => "hold",
+            Field::Decay => "decay",
+            Field::Sustain => "sustain",
+            Field::Release => "release",
+            Field::Slide => "slide",
+            Field::SlideMs => "slide_ms",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Field> {
+        Field::ALL.into_iter().find(|f| f.key() == key)
+    }
+}
+
+/// One patch, every field resolved. A field the file left out holds the
+/// engine's default, so the document always describes what plays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PatchDoc {
+    pub wave: Waveform,
+    pub shape: ModShape,
+    pub param: f32,
+    pub freq: f32,
+    pub volume: f32,
+    pub attack: f32,
+    pub hold: f32,
+    pub decay: f32,
+    pub sustain: f32,
+    pub release: f32,
+    pub slide: f32,
+    pub slide_ms: f32,
+}
+
+impl Default for PatchDoc {
+    /// The patch an empty options table plays.
+    fn default() -> Self {
+        PatchDoc::from_opts(PatchOpts::from_fields(&[]), Waveform::Sine)
+    }
+}
+
+impl PatchDoc {
+    pub(crate) fn get(&self, field: Field) -> f32 {
+        match field {
+            Field::Param => self.param,
+            Field::Freq => self.freq,
+            Field::Volume => self.volume,
+            Field::Attack => self.attack,
+            Field::Hold => self.hold,
+            Field::Decay => self.decay,
+            Field::Sustain => self.sustain,
+            Field::Release => self.release,
+            Field::Slide => self.slide,
+            Field::SlideMs => self.slide_ms,
+        }
+    }
+
+    /// The `synth.sfx` options this document saves as: exactly the fields
+    /// [`save`] writes, so playing these and playing the saved file sound
+    /// the same.
+    pub(crate) fn to_opts(self) -> PatchOpts {
+        let written: Vec<(Field, f32)> = self
+            .written_fields()
+            .into_iter()
+            .map(|f| (f, self.get(f)))
+            .collect();
+        PatchOpts {
+            wave: Some(wave_value(self.wave)),
+            shape: Some(shape_value(self.shape)),
+            ..PatchOpts::from_fields(&written)
+        }
+    }
+
+    /// The numeric fields the file holds, in file order.
+    fn written_fields(&self) -> Vec<Field> {
+        let adsr = self.shape == ModShape::Adsr;
+        let slides = self.slide != 0.0;
+        Field::ALL
+            .into_iter()
+            .filter(|f| match f {
+                Field::Hold => !adsr || self.hold != 0.0,
+                Field::Sustain | Field::Release => adsr,
+                Field::Slide | Field::SlideMs => slides,
+                _ => true,
+            })
+            .collect()
+    }
+
+    fn from_opts(opts: PatchOpts, wave: Waveform) -> Self {
+        let p = opts.resolve(0, Bus::Sfx);
+        PatchDoc {
+            wave,
+            shape: p.shape,
+            param: opts.param.unwrap_or(DEFAULT_PARAM),
+            freq: p.freq_hz,
+            volume: p.volume,
+            attack: p.env.attack_ms,
+            hold: p.env.hold_ms,
+            decay: p.env.decay_ms,
+            sustain: p.env.sustain,
+            release: p.env.release_ms,
+            slide: p.slide_semitones,
+            slide_ms: p.slide_ms,
+        }
+    }
+}
+
+impl PatchOpts {
+    /// Options with only the given numeric fields set.
+    fn from_fields(fields: &[(Field, f32)]) -> Self {
+        let get = |field: Field| fields.iter().find(|(f, _)| *f == field).map(|(_, v)| *v);
+        PatchOpts {
+            wave: None,
+            freq_hz: get(Field::Freq),
+            volume: get(Field::Volume),
+            param: get(Field::Param),
+            shape: None,
+            attack_ms: get(Field::Attack),
+            hold_ms: get(Field::Hold),
+            decay_ms: get(Field::Decay),
+            sustain: get(Field::Sustain),
+            release_ms: get(Field::Release),
+            slide_semitones: get(Field::Slide),
+            slide_ms: get(Field::SlideMs),
+        }
+    }
+}
+
+/// Why a patch file opens read-only: it isn't plain patch data, so saving
+/// over it would lose what the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadOnly(pub String);
+
+impl fmt::Display for ReadOnly {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Reads a patch file's text into a document, or the reason it opens
+/// read-only.
+pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
+    let data = restricted_loader::run(text, "patch file").map_err(ReadOnly)?;
+    let Data::Table(entries) = data else {
+        return Err(ReadOnly("it doesn't return a table".into()));
+    };
+    let mut wave = Waveform::Sine;
+    let mut shape = None;
+    let mut fields = Vec::new();
+    for (key, value) in entries {
+        let Data::Str(key) = key else {
+            return Err(ReadOnly(format!(
+                "it has a {} key; a patch only has named fields",
+                kind(&key)
+            )));
+        };
+        match key.as_str() {
+            "wave" => {
+                let v = constant(&key, &value)?;
+                wave = Waveform::LUA_CONSTS
+                    .iter()
+                    .find(|(_, n, _)| *n == v)
+                    .map(|(_, _, w)| *w)
+                    .ok_or_else(|| ReadOnly(format!("`wave = {v}` isn't a synth waveform")))?;
+            }
+            "shape" => {
+                let v = constant(&key, &value)?;
+                if !ModShape::LUA_CONSTS.iter().any(|(_, n, _)| *n == v) {
+                    return Err(ReadOnly(format!("`shape = {v}` isn't a synth shape")));
+                }
+                shape = Some(v);
+            }
+            _ => {
+                let Some(field) = Field::from_key(&key) else {
+                    return Err(ReadOnly(format!("`{key}` isn't a patch field")));
+                };
+                fields.push((field, number(&key, &value)?));
+            }
+        }
+    }
+    let opts = PatchOpts {
+        shape,
+        ..PatchOpts::from_fields(&fields)
+    };
+    Ok(PatchDoc::from_opts(opts, wave))
+}
+
+/// The file text for a document.
+pub(crate) fn save(doc: &PatchDoc) -> String {
+    let mut lines = vec![("wave", format!("synth.{}", wave_name(doc.wave)))];
+    let written = doc.written_fields();
+    for field in Field::ALL {
+        if field == Field::Attack {
+            // `shape` sits between the oscillator and the envelope fields.
+            lines.push(("shape", format!("synth.{}", shape_name(doc.shape))));
+        }
+        if written.contains(&field) {
+            lines.push((field.key(), format_number(doc.get(field))));
+        }
+    }
+    let mut out = String::from(HEADER);
+    out.push_str("return {\n");
+    for (key, value) in lines {
+        out.push_str(&format!("  {key} = {value},\n"));
+    }
+    out.push_str("}\n");
+    out
+}
+
+/// A number as Lua source: the shortest text that reads back as the same
+/// `f32`, with no `.0` on whole numbers.
+fn format_number(v: f32) -> String {
+    let v = if v == 0.0 { 0.0 } else { v }; // no "-0"
+    format!("{v}")
+}
+
+fn wave_name(wave: Waveform) -> &'static str {
+    Waveform::LUA_CONSTS
+        .iter()
+        .find(|(_, _, w)| *w == wave)
+        .map(|(name, _, _)| *name)
+        .unwrap_or("SINE")
+}
+
+fn wave_value(wave: Waveform) -> i32 {
+    Waveform::LUA_CONSTS
+        .iter()
+        .find(|(_, _, w)| *w == wave)
+        .map(|(_, v, _)| *v)
+        .unwrap_or(0)
+}
+
+fn shape_name(shape: ModShape) -> &'static str {
+    ModShape::LUA_CONSTS
+        .iter()
+        .find(|(_, _, s)| *s == shape)
+        .map(|(name, _, _)| *name)
+        .unwrap_or("AHD")
+}
+
+fn shape_value(shape: ModShape) -> i32 {
+    ModShape::LUA_CONSTS
+        .iter()
+        .find(|(_, _, s)| *s == shape)
+        .map(|(_, v, _)| *v)
+        .unwrap_or(0)
+}
+
+fn kind(data: &Data) -> &'static str {
+    match data {
+        Data::Bool(_) => "boolean",
+        Data::Int(_) | Data::Num(_) => "number",
+        Data::Str(_) => "string",
+        Data::Table(_) => "table",
+        Data::PatchLink(_) => "patch link",
+    }
+}
+
+fn number(key: &str, value: &Data) -> Result<f32, ReadOnly> {
+    let v = match value {
+        Data::Int(i) => *i as f64,
+        Data::Num(n) => *n,
+        other => {
+            return Err(ReadOnly(format!(
+                "`{key}` is a {}, not a number",
+                kind(other)
+            )));
+        }
+    };
+    if !v.is_finite() {
+        return Err(ReadOnly(format!("`{key}` isn't a finite number")));
+    }
+    Ok(v as f32)
+}
+
+/// A `synth.*` constant's integer value.
+fn constant(key: &str, value: &Data) -> Result<i32, ReadOnly> {
+    let v = number(key, value)?;
+    if v.fract() != 0.0 {
+        return Err(ReadOnly(format!("`{key} = {v}` isn't a synth constant")));
+    }
+    Ok(v as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An AHD patch exactly as the editor writes it.
+    const AHD_FILE: &str = "\
+-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  wave = synth.SQUARE,
+  param = 0.25,
+  freq = 523.25,
+  volume = 0.8,
+  shape = synth.AHD,
+  attack = 4,
+  hold = 10,
+  decay = 120,
+  slide = 12,
+  slide_ms = 80,
+}
+";
+
+    #[test]
+    fn an_unchanged_editor_written_file_saves_to_identical_text() {
+        let doc = load(AHD_FILE).unwrap();
+        assert_eq!(save(&doc), AHD_FILE);
+    }
+
+    /// An ADSR patch with a hand-written non-zero `hold`.
+    const ADSR_HOLD_FILE: &str = "\
+-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  wave = synth.TRIANGLE,
+  param = 0.5,
+  freq = 220,
+  volume = 0.6,
+  shape = synth.ADSR,
+  attack = 12,
+  hold = 30,
+  decay = 200,
+  sustain = 0.7,
+  release = 450,
+  slide = -5,
+  slide_ms = 60,
+}
+";
+
+    #[test]
+    fn an_adsr_hold_survives_a_load_and_save() {
+        let doc = load(ADSR_HOLD_FILE).unwrap();
+        assert_eq!(doc.hold, 30.0);
+        assert_eq!(save(&doc), ADSR_HOLD_FILE);
+    }
+
+    #[test]
+    fn a_zero_adsr_hold_is_not_written() {
+        let text = ADSR_HOLD_FILE.replace("  hold = 30,\n", "  hold = 0,\n");
+        let saved = save(&load(&text).unwrap());
+        assert_eq!(saved, ADSR_HOLD_FILE.replace("  hold = 30,\n", ""));
+    }
+
+    #[test]
+    fn a_file_missing_fields_saves_with_the_engine_defaults() {
+        let saved = save(&load("return {}").unwrap());
+        assert_eq!(
+            saved,
+            "\
+-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  wave = synth.SINE,
+  param = 0.5,
+  freq = 440,
+  volume = 1,
+  shape = synth.AHD,
+  attack = 4,
+  hold = 0,
+  decay = 120,
+}
+"
+        );
+    }
+
+    #[test]
+    fn a_hand_written_file_is_saved_in_field_order_by_name() {
+        let doc = load("return { shape = 2, slide = 3, wave = 1, freq = 100.5 }").unwrap();
+        assert_eq!(
+            save(&doc),
+            "\
+-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  wave = synth.SAW,
+  param = 0.5,
+  freq = 100.5,
+  volume = 1,
+  shape = synth.DRUM,
+  attack = 4,
+  hold = 0,
+  decay = 120,
+  slide = 3,
+  slide_ms = 120,
+}
+"
+        );
+    }
+
+    fn reason(text: &str) -> String {
+        load(text).unwrap_err().0
+    }
+
+    #[test]
+    fn files_that_are_not_plain_patch_data_load_read_only_with_a_reason() {
+        assert_eq!(reason("return { bus = 1 }"), "`bus` isn't a patch field");
+        assert_eq!(
+            reason(r#"return { freq = "A4" }"#),
+            "`freq` is a string, not a number"
+        );
+        assert_eq!(
+            reason("return { wave = 9 }"),
+            "`wave = 9` isn't a synth waveform"
+        );
+        assert_eq!(
+            reason("return { shape = 1.5 }"),
+            "`shape = 1.5` isn't a synth constant"
+        );
+        assert_eq!(
+            reason("return { 440 }"),
+            "it has a number key; a patch only has named fields"
+        );
+        assert_eq!(reason("return 440"), "it doesn't return a table");
+        assert_eq!(
+            reason(r#"return require("patches.other")"#),
+            "it doesn't return a table"
+        );
+        assert_eq!(
+            reason("return { freq = math.floor(440.5) }"),
+            "it uses `math`; only synth constants and require(\"patches.<name>\") are allowed"
+        );
+    }
+
+    /// Engine acceptance: the saved text, run as Lua with the real engine
+    /// API and read by the real `synth.sfx` options reader, plays the patch
+    /// the document describes.
+    #[test]
+    fn saved_text_resolves_through_the_synth_sfx_reader_to_the_document() {
+        let doc = load(ADSR_HOLD_FILE).unwrap();
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
+        let p = PatchOpts::from_lua_table(&opts)
+            .unwrap()
+            .resolve(1, Bus::Sfx);
+
+        assert_eq!(p.spec.wave, 4); // TRIANGLE
+        assert_eq!(p.spec.param_milli, 500);
+        assert_eq!(p.freq_hz, 220.0);
+        assert_eq!(p.volume, 0.6);
+        assert_eq!(p.shape, ModShape::Adsr);
+        assert_eq!(p.env.attack_ms, 12.0);
+        assert_eq!(p.env.hold_ms, 30.0);
+        assert_eq!(p.env.decay_ms, 200.0);
+        assert_eq!(p.env.sustain, 0.7);
+        assert_eq!(p.env.release_ms, 450.0);
+        assert_eq!(p.slide_semitones, -5.0);
+        assert_eq!(p.slide_ms, 60.0);
+    }
+
+    #[test]
+    fn document_options_play_the_same_patch_as_the_saved_text() {
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        for text in [AHD_FILE, ADSR_HOLD_FILE, "return { shape = 1 }"] {
+            let doc = load(text).unwrap();
+            let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
+            let from_text = PatchOpts::from_lua_table(&opts)
+                .unwrap()
+                .resolve(1, Bus::Sfx);
+            let from_doc = doc.to_opts().resolve(1, Bus::Sfx);
+            assert_eq!(format!("{from_text:?}"), format!("{from_doc:?}"));
+        }
+    }
+}

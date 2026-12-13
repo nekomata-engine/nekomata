@@ -63,6 +63,11 @@
 --     late frames at 84,000-86,000, then settled; over from 99,000-101,000
 --   web: p99 50,000 / 50,000, avg 49,500 / 50,000 (plain: p99 27,500 /
 --     27,500, avg 27,500 / 27,000); over from 50,500 (43-57 of 60 late)
+-- Lua VMs (ADR 0012), batched mode, 2026-12-13, Linux, release builds
+-- (`just catmark` / `just catmark luajit`), cats added by hand with
+-- btn1/btn2 until frames first dipped below 60 fps (a rougher method
+-- than the stepped one above):
+--   lua55: 93,500    luajit: 140,000 (about 1.5x)
 -- The on-screen "frame ms" is a smoothed average of _update's dt (see
 -- FRAME_SMOOTHING), not the 1-second windows above.
 

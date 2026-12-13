@@ -5,12 +5,14 @@
 //! one column per track (notes and step volumes) under a header naming the
 //! track and its linked patch, and the Step panel for the cursor's step.
 //! Arrows and clicks move the cursor. Space plays the pattern from the top
-//! and stops it, Shift+Space plays from the cursor row, through the pattern
-//! player on the music bus. The piano auditions the cursor track's patch;
-//! `Esc` toggles edit mode, where it writes notes (`Backspace` a rest, the
-//! backtick a tie), `Enter` inserts and `Delete` deletes a step,
-//! Ctrl+arrows transpose and Ctrl+E sets the track's end at the cursor
-//! row, and every change is saved to the file at once. A file
+//! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
+//! the selected rows, through the pattern player on the music bus.
+//! Shift+arrows and Shift-click select a block of steps; `Ctrl+C` /
+//! `Ctrl+V` copy and paste it (or the cursor's step). The piano auditions
+//! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
+//! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
+//! deletes a step, Ctrl+arrows transpose and Ctrl+E sets the track's end
+//! at the cursor row, and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
@@ -24,7 +26,7 @@ use super::audition;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::patch_doc::{self, ReadOnly};
 use super::patch_rename;
-use super::pattern_doc::{self, Command, Document, Pattern, Step};
+use super::pattern_doc::{self, Command, Document, Pattern, Selection, Step};
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::audio_engine::{Bus, Event, PatchOpts, engine};
@@ -90,6 +92,11 @@ enum Key {
     Transpose(i32),
     /// `Ctrl+E`: the cursor row becomes its track's last step.
     SetEnd,
+    /// `Ctrl+C`: copies the selection, or the cursor's step.
+    Copy,
+    /// `Ctrl+V`: pastes the copied steps at the selection's top-left
+    /// corner, or the cursor.
+    Paste,
 }
 
 /// The picked pattern file as last read from disk.
@@ -114,6 +121,13 @@ pub(super) struct State {
     opened: Option<Opened>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
+    /// Where a selection started (Shift+arrows, Shift-click or a drag):
+    /// the selection runs from here to the cursor.
+    anchor: Option<(usize, usize)>,
+    /// The steps `Ctrl+C` copied.
+    clip: Option<pattern_doc::Clip>,
+    /// The rows `Ctrl+Space` loops, while that preview plays.
+    loop_rows: Option<(usize, usize)>,
     /// Edit mode: the piano and the editing keys write to the grid. Off
     /// when a pattern opens; never on for a read-only file.
     editing: bool,
@@ -157,6 +171,9 @@ impl State {
             active: 0,
             opened: None,
             cursor: (0, 0),
+            anchor: None,
+            clip: None,
+            loop_rows: None,
             editing: false,
             edit_step: EDIT_STEP,
             step_volume: DEFAULT_STEP_VOLUME,
@@ -222,8 +239,17 @@ impl State {
                 self.editing = !self.editing && self.doc().is_some();
                 return;
             }
+            Key::Copy => return self.copy(),
             _ if !self.editing => return,
             Key::Undo => return self.run(Command::Undo),
+            Key::Paste => return self.paste(),
+            Key::Rest if self.selection().is_some() => {
+                let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+                return self.run(Command::Fill {
+                    selection,
+                    step: Step::Rest,
+                });
+            }
             Key::Piano(midi) => Step::Note {
                 midi,
                 volume: Some(self.step_volume),
@@ -269,14 +295,57 @@ impl State {
             .map_or(0, |t| t.steps.len())
     }
 
-    /// Moves the cursor `tracks` tracks right and `rows` rows down.
-    fn move_cursor(&mut self, tracks: isize, rows: isize) {
+    /// Moves the cursor `tracks` tracks right and `rows` rows down;
+    /// `extend` (Shift) as in [`State::move_cursor`].
+    fn step_cursor(&mut self, tracks: isize, rows: isize, extend: bool) {
         let (track, row) = self.cursor;
-        self.cursor = (
+        let cell = (
             track.saturating_add_signed(tracks),
             row.saturating_add_signed(rows),
         );
+        self.move_cursor(cell, extend);
+    }
+
+    /// The selected cells: from the anchor to the cursor. `None` without
+    /// a selection (the cursor's step alone).
+    fn selection(&self) -> Option<Selection> {
+        self.anchor.map(|a| Selection::between(a, self.cursor))
+    }
+
+    /// Moves the cursor to `cell` (kept on a track, and on a row a track
+    /// can have: it may sit past its track's end). `extend` (Shift)
+    /// grows the selection from where the cursor was; a plain move drops
+    /// it.
+    fn move_cursor(&mut self, cell: (usize, usize), extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = cell;
         self.clamp_cursor();
+    }
+
+    /// Copies the selection, or the cursor's step.
+    fn copy(&mut self) {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        if let Some(pattern) = self.pattern() {
+            self.clip = Some(pattern_doc::copy(pattern, selection));
+        }
+    }
+
+    /// Pastes the copied steps at the selection's top-left corner, or the
+    /// cursor, as one gesture.
+    fn paste(&mut self) {
+        let Some(clip) = self.clip.clone() else {
+            return;
+        };
+        let at = self
+            .selection()
+            .map_or(self.cursor, |s| (s.first_track, s.first_row));
+        for command in pattern_doc::paste(&clip, at) {
+            self.run(command);
+        }
     }
 
     /// The value `knob` shows; `None` for an option without an editable
@@ -431,6 +500,7 @@ impl State {
         }
         if other_file {
             self.stop();
+            self.anchor = None;
             self.cursor = (0, 0);
             self.first_row = 0;
         }
@@ -484,8 +554,47 @@ impl State {
         }
     }
 
+    /// Loops the selected rows (or the cursor's row) in the preview,
+    /// replacing one already playing.
+    fn play_loop(&mut self) -> Option<String> {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        let rows = (selection.first_row, selection.last_row);
+        let looped = self.pattern().map(|p| loop_rows(p, rows.0, rows.1));
+        let msg = self.play_pattern(looped.as_ref(), 0);
+        if self.playing.is_some() {
+            self.loop_rows = Some(rows);
+        }
+        msg
+    }
+
+    /// Plays `pattern` (the open one, or a loop cut from it) from row
+    /// `from`.
+    fn play_pattern(&mut self, pattern: Option<&Pattern>, from: usize) -> Option<String> {
+        self.stop();
+        if !self.can_play {
+            return Some("no audio device".into());
+        }
+        let Some(pattern) = pattern else {
+            return Some("pick a pattern first".into());
+        };
+        let Some(patches_dir) = &self.patches_dir else {
+            return Some("no project".into());
+        };
+        match compile_preview(pattern, patches_dir) {
+            Ok(compiled) => {
+                let handle = crate::pattern_registry::compile_and_add(compiled);
+                crate::pattern_registry::seek(handle, from);
+                crate::pattern_registry::play(handle);
+                self.playing = Some(handle);
+                None
+            }
+            Err(msg) => Some(msg),
+        }
+    }
+
     /// Stops the preview and releases its voices.
     fn stop(&mut self) {
+        self.loop_rows = None;
         if let Some(p) = self.playing.take() {
             crate::pattern_registry::stop(p);
             engine().post(Event::StopOwner { owner: p.id() });
@@ -496,6 +605,10 @@ impl State {
     fn playhead(&self, track_len: usize, looping: bool) -> Option<usize> {
         let p = self.playing.as_ref()?;
         let step = crate::pattern_registry::current_step(*p);
+        if let Some((first, last)) = self.loop_rows {
+            let row = first + step % (last - first + 1);
+            return (row < track_len).then_some(row);
+        }
         if looping {
             Some(step % track_len.max(1))
         } else {
@@ -511,6 +624,19 @@ fn file_names(dir: &Path) -> Vec<String> {
         .into_iter()
         .map(|(stem, _)| stem)
         .collect()
+}
+
+/// The pattern `Ctrl+Space` loops: rows `first..=last` of every track,
+/// looping. A track that ends inside the rows rests through the rest.
+fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern {
+    let mut looped = pattern.clone();
+    looped.looping = true;
+    for track in &mut looped.tracks {
+        track.steps = (first..=last)
+            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
+            .collect();
+    }
+    looped
 }
 
 fn track_lens(pattern: &Pattern) -> Vec<usize> {
@@ -638,11 +764,19 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_E) {
         state.press(Key::SetEnd);
     }
-    cursor_input(rl, state, ctrl);
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_C) {
+        state.press(Key::Copy);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_V) {
+        state.press(Key::Paste);
+    }
+    cursor_input(rl, state, ctrl, shift);
     let toast = edit_input(rl, state, ctrl);
 
     if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
-        let msg = if shift {
+        let msg = if ctrl {
+            state.play_loop()
+        } else if shift {
             state.play(state.cursor.1)
         } else if state.playing.is_some() {
             state.stop();
@@ -736,8 +870,8 @@ fn saved_mark(secs: u64) -> String {
 }
 
 /// Arrows move the cursor a step or a track; a click on a cell puts it
-/// there.
-fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
+/// there. With Shift, either extends the selection.
+fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let Some(lens) = state.pattern().map(track_lens) else {
         return;
     };
@@ -755,13 +889,13 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
             state.press(Key::Transpose(semitones));
         }
     } else if (tracks, rows) != (0, 0) {
-        state.move_cursor(tracks, rows);
+        state.step_cursor(tracks, rows, shift);
     }
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
         && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
+        && cell != state.cursor
     {
-        state.cursor = cell;
-        state.clamp_cursor();
+        state.move_cursor(cell, shift);
     }
     // The wheel scrolls the grid; over the header it turns the knobs.
     let wheel = rl.get_mouse_wheel_move();
@@ -848,10 +982,10 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let hint = match (state.editing, state.can_play) {
         (true, _) => {
-            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+z: undo"
+            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+z: undo"
         }
         (false, true) => {
-            "esc: edit   piano: listen   </>: octave   space: play/stop   shift+space: from cursor   PgUp/Dn: pattern"
+            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection"
         }
         (false, false) => "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   (no audio)",
     };
@@ -947,6 +1081,7 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
     let rows = grid_rows(&track_lens(pattern), state.cursor.1);
     let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
+    let selection = state.selection();
     let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
     let grid_h = GRID.row_h * GRID.rows_visible as f32;
     // Edit mode turns the border and the cursor red.
@@ -1029,6 +1164,15 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             let r = GRID.cell_rect(t, row, state.first_row);
             if playhead == Some(row) {
                 d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+            }
+            if selection.is_some_and(|s| s.contains((t, row))) {
+                d.draw_rectangle_rec(
+                    r,
+                    Color {
+                        a: 0x50,
+                        ..theme::SELECTION
+                    },
+                );
             }
             if state.cursor == (t, row) {
                 d.draw_rectangle_lines_ex(r, 2.0, cursor);
@@ -1344,7 +1488,7 @@ mod tests {
         let (dir, mut state) = opened("set-end", PATTERN);
         state.press(Key::ToggleEdit);
         state.cursor = (1, 0);
-        state.move_cursor(0, 2);
+        state.step_cursor(0, 2, false);
         assert_eq!(state.cursor, (1, 2), "the cursor goes past a track's end");
         state.press(Key::SetEnd);
         assert_eq!(steps(&state, 1), [note(36), Step::Rest, Step::Rest]);
@@ -1362,9 +1506,9 @@ mod tests {
     #[test]
     fn the_cursor_stops_at_the_last_row_a_track_can_have() {
         let (_dir, mut state) = opened("max-rows", PATTERN);
-        state.move_cursor(0, 1000);
+        state.step_cursor(0, 1000, false);
         assert_eq!(state.cursor, (0, pattern_doc::MAX_ROWS - 1));
-        state.move_cursor(5, 0);
+        state.step_cursor(5, 0, false);
         assert_eq!(state.cursor.0, 1);
     }
 
@@ -1506,6 +1650,97 @@ mod tests {
         state.type_knob(Knob::Bpm, "90");
         state.toggle_loop();
         assert_eq!(on_disk(&dir), text);
+    }
+
+    #[test]
+    fn shift_moves_extend_a_selection_from_where_the_cursor_was_and_plain_moves_drop_it() {
+        let (_dir, mut state) = opened("select", PATTERN);
+        assert_eq!(state.selection(), None);
+        state.move_cursor((0, 1), true);
+        state.move_cursor((1, 1), true);
+        // bass has one step: the cursor may still sit past its end.
+        assert_eq!(state.cursor, (1, 1));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((0, 0), (1, 1)))
+        );
+        state.move_cursor((0, 2), false);
+        assert_eq!(state.selection(), None);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn a_copied_selection_pastes_at_the_cursor_and_one_undo_takes_it_back() {
+        let (dir, mut state) = opened("paste", PATTERN);
+        // Copying works in play mode; pasting needs edit mode.
+        state.move_cursor((0, 2), true);
+        state.press(Key::Copy);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Paste);
+        assert_eq!(on_disk(&dir), PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Paste);
+        let c4 = Step::Note {
+            midi: 60,
+            volume: None,
+        };
+        let e4 = Step::Note {
+            midi: 64,
+            volume: None,
+        };
+        // Rows 0-2 land on rows 1-3; the third is clipped at the track's end.
+        assert_eq!(steps(&state, 0), [c4, c4, Step::Rest, e4]);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), [c4, Step::Rest, e4, Step::Tie]);
+    }
+
+    #[test]
+    fn backspace_over_a_selection_writes_rests_across_it() {
+        let (_dir, mut state) = opened("clear", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 2), false);
+        state.move_cursor((0, 3), true);
+        state.press(Key::Rest);
+        assert_eq!(steps(&state, 0)[2..], [Step::Rest, Step::Rest]);
+        assert_eq!(state.cursor, (0, 3), "the cursor stays");
+        assert_eq!(
+            steps(&state, 1),
+            [Step::Note {
+                midi: 36,
+                volume: None
+            }]
+        );
+        assert!(state.selection().is_some(), "the selection stays");
+    }
+
+    #[test]
+    fn a_selection_past_a_tracks_end_copies_and_fills_only_its_steps() {
+        let (_dir, mut state) = opened("select-past-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((1, 0), false);
+        state.move_cursor((1, 5), true);
+        assert_eq!(state.cursor, (1, 5));
+        state.press(Key::Rest);
+        assert_eq!(steps(&state, 1), [Step::Rest], "no track grows");
+    }
+
+    #[test]
+    fn a_selection_loop_plays_only_its_rows() {
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        let looped = loop_rows(&pattern, 1, 2);
+        assert!(looped.looping);
+        let e4 = Step::Note {
+            midi: 64,
+            volume: None,
+        };
+        assert_eq!(looped.tracks[0].steps, [Step::Rest, e4]);
+        // bass ends before row 1: it rests through the loop.
+        assert_eq!(looped.tracks[1].steps, [Step::Rest, Step::Rest]);
+        assert_eq!(looped.tracks[1].patch, "bass");
     }
 
     #[test]

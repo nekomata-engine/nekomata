@@ -272,7 +272,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 
 - `changes`: decides whether the build jobs need to run. A change that only
   touches `docs/**` or top-level `*.md` files skips `check`, `web`,
-  `web-smoke` and `android`.
+  `web-smoke` and `android`. A PR is compared with the base branch as it is
+  now (the first parent of GitHub's merge commit), so commits merged into
+  `main` after the PR opened don't count as its changes.
   `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
   so changing them runs everything.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always

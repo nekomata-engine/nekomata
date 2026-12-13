@@ -14,11 +14,17 @@ jobs:
     # Decides whether the expensive jobs need to run. A change that only
     # touches docs (`docs/**` or a top-level `*.md`) or examples
     # (`examples/**`) skips them. Two top-level markdown files are
-    # compiled into the binary (`README_DEV.md` via `include_str!` in
-    # init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count as
-    # code. Nothing compiles examples in, but a changed example still
+    # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
+    # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
+    # as code. Nothing compiles examples in, but a changed example still
     # gets the `examples` parse job below. Manual runs, new branches and
     # anything unexpected run everything.
+    #
+    # A PR diffs against `HEAD^1`, not `pull_request.base.sha`. The
+    # checkout is GitHub's merge commit with the current base branch, and
+    # its first parent is that base. `base.sha` can be an older base
+    # commit, so once the base branch moved on, the diff picked up every
+    # file merged there since and a docs-only PR ran everything.
     name: detect changes
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -33,11 +39,17 @@ jobs:
       - id: filter
         env:
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           case "$EVENT" in
-            pull_request) base="$PR_BASE" ;;
+            # Only trust HEAD^1 when HEAD really is the two-parent merge
+            # commit; anything else falls through to running everything.
+            pull_request)
+              if git rev-parse -q --verify HEAD^2 >/dev/null; then
+                base=$(git rev-parse HEAD^1)
+              else
+                base=""
+              fi ;;
             push) base="$PUSH_BEFORE" ;;
             *) base="" ;;
           esac
@@ -50,7 +62,7 @@ jobs:
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
           code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^[^/]+\.md$'; \
-                    printf '%s\n' "$changed" | grep -xE 'README_DEV\.md|THIRD_PARTY_LICENSES\.md'; } \
+                    printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
           if [ "$examples" -gt 0 ]; then

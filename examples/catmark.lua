@@ -11,10 +11,11 @@
 --   btn3 (L / pad-Y) switch between plain and batched drawing
 --   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
 --                    time (dev mode only: `just example catmark`)
---   B (pad: btn4)    benchmark ramp: add 1,000 cats every 3 seconds,
---                    printing each new count to the log, until frames
---                    average twice the 60 Hz budget; press again to stop
---                    (also "Benchmark ramp" in the pause menu)
+--   B (pad: btn4)    benchmark ramp: add 10,000 cats every 3 seconds,
+--                    printing each new count to the log, up to 500,000
+--                    cats or until frames average four times the 60 Hz
+--                    budget; press again to stop (also "Benchmark ramp"
+--                    in the pause menu)
 --
 -- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
 -- and `just catmark luajit` on nekomata-jit: release builds with the
@@ -66,12 +67,15 @@
 
 local SPAWN_Y = 16
 local SPAWNER_SPEED = 240 -- px/s, dpad slide rate
-local BATCH_SIZE = 500
+local BATCH_SIZE = 5000
 local BTN_COOLDOWN = 0.13 -- seconds between spawn ticks while held
 -- Benchmark ramp: the stepped method the baselines below were taken with.
-local RAMP_STEP = 1000 -- cats per step, a whole number of batches
+local RAMP_STEP = 10000 -- cats per step, a whole number of batches
 local RAMP_INTERVAL = 3 -- seconds per step
-local RAMP_STOP_MS = 2000 / 60 -- smoothed frame time that ends the ramp
+local RAMP_MAX = 500000 -- cats that end the ramp
+-- Smoothed frame time that ends the ramp early: past ~15 fps there's
+-- nothing left to measure. (The readout tops out at 100 ms; see below.)
+local RAMP_STOP_MS = 4000 / 60
 -- Weight of the newest frame in the on-screen frame-time average. It
 -- reads _update's dt, which the engine caps at 0.1 s, so the readout
 -- tops out at 100 ms however slow a frame really is.
@@ -127,7 +131,7 @@ local function step_ramp(dt)
   State.ramp_timer = State.ramp_timer - dt
   if State.ramp_timer > 0 then return end
   State.ramp_timer = RAMP_INTERVAL
-  if State.frame_ms > RAMP_STOP_MS then
+  if State.frame_ms > RAMP_STOP_MS or State.count >= RAMP_MAX then
     State.ramp = false
     print(string.format("[catmark] ramp done at %d cats %s (%.1f ms/frame)",
       State.count, mode_name(), State.frame_ms))

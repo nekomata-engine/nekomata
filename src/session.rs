@@ -5200,9 +5200,9 @@ mod tests {
         assert!(count > 0, "_init spawns the first batch of cats");
     }
 
-    /// catmark's benchmark ramp (pause menu) adds 1,000 cats every 3
-    /// seconds and stops once frames average twice the 60 Hz budget, the
-    /// same steps on both Lua VMs.
+    /// catmark's benchmark ramp (B) adds 10,000 cats every 3 seconds and
+    /// stops at 500,000 cats or once frames average four times the 60 Hz
+    /// budget, the same steps on both Lua VMs.
     #[test]
     fn catmark_ramp_steps_and_stops_on_this_lua_vm() {
         let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
@@ -5218,14 +5218,14 @@ mod tests {
                  State.ramp_timer = 3
                  for _ = 1, 181 do _update(1/60) end
                  local after_step, still_on = State.count, State.ramp
-                 State.frame_ms = 50
+                 State.frame_ms = 80
                  State.ramp_timer = 0
                  _update(0)
                  return start, after_step, still_on, State.count, State.ramp",
             )
             .eval()
             .unwrap();
-        assert_eq!(after_step, start + 1000, "one step after 3 seconds");
+        assert_eq!(after_step, start + 10_000, "one step after 3 seconds");
         assert!(still_on);
         assert_eq!(after_stop, after_step, "no cats added once frames are over");
         assert!(!stopped, "the ramp ends itself");

@@ -35,6 +35,14 @@ impl LuaVm {
             _ => None,
         }
     }
+
+    /// The `_config().lua_vm` value that names this VM.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lua55 => "lua55",
+            Self::Luajit => "luajit",
+        }
+    }
 }
 
 /// What `nekomata run`/`dev` does with a source project, given the Lua VM

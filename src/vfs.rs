@@ -129,6 +129,12 @@ pub trait VirtualFs {
         Vec::new()
     }
 
+    /// Every executable `.lua` file of the game, on every backend
+    /// (bundles included).
+    fn lua_files(&self) -> Vec<LuaSource> {
+        self.lua_files_changed_since(None)
+    }
+
     /// Newest mtime across every file under the project's `data/` dir.
     /// Backs live reload for `neko.read_json` / `neko.read_text`:
     /// editing any data file pokes the same script-reload path as
@@ -919,6 +925,17 @@ impl VirtualFs for BundleBacked {
 
     fn as_bundle(&self) -> Option<&Bundle> {
         Some(&self.bundle)
+    }
+
+    fn lua_files(&self) -> Vec<LuaSource> {
+        self.bundle
+            .names()
+            .filter(|name| name.ends_with(".lua"))
+            .map(|name| LuaSource {
+                bytes: self.bundle.get(name).unwrap_or_default().to_vec(),
+                chunk_name: name.to_string(),
+            })
+            .collect()
     }
 }
 

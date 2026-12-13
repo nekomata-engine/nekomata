@@ -550,10 +550,12 @@ Supported fields:
   arguments; live reload works as usual), and stop with an error if it's
   missing. On every other platform (macOS, web, Android) a `luajit` game runs
   on Lua 5.5, so it has to run unchanged on both VMs. Any other value is
-  reported and the game runs on `"lua55"`. Optional. Write `lua_vm` in
-  `main.lua` itself, not in a module it `require`s: a `main.lua` that never
-  mentions `lua_vm` runs on `"lua55"`. A changed `lua_vm` applies when you
-  restart the game, not on live reload or reset.
+  reported and the game runs on `"lua55"`. Optional. `_config()` is read
+  once before the game starts to find `lua_vm`. If that read fails (a file
+  doesn't load, or `_config()` raises an error), the game runs on `"lua55"`
+  and shows the error with its file and line, and `nekomata export` stops
+  until it's fixed. A changed `lua_vm` applies when you restart the game, not
+  on live reload or reset (the console says so).
 
   **Don't assign to a `for` loop variable.** LuaJIT accepts
   `for i = 1, n do i = i + 1 end`, but Lua 5.5 rejects it at load time
@@ -623,9 +625,10 @@ Stick to the language both VMs share: Lua 5.1 syntax plus `goto`. Lua 5.5 has
 integer division (`//`), the bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and
 `<const>`, and LuaJIT has number suffixes (`LL`, `ULL`, `i`), `0b` literals and
 non-ASCII names. Each of those works on only one VM. Use `bit.*` for bitwise
-maths and `math.floor(a / b)` for integer division. In a `luajit` game, every
-platform reports any of them outside strings and comments as an error naming the
-file and line, and `nekomata export` refuses the game until it's fixed.
+maths and `math.floor(a / b)` for integer division. In a `luajit` game,
+`nekomata dev` reports any of them outside strings and comments as an error
+naming the file and line, on every platform, and `nekomata export` refuses the
+game until it's fixed.
 
 A `lua55` game (the default) sees plain Lua 5.5 and has no `bit`.
 

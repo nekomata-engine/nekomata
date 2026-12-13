@@ -16,10 +16,10 @@ use crate::{Error, Result};
 /// a `for` loop variable, and a label repeated in a nested block. A
 /// `lua55` game passes untouched: the engine already loads it on Lua 5.5.
 ///
-/// `declared` is [`crate::config::declared_lua_vm`]'s decision (through
-/// [`crate::config::Config::read_for_export`]), which counts a
-/// `lua_vm = "luajit"` line in `main.lua` even when `main.lua` doesn't
-/// compile on Lua 5.5, exactly when the gate matters most.
+/// `declared` is `_config().lua_vm` as
+/// [`crate::config::Config::read_for_export_declaring`] reads it; a game
+/// that names `lua_vm` but whose `main.lua` doesn't compile on Lua 5.5
+/// never gets here, since that read already refuses it.
 pub fn check(bundle: &Bundle, declared: LuaVm) -> Result<()> {
     if declared == LuaVm::Lua55 {
         return Ok(());

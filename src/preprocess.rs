@@ -26,6 +26,8 @@
 //! `t[f()] += 1` evaluates `f()` twice. Documented; if anyone hits it
 //! they can rewrite the line by hand.
 
+use std::ops::ControlFlow;
+
 use crate::lua_vm::LuaVm;
 
 /// Operators we rewrite. The text is matched as-is at the source level
@@ -87,13 +89,68 @@ pub fn preprocess(src: &[u8], vm: LuaVm) -> Result<Vec<u8>, DialectError> {
 /// VMs is left for the Lua parser to report; this is not a parser, and
 /// the export gate covers what it can't see.
 fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
+    let found = scan_code(s, |token, line| {
+        let message = match token {
+            Token::Number(text) => {
+                let text = String::from_utf8_lossy(text);
+                luajit_only_number(&text)
+                    .map(|what| format!("{what} '{text}' is LuaJIT-only; Lua 5.5 can't read it"))
+            }
+            Token::Other(rest) if rest[0] >= 0x80 => Some(
+                "non-ASCII character outside a string or comment is LuaJIT-only; \
+                 Lua 5.5 identifiers are ASCII"
+                    .to_string(),
+            ),
+            Token::Other(rest) => lua55_only_syntax(rest)
+                .map(|what| format!("{what} is Lua 5.5-only; LuaJIT can't read it")),
+            Token::Name(_) | Token::ShortString(_) => None,
+        };
+        match message {
+            Some(message) => ControlFlow::Break(DialectError { line, message }),
+            None => ControlFlow::Continue(()),
+        }
+    });
+    found.map_or(Ok(()), Err)
+}
+
+/// Whether Lua file `src` names `name` in code: as a name (`t.name`,
+/// `{ name = 1 }`), or as a short string that is exactly `name`
+/// (`t["name"]`). Comments, long strings and longer strings don't count.
+pub fn names_in_code(src: &[u8], name: &str) -> bool {
+    let name = name.as_bytes();
+    scan_code(strip_file_prefix(src), |token, _| match token {
+        Token::Name(t) | Token::ShortString(t) if t == name => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
+}
+
+/// A piece of Lua code found by [`scan_code`].
+enum Token<'a> {
+    Name(&'a [u8]),
+    Number(&'a [u8]),
+    /// A quoted string's contents, escapes as written.
+    ShortString(&'a [u8]),
+    /// Any other byte that starts code (an operator, a bracket, a stray
+    /// byte), with the rest of the input after it. Runs of `.` are not
+    /// reported.
+    Other(&'a [u8]),
+}
+
+/// A lexical pass over Lua file `s` that skips comments and long
+/// strings and hands every other [`Token`], with its 1-based line, to
+/// `visit` until it breaks. Not a parser: malformed code is lexed as
+/// best it can be, for the Lua parser to report.
+fn scan_code<B>(s: &[u8], mut visit: impl FnMut(Token<'_>, usize) -> ControlFlow<B>) -> Option<B> {
     let mut line = 1;
     let mut i = 0;
     while i < s.len() {
         let c = s[i];
-        if c == b'\n' || c == b'\r' {
+        let start = i;
+        let token = if c == b'\n' || c == b'\r' {
             i = skip_newline(s, i);
             line += 1;
+            None
         } else if c == b'-' && s.get(i + 1) == Some(&b'-') {
             if let Some(level) = long_bracket_level(&s[i + 2..]) {
                 i = skip_long_bracket(s, i + 2 + level + 2, level, &mut line);
@@ -102,47 +159,46 @@ fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
                     i += 1;
                 }
             }
+            None
         } else if let Some(level) = long_bracket_level(&s[i..]) {
             i = skip_long_bracket(s, i + level + 2, level, &mut line);
+            None
         } else if c == b'"' || c == b'\'' {
+            let string_line = line;
             i = skip_short_string(s, i, &mut line);
+            let closed = i > start + 1 && s[i - 1] == c;
+            let end = if closed { i - 1 } else { i };
+            // A string's line is where it opens.
+            match visit(Token::ShortString(&s[start + 1..end]), string_line) {
+                ControlFlow::Break(b) => return Some(b),
+                ControlFlow::Continue(()) => None,
+            }
         } else if is_ident_start(c) {
             while i < s.len() && is_ident_cont(s[i]) {
                 i += 1;
             }
+            Some(Token::Name(&s[start..i]))
         } else if c.is_ascii_digit() || (c == b'.' && s.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
-            let start = i;
             i = scan_number(s, i);
-            let text = String::from_utf8_lossy(&s[start..i]);
-            if let Some(what) = luajit_only_number(&text) {
-                return Err(DialectError {
-                    line,
-                    message: format!("{what} '{text}' is LuaJIT-only; Lua 5.5 can't read it"),
-                });
-            }
-        } else if c >= 0x80 {
-            return Err(DialectError {
-                line,
-                message: "non-ASCII character outside a string or comment is LuaJIT-only; \
-                          Lua 5.5 identifiers are ASCII"
-                    .to_string(),
-            });
-        } else if let Some(what) = lua55_only_syntax(&s[i..]) {
-            return Err(DialectError {
-                line,
-                message: format!("{what} is Lua 5.5-only; LuaJIT can't read it"),
-            });
+            Some(Token::Number(&s[start..i]))
         } else if c == b'.' {
             // `..` and `...` must not start a number on the next `.`.
             while i < s.len() && s[i] == b'.' {
                 i += 1;
             }
+            None
         } else {
             i += 1;
+            Some(Token::Other(&s[start..]))
+        };
+        if let Some(token) = token
+            && let ControlFlow::Break(b) = visit(token, line)
+        {
+            return Some(b);
         }
     }
-    Ok(())
+    None
 }
 
 /// What makes code starting at `s[0]` Lua-5.5-only, if anything: the

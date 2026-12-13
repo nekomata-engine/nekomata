@@ -107,8 +107,9 @@ pub fn run(
     // Read `_config()` once for the whole export (game_id, icon, name,
     // and any future bundle metadata all consume this struct).
     // Failures fall back to defaults so a broken project file
-    // doesn't fail the export.
-    let project_config = crate::config::Config::read_for_export(&script_path);
+    // doesn't fail the export, unless the game names `lua_vm`: then the
+    // Lua VM (template, gate) can't be known and the export stops.
+    let project_config = crate::config::Config::read_for_export_declaring(&script_path)?;
     // A `luajit` game runs on `lua55` on every target without LuaJIT, so
     // it must compile there before anything ships (ADR 0012).
     crate::export_gate::check(&bundle, project_config.lua_vm)?;
@@ -1849,15 +1850,16 @@ mod lua55_gate_tests {
     use super::*;
     use tempfile::tempdir;
 
-    /// Exports, as a `.neko` bundle, a game declaring `lua_vm` whose
-    /// `_update` assigns to a `for` loop variable (line 5).
-    fn export_loop_assigning_game(lua_vm: &str, out: &Path) -> Result<()> {
+    /// Exports, as a `.neko` bundle, a game whose `_config()` returns
+    /// `config` and whose `_update` assigns to a `for` loop variable
+    /// (line 5).
+    fn export_loop_assigning_game(config: &str, out: &Path) -> Result<()> {
         let dir = tempdir().unwrap();
         let script = dir.path().join("main.lua");
         std::fs::write(
             &script,
             format!(
-                "function _config() return {{ lua_vm = \"{lua_vm}\" }} end\n\
+                "function _config() return {config} end\n\
                  function _update()\n  \
                  for i = 1, 3 do\n    \
                  if i == 1 then\n      \
@@ -1884,18 +1886,20 @@ mod lua55_gate_tests {
     fn refuses_a_luajit_game_that_assigns_to_a_for_loop_variable() {
         let out_dir = tempdir().unwrap();
         let out = out_dir.path().join("game.neko");
-        let err = export_loop_assigning_game("luajit", &out)
+        let err = export_loop_assigning_game(r#"{ lua_vm = "luajit" }"#, &out)
             .expect_err("the export should be refused")
             .to_string();
         assert!(err.contains("main.lua:5:"), "{err}");
         assert!(!out.exists(), "nothing ships from a refused export");
     }
 
+    /// A game that never names `lua_vm` is `lua55`, which the gate
+    /// doesn't check.
     #[test]
-    fn exports_the_same_game_declared_lua55() {
+    fn exports_the_same_game_left_on_lua55() {
         let out_dir = tempdir().unwrap();
         let out = out_dir.path().join("game.neko");
-        export_loop_assigning_game("lua55", &out).unwrap();
+        export_loop_assigning_game("{}", &out).unwrap();
         assert!(out.is_file());
     }
 }

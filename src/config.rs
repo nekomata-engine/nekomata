@@ -14,7 +14,8 @@
 //!   rather than abort over a broken `_config()`.
 //!
 //! [`declared_lua_vm`] is the one place that decides a project's **Lua
-//! VM**; both paths and the `nekomata-jit` hand-off go through it.
+//! VM** before a session starts (the `nekomata-jit` hand-off and the
+//! session's environment); export reads the same `_config().lua_vm`.
 //!
 //! Centralizing here keeps the spin-up-a-VM-just-to-read-one-field
 //! sprawl from creeping into `game_id`, `icon`, `macos_app`, etc.
@@ -283,94 +284,78 @@ impl Config {
     /// ([`throwaway_vm`]) and pulls the `_config()` table. Any failure
     /// (script load error, `_config()` raising, etc.) returns defaults so
     /// the export keeps moving rather than aborting over a broken project
-    /// file; `lua_vm` is still decided as [`declared_lua_vm`] decides it.
+    /// file; `lua_vm` then reads `lua55`, as [`declared_lua_vm`] decides.
     #[cfg(desktop)]
     pub fn read_for_export(script_path: &std::path::Path) -> Self {
+        Self::read_for_export_inner(script_path).1
+    }
+
+    /// [`Self::read_for_export`] for `nekomata export` itself, which picks
+    /// the template and runs the export gate from `lua_vm`: a failed read
+    /// of a game that names `lua_vm` is the `Err`, since its Lua VM can't
+    /// be known (ADR 0008 allows no other source to guess it from).
+    #[cfg(desktop)]
+    pub fn read_for_export_declaring(script_path: &std::path::Path) -> crate::Result<Self> {
+        match Self::read_for_export_inner(script_path) {
+            (Some(e), _) => Err(crate::Error::Cli(format!(
+                "can't read _config().lua_vm, so the Lua VM to export for is unknown: {e}"
+            ))),
+            (None, config) => Ok(config),
+        }
+    }
+
+    /// The config to export with, plus the read error when the read
+    /// failed for a game that names `lua_vm`.
+    #[cfg(desktop)]
+    fn read_for_export_inner(script_path: &std::path::Path) -> (Option<LuaError>, Self) {
         use crate::vfs::{FsBacked, VirtualFs};
         use std::rc::Rc;
 
         let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(script_path));
-        let read =
-            throwaway_vm(&vfs)
-                .ok()
-                .and_then(|lua| match Self::try_read_from_lua(&lua, None) {
-                    Ok(config) => Some(config),
-                    Err(e) => {
-                        crate::msg::err!("_config: {e}");
-                        None
-                    }
-                });
-        let src = vfs.read_script().unwrap_or_default();
-        let lua_vm = lua_vm_from(&src, read.as_ref());
-        Self {
-            lua_vm,
-            ..read.unwrap_or_default()
+        match read_in_throwaway_vm(&vfs) {
+            Ok(config) => (None, config),
+            Err(e) => {
+                crate::msg::err!("_config: {e}");
+                (names_lua_vm(vfs.as_ref()).then_some(e), Self::default())
+            }
         }
     }
 }
 
 /// The **Lua VM** the project in `vfs` declares: the one place that
-/// decides it (ADR 0012), for the `nekomata-jit` hand-off, the session's
-/// environment, and (through [`Config::read_for_export`]) the export gate
-/// and template choice. Read before the session creates its VM, so the
-/// environment matches it from the script's first line
-/// ([`crate::portable_stdlib`]).
+/// decides it (ADR 0012), for the `nekomata-jit` hand-off and the
+/// session's environment; [`Config::read_for_export`] reads the same
+/// `_config().lua_vm` for the export gate and template choice. Read
+/// before the session creates its VM, so the environment matches it from
+/// the script's first line ([`crate::portable_stdlib`]).
 ///
-/// A `main.lua` that never names `lua_vm` (outside `--` comments) is
-/// `lua55` without running anything, so a `lua55` game's `main.lua` runs
-/// once at startup, as it always has. Otherwise `main.lua` runs in a
-/// quiet throwaway VM ([`throwaway_vm`]) and `_config().lua_vm` decides.
-/// When that read fails (LuaJIT-only syntax doesn't compile on Lua 5.5,
-/// or `_config()` raises), a `lua_vm = "luajit"` line in the source
-/// decides instead, so the game still reaches LuaJIT and the dialect
-/// check that explains its error.
+/// `_config()` is the only source (ADR 0008): `main.lua` runs in a quiet
+/// throwaway VM ([`throwaway_vm`]) and `_config().lua_vm` decides. When
+/// that read fails (the game doesn't compile on this VM, or `_config()`
+/// raises), the game is `lua55` and the session shows the real error.
+///
+/// Running `main.lua` an extra time is skipped when no `.lua` file of the
+/// game names `lua_vm` in code ([`crate::preprocess::names_in_code`]), so
+/// a `lua55` game's `main.lua` runs once at startup, as it always has.
 pub fn declared_lua_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaVm {
-    let Some(src) = vfs.read_script() else {
-        return LuaVm::Lua55;
-    };
-    if !names_lua_vm(&src) {
+    if !names_lua_vm(vfs.as_ref()) {
         return LuaVm::Lua55;
     }
-    let read = throwaway_vm(vfs)
-        .ok()
-        .and_then(|lua| Config::try_read_from_lua(&lua, None).ok());
-    lua_vm_from(&src, read.as_ref())
+    read_in_throwaway_vm(vfs).map_or(LuaVm::Lua55, |config| config.lua_vm)
 }
 
-/// The decision behind [`declared_lua_vm`], given `main.lua`'s source and
-/// its `_config()` read (`None` when that failed).
-fn lua_vm_from(src: &[u8], read: Option<&Config>) -> LuaVm {
-    match read {
-        _ if !names_lua_vm(src) => LuaVm::Lua55,
-        Some(config) => config.lua_vm,
-        None if declares_luajit(src) => LuaVm::Luajit,
-        None => LuaVm::Lua55,
-    }
+/// Whether any `.lua` file of the game names `lua_vm` in code.
+fn names_lua_vm(vfs: &dyn crate::vfs::VirtualFs) -> bool {
+    vfs.lua_files()
+        .iter()
+        .any(|file| crate::preprocess::names_in_code(&file.bytes, "lua_vm"))
 }
 
-/// The code of each line of `src`, without its `--` comment and
-/// whitespace.
-fn code_lines(src: &[u8]) -> impl Iterator<Item = String> {
-    String::from_utf8_lossy(src)
-        .lines()
-        .map(|line| {
-            let code = line.split("--").next().unwrap_or_default();
-            code.chars().filter(|c| !c.is_whitespace()).collect()
-        })
-        .collect::<Vec<String>>()
-        .into_iter()
-}
-
-/// Whether `src` mentions `lua_vm` outside a `--` comment.
-fn names_lua_vm(src: &[u8]) -> bool {
-    code_lines(src).any(|code| code.contains("lua_vm"))
-}
-
-/// Whether `src` has a line, outside a `--` comment, that sets
-/// `lua_vm = "luajit"` (either quote, any spacing).
-fn declares_luajit(src: &[u8]) -> bool {
-    code_lines(src)
-        .any(|code| code.contains("lua_vm=\"luajit\"") || code.contains("lua_vm='luajit'"))
+/// Runs the project's `main.lua` in a [`throwaway_vm`] and reads its
+/// `_config()`. Loading the script or calling `_config()` failing is the
+/// `Err`.
+fn read_in_throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResult<Config> {
+    Config::try_read_from_lua(&throwaway_vm(vfs)?, None)
 }
 
 /// A VM that has run the project's `main.lua`, for reading `_config()`
@@ -709,10 +694,64 @@ mod tests {
         assert_eq!(declared_lua_vm(&vfs), LuaVm::Lua55);
     }
 
-    /// LuaJIT-only syntax doesn't compile on Lua 5.5, so the `_config()`
-    /// read fails there; the declaration in the source still counts.
+    fn bundle_vfs_with(files: &[(&str, &str)]) -> std::rc::Rc<dyn crate::vfs::VirtualFs> {
+        let mut bundle = crate::bundle::Bundle::new();
+        for (name, src) in files {
+            bundle.insert(*name, src.as_bytes().to_vec());
+        }
+        std::rc::Rc::new(crate::vfs::BundleBacked::new(bundle))
+    }
+
+    /// Export can't choose a template or run the gate for a game whose
+    /// `lua_vm` it can't read, so it refuses rather than guess `lua55`.
+    #[cfg(desktop)]
     #[test]
-    fn a_luajit_game_with_luajit_only_syntax_still_declares_luajit() {
+    fn export_refuses_a_game_naming_lua_vm_whose_config_cant_be_read() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = dir.path().join("main.lua");
+        std::fs::write(
+            &script,
+            "local = 1\nfunction _config() return { lua_vm = 'luajit' } end\n",
+        )
+        .unwrap();
+        let err = Config::read_for_export_declaring(&script)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("lua_vm") && err.contains("main.lua:1:"),
+            "{err}"
+        );
+    }
+
+    /// A game that never names `lua_vm` exports on defaults, as before.
+    #[cfg(desktop)]
+    #[test]
+    fn export_reads_defaults_for_a_broken_game_that_never_names_lua_vm() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let script = dir.path().join("main.lua");
+        std::fs::write(&script, "local = 1\nfunction _config() return {} end\n").unwrap();
+        let config = Config::read_for_export_declaring(&script).unwrap();
+        assert_eq!(config.lua_vm, LuaVm::Lua55);
+    }
+
+    /// `_config()` is the only source of `lua_vm` (ADR 0008): when it
+    /// can't be read, the game is `lua55` and the session shows the real
+    /// error, rather than a text match on the source deciding.
+    #[test]
+    fn a_config_that_cant_be_read_declares_lua55() {
+        for main in [
+            "local = 1\nfunction _config() return { lua_vm = 'luajit' } end\n",
+            "function _config()\n  error('boom')\n  return { lua_vm = \"luajit\" }\nend\n",
+        ] {
+            assert_eq!(declared_lua_vm(&bundle_vfs(main)), LuaVm::Lua55, "{main}");
+        }
+    }
+
+    /// LuaJIT-only syntax doesn't compile on Lua 5.5, so there the read
+    /// fails and the game is `lua55`, with Lua's own error at the line.
+    #[cfg(not(luajit))]
+    #[test]
+    fn a_luajit_game_that_doesnt_compile_on_lua55_declares_lua55() {
         for code in [
             "local big = 1LL",
             "local mask = 0b101",
@@ -721,38 +760,46 @@ mod tests {
             let vfs = bundle_vfs(&format!(
                 "{code}\nfunction _config()\n  return {{ lua_vm = 'luajit' }}\nend\n"
             ));
-            assert_eq!(declared_lua_vm(&vfs), LuaVm::Luajit, "{code}");
+            assert_eq!(declared_lua_vm(&vfs), LuaVm::Lua55, "{code}");
         }
     }
 
+    /// A `_config()` built in a `require`d module still declares.
     #[test]
-    fn a_commented_out_luajit_declaration_declares_nothing() {
-        let vfs = bundle_vfs(
-            "local big = 1LL\nfunction _config()\n  return {\n    -- lua_vm = 'luajit',\n  }\nend\n",
-        );
-        assert_eq!(declared_lua_vm(&vfs), LuaVm::Lua55);
-    }
-
-    #[test]
-    fn a_failing_config_falls_back_to_the_source_declaration() {
-        let vfs = bundle_vfs(
-            "function _config()\n  error('boom')\n  return { lua_vm = \"luajit\" }\nend\n",
-        );
+    fn a_lua_vm_named_only_in_a_required_module_is_read() {
+        let vfs = bundle_vfs_with(&[
+            (
+                "main.lua",
+                "function _config() return require('conf') end\n",
+            ),
+            ("conf.lua", "return { lua_vm = \"luajit\" }\n"),
+        ]);
         assert_eq!(declared_lua_vm(&vfs), LuaVm::Luajit);
     }
 
-    /// Export picks the template and runs the gate from this read.
-    #[cfg(desktop)]
     #[test]
-    fn read_for_export_reads_luajit_from_a_game_with_luajit_only_syntax() {
+    fn a_lua_vm_string_key_is_read() {
+        let vfs = bundle_vfs("function _config() return { [\"lua_vm\"] = 'luajit' } end\n");
+        assert_eq!(declared_lua_vm(&vfs), LuaVm::Luajit);
+    }
+
+    /// `lua_vm` in a comment or inside a longer string isn't code, so
+    /// the game isn't run to find out.
+    #[test]
+    fn lua_vm_in_comments_and_strings_is_lua55_without_running() {
         let dir = tempfile::TempDir::new().unwrap();
-        let script = dir.path().join("main.lua");
-        std::fs::write(
-            &script,
-            "local big = 1LL\nfunction _config() return { lua_vm = \"luajit\" } end\n",
-        )
-        .unwrap();
-        assert_eq!(Config::read_for_export(&script).lua_vm, LuaVm::Luajit);
+        let log = dir.path().join("runs");
+        let rest = "-- lua_vm = 'luajit'\n\
+                    --[[\n  lua_vm = 'luajit'\n]]\n\
+                    --[==[ lua_vm ]==]\n\
+                    local s = \"set lua_vm in _config\" .. [[lua_vm]]\n\
+                    function _config() return {} end\n";
+        let vfs = bundle_vfs_with(&[
+            ("main.lua", &logs_each_run(&log, rest)),
+            ("notes.lua", "--[[ lua_vm = 'luajit' ]]\nreturn {}\n"),
+        ]);
+        assert_eq!(declared_lua_vm(&vfs), LuaVm::Lua55);
+        assert!(!log.exists(), "main.lua ran");
     }
 
     /// `just example luajit` loads on whichever VM this build links and

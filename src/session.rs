@@ -1324,10 +1324,13 @@ fn build_game(
         "initial load",
         load_script(&lua, vfs.as_ref()),
     );
-    let config = Config {
-        lua_vm,
-        ..read_config(&lua, &mut last_error)
-    };
+    let parsed = read_config(&lua, &mut last_error);
+    if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
+        crate::msg::warn!("{notice}");
+    }
+    // The VM this session runs on, which may differ from what `_config()`
+    // now names until the game restarts (reported just above).
+    let config = Config { lua_vm, ..parsed };
     // In dev, a `luajit` game's files get the **dialect check** from now
     // on (`require`, live reload). The script has already loaded, since
     // `_config` is what declares the Lua VM, so check every file once now.
@@ -1369,6 +1372,20 @@ fn build_game(
 /// start its own effects), and the pause menu is closed so the fresh run
 /// isn't paused behind it.
 /// Everything behind `link` (input, save id, audio, shader) carries over.
+/// What to tell the developer when `_config()` names `parsed` but the
+/// session started as a `started` game: the Lua VM is decided once per process, so
+/// the change applies on restart.
+fn lua_vm_change_notice(started: LuaVm, parsed: LuaVm) -> Option<String> {
+    (started != parsed).then(|| {
+        format!(
+            "_config names lua_vm = \"{}\" but this session runs as \"{}\"; \
+             restart to switch Lua VM",
+            parsed.name(),
+            started.name()
+        )
+    })
+}
+
 fn reset_game_lua(
     pause: &mut PauseMenu,
     old: &Lua,
@@ -5247,6 +5264,26 @@ mod tests {
         assert_eq!((mask, unpack_nil, jit_nil), (15, true, true));
     }
 
+    /// The session keeps the Lua VM it started with (it can't switch
+    /// mid-process), and says so when `_config()` now names another.
+    #[test]
+    fn a_changed_lua_vm_is_reported_and_applies_on_restart() {
+        let vfs = project(&[(
+            "main.lua",
+            "function _config() return { lua_vm = \"luajit\" } end\n",
+        )]);
+        let game = build_game(&vfs, false, LuaVm::Lua55, headless_link).unwrap();
+        assert_eq!(game.config.lua_vm, LuaVm::Lua55);
+        assert_eq!(
+            lua_vm_change_notice(LuaVm::Lua55, LuaVm::Luajit).as_deref(),
+            Some(
+                "_config names lua_vm = \"luajit\" but this session runs as \"lua55\"; \
+                 restart to switch Lua VM"
+            )
+        );
+        assert_eq!(lua_vm_change_notice(LuaVm::Luajit, LuaVm::Luajit), None);
+    }
+
     #[test]
     fn build_game_gives_a_lua55_game_the_stock_library() {
         let vfs = project(&[(
@@ -5869,10 +5906,19 @@ mod tests {
             Player = require("player")
         "#;
 
+        /// `player.lua` is required from `_init`, so `_config` reads on
+        /// both VMs and the game is `luajit`. (Required at file scope, the
+        /// failing `require` would keep `_config` from being read on
+        /// `lua55`, and Lua's own error would name the line instead.)
         #[test]
         fn a_luajit_game_reports_luajit_only_syntax_with_file_and_line_on_load() {
             let dir = TempDir::new().unwrap();
-            write(&dir, "main.lua", LUAJIT_MAIN);
+            write(
+                &dir,
+                "main.lua",
+                "function _config() return { lua_vm = 'luajit' } end\n\
+                 function _init() Player = require('player') end\n",
+            );
             write(&dir, "player.lua", "return {\n  hp = 0b11,\n}");
             let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
                 &dir.path().join("main.lua"),
@@ -5890,7 +5936,8 @@ mod tests {
         }
 
         /// On `lua55` that line keeps `main.lua` (and so `_config`) from
-        /// loading at all; the game is still `luajit` and says why.
+        /// loading at all, so the game is `lua55` and Lua's own error
+        /// names the line; on LuaJIT the dialect check says why.
         #[test]
         fn a_luajit_game_reports_luajit_only_syntax_in_main_lua() {
             let dir = TempDir::new().unwrap();
@@ -5905,12 +5952,15 @@ mod tests {
 
             let game = build_game_for(&vfs, true, headless_link).unwrap();
 
-            assert_eq!(game.config.lua_vm, LuaVm::Luajit);
-            let msg = game.last_error.expect("a dialect error in the overlay");
-            assert!(
-                msg.contains("main.lua:1:") && msg.contains("LuaJIT-only"),
-                "got: {msg}"
-            );
+            let msg = game.last_error.expect("an error in the overlay");
+            assert!(msg.contains("main.lua:1:"), "got: {msg}");
+            if cfg!(luajit) {
+                assert_eq!(game.config.lua_vm, LuaVm::Luajit);
+                assert!(msg.contains("LuaJIT-only"), "got: {msg}");
+            } else {
+                assert_eq!(game.config.lua_vm, LuaVm::Lua55);
+                assert!(msg.contains("0b101"), "got: {msg}");
+            }
         }
 
         #[test]

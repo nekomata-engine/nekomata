@@ -254,6 +254,7 @@ fn lua_string(s: &str) -> String {
 /// other command is a gesture on its own. Undo takes back one gesture.
 /// Animations and frames are addressed by their index in the file; an
 /// index past the end changes nothing.
+#[cfg_attr(not(test), expect(dead_code, reason = "editing lands in #194"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     /// A gesture starts (mouse press).

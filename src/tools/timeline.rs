@@ -156,8 +156,10 @@ mod tests {
 
     #[test]
     fn zooming_keeps_the_time_under_the_cursor_in_place() {
-        let mut tl = Timeline::default();
-        tl.scroll = 40.0;
+        let mut tl = Timeline {
+            scroll: 40.0,
+            ..Timeline::default()
+        };
         let under = tl.px_to_ms(300.0 + tl.scroll);
         tl.zoom_at(3.0, 300.0);
         assert!((tl.px_to_ms(300.0 + tl.scroll) - under).abs() < 1e-2);

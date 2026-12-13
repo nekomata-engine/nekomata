@@ -104,3 +104,7 @@ pub const SELECTION: Color = Color {
     b: 0x60,
     a: 0xff,
 };
+
+/// Text drawn directly on top of a `SELECTION` fill (e.g. a selected
+/// animation frame's block).
+pub const ON_SELECTION: Color = BG;

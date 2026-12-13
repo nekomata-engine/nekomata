@@ -5029,12 +5029,12 @@ mod tests {
               end
               for _, p in ipairs({
                 "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
-                "neko", "util",
+                "neko", "util", "anim",
                 "input.pressed", "music.play", "synth.sfx", "pattern.play",
                 "effect.flash", "neko.menu_item", "neko.save", "neko.load",
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
-                "gfx.spr_batch", "gfx.spr_batch_ex",
+                "gfx.spr_batch", "gfx.spr_batch_ex", "anim.frame", "anim.events",
               }) do has(p) end
             end
             "#,
@@ -5042,7 +5042,7 @@ mod tests {
         let game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error.is_none(), "{:?}", game.last_error);
         let present: Vec<String> = game.lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 26, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 29, "missing from _init: {present:?}");
     }
 
     #[test]
@@ -5355,6 +5355,30 @@ mod tests {
         assert!(failed.is_empty(), "failing checks: {failed:?}");
         let reloads: i64 = game.lua.load("return Reloads").eval().unwrap();
         assert_eq!(reloads, 0, "a fresh VM has not reloaded yet");
+    }
+
+    /// The animation example loads its animation file and plays it: idle
+    /// with no input, and a bonk that reports its event and then ends.
+    #[test]
+    fn the_animation_example_plays_its_animation_file() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/animation/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let (name, spr, bonk_events, done): (String, i64, String, bool) = game
+            .lua
+            .load(
+                "_update(1 / 60)
+                 local name, spr = State.cat.name, State.cat:spr()
+                 State.cat:play('bonk')
+                 local events = table.concat(State.cat:update(1), ',')
+                 return name, spr, events, State.cat:done()",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((name.as_str(), spr), ("idle", 1));
+        assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
     #[test]
@@ -5840,7 +5864,7 @@ mod tests {
               Apis = {}
               for _, t in ipairs({
                 "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
-                "neko", "util",
+                "neko", "util", "anim",
               }) do
                 if type(_G[t]) == "table" then table.insert(Apis, t) end
               end
@@ -5859,7 +5883,7 @@ mod tests {
         .unwrap();
         assert!(game.last_error.is_none(), "{:?}", game.last_error);
         let apis: Vec<String> = game.lua.load("return Apis").eval().unwrap();
-        assert_eq!(apis.len(), 9, "missing after reset: {apis:?}");
+        assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
     }
     /// **Live reload**'s script step, against an on-disk **project**:
     /// the in-memory bundle VFS has no mtimes, so it can't stand in for
@@ -5981,6 +6005,77 @@ mod tests {
 
             assert_eq!(dev.reload(), ScriptReload::Reloaded);
             assert_eq!(dev.eval::<(i32, i32)>("return State.score, Inits"), (2, 1));
+        }
+
+        const ANIM_MAIN: &str = r#"
+            local Anims = require("animations.hero")
+            function _init()
+              State = { anim = anim.player(Anims) }
+              State.anim:play("walk")
+            end
+            function _update() State.anim:update(0.1) end
+        "#;
+
+        /// A 200 ms `walk` of sprites `a` then `b`, 100 ms each.
+        fn hero(a: i32, b: i32) -> String {
+            format!(
+                "return {{ walk = {{ mode = \"loop\", frames = {{ \
+                 {{ spr = {a}, ms = 100 }}, {{ spr = {b}, ms = 100 }} }} }} }}"
+            )
+        }
+
+        #[test]
+        fn an_animation_player_in_state_keeps_its_clock_across_a_reload() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
+
+            dev.save("main.lua", &format!("{ANIM_MAIN}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 1);
+        }
+
+        #[test]
+        fn a_re_saved_animation_file_changes_the_playing_sprite_without_a_reset() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+
+            dev.save("animations/hero.lua", &hero(7, 8));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 8);
+        }
+
+        #[test]
+        fn an_animation_removed_from_a_re_saved_file_raises_on_the_next_call() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+
+            dev.save(
+                "animations/hero.lua",
+                "return { idle = { mode = \"loop\", frames = { { spr = 9, ms = 100 } } } }",
+            );
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            let err: String = dev.eval(
+                "local ok, err = pcall(function() return State.anim:spr() end)
+                 assert(not ok, 'expected an error')
+                 return tostring(err)",
+            );
+            assert!(err.contains(r#"no animation named "walk""#), "{err}");
+            assert!(err.contains("(have: idle)"), "{err}");
         }
 
         #[test]

@@ -41,6 +41,7 @@ compile_error!("LuaJIT builds are desktop-only; web and Android run on `lua55` (
 
 #[cfg(any(android, desktop))]
 mod android;
+mod anim;
 mod api;
 mod assets;
 mod audio_engine;

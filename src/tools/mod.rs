@@ -3,6 +3,8 @@
 //! sibling modules and expose a small `State` + `handle_input` + `draw`
 //! API.
 
+mod anim_doc;
+mod animations;
 mod audition;
 mod color_palette;
 mod encoder;
@@ -18,10 +20,13 @@ mod pitch;
 mod restricted_loader;
 mod save_inspector;
 mod scope;
+mod sheet_reload;
+mod sheet_view;
 pub(super) mod theme;
 mod tilepicker;
+mod timeline;
 
-use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
+use crate::assets::{MusicLibrary, SfxLibrary};
 use crate::vfs::{FsBacked, VirtualFs};
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
@@ -49,6 +54,7 @@ enum Tool {
     SaveInspector,
     ColorPalette,
     Patches,
+    Animations,
 }
 
 pub(super) struct Toast {
@@ -73,6 +79,7 @@ struct State {
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     patches: patches::State,
+    animations: animations::State,
     master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
@@ -153,7 +160,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         _ => MusicLibrary::empty(),
     };
 
-    let mut sprites = vfs.as_ref().map(|v| SpriteSheet::load(&mut rl, &thread, v));
+    let mut sprites = sheet_reload::LiveSheet::new();
     let font = crate::font::load_bundled(&mut rl, &thread);
 
     // Make raygui draw with monogram instead of raylib's built-in font.
@@ -177,6 +184,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
@@ -185,6 +193,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     // when the user edits / drops in / removes the file mid-session.
     let mut palette_mtime = vfs.as_ref().and_then(|v| v.palette_mtime());
 
+    let mut cursor = MouseCursor::MOUSE_CURSOR_DEFAULT;
     while !rl.window_should_close() {
         let dt = rl.get_frame_time();
 
@@ -220,10 +229,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // audio buffer, even when the jukebox tab isn't active.
         music_lib.update();
 
-        if let (Some(sheet), Some(v)) = (sprites.as_mut(), vfs.as_ref())
-            && sheet.reload_if_changed(&mut rl, &thread, v)
+        // Every tab that shows the sheet hears its new size, so a
+        // selection the new sheet lacks is dropped.
+        if let Some(v) = vfs.as_ref()
+            && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {
-            crate::msg::info!("tools reloaded sprites.png");
+            state.tilepicker.sheet_reloaded(w, h);
+            state.animations.sheet_reloaded(w, h);
+            crate::msg::info!("tools loaded sprites.png ({w}x{h})");
         }
 
         if let Some(v) = vfs.as_ref() {
@@ -237,7 +250,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
-        let typing = state.active == Tool::Patches && state.patches.is_typing();
+        let typing = (state.active == Tool::Patches && state.patches.is_typing())
+            || (state.active == Tool::Animations && state.animations.is_typing());
         rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
@@ -259,11 +273,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
                 state.active = Tool::Patches;
             }
+            if rl.is_key_pressed(KeyboardKey::KEY_SIX) {
+                state.active = Tool::Animations;
+            }
         }
 
         state.master_volume.update(&rl, audio);
 
-        let tex = sprites.as_ref().and_then(|s| s.texture());
+        let tex = sprites.texture();
         match state.active {
             Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &sfx, &mut music_lib),
             Tool::TilePicker => {
@@ -287,6 +304,21 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
+            Tool::Animations => {
+                if let Some(msg) = animations::handle_input(&mut rl, &mut state.animations, tex, dt)
+                {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
+        }
+        // Only the animation editor asks for a cursor other than the arrow.
+        let want = match state.active {
+            Tool::Animations => animations::cursor(&state.animations, rl.get_mouse_position()),
+            _ => MouseCursor::MOUSE_CURSOR_DEFAULT,
+        };
+        if want != cursor {
+            rl.set_mouse_cursor(want);
+            cursor = want;
         }
 
         {
@@ -299,45 +331,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 let mut d_rt = d.begin_texture_mode(&thread, &mut canvas);
                 d_rt.clear_background(theme::BG);
 
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(20., 20., 170., 36.),
-                    "Jukebox [1]",
-                    state.active == Tool::Jukebox,
-                ) {
-                    state.active = Tool::Jukebox;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(200., 20., 210., 36.),
-                    "TilePicker [2]",
-                    state.active == Tool::TilePicker,
-                ) {
-                    state.active = Tool::TilePicker;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(420., 20., 250., 36.),
-                    "SaveInspector [3]",
-                    state.active == Tool::SaveInspector,
-                ) {
-                    state.active = Tool::SaveInspector;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(680., 20., 230., 36.),
-                    "ColorPalette [4]",
-                    state.active == Tool::ColorPalette,
-                ) {
-                    state.active = Tool::ColorPalette;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(920., 20., 170., 36.),
-                    "Patches [5]",
-                    state.active == Tool::Patches,
-                ) {
-                    state.active = Tool::Patches;
+                let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
+                for ((tool, label), rect) in TABS.iter().zip(tab_rects(widths)) {
+                    if tab_button(&mut d_rt, rect, label, state.active == *tool) {
+                        state.active = *tool;
+                    }
                 }
 
                 state.master_volume.draw(&mut d_rt, &font);
@@ -374,6 +372,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
                     Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
+                    Tool::Animations => {
+                        animations::draw(&mut d_rt, &font, &mut state.animations, tex);
+                    }
                 }
 
                 if let Some(toast) = &state.toast {
@@ -401,6 +402,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         if state.active == Tool::Patches {
             patches::after_draw(&mut state.patches);
+        }
+        if state.active == Tool::Animations {
+            animations::after_draw(&mut state.animations);
         }
     }
 
@@ -536,6 +540,12 @@ fn apply_theme(rl: &mut RaylibHandle) {
     );
     rl.gui_set_style(GuiControl::DEFAULT, P::BORDER_WIDTH, 1);
 
+    // A text box being typed in: a dark field with an accent border. raygui
+    // draws the text cursor in BORDER_COLOR_PRESSED, so the DEFAULT accent
+    // fill above would hide it and leave a blank blue block.
+    rl.gui_set_style(GuiControl::TEXTBOX, P::BASE_COLOR_PRESSED, c(theme::BG));
+    rl.gui_set_style(GuiControl::TEXTBOX, P::TEXT_COLOR_PRESSED, c(theme::TEXT));
+
     // Tool panels (gui_panel) read BACKGROUND_COLOR for their body and
     // LINE_COLOR for their border.
     rl.gui_set_style(GuiControl::DEFAULT, D::BACKGROUND_COLOR, c(theme::SURFACE));
@@ -555,6 +565,41 @@ fn apply_theme(rl: &mut RaylibHandle) {
         c(theme::SURFACE_HIGH),
     );
     rl.gui_set_style(GuiControl::STATUSBAR, P::TEXT_COLOR_NORMAL, c(theme::TEXT));
+}
+
+/// The tab bar, left to right: each tool and its label, with the number
+/// key that switches to it.
+const TABS: [(Tool, &str); 6] = [
+    (Tool::Jukebox, "Jukebox [1]"),
+    (Tool::TilePicker, "TilePicker [2]"),
+    (Tool::SaveInspector, "SaveInspector [3]"),
+    (Tool::ColorPalette, "ColorPalette [4]"),
+    (Tool::Patches, "Patches [5]"),
+    (Tool::Animations, "Anim [6]"),
+];
+
+const TAB_X: f32 = 20.0;
+const TAB_Y: f32 = 20.0;
+const TAB_H: f32 = 36.0;
+const TAB_GAP: f32 = 8.0;
+/// Room around a label inside its button, so raygui never clips it.
+const TAB_PADDING: f32 = 28.0;
+
+/// How wide a tab label draws at raygui's text size.
+fn tab_label_width(font: &Font, label: &str) -> f32 {
+    font.measure_text(label, (crate::font::MONOGRAM_SIZE * 2) as f32, 0.0)
+        .x
+}
+
+/// Each tab's button, packed left to right, sized to its label.
+fn tab_rects<const N: usize>(label_widths: [f32; N]) -> [Rectangle; N] {
+    let mut x = TAB_X;
+    label_widths.map(|label_w| {
+        let w = label_w + TAB_PADDING;
+        let rect = Rectangle::new(x, TAB_Y, w, TAB_H);
+        x += w + TAB_GAP;
+        rect
+    })
 }
 
 /// Tab-bar button. When `active`, swaps the NORMAL/FOCUSED color slots
@@ -624,6 +669,44 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
             text_size,
             0.0,
             theme::TEXT,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tab_bar_tests {
+    use super::*;
+
+    fn rects() -> [Rectangle; 6] {
+        let font = crate::font::bundled_for_measuring();
+        tab_rects(TABS.map(|(_, label)| tab_label_width(font, label)))
+    }
+
+    #[test]
+    fn every_tab_label_fits_inside_its_button() {
+        let font = crate::font::bundled_for_measuring();
+        for ((_, label), rect) in TABS.iter().zip(rects()) {
+            assert!(tab_label_width(font, label) + 16.0 <= rect.width, "{label}");
+        }
+    }
+
+    #[test]
+    fn tabs_do_not_overlap_each_other() {
+        let rects = rects();
+        for pair in rects.windows(2) {
+            assert!(pair[0].x + pair[0].width < pair[1].x);
+        }
+    }
+
+    #[test]
+    fn the_last_tab_ends_before_the_volume_label() {
+        let font = crate::font::bundled_for_measuring();
+        let last = rects()[5];
+        assert!(
+            last.x + last.width + 8.0 <= master_volume::left_edge(font),
+            "tabs end at {}, volume label starts at {}",
+            last.x + last.width,
+            master_volume::left_edge(font)
         );
     }
 }

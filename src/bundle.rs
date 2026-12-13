@@ -463,6 +463,21 @@ mod tests {
     }
 
     #[test]
+    fn from_project_bundles_animation_files() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(root.join("main.lua"), b"-- main").unwrap();
+        fs::create_dir_all(root.join("animations")).unwrap();
+        fs::write(root.join("animations/hero.lua"), b"return {}").unwrap();
+
+        let bundle = Bundle::from_project(&root.join("main.lua")).unwrap();
+        assert_eq!(
+            bundle.get("animations/hero.lua"),
+            Some(b"return {}".as_slice())
+        );
+    }
+
+    #[test]
     fn from_project_excludes_meta_marked_files() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();

@@ -438,6 +438,14 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     let util_table: LuaTable = lua.load(util_src).set_name("nekomata/util.lua").eval()?;
     lua.globals().set("util", util_table)?;
 
+    // Animation playback (ADR 0015): the pure core, bound from Rust.
+    // The animation player is runtime Lua on top of it.
+    let anim = anim_lua::anim_table(lua)?;
+    lua.load(include_str!("../runtime/anim.lua"))
+        .set_name("nekomata/anim.lua")
+        .call::<()>(anim.clone())?;
+    lua.globals().set("anim", anim)?;
+
     Ok(())
 }
 
@@ -1900,6 +1908,38 @@ mod tests {
         );
     }
 
+    /// Every `anim.*` function and every animation player method has a
+    /// stub in `meta/nekomata.lua`, so the LSP completes them.
+    #[test]
+    fn every_anim_function_and_player_method_is_declared_in_meta_nekomata_lua() {
+        let meta = meta_nekomata_lua();
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
+        let anim: LuaTable = lua.globals().get("anim").unwrap();
+        let player: LuaTable = lua.load("return anim.player({})").eval().unwrap();
+        let methods: LuaTable = player.metatable().unwrap().get("__index").unwrap();
+        let mut stubs = Vec::new();
+        for pair in anim.pairs::<String, LuaValue>() {
+            let (name, value) = pair.unwrap();
+            if value.is_function() {
+                stubs.push(format!("function anim.{name}("));
+            }
+        }
+        for pair in methods.pairs::<String, LuaValue>() {
+            let (name, value) = pair.unwrap();
+            if value.is_function() {
+                stubs.push(format!("function AnimationPlayer:{name}("));
+            }
+        }
+        for stub in &stubs {
+            assert!(
+                meta.contains(stub.as_str()),
+                "meta/nekomata.lua is missing `{stub}...)`"
+            );
+        }
+        assert_eq!(stubs.len(), 7, "{stubs:?}");
+    }
+
     #[test]
     fn util_remap_maps_between_ranges() {
         let lua = Lua::new();
@@ -2002,3 +2042,7 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod validator_table;
+
+mod anim_lua;
+#[cfg(test)]
+mod anim_tests;

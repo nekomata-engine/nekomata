@@ -63,6 +63,22 @@ impl State {
             selection: None,
         }
     }
+
+    /// `sprites.png` was reloaded and is now `sheet_w`×`sheet_h`. Zoom
+    /// and pan stay. A selection still on the sheet stays, renumbered
+    /// for the new width; one that no longer fits is cleared.
+    pub fn sheet_reloaded(&mut self, sheet_w: i32, sheet_h: i32) {
+        self.view.sheet_reloaded(sheet_w, sheet_h);
+        let sz = self.view.sprite_size;
+        let cols = self.view.cols(sheet_w);
+        self.selection = self.selection.filter(|_| sz > 0).and_then(|sel| {
+            let start = Cell::new(sel.sx / sz, sel.sy / sz);
+            let end = Cell::new((sel.sx + sel.sw) / sz - 1, (sel.sy + sel.sh) / sz - 1);
+            self.view
+                .fits(end, sheet_w, sheet_h)
+                .then(|| Selection::from_cells(start, end, sz, cols))
+        });
+    }
 }
 
 /// Returns an optional toast message (e.g. "copied spr 7")
@@ -283,6 +299,65 @@ mod tests {
                 spr_idx: None,
             }
         );
+    }
+
+    #[test]
+    fn a_selection_inside_a_resized_sheet_is_kept() {
+        let mut state = State::new(16);
+        // Cells (1,0)-(2,1) on a 128x128 sheet.
+        state.selection = Some(Selection::from_cells(
+            Cell::new(1, 0),
+            Cell::new(2, 1),
+            16,
+            8,
+        ));
+        state.sheet_reloaded(48, 32);
+        assert_eq!(
+            state.selection,
+            Some(Selection {
+                sx: 16,
+                sy: 0,
+                sw: 32,
+                sh: 32,
+                spr_idx: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_selection_outside_a_resized_sheet_is_cleared() {
+        let mut state = State::new(16);
+        state.selection = Some(Selection::from_cells(
+            Cell::new(1, 0),
+            Cell::new(2, 1),
+            16,
+            8,
+        ));
+        // One cell too narrow, then one too short.
+        state.sheet_reloaded(32, 128);
+        assert_eq!(state.selection, None);
+        state.selection = Some(Selection::from_cells(
+            Cell::new(1, 0),
+            Cell::new(2, 1),
+            16,
+            8,
+        ));
+        state.sheet_reloaded(128, 16);
+        assert_eq!(state.selection, None);
+    }
+
+    #[test]
+    fn a_kept_tile_renumbers_when_the_sheet_width_changes() {
+        // Cell (1,1) is spr 10 on an 8-wide sheet, spr 6 on a 4-wide one.
+        let mut state = State::new(16);
+        state.selection = Some(Selection::from_cells(
+            Cell::new(1, 1),
+            Cell::new(1, 1),
+            16,
+            8,
+        ));
+        state.sheet_reloaded(64, 64);
+        assert_eq!(state.selection.and_then(|s| s.spr_idx), Some(6));
     }
 
     #[test]

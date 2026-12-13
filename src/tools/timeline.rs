@@ -3,7 +3,7 @@
 //! zoom, and where a row's playhead is. Pure: no drawing, no input. All
 //! x positions are relative to the start of the row's time area.
 
-use crate::anim::{Animation, Frame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode};
 
 /// The zoom a timeline opens at, in pixels per ms.
 const DEFAULT_PX_PER_MS: f32 = 0.5;
@@ -84,7 +84,7 @@ impl Timeline {
 
     /// What `x` (in the time area, scroll included) lands on among
     /// `frames`' blocks. An edge wins over the block body next to it.
-    pub(super) fn hit(&self, frames: &[Frame], x: f32) -> Option<Hit> {
+    pub(super) fn hit(&self, frames: &[AnimationFrame], x: f32) -> Option<Hit> {
         let blocks = self.blocks(frames);
         if let Some(i) = blocks
             .iter()
@@ -100,7 +100,7 @@ impl Timeline {
 
     /// Each frame's block, in order: as wide as its duration but never
     /// narrower than [`MIN_BLOCK_W`], each starting where the last ends.
-    pub(super) fn blocks(&self, frames: &[Frame]) -> Vec<Block> {
+    pub(super) fn blocks(&self, frames: &[AnimationFrame]) -> Vec<Block> {
         let mut x = 0.0;
         frames
             .iter()
@@ -143,10 +143,10 @@ mod tests {
     use super::*;
     use crate::anim::Mode;
 
-    fn frames(ms: &[u32]) -> Vec<Frame> {
+    fn frames(ms: &[u32]) -> Vec<AnimationFrame> {
         ms.iter()
             .enumerate()
-            .map(|(i, &ms)| Frame {
+            .map(|(i, &ms)| AnimationFrame {
                 spr: i as i64 + 1,
                 ms,
                 event: None,

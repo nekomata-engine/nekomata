@@ -410,7 +410,7 @@ impl State {
         }
     }
 
-    fn animations(&self) -> &[anim_doc::Named] {
+    fn animations(&self) -> &[anim_doc::NamedAnimation] {
         match self.opened.as_ref().map(|o| &o.doc) {
             Some(Ok(doc)) => &doc.file().animations,
             _ => &[],
@@ -497,7 +497,10 @@ impl State {
         self.clock = t1;
         let mut fired = Vec::new();
         for (i, named) in self.animations().iter().enumerate() {
-            for event in named.animation.events_between(t0, t1) {
+            // A preview frame never spans the cycle limit; if a stall
+            // somehow did, flashing nothing for that frame is harmless.
+            let events = named.animation.events_between(t0, t1).unwrap_or_default();
+            for event in events {
                 fired.push(Flash {
                     animation: i,
                     event: event.to_string(),
@@ -1099,14 +1102,20 @@ fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
     }
 }
 
-/// The sprite `spr` from the sheet, fitted into `dest`.
-fn draw_sprite<D: RaylibDraw>(
-    d: &mut D,
-    texture: Option<&Texture2D>,
+/// The **sprite sheet** as drawing sees it: its texture, once loaded, and
+/// the project's cell size.
+#[derive(Clone, Copy)]
+struct Sprites<'a> {
+    texture: Option<&'a Texture2D>,
     sprite_size: i32,
-    spr: i64,
-    dest: Rectangle,
-) {
+}
+
+/// The sprite `spr` from the sheet, fitted into `dest`.
+fn draw_sprite<D: RaylibDraw>(d: &mut D, sprites: Sprites, spr: i64, dest: Rectangle) {
+    let Sprites {
+        texture,
+        sprite_size,
+    } = sprites;
     let Some(tex) = texture else { return };
     if sprite_size <= 0 {
         return;
@@ -1136,7 +1145,10 @@ fn draw_band(
     state: &mut State,
     texture: Option<&Texture2D>,
 ) {
-    let sprite_size = state.sheet.sprite_size;
+    let sprites = Sprites {
+        texture,
+        sprite_size: state.sheet.sprite_size,
+    };
     let t = state.clock;
     let shown = ((ACTIONS_X - AREA_X) / PREVIEW_W) as usize;
     for (i, named) in state.animations().iter().enumerate().take(shown) {
@@ -1150,7 +1162,7 @@ fn draw_band(
         };
         d.draw_rectangle_lines_ex(box_, 1.0, border);
         if let Some(frame) = named.animation.frame_at(t) {
-            draw_sprite(d, texture, sprite_size, frame.spr, box_);
+            draw_sprite(d, sprites, frame.spr, box_);
         }
         let label = fit(font, &named.name, PREVIEW_W - 6.0, TINY);
         d.draw_text_ex(
@@ -1202,7 +1214,10 @@ fn draw_band(
 /// The ruler and one row per animation: blocks, event flags, playhead.
 fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Option<&Texture2D>) {
     let tl = state.timeline;
-    let sprite_size = state.sheet.sprite_size;
+    let sprites = Sprites {
+        texture,
+        sprite_size: state.sheet.sprite_size,
+    };
     {
         let mut clip = d.begin_scissor_mode(
             TIME_X as i32,
@@ -1281,12 +1296,13 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             &mut clip,
             font,
             tl,
-            &named.animation,
             state.clock,
-            texture,
-            sprite_size,
-            y,
-            selected_frame,
+            sprites,
+            Track {
+                animation: &named.animation,
+                y,
+                selected_frame,
+            },
         );
     }
     if animations.is_empty() {
@@ -1332,19 +1348,28 @@ fn draw_ruler<D: RaylibDraw>(d: &mut D, font: &Font, tl: Timeline) {
     }
 }
 
-/// One animation's blocks, event flags and playhead, in the row at `y`.
-#[allow(clippy::too_many_arguments)]
+/// One row of the tracks: the animation, the row's top `y`, and the
+/// selected block if the row is the selected animation.
+struct Track<'a> {
+    animation: &'a Animation,
+    y: f32,
+    selected_frame: Option<usize>,
+}
+
+/// One animation's blocks, event flags and playhead, in its row.
 fn draw_track<D: RaylibDraw>(
     d: &mut D,
     font: &Font,
     tl: Timeline,
-    animation: &Animation,
     clock: f64,
-    texture: Option<&Texture2D>,
-    sprite_size: i32,
-    y: f32,
-    selected_frame: Option<usize>,
+    sprites: Sprites,
+    track: Track,
 ) {
+    let Track {
+        animation,
+        y,
+        selected_frame,
+    } = track;
     let origin = TIME_X - tl.scroll;
     let block_y = y + FLAG_H;
     let block_h = ROW_H - FLAG_H - 4.0;
@@ -1379,8 +1404,7 @@ fn draw_track<D: RaylibDraw>(
         if r.width >= thumb + 4.0 {
             draw_sprite(
                 d,
-                texture,
-                sprite_size,
+                sprites,
                 frame.spr,
                 Rectangle::new(r.x + 2.0, block_y + 2.0, thumb, thumb),
             );

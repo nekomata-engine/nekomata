@@ -1142,6 +1142,9 @@ function anim.frame(a, t) end
 ---animation reports every cycle the range spans; a `"once"` animation
 ---only its first pass. An empty or backward range returns `{}`. Passing
 ---consecutive ranges (`t_prev, t`) reports each event exactly once.
+---An animation with no events returns `{}` over any range. Raises an
+---error if the range spans more than 10000 cycles of a `"loop"`
+---animation with events (a 1 ms cycle still allows a 10 s range).
 ---@param a Nekomata.Animation
 ---@param t0 number  range start, seconds (inclusive)
 ---@param t1 number  range end, seconds (exclusive)
@@ -1177,7 +1180,9 @@ function AnimationPlayer:play(name, restart) end
 
 ---Advances the clock by `dt * speed` seconds and returns the animation
 ---events crossed, in time order. Pass the game's `dt`, so slow-mo,
----hitstop and the pause menu slow or stop the animation too.
+---hitstop and the pause menu slow or stop the animation too. Raises the
+---`anim.events` error if one update spans more than 10000 cycles of a
+---`"loop"` animation with events.
 ---@param dt number  seconds
 ---@return string[] events
 function AnimationPlayer:update(dt) end

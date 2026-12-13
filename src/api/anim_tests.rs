@@ -167,6 +167,48 @@ fn events_keep_their_cycle_at_very_large_t() {
 }
 
 #[test]
+fn an_animation_without_events_reports_nothing_over_any_range() {
+    run(r#"
+      local quiet = { mode = "loop", frames = { { spr = 1, ms = 1 } } }
+      eq(list(anim.events(quiet, 0, 1e9)), "", "a billion seconds of a 1 ms loop")
+      eq(list(anim.events(quiet, -1e15, 1e15)), "", "and far wider")
+    "#);
+}
+
+#[test]
+fn a_range_up_to_ten_thousand_cycles_reports_every_cycle() {
+    run(r#"
+      local n = #anim.events(WALK, 0, 5000)
+      eq(n, 20000, "10000 cycles of two events")
+      local hit = { mode = "once", frames = WALK.frames }
+      eq(list(anim.events(hit, 0, 1e12)), "step,land", "a once animation over any range")
+    "#);
+}
+
+#[test]
+fn a_range_longer_than_ten_thousand_cycles_raises_an_error() {
+    run(r#"
+      local ok, err = pcall(anim.events, WALK, 0, 1e9)
+      assert(not ok, "expected an error")
+      assert(tostring(err):find("anim.events: the range spans", 1, true), tostring(err))
+      assert(tostring(err):find("10000", 1, true), tostring(err))
+      ok = pcall(anim.events, WALK, 0, 5000.5)
+      assert(not ok, "just past the limit")
+    "#);
+}
+
+#[test]
+fn a_player_updated_past_ten_thousand_cycles_raises_an_error() {
+    run(r#"
+      local p = anim.player({ walk = WALK })
+      p:play("walk")
+      local ok, err = pcall(p.update, p, 1e9)
+      assert(not ok, "expected an error")
+      assert(tostring(err):find("the range spans", 1, true), tostring(err))
+    "#);
+}
+
+#[test]
 fn a_malformed_animation_or_time_raises_an_error_naming_the_problem() {
     run(r#"
       local function fails(f, want)

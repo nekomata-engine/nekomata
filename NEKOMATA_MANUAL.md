@@ -1441,7 +1441,10 @@ local WALK = {
   the half-open range `[t0, t1)`, in time order. A `loop` animation reports
   every cycle the range spans; a `once` animation only its first pass. Passing
   the previous game frame's `t` as `t0` and this one's as `t1` reports each event
-  once, even for frames shorter than a game frame.
+  once, even for frames shorter than a game frame. An animation with no events
+  returns `{}` over any range. A range spanning more than 10 000 cycles of a
+  `loop` animation with events raises an error instead of building a list that
+  long: even a 1 ms cycle allows a 10 s range, far beyond any frame's `dt`.
 
 Both functions keep no state, so a crowd of props can share one animation, each
 offset by its own phase:
@@ -1508,7 +1511,8 @@ end
 - `p:update(dt)` — advances the clock by `dt * p.speed` and returns the list of
   animation events crossed. Each event is reported once per pass, even when its
   frame is shorter than a game frame, and switching animations never reports
-  events from the one you left.
+  events from the one you left. It raises the `anim.events` error if one update
+  spans more than 10 000 cycles of a `loop` with events.
 - `p:spr()` — the sprite index showing now.
 - `p:done()` — true once a `once` animation has reached its end (it holds its
   last frame). Always false for a `loop`.

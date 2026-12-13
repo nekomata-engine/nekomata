@@ -17,12 +17,37 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode named `name` as an animation file writes it.
-    pub fn from_name(name: &str) -> Option<Mode> {
+    /// What a mode must be: the message for any value that isn't one,
+    /// after the caller says where the value sits.
+    pub const RULE: &'static str = "must be \"loop\" or \"once\"";
+
+    /// The mode named `name` as an animation file writes it, or
+    /// [`Mode::RULE`].
+    pub fn from_name(name: &str) -> Result<Mode, &'static str> {
         match name {
-            "loop" => Some(Mode::Loop),
-            "once" => Some(Mode::Once),
-            _ => None,
+            "loop" => Ok(Mode::Loop),
+            "once" => Ok(Mode::Once),
+            _ => Err(Self::RULE),
+        }
+    }
+}
+
+/// A number as Lua holds it. LuaJIT has no integer subtype, and a file
+/// may write a whole number as `125.0`, so both forms are read alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number {
+    Integer(i64),
+    Float(f64),
+}
+
+impl Number {
+    /// The number as an integer, if it is a whole number that converts
+    /// exactly.
+    fn whole(self) -> Option<i64> {
+        match self {
+            Number::Integer(i) => Some(i),
+            Number::Float(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => Some(n as i64),
+            Number::Float(_) => None,
         }
     }
 }
@@ -30,11 +55,31 @@ impl Mode {
 /// One step of an **animation**: a sprite index held for `ms`
 /// milliseconds, with an optional **animation event** fired as it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Frame {
+pub struct AnimationFrame {
     pub spr: i64,
     /// Always at least 1.
     pub ms: u32,
     pub event: Option<String>,
+}
+
+impl AnimationFrame {
+    /// A frame's `spr` from its value (`None` when it isn't a number), or
+    /// what `spr` must be, for the caller to prefix with where it sits.
+    pub fn spr_from(value: Option<Number>) -> Result<i64, &'static str> {
+        value
+            .and_then(Number::whole)
+            .ok_or("must be an integer sprite index")
+    }
+
+    /// A frame's `ms` from its value (`None` when it isn't a number), or
+    /// what `ms` must be, for the caller to prefix with where it sits.
+    pub fn ms_from(value: Option<Number>) -> Result<u32, &'static str> {
+        value
+            .and_then(Number::whole)
+            .and_then(|ms| u32::try_from(ms).ok())
+            .filter(|&ms| ms >= 1)
+            .ok_or("must be a positive integer")
+    }
 }
 
 /// A named animation's playable data (the name lives in the file that
@@ -42,7 +87,7 @@ pub struct Frame {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Animation {
     pub mode: Mode,
-    pub frames: Vec<Frame>,
+    pub frames: Vec<AnimationFrame>,
 }
 
 impl Animation {
@@ -55,7 +100,7 @@ impl Animation {
     /// frames. A `loop` animation wraps (negative `t` too); a `once`
     /// animation shows its first frame before 0 and holds its last frame
     /// from its end onward. `t` must be finite.
-    pub fn frame_at(&self, t: f64) -> Option<&Frame> {
+    pub fn frame_at(&self, t: f64) -> Option<&AnimationFrame> {
         let last = self.frames.last()?;
         let total = self.total_ms() as f64 / 1000.0;
         let t = match self.mode {
@@ -77,15 +122,26 @@ impl Animation {
     /// The animation events of frames whose start falls in the half-open
     /// range `[t0, t1)` seconds, in time order. A `loop` animation reports
     /// every cycle the range spans; a `once` animation only its first
-    /// pass. An empty or backward range reports nothing. `t0` and `t1`
-    /// must be finite.
-    pub fn events_between(&self, t0: f64, t1: f64) -> Vec<&str> {
+    /// pass. An empty or backward range reports nothing, and so does an
+    /// animation with no events, over any range. `t0` and `t1` must be
+    /// finite.
+    ///
+    /// A `loop` animation with events refuses a range longer than
+    /// [`MAX_EVENT_CYCLES`] cycles rather than drop or merge any: the
+    /// list would grow with the range, so an absurd range would hang.
+    pub fn events_between(&self, t0: f64, t1: f64) -> Result<Vec<&str>, RangeTooLong> {
         let mut out = Vec::new();
         if t1 <= t0 || !self.frames.iter().any(|f| f.event.is_some()) {
-            return out;
+            return Ok(out);
         }
         let total_ms = self.total_ms();
         let total = total_ms as f64 / 1000.0;
+        if self.mode == Mode::Loop {
+            let cycles = (t1 - t0) / total;
+            if cycles > MAX_EVENT_CYCLES as f64 {
+                return Err(RangeTooLong { cycles });
+            }
+        }
         let cycles = match self.mode {
             // One cycle either side absorbs rounding in the division; the
             // exact range check below decides.
@@ -108,6 +164,28 @@ impl Animation {
                 start_ms += u64::from(frame.ms);
             }
         }
-        out
+        Ok(out)
+    }
+}
+
+/// The most cycles of a `loop` animation one events query spans. Even a
+/// 1 ms cycle allows a 10 s range, far beyond any game frame's `dt`.
+pub const MAX_EVENT_CYCLES: u64 = 10_000;
+
+/// An events query over more than [`MAX_EVENT_CYCLES`] cycles of a `loop`
+/// animation with events.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeTooLong {
+    pub cycles: f64,
+}
+
+impl std::fmt::Display for RangeTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the range spans {:.0} cycles of a loop animation with events; \
+             at most {MAX_EVENT_CYCLES} are reported at once",
+            self.cycles.ceil()
+        )
     }
 }

@@ -4,18 +4,18 @@
 //! one back into file text.
 
 use super::restricted_loader::{self, Data};
-use crate::anim::{Animation, Frame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode, Number};
 use std::fmt;
 
 /// An animation file's named animations, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct AnimFile {
-    pub animations: Vec<Named>,
+    pub animations: Vec<NamedAnimation>,
 }
 
 /// One **animation** and the name a game looks it up by.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Named {
+pub(crate) struct NamedAnimation {
     pub name: String,
     pub animation: Animation,
 }
@@ -77,7 +77,7 @@ pub(crate) fn load(text: &str) -> Result<AnimFile, ReadOnly> {
             )));
         }
         let animation = animation(&name, value)?;
-        animations.push(Named { name, animation });
+        animations.push(NamedAnimation { name, animation });
     }
     Ok(AnimFile { animations })
 }
@@ -97,11 +97,9 @@ fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
                 mode = Some(
                     match &value {
                         Data::Str(s) => Mode::from_name(s),
-                        _ => None,
+                        _ => Err(Mode::RULE),
                     }
-                    .ok_or_else(|| {
-                        ReadOnly(format!("`{name}.mode` must be \"loop\" or \"once\""))
-                    })?,
+                    .map_err(|rule| ReadOnly(format!("`{name}.mode` {rule}")))?,
                 );
             }
             Data::Str(k) if k == "frames" => frames = Some(frame_list(name, value)?),
@@ -122,7 +120,7 @@ fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
     })
 }
 
-fn frame_list(name: &str, value: Data) -> Result<Vec<Frame>, ReadOnly> {
+fn frame_list(name: &str, value: Data) -> Result<Vec<AnimationFrame>, ReadOnly> {
     let not_a_list = || ReadOnly(format!("`{name}.frames` isn't a list of frames"));
     let Data::Table(entries) = value else {
         return Err(not_a_list());
@@ -137,7 +135,7 @@ fn frame_list(name: &str, value: Data) -> Result<Vec<Frame>, ReadOnly> {
     Ok(frames)
 }
 
-fn frame(at: &str, value: Data) -> Result<Frame, ReadOnly> {
+fn frame(at: &str, value: Data) -> Result<AnimationFrame, ReadOnly> {
     let Data::Table(fields) = value else {
         return Err(ReadOnly(format!(
             "`{at}` is a {}, not a frame table",
@@ -156,16 +154,15 @@ fn frame(at: &str, value: Data) -> Result<Frame, ReadOnly> {
         };
         match k.as_str() {
             "spr" => {
-                spr = Some(integer(&value).ok_or_else(|| {
-                    ReadOnly(format!("`{at}.spr` must be an integer sprite index"))
-                })?);
+                spr = Some(
+                    AnimationFrame::spr_from(number(&value))
+                        .map_err(|rule| ReadOnly(format!("`{at}.spr` {rule}")))?,
+                );
             }
             "ms" => {
                 ms = Some(
-                    integer(&value)
-                        .and_then(|ms| u32::try_from(ms).ok())
-                        .filter(|&ms| ms >= 1)
-                        .ok_or_else(|| ReadOnly(format!("`{at}.ms` must be a positive integer")))?,
+                    AnimationFrame::ms_from(number(&value))
+                        .map_err(|rule| ReadOnly(format!("`{at}.ms` {rule}")))?,
                 );
             }
             "event" => {
@@ -177,18 +174,18 @@ fn frame(at: &str, value: Data) -> Result<Frame, ReadOnly> {
             _ => return Err(ReadOnly(format!("`{at}.{k}` isn't a frame field"))),
         }
     }
-    Ok(Frame {
+    Ok(AnimationFrame {
         spr: spr.ok_or_else(|| ReadOnly(format!("`{at}` has no spr")))?,
         ms: ms.ok_or_else(|| ReadOnly(format!("`{at}` has no ms")))?,
         event,
     })
 }
 
-/// A whole number, written with or without a fraction (`125` or `125.0`).
-fn integer(value: &Data) -> Option<i64> {
+/// `value` if it is a number.
+fn number(value: &Data) -> Option<Number> {
     match *value {
-        Data::Int(i) => Some(i),
-        Data::Num(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => Some(n as i64),
+        Data::Int(i) => Some(Number::Integer(i)),
+        Data::Num(n) => Some(Number::Float(n)),
         _ => None,
     }
 }
@@ -209,7 +206,7 @@ fn kind(data: &Data) -> &'static str {
 pub(crate) fn save(file: &AnimFile) -> String {
     let mut out = String::from(HEADER);
     out.push_str("return {\n");
-    for Named { name, animation } in &file.animations {
+    for NamedAnimation { name, animation } in &file.animations {
         let mode = match animation.mode {
             Mode::Loop => "loop",
             Mode::Once => "once",
@@ -219,7 +216,7 @@ pub(crate) fn save(file: &AnimFile) -> String {
             out.push_str("    frames = {},\n");
         } else {
             out.push_str("    frames = {\n");
-            for Frame { spr, ms, event } in &animation.frames {
+            for AnimationFrame { spr, ms, event } in &animation.frames {
                 out.push_str(&format!("      {{ spr = {spr}, ms = {ms}"));
                 if let Some(event) = event {
                     out.push_str(&format!(", event = {}", lua_string(event)));
@@ -237,7 +234,7 @@ pub(crate) fn save(file: &AnimFile) -> String {
 /// What a new animation file starts with: one empty looping `idle`.
 pub(crate) fn new_file() -> AnimFile {
     AnimFile {
-        animations: vec![Named {
+        animations: vec![NamedAnimation {
             name: "idle".into(),
             animation: Animation {
                 mode: Mode::Loop,
@@ -474,7 +471,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 }
 
 /// The frames of animation `animation`, if there is one.
-fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<Frame>> {
+fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<AnimationFrame>> {
     doc.file
         .animations
         .get_mut(animation)
@@ -511,7 +508,7 @@ fn change(doc: &mut Document, edit: Command) {
             let at = at.min(frames.len());
             frames.splice(
                 at..at,
-                sprs.into_iter().map(|spr| Frame {
+                sprs.into_iter().map(|spr| AnimationFrame {
                     spr,
                     ms,
                     event: None,
@@ -571,7 +568,7 @@ fn change(doc: &mut Document, edit: Command) {
                 frames.reverse();
             }
         }
-        Command::AddAnimation { name } => doc.file.animations.push(Named {
+        Command::AddAnimation { name } => doc.file.animations.push(NamedAnimation {
             name,
             animation: Animation {
                 mode: Mode::Loop,
@@ -588,7 +585,7 @@ fn change(doc: &mut Document, edit: Command) {
                 return;
             };
             let name = copy_name(&doc.file, &original.name);
-            let copy = Named {
+            let copy = NamedAnimation {
                 name,
                 animation: original.animation.clone(),
             };
@@ -665,11 +662,11 @@ return {
     #[test]
     fn an_event_name_with_quotes_and_newlines_survives_a_save() {
         let file = AnimFile {
-            animations: vec![Named {
+            animations: vec![NamedAnimation {
                 name: "walk".into(),
                 animation: Animation {
                     mode: Mode::Loop,
-                    frames: vec![Frame {
+                    frames: vec![AnimationFrame {
                         spr: 1,
                         ms: 10,
                         event: Some("say \"hi\"\\\n\u{1}2 ✓".into()),
@@ -1055,7 +1052,10 @@ return {
 
     /// The bridge between the editor and the game: the file's text run in
     /// Lua and played through `anim` shows the same sprites and fires the
-    /// same events as the document's preview, at sampled times.
+    /// same events as the document's preview, at sampled times. Runs on
+    /// both Lua VMs: `Lua::new()` is the VM this build links, and
+    /// `setup_api_lua55` only shapes the standard library as for a `lua55`
+    /// game.
     #[test]
     fn the_document_plays_exactly_as_anim_plays_the_same_text_in_lua() {
         use mlua::{Function, Lua, Table};
@@ -1068,7 +1068,7 @@ return {
 
         let file = load(PLAYER_FILE).unwrap();
         assert_eq!(file.animations.len(), 2);
-        for Named { name, animation } in &file.animations {
+        for NamedAnimation { name, animation } in &file.animations {
             let a: Table = in_lua.get(name.as_str()).unwrap();
             for i in -40..80 {
                 let t = f64::from(i) * 0.0125;
@@ -1076,7 +1076,7 @@ return {
                 assert_eq!(animation.frame_at(t).map(|f| f.spr), spr, "{name} at {t}");
                 let fired: Vec<String> = events.call((&a, t, t + 0.0125)).unwrap();
                 assert_eq!(
-                    animation.events_between(t, t + 0.0125),
+                    animation.events_between(t, t + 0.0125).unwrap(),
                     fired,
                     "{name} over [{t}, {})",
                     t + 0.0125

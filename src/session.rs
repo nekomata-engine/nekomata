@@ -5339,7 +5339,6 @@ mod tests {
 
     /// The animation example loads its animation file and plays it: idle
     /// with no input, and a bonk that reports its event and then ends.
-    #[cfg(not(luajit))]
     #[test]
     fn the_animation_example_plays_its_animation_file() {
         let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
@@ -6034,6 +6033,29 @@ mod tests {
 
             assert_eq!(dev.reload(), ScriptReload::Reloaded);
             assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 8);
+        }
+
+        #[test]
+        fn an_animation_removed_from_a_re_saved_file_raises_on_the_next_call() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+
+            dev.save(
+                "animations/hero.lua",
+                "return { idle = { mode = \"loop\", frames = { { spr = 9, ms = 100 } } } }",
+            );
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            let err: String = dev.eval(
+                "local ok, err = pcall(function() return State.anim:spr() end)
+                 assert(not ok, 'expected an error')
+                 return tostring(err)",
+            );
+            assert!(err.contains(r#"no animation named "walk""#), "{err}");
+            assert!(err.contains("(have: idle)"), "{err}");
         }
 
         #[test]

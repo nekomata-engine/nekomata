@@ -61,8 +61,9 @@ anim.events(a, t0, t1)            --> { "step", ... }
 local p = anim.player(Anims)      -- Anims = require("animations.player")
 p:play("walk")                    -- no-op if already playing
 p:play("attack", true)            -- restart
-p:update(dt)
-if p:fired("step") then ... end   -- crossed during the last update
+for _, e in ipairs(p:update(dt)) do  -- events crossed by this update
+  if e == "step" then ... end
+end
 gfx.spr(p:spr(), x, y)
 if p:done() then ... end
 p.speed = 1.5
@@ -76,13 +77,14 @@ p.speed = 1.5
    (the animation's name, `t`, speed) and looks animations up by name on
    every call, so it survives live reload and picks up a re-saved
    animation file without an F5. Playing the animation already running
-   does nothing unless a restart is asked for. Its update returns
-   nothing. `fired(name)` asks whether an animation event was crossed
-   during the last update, the way `input.pressed` asks about the last
-   frame. It is not a loop over a list and not callbacks: closures held
-   in `State` would keep stale code across live reload. An event crossed
-   twice in one update reads as fired once; a game that needs the count
-   uses the pure core's `anim.events`.
+   does nothing unless a restart is asked for. Its update returns the
+   list of animation events crossed, the same list `anim.events` gives
+   for the range the update advanced over, so an event crossed twice in
+   one update appears twice and the game sees every crossing. A list and
+   not callbacks: closures held in `State` would keep stale code across
+   live reload. A list and not a stored "fired" flag: a flag would need
+   the player to remember the last update's events, and would fold an
+   event crossed twice into one.
 
 Neither layer defaults `t` to `neko.elapsed`. That is wall-clock time,
 so animations driven by it ignore slow-mo, hitstop, and the pause menu.

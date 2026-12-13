@@ -11,6 +11,7 @@
 //! written for ADSR only, `hold` for ADSR only when non-zero, and `slide` /
 //! `slide_ms` only when the slide is non-zero. No bus: the game picks it.
 
+use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, PatchOpts};
 use crate::modulator::ModShape;
@@ -72,6 +73,84 @@ impl Field {
         }
     }
 
+    /// How the field's encoder maps its sweep onto values.
+    pub(crate) fn scale(self) -> Scale {
+        const UNIT: Scale = Scale {
+            curve: Curve::Linear { min: 0.0, max: 1.0 },
+            snap: Snap::Step(0.05),
+            per_unit: 1000.0,
+        };
+        const MS: Scale = Scale {
+            curve: Curve::Time { max: 2000.0 },
+            snap: Snap::Step(10.0),
+            per_unit: 10.0,
+        };
+        match self {
+            Field::Param | Field::Volume | Field::Sustain => UNIT,
+            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => MS,
+            // C1 to C8.
+            Field::Freq => Scale {
+                curve: Curve::Pitch {
+                    low: 24.0,
+                    high: 108.0,
+                },
+                snap: Snap::Semitone,
+                per_unit: 100.0,
+            },
+            // Two octaves either way.
+            Field::Slide => Scale {
+                curve: Curve::Linear {
+                    min: -24.0,
+                    max: 24.0,
+                },
+                snap: Snap::Step(1.0),
+                per_unit: 100.0,
+            },
+        }
+    }
+
+    /// The values the field may hold. Wider than the encoder's sweep: a
+    /// typed value may go past it.
+    pub(crate) fn limits(self) -> (f32, f32) {
+        match self {
+            Field::Param | Field::Volume | Field::Sustain => (0.0, 1.0),
+            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => {
+                (0.0, 60_000.0)
+            }
+            Field::Freq => (1.0, 20_000.0),
+            Field::Slide => (-96.0, 96.0),
+        }
+    }
+
+    /// The value an empty options table plays; right-click resets to it.
+    pub(crate) fn default_value(self) -> f32 {
+        PatchDoc::default().get(self)
+    }
+
+    /// A typed value: a number, or for `freq` also a note name (`C#4`).
+    pub(crate) fn parse(self, text: &str) -> Option<f32> {
+        let text = text.trim();
+        if let Ok(v) = text.parse::<f32>() {
+            return v.is_finite().then_some(v);
+        }
+        if self == Field::Freq {
+            return super::pitch::parse_note(text).map(|hz| (hz * 100.0).round() / 100.0);
+        }
+        None
+    }
+
+    /// The value as shown beside its encoder (`A4 440`, `120ms`, `0.50`).
+    pub(crate) fn format(self, v: f32) -> String {
+        match self {
+            Field::Freq => format!("{} {}", super::pitch::note_name(v), v.round()),
+            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => {
+                format!("{}ms", v.round())
+            }
+            Field::Slide => format!("{v:+.1}st"),
+            Field::Param | Field::Volume | Field::Sustain => format!("{v:.2}"),
+        }
+    }
+
     fn from_key(key: &str) -> Option<Field> {
         Field::ALL.into_iter().find(|f| f.key() == key)
     }
@@ -116,6 +195,32 @@ impl PatchDoc {
             Field::Slide => self.slide,
             Field::SlideMs => self.slide_ms,
         }
+    }
+
+    /// Whether the patch's shape uses `field`: `sustain` and `release` are
+    /// ADSR only (and only saved for ADSR).
+    pub(crate) fn uses(&self, field: Field) -> bool {
+        self.shape == ModShape::Adsr || !matches!(field, Field::Sustain | Field::Release)
+    }
+
+    /// Sets a field, kept in its limits and at its scale's resolution.
+    pub(crate) fn set(&mut self, field: Field, value: f32) {
+        let (lo, hi) = field.limits();
+        let per_unit = field.scale().per_unit;
+        let v = ((value.clamp(lo, hi) * per_unit).round() / per_unit).max(lo);
+        let slot = match field {
+            Field::Param => &mut self.param,
+            Field::Freq => &mut self.freq,
+            Field::Volume => &mut self.volume,
+            Field::Attack => &mut self.attack,
+            Field::Hold => &mut self.hold,
+            Field::Decay => &mut self.decay,
+            Field::Sustain => &mut self.sustain,
+            Field::Release => &mut self.release,
+            Field::Slide => &mut self.slide,
+            Field::SlideMs => &mut self.slide_ms,
+        };
+        *slot = v;
     }
 
     /// The `synth.sfx` options this document saves as: exactly the fields
@@ -272,7 +377,7 @@ pub(crate) fn save(doc: &PatchDoc) -> String {
 
 /// A number as Lua source: the shortest text that reads back as the same
 /// `f32`, with no `.0` on whole numbers.
-fn format_number(v: f32) -> String {
+pub(crate) fn format_number(v: f32) -> String {
     let v = if v == 0.0 { 0.0 } else { v }; // no "-0"
     format!("{v}")
 }
@@ -343,6 +448,149 @@ fn constant(key: &str, value: &Data) -> Result<i32, ReadOnly> {
         return Err(ReadOnly(format!("`{key} = {v}` isn't a synth constant")));
     }
     Ok(v as i32)
+}
+
+/// One edit to a [`Document`]. A gesture (a mouse press to its release)
+/// is the commands between [`Command::Begin`] and [`Command::End`]; any
+/// other command is a gesture on its own. Undo takes back one gesture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Command {
+    /// A gesture starts (mouse press).
+    Begin,
+    /// The gesture ends (mouse release).
+    End,
+    /// Sets a field to a value, kept in the field's limits.
+    Set(Field, f32),
+    /// Turns a field's encoder by `travel` of its sweep (see
+    /// [`geometry`]), finer when `fine`, snapped when `snap`.
+    Turn {
+        field: Field,
+        travel: f32,
+        fine: bool,
+        snap: bool,
+    },
+    SetWave(Waveform),
+    SetShape(ModShape),
+    /// Takes back the last gesture.
+    Undo,
+    /// Back to the patch as the file held it when opened.
+    Revert,
+}
+
+/// A patch being edited: the [`PatchDoc`] plus its undo history and the
+/// state "revert to saved" goes back to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Document {
+    patch: PatchDoc,
+    opened: PatchDoc,
+    undo: Vec<PatchDoc>,
+    gesture: Option<Gesture>,
+}
+
+/// The gesture in progress: the patch before it, and the unsnapped
+/// sweep position of the field being turned, so a slow snapped drag keeps
+/// moving.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Gesture {
+    before: PatchDoc,
+    turning: Option<(Field, f32)>,
+}
+
+impl Document {
+    /// Opens `patch` for editing; "revert to saved" goes back to it.
+    pub(crate) fn new(patch: PatchDoc) -> Self {
+        Document {
+            patch,
+            opened: patch,
+            undo: Vec::new(),
+            gesture: None,
+        }
+    }
+
+    pub(crate) fn patch(&self) -> &PatchDoc {
+        &self.patch
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether a gesture is open (between `Begin` and `End`).
+    pub(crate) fn in_gesture(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    /// Whether the patch differs from the file as opened.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.patch != self.opened
+    }
+
+    fn end_gesture(&mut self) {
+        if let Some(g) = self.gesture.take()
+            && g.before != self.patch
+        {
+            self.undo.push(g.before);
+        }
+    }
+}
+
+/// The document after `command`.
+pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
+    match command {
+        Command::Begin => {
+            doc.end_gesture();
+            doc.gesture = Some(Gesture {
+                before: doc.patch,
+                turning: None,
+            });
+        }
+        Command::End => doc.end_gesture(),
+        Command::Undo => {
+            doc.end_gesture();
+            if let Some(before) = doc.undo.pop() {
+                doc.patch = before;
+            }
+        }
+        edit => {
+            let own_gesture = doc.gesture.is_none();
+            if own_gesture {
+                doc = apply(doc, Command::Begin);
+            }
+            change(&mut doc, edit);
+            if own_gesture {
+                doc.end_gesture();
+            }
+        }
+    }
+    doc
+}
+
+/// Applies an edit inside the open gesture.
+fn change(doc: &mut Document, edit: Command) {
+    let p = &mut doc.patch;
+    match edit {
+        Command::Set(field, value) => p.set(field, value),
+        Command::Turn {
+            field,
+            travel,
+            fine,
+            snap,
+        } => {
+            let scale = field.scale();
+            let gesture = doc.gesture.as_mut().expect("edits run in a gesture");
+            let n = match gesture.turning {
+                Some((f, n)) if f == field => n,
+                _ => scale.to_n(p.get(field)),
+            };
+            let n = geometry::turned(n, travel, fine);
+            gesture.turning = Some((field, n));
+            p.set(field, scale.value_at(n, snap));
+        }
+        Command::SetWave(wave) => p.wave = wave,
+        Command::SetShape(shape) => p.shape = shape,
+        Command::Revert => *p = doc.opened,
+        Command::Begin | Command::End | Command::Undo => unreachable!(),
+    }
 }
 
 #[cfg(test)]
@@ -527,5 +775,172 @@ return {
             let from_doc = doc.to_opts().resolve(1, Bus::Sfx);
             assert_eq!(format!("{from_text:?}"), format!("{from_doc:?}"));
         }
+    }
+
+    /// The saved text after running `commands` on the patch in `text`.
+    fn edit(text: &str, commands: &[Command]) -> String {
+        let mut doc = Document::new(load(text).unwrap());
+        for &c in commands {
+            doc = apply(doc, c);
+        }
+        save(doc.patch())
+    }
+
+    fn turn(field: Field, travel: f32, fine: bool, snap: bool) -> Command {
+        Command::Turn {
+            field,
+            travel,
+            fine,
+            snap,
+        }
+    }
+
+    #[test]
+    fn set_field_saves_the_value() {
+        let saved = edit(AHD_FILE, &[Command::Set(Field::Volume, 0.5)]);
+        assert_eq!(saved, AHD_FILE.replace("volume = 0.8", "volume = 0.5"));
+    }
+
+    #[test]
+    fn set_field_keeps_the_value_in_the_field_limits() {
+        let saved = edit(
+            AHD_FILE,
+            &[
+                Command::Set(Field::Volume, 3.0),
+                Command::Set(Field::Decay, -5.0),
+            ],
+        );
+        assert_eq!(
+            saved,
+            AHD_FILE
+                .replace("volume = 0.8", "volume = 1")
+                .replace("decay = 120", "decay = 0")
+        );
+    }
+
+    #[test]
+    fn turn_moves_a_field_along_its_encoder_sweep() {
+        let coarse = edit(AHD_FILE, &[turn(Field::Volume, 0.1, false, false)]);
+        assert_eq!(coarse, AHD_FILE.replace("volume = 0.8", "volume = 0.9"));
+        let fine = edit(AHD_FILE, &[turn(Field::Volume, 0.1, true, false)]);
+        assert_eq!(fine, AHD_FILE.replace("volume = 0.8", "volume = 0.81"));
+    }
+
+    #[test]
+    fn a_snapped_turn_lands_on_a_semitone() {
+        // C5 plus 1.68 semitones snaps to D5.
+        let saved = edit(AHD_FILE, &[turn(Field::Freq, 0.02, false, true)]);
+        assert_eq!(saved, AHD_FILE.replace("freq = 523.25", "freq = 587.33"));
+    }
+
+    #[test]
+    fn a_slow_snapped_drag_still_moves() {
+        // Each pixel is a third of a semitone of slide: alone it would snap
+        // back, but the gesture keeps the unsnapped position.
+        let mut commands = vec![Command::Begin];
+        commands.extend([turn(Field::Slide, geometry::drag_travel(1.0), false, true); 10]);
+        commands.push(Command::End);
+        let saved = edit(AHD_FILE, &commands);
+        assert_eq!(saved, AHD_FILE.replace("slide = 12", "slide = 15"));
+    }
+
+    #[test]
+    fn set_wave_saves_the_waveform_by_name() {
+        let saved = edit(AHD_FILE, &[Command::SetWave(Waveform::Saw)]);
+        assert_eq!(saved, AHD_FILE.replace("synth.SQUARE", "synth.SAW"));
+    }
+
+    #[test]
+    fn set_shape_to_adsr_writes_sustain_and_release() {
+        let saved = edit(AHD_FILE, &[Command::SetShape(ModShape::Adsr)]);
+        assert_eq!(
+            saved,
+            AHD_FILE.replace("synth.AHD", "synth.ADSR").replace(
+                "  decay = 120,\n",
+                "  decay = 120,\n  sustain = 1,\n  release = 30,\n"
+            )
+        );
+    }
+
+    #[test]
+    fn undo_takes_back_one_whole_gesture() {
+        let drag = [
+            Command::Begin,
+            turn(Field::Volume, 0.05, false, false),
+            turn(Field::Volume, 0.05, false, false),
+            Command::End,
+        ];
+        let mut commands = vec![Command::SetWave(Waveform::Saw)];
+        commands.extend(drag);
+        assert_eq!(
+            edit(AHD_FILE, &commands),
+            AHD_FILE
+                .replace("synth.SQUARE", "synth.SAW")
+                .replace("volume = 0.8", "volume = 0.9")
+        );
+        commands.push(Command::Undo);
+        assert_eq!(
+            edit(AHD_FILE, &commands),
+            AHD_FILE.replace("synth.SQUARE", "synth.SAW")
+        );
+        commands.push(Command::Undo);
+        assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
+        commands.push(Command::Undo);
+        assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
+    }
+
+    #[test]
+    fn a_gesture_that_changes_nothing_leaves_nothing_to_undo() {
+        let commands = [
+            Command::SetWave(Waveform::Saw),
+            Command::Begin,
+            Command::End,
+            Command::Undo,
+        ];
+        assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
+    }
+
+    #[test]
+    fn revert_goes_back_to_the_opened_file_and_can_be_undone() {
+        let changes = [
+            Command::SetWave(Waveform::Saw),
+            Command::Set(Field::Decay, 300.0),
+        ];
+        let changed = edit(AHD_FILE, &changes);
+        let mut commands = changes.to_vec();
+        commands.push(Command::Revert);
+        assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
+        commands.push(Command::Undo);
+        assert_eq!(edit(AHD_FILE, &commands), changed);
+    }
+
+    #[test]
+    fn typed_values_parse_per_field() {
+        assert_eq!(Field::Freq.parse("C#4"), Some(277.18));
+        assert_eq!(Field::Freq.parse(" 440 "), Some(440.0));
+        assert_eq!(Field::Volume.parse("0.25"), Some(0.25));
+        assert_eq!(Field::Volume.parse("loud"), None);
+        assert_eq!(Field::Attack.parse("C4"), None);
+        assert_eq!(Field::Attack.parse("inf"), None);
+    }
+
+    #[test]
+    fn sustain_and_release_are_used_by_adsr_only() {
+        let ahd = load(AHD_FILE).unwrap();
+        let adsr = load(ADSR_HOLD_FILE).unwrap();
+        for field in [Field::Sustain, Field::Release] {
+            assert!(!ahd.uses(field) && adsr.uses(field), "{field:?}");
+        }
+        assert!(ahd.uses(Field::Hold) && adsr.uses(Field::Hold));
+        assert!(ahd.uses(Field::SlideMs));
+    }
+
+    #[test]
+    fn every_field_resets_to_the_engine_default() {
+        let doc = PatchDoc::default();
+        for field in Field::ALL {
+            assert_eq!(field.default_value(), doc.get(field), "{field:?}");
+        }
+        assert_eq!(Field::Freq.default_value(), 440.0);
     }
 }

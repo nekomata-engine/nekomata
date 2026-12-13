@@ -104,3 +104,22 @@ pub const SELECTION: Color = Color {
     b: 0x60,
     a: 0xff,
 };
+
+/// Each patch field's colour, used by its encoder and by its part of the
+/// patch screen. Fixed, so a field reads the same in every editor.
+pub(crate) fn field_color(field: crate::tools::patch_doc::Field) -> Color {
+    use crate::tools::patch_doc::Field;
+    let rgb = |r, g, b| Color { r, g, b, a: 0xff };
+    match field {
+        Field::Param => rgb(0xff, 0x8a, 0x3d),
+        Field::Freq => rgb(0x4d, 0xd0, 0xe1),
+        Field::Volume => rgb(0xf5, 0xf5, 0xf5),
+        Field::Attack => rgb(0x4a, 0x8c, 0xff),
+        Field::Hold => rgb(0xb3, 0x8c, 0xff),
+        Field::Decay => rgb(0x3e, 0xcf, 0x6e),
+        Field::Sustain => rgb(0xf2, 0xd1, 0x4c),
+        Field::Release => rgb(0xff, 0x5c, 0x5c),
+        Field::Slide => rgb(0xff, 0x6f, 0xb5),
+        Field::SlideMs => rgb(0xff, 0xa8, 0xd4),
+    }
+}

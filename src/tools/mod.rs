@@ -5,9 +5,11 @@
 
 mod audition;
 mod color_palette;
+mod encoder;
 mod jukebox;
 mod patch_doc;
 mod patches;
+mod pitch;
 mod restricted_loader;
 mod save_inspector;
 pub(super) mod theme;
@@ -225,20 +227,21 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
 
         // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame.
-        if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
+        // takes effect on the same frame. Off while a text box takes keys.
+        let tab_keys = !(state.active == Tool::Patches && state.patches.wants_keys());
+        if tab_keys && rl.is_key_pressed(KeyboardKey::KEY_ONE) {
             state.active = Tool::Jukebox;
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
+        if tab_keys && rl.is_key_pressed(KeyboardKey::KEY_TWO) {
             state.active = Tool::TilePicker;
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
+        if tab_keys && rl.is_key_pressed(KeyboardKey::KEY_THREE) {
             state.active = Tool::SaveInspector;
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
+        if tab_keys && rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
             state.active = Tool::ColorPalette;
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
+        if tab_keys && rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
             state.active = Tool::Patches;
         }
 

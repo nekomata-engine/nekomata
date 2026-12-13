@@ -84,7 +84,7 @@ impl SynthSpec {
 
 /// One waveform sample in `-1.0..=1.0` for phase `t` in `0.0..1.0`
 /// (fraction of one cycle). `param` is the shape control.
-fn sample(wave: Waveform, t: f32, param: f32, rng: &mut u32) -> f32 {
+pub(crate) fn sample(wave: Waveform, t: f32, param: f32, rng: &mut u32) -> f32 {
     use std::f32::consts::TAU;
     match wave {
         Waveform::Sine => (TAU * (t + param)).sin(),

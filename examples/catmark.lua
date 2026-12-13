@@ -6,8 +6,9 @@
 --
 -- Controls:
 --   left/right       move the spawner crosshair
---   btn1 (J / pad-A) spawn a batch  (held)
---   btn2 (K / pad-B) remove a batch (held)
+--   btn1 (J / pad-A) add 10,000 cats
+--   btn2 (K / pad-B) remove 10,000 cats
+--   up / down        add / remove 500 cats
 --   btn3 (L / pad-Y) switch between plain and batched drawing
 --   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
 --                    time (dev mode only: `just example catmark`)
@@ -67,10 +68,10 @@
 
 local SPAWN_Y = 16
 local SPAWNER_SPEED = 240 -- px/s, dpad slide rate
-local BATCH_SIZE = 5000
-local BTN_COOLDOWN = 0.13 -- seconds between spawn ticks while held
+local BIG_STEP = 10000 -- cats per btn1 / btn2 press
+local SMALL_STEP = 500 -- cats per up / down press, and the starting count
 -- Benchmark ramp: the stepped method the baselines below were taken with.
-local RAMP_STEP = 10000 -- cats per step, a whole number of batches
+local RAMP_STEP = 10000 -- cats per step
 local RAMP_INTERVAL = 3 -- seconds per step
 local RAMP_MAX = 500000 -- cats that end the ramp
 -- Smoothed frame time that ends the ramp early: past ~15 fps there's
@@ -86,13 +87,13 @@ local GRAVITY = 1800
 local DAMPING = 0.85
 local MIN_SPEED = 30
 local INITIAL_VX_RANGE = 600 -- px/s, +/- this around 0
-local INITIAL_VY_RANGE = 600 -- px/s, biased upward (see spawn_batch)
+local INITIAL_VY_RANGE = 600 -- px/s, biased upward (see spawn)
 local BOUNCE_KICK_MIN = 180 -- px/s upward impulse on floor bounce
 local BOUNCE_KICK_RANGE = 240
 
-local function spawn_batch()
+local function spawn(n)
   local x, y = State.spawner_x, SPAWN_Y
-  for _ = 1, BATCH_SIZE do
+  for _ = 1, n do
     State.count = State.count + 1
     State.cats[State.count] = {
       x = x,
@@ -103,12 +104,12 @@ local function spawn_batch()
   end
 end
 
-local function despawn_batch()
-  local n = math.max(State.count - BATCH_SIZE, 0)
-  for i = State.count, n + 1, -1 do
+local function despawn(n)
+  local keep = math.max(State.count - n, 0)
+  for i = State.count, keep + 1, -1 do
     State.cats[i] = nil
   end
-  State.count = n
+  State.count = keep
 end
 
 local function mode_name()
@@ -137,9 +138,7 @@ local function step_ramp(dt)
       State.count, mode_name(), State.frame_ms))
     return
   end
-  for _ = 1, RAMP_STEP / BATCH_SIZE do
-    spawn_batch()
-  end
+  spawn(RAMP_STEP)
   print(string.format("[catmark] %d cats %s", State.count, mode_name()))
 end
 
@@ -155,7 +154,6 @@ function _init()
     cats = {},
     count = 0,
     spawner_x = neko.GAME_W / 2,
-    cooldown = 0,
     frame_ms = 1000 / 60,
     bound_r = neko.GAME_W - neko.SPRITE_SIZE,
     bound_b = neko.GAME_H - neko.SPRITE_SIZE,
@@ -165,7 +163,7 @@ function _init()
     ramp = false,
     ramp_timer = 0,
   }
-  spawn_batch()
+  spawn(SMALL_STEP)
   neko.menu_item("Benchmark ramp", toggle_ramp)
 end
 
@@ -184,15 +182,14 @@ function _update(dt)
   if input.key_pressed(input.KEY_B) or input.pressed(input.BTN4) then toggle_ramp() end
   if State.ramp then step_ramp(dt) end
 
-  -- Spawn / despawn while held, throttled by cooldown.
-  if State.cooldown > 0 then
-    State.cooldown = State.cooldown - dt
-  elseif input.held(input.BTN1) then
-    spawn_batch()
-    State.cooldown = BTN_COOLDOWN
-  elseif input.held(input.BTN2) then
-    despawn_batch()
-    State.cooldown = BTN_COOLDOWN
+  if input.pressed(input.BTN1) then
+    spawn(BIG_STEP)
+  elseif input.pressed(input.BTN2) then
+    despawn(BIG_STEP)
+  elseif input.pressed(input.UP) then
+    spawn(SMALL_STEP)
+  elseif input.pressed(input.DOWN) then
+    despawn(SMALL_STEP)
   end
 
   -- Localize for the hot loop.
@@ -278,7 +275,6 @@ function _draw(_)
   local label = "Cats: " .. State.count .. " " .. mode_name() .. (State.ramp and " ramp" or "")
   gfx.rect_fill(0, neko.GAME_H - 14, 160, 14, gfx.COLOR_WHITE)
   gfx.text(label, 4, neko.GAME_H - 12, gfx.COLOR_BLACK)
-  if not State.ramp then
-    gfx.text("B: benchmark ramp", 4, 4, gfx.COLOR_WHITE)
-  end
+  gfx.text(State.ramp and "B: stop ramp" or "B: benchmark ramp", 4, 4, gfx.COLOR_WHITE)
+  gfx.text("J/K: +/-10k  up/down: +/-500", 4, 14, gfx.COLOR_LIGHT_GRAY)
 end

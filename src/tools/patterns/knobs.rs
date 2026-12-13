@@ -41,56 +41,71 @@ impl Knob {
         matches!(self, Knob::Bpm | Knob::StepsPerBeat | Knob::StepVolume)
     }
 
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Knob::Bpm => "bpm",
-            Knob::StepsPerBeat => "steps/beat",
-            Knob::EditStep => "edit step",
-            Knob::DefaultVolume => "note vol",
-            Knob::StepVolume => "step vol",
+    /// The knob's label, sweep and default, in one table.
+    fn spec(self) -> Spec {
+        const VOLUME: Scale = Scale {
+            curve: Curve::Linear { min: 0.0, max: 1.0 },
+            snap: Snap::Step(0.05),
+            per_unit: 100.0,
+        };
+        // The default right-click resets to: `pattern.compile`'s defaults
+        // for the options, and what a pattern opens with for the editor
+        // state.
+        let (label, scale, default) = match self {
+            Knob::Bpm => (
+                "bpm",
+                Scale {
+                    curve: Curve::Linear {
+                        min: 40.0,
+                        max: 240.0,
+                    },
+                    snap: Snap::Step(1.0),
+                    per_unit: 10.0,
+                },
+                crate::tools::pattern_doc::DEFAULT_BPM,
+            ),
+            Knob::StepsPerBeat => (
+                "steps/beat",
+                Scale {
+                    curve: Curve::Linear { min: 1.0, max: 8.0 },
+                    snap: Snap::Step(1.0),
+                    per_unit: 100.0,
+                },
+                crate::tools::pattern_doc::DEFAULT_STEPS_PER_BEAT,
+            ),
+            Knob::EditStep => (
+                "edit step",
+                Scale {
+                    curve: Curve::Linear {
+                        min: 0.0,
+                        max: MAX_EDIT_STEP as f32,
+                    },
+                    snap: Snap::Step(1.0),
+                    per_unit: 1.0,
+                },
+                EDIT_STEP as f32,
+            ),
+            Knob::DefaultVolume => ("note vol", VOLUME, DEFAULT_STEP_VOLUME),
+            Knob::StepVolume => ("step vol", VOLUME, DEFAULT_STEP_VOLUME),
+        };
+        Spec {
+            label,
+            scale,
+            default,
         }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        self.spec().label
     }
 
     pub(super) fn scale(self) -> Scale {
-        match self {
-            Knob::Bpm => Scale {
-                curve: Curve::Linear {
-                    min: 40.0,
-                    max: 240.0,
-                },
-                snap: Snap::Step(1.0),
-                per_unit: 10.0,
-            },
-            Knob::StepsPerBeat => Scale {
-                curve: Curve::Linear { min: 1.0, max: 8.0 },
-                snap: Snap::Step(1.0),
-                per_unit: 100.0,
-            },
-            Knob::EditStep => Scale {
-                curve: Curve::Linear {
-                    min: 0.0,
-                    max: MAX_EDIT_STEP as f32,
-                },
-                snap: Snap::Step(1.0),
-                per_unit: 1.0,
-            },
-            Knob::DefaultVolume | Knob::StepVolume => Scale {
-                curve: Curve::Linear { min: 0.0, max: 1.0 },
-                snap: Snap::Step(0.05),
-                per_unit: 100.0,
-            },
-        }
+        self.spec().scale
     }
 
-    /// The value right-click resets to: `pattern.compile`'s defaults for
-    /// the options, and what a pattern opens with for the editor state.
+    /// The value right-click resets to.
     pub(super) fn default_value(self) -> f32 {
-        match self {
-            Knob::Bpm => crate::tools::pattern_doc::DEFAULT_BPM,
-            Knob::StepsPerBeat => crate::tools::pattern_doc::DEFAULT_STEPS_PER_BEAT,
-            Knob::EditStep => EDIT_STEP as f32,
-            Knob::DefaultVolume | Knob::StepVolume => DEFAULT_STEP_VOLUME,
-        }
+        self.spec().default
     }
 
     /// `value` made one the knob holds: options stay positive, the edit
@@ -123,6 +138,13 @@ impl Knob {
             _ => crate::tools::patch_doc::format_number(v),
         }
     }
+}
+
+/// One knob's row of [`Knob::spec`].
+struct Spec {
+    label: &'static str,
+    scale: Scale,
+    default: f32,
 }
 
 /// Whether grid row `row` starts a beat at `steps_per_beat` steps a beat:

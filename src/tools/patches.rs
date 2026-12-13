@@ -16,19 +16,21 @@
 //! Starting points ([`patch_presets`]): the preset picker left of the
 //! encoders sets the open patch to a category preset, and New saves a new
 //! patch from it at once under an automatic name (`jump_1`). Randomize and
-//! Mutate, right of the encoders, roll the unlocked fields; the padlock
-//! over each encoder (or L for the selected one) and the one on the wave
-//! drawing lock a field against them.
+//! Mutate, right of the encoders, roll the unlocked fields, wave and
+//! shape. Each has a padlock on its own drawing of the [`screen`], in its
+//! colour; a click (or L for the selected encoder's field) locks it
+//! against them.
+
+mod screen;
 
 use super::audition;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
-use super::patch_banks::{self, Bank, Element, Selection};
+use super::patch_banks::{self, Bank, Selection};
 use super::patch_doc::{self, Command, Document, Field, Lock, PatchDoc, ReadOnly};
 use super::patch_presets::{self, Preset};
 use super::patch_rename;
 use super::piano::{self, Piano};
 use super::pitch;
-use super::scope;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
@@ -55,39 +57,9 @@ const VALUE_SECS: f32 = 1.0;
 const EDIT_X: f32 = 430.0;
 const EDIT_W: f32 = 810.0;
 const ROW_Y: f32 = PANEL_Y + 70.0;
-const SCREEN: Rectangle = Rectangle {
-    x: EDIT_X,
-    y: ROW_Y + 34.0,
-    width: EDIT_W,
-    height: 290.0,
-};
-const WAVE_BOX: Rectangle = Rectangle {
-    x: SCREEN.x + 16.0,
-    y: SCREEN.y + 40.0,
-    width: 240.0,
-    height: 90.0,
-};
-const PITCH_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x,
-    y: WAVE_BOX.y + WAVE_BOX.height + 16.0,
-    width: WAVE_BOX.width,
-    height: 70.0,
-};
-const ENV_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x + WAVE_BOX.width + 24.0,
-    y: WAVE_BOX.y,
-    width: SCREEN.x + SCREEN.width - 16.0 - (WAVE_BOX.x + WAVE_BOX.width + 24.0),
-    height: PITCH_BOX.y + PITCH_BOX.height - WAVE_BOX.y,
-};
-const TRACE_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x,
-    y: PITCH_BOX.y + PITCH_BOX.height + 14.0,
-    width: SCREEN.width - 32.0,
-    height: SCREEN.y + SCREEN.height - 12.0 - (PITCH_BOX.y + PITCH_BOX.height + 14.0),
-};
 const KNOB_RADIUS: f32 = 34.0;
 const KNOB_PITCH: f32 = 160.0;
-const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 58.0;
+const KNOB_Y: f32 = screen::SCREEN.y + screen::SCREEN.height + 58.0;
 const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 42.0;
 const STRIP_H: f32 = 36.0;
 /// The starting-point controls either side of the encoders: the preset
@@ -96,9 +68,6 @@ const SIDE_W: f32 = 120.0;
 const SIDE_H: f32 = 32.0;
 const SIDE_TOP: f32 = KNOB_Y - SIDE_H - 4.0;
 const SIDE_BOTTOM: f32 = KNOB_Y + 4.0;
-/// A padlock button's size; one sits over each encoder and one right of the
-/// wave drawing.
-const LOCK_SIZE: f32 = 22.0;
 
 /// The selected patch file as last read from disk.
 struct Opened {
@@ -526,6 +495,11 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     {
         state.run(Command::ToggleLock(Lock::Field(field)));
     }
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
+        && let Some(lock) = screen::lock_at(rl.get_mouse_position())
+    {
+        state.run(Command::ToggleLock(lock));
+    }
     let f_keys = [
         KeyboardKey::KEY_F1,
         KeyboardKey::KEY_F2,
@@ -828,8 +802,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     let shape = patch.shape;
     let bank = state.banks.bank(shape);
     let shown = state.shown.map(|(f, _)| f);
-    draw_screen(d, font, &patch, bank.element(), shown);
-    draw_locks(d, font, state, doc, bank.fields(shape));
+    screen::draw(d, font, doc, bank.element(), shown);
 
     // Four encoders, coloured, unlabelled; a slot the bank leaves empty
     // (ENV 2 has two fields) is drawn blank.
@@ -884,7 +857,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         } else {
             theme::TEXT
         };
-        draw_wave_icon(d, wave, r, ink);
+        screen::draw_wave_icon(d, wave, r, ink);
     }
 
     // Envelope shape, in ModShape::LUA_CONSTS order (AHD, ADSR, DRUM).
@@ -983,278 +956,6 @@ fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
     }
     if d.gui_button(Rectangle::new(EDIT_X, SIDE_BOTTOM, SIDE_W, SIDE_H), "New") {
         state.new_patch = true;
-    }
-}
-
-/// The padlocks: one over each encoder for its field and one at the wave
-/// drawing's right for the wave, filled when locked; a click toggles.
-/// Locked fields outside the showing bank are listed on the screen.
-fn draw_locks(
-    d: &mut RaylibDrawHandle,
-    font: &Font,
-    state: &mut State,
-    doc: &Document,
-    fields: &[Field],
-) {
-    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
-    let mut buttons: Vec<(Lock, Vector2, Color)> = fields
-        .iter()
-        .enumerate()
-        .map(|(slot, &f)| {
-            let c = knob_center(slot);
-            (
-                Lock::Field(f),
-                Vector2::new(c.x - LOCK_SIZE / 2.0, c.y - KNOB_RADIUS - LOCK_SIZE - 2.0),
-                f.color(),
-            )
-        })
-        .collect();
-    buttons.push((
-        Lock::Wave,
-        // In the gap between the wave and the envelope drawings.
-        Vector2::new(WAVE_BOX.x + WAVE_BOX.width + 1.0, WAVE_BOX.y),
-        Field::Param.color(),
-    ));
-    for (lock, at, color) in buttons {
-        let r = Rectangle::new(at.x, at.y, LOCK_SIZE, LOCK_SIZE);
-        let locked = doc.is_locked(lock);
-        let mut on = locked;
-        d.gui_toggle(r, "", &mut on);
-        if on != locked {
-            state.pending.push(Command::ToggleLock(lock));
-        }
-        let ink = if locked { color } else { theme::TEXT_MUTED };
-        draw_padlock(d, r, ink, locked);
-    }
-
-    let hidden: Vec<&str> = Field::ALL
-        .into_iter()
-        .filter(|f| doc.is_locked(Lock::Field(*f)) && !fields.contains(f))
-        .map(Field::key)
-        .collect();
-    if !hidden.is_empty() {
-        let s = format!("locked: {}", hidden.join(" "));
-        let w = font.measure_text(&s, SMALL, 0.0).x;
-        d.draw_text_ex(
-            font,
-            &s,
-            Vector2::new(SCREEN.x + SCREEN.width - 20.0 - w, SCREEN.y + 8.0),
-            SMALL,
-            0.0,
-            theme::TEXT_DIM,
-        );
-    }
-}
-
-/// A padlock inside `r`: closed and filled when `locked`, open otherwise.
-fn draw_padlock(d: &mut RaylibDrawHandle, r: Rectangle, color: Color, locked: bool) {
-    let body = Rectangle::new(
-        r.x + 5.0,
-        r.y + r.height / 2.0,
-        r.width - 10.0,
-        r.height / 2.0 - 4.0,
-    );
-    let cx = r.x + r.width / 2.0;
-    let lift = if locked { 0.0 } else { 3.0 };
-    let top = r.y + 4.0 - lift;
-    let half = body.width / 2.0 - 2.0;
-    // The shackle: two posts and a bar; open, one post lifts clear.
-    d.draw_line_ex(
-        Vector2::new(cx - half, body.y),
-        Vector2::new(cx - half, top),
-        2.0,
-        color,
-    );
-    d.draw_line_ex(
-        Vector2::new(cx + half, body.y - lift),
-        Vector2::new(cx + half, top),
-        2.0,
-        color,
-    );
-    d.draw_line_ex(
-        Vector2::new(cx - half, top),
-        Vector2::new(cx + half, top),
-        2.0,
-        color,
-    );
-    if locked {
-        d.draw_rectangle_rec(body, color);
-    } else {
-        d.draw_rectangle_lines_ex(body, 2.0, color);
-    }
-}
-
-/// The display-only screen: the wave, the envelope, the pitch curve and
-/// the live output trace, each in its field's colour. `outlined` is the
-/// drawing the showing bank drives; `shown` is the field being turned,
-/// whose name and value appear while it turns.
-fn draw_screen(
-    d: &mut RaylibDrawHandle,
-    font: &Font,
-    patch: &PatchDoc,
-    outlined: Element,
-    shown: Option<Field>,
-) {
-    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 3) as f32;
-    d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
-    d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
-
-    draw_wave(d, patch, WAVE_BOX);
-    draw_envelope(d, patch, ENV_BOX);
-    draw_pitch(d, patch, PITCH_BOX);
-    draw_trace(d, TRACE_BOX);
-
-    let r = match outlined {
-        Element::Wave => WAVE_BOX,
-        Element::Envelope => ENV_BOX,
-        Element::PitchCurve => PITCH_BOX,
-    };
-    let r = Rectangle::new(r.x - 6.0, r.y - 6.0, r.width + 12.0, r.height + 12.0);
-    d.draw_rectangle_rounded_lines_ex(r, 0.08, 6, 2.0, theme::TEXT);
-
-    if let Some(field) = shown {
-        let s = format!("{} {}", field.key(), field.format(patch.get(field)));
-        d.draw_text_ex(
-            font,
-            &s,
-            Vector2::new(SCREEN.x + 20.0, SCREEN.y + 4.0),
-            LARGE,
-            0.0,
-            field.color(),
-        );
-    }
-}
-
-/// Two cycles of the wave at the patch's `param`, in `param`'s colour.
-fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
-    const POINTS: usize = 160;
-    let (mid, amp) = (r.y + r.height / 2.0, r.height / 2.0 - 4.0);
-    // A fixed seed keeps the noise drawing still.
-    let mut rng = 0x2545_f491_u32;
-    let points: Vec<Vector2> = (0..=POINTS)
-        .map(|i| {
-            let u = i as f32 / POINTS as f32;
-            // Just inside each cycle so the last point isn't the next one.
-            let t = (u * 2.0).min(1.999).fract();
-            let s = crate::synth::sample(patch.wave, t, patch.param, &mut rng);
-            Vector2::new(r.x + u * r.width, mid - s.clamp(-1.0, 1.0) * amp)
-        })
-        .collect();
-    d.draw_line_strip(&points, Field::Param.color());
-}
-
-/// The envelope's outline over time, each stage in its field's colour and
-/// as tall as the volume. ADSR shows the sustain for a fixed stretch, and
-/// DRUM's decay curves like the engine's.
-fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
-    const SUSTAIN_MS: f32 = 250.0;
-    const STEPS: usize = 24;
-    let adsr = patch.shape == ModShape::Adsr;
-    let floor = if adsr { patch.sustain } else { 0.0 };
-    // (field it's coloured by, duration, start level, end level)
-    let mut stages = vec![
-        (Field::Attack, patch.attack, 0.0, 1.0),
-        (Field::Hold, patch.hold, 1.0, 1.0),
-        (Field::Decay, patch.decay, 1.0, floor),
-    ];
-    if adsr {
-        stages.push((Field::Sustain, SUSTAIN_MS, floor, floor));
-        stages.push((Field::Release, patch.release, floor, 0.0));
-    }
-    let total: f32 = stages.iter().map(|s| s.1).sum::<f32>().max(1.0);
-    let height = (r.height - 4.0) * patch.volume;
-    let base = r.y + r.height - 2.0;
-    d.draw_line_ex(
-        Vector2::new(r.x, base),
-        Vector2::new(r.x + r.width, base),
-        1.0,
-        theme::SURFACE_HIGH,
-    );
-    let mut t = 0.0;
-    for (field, ms, from, to) in stages {
-        let x0 = r.x + t / total * r.width;
-        t += ms;
-        let x1 = r.x + t / total * r.width;
-        let points: Vec<Vector2> = (0..=STEPS)
-            .map(|i| {
-                let u = i as f32 / STEPS as f32;
-                let left = if field == Field::Decay && patch.shape == ModShape::Drum {
-                    (1.0 - u) * (1.0 - u)
-                } else {
-                    1.0 - u
-                };
-                let level = to + (from - to) * left;
-                Vector2::new(x0 + (x1 - x0) * u, base - level * height)
-            })
-            .collect();
-        d.draw_line_strip(&points, field.color());
-    }
-}
-
-/// The pitch over time: the slide ramp in `slide_ms`'s colour, then the
-/// slid-to pitch in `slide`'s, against a line at the patch's own pitch.
-fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
-    let mid = r.y + r.height / 2.0;
-    // Two octaves fill half the box.
-    let per_semitone = (r.height / 2.0 - 4.0) / 24.0;
-    let total = (patch.slide_ms * 1.5).max(100.0);
-    let end = Vector2::new(
-        r.x + (patch.slide_ms / total).min(1.0) * r.width,
-        mid - patch.slide.clamp(-24.0, 24.0) * per_semitone,
-    );
-    d.draw_line_ex(
-        Vector2::new(r.x, mid),
-        Vector2::new(r.x + r.width, mid),
-        1.0,
-        theme::SURFACE_HIGH,
-    );
-    d.draw_line_ex(
-        Vector2::new(r.x, mid),
-        end,
-        3.0,
-        Field::SlideMs.color(),
-    );
-    d.draw_line_ex(
-        end,
-        Vector2::new(r.x + r.width, end.y),
-        3.0,
-        Field::Slide.color(),
-    );
-}
-
-/// What the audio device is playing now, one sample per pixel.
-fn draw_trace(d: &mut RaylibDrawHandle, r: Rectangle) {
-    let mut samples = [0.0f32; 1024];
-    scope::latest(&mut samples);
-    let mid = r.y + r.height / 2.0;
-    let amp = r.height / 2.0 - 2.0;
-    let n = r.width as usize;
-    let points: Vec<Vector2> = (0..n)
-        .map(|x| {
-            let s = samples[x * samples.len() / n];
-            Vector2::new(r.x + x as f32, mid - s.clamp(-1.0, 1.0) * amp)
-        })
-        .collect();
-    d.draw_line_strip(&points, theme::TEXT_MUTED);
-}
-
-/// One cycle of `wave` drawn across `r`, inset.
-fn draw_wave_icon(d: &mut RaylibDrawHandle, wave: Waveform, r: Rectangle, color: Color) {
-    const POINTS: usize = 24;
-    let (x0, w) = (r.x + 10.0, r.width - 20.0);
-    let (mid, amp) = (r.y + r.height / 2.0, r.height / 2.0 - 10.0);
-    let mut rng = 0x2545_f491_u32;
-    let param = if wave == Waveform::Square { 0.5 } else { 0.0 };
-    let mut prev: Option<Vector2> = None;
-    for i in 0..=POINTS {
-        let t = i as f32 / POINTS as f32;
-        // Sample just inside the cycle so the square's edge lands mid-icon.
-        let s = crate::synth::sample(wave, t.min(0.999), param, &mut rng);
-        let p = Vector2::new(x0 + t * w, mid - s * amp);
-        if let Some(q) = prev {
-            d.draw_line_ex(q, p, 2.0, color);
-        }
-        prev = Some(p);
     }
 }
 

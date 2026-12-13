@@ -249,7 +249,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
-        let typing = state.active == Tool::Patches && state.patches.is_typing();
+        let typing = (state.active == Tool::Patches && state.patches.is_typing())
+            || (state.active == Tool::Animations && state.animations.is_typing());
         rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching

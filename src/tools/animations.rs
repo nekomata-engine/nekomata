@@ -14,14 +14,22 @@
 //!   in play order, and the file's text.
 //!
 //! The preview calls the animation core ([`crate::anim`]) directly, so it
-//! plays exactly as the game does. Files open without being changed: a
-//! file that isn't plain animation data shows why it would open
-//! read-only.
+//! plays exactly as the game does.
+//!
+//! Editing: picking sheet cells inserts frames into the selected row,
+//! dragging a block's right edge retimes it, dragging a block onto another
+//! moves it, Delete removes the selected frame, and double-clicking a
+//! block or its flag edits its animation event. Every finished gesture is
+//! written to the file at once, as the patch editor does, so a game
+//! running in dev mode reloads it; Ctrl+Z undoes one gesture. A file that
+//! isn't plain animation data opens read-only and refuses edits, saying
+//! why.
 
-use super::anim_doc::{self, Document, ReadOnly};
+use super::anim_doc::{self, AnimFile, Command, Document, ReadOnly};
+use super::encoder::{Entry, TextEntry};
 use super::patch_rename;
-use super::sheet_view::{Cell, Highlight, SheetView};
-use super::timeline::{self, Timeline};
+use super::sheet_view::{self, Cell, Highlight, SheetEvent, SheetView};
+use super::timeline::{self, Hit, Timeline};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::anim::{Animation, Mode};
 use crate::tools::theme;
@@ -39,6 +47,12 @@ const SPEEDS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
 const SPEED_LABELS: &str = "0.25x;0.5x;1x;2x";
 /// Index of 1x in [`SPEEDS`].
 const NORMAL_SPEED: i32 = 2;
+/// Two presses on the same block this close together (seconds) are a
+/// double-click.
+const DOUBLE_CLICK_SECS: f64 = 0.4;
+/// The "all frames at N fps" value the tab opens with, and its range.
+const DEFAULT_FPS: u32 = 8;
+const MAX_FPS: u32 = 60;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
@@ -55,6 +69,11 @@ const PREVIEW_W: f32 = 90.0;
 const PREVIEW_SPRITE: f32 = 56.0;
 const TRANSPORT_W: f32 = 250.0;
 const TRANSPORT_X: f32 = AREA_R - TRANSPORT_W;
+/// The whole-animation actions (undo, reverse, all frames at N fps), left
+/// of the transport.
+const ACTIONS_W: f32 = 200.0;
+const ACTIONS_X: f32 = TRANSPORT_X - ACTIONS_W - 10.0;
+const ACTION_H: f32 = 26.0;
 
 const RULER_Y: f32 = BAND_Y + 92.0;
 const RULER_H: f32 = 18.0;
@@ -63,6 +82,8 @@ const ROW_H: f32 = 44.0;
 /// Room above a block for its event flag.
 const FLAG_H: f32 = 12.0;
 const LABEL_W: f32 = 150.0;
+/// The loop/once toggle under a row's name.
+const MODE_W: f32 = 40.0;
 const TIME_X: f32 = AREA_X + LABEL_W;
 const TIME_W: f32 = AREA_R - TIME_X;
 
@@ -77,8 +98,11 @@ const TEXT_LINE_H: f32 = TINY + 2.0;
 /// The selected animation file as last read from disk.
 struct Opened {
     name: String,
+    path: PathBuf,
     mtime: Option<SystemTime>,
     doc: Result<Document, ReadOnly>,
+    /// The file as last written or read, so only a change is saved.
+    on_disk: AnimFile,
     /// The drawer's text: the Lua the editor writes for a document, or the
     /// file as it is when it opens read-only.
     lines: Vec<String>,
@@ -89,6 +113,28 @@ struct Flash {
     animation: usize,
     event: String,
     left: f32,
+}
+
+/// A mouse drag on a row, from press to release.
+#[derive(Debug, Clone, Copy)]
+enum Drag {
+    /// Retiming `frame` by its right edge: one gesture, saved on release.
+    Edge {
+        animation: usize,
+        frame: usize,
+        start_ms: u32,
+        press_x: f32,
+    },
+    /// Carrying `frame` to drop it on another block of the same row.
+    Move { animation: usize, frame: usize },
+}
+
+/// The last press on a block, to tell a double-click.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    animation: usize,
+    frame: usize,
+    at: f64,
 }
 
 pub(super) struct State {
@@ -106,8 +152,22 @@ pub(super) struct State {
     /// Index into [`SPEEDS`].
     speed: i32,
     flashes: Vec<Flash>,
-    /// The selected row: its cells are numbered on the sheet.
+    /// The selected row: its cells are numbered on the sheet, and picked
+    /// cells go into it.
     selected: usize,
+    /// The selected block in the selected row: picked cells are inserted
+    /// after it, and Delete removes it.
+    selected_frame: Option<usize>,
+    drag: Option<Drag>,
+    last_press: Option<Press>,
+    /// The open animation-event text box, for (animation, frame).
+    entry: Option<TextEntry<(usize, usize)>>,
+    /// The "all frames at N fps" value.
+    fps: u32,
+    /// Commands the raygui controls produced during the draw.
+    pending: Vec<Command>,
+    /// A message for the tools window's toast.
+    toast: Option<String>,
     /// The first row shown, when there are more than fit.
     first_row: usize,
     /// The first line of the drawer's text shown.
@@ -135,12 +195,20 @@ impl State {
             speed: NORMAL_SPEED,
             flashes: Vec::new(),
             selected: 0,
+            selected_frame: None,
+            drag: None,
+            last_press: None,
+            entry: None,
+            fps: DEFAULT_FPS,
+            pending: Vec::new(),
+            toast: None,
             first_row: 0,
             text_scroll: 0,
+            // Left-drag picks a run of cells; a click is a one-cell run.
             sheet: SheetView::new(
                 Rectangle::new(AREA_X, DRAWER_Y, SHEET_W, DRAWER_H),
                 sprite_size,
-                MouseButton::MOUSE_BUTTON_RIGHT,
+                MouseButton::MOUSE_BUTTON_LEFT,
             ),
         }
     }
@@ -150,6 +218,89 @@ impl State {
     /// aren't highlighted.
     pub fn sheet_reloaded(&mut self, sheet_w: i32, sheet_h: i32) {
         self.sheet.sheet_reloaded(sheet_w, sheet_h);
+    }
+
+    /// True while an animation event's name is being typed: the tools
+    /// window then leaves letter and number keys (and Escape) to this tab.
+    pub(super) fn is_typing(&self) -> bool {
+        self.entry.is_some()
+    }
+
+    /// Runs `command` on the open document and writes the file once no
+    /// gesture is open and the file differs from it. A read-only file
+    /// refuses the edit with its reason as a toast. Returns whether the
+    /// document changed.
+    fn run(&mut self, command: Command) -> bool {
+        let Some(opened) = self.opened.as_mut() else {
+            return false;
+        };
+        let doc = match opened.doc.as_mut() {
+            Ok(doc) => doc,
+            Err(reason) => {
+                self.toast = Some(format!("read-only: {reason}"));
+                return false;
+            }
+        };
+        let before = doc.file().clone();
+        *doc = anim_doc::apply(doc.clone(), command);
+        let changed = *doc.file() != before;
+        if changed {
+            opened.lines = lines(&anim_doc::save(doc.file()));
+        }
+        if !doc.in_gesture() && *doc.file() != opened.on_disk {
+            match std::fs::write(&opened.path, anim_doc::save(doc.file())) {
+                Ok(()) => {
+                    opened.on_disk = doc.file().clone();
+                    opened.mtime = std::fs::metadata(&opened.path)
+                        .and_then(|m| m.modified())
+                        .ok();
+                }
+                Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
+            }
+        }
+        if changed {
+            self.clamp_selection();
+        }
+        changed
+    }
+
+    /// Keeps the selected row and block inside the file after an edit.
+    fn clamp_selection(&mut self) {
+        let rows = self.animations().len();
+        self.selected = self.selected.min(rows.saturating_sub(1));
+        let frames = self
+            .animations()
+            .get(self.selected)
+            .map_or(0, |n| n.animation.frames.len());
+        if self.selected_frame.is_some_and(|f| f >= frames) {
+            self.selected_frame = frames.checked_sub(1);
+        }
+    }
+
+    /// Inserts a frame per sprite index after the selected block, or at
+    /// the end of the selected row when no block is selected, and selects
+    /// the last one so the next pick follows it.
+    fn pick(&mut self, sprs: Vec<i64>) {
+        if matches!(self.opened.as_ref().map(|o| &o.doc), Some(Ok(_)))
+            && self.animations().is_empty()
+        {
+            self.toast = Some("this file has no animation to add frames to".into());
+            return;
+        }
+        let animation = self.selected;
+        let len = self
+            .animations()
+            .get(animation)
+            .map_or(0, |n| n.animation.frames.len());
+        let at = self.selected_frame.map_or(len, |f| f + 1);
+        let count = sprs.len();
+        if self.run(Command::InsertFrames {
+            animation,
+            at,
+            sprs,
+        }) {
+            self.selected_frame = Some(at + count - 1);
+        }
     }
 
     fn animations(&self) -> &[anim_doc::Named] {
@@ -184,29 +335,33 @@ impl State {
             Ok(text) => anim_doc::load(text).map(Document::new),
             Err(e) => Err(ReadOnly(format!("can't read it: {e}"))),
         };
-        let lines = match &doc {
+        let lines = lines(&match &doc {
             Ok(doc) => anim_doc::save(doc.file()),
             Err(_) => text.unwrap_or_default(),
-        }
-        .lines()
-        .map(str::to_string)
-        .collect();
+        });
         self.opened = Some(Opened {
             name: name.to_string(),
+            on_disk: doc.as_ref().map(|d| d.file().clone()).unwrap_or_default(),
+            path,
             mtime,
             doc,
             lines,
         });
         self.flashes.clear();
+        // A new document: no gesture or text box carries over.
+        self.drag = None;
+        self.entry = None;
+        self.last_press = None;
         if !same_file {
             // Another file: start its preview and views from the top. A
             // re-read of the same file keeps them.
             self.clock = 0.0;
             self.selected = 0;
+            self.selected_frame = None;
             self.first_row = 0;
             self.text_scroll = 0;
         }
-        self.selected = self.selected.min(self.animations().len().saturating_sub(1));
+        self.clamp_selection();
     }
 
     fn rescan(&mut self) {
@@ -257,8 +412,12 @@ impl State {
         (ROWS_H / ROW_H) as usize
     }
 
-    /// Selects row `row` and scrolls it into view.
+    /// Selects row `row` and scrolls it into view. Another row's block
+    /// selection doesn't carry over.
     fn select_row(&mut self, row: usize) {
+        if row != self.selected {
+            self.selected_frame = None;
+        }
         self.selected = row;
         let shown = Self::rows_shown();
         if row < self.first_row {
@@ -276,6 +435,10 @@ fn animation_names(dir: &Path) -> Vec<String> {
         .into_iter()
         .map(|(stem, _)| stem)
         .collect()
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
 }
 
 fn inside(r: Rectangle, p: Vector2) -> bool {
@@ -311,7 +474,14 @@ pub(super) fn handle_input(
             };
         }
     }
-    state.sync_selection();
+    if state.drag.is_none() {
+        state.sync_selection();
+    }
+    if state.entry.is_some() {
+        // The event text box has the keyboard; the preview keeps playing.
+        state.advance(dt);
+        return state.toast.take();
+    }
 
     if rl.is_key_pressed(KeyboardKey::KEY_P) {
         state.playing = !state.playing;
@@ -319,8 +489,24 @@ pub(super) fn handle_input(
     if rl.is_key_pressed(KeyboardKey::KEY_HOME) {
         state.restart();
     }
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    let shift =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) && state.drag.is_none() {
+        state.run(Command::Undo);
+    }
+    if (rl.is_key_pressed(KeyboardKey::KEY_DELETE) || rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE))
+        && state.drag.is_none()
+        && let Some(frame) = state.selected_frame
+    {
+        state.run(Command::DeleteFrame {
+            animation: state.selected,
+            frame,
+        });
+    }
     let rows = state.animations().len();
-    if rows > 0 {
+    if rows > 0 && state.drag.is_none() {
         if rl.is_key_pressed(KeyboardKey::KEY_UP) {
             state.select_row(state.selected.saturating_sub(1));
         }
@@ -335,8 +521,10 @@ pub(super) fn handle_input(
         let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
         if row < rows {
             state.select_row(row);
+            press_row(state, row, mouse, rl.get_time());
         }
     }
+    drag_input(rl, state, mouse, shift);
 
     let wheel = rl.get_mouse_wheel_move();
     let time_rect = Rectangle::new(TIME_X, RULER_Y, TIME_W, RULER_H + ROWS_H);
@@ -359,15 +547,174 @@ pub(super) fn handle_input(
             .min(lines.saturating_sub(1));
     }
 
-    // The sheet is for looking until editing lands: its picks do nothing.
-    let _ = state.sheet.update(rl, texture, dt);
+    // Clicking a cell picks it; dragging across cells picks the run, in
+    // drag order. Either is one gesture, so one undo step.
+    if let Some(SheetEvent::Dragged { start, end }) = state.sheet.update(rl, texture, dt)
+        && let Some(tex) = texture
+    {
+        let cols = state.sheet.cols(tex.width);
+        let sprs = sheet_view::cell_run(start, end)
+            .into_iter()
+            .map(|cell| i64::from(cell.index(cols)))
+            .collect();
+        state.pick(sprs);
+    }
     state.advance(dt);
-    None
+    state.toast.take()
 }
 
-/// Picks up a mouse selection made in the file list during the draw.
+/// A left press on row `row`: on a block's right edge it starts a retime,
+/// on a block it selects it and starts a move (a second press soon after
+/// opens its event's text box), on the mode toggle it flips loop/once,
+/// and elsewhere it clears the block selection.
+fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
+    let y = ROWS_Y + (row - state.first_row) as f32 * ROW_H;
+    if inside(mode_rect(y), mouse) {
+        if let Some(mode) = state.animations().get(row).map(|n| n.animation.mode) {
+            let mode = match mode {
+                Mode::Loop => Mode::Once,
+                Mode::Once => Mode::Loop,
+            };
+            state.run(Command::SetMode {
+                animation: row,
+                mode,
+            });
+        }
+        return;
+    }
+    if mouse.x < TIME_X {
+        return;
+    }
+    let Some(frames) = state
+        .animations()
+        .get(row)
+        .map(|n| n.animation.frames.clone())
+    else {
+        return;
+    };
+    let x = mouse.x - TIME_X + state.timeline.scroll;
+    match state.timeline.hit(&frames, x) {
+        Some(Hit::Edge(frame)) => {
+            let start_ms = frames[frame].ms;
+            state.selected_frame = Some(frame);
+            state.last_press = None;
+            state.run(Command::Begin);
+            state.drag = Some(Drag::Edge {
+                animation: row,
+                frame,
+                start_ms,
+                press_x: mouse.x,
+            });
+        }
+        Some(Hit::Block(frame)) => {
+            state.selected_frame = Some(frame);
+            let double = state.last_press.is_some_and(|p| {
+                p.animation == row && p.frame == frame && now - p.at < DOUBLE_CLICK_SECS
+            });
+            if double {
+                let event = frames[frame].event.clone().unwrap_or_default();
+                state.entry = Some(TextEntry::new((row, frame), &event));
+                state.last_press = None;
+                state.drag = None;
+            } else {
+                state.last_press = Some(Press {
+                    animation: row,
+                    frame,
+                    at: now,
+                });
+                state.drag = Some(Drag::Move {
+                    animation: row,
+                    frame,
+                });
+            }
+        }
+        None => {
+            state.selected_frame = None;
+            state.last_press = None;
+        }
+    }
+}
+
+/// The drag in progress: an edge follows the mouse (snapped, Shift for
+/// 1 ms) and is saved on release; a carried block drops onto the block
+/// under the mouse on release.
+fn drag_input(rl: &RaylibHandle, state: &mut State, mouse: Vector2, shift: bool) {
+    let Some(drag) = state.drag else { return };
+    let released = !rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
+    match drag {
+        Drag::Edge {
+            animation,
+            frame,
+            start_ms,
+            press_x,
+        } => {
+            let ms = state
+                .timeline
+                .edge_drag_ms(start_ms, mouse.x - press_x, shift);
+            let current = state
+                .animations()
+                .get(animation)
+                .and_then(|n| n.animation.frames.get(frame))
+                .map(|f| f.ms);
+            if current.is_some_and(|c| c != ms) {
+                state.run(Command::SetMs {
+                    animation,
+                    frame,
+                    ms,
+                });
+            }
+            if released {
+                state.drag = None;
+                state.run(Command::End);
+            }
+        }
+        Drag::Move { animation, frame } => {
+            if !released {
+                return;
+            }
+            state.drag = None;
+            let Some(frames) = state
+                .animations()
+                .get(animation)
+                .map(|n| &n.animation.frames)
+            else {
+                return;
+            };
+            let x = mouse.x - TIME_X + state.timeline.scroll;
+            let target = match state.timeline.hit(frames, x) {
+                Some(Hit::Block(to) | Hit::Edge(to)) => Some(to),
+                // Dropped past the last block: move it last.
+                None if x > 0.0 => Some(frames.len() - 1),
+                None => None,
+            };
+            if let Some(to) = target.filter(|&to| to != frame) {
+                state.last_press = None;
+                if state.run(Command::MoveFrame {
+                    animation,
+                    from: frame,
+                    to,
+                }) {
+                    state.selected_frame = Some(to);
+                }
+            }
+        }
+    }
+}
+
+/// The loop/once toggle of the row at `y`.
+fn mode_rect(y: f32) -> Rectangle {
+    Rectangle::new(AREA_X + 6.0, y + 4.0 + SMALL, MODE_W, TINY + 2.0)
+}
+
+/// Runs the commands the raygui controls produced during [`draw`], and
+/// picks up a mouse selection made in the file list.
 pub(super) fn after_draw(state: &mut State) {
-    state.sync_selection();
+    for command in std::mem::take(&mut state.pending) {
+        state.run(command);
+    }
+    if state.drag.is_none() {
+        state.sync_selection();
+    }
 }
 
 pub(super) fn draw(
@@ -425,23 +772,144 @@ pub(super) fn draw(
                 theme::DANGER,
             );
             text(d, &reason, AREA_X, BAND_Y + 26.0, theme::DANGER);
+            text(
+                d,
+                "The editor won't change it, so your code stays as written.",
+                AREA_X,
+                BAND_Y + 52.0,
+                theme::TEXT_DIM,
+            );
         }
         Some(Ok(_)) => {
             draw_band(d, font, state, texture);
+            draw_actions(d, font, state);
             draw_rows(d, font, state, texture);
         }
     }
     if state.opened.is_some() {
         draw_drawer(d, font, state, texture);
     }
+    draw_entry(d, state);
 
-    text(
-        d,
-        "PgUp/Dn file  up/down row  P play  Home restart  wheel zoom  shift+wheel scroll",
-        30.0,
-        HINT_Y,
-        theme::TEXT_MUTED,
+    for (i, hint) in [
+        "PgUp/Dn file  up/down row  P play  Home restart  wheel zoom  shift+wheel scroll  \
+         click/drag sheet cells: add frames",
+        "drag block edge: retime (shift: 1 ms)  drag block: move  double-click block: event  \
+         Del: delete frame  click loop/once: mode  ctrl+Z: undo",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.draw_text_ex(
+            font,
+            hint,
+            Vector2::new(30.0, HINT_Y + i as f32 * (TINY + 1.0)),
+            TINY,
+            0.0,
+            theme::TEXT_MUTED,
+        );
+    }
+}
+
+/// The whole-animation actions beside the transport: undo, reverse the
+/// selected animation, and set all its frames to N fps.
+fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
+        return;
+    };
+    let can_undo = doc.can_undo();
+    let has_row = !state.animations().is_empty();
+    let row = |i: f32| BAND_Y + i * (ACTION_H + 6.0);
+
+    let is_changed = doc.is_changed();
+    if !can_undo {
+        d.gui_disable();
+    }
+    if d.gui_button(Rectangle::new(ACTIONS_X, row(0.0), 70.0, ACTION_H), "Undo") {
+        state.pending.push(Command::Undo);
+    }
+    d.gui_enable();
+    if !is_changed {
+        d.gui_disable();
+    }
+    if d.gui_button(
+        Rectangle::new(ACTIONS_X + 78.0, row(0.0), ACTIONS_W - 78.0, ACTION_H),
+        "Revert",
+    ) {
+        state.pending.push(Command::Revert);
+    }
+    d.gui_enable();
+
+    if !has_row {
+        d.gui_disable();
+    }
+    if d.gui_button(
+        Rectangle::new(ACTIONS_X, row(1.0), ACTIONS_W, ACTION_H),
+        "Reverse",
+    ) {
+        state.pending.push(Command::Reverse {
+            animation: state.selected,
+        });
+    }
+    let y = row(2.0);
+    if d.gui_button(Rectangle::new(ACTIONS_X, y, ACTION_H, ACTION_H), "-") {
+        state.fps = state.fps.saturating_sub(1).max(1);
+    }
+    d.draw_text_ex(
+        font,
+        &format!("{} fps", state.fps),
+        Vector2::new(ACTIONS_X + ACTION_H + 6.0, y + (ACTION_H - SMALL) * 0.5),
+        SMALL,
+        0.0,
+        theme::TEXT,
     );
+    if d.gui_button(Rectangle::new(ACTIONS_X + 90.0, y, ACTION_H, ACTION_H), "+") {
+        state.fps = (state.fps + 1).min(MAX_FPS);
+    }
+    if d.gui_button(
+        Rectangle::new(ACTIONS_X + 122.0, y, ACTIONS_W - 122.0, ACTION_H),
+        "All",
+    ) {
+        state.pending.push(Command::SetFps {
+            animation: state.selected,
+            fps: state.fps,
+        });
+    }
+    d.gui_enable();
+}
+
+/// The animation-event text box over the block being edited. Enter sets
+/// the event (empty clears it); Escape or a click away cancels.
+fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
+    let Some(mut entry) = state.entry.take() else {
+        return;
+    };
+    let (animation, frame) = entry.key;
+    let row = animation.saturating_sub(state.first_row) as f32;
+    let x = state
+        .animations()
+        .get(animation)
+        .and_then(|n| {
+            state
+                .timeline
+                .blocks(&n.animation.frames)
+                .get(frame)
+                .copied()
+        })
+        .map_or(TIME_X, |b| TIME_X + b.x - state.timeline.scroll)
+        .clamp(TIME_X, AREA_R - 200.0);
+    let bounds = Rectangle::new(x, ROWS_Y + row * ROW_H + 4.0, 200.0, 30.0);
+    match entry.draw(d, bounds) {
+        None => state.entry = Some(entry),
+        Some(Entry::Cancel) => {}
+        Some(Entry::Commit(typed)) => {
+            state.pending.push(Command::SetEvent {
+                animation,
+                frame,
+                event: Some(typed),
+            });
+        }
+    }
 }
 
 /// The sprite `spr` from the sheet, fitted into `dest`.
@@ -483,7 +951,7 @@ fn draw_band(
 ) {
     let sprite_size = state.sheet.sprite_size;
     let t = state.clock;
-    let shown = ((TRANSPORT_X - AREA_X) / PREVIEW_W) as usize;
+    let shown = ((ACTIONS_X - AREA_X) / PREVIEW_W) as usize;
     for (i, named) in state.animations().iter().enumerate().take(shown) {
         let x = AREA_X + i as f32 * PREVIEW_W;
         let box_ = Rectangle::new(x, BAND_Y, PREVIEW_SPRITE, PREVIEW_SPRITE);
@@ -586,14 +1054,23 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             Mode::Loop => "loop",
             Mode::Once => "once",
         };
+        // The mode toggle: click to switch loop/once.
+        let chip = mode_rect(y);
+        d.draw_rectangle_rec(chip, theme::SURFACE);
+        d.draw_rectangle_lines_ex(chip, 1.0, theme::BORDER);
         d.draw_text_ex(
             font,
             mode,
-            Vector2::new(AREA_X + 6.0, y + 4.0 + SMALL),
+            Vector2::new(chip.x + 4.0, chip.y + 1.0),
             TINY,
             0.0,
             theme::TEXT_DIM,
         );
+        let selected_frame = if i == state.selected {
+            state.selected_frame
+        } else {
+            None
+        };
         let mut clip = d.begin_scissor_mode(TIME_X as i32, y as i32, TIME_W as i32, ROW_H as i32);
         draw_track(
             &mut clip,
@@ -604,6 +1081,7 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             texture,
             sprite_size,
             y,
+            selected_frame,
         );
     }
     if animations.is_empty() {
@@ -660,15 +1138,31 @@ fn draw_track<D: RaylibDraw>(
     texture: Option<&Texture2D>,
     sprite_size: i32,
     y: f32,
+    selected_frame: Option<usize>,
 ) {
     let origin = TIME_X - tl.scroll;
     let block_y = y + FLAG_H;
     let block_h = ROW_H - FLAG_H - 4.0;
     let showing = animation.frame_at(clock);
-    for (frame, block) in animation.frames.iter().zip(tl.blocks(&animation.frames)) {
+    for (i, (frame, block)) in animation
+        .frames
+        .iter()
+        .zip(tl.blocks(&animation.frames))
+        .enumerate()
+    {
         let r = Rectangle::new(origin + block.x, block_y, block.w - 1.0, block_h);
         let current = showing.is_some_and(|f| std::ptr::eq(f, frame));
-        d.draw_rectangle_rec(r, theme::SURFACE);
+        let fill = if selected_frame == Some(i) {
+            theme::SELECTION
+        } else {
+            theme::SURFACE
+        };
+        d.draw_rectangle_rec(r, fill);
+        // The grab handle on the right edge: drag it to retime.
+        d.draw_rectangle_rec(
+            Rectangle::new(r.x + r.width - 3.0, block_y, 3.0, block_h),
+            theme::BORDER,
+        );
         let border = if current {
             theme::ACCENT
         } else {

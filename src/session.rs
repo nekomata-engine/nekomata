@@ -950,6 +950,7 @@ fn parse_token_table(
     Ok(steps)
 }
 
+// pub(crate) so the pattern editor's tests can compile saved files in the engine.
 pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
     use std::collections::BTreeMap;
 

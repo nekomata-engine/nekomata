@@ -32,7 +32,7 @@ window. They read and write **patch files** under `patches/` and
 - **PICO-8's model doesn't map onto nekomata's.** pikutracker has a
   Song → Chain → Phrase arrangement, an instrument per step, effects and
   four fixed channels. A nekomata pattern has tracks with one patch
-  each, step strings, parameter locks and one BPM. An export would lose
+  each, step strings, step volumes and one BPM. An export would lose
   data in both directions, and it would push the engine to follow
   PICO-8's model.
 - **Desktop-only costs nothing here.** Authoring needs the developer's
@@ -45,7 +45,7 @@ window. They read and write **patch files** under `patches/` and
   does) and drives a pattern's clock itself while previewing.
 - The editors only write what `pattern.compile` and `synth.sfx` accept
   today. New pattern features (such as an arrangement of patterns,
-  effects, or more parameter locks) are added to the engine first, each
+  effects, or more per-step values) are added to the engine first, each
   with its own ADR, and the editors follow.
 - The UI research behind the widget design is in
   `docs/research/synth-editor-ui.md`.

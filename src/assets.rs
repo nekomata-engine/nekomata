@@ -347,7 +347,7 @@ fn sprite_sheet_size_warning(width: i32, height: i32) -> Option<String> {
 /// CPU-side pixel snapshot for `gfx.get_spr_px` reads. Both halves come
 /// from the same decode pass, so the CPU mirror is guaranteed to
 /// match what got uploaded.
-fn load_texture_and_pixels(
+pub(crate) fn load_texture_and_pixels(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
     bytes: &[u8],

@@ -773,9 +773,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.entry.is_some() {
         "type a value   enter: set   esc: cancel"
     } else if state.can_play {
-        "tab: bank  F1-F4: encoder  arrows: turn  L: lock  space: play  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename"
+        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn patch  ^R rename"
     } else {
-        "tab: bank  F1-F4: encoder  arrows: turn  L: lock  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename  (no audio)"
+        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn patch  ^R rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
     if state.can_play && state.renaming.is_none() && state.entry.is_none() {

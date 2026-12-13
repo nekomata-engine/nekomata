@@ -170,6 +170,10 @@ pub(crate) fn draw(
 pub(crate) struct TextEntry<K> {
     pub key: K,
     buf: String,
+    /// False until the double-click that opened the box is released. The
+    /// box sits beside the encoder, so raygui reads that press as a click
+    /// away and would close the box on the frame it opened.
+    armed: bool,
 }
 
 /// How a text box closed.
@@ -186,7 +190,11 @@ impl<K> TextEntry<K> {
     pub(crate) fn new(key: K, text: &str) -> Self {
         let mut buf = String::with_capacity(32);
         buf.push_str(text);
-        TextEntry { key, buf }
+        TextEntry {
+            key,
+            buf,
+            armed: false,
+        }
     }
 
     /// Draws the raygui text box in `bounds`; returns how it closed. The
@@ -195,13 +203,12 @@ impl<K> TextEntry<K> {
         if d.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
             return Some(Entry::Cancel);
         }
-        if !d.gui_text_box(bounds, &mut self.buf, true) {
-            return None;
+        let closed = d.gui_text_box(bounds, &mut self.buf, true);
+        if d.is_key_pressed(KeyboardKey::KEY_ENTER) {
+            return Some(Entry::Commit(self.buf.clone()));
         }
-        Some(if d.is_key_pressed(KeyboardKey::KEY_ENTER) {
-            Entry::Commit(self.buf.clone())
-        } else {
-            Entry::Cancel
-        })
+        let armed = self.armed;
+        self.armed |= !d.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
+        (closed && armed).then_some(Entry::Cancel)
     }
 }

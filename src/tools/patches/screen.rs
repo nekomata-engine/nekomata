@@ -21,7 +21,7 @@ pub(super) const SCREEN: Rectangle = Rectangle {
 };
 const WAVE_BOX: Rectangle = Rectangle {
     x: SCREEN.x + 16.0,
-    y: SCREEN.y + 40.0,
+    y: SCREEN.y + 52.0,
     width: 240.0,
     height: 90.0,
 };
@@ -118,7 +118,7 @@ pub(super) fn draw(
     outlined: Element,
     shown: Option<Field>,
 ) {
-    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 3) as f32;
+    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let patch = doc.patch();
     d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
     d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
@@ -147,7 +147,7 @@ pub(super) fn draw(
         d.draw_text_ex(
             font,
             &s,
-            Vector2::new(SCREEN.x + 20.0, SCREEN.y + 4.0),
+            Vector2::new(SCREEN.x + 20.0, SCREEN.y + 10.0),
             LARGE,
             0.0,
             field.color(),
@@ -278,7 +278,10 @@ fn draw_trace(d: &mut RaylibDrawHandle, r: Rectangle) {
     let points: Vec<Vector2> = (0..n)
         .map(|x| {
             let s = samples[x * samples.len() / n];
-            Vector2::new(r.x + x as f32, mid - s.clamp(-1.0, 1.0) * amp)
+            // Whole pixels, hit at their centres: a line exactly on a pixel
+            // edge flickers between two rows as near-silence wobbles it.
+            let y = (mid - s.clamp(-1.0, 1.0) * amp).round() + 0.5;
+            Vector2::new(r.x + x as f32 + 0.5, y)
         })
         .collect();
     d.draw_line_strip(&points, theme::TEXT_MUTED);

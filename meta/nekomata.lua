@@ -1148,6 +1148,49 @@ function anim.frame(a, t) end
 ---@return string[] events
 function anim.events(a, t0, t1) end
 
+---An animation player: plays one animation at a time from a set of
+---animations by name, on its own clock advanced by the `dt` you give
+---`update`. Keep it in `State`: it holds only plain fields and looks the
+---animation up by name on every call, so it survives live reload and a
+---re-saved animation file takes effect without F5.
+---@class Nekomata.AnimationPlayer
+---@field name string?  the animation playing, nil before the first `play`
+---@field t number  seconds since the animation started
+---@field speed number  clock multiplier (default 1); 0 freezes, 2 doubles
+local AnimationPlayer = {}
+
+---Returns an animation player for `set`, a table of animations by name,
+---usually an animation file: `anim.player(require("animations.hero"))`.
+---Nothing plays until the first `play`.
+---@param set table<string, Nekomata.Animation>
+---@return Nekomata.AnimationPlayer
+function anim.player(set) end
+
+---Plays animation `name` from `set`. Playing the animation already
+---playing does nothing unless `restart` is true; a new name or a restart
+---starts from its first frame, and the next `update` reports that
+---frame's animation event. Raises an error naming `name` and listing the
+---animations that exist if `set` has no such animation.
+---@param name string
+---@param restart? boolean
+function AnimationPlayer:play(name, restart) end
+
+---Advances the clock by `dt * speed` seconds and returns the animation
+---events crossed, in time order. Pass the game's `dt`, so slow-mo,
+---hitstop and the pause menu slow or stop the animation too.
+---@param dt number  seconds
+---@return string[] events
+function AnimationPlayer:update(dt) end
+
+---The sprite index showing now, or nil before the first `play`.
+---@return integer? spr
+function AnimationPlayer:spr() end
+
+---True once a `"once"` animation has reached its end (it then holds its
+---last frame). Always false for a `"loop"` animation.
+---@return boolean
+function AnimationPlayer:done() end
+
 ---Drop-in math/geometry helpers. Pure Lua, no engine state. Source
 ---lives in `runtime/util.lua` — read it for full implementations or
 ---fork it if you want different semantics.

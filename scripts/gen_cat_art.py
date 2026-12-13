@@ -14,6 +14,7 @@ Writes (dimensions/format/mode match what the engine and docs expect):
 - docs/images/org-avatar.png    500x500 RGB, GitHub organization avatar
                                 (uploaded by hand: GitHub has no API)
 - examples/sprites.png          32x16 RGBA, tiles 1-2 (happy/dazed cat)
+- examples/animation/sprites.png  the same sheet, for the animation example
 - examples/spr/sprites.png      tiles 1-2 (cat, robo-cat ship) patched
 - examples/pico8/sprites.png    in place; the rest of each sheet is kept
 
@@ -252,6 +253,7 @@ def main():
     outputs = {
         "assets/icon.png": icon(),
         "examples/sprites.png": example_sheet(),
+        "examples/animation/sprites.png": example_sheet(),
         "examples/spr/sprites.png": patch_sheet(ROOT / "examples/spr/sprites.png"),
         "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png"),
         "docs/images/card-logo.png": card_logo(),

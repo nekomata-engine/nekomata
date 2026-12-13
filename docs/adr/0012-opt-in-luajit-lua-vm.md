@@ -32,8 +32,8 @@ runs on `lua55`, which only gives up speed.
   `lua55`, which is what runs it on every target that has no LuaJIT
   build. Web never gets LuaJIT, since it has no wasm backend.
 - **LuaJIT targets in the first version:** Linux x64 and Windows x64.
-  macOS, Android and web run `luajit` games on `lua55`, and export prints
-  a one-line note saying so.
+  Every other platform (macOS, Linux ARM64, Android, web) runs `luajit`
+  games on `lua55`, and export prints a one-line note saying so.
 - **The standard library follows the declared `lua_vm`.** A `lua55` game
   sees plain Lua 5.5. A `luajit` game sees one portable environment on
   both VMs: `bit` and `table.unpack` are shimmed in, and `unpack`,

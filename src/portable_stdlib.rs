@@ -3,8 +3,8 @@
 //!
 //! A `lua55` game sees plain Lua 5.5 (or plain LuaJIT, when `nekomata-jit`
 //! runs it). A `luajit` game sees one portable environment on both VMs,
-//! so code that works natively also works where it runs on `lua55` (web,
-//! macOS, Android):
+//! so code that works natively also works where it runs on `lua55` (every
+//! platform except Linux x64 and Windows x64):
 //!
 //! - `bit` is LuaJIT's BitOp API: the native library on LuaJIT, a Rust
 //!   implementation with the same results on `lua55`.

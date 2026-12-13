@@ -544,8 +544,9 @@ Supported fields:
   hand the game to `nekomata-jit` (same arguments; live reload works as
   usual). The first time, `nekomata` downloads and verifies the `nekomata-jit`
   that matches its version, as `nekomata export` does with its templates, and
-  stops with an error if it can't. On every other platform (macOS, web, Android) a `luajit` game runs
-  on Lua 5.5, so it has to run unchanged on both VMs. Any other value is
+  stops with an error if it can't. On every other platform (macOS, Linux
+  ARM64, web, Android) a `luajit` game runs on Lua 5.5, so it has to run
+  unchanged on both VMs. Any other value is
   reported and the game runs on `"lua55"`. Optional. `_config()` is read
   once before the game starts to find `lua_vm`. If that read fails (a file
   doesn't load, or `_config()` raises an error), the game runs on `"lua55"`
@@ -604,7 +605,8 @@ config field on save; restart the session to pick up changes.
 
 A `luajit` game runs on LuaJIT where the platform has it and on Lua 5.5
 everywhere else, so it gets one standard library that's the same on both. Code
-that works on your desktop then also works on web, macOS and Android:
+that works on your desktop then also works on every platform except Linux x64
+and Windows x64:
 
 - `bit` is LuaJIT's [BitOp](https://bitop.luajit.org/api.html) library on both
   VMs: `bit.tobit`, `tohex`, `bnot`, `band`, `bor`, `bxor`, `lshift`,

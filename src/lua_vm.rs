@@ -9,7 +9,8 @@
 /// A Lua VM: `lua55` (the default) or `luajit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LuaVm {
-    /// Lua 5.5, the default and the only VM on web, macOS and Android.
+    /// Lua 5.5, the default and the only VM on every platform except
+    /// Linux x64 and Windows x64.
     #[default]
     Lua55,
     /// LuaJIT 2.1, opted into with `lua_vm = "luajit"`. Runs on LuaJIT

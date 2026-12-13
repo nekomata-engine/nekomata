@@ -2,7 +2,7 @@
 --
 -- `lua_vm = "luajit"` in _config() makes `nekomata run` / `nekomata dev`
 -- hand the game to the `nekomata-jit` next to them on Linux x64 and
--- Windows x64. Everywhere else (macOS, web, Android) the same file runs
+-- Windows x64. On every other platform the same file runs
 -- on lua55, so it sticks to syntax both VMs accept: no `//`, no bitwise
 -- operators, no `<const>`, no LuaJIT-only number literals.
 --

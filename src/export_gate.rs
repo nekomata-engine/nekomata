@@ -52,6 +52,23 @@ fn compile_on_lua55(_bundle: &Bundle) -> Result<()> {
     ))
 }
 
+/// The export targets that run a `luajit` game on `lua55`, for messages:
+/// every one without a LuaJIT build ([`Target::has_luajit`]).
+#[cfg(not(luajit))]
+fn lua55_targets() -> String {
+    let names: Vec<&str> = Target::ALL
+        .into_iter()
+        .chain([Target::Android])
+        .filter(|t| !t.has_luajit())
+        .map(Target::as_str)
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 #[cfg(not(luajit))]
 fn compile_on_lua55(bundle: &Bundle) -> Result<()> {
     use crate::assets::file_chunk_name;
@@ -62,8 +79,8 @@ fn compile_on_lua55(bundle: &Bundle) -> Result<()> {
     names.sort_unstable();
     let refuse = |e: &dyn std::fmt::Display| {
         Error::Cli(format!(
-            "this luajit game doesn't compile on Lua 5.5, which runs it on web, \
-             macOS and Android: {e}"
+            "this luajit game doesn't compile on Lua 5.5, which runs it on {}: {e}",
+            lua55_targets()
         ))
     };
     for name in names {
@@ -136,6 +153,16 @@ mod tests {
         ]);
         let err = check(&bundle, LuaVm::Luajit).unwrap_err().to_string();
         assert!(err.contains("world/tiles.lua:3:"), "{err}");
+    }
+
+    #[test]
+    fn the_refusal_names_every_target_that_runs_the_game_on_lua55() {
+        let bundle = game(&[("main.lua", "local x = 0b1\n")]);
+        let err = check(&bundle, LuaVm::Luajit).unwrap_err().to_string();
+        for target in ["web", "macos", "linux-aarch64", "android"] {
+            assert!(err.contains(target), "{target}: {err}");
+        }
+        assert!(!err.contains("windows"), "{err}");
     }
 
     #[test]

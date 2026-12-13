@@ -147,6 +147,25 @@ impl SheetView {
         sheet_w / self.sprite_size
     }
 
+    /// Whether `cell` lies on a `sheet_w`×`sheet_h` sheet.
+    pub fn fits(&self, cell: Cell, sheet_w: i32, sheet_h: i32) -> bool {
+        // Rows count the same way as columns, down the height.
+        let rows = self.cols(sheet_h);
+        cell.col >= 0 && cell.row >= 0 && cell.col < self.cols(sheet_w) && cell.row < rows
+    }
+
+    /// `sprites.png` was reloaded and is now `sheet_w`×`sheet_h`. Zoom
+    /// and pan stay; a drag that started on a cell the new sheet lacks
+    /// is dropped.
+    pub fn sheet_reloaded(&mut self, sheet_w: i32, sheet_h: i32) {
+        if self
+            .drag_start
+            .is_some_and(|c| !self.fits(c, sheet_w, sheet_h))
+        {
+            self.drag_start = None;
+        }
+    }
+
     /// The cell under `mouse`, or `None` off the sheet.
     pub fn cell_at(&self, mouse: Vector2, sheet_w: i32, sheet_h: i32) -> Option<Cell> {
         if self.sprite_size <= 0 || self.zoom <= 0.0 {

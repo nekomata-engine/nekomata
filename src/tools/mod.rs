@@ -19,12 +19,13 @@ mod pitch;
 mod restricted_loader;
 mod save_inspector;
 mod scope;
+mod sheet_reload;
 mod sheet_view;
 pub(super) mod theme;
 mod tilepicker;
 mod timeline;
 
-use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
+use crate::assets::{MusicLibrary, SfxLibrary};
 use crate::vfs::{FsBacked, VirtualFs};
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
@@ -156,7 +157,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         _ => MusicLibrary::empty(),
     };
 
-    let mut sprites = vfs.as_ref().map(|v| SpriteSheet::load(&mut rl, &thread, v));
+    let mut sprites = sheet_reload::LiveSheet::new();
     let font = crate::font::load_bundled(&mut rl, &thread);
 
     // Make raygui draw with monogram instead of raylib's built-in font.
@@ -223,10 +224,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // audio buffer, even when the jukebox tab isn't active.
         music_lib.update();
 
-        if let (Some(sheet), Some(v)) = (sprites.as_mut(), vfs.as_ref())
-            && sheet.reload_if_changed(&mut rl, &thread, v)
+        // Every tab that shows the sheet hears its new size, so a
+        // selection the new sheet lacks is dropped.
+        if let Some(v) = vfs.as_ref()
+            && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {
-            crate::msg::info!("tools reloaded sprites.png");
+            state.tilepicker.sheet_reloaded(w, h);
+            crate::msg::info!("tools loaded sprites.png ({w}x{h})");
         }
 
         if let Some(v) = vfs.as_ref() {
@@ -266,7 +270,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         state.master_volume.update(&rl, audio);
 
-        let tex = sprites.as_ref().and_then(|s| s.texture());
+        let tex = sprites.texture();
         match state.active {
             Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &sfx, &mut music_lib),
             Tool::TilePicker => {

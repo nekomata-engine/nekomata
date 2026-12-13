@@ -1320,12 +1320,18 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
     {
         let y = ROWS_Y + (i - state.first_row) as f32 * ROW_H;
         let row = Rectangle::new(AREA_X, y, AREA_R - AREA_X, ROW_H - 2.0);
-        let bg = if i == state.selected {
-            theme::SURFACE_HIGH
+        // The selected row stands out three ways: a raised fill, an accent
+        // bar down its left edge, and a bright name (others are dimmed).
+        let selected = i == state.selected;
+        let (bg, name_color) = if selected {
+            (theme::SURFACE_HIGH, theme::TEXT)
         } else {
-            theme::BG
+            (theme::BG, theme::TEXT_DIM)
         };
         d.draw_rectangle_rec(row, bg);
+        if selected {
+            d.draw_rectangle_rec(Rectangle::new(row.x, row.y, 3.0, row.height), theme::ACCENT);
+        }
         let name = fit(font, &named.name, LABEL_W - 10.0, SMALL);
         d.draw_text_ex(
             font,
@@ -1333,7 +1339,7 @@ fn draw_rows(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Opti
             Vector2::new(AREA_X + 6.0, y + 2.0),
             SMALL,
             0.0,
-            theme::TEXT,
+            name_color,
         );
         let mode = match named.animation.mode {
             Mode::Loop => "loop",

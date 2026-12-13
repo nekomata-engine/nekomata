@@ -189,6 +189,7 @@ impl PatternRegistry {
         }
     }
 
+    #[cfg(desktop)]
     fn seek(&mut self, handle: PatternHandle, step: usize) {
         let Some(clock) = self.clocks.get_mut(&handle.id()) else {
             return;
@@ -206,32 +207,39 @@ impl PatternRegistry {
         }
     }
 
+    /// The named track of a playing pattern.
+    #[cfg(desktop)]
+    fn track_mut(
+        &mut self,
+        handle: PatternHandle,
+        track: &str,
+    ) -> Option<&mut crate::pattern::Track> {
+        let clock = self.clocks.get_mut(&handle.id())?;
+        clock.pattern.tracks.iter_mut().find(|t| t.name == track)
+    }
+
+    #[cfg(desktop)]
     fn set_track_patch(
         &mut self,
         handle: PatternHandle,
         track: &str,
         patch: crate::audio_engine::PatchOpts,
     ) -> bool {
-        let Some(clock) = self.clocks.get_mut(&handle.id()) else {
-            return false;
-        };
-        let Some(t) = clock.pattern.tracks.iter_mut().find(|t| t.name == track) else {
+        let Some(t) = self.track_mut(handle, track) else {
             return false;
         };
         t.patch = patch;
         true
     }
 
+    #[cfg(desktop)]
     fn set_track_steps(
         &mut self,
         handle: PatternHandle,
         track: &str,
         steps: Vec<crate::pattern::Step>,
     ) -> bool {
-        let Some(clock) = self.clocks.get_mut(&handle.id()) else {
-            return false;
-        };
-        let Some(t) = clock.pattern.tracks.iter_mut().find(|t| t.name == track) else {
+        let Some(t) = self.track_mut(handle, track) else {
             return false;
         };
         t.steps = steps;

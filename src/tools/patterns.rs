@@ -1,6 +1,6 @@
-//! Patterns tab: the pattern editor (layout A, classic tracker). Lists the
+//! Patterns tab: the pattern editor (layout A, a pattern grid). Lists the
 //! project's pattern files (`patterns/*.lua`), opens the picked one as a
-//! [`Document`] and shows it on a tracker grid: a header row (the picker,
+//! [`Document`] and shows it on a pattern grid: a header row (the picker,
 //! the saved mark, the PLAY badge and the pattern's options as encoders),
 //! one column per track (notes and step volumes) under a header naming the
 //! track and its linked patch, and the Step panel for the cursor's step.
@@ -29,6 +29,7 @@
 mod geometry;
 mod knobs;
 mod patch_watch;
+mod playback;
 mod track_header;
 
 use super::audition;
@@ -38,14 +39,12 @@ use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, Selection, Step};
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
-use crate::audio_engine::{Bus, Event, PatchOpts, engine};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
 use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -63,7 +62,7 @@ const KNOB_Y: f32 = HEADER_Y + 30.0;
 const TRACK_HEADER_Y: f32 = HEADER_Y + 66.0;
 const TRACK_HEADER_H: f32 = 50.0;
 
-/// The tracker grid: a row-number gutter, then 112px per track.
+/// The pattern grid: a row-number gutter, then 112px per track.
 const GRID: Grid = Grid {
     origin: Vector2 {
         x: PANEL_X + 10.0,
@@ -137,6 +136,8 @@ pub(super) struct State {
     /// Where a selection started (Shift+arrows, Shift-click or a drag):
     /// the selection runs from here to the cursor.
     anchor: Option<(usize, usize)>,
+    /// Whether a mouse drag over the grid is selecting cells.
+    dragging: bool,
     /// The steps `Ctrl+C` copied.
     clip: Option<pattern_doc::Clip>,
     /// The rows `Ctrl+Space` loops, while that preview plays.
@@ -187,6 +188,18 @@ enum Naming {
     Track(usize),
 }
 
+impl Naming {
+    /// Whether the name box takes typed character `c`: a pattern name is a
+    /// file name (letters, digits, `_` and `-`), a track name lowercase
+    /// letters, digits and `_`.
+    fn takes(self, c: char) -> bool {
+        match self {
+            Naming::Pattern => c.is_ascii_alphanumeric() || c == '_' || c == '-',
+            Naming::Track(_) => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
+        }
+    }
+}
+
 /// What the patch menu picks a patch for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Menu {
@@ -210,6 +223,7 @@ impl State {
             opened: None,
             cursor: (0, 0),
             anchor: None,
+            dragging: false,
             clip: None,
             loop_rows: None,
             editing: false,
@@ -245,8 +259,19 @@ impl State {
     }
 
     /// Runs `command` on the open document and writes the file once no
-    /// gesture is open and the pattern differs from it.
+    /// gesture is open and the pattern differs from it. A playing preview
+    /// hears the change from its next step.
     fn run(&mut self, command: Command) {
+        let Some(before) = self.pattern().cloned() else {
+            return;
+        };
+        self.apply_command(command);
+        if self.playing.is_some() && self.pattern() != Some(&before) {
+            self.edited(&before);
+        }
+    }
+
+    fn apply_command(&mut self, command: Command) {
         let Some(opened) = self.opened.as_mut() else {
             return;
         };
@@ -275,8 +300,10 @@ impl State {
         self.opened.as_ref().and_then(|o| o.saved_at)
     }
 
-    /// Applies an editing key. Outside edit mode only `Esc` does anything,
-    /// so play mode never changes the file.
+    /// Applies an editing key. Outside edit mode only `Esc`, copy and undo
+    /// do anything: the piano and the editing keys never write in play
+    /// mode, but the encoders and track management do, so undo takes them
+    /// back there too.
     fn press(&mut self, key: Key) {
         let step = match key {
             Key::ToggleEdit => {
@@ -284,8 +311,8 @@ impl State {
                 return;
             }
             Key::Copy => return self.copy(),
-            _ if !self.editing => return,
             Key::Undo => return self.run(Command::Undo),
+            _ if !self.editing => return,
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Rest if self.selection().is_some() => {
@@ -400,6 +427,27 @@ impl State {
         self.clamp_cursor();
     }
 
+    /// A mouse press on grid cell `cell`: moves the cursor there (Shift
+    /// extends the selection) and starts a drag.
+    fn press_cell(&mut self, cell: (usize, usize), extend: bool) {
+        if cell != self.cursor || !extend {
+            self.move_cursor(cell, extend);
+        }
+        self.dragging = true;
+    }
+
+    /// The mouse dragged to `cell` with the button held: the selection
+    /// runs from the pressed cell (or the Shift-click's anchor) to it.
+    fn drag_to(&mut self, cell: (usize, usize)) {
+        if self.dragging && cell != self.cursor {
+            self.move_cursor(cell, true);
+        }
+    }
+
+    fn release_drag(&mut self) {
+        self.dragging = false;
+    }
+
     /// Copies the selection, or the cursor's step.
     fn copy(&mut self) {
         let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
@@ -459,12 +507,10 @@ impl State {
     }
 
     /// The cursor note's step volume, or its patch's volume when it has
-    /// none (what it plays at). `None` outside edit mode and on a rest, a
-    /// tie or past the track's end: they have no step volume to set.
+    /// none (what it plays at). `None` on a read-only file and on a rest,
+    /// a tie or past the track's end: they have no step volume to set.
+    /// Like the header's encoders, it works in play mode too.
     fn cursor_volume(&self) -> Option<f32> {
-        if !self.editing {
-            return None;
-        }
         let (track, row) = self.cursor;
         let track = self.pattern()?.tracks.get(track)?;
         match track.steps.get(row)? {
@@ -623,6 +669,7 @@ impl State {
         if other_file {
             self.stop();
             self.anchor = None;
+            self.dragging = false;
             self.cursor = (0, 0);
             self.first_row = 0;
             self.clear_mutes();
@@ -647,98 +694,6 @@ impl State {
         let track = track.min(tracks.saturating_sub(1));
         self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
         self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
-    }
-
-    /// Starts the preview from row `from`, replacing one already playing.
-    fn play(&mut self, from: usize) -> Option<String> {
-        self.stop();
-        if !self.can_play {
-            return Some("no audio device".into());
-        }
-        let Some(opened) = &self.opened else {
-            return Some("pick a pattern first".into());
-        };
-        let pattern = match &opened.doc {
-            Ok(doc) => doc.pattern(),
-            Err(_) => return Some("read-only pattern: see the reason".into()),
-        };
-        let Some(patches_dir) = &self.patches_dir else {
-            return Some("no project".into());
-        };
-        match compile_preview(pattern, patches_dir) {
-            Ok(compiled) => {
-                let handle = crate::pattern_registry::compile_and_add(compiled);
-                crate::pattern_registry::seek(handle, from);
-                crate::pattern_registry::play(handle);
-                self.playing = Some(handle);
-                self.apply_mutes();
-                None
-            }
-            Err(msg) => Some(msg),
-        }
-    }
-
-    /// Loops the selected rows (or the cursor's row) in the preview,
-    /// replacing one already playing.
-    fn play_loop(&mut self) -> Option<String> {
-        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
-        let rows = (selection.first_row, selection.last_row);
-        let looped = self.pattern().map(|p| loop_rows(p, rows.0, rows.1));
-        let msg = self.play_pattern(looped.as_ref(), 0);
-        if self.playing.is_some() {
-            self.loop_rows = Some(rows);
-            self.apply_mutes();
-        }
-        msg
-    }
-
-    /// Plays `pattern` (the open one, or a loop cut from it) from row
-    /// `from`.
-    fn play_pattern(&mut self, pattern: Option<&Pattern>, from: usize) -> Option<String> {
-        self.stop();
-        if !self.can_play {
-            return Some("no audio device".into());
-        }
-        let Some(pattern) = pattern else {
-            return Some("pick a pattern first".into());
-        };
-        let Some(patches_dir) = &self.patches_dir else {
-            return Some("no project".into());
-        };
-        match compile_preview(pattern, patches_dir) {
-            Ok(compiled) => {
-                let handle = crate::pattern_registry::compile_and_add(compiled);
-                crate::pattern_registry::seek(handle, from);
-                crate::pattern_registry::play(handle);
-                self.playing = Some(handle);
-                None
-            }
-            Err(msg) => Some(msg),
-        }
-    }
-
-    /// Stops the preview and releases its voices.
-    fn stop(&mut self) {
-        self.loop_rows = None;
-        if let Some(p) = self.playing.take() {
-            crate::pattern_registry::stop(p);
-            engine().post(Event::StopOwner { owner: p.id() });
-        }
-    }
-
-    /// The grid row playing in each track, while the preview plays.
-    fn playhead(&self, track_len: usize, looping: bool) -> Option<usize> {
-        let p = self.playing.as_ref()?;
-        let step = crate::pattern_registry::current_step(*p);
-        if let Some((first, last)) = self.loop_rows {
-            let row = first + step % (last - first + 1);
-            return (row < track_len).then_some(row);
-        }
-        if looping {
-            Some(step % track_len.max(1))
-        } else {
-            (step < track_len).then_some(step)
-        }
     }
 }
 
@@ -951,27 +906,6 @@ impl State {
         self.muted = [false; pattern_doc::MAX_TRACKS];
         self.soloed = [false; pattern_doc::MAX_TRACKS];
     }
-
-    /// Silences the tracks that aren't audible in the playing preview (and
-    /// gives the others their steps back).
-    fn apply_mutes(&self) {
-        let (Some(handle), Some(pattern)) = (self.playing, self.pattern()) else {
-            return;
-        };
-        // The preview plays the whole pattern, or a loop cut from it.
-        let looped = self
-            .loop_rows
-            .map(|(first, last)| loop_rows(pattern, first, last));
-        let pattern = looped.as_ref().unwrap_or(pattern);
-        for (i, track) in pattern.tracks.iter().enumerate() {
-            let steps = if self.audible(i) {
-                track.engine_steps()
-            } else {
-                vec![crate::pattern::Step::Rest; track.steps.len()]
-            };
-            crate::pattern_registry::set_track_steps(handle, &track.name, steps);
-        }
-    }
 }
 
 /// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
@@ -983,53 +917,8 @@ fn file_names(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The pattern `Ctrl+Space` loops: rows `first..=last` of every track,
-/// looping. A track that ends inside the rows rests through the rest.
-fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern {
-    let mut looped = pattern.clone();
-    looped.looping = true;
-    for track in &mut looped.tracks {
-        track.steps = (first..=last)
-            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
-            .collect();
-    }
-    looped
-}
-
 fn track_lens(pattern: &Pattern) -> Vec<usize> {
     pattern.tracks.iter().map(|t| t.steps.len()).collect()
-}
-
-/// The engine pattern the preview plays: `pattern` with each track's
-/// linked patch read from `patches_dir`, on the music bus. A link to a
-/// patch that's missing or read-only is the reason it can't play.
-fn compile_preview(
-    pattern: &Pattern,
-    patches_dir: &Path,
-) -> Result<crate::pattern::Pattern, String> {
-    if pattern.tracks.is_empty() {
-        return Err("the pattern has no tracks yet".into());
-    }
-    let mut steps = BTreeMap::new();
-    let mut patches: BTreeMap<String, PatchOpts> = BTreeMap::new();
-    for track in &pattern.tracks {
-        let path = patches_dir.join(format!("{}.lua", track.patch));
-        let text = std::fs::read_to_string(&path)
-            .map_err(|_| format!("can't play: patch `{}` is missing", track.patch))?;
-        let patch = patch_doc::load(&text)
-            .map_err(|r| format!("can't play: patch `{}` is read-only: {r}", track.patch))?;
-        patches.insert(track.name.clone(), patch.to_opts());
-        steps.insert(track.name.clone(), track.engine_steps());
-    }
-    crate::pattern::compile_multi_track_pattern_with_steps(
-        &steps,
-        pattern.bpm,
-        pattern.steps_per_beat,
-        &patches,
-        pattern.looping,
-        Bus::Music,
-    )
-    .map_err(|e| format!("can't play: {e}"))
 }
 
 /// A note as the grid shows it: three characters, a natural with a dash
@@ -1159,9 +1048,22 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     toast.or_else(|| state.toast.take())
 }
 
-/// The centre of header knob `i`.
+/// How far right of a header knob's centre its label and value start.
+const KNOB_LABEL_DX: f32 = 26.0;
+/// Room between a header knob's label and the next knob.
+const KNOB_GAP: f32 = 16.0;
+
+/// The centre of header knob `i` (`Knob::HEADER.len()` is the loop
+/// toggle's slot). Each knob leaves room for its label, or its widest
+/// value (`240.5`), before the next one: Monogram's glyphs are half the
+/// text size wide.
 fn knob_center(i: usize) -> Vector2 {
-    Vector2::new(PANEL_X + 450.0 + i as f32 * 150.0, KNOB_Y)
+    let width = |chars: usize| chars as f32 * SMALL / 2.0;
+    let x = Knob::HEADER.iter().take(i).fold(PANEL_X + 450.0, |x, k| {
+        let room = width(k.label().len()).max(width("240.5".len()));
+        x + KNOB_LABEL_DX + room + KNOB_GAP + KNOB_RADIUS
+    });
+    Vector2::new(x, KNOB_Y)
 }
 
 /// The loop toggle, right of the header knobs.
@@ -1189,9 +1091,9 @@ fn knob_input(rl: &RaylibHandle, state: &mut State) {
     }
 }
 
-/// The piano (audition, and a note in edit mode), `<` / `>` for its
-/// octave, `Backspace` for a rest and the backtick for a tie. Ctrl leaves
-/// the keys to shortcuts (Ctrl+Z).
+/// The piano (audition, and a note in edit mode), `[` / `]` for its
+/// octave (as in the patch editor), `Backspace` for a rest and the
+/// backtick for a tie. Ctrl leaves the keys to shortcuts (Ctrl+Z).
 fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
         let held = rl.is_key_down(key);
@@ -1203,10 +1105,10 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     if ctrl {
         return None;
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_COMMA) {
+    if rl.is_key_pressed(piano::OCTAVE_DOWN) {
         state.piano.shift(-1);
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_PERIOD) {
+    if rl.is_key_pressed(piano::OCTAVE_UP) {
         state.piano.shift(1);
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
@@ -1345,7 +1247,7 @@ fn menu_input(rl: &RaylibHandle, state: &mut State) {
 fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     let (target, typed) = state.naming.as_mut()?;
     while let Some(c) = rl.get_char_pressed() {
-        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+        if target.takes(c) {
             typed.push(c);
         }
     }
@@ -1383,7 +1285,8 @@ fn saved_mark(secs: u64) -> String {
 }
 
 /// Arrows move the cursor a step or a track; a click on a cell puts it
-/// there. With Shift, either extends the selection.
+/// there. With Shift, either extends the selection; a drag selects from
+/// the pressed cell to the one under the mouse.
 fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let Some(lens) = state.pattern().map(track_lens) else {
         return;
@@ -1404,11 +1307,16 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     } else if (tracks, rows) != (0, 0) {
         state.step_cursor(tracks, rows, shift);
     }
+    let mouse = rl.get_mouse_position();
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
-        && cell != state.cursor
+        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &lens)
     {
-        state.move_cursor(cell, shift);
+        state.press_cell(cell, shift);
+    } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
+        let rows = lens.iter().copied().max().unwrap_or(0);
+        state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
+    } else {
+        state.release_drag();
     }
     // The wheel scrolls the grid; over the header it turns the knobs.
     let wheel = rl.get_mouse_wheel_move();
@@ -1512,9 +1420,11 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+i: interp  ctrl+z: undo"
         }
         (false, true) => {
-            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection"
+            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection   ctrl+z: undo"
         }
-        (false, false) => "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   (no audio)",
+        (false, false) => {
+            "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   ctrl+z: undo   (no audio)"
+        }
     };
     let hint = if state.naming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -1660,6 +1570,7 @@ fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
         "F1-F8: track",
         "shift+F: mute  ctrl+F: solo",
         "ctrl+n: new  ctrl+r: rename",
+        "[ ]: piano octave",
     ];
     let mut y = HINT_Y - 18.0 - 26.0 * lines.len() as f32;
     for line in lines {
@@ -1729,7 +1640,7 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         let n = knob.scale().to_n(value);
         let selected = state.knobs.dragging() == Some(knob);
         encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
-        let kx = center.x + 26.0;
+        let kx = center.x + KNOB_LABEL_DX;
         text(d, font, knob.label(), kx, KNOB_Y - 24.0, theme::TEXT_MUTED);
         text(d, font, &knob.format(value), kx, KNOB_Y - 2.0, theme::TEXT);
     }
@@ -1906,7 +1817,7 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         Some(Step::Tie) => ("tie".to_string(), None),
         None => ("-".to_string(), None),
     };
-    // The encoder turns in edit mode over a note; it shows what the note
+    // The encoder turns over a note, in play mode too; it shows what the note
     // plays at (its patch's volume until it gets a step volume).
     let turning = state.knob_value(Knob::StepVolume);
     let shown = turning.or(volume).unwrap_or(0.0);
@@ -1947,7 +1858,9 @@ fn clip(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::playback::{compile_preview, loop_rows};
     use super::*;
+    use crate::audio_engine::Bus;
 
     /// A throwaway folder, removed on drop even when the test fails.
     struct TempDir(PathBuf);
@@ -2094,6 +2007,61 @@ mod tests {
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
+    }
+
+    #[test]
+    fn undo_works_in_play_mode_too() {
+        let (dir, mut state) = opened("undo-play", PATTERN);
+        state.type_knob(Knob::Bpm, "90");
+        state.toggle_loop();
+        assert!(!state.editing);
+        state.press(Key::Undo);
+        assert!(state.pattern().unwrap().looping, "the loop toggle undone");
+        state.press(Key::Undo);
+        assert_eq!(state.pattern().unwrap().bpm, 100.0);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            pattern_doc::load(PATTERN).unwrap()
+        );
+        // The piano still never writes in play mode.
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0),
+            pattern_doc::load(PATTERN).unwrap().tracks[0].steps
+        );
+    }
+
+    #[test]
+    fn header_knob_labels_end_before_the_next_knob_and_all_fit_the_canvas() {
+        // Monogram is monospaced: a glyph is half its size wide.
+        let width = |s: &str| s.len() as f32 * SMALL / 2.0;
+        let slots = Knob::HEADER.len();
+        for i in 0..slots {
+            let knob = Knob::HEADER[i];
+            let widest = width(knob.label()).max(width("240.5"));
+            let label_end = knob_center(i).x + KNOB_LABEL_DX + widest;
+            let next_left = if i + 1 < slots {
+                knob_center(i + 1).x - KNOB_RADIUS
+            } else {
+                loop_rect().x
+            };
+            assert!(
+                label_end < next_left,
+                "{} runs into the next knob",
+                knob.label()
+            );
+        }
+        let r = loop_rect();
+        assert!(r.x + r.width <= PANEL_X + PANEL_W);
+    }
+
+    #[test]
+    fn a_track_name_box_takes_only_what_a_track_name_can_hold() {
+        let typed = |naming, s: &str| -> String {
+            s.chars().filter(|&c| Naming::takes(naming, c)).collect()
+        };
+        assert_eq!(typed(Naming::Track(0), "Bass-2_x 9"), "ass2_x9");
+        assert_eq!(typed(Naming::Pattern, "Bass-2_x 9"), "Bass-2_x9");
     }
 
     #[test]
@@ -2337,6 +2305,25 @@ mod tests {
         state.move_cursor((0, 2), false);
         assert_eq!(state.selection(), None);
         assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn a_mouse_drag_selects_from_the_pressed_cell_to_the_cell_under_the_mouse() {
+        let (_dir, mut state) = opened("drag", PATTERN);
+        state.press_cell((1, 0), false);
+        assert_eq!(state.selection(), None, "a click alone selects nothing");
+        state.drag_to((0, 2));
+        assert_eq!(state.cursor, (0, 2));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((1, 0), (0, 2)))
+        );
+        state.release_drag();
+        state.drag_to((0, 3));
+        assert_eq!(state.cursor, (0, 2), "the drag ended at the release");
+        // A new press drops the selection.
+        state.press_cell((0, 1), false);
+        assert_eq!(state.selection(), None);
     }
 
     #[test]
@@ -2726,6 +2713,77 @@ mod tests {
     }
 
     #[test]
+    fn edits_reach_the_playing_preview_and_muted_tracks_stay_silent() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("live-edit");
+        let mut state = State::new(Some(&dir.0), true);
+        let lead_steps = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            compiled.tracks[0].steps.clone()
+        };
+        assert_eq!(state.play(0), None);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::Rest);
+        state.press(Key::Undo);
+        assert_eq!(
+            lead_steps(&state),
+            state.pattern().unwrap().tracks[0].engine_steps(),
+            "undo is heard too"
+        );
+
+        // A muted track takes the edit but stays silent.
+        state.toggle_mute(0);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[1], Step::Tie);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest; 4]);
+
+        // A loop plays its own rows of the edited pattern.
+        state.toggle_mute(0);
+        state.move_cursor((0, 2), false);
+        assert_eq!(state.play_loop(), None);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_note_written_on_a_rest_while_playing_sounds_on_its_next_pass() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::pattern_registry::stop_all();
+        let dir = song_project("live-note");
+        let mut state = State::new(Some(&dir.0), true);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Rest);
+        assert_eq!(state.play(0), None);
+        let id = state.playing.unwrap().id();
+        let notes = |dt| {
+            let ons = crate::pattern_registry::advance(dt).note_ons;
+            ons.iter().filter(|(owner, _, _)| *owner == id).count()
+        };
+        // 120 bpm, 4 steps a beat: a step is 0.125s.
+        assert_eq!(notes(0.01), 1, "row 0 plays");
+        state.move_cursor((0, 1), false);
+        state.press(Key::Piano(62));
+        assert_eq!(
+            notes(0.125),
+            1,
+            "row 1, a rest until now, plays the new note"
+        );
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
     fn a_patch_renamed_in_the_patch_editor_relinks_the_open_pattern_and_keeps_its_undo() {
         let (dir, mut state) = two_patch_project("patch-renamed");
         state.press(Key::ToggleEdit);
@@ -2787,8 +2845,6 @@ mod tests {
     #[test]
     fn the_step_volume_encoder_sets_the_cursor_notes_volume() {
         let (dir, mut state) = opened("step-vol", RAMP);
-        // Play mode leaves it alone.
-        assert_eq!(state.knob_value(Knob::StepVolume), None);
         state.press(Key::ToggleEdit);
         // A note without one starts from its patch's volume.
         assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
@@ -2805,6 +2861,25 @@ mod tests {
         state.press(Key::Undo);
         assert_eq!(volume(&state, 0), Some(0.5));
         assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn the_step_volume_encoder_works_in_play_mode_too() {
+        let (dir, mut state) = opened("step-vol-play", RAMP);
+        assert!(!state.editing);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(volume(&state, 0), Some(0.4));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.4 }"#));
+    }
+
+    #[test]
+    fn a_read_only_file_has_no_step_volume_encoder() {
+        let text = RAMP.replace("opts = {", "opts = { tempo = 1,");
+        let (dir, mut state) = opened("step-vol-read-only", &text);
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(on_disk(&dir), text);
     }
 
     #[test]

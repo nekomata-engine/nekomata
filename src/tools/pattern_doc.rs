@@ -431,13 +431,7 @@ const TOKENS_PER_LINE: usize = 4;
 /// A track name as a table key: bare when it's a Lua name, else
 /// `["..."]`.
 fn key(name: &str) -> String {
-    let mut chars = name.chars();
-    let lua_name = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !restricted_loader::KEYWORDS.contains(&name);
-    if lua_name {
+    if restricted_loader::is_lua_name(name) {
         name.to_string()
     } else {
         format!("[{}]", lua_string(name))
@@ -507,14 +501,13 @@ pub(crate) fn save(pattern: &Pattern) -> String {
 /// [`Command::Begin`] and [`Command::End`]; any other command is a gesture
 /// on its own. Undo takes back one gesture.
 ///
-/// Edits (notes, insert and delete, step volume, tracks, options, patch
-/// links) join this enum as variants, applied by [`apply`].
+/// Edits (notes, insert and delete, step volume, tracks, options) are
+/// applied by [`apply`]; [`Command::RewritePatchLink`] follows a patch rename.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (a key or mouse press).
     Begin,
     /// The gesture ends (the release).
-    #[allow(dead_code)] // sent by the editing gestures to come
     End,
     /// Takes back the last gesture.
     Undo,
@@ -597,13 +590,7 @@ pub(crate) fn new_pattern() -> Pattern {
 /// Why `name` can't be the name of track `track`, or `None` when it can.
 /// A track name is a lowercase Lua name no other track has.
 pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) -> Option<String> {
-    let mut chars = name.chars();
-    let lua_name = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && !restricted_loader::KEYWORDS.contains(&name);
-    if !lua_name {
+    if !restricted_loader::is_lua_name(name) || name.chars().any(|c| c.is_ascii_uppercase()) {
         return Some(format!(
             "\"{name}\" isn't a track name: use lowercase letters, digits and _"
         ));
@@ -616,15 +603,27 @@ pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) ->
     taken.then(|| format!("a track named {name} already exists"))
 }
 
-/// The name a new track on `patch` gets: the patch's name, or the first
-/// free `<patch>_2`, `<patch>_3`...
+/// The name a new track on `patch` gets: the patch's name made a track
+/// name (lowercase, other characters `_`, and a leading `_` before a digit
+/// or a keyword: `Bass-2` is `bass_2`), or the first free `<name>_2`,
+/// `<name>_3`...
 fn new_track_name(pattern: &Pattern, patch: &str) -> String {
+    let mut base: String = patch
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9') => c,
+            _ => '_',
+        })
+        .collect();
+    if !restricted_loader::is_lua_name(&base) {
+        base.insert(0, '_');
+    }
     let taken = |name: &str| pattern.tracks.iter().any(|t| t.name == name);
-    if !taken(patch) {
-        return patch.to_string();
+    if !taken(&base) {
+        return base;
     }
     (2..)
-        .map(|n| format!("{patch}_{n}"))
+        .map(|n| format!("{base}_{n}"))
         .find(|name| !taken(name))
         .expect("a free name")
 }
@@ -1789,6 +1788,30 @@ return {{
         assert_eq!(names(&text), ["lead", "bass", "bass_2", "bass_3"]);
         let pattern = load(&text).unwrap();
         assert!(pattern.tracks[1..].iter().all(|t| t.patch == "bass"));
+    }
+
+    #[test]
+    fn a_new_tracks_name_is_a_valid_track_name_even_when_its_patch_name_isnt() {
+        let names = |commands: &[Command]| -> Vec<String> {
+            let text = edit(STRINGS_FILE, commands);
+            let pattern = load(&text).unwrap();
+            for (i, t) in pattern.tracks.iter().enumerate() {
+                assert_eq!(track_name_problem(&pattern, i, &t.name), None, "{}", t.name);
+            }
+            pattern.tracks[2..].iter().map(|t| t.name.clone()).collect()
+        };
+        assert_eq!(
+            names(&[
+                add_track("bass-2"),
+                add_track("bass-2"),
+                add_track("bass-2")
+            ]),
+            ["bass_2", "bass_2_2", "bass_2_3"]
+        );
+        assert_eq!(
+            names(&[add_track("Pad"), add_track("2nd"), add_track("end")]),
+            ["pad", "_2nd", "_end"]
+        );
     }
 
     #[test]

@@ -9,8 +9,12 @@
 --   btn1 (J / pad-A) spawn a batch  (held)
 --   btn2 (K / pad-B) remove a batch (held)
 --   btn3 (L / pad-Y) switch between plain and batched drawing
---   ` (backtick)     debug overlay: cat count and smoothed frame time
---                    (dev mode only: `just example catmark`)
+--   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
+--                    time (dev mode only: `just example catmark`)
+--
+-- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
+-- and `just catmark luajit` on nekomata-jit: release builds with the
+-- verbose per-second frame stats described below.
 --
 -- Baseline, 2026-12-08, release builds, 60 Hz budget (16.7 ms), with
 -- the generated per-binding argument validators (#60).
@@ -184,6 +188,7 @@ function _update(dt)
     b.y = y
   end
 
+  neko.debug.set("lua", _VERSION)
   neko.debug.set("cats", State.count)
   neko.debug.set("frame ms", string.format("%.1f", State.frame_ms))
 end

@@ -233,6 +233,16 @@ install:
 example name: build-jit
     cargo run -- dev examples/{{ name }}
 
+# Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
+catmark vm="lua55":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ vm }}" in
+      lua55) NEKOMATA_VERBOSE=1 cargo run --release -- run examples/catmark.lua ;;
+      luajit) NEKOMATA_VERBOSE=1 cargo run --release --no-default-features --features luajit --bin nekomata-jit -- run examples/catmark.lua ;;
+      *) echo "[nekomata] vm must be lua55 or luajit, got {{ vm }}" >&2; exit 1 ;;
+    esac
+
 examples:
     just example hello_nekomata
     just example shapes

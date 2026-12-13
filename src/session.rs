@@ -5200,6 +5200,33 @@ mod tests {
         assert!(count > 0, "_init spawns the first batch of cats");
     }
 
+    /// The luajit example lists the portable standard library as on-screen
+    /// checks (examples/luajit/checks.lua); every one has to pass on
+    /// whichever Lua VM this build links, in dev, where live reload counts.
+    #[test]
+    fn the_luajit_example_passes_its_checks_on_this_lua_vm() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/luajit/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        assert_eq!(game.config.lua_vm, LuaVm::Luajit);
+        let failed: Vec<String> = game
+            .lua
+            .load(
+                "local failed = {}
+                 for _, c in ipairs(Checks) do
+                   if not c[2] then failed[#failed + 1] = c[1] end
+                 end
+                 return failed",
+            )
+            .eval()
+            .unwrap();
+        assert!(failed.is_empty(), "failing checks: {failed:?}");
+        let reloads: i64 = game.lua.load("return Reloads").eval().unwrap();
+        assert_eq!(reloads, 0, "a fresh VM has not reloaded yet");
+    }
+
     #[test]
     fn build_game_records_script_errors_instead_of_failing() {
         let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);

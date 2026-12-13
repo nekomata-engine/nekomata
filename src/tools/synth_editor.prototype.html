@@ -1,0 +1,558 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway. Not part of the engine; never bundled or shipped.
+  Question: what should the Patch editor tab look like? (issue #165)
+  Three structurally different Patch editor layouts in a mock 1280x720 tools
+  window, switchable via ?variant=A|B|C and the floating bar (Alt+←/→).
+  Audio is a JS port of src/synth.rs + src/modulator.rs + the voice in
+  src/audio_engine.rs (oscillators, AHD/ADSR/DRUM envelope, pitch slide, tanh).
+  Open: double-click the file, or `xdg-open src/tools/synth_editor.prototype.html`.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patch Editor Prototype</title>
+<style>
+:root {
+  --bg: #1e1e1e; --surface: #2a2a2a; --surface-high: #333; --border: #444;
+  --text: #d4d4d4; --dim: #bcbcbc; --muted: #9c9c9c; --danger: #e06c6c;
+  --accent: #569cd6; --selection: #e0c060;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #111; color: var(--text);
+  font: 14px/1.3 ui-monospace, "JetBrains Mono", Menlo, monospace; overflow: hidden; }
+#stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px;
+  transform-origin: center; background: var(--bg); }
+.tabs { position: absolute; left: 20px; top: 14px; right: 20px; height: 40px; display: flex; gap: 6px; }
+.tabs div { padding: 10px 16px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+.tabs div.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.panel { position: absolute; left: 20px; top: 70px; width: 1240px; height: 630px;
+  background: var(--surface); border: 1px solid var(--border); }
+.hint { position: absolute; left: 12px; bottom: 6px; color: var(--muted); font-size: 12px; }
+button { font: inherit; color: var(--text); background: var(--surface-high); border: 1px solid var(--border);
+  padding: 6px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.knob { display: inline-flex; flex-direction: column; align-items: center; user-select: none; cursor: ns-resize; position: relative; }
+.knob.disabled { opacity: .25; pointer-events: none; }
+.knob .lbl { font-size: 11px; color: var(--muted); margin-top: 2px; text-transform: uppercase; letter-spacing: .5px; }
+.knob .val { font-size: 12px; color: var(--text); height: 16px; }
+.knob.sel .lbl { color: var(--selection); }
+.knob input { position: absolute; top: 30%; width: 80px; font: inherit; background: var(--bg); color: var(--text);
+  border: 1px solid var(--selection); text-align: center; z-index: 2; }
+.lockpin { position: absolute; top: -2px; right: -6px; font-size: 11px; cursor: pointer; color: var(--border); }
+.lockpin.on { color: var(--selection); }
+pre.lua { margin: 0; padding: 10px; background: var(--bg); border: 1px solid var(--border); color: var(--dim);
+  font-size: 12px; overflow: hidden; white-space: pre; }
+#switcher { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 99;
+  background: #fff; color: #111; border-radius: 999px; padding: 6px 10px; display: flex; gap: 10px; align-items: center;
+  box-shadow: 0 4px 18px rgba(0,0,0,.5); font: 13px system-ui, sans-serif; }
+#switcher button { background: #111; color: #fff; border: 0; border-radius: 999px; padding: 4px 10px; }
+#switcher small { color: #666; }
+#audio-gate { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex; align-items: center;
+  justify-content: center; z-index: 100; font-size: 18px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="audio-gate">Click to start audio</div>
+<div id="stage">
+  <div class="tabs"><div>Jukebox</div><div>Tile Picker</div><div>Save Inspector</div><div>Color Palette</div><div class="on">Patches</div><div>Patterns</div></div>
+  <div class="panel" id="panel"></div>
+</div>
+<div id="switcher">
+  <button id="prev">←</button><span id="vlabel"></span><button id="next">→</button><small>Alt+←/→</small>
+</div>
+<script>
+"use strict";
+// ───────────────────────── synth port (src/synth.rs, modulator.rs, audio_engine.rs) ─────────
+const SR = 44100;
+const WAVES = ["SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE"];
+const SHAPES = ["AHD", "ADSR", "DRUM"];
+const msToSamples = ms => ms <= 0 ? 0 : Math.round(ms / 1000 * SR);
+const rampUp = (t, n) => n === 0 ? 1 : Math.min(t / n, 1);
+const rampDown = (t, n) => n === 0 ? 0 : Math.max(0, Math.min(1, 1 - t / n));
+
+class Env {
+  constructor(shape, a, h, d, s, r) {
+    Object.assign(this, { shape, a: msToSamples(a), h: msToSamples(h), d: msToSamples(d),
+      s: Math.max(0, Math.min(1, s)), r: msToSamples(r), stage: 0, t: 0, level: 0, from: 0 });
+  } // stages: 0 A,1 H,2 D,3 S,4 R,5 done
+  tick(gate) {
+    if (!gate && this.stage < 4) { this.from = this.level; this.stage = 4; this.t = 0; }
+    let g;
+    switch (this.stage) {
+      case 0: g = rampUp(this.t, this.a); break;
+      case 1: g = 1; break;
+      case 2: { const floor = this.shape === 1 ? this.s : 0; const lin = rampDown(this.t, this.d);
+        g = floor + (1 - floor) * (this.shape === 2 ? lin * lin : lin); break; }
+      case 3: g = this.s; break;
+      case 4: g = this.from * rampDown(this.t, this.r); break;
+      default: g = 0;
+    }
+    this.level = g; this.t++;
+    const go = st => { this.stage = st; this.t = 0; };
+    if (this.stage === 0 && this.t >= this.a) { go(1); if (this.h === 0) go(2); }
+    else if (this.stage === 1 && this.t >= this.h) go(2);
+    else if (this.stage === 2 && this.t >= this.d) go(this.shape === 1 ? 3 : 5);
+    else if (this.stage === 4 && this.t >= this.r) go(5);
+    return g;
+  }
+  get done() { return this.stage === 5; }
+}
+
+class Voice {
+  constructor(p, freq, id) {
+    this.id = id; this.wave = p.wave; this.param = p.param; this.freq = freq; this.vol = p.volume;
+    this.amp = new Env(p.shape, p.attack, p.hold, p.decay, p.sustain, p.release);
+    this.pitch = new Env(1, p.slide_ms, 0, 0, 1, 0); // ramp_hold
+    this.slide = p.slide; this.phase = 0; this.rng = (Math.floor(freq) * 2654435761 | 1) >>> 0; this.lp = 0; this.gate = true;
+  }
+  sample() {
+    const g = this.amp.tick(this.gate);
+    const f = this.slide !== 0 ? this.freq * Math.pow(2, this.slide * this.pitch.tick(true) / 12) : this.freq;
+    let s = 0;
+    if (f > 0) {
+      const t = this.phase, p = this.param;
+      switch (this.wave) {
+        case 0: s = Math.sin(2 * Math.PI * (t + p)); break;
+        case 1: { const q = (t + p) % 1; s = 2 * q - 1; break; }
+        case 2: s = t < Math.max(.01, Math.min(.99, p)) ? 1 : -1; break;
+        case 3: { let r = this.rng; r ^= r << 13; r >>>= 0; r ^= r >>> 17; r ^= r << 5; r >>>= 0; this.rng = r;
+          const w = r / 4294967295 * 2 - 1; const c = Math.max(.05, Math.min(1, 1 - p)); this.lp += c * (w - this.lp); s = this.lp; break; }
+        case 4: { const q = (t + p) % 1; s = q < .5 ? 4 * q - 1 : 3 - 4 * q; break; }
+      }
+      this.phase += f / SR; if (this.phase >= 1) this.phase -= Math.floor(this.phase);
+    }
+    return s * g * this.vol;
+  }
+}
+
+const Audio = {
+  ctx: null, voices: [], nextId: 1, master: 0.6, analyser: null,
+  start() {
+    this.ctx = new AudioContext({ sampleRate: SR });
+    const sp = this.ctx.createScriptProcessor(1024, 0, 1);
+    sp.onaudioprocess = e => {
+      const out = e.outputBuffer.getChannelData(0);
+      for (let i = 0; i < out.length; i++) {
+        let acc = 0;
+        for (const v of this.voices) acc += v.sample();
+        out[i] = Math.tanh(acc) * this.master;
+      }
+      this.voices = this.voices.filter(v => !v.amp.done);
+    };
+    this.analyser = this.ctx.createAnalyser(); this.analyser.fftSize = 2048;
+    sp.connect(this.analyser); this.analyser.connect(this.ctx.destination);
+  },
+  noteOn(p, freq) {
+    if (!this.ctx) return 0;
+    if (this.voices.length >= 16) { // steal quietest
+      let qi = 0; this.voices.forEach((v, i) => { if (v.amp.level < this.voices[qi].amp.level) qi = i; });
+      this.voices.splice(qi, 1);
+    }
+    const v = new Voice({ ...p }, freq ?? p.freq, this.nextId++); this.voices.push(v); return v.id;
+  },
+  noteOff(id) { const v = this.voices.find(v => v.id === id); if (v) v.gate = false; },
+};
+
+// ───────────────────────── patch model ─────────
+const DEFAULT = { wave: 2, param: 0.5, freq: 440, volume: 0.8, shape: 0,
+  attack: 4, hold: 0, decay: 120, sustain: 1, release: 30, slide: 0, slide_ms: 120 };
+const PRESETS = {
+  coin:  { wave: 2, param: .5, freq: 988, volume: .7, shape: 0, attack: 1, hold: 60, decay: 220, slide: 5, slide_ms: 40 },
+  jump:  { wave: 2, param: .25, freq: 330, volume: .7, shape: 0, attack: 2, hold: 0, decay: 240, slide: 7, slide_ms: 200 },
+  laser: { wave: 1, param: 0, freq: 1400, volume: .6, shape: 0, attack: 0, hold: 0, decay: 260, slide: -24, slide_ms: 260 },
+  hit:   { wave: 3, param: .3, freq: 440, volume: .8, shape: 2, attack: 0, hold: 0, decay: 160, slide: -12, slide_ms: 160 },
+  blip:  { wave: 2, param: .5, freq: 880, volume: .6, shape: 0, attack: 1, hold: 30, decay: 60, slide: 0, slide_ms: 60 },
+  drum:  { wave: 0, param: 0, freq: 120, volume: 1, shape: 2, attack: 0, hold: 0, decay: 320, slide: -24, slide_ms: 70 },
+  bass:  { wave: 1, param: 0, freq: 110, volume: .7, shape: 1, attack: 5, hold: 0, decay: 200, sustain: .6, release: 120, slide: 0, slide_ms: 100 },
+  lead:  { wave: 2, param: .3, freq: 440, volume: .6, shape: 1, attack: 10, hold: 0, decay: 150, sustain: .7, release: 200, slide: 0, slide_ms: 100 },
+  pad:   { wave: 4, param: 0, freq: 220, volume: .6, shape: 1, attack: 400, hold: 0, decay: 500, sustain: .8, release: 800, slide: 0, slide_ms: 100 },
+};
+const COLORS = { param: "#ff8a3d", freq: "#4dd0e1", volume: "#f5f5f5", attack: "#4a8cff", hold: "#b38cff",
+  decay: "#3ecf6e", sustain: "#f2d14c", release: "#ff5c5c", slide: "#ff6fb5", slide_ms: "#ffa8d4" };
+const NOTE = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const hzToMidi = hz => 69 + 12 * Math.log2(hz / 440);
+const midiToHz = m => 440 * Math.pow(2, (m - 69) / 12);
+const noteName = hz => { const m = Math.round(hzToMidi(hz)); return NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1); };
+const msCurve = { toN: v => Math.sqrt(v / 2000), fromN: n => n * n * 2000 };
+const FIELDS = {
+  param:    { label: () => ["PHASE", "SKEW", "WIDTH", "SOFT", "PHASE"][S.p.wave], min: 0, max: 1, step: .05, fmt: v => v.toFixed(2) },
+  freq:     { label: () => "PITCH", toN: v => (hzToMidi(v) - 24) / 84, fromN: n => midiToHz(24 + n * 84),
+              snap: v => midiToHz(Math.round(hzToMidi(v))), fmt: v => `${noteName(v)} ${Math.round(v)}` },
+  volume:   { label: () => "VOL", min: 0, max: 1, step: .05, fmt: v => v.toFixed(2) },
+  attack:   { label: () => "ATK", ...msCurve, step: 5, fmt: v => `${Math.round(v)}ms` },
+  hold:     { label: () => "HOLD", ...msCurve, step: 5, fmt: v => `${Math.round(v)}ms` },
+  decay:    { label: () => S.p.shape === 2 ? "BODY" : "DEC", ...msCurve, step: 5, fmt: v => `${Math.round(v)}ms` },
+  sustain:  { label: () => "SUS", min: 0, max: 1, step: .05, fmt: v => v.toFixed(2), only: [1] },
+  release:  { label: () => "REL", ...msCurve, step: 5, fmt: v => `${Math.round(v)}ms`, only: [1] },
+  slide:    { label: () => "SLIDE", min: -24, max: 24, step: 1, snap: v => Math.round(v), fmt: v => `${v > 0 ? "+" : ""}${v.toFixed(1)}st` },
+  slide_ms: { label: () => "S.TIME", ...msCurve, step: 5, fmt: v => `${Math.round(v)}ms` },
+};
+for (const f of Object.values(FIELDS)) if (!f.toN) {
+  f.toN = v => (v - f.min) / (f.max - f.min); f.fromN = n => f.min + n * (f.max - f.min);
+  f.snap = f.snap ?? (v => Math.round(v / f.step) * f.step);
+}
+for (const f of Object.values(FIELDS)) if (!f.snap) f.snap = v => Math.round(v / f.step) * f.step;
+const relevant = k => !FIELDS[k].only || FIELDS[k].only.includes(S.p.shape);
+
+const S = { p: { ...DEFAULT }, name: "jump_1", locks: new Set(), undo: [], sel: null, group: 0, dirty: false };
+function pushUndo() { S.undo.push(JSON.stringify(S.p)); if (S.undo.length > 100) S.undo.shift(); }
+function set(k, v) { S.p[k] = v; S.dirty = true; render(); }
+
+function luaText() {
+  const p = S.p, out = [`-- Written by the nekomata patch editor. Hand edits that aren't plain data are lost.`, `return {`];
+  const num = v => +v.toFixed(3);
+  out.push(`  wave = synth.${WAVES[p.wave]},`, `  param = ${num(p.param)},`, `  freq = ${num(p.freq)},`,
+    `  volume = ${num(p.volume)},`, `  shape = synth.${SHAPES[p.shape]},`,
+    `  attack = ${Math.round(p.attack)},`, `  hold = ${Math.round(p.hold)},`, `  decay = ${Math.round(p.decay)},`);
+  if (p.shape === 1) out.push(`  sustain = ${num(p.sustain)},`, `  release = ${Math.round(p.release)},`);
+  if (p.slide !== 0) out.push(`  slide = ${num(p.slide)},`, `  slide_ms = ${Math.round(p.slide_ms)},`);
+  out.push(`}`);
+  return out.join("\n");
+}
+
+// ───────────────────────── audition ─────────
+let heldId = 0;
+function audition(freq) {
+  const id = Audio.noteOn(S.p, freq);
+  if (S.p.shape === 1) setTimeout(() => Audio.noteOff(id), 350);
+}
+function presetApply(name) { pushUndo(); S.p = { ...DEFAULT, ...PRESETS[name] }; S.name = `${name}_1`; render(); audition(); }
+function rand(seedless) {
+  pushUndo();
+  const r = Math.random, p = S.p, L = S.locks;
+  const pick = (k, v) => { if (!L.has(k)) p[k] = v; };
+  pick("wave", Math.floor(r() * 5)); pick("shape", Math.floor(r() * 3)); pick("param", r());
+  pick("freq", midiToHz(36 + Math.floor(r() * 60))); pick("attack", r() < .7 ? r() * 20 : r() * 400);
+  pick("hold", r() < .5 ? 0 : r() * 150); pick("decay", 40 + r() * 600); pick("sustain", r());
+  pick("release", r() * 600); pick("slide", r() < .5 ? 0 : Math.round(r() * 48 - 24)); pick("slide_ms", 20 + r() * 400);
+  render(); audition();
+}
+function mutate() {
+  pushUndo();
+  for (const [k, f] of Object.entries(FIELDS)) {
+    if (S.locks.has(k) || Math.random() < .5) continue;
+    S.p[k] = f.fromN(Math.max(0, Math.min(1, f.toN(S.p[k]) + (Math.random() * .1 - .05))));
+  }
+  render(); audition();
+}
+
+// ───────────────────────── knob widget ─────────
+// Vertical drag / wheel turns; Ctrl fine; Shift snaps; double-click types; right-click resets.
+function knob(k, size = 64, opts = {}) {
+  const f = FIELDS[k], el = document.createElement("div");
+  el.className = "knob" + (relevant(k) ? "" : " disabled") + (S.sel === k ? " sel" : "");
+  el.dataset.k = k;
+  const v = S.p[k], n = Math.max(0, Math.min(1, f.toN(v))), c = COLORS[k];
+  const r = size / 2 - 5, a0 = -225, a1 = a0 + 270 * n, rad = d => d * Math.PI / 180;
+  const pt = d => `${size / 2 + r * Math.cos(rad(d))} ${size / 2 + r * Math.sin(rad(d))}`;
+  const arc = (from, to) => `M ${pt(from)} A ${r} ${r} 0 ${to - from > 180 ? 1 : 0} 1 ${pt(to)}`;
+  el.innerHTML = `<svg width="${size}" height="${size}">
+      <path d="${arc(a0, 45)}" stroke="#444" stroke-width="5" fill="none" stroke-linecap="round"/>
+      ${n > .001 ? `<path d="${arc(a0, a1)}" stroke="${c}" stroke-width="5" fill="none" stroke-linecap="round"/>` : ""}
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r - 8}" fill="${opts.fill ?? "#333"}"/>
+      <line x1="${size / 2}" y1="${size / 2}" x2="${size / 2 + (r - 10) * Math.cos(rad(a1))}" y2="${size / 2 + (r - 10) * Math.sin(rad(a1))}" stroke="${c}" stroke-width="3" stroke-linecap="round"/>
+    </svg>${opts.noLabel ? "" : `<div class="val">${f.fmt(v)}</div><div class="lbl" style="color:${S.sel === k ? "" : c}">${f.label()}</div>`}
+    ${opts.lock ? `<span class="lockpin ${S.locks.has(k) ? "on" : ""}" title="lock: Randomize/Mutate skip">●</span>` : ""}`;
+  return el;
+}
+let drag = null;
+document.addEventListener("pointerdown", e => {
+  const pin = e.target.closest(".lockpin");
+  if (pin) { const k = pin.parentElement.dataset.k; S.locks.has(k) ? S.locks.delete(k) : S.locks.add(k); render(); e.stopPropagation(); return; }
+  const el = e.target.closest(".knob"); if (!el || e.button !== 0 || e.target.tagName === "INPUT") return;
+  const k = el.dataset.k; S.sel = k; pushUndo();
+  drag = { k, y: e.clientY, n: FIELDS[k].toN(S.p[k]), moved: false }; e.preventDefault();
+  document.querySelectorAll(".knob.sel").forEach(x => x.classList.remove("sel")); el.classList.add("sel");
+});
+document.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const f = FIELDS[drag.k], dy = drag.y - e.clientY; drag.y = e.clientY;
+  drag.n = Math.max(0, Math.min(1, drag.n + dy / (e.ctrlKey ? 1500 : 150)));
+  let v = f.fromN(drag.n); if (e.shiftKey) v = f.snap(v);
+  drag.moved = true; set(drag.k, v);
+});
+document.addEventListener("pointerup", () => { if (drag?.moved) audition(); else if (drag) S.undo.pop(); drag = null; });
+document.addEventListener("wheel", e => {
+  const el = e.target.closest(".knob"); if (!el) return; e.preventDefault();
+  const k = el.dataset.k, f = FIELDS[k]; S.sel = k;
+  let v = f.fromN(Math.max(0, Math.min(1, f.toN(S.p[k]) + (e.deltaY < 0 ? 1 : -1) * (e.ctrlKey ? .002 : .02))));
+  if (e.shiftKey) v = f.snap(v); set(k, v);
+  clearTimeout(wheelT); wheelT = setTimeout(() => audition(), 250);
+}, { passive: false });
+let wheelT;
+document.addEventListener("dblclick", e => {
+  const el = e.target.closest(".knob"); if (!el) return;
+  const k = el.dataset.k, inp = document.createElement("input");
+  inp.value = k === "freq" ? noteName(S.p.freq) : +S.p[k].toFixed(3); el.appendChild(inp); inp.select(); inp.focus();
+  const done = ok => {
+    inp.onblur = null; inp.remove();
+    if (ok) { let t = inp.value.trim(), v = parseFloat(t);
+      const m = t.match(/^([A-Ga-g])(#|b)?(-?\d)$/);
+      if (k === "freq" && m) v = midiToHz(12 * (+m[3] + 1) + NOTE.indexOf(m[1].toUpperCase()) + (m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0));
+      if (!isNaN(v)) { pushUndo(); S.p[k] = v; audition(); } }
+    render();
+  };
+  inp.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); };
+  inp.onblur = () => done(true);
+});
+document.addEventListener("contextmenu", e => {
+  const el = e.target.closest(".knob"); if (!el) return; e.preventDefault();
+  pushUndo(); set(el.dataset.k, DEFAULT[el.dataset.k]); audition();
+});
+
+// ───────────────────────── graphs (display only) ─────────
+function envPoints(p, w) {
+  // time-scaled AHD/ADSR/DRUM outline, sustain held for a fixed visual width
+  const segs = [["attack", p.attack, 0, 1], ["hold", p.hold, 1, 1]];
+  if (p.shape === 1) segs.push(["decay", p.decay, 1, p.sustain], ["sustain", 250, p.sustain, p.sustain], ["release", p.release, p.sustain, 0]);
+  else segs.push(["decay", p.decay, 1, 0]);
+  const total = segs.reduce((s, x) => s + x[1], 0) || 1;
+  let t = 0; return segs.map(([k, d, y0, y1]) => { const x0 = t / total * w; t += d; return { k, x0, x1: t / total * w, y0, y1 }; });
+}
+function drawEnv(cv, p, mono) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height, pad = 10;
+  g.clearRect(0, 0, W, H);
+  for (const s of envPoints(p, W - 2 * pad)) {
+    g.strokeStyle = mono ?? COLORS[s.k]; g.lineWidth = 3; g.beginPath();
+    const steps = 24;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps; let y = s.y0 + (s.y1 - s.y0) * u;
+      if (s.k === "decay" && p.shape === 2) y = (1 - u) * (1 - u);
+      const X = pad + s.x0 + (s.x1 - s.x0) * u, Y = H - pad - y * (H - 2 * pad) * p.volume;
+      i ? g.lineTo(X, Y) : g.moveTo(X, Y);
+    }
+    g.stroke();
+  }
+}
+function drawWave(cv, p, mono) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
+  const v = new Voice({ ...p, shape: 1, attack: 0, hold: 0, decay: 0, sustain: 1, slide: 0 }, 1, 0);
+  g.strokeStyle = mono ?? COLORS.param; g.lineWidth = 2; g.beginPath();
+  for (let x = 0; x < W; x++) { // two cycles
+    const t = (x / W * 2) % 1; v.phase = t; const s = v.sample();
+    const Y = H / 2 - s * (H / 2 - 6); x ? g.lineTo(x, Y) : g.moveTo(x, Y);
+  }
+  g.stroke();
+}
+function drawPitch(cv, p, mono) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
+  const total = Math.max(p.slide_ms * 1.5, 100), mid = H / 2, sc = (H / 2 - 8) / 24;
+  g.strokeStyle = "#444"; g.beginPath(); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
+  g.strokeStyle = mono ?? COLORS.slide; g.lineWidth = 3; g.beginPath(); g.moveTo(0, mid);
+  const xe = p.slide_ms / total * W; g.lineTo(xe, mid - p.slide * sc); g.lineTo(W, mid - p.slide * sc); g.stroke();
+}
+function drawScope(cv, color) {
+  const g = cv.getContext("2d"), W = cv.width, H = cv.height; g.clearRect(0, 0, W, H);
+  if (!Audio.analyser) return; const d = new Float32Array(Audio.analyser.fftSize); Audio.analyser.getFloatTimeDomainData(d);
+  g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
+  for (let x = 0; x < W; x++) { const Y = H / 2 - d[Math.floor(x / W * d.length)] * (H / 2 - 4); x ? g.lineTo(x, Y) : g.moveTo(x, Y); }
+  g.stroke();
+}
+const scopes = [];
+(function loop() { for (const [cv, c] of scopes) drawScope(cv, c); requestAnimationFrame(loop); })();
+
+// ───────────────────────── shared bits ─────────
+const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
+const canvas = (w, ht, cls = "") => { const c = document.createElement("canvas"); c.width = w; c.height = ht; c.className = cls; return c; };
+function waveIcon(i, size = 36, color = "#d4d4d4") {
+  const c = canvas(size, size * .6); drawWave(c, { ...S.p, wave: i, param: i === 2 ? .5 : 0 }, color); return c;
+}
+
+// ───────────────────────── VARIANT A: Elektron (paged encoder row under an LCD) ─────────
+const PAGES_A = [["OSC", ["param", "freq", "volume"]], ["AMP", ["attack", "hold", "decay", "sustain", "release"]], ["PITCH", ["slide", "slide_ms"]]];
+function VariantA(root) {
+  const page = PAGES_A[S.group % 3];
+  const el = h(`<div style="position:absolute;inset:0;padding:20px">
+    <div style="display:flex;gap:20px">
+      <div style="width:820px;height:300px;background:#0d1410;border:2px solid #555;border-radius:6px;padding:12px;position:relative">
+        <div style="color:#9fe0a0;font-size:13px;display:flex;justify-content:space-between"><span>${S.name.toUpperCase()}</span>
+          <span>${WAVES[S.p.wave]} · ${SHAPES[S.p.shape]} · ${noteName(S.p.freq)}</span><span>PAGE ${page[0]}</span></div>
+        <div id="lcd" style="margin-top:8px"></div>
+        <div style="position:absolute;bottom:10px;left:12px;right:12px;display:flex;gap:30px;color:#9fe0a0;font-size:12px" id="lcdvals"></div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:8px">
+        <div style="color:var(--muted)">PRESETS</div>
+        <div id="presets" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px"></div>
+        <div style="display:flex;gap:6px;margin-top:6px"><button id="rnd">RANDOM</button><button id="mut">MUTATE</button><button id="und">UNDO</button></div>
+        <pre class="lua" id="lua" style="flex:1;font-size:10px"></pre>
+      </div>
+    </div>
+    <div style="display:flex;gap:14px;margin-top:22px;align-items:flex-start">
+      <div style="display:flex;flex-direction:column;gap:6px" id="pages"></div>
+      <div style="flex:1;display:flex;gap:26px;padding:18px 24px;background:var(--surface-high);border:1px solid var(--border);border-radius:6px" id="row"></div>
+      <div style="display:flex;flex-direction:column;gap:6px" id="trig"></div>
+    </div>
+  </div>`);
+  root.appendChild(el);
+  // LCD graphic for the page
+  const lcd = el.querySelector("#lcd"), cv = canvas(796, 200); lcd.appendChild(cv);
+  if (page[0] === "OSC") drawWave(cv, S.p, "#9fe0a0"); else if (page[0] === "AMP") drawEnv(cv, S.p, "#9fe0a0"); else drawPitch(cv, S.p, "#9fe0a0");
+  el.querySelector("#lcdvals").innerHTML = page[1].map(k => `<span style="opacity:${relevant(k) ? 1 : .3}">${FIELDS[k].label()} ${FIELDS[k].fmt(S.p[k])}</span>`).join("");
+  PAGES_A.forEach(([n], i) => { const b = h(`<button class="${i === S.group % 3 ? "on" : ""}" style="width:90px">${n}</button>`); b.onclick = () => { S.group = i; render(); }; el.querySelector("#pages").appendChild(b); });
+  const row = el.querySelector("#row");
+  // wave/shape as two "encoders" made of stepped buttons on the left of the row
+  if (page[0] === "OSC") {
+    const w = h(`<div style="display:flex;flex-direction:column;gap:4px"><div style="font-size:11px;color:var(--muted)">WAVE</div></div>`);
+    WAVES.forEach((n, i) => { const b = h(`<button class="${S.p.wave === i ? "on" : ""}" style="padding:2px 6px"></button>`); b.appendChild(waveIcon(i, 34, S.p.wave === i ? "#1e1e1e" : "#d4d4d4")); b.onclick = () => { pushUndo(); set("wave", i); audition(); }; w.appendChild(b); });
+    row.appendChild(w);
+  }
+  if (page[0] === "AMP") {
+    const w = h(`<div style="display:flex;flex-direction:column;gap:4px"><div style="font-size:11px;color:var(--muted)">SHAPE</div></div>`);
+    SHAPES.forEach((n, i) => { const b = h(`<button class="${S.p.shape === i ? "on" : ""}">${n}</button>`); b.onclick = () => { pushUndo(); set("shape", i); audition(); }; w.appendChild(b); });
+    row.appendChild(w);
+  }
+  page[1].forEach((k, i) => { const kn = knob(k, 84, { lock: true }); kn.insertAdjacentHTML("afterbegin", `<div style="font-size:10px;color:var(--muted)">${i + 1}</div>`); row.appendChild(kn); });
+  const tr = el.querySelector("#trig");
+  const play = h(`<button style="width:110px;height:60px">▶ TRIG<br><small>space</small></button>`); play.onclick = () => audition(); tr.appendChild(play);
+  Object.keys(PRESETS).forEach(n => { const b = h(`<button>${n}</button>`); b.onclick = () => presetApply(n); el.querySelector("#presets").appendChild(b); });
+  el.querySelector("#rnd").onclick = rand; el.querySelector("#mut").onclick = mutate; el.querySelector("#und").onclick = undo;
+  el.querySelector("#lua").textContent = luaText();
+  el.appendChild(h(`<div class="hint">Tab: page · 1–5: select knob · ↑↓ coarse ←→ fine · Z–M piano · space: trig · drag/wheel · ctrl fine · shift snap · dbl-click type · right-click reset</div>`));
+}
+VariantA.title = "Elektron: paged encoders under an LCD";
+
+// ───────────────────────── VARIANT B: OP-1 (one big colour screen, 4 colour encoders) ─────────
+function banksB() {
+  const env = S.p.shape === 1 ? ["attack", "decay", "sustain", "release"] : ["attack", "hold", "decay", "volume"];
+  return [["OSC", ["param", "freq", "volume", "slide"]], ["ENV", env], ["PITCH", ["slide", "slide_ms", "freq", "volume"]]];
+}
+function VariantB(root) {
+  const banks = banksB(), bank = banks[S.group % 3];
+  const el = h(`<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;padding-top:18px">
+    <div style="width:900px;height:380px;background:#000;border-radius:18px;position:relative;overflow:hidden;box-shadow:inset 0 0 0 2px #333" id="screen"></div>
+    <div style="display:flex;gap:70px;margin-top:26px;align-items:center" id="encs"></div>
+    <div style="display:flex;gap:8px;margin-top:22px" id="bar"></div>
+  </div>`);
+  root.appendChild(el);
+  const scr = el.querySelector("#screen");
+  // screen: wave top-left, envelope big, pitch strip — all in their knob colours, no numbers
+  const wv = canvas(260, 110); wv.style.cssText = "position:absolute;left:24px;top:20px"; drawWave(wv, S.p); scr.appendChild(wv);
+  const en = canvas(560, 220); en.style.cssText = "position:absolute;right:30px;top:30px"; drawEnv(en, S.p); scr.appendChild(en);
+  const pt = canvas(260, 110); pt.style.cssText = "position:absolute;left:24px;top:150px"; drawPitch(pt, S.p); scr.appendChild(pt);
+  const sc = canvas(840, 90); sc.style.cssText = "position:absolute;left:30px;bottom:14px"; scr.appendChild(sc); scopes.push([sc, "#555"]);
+  scr.appendChild(h(`<div style="position:absolute;right:30px;top:10px;font-size:13px;color:#888">${S.name}</div>`));
+  // which screen element the current bank drives gets a bracket
+  const focus = { OSC: wv, ENV: en, PITCH: pt }[bank[0]];
+  focus.style.outline = "2px solid #fff"; focus.style.outlineOffset = "4px"; focus.style.borderRadius = "6px";
+  if (drag || S.sel) { const k = drag?.k ?? S.sel; scr.appendChild(h(`<div style="position:absolute;left:24px;bottom:110px;font-size:22px;color:${COLORS[k]}">${FIELDS[k].label()} ${FIELDS[k].fmt(S.p[k])}</div>`)); }
+  const encs = el.querySelector("#encs");
+  bank[1].forEach(k => { const kn = knob(k, 110, { fill: "#d9d9d9", noLabel: true }); kn.title = FIELDS[k].label(); encs.appendChild(kn); });
+  const bar = el.querySelector("#bar");
+  banks.forEach(([n], i) => { const b = h(`<button class="${i === S.group % 3 ? "on" : ""}" style="border-radius:999px;width:70px">${n}</button>`); b.onclick = () => { S.group = i; render(); }; bar.appendChild(b); });
+  bar.appendChild(h(`<span style="width:20px"></span>`));
+  WAVES.forEach((n, i) => { const b = h(`<button class="${S.p.wave === i ? "on" : ""}" style="border-radius:999px"></button>`); b.appendChild(waveIcon(i, 28, S.p.wave === i ? "#1e1e1e" : "#d4d4d4")); b.onclick = () => { pushUndo(); set("wave", i); audition(); }; bar.appendChild(b); });
+  bar.appendChild(h(`<span style="width:20px"></span>`));
+  SHAPES.forEach((n, i) => { const b = h(`<button class="${S.p.shape === i ? "on" : ""}" style="border-radius:999px">${n}</button>`); b.onclick = () => { pushUndo(); set("shape", i); audition(); }; bar.appendChild(b); });
+  bar.appendChild(h(`<span style="width:20px"></span>`));
+  const dice = h(`<button style="border-radius:999px" title="randomize">⚄</button>`); dice.onclick = rand; bar.appendChild(dice);
+  const mut = h(`<button style="border-radius:999px" title="mutate">≈</button>`); mut.onclick = mutate; bar.appendChild(mut);
+  const pre = h(`<select style="font:inherit;background:var(--surface-high);color:var(--text);border:1px solid var(--border);border-radius:999px;padding:4px 10px"><option>preset…</option>${Object.keys(PRESETS).map(n => `<option>${n}</option>`).join("")}</select>`);
+  pre.onchange = () => presetApply(pre.value); bar.appendChild(pre);
+  el.appendChild(h(`<div class="hint">Tab: bank · 1–4: encoder · ↑↓ ←→ turn · Z–M piano · space play · no numbers until you turn · dbl-click an encoder to type</div>`));
+}
+VariantB.title = "Teenage Engineering: one colour screen, 4 colour encoders";
+
+// ───────────────────────── VARIANT C: Rack (everything visible, sfxr-style workflow) ─────────
+const GROUPS_C = [["OSC", ["param", "freq", "volume"]], ["AMP", ["attack", "hold", "decay", "sustain", "release"]], ["PITCH", ["slide", "slide_ms"]]];
+function VariantC(root) {
+  const el = h(`<div style="position:absolute;inset:0;display:flex;gap:14px;padding:14px">
+    <div style="width:170px;display:flex;flex-direction:column;gap:6px" id="left">
+      <div style="color:var(--muted)">FILES</div>
+      <div style="background:var(--bg);border:1px solid var(--border);padding:6px;height:120px;font-size:12px">
+        <div style="color:var(--selection)">▸ ${S.name}</div><div>bass</div><div>kick</div><div>coin_1</div></div>
+      <div style="color:var(--muted);margin-top:8px">START FROM</div><div id="presets" style="display:grid;grid-template-columns:1fr 1fr;gap:4px"></div>
+      <button id="rnd" style="margin-top:8px">⚄ Randomize</button><button id="mut">≈ Mutate</button>
+      <div style="font-size:11px;color:var(--muted)">● pins lock a knob from both</div>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column;gap:12px" id="mid"></div>
+    <div style="width:300px;display:flex;flex-direction:column;gap:10px">
+      <div style="color:var(--muted)">OUTPUT</div><div id="scope"></div>
+      <div style="color:var(--muted)">patches/${S.name}.lua</div><pre class="lua" id="lua" style="flex:1"></pre>
+      <div id="kb"></div>
+    </div>
+  </div>`);
+  root.appendChild(el);
+  const mid = el.querySelector("#mid");
+  GROUPS_C.forEach(([n, ks], gi) => {
+    const sec = h(`<div style="display:flex;gap:16px;align-items:center;padding:12px;border:1px solid ${gi === S.group % 3 ? "var(--accent)" : "var(--border)"};background:var(--surface-high)">
+      <div style="width:56px;color:var(--muted);writing-mode:vertical-rl;transform:rotate(180deg);text-align:center">${n}</div></div>`);
+    if (n === "OSC") { const w = h(`<div style="display:grid;grid-template-columns:repeat(5,auto);gap:4px"></div>`);
+      WAVES.forEach((_, i) => { const b = h(`<button class="${S.p.wave === i ? "on" : ""}" style="padding:2px 4px"></button>`); b.appendChild(waveIcon(i, 30, S.p.wave === i ? "#1e1e1e" : "#d4d4d4")); b.onclick = () => { pushUndo(); set("wave", i); audition(); }; w.appendChild(b); });
+      sec.appendChild(w); }
+    if (n === "AMP") { const w = h(`<div style="display:flex;flex-direction:column;gap:4px"></div>`);
+      SHAPES.forEach((s, i) => { const b = h(`<button class="${S.p.shape === i ? "on" : ""}" style="padding:3px 8px">${s}</button>`); b.onclick = () => { pushUndo(); set("shape", i); audition(); }; w.appendChild(b); });
+      sec.appendChild(w); }
+    ks.forEach(k => sec.appendChild(knob(k, 64, { lock: true })));
+    const cv = canvas(n === "AMP" ? 260 : 300, 110); cv.style.marginLeft = "auto"; cv.style.background = "var(--bg)";
+    if (n === "OSC") drawWave(cv, S.p); else if (n === "AMP") drawEnv(cv, S.p); else drawPitch(cv, S.p);
+    sec.appendChild(cv); mid.appendChild(sec);
+  });
+  const play = h(`<button style="height:50px">▶ Play (space) — hold for ADSR</button>`); play.onclick = () => audition(); mid.appendChild(play);
+  Object.keys(PRESETS).forEach(n => { const b = h(`<button style="padding:4px">${n}</button>`); b.onclick = () => presetApply(n); el.querySelector("#presets").appendChild(b); });
+  el.querySelector("#rnd").onclick = rand; el.querySelector("#mut").onclick = mutate;
+  const sc = canvas(300, 90); sc.style.background = "var(--bg)"; el.querySelector("#scope").appendChild(sc); scopes.push([sc, COLORS.param]);
+  el.querySelector("#lua").textContent = luaText();
+  // mini piano: one octave around base pitch
+  const kb = el.querySelector("#kb"), base = Math.round(hzToMidi(S.p.freq));
+  kb.style.cssText = "display:flex;height:60px"; for (let i = 0; i < 12; i++) {
+    const black = [1, 3, 6, 8, 10].includes(((base + i) % 12 + 12) % 12);
+    const b = h(`<div style="flex:1;border:1px solid #111;background:${black ? "#222" : "#ddd"};cursor:pointer"></div>`);
+    b.onpointerdown = e => { e.stopPropagation(); const id = Audio.noteOn(S.p, midiToHz(base + i)); b.onpointerup = b.onpointerleave = () => Audio.noteOff(id); };
+    kb.appendChild(b);
+  }
+  el.appendChild(h(`<div class="hint">Tab: section · 1–5: knob in section · ↑↓ coarse ←→ fine · Z–M piano · space play · drag/wheel · ctrl fine · shift snap · dbl-click type · right-click reset</div>`));
+}
+VariantC.title = "Rack: every control visible, sfxr workflow";
+
+// ───────────────────────── switcher + render ─────────
+const VARIANTS = { A: VariantA, B: VariantB, C: VariantC };
+const keys = Object.keys(VARIANTS);
+let current = new URLSearchParams(location.search).get("variant") ?? "A"; if (!VARIANTS[current]) current = "A";
+function go(d) { current = keys[(keys.indexOf(current) + d + keys.length) % keys.length];
+  const u = new URL(location); u.searchParams.set("variant", current); history.replaceState(null, "", u); S.group = 0; render(); }
+document.getElementById("prev").onclick = () => go(-1); document.getElementById("next").onclick = () => go(1);
+function render() {
+  if (document.activeElement?.tagName === "INPUT") return;
+  scopes.length = 0;
+  const panel = document.getElementById("panel"); panel.innerHTML = "";
+  VARIANTS[current](panel);
+  document.getElementById("vlabel").textContent = `${current} (${VARIANTS[current].title})`;
+}
+function undo() { const s = S.undo.pop(); if (s) { S.p = JSON.parse(s); render(); } }
+function fit() { const s = Math.min(innerWidth / 1280, (innerHeight - 50) / 720); document.getElementById("stage").style.transform = `translate(-50%, calc(-50% - 20px)) scale(${s})`; }
+addEventListener("resize", fit); fit();
+
+// keyboard: Tab group · digits select knob · arrows turn · Z–M piano (lower row only: the
+// upper row's digits clash with knob selection) · space play · ctrl+z undo · Alt+←/→ variant
+const PIANO = "zsxdcvgbhnjm,";
+const held = {};
+function groupKnobs() {
+  if (current === "B") return banksB()[S.group % 3][1];
+  return (current === "A" ? PAGES_A : GROUPS_C)[S.group % 3][1].filter(relevant);
+}
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { go(e.key === "ArrowLeft" ? -1 : 1); e.preventDefault(); return; }
+  if (e.ctrlKey && e.key === "z") { undo(); return; }
+  if (e.key === "Tab") { S.group++; S.sel = groupKnobs()[0]; render(); e.preventDefault(); return; }
+  if (/^[1-8]$/.test(e.key)) { const k = groupKnobs()[+e.key - 1]; if (k) { S.sel = k; render(); } return; }
+  if (e.key.startsWith("Arrow") && S.sel) {
+    e.preventDefault(); const f = FIELDS[S.sel]; if (!e.repeat) pushUndo();
+    const d = { ArrowUp: .05, ArrowDown: -.05, ArrowRight: .005, ArrowLeft: -.005 }[e.key];
+    let v = f.fromN(Math.max(0, Math.min(1, f.toN(S.p[S.sel]) + d))); if (e.shiftKey) v = f.snap(v); set(S.sel, v);
+    clearTimeout(wheelT); wheelT = setTimeout(() => audition(), 300); return;
+  }
+  if (e.key === " " && !e.repeat) { e.preventDefault(); held[" "] = Audio.noteOn(S.p); if (S.p.shape !== 1) delete held[" "]; return; }
+  const i = PIANO.indexOf(e.key.toLowerCase());
+  if (i >= 0 && !e.repeat) { const base = 12 * Math.floor(hzToMidi(S.p.freq) / 12); held[e.key.toLowerCase()] = Audio.noteOn(S.p, midiToHz(base + i)); }
+});
+document.addEventListener("keyup", e => { const k = e.key === " " ? " " : e.key.toLowerCase(); if (held[k]) { Audio.noteOff(held[k]); delete held[k]; } });
+document.getElementById("audio-gate").onclick = e => { Audio.start(); e.currentTarget.remove(); };
+S.p = { ...DEFAULT, ...PRESETS.jump };
+render();
+</script>
+</body>
+</html>

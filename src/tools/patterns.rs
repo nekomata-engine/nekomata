@@ -1,6 +1,6 @@
-//! Patterns tab: the pattern editor (layout A, classic tracker). Lists the
+//! Patterns tab: the pattern editor (layout A, a pattern grid). Lists the
 //! project's pattern files (`patterns/*.lua`), opens the picked one as a
-//! [`Document`] and shows it on a tracker grid: a header row (the picker,
+//! [`Document`] and shows it on a pattern grid: a header row (the picker,
 //! the saved mark, the PLAY badge and the pattern's options as encoders),
 //! one column per track (notes and step volumes) under a header naming the
 //! track and its linked patch, and the Step panel for the cursor's step.
@@ -63,7 +63,7 @@ const KNOB_Y: f32 = HEADER_Y + 30.0;
 const TRACK_HEADER_Y: f32 = HEADER_Y + 66.0;
 const TRACK_HEADER_H: f32 = 50.0;
 
-/// The tracker grid: a row-number gutter, then 112px per track.
+/// The pattern grid: a row-number gutter, then 112px per track.
 const GRID: Grid = Grid {
     origin: Vector2 {
         x: PANEL_X + 10.0,

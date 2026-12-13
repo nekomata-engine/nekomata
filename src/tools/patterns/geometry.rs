@@ -3,7 +3,7 @@
 
 use sola_raylib::prelude::{Rectangle, Vector2};
 
-/// The tracker grid's placement: a row-number gutter, then one column per
+/// The pattern grid's placement: a row-number gutter, then one column per
 /// track, rows from `first_row` down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Grid {

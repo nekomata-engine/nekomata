@@ -1171,9 +1171,10 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         return;
     };
     let bounds = match entry.key {
+        // Exactly where the "+ Add" button was, wider for a long name.
         Naming::Add => {
-            let y = row_y(state, state.animations().len());
-            Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
+            let add = add_rect(row_y(state, state.animations().len()));
+            Rectangle::new(add.x, add.y, add.width + 64.0, add.height)
         }
         Naming::Rename(row) => {
             let y = ROWS_Y + row.saturating_sub(state.first_row) as f32 * ROW_H;

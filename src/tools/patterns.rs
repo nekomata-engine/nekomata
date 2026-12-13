@@ -277,8 +277,10 @@ impl State {
         self.opened.as_ref().and_then(|o| o.saved_at)
     }
 
-    /// Applies an editing key. Outside edit mode only `Esc` does anything,
-    /// so play mode never changes the file.
+    /// Applies an editing key. Outside edit mode only `Esc`, copy and undo
+    /// do anything: the piano and the editing keys never write in play
+    /// mode, but the encoders and track management do, so undo takes them
+    /// back there too.
     fn press(&mut self, key: Key) {
         let step = match key {
             Key::ToggleEdit => {
@@ -286,8 +288,8 @@ impl State {
                 return;
             }
             Key::Copy => return self.copy(),
-            _ if !self.editing => return,
             Key::Undo => return self.run(Command::Undo),
+            _ if !self.editing => return,
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Rest if self.selection().is_some() => {
@@ -1382,9 +1384,11 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+i: interp  ctrl+z: undo"
         }
         (false, true) => {
-            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection"
+            "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection   ctrl+z: undo"
         }
-        (false, false) => "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   (no audio)",
+        (false, false) => {
+            "esc: edit   arrows/click: cursor   PgUp/Dn: pattern   ctrl+z: undo   (no audio)"
+        }
     };
     let hint = if state.naming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -1965,6 +1969,28 @@ mod tests {
         assert_eq!(
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn undo_works_in_play_mode_too() {
+        let (dir, mut state) = opened("undo-play", PATTERN);
+        state.type_knob(Knob::Bpm, "90");
+        state.toggle_loop();
+        assert!(!state.editing);
+        state.press(Key::Undo);
+        assert!(state.pattern().unwrap().looping, "the loop toggle undone");
+        state.press(Key::Undo);
+        assert_eq!(state.pattern().unwrap().bpm, 100.0);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            pattern_doc::load(PATTERN).unwrap()
+        );
+        // The piano still never writes in play mode.
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0),
+            pattern_doc::load(PATTERN).unwrap().tracks[0].steps
         );
     }
 

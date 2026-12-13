@@ -3,6 +3,8 @@
 //! sibling modules and expose a small `State` + `handle_input` + `draw`
 //! API.
 
+mod anim_doc;
+mod animations;
 mod audition;
 mod color_palette;
 mod encoder;
@@ -22,6 +24,7 @@ mod sheet_reload;
 mod sheet_view;
 pub(super) mod theme;
 mod tilepicker;
+mod timeline;
 
 use crate::assets::{MusicLibrary, SfxLibrary};
 use crate::vfs::{FsBacked, VirtualFs};
@@ -51,6 +54,7 @@ enum Tool {
     SaveInspector,
     ColorPalette,
     Patches,
+    Animations,
 }
 
 pub(super) struct Toast {
@@ -75,6 +79,7 @@ struct State {
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     patches: patches::State,
+    animations: animations::State,
     master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
@@ -179,6 +184,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
@@ -228,6 +234,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {
             state.tilepicker.sheet_reloaded(w, h);
+            state.animations.sheet_reloaded(w, h);
             crate::msg::info!("tools loaded sprites.png ({w}x{h})");
         }
 
@@ -264,6 +271,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
                 state.active = Tool::Patches;
             }
+            if rl.is_key_pressed(KeyboardKey::KEY_SIX) {
+                state.active = Tool::Animations;
+            }
         }
 
         state.master_volume.update(&rl, audio);
@@ -289,6 +299,12 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
             Tool::Patches => {
                 if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
+            Tool::Animations => {
+                if let Some(msg) = animations::handle_input(&mut rl, &mut state.animations, tex, dt)
+                {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -344,6 +360,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 ) {
                     state.active = Tool::Patches;
                 }
+                if tab_button(
+                    &mut d_rt,
+                    Rectangle::new(1100., 20., 110., 36.),
+                    "Anim [6]",
+                    state.active == Tool::Animations,
+                ) {
+                    state.active = Tool::Animations;
+                }
 
                 state.master_volume.draw(&mut d_rt, &font);
 
@@ -379,6 +403,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
                     Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
+                    Tool::Animations => {
+                        animations::draw(&mut d_rt, &font, &mut state.animations, tex);
+                    }
                 }
 
                 if let Some(toast) = &state.toast {
@@ -406,6 +433,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         if state.active == Tool::Patches {
             patches::after_draw(&mut state.patches);
+        }
+        if state.active == Tool::Animations {
+            animations::after_draw(&mut state.animations);
         }
     }
 

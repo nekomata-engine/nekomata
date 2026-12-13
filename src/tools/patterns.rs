@@ -1,0 +1,843 @@
+//! Patterns tab: the pattern editor (layout A, classic tracker). Lists the
+//! project's pattern files (`patterns/*.lua`), opens the picked one as a
+//! [`Document`] and shows it on a tracker grid: a header row (the picker,
+//! the saved mark, the PLAY badge and the pattern's options as encoders),
+//! one column per track (notes and step volumes) under a header naming the
+//! track and its linked patch, and the Step panel for the cursor's step.
+//! Arrows and clicks move the cursor. Space plays the pattern from the top
+//! and stops it, Shift+Space plays from the cursor row, through the pattern
+//! player on the music bus. A file that isn't plain pattern data opens
+//! read-only with its reason; a link to a missing patch is drawn as an
+//! error.
+
+mod geometry;
+
+use super::encoder;
+use super::patch_doc::{self, ReadOnly};
+use super::patch_rename;
+use super::pattern_doc::{self, Command, Document, Pattern, Step};
+use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
+use crate::audio_engine::{Bus, Event, PatchOpts, engine};
+use crate::pattern::PatternHandle;
+use crate::tools::theme;
+use geometry::Grid;
+use sola_raylib::prelude::*;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// How often the file list and the linked patches are re-checked, so files
+/// added or removed outside the tools window show up.
+const RESCAN_SECS: f32 = 1.0;
+
+const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+
+/// The header row: picker, marks and the option encoders.
+const HEADER_Y: f32 = PANEL_Y + 34.0;
+const KNOB_RADIUS: f32 = 18.0;
+const KNOB_Y: f32 = HEADER_Y + 30.0;
+/// Track headers sit between the header row and the grid.
+const TRACK_HEADER_Y: f32 = HEADER_Y + 66.0;
+const TRACK_HEADER_H: f32 = 50.0;
+
+/// The tracker grid: a row-number gutter, then 112px per track.
+const GRID: Grid = Grid {
+    origin: Vector2 {
+        x: PANEL_X + 10.0,
+        y: TRACK_HEADER_Y + TRACK_HEADER_H + 4.0,
+    },
+    gutter: 40.0,
+    col_w: 112.0,
+    row_h: 24.0,
+    rows_visible: ((HINT_Y - 8.0 - (TRACK_HEADER_Y + TRACK_HEADER_H + 4.0)) / 24.0) as usize,
+};
+
+/// The Step panel, right of the grid.
+const STEP_X: f32 =
+    GRID.origin.x + GRID.gutter + GRID.col_w * pattern_doc::MAX_TRACKS as f32 + 14.0;
+const STEP_W: f32 = PANEL_X + PANEL_W - 10.0 - STEP_X;
+
+/// Editor state that isn't saved: the edit step and the step volume new
+/// notes get. Shown on their encoders; set by the editing tickets.
+const EDIT_STEP: usize = 1;
+const DEFAULT_STEP_VOLUME: f32 = 1.0;
+
+/// The picked pattern file as last read from disk.
+struct Opened {
+    name: String,
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    doc: Result<Document, ReadOnly>,
+    /// The pattern as last written to the file.
+    on_disk: Option<Pattern>,
+}
+
+pub(super) struct State {
+    /// The project's `patterns/` and `patches/` folders.
+    dir: Option<PathBuf>,
+    patches_dir: Option<PathBuf>,
+    names: Vec<String>,
+    /// The picked pattern, an index into `names`.
+    active: i32,
+    opened: Option<Opened>,
+    /// The cursor's (track, row).
+    cursor: (usize, usize),
+    /// The first grid row on screen.
+    first_row: usize,
+    /// The pattern playing in the preview.
+    playing: Option<PatternHandle>,
+    can_play: bool,
+    rescan_timer: f32,
+    /// The patch names (file stems) in `patches/`, to mark missing links.
+    patch_names: Vec<String>,
+    toast: Option<String>,
+}
+
+impl State {
+    /// `project_dir` is the project root; pattern files live in its
+    /// `patterns/` folder and the patches they link in `patches/`.
+    /// `can_play` is false without an audio device.
+    pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
+        let dir = project_dir.map(|d| d.join("patterns"));
+        let patches_dir = project_dir.map(|d| d.join("patches"));
+        let mut state = Self {
+            names: dir.as_deref().map(file_names).unwrap_or_default(),
+            patch_names: patches_dir.as_deref().map(file_names).unwrap_or_default(),
+            dir,
+            patches_dir,
+            active: 0,
+            opened: None,
+            cursor: (0, 0),
+            first_row: 0,
+            playing: None,
+            can_play,
+            rescan_timer: RESCAN_SECS,
+            toast: None,
+        };
+        state.sync_selection();
+        state
+    }
+
+    fn doc(&self) -> Option<&Document> {
+        self.opened.as_ref().and_then(|o| o.doc.as_ref().ok())
+    }
+
+    fn pattern(&self) -> Option<&Pattern> {
+        self.doc().map(Document::pattern)
+    }
+
+    /// Runs `command` on the open document and writes the file once no
+    /// gesture is open and the pattern differs from it.
+    fn run(&mut self, command: Command) {
+        let Some(opened) = self.opened.as_mut() else {
+            return;
+        };
+        let Ok(doc) = opened.doc.as_mut() else {
+            return;
+        };
+        *doc = pattern_doc::apply(doc.clone(), command);
+        if doc.in_gesture() || opened.on_disk.as_ref() == Some(doc.pattern()) {
+            return;
+        }
+        let pattern = doc.pattern().clone();
+        match std::fs::write(&opened.path, pattern_doc::save(&pattern)) {
+            Ok(()) => {
+                opened.on_disk = Some(pattern);
+                opened.mtime = std::fs::metadata(&opened.path)
+                    .and_then(|m| m.modified())
+                    .ok();
+            }
+            Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
+        }
+    }
+
+    fn selected_name(&self) -> Option<&str> {
+        usize::try_from(self.active)
+            .ok()
+            .and_then(|i| self.names.get(i))
+            .map(String::as_str)
+    }
+
+    /// Opens the picked file when the pick changed, or re-reads it when it
+    /// changed on disk.
+    fn sync_selection(&mut self) {
+        let (Some(dir), Some(name)) = (self.dir.clone(), self.selected_name()) else {
+            if self.opened.take().is_some() {
+                self.stop();
+            }
+            return;
+        };
+        let path = dir.join(format!("{name}.lua"));
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some(o) = &self.opened
+            && o.name == name
+            && o.mtime == mtime
+        {
+            return;
+        }
+        let other_file = self.opened.as_ref().is_none_or(|o| o.name != name);
+        let pattern = std::fs::read_to_string(&path)
+            .map_err(|e| ReadOnly(format!("can't read it: {e}")))
+            .and_then(|text| pattern_doc::load(&text));
+        self.opened = Some(Opened {
+            name: name.to_string(),
+            path,
+            mtime,
+            on_disk: pattern.as_ref().ok().cloned(),
+            doc: pattern.map(Document::new),
+        });
+        if other_file {
+            self.stop();
+            self.cursor = (0, 0);
+            self.first_row = 0;
+        }
+        self.clamp_cursor();
+    }
+
+    fn rescan(&mut self) {
+        if let Some(dir) = &self.patches_dir {
+            self.patch_names = file_names(dir);
+        }
+        let Some(dir) = &self.dir else { return };
+        let selected = self.selected_name().map(str::to_string);
+        self.names = file_names(dir);
+        self.active = selected
+            .and_then(|s| self.names.iter().position(|n| *n == s))
+            .map_or(0, |i| i as i32);
+    }
+
+    /// Keeps the cursor on a step of a track, and its row on screen.
+    fn clamp_cursor(&mut self) {
+        let lens = self.pattern().map(track_lens).unwrap_or_default();
+        let (track, row) = self.cursor;
+        let track = track.min(lens.len().saturating_sub(1));
+        let len = lens.get(track).copied().unwrap_or(1);
+        self.cursor = (track, row.min(len.saturating_sub(1)));
+        self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
+    }
+
+    /// Starts the preview from row `from`, replacing one already playing.
+    fn play(&mut self, from: usize) -> Option<String> {
+        self.stop();
+        if !self.can_play {
+            return Some("no audio device".into());
+        }
+        let Some(opened) = &self.opened else {
+            return Some("pick a pattern first".into());
+        };
+        let pattern = match &opened.doc {
+            Ok(doc) => doc.pattern(),
+            Err(_) => return Some("read-only pattern: see the reason".into()),
+        };
+        let Some(patches_dir) = &self.patches_dir else {
+            return Some("no project".into());
+        };
+        match compile_preview(pattern, patches_dir) {
+            Ok(compiled) => {
+                let handle = crate::pattern_registry::compile_and_add(compiled);
+                crate::pattern_registry::seek(handle, from);
+                crate::pattern_registry::play(handle);
+                self.playing = Some(handle);
+                None
+            }
+            Err(msg) => Some(msg),
+        }
+    }
+
+    /// Stops the preview and releases its voices.
+    fn stop(&mut self) {
+        if let Some(p) = self.playing.take() {
+            crate::pattern_registry::stop(p);
+            engine().post(Event::StopOwner { owner: p.id() });
+        }
+    }
+
+    /// The grid row playing in each track, while the preview plays.
+    fn playhead(&self, track_len: usize, looping: bool) -> Option<usize> {
+        let p = self.playing.as_ref()?;
+        let step = crate::pattern_registry::current_step(*p);
+        if looping {
+            Some(step % track_len.max(1))
+        } else {
+            (step < track_len).then_some(step)
+        }
+    }
+}
+
+/// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
+/// has none.
+fn file_names(dir: &Path) -> Vec<String> {
+    patch_rename::lua_files(dir)
+        .into_iter()
+        .map(|(stem, _)| stem)
+        .collect()
+}
+
+fn track_lens(pattern: &Pattern) -> Vec<usize> {
+    pattern.tracks.iter().map(|t| t.steps.len()).collect()
+}
+
+/// The engine pattern the preview plays: `pattern` with each track's
+/// linked patch read from `patches_dir`, on the music bus. A link to a
+/// patch that's missing or read-only is the reason it can't play.
+fn compile_preview(
+    pattern: &Pattern,
+    patches_dir: &Path,
+) -> Result<crate::pattern::Pattern, String> {
+    if pattern.tracks.is_empty() {
+        return Err("the pattern has no tracks yet".into());
+    }
+    let mut steps = BTreeMap::new();
+    let mut patches: BTreeMap<String, PatchOpts> = BTreeMap::new();
+    for track in &pattern.tracks {
+        let path = patches_dir.join(format!("{}.lua", track.patch));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| format!("can't play: patch `{}` is missing", track.patch))?;
+        let patch = patch_doc::load(&text)
+            .map_err(|r| format!("can't play: patch `{}` is read-only: {r}", track.patch))?;
+        patches.insert(track.name.clone(), patch.to_opts());
+        steps.insert(track.name.clone(), track.engine_steps());
+    }
+    crate::pattern::compile_multi_track_pattern_with_steps(
+        &steps,
+        pattern.bpm,
+        pattern.steps_per_beat,
+        &patches,
+        pattern.looping,
+        Bus::Music,
+    )
+    .map_err(|e| format!("can't play: {e}"))
+}
+
+/// A note as the grid shows it: three characters, a natural with a dash
+/// (`C-4`), a sharp with its `#` (`C#4`).
+fn grid_note(midi: i32) -> String {
+    let name = pattern_doc::note_name(midi);
+    if name.as_bytes().get(1) == Some(&b'#') {
+        name
+    } else {
+        format!("{}-{}", &name[..1], &name[1..])
+    }
+}
+
+/// A step volume as the grid's volume column shows it: `80` for 0.8.
+fn grid_volume(volume: Option<f32>) -> String {
+    match volume {
+        Some(v) => format!("{:.0}", (v * 100.0).clamp(0.0, 100.0)),
+        None => "--".into(),
+    }
+}
+
+/// Advances the preview. Runs every frame, whichever tab shows, so a
+/// pattern keeps time while it plays.
+pub(super) fn tick(state: &mut State, dt: f32) {
+    let Some(p) = &state.playing else { return };
+    let (_, ended) = crate::pattern_registry::advance(dt);
+    if ended.contains(&p.id()) {
+        state.playing = None;
+    }
+}
+
+pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    state.rescan_timer -= dt;
+    if state.rescan_timer <= 0.0 {
+        state.rescan_timer = RESCAN_SECS;
+        state.rescan();
+    }
+    let n = state.names.len() as i32;
+    if n > 0 {
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
+            state.active = (state.active - 1).rem_euclid(n);
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
+            state.active = (state.active + 1).rem_euclid(n);
+        }
+    }
+    state.sync_selection();
+
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    let shift =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
+        state.run(Command::Undo);
+    }
+    cursor_input(rl, state, ctrl);
+
+    if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+        let msg = if shift {
+            state.play(state.cursor.1)
+        } else if state.playing.is_some() {
+            state.stop();
+            None
+        } else {
+            state.play(0)
+        };
+        if msg.is_some() {
+            return msg;
+        }
+    }
+    state.toast.take()
+}
+
+/// Arrows move the cursor a step or a track; a click on a cell puts it
+/// there.
+fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
+    let Some(lens) = state.pattern().map(track_lens) else {
+        return;
+    };
+    if lens.is_empty() {
+        return;
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    let (mut track, mut row) = state.cursor;
+    if !ctrl {
+        if pressed(KeyboardKey::KEY_UP) {
+            row = row.saturating_sub(1);
+        }
+        if pressed(KeyboardKey::KEY_DOWN) {
+            row += 1;
+        }
+        if pressed(KeyboardKey::KEY_LEFT) {
+            track = track.saturating_sub(1);
+        }
+        if pressed(KeyboardKey::KEY_RIGHT) {
+            track += 1;
+        }
+    }
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
+        && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
+    {
+        (track, row) = cell;
+    }
+    let wheel = rl.get_mouse_wheel_move();
+    if wheel != 0.0 {
+        let rows = lens.iter().copied().max().unwrap_or(0);
+        let most = rows.saturating_sub(GRID.rows_visible);
+        let scrolled = state.first_row as f32 - wheel.signum() * 3.0;
+        state.first_row = (scrolled.max(0.0) as usize).min(most);
+    }
+    if (track, row) != state.cursor {
+        state.cursor = (track, row);
+        state.clamp_cursor();
+    }
+}
+
+/// Opens a pattern picked with the mouse during [`draw`].
+pub(super) fn after_draw(state: &mut State) {
+    state.sync_selection();
+}
+
+pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    d.gui_panel(
+        Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
+        "Patterns",
+    );
+    let x = PANEL_X + 10.0;
+    if state.dir.is_none() {
+        text(
+            d,
+            font,
+            "no project. Run `nekomata tools path/to/project`.",
+            x,
+            HEADER_Y,
+            theme::TEXT_DIM,
+        );
+        return;
+    }
+    if state.names.is_empty() {
+        text(
+            d,
+            font,
+            "no patterns yet: pattern files live in patterns/*.lua",
+            x,
+            HEADER_Y,
+            theme::TEXT_MUTED,
+        );
+        return;
+    }
+
+    draw_header(d, font, state);
+
+    let Some(opened) = &state.opened else { return };
+    match &opened.doc {
+        Err(reason) => {
+            let y = TRACK_HEADER_Y;
+            text(
+                d,
+                font,
+                "read-only: this file isn't plain pattern data.",
+                x,
+                y,
+                theme::DANGER,
+            );
+            text(d, font, &reason.0, x, y + 26.0, theme::DANGER);
+        }
+        Ok(doc) if doc.pattern().tracks.is_empty() => {
+            text(
+                d,
+                font,
+                "this pattern has no tracks yet",
+                x,
+                TRACK_HEADER_Y,
+                theme::TEXT_MUTED,
+            );
+        }
+        Ok(doc) => {
+            let pattern = doc.pattern().clone();
+            draw_grid(d, font, state, &pattern);
+            draw_step_panel(d, font, state, &pattern);
+        }
+    }
+
+    let hint = if state.can_play {
+        "arrows/click: cursor   space: play/stop   shift+space: play from cursor   PgUp/Dn: pattern"
+    } else {
+        "arrows/click: cursor   PgUp/Dn: pattern   (no audio)"
+    };
+    text(d, font, hint, x, HINT_Y, theme::TEXT_MUTED);
+}
+
+fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
+    d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
+}
+
+/// The picker, the saved mark, the PLAY badge and the option encoders
+/// (read-only for now).
+fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    let x = PANEL_X + 10.0;
+    d.gui_combo_box(
+        Rectangle::new(x, HEADER_Y + 14.0, 220.0, 32.0),
+        &state.names.join(";"),
+        &mut state.active,
+    );
+    let Some(opened) = &state.opened else { return };
+    let (mark, color) = match &opened.doc {
+        Err(_) => ("read-only", theme::DANGER),
+        Ok(doc) if opened.on_disk.as_ref() == Some(doc.pattern()) => ("saved", theme::TEXT_DIM),
+        Ok(_) => ("unsaved", theme::DANGER),
+    };
+    text(d, font, mark, x + 232.0, HEADER_Y + 18.0, color);
+    if state.playing.is_some() {
+        let badge = Rectangle::new(x + 340.0, HEADER_Y + 16.0, 60.0, 28.0);
+        d.draw_rectangle_rec(badge, theme::ACCENT);
+        text(
+            d,
+            font,
+            "PLAY",
+            badge.x + 8.0,
+            badge.y + 2.0,
+            theme::ON_ACCENT,
+        );
+    }
+    let Some(pattern) = state.pattern() else {
+        return;
+    };
+    // Encoders at their sweep positions; turning them comes later.
+    let knobs = [
+        (
+            "bpm",
+            format_value(pattern.bpm),
+            (pattern.bpm - 40.0) / 200.0,
+        ),
+        (
+            "steps/beat",
+            format_value(pattern.steps_per_beat),
+            pattern.steps_per_beat / 16.0,
+        ),
+        ("edit step", EDIT_STEP.to_string(), EDIT_STEP as f32 / 16.0),
+        (
+            "note vol",
+            grid_volume(Some(DEFAULT_STEP_VOLUME)),
+            DEFAULT_STEP_VOLUME,
+        ),
+    ];
+    let mut kx = x + 440.0;
+    for (label, value, n) in knobs {
+        let center = Vector2::new(kx, KNOB_Y);
+        encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, false, false);
+        text(d, font, label, kx + 26.0, KNOB_Y - 24.0, theme::TEXT_MUTED);
+        text(d, font, &value, kx + 26.0, KNOB_Y - 2.0, theme::TEXT);
+        kx += 150.0;
+    }
+    let looping = if pattern.looping {
+        "loop: on"
+    } else {
+        "loop: off"
+    };
+    text(d, font, looping, kx, KNOB_Y - 12.0, theme::TEXT_DIM);
+}
+
+/// A header value: whole numbers without a fraction, else two places.
+fn format_value(v: f32) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// Track headers, the row gutter, the steps, beat lines, the cursor and
+/// the playhead.
+fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
+    let rows = pattern
+        .tracks
+        .iter()
+        .map(|t| t.steps.len())
+        .max()
+        .unwrap_or(0);
+    let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
+    let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
+    let grid_h = GRID.row_h * GRID.rows_visible as f32;
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(GRID.origin.x, GRID.origin.y, grid_w, grid_h),
+        1.0,
+        theme::BORDER,
+    );
+
+    // Row numbers and beat lines.
+    let beat = (pattern.steps_per_beat.round() as usize).max(1);
+    for row in shown.clone() {
+        let r = GRID.cell_rect(0, row, state.first_row);
+        let on_beat = row % beat == 0;
+        let color = if on_beat {
+            theme::TEXT_DIM
+        } else {
+            theme::TEXT_MUTED
+        };
+        text(
+            d,
+            font,
+            &format!("{row:02}"),
+            GRID.origin.x + 8.0,
+            r.y,
+            color,
+        );
+        if on_beat && row != state.first_row {
+            d.draw_line_ex(
+                Vector2::new(GRID.origin.x, r.y),
+                Vector2::new(GRID.origin.x + grid_w, r.y),
+                1.0,
+                theme::BORDER,
+            );
+        }
+    }
+
+    for (t, track) in pattern.tracks.iter().enumerate() {
+        let col_x = GRID.origin.x + GRID.gutter + t as f32 * GRID.col_w;
+        // Header: number and name, then the linked patch.
+        let header = Rectangle::new(col_x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H);
+        d.draw_rectangle_rec(header, theme::SURFACE_HIGH);
+        text(
+            d,
+            font,
+            &clip(&format!("{} {}", t + 1, track.name), 9),
+            col_x + 4.0,
+            TRACK_HEADER_Y + 2.0,
+            theme::TEXT,
+        );
+        let missing = !state.patch_names.contains(&track.patch);
+        let (patch, color) = if missing {
+            (format!("!{}", track.patch), theme::DANGER)
+        } else {
+            (track.patch.clone(), theme::TEXT_DIM)
+        };
+        text(
+            d,
+            font,
+            &clip(&patch, 9),
+            col_x + 4.0,
+            TRACK_HEADER_Y + 24.0,
+            color,
+        );
+        if t > 0 {
+            d.draw_line_ex(
+                Vector2::new(col_x, GRID.origin.y),
+                Vector2::new(col_x, GRID.origin.y + grid_h),
+                1.0,
+                theme::BORDER,
+            );
+        }
+
+        let playhead = state.playhead(track.steps.len(), pattern.looping);
+        for row in shown.clone() {
+            let r = GRID.cell_rect(t, row, state.first_row);
+            if playhead == Some(row) {
+                d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+            }
+            if state.cursor == (t, row) {
+                d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+            }
+            let Some(step) = track.steps.get(row) else {
+                continue;
+            };
+            draw_step(d, font, *step, r);
+        }
+    }
+}
+
+/// One cell: the note column, then the volume column.
+fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, r: Rectangle) {
+    let note_x = r.x + 8.0;
+    let mid_y = r.y + r.height / 2.0;
+    match step {
+        Step::Note { midi, volume } => {
+            text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
+            text(
+                d,
+                font,
+                &grid_volume(volume),
+                r.x + 60.0,
+                r.y,
+                theme::TEXT_DIM,
+            );
+        }
+        // A dim `···`.
+        Step::Rest => {
+            for i in 0..3 {
+                d.draw_rectangle_rec(
+                    Rectangle::new(note_x + 4.0 + i as f32 * 10.0, mid_y, 2.0, 2.0),
+                    theme::TEXT_MUTED,
+                );
+            }
+        }
+        // A `│` through the cell: the note before holds.
+        Step::Tie => {
+            d.draw_line_ex(
+                Vector2::new(note_x + 16.0, r.y),
+                Vector2::new(note_x + 16.0, r.y + r.height),
+                2.0,
+                theme::TEXT_DIM,
+            );
+        }
+    }
+}
+
+/// The cursor step's details.
+fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
+    let x = STEP_X;
+    let mut y = TRACK_HEADER_Y;
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(x - 6.0, y - 4.0, STEP_W, HINT_Y - 12.0 - y),
+        1.0,
+        theme::BORDER,
+    );
+    text(d, font, "Step", x, y, theme::TEXT);
+    y += 32.0;
+    let (t, row) = state.cursor;
+    let Some(track) = pattern.tracks.get(t) else {
+        return;
+    };
+    let step = track.steps.get(row).copied();
+    let (what, volume) = match step {
+        Some(Step::Note { midi, volume }) => (pattern_doc::note_name(midi), volume),
+        Some(Step::Rest) => ("rest".to_string(), None),
+        Some(Step::Tie) => ("tie".to_string(), None),
+        None => ("-".to_string(), None),
+    };
+    encoder::draw(
+        d,
+        Vector2::new(x + 24.0, y + 24.0),
+        22.0,
+        volume.unwrap_or(0.0),
+        theme::ACCENT,
+        false,
+        false,
+    );
+    let vol = match (step, volume) {
+        (Some(Step::Note { .. }), Some(v)) => format!("volume {}", grid_volume(Some(v))),
+        (Some(Step::Note { .. }), None) => "volume: patch".to_string(),
+        _ => "volume --".to_string(),
+    };
+    text(d, font, &vol, x + 56.0, y + 12.0, theme::TEXT_DIM);
+    y += 64.0;
+    for line in [
+        format!("track {} {}", t + 1, track.name),
+        format!("row {row:02} of {}", track.steps.len()),
+        what,
+    ] {
+        text(d, font, &clip(&line, 18), x, y, theme::TEXT_DIM);
+        y += 26.0;
+    }
+}
+
+/// `s` cut to `max` characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A throwaway folder, removed on drop even when the test fails.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("nekomata-patterns-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_grid_writes_naturals_with_a_dash_and_sharps_with_a_hash() {
+        assert_eq!(grid_note(60), "C-4");
+        assert_eq!(grid_note(61), "C#4");
+        assert_eq!(grid_note(69), "A-4");
+        assert_eq!(grid_note(35), "B-1");
+    }
+
+    #[test]
+    fn the_volume_column_shows_hundredths_or_dashes() {
+        assert_eq!(grid_volume(Some(0.8)), "80");
+        assert_eq!(grid_volume(Some(0.05)), "5");
+        assert_eq!(grid_volume(Some(1.0)), "100");
+        assert_eq!(grid_volume(None), "--");
+    }
+
+    const PATTERN: &str = r#"return {
+  tracks = { lead = "C4, -, E4, &", bass = "C2" },
+  opts = { bpm = 100, patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+}"#;
+
+    #[test]
+    fn the_preview_plays_each_track_with_its_linked_patch_on_the_music_bus() {
+        let dir = TempDir::new("preview");
+        std::fs::write(dir.0.join("lead.lua"), "return { volume = 0.25 }").unwrap();
+        std::fs::write(dir.0.join("bass.lua"), "return { volume = 0.75 }").unwrap();
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        let compiled = compile_preview(&pattern, &dir.0).unwrap();
+        assert_eq!(compiled.bpm, 100.0);
+        assert_eq!(compiled.bus, Bus::Music);
+        let lead = compiled.tracks.iter().find(|t| t.name == "lead").unwrap();
+        assert_eq!(lead.patch.volume, Some(0.25));
+        assert_eq!(lead.steps.len(), 4);
+        let bass = compiled.tracks.iter().find(|t| t.name == "bass").unwrap();
+        assert_eq!(bass.patch.volume, Some(0.75));
+    }
+
+    #[test]
+    fn a_missing_or_read_only_patch_is_why_the_preview_cant_play() {
+        let dir = TempDir::new("missing");
+        std::fs::write(dir.0.join("lead.lua"), "return { volume = 0.25 }").unwrap();
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        assert_eq!(
+            compile_preview(&pattern, &dir.0).unwrap_err(),
+            "can't play: patch `bass` is missing"
+        );
+        std::fs::write(dir.0.join("bass.lua"), "return { volume = 2 * 0.5 }").unwrap();
+        assert_eq!(
+            compile_preview(&pattern, &dir.0).unwrap_err(),
+            "can't play: patch `bass` is read-only: `*` on line 1 isn't plain data"
+        );
+    }
+}

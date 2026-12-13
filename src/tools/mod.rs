@@ -13,6 +13,8 @@ mod patch_doc;
 mod patch_presets;
 mod patch_rename;
 mod patches;
+mod pattern_doc;
+mod patterns;
 mod piano;
 mod pitch;
 mod restricted_loader;
@@ -49,6 +51,7 @@ enum Tool {
     SaveInspector,
     ColorPalette,
     Patches,
+    Patterns,
 }
 
 pub(super) struct Toast {
@@ -73,6 +76,7 @@ struct State {
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     patches: patches::State,
+    patterns: patterns::State,
     master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
@@ -177,6 +181,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
         master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
@@ -242,8 +247,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame. The Patches tab keeps the number
-        // keys: they are its piano's sharps.
-        if !typing && state.active != Tool::Patches {
+        // keys: they are its piano's sharps, as they are the Patterns tab's.
+        if !typing && !matches!(state.active, Tool::Patches | Tool::Patterns) {
             if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
                 state.active = Tool::Jukebox;
             }
@@ -258,6 +263,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
             if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
                 state.active = Tool::Patches;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_SIX) {
+                state.active = Tool::Patterns;
             }
         }
 
@@ -287,7 +295,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
+            Tool::Patterns => {
+                if let Some(msg) = patterns::handle_input(&mut rl, &mut state.patterns, dt) {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
         }
+        // The pattern preview keeps time whichever tab shows.
+        patterns::tick(&mut state.patterns, dt);
 
         {
             let mut d = rl.begin_drawing(&thread);
@@ -299,45 +314,21 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 let mut d_rt = d.begin_texture_mode(&thread, &mut canvas);
                 d_rt.clear_background(theme::BG);
 
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(20., 20., 170., 36.),
-                    "Jukebox [1]",
-                    state.active == Tool::Jukebox,
-                ) {
-                    state.active = Tool::Jukebox;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(200., 20., 210., 36.),
-                    "TilePicker [2]",
-                    state.active == Tool::TilePicker,
-                ) {
-                    state.active = Tool::TilePicker;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(420., 20., 250., 36.),
-                    "SaveInspector [3]",
-                    state.active == Tool::SaveInspector,
-                ) {
-                    state.active = Tool::SaveInspector;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(680., 20., 230., 36.),
-                    "ColorPalette [4]",
-                    state.active == Tool::ColorPalette,
-                ) {
-                    state.active = Tool::ColorPalette;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(920., 20., 170., 36.),
-                    "Patches [5]",
-                    state.active == Tool::Patches,
-                ) {
-                    state.active = Tool::Patches;
+                let tabs = [
+                    (Tool::Jukebox, 150., "Jukebox [1]"),
+                    (Tool::TilePicker, 180., "TilePicker [2]"),
+                    (Tool::SaveInspector, 220., "SaveInspector [3]"),
+                    (Tool::ColorPalette, 200., "ColorPalette [4]"),
+                    (Tool::Patches, 150., "Patches [5]"),
+                    (Tool::Patterns, 160., "Patterns [6]"),
+                ];
+                let mut x = 20.;
+                for (tool, w, label) in tabs {
+                    let rect = Rectangle::new(x, 20., w, 36.);
+                    if tab_button(&mut d_rt, rect, label, state.active == tool) {
+                        state.active = tool;
+                    }
+                    x += w + 10.;
                 }
 
                 state.master_volume.draw(&mut d_rt, &font);
@@ -374,6 +365,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
                     Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
+                    Tool::Patterns => patterns::draw(&mut d_rt, &font, &mut state.patterns),
                 }
 
                 if let Some(toast) = &state.toast {
@@ -401,6 +393,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         if state.active == Tool::Patches {
             patches::after_draw(&mut state.patches);
+        }
+        if state.active == Tool::Patterns {
+            patterns::after_draw(&mut state.patterns);
         }
     }
 

@@ -24,7 +24,7 @@ const MAX_DEPTH: usize = 16;
 
 /// Lua's reserved words: never a field name, never a value but `true` and
 /// `false`.
-const KEYWORDS: [&str; 22] = [
+pub(crate) const KEYWORDS: [&str; 22] = [
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];

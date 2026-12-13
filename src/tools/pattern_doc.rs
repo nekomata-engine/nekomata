@@ -1,0 +1,922 @@
+//! The Pattern document: one pattern file's contents as the pattern editor
+//! sees them. No drawing: [`load`] turns file text into a [`Pattern`] (or
+//! the reason the file opens read-only) and [`save`] turns it back into
+//! file text.
+
+use super::patch_doc::{ReadOnly, format_number};
+use super::restricted_loader::{self, Data};
+
+/// The first lines of every file the editor writes.
+const HEADER: &str = "\
+-- Pattern file written by the nekomata pattern editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+";
+
+/// `pattern.compile`'s defaults for options a file leaves out.
+const DEFAULT_BPM: f32 = 120.0;
+const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
+
+/// The most tracks a pattern holds: the grid shows them side by side.
+pub(crate) const MAX_TRACKS: usize = 8;
+
+/// One step of a track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Step {
+    /// A note: its MIDI number, and its step volume if it has one (a note
+    /// without one plays at its patch's volume).
+    Note {
+        midi: i32,
+        volume: Option<f32>,
+    },
+    Rest,
+    Tie,
+}
+
+/// One track: a column of the grid.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Track {
+    /// The track's key in `tracks` and `opts.patches`.
+    pub name: String,
+    /// The linked patch, by name (`require("patches.<patch>")`).
+    pub patch: String,
+    pub steps: Vec<Step>,
+}
+
+impl Track {
+    /// The steps as the engine's pattern player plays them.
+    pub(crate) fn engine_steps(&self) -> Vec<crate::pattern::Step> {
+        use crate::pattern::{Step as E, StepParams};
+        self.steps
+            .iter()
+            .map(|step| match *step {
+                Step::Note { midi, volume } => E::Pitch(
+                    crate::pattern::midi_to_freq(midi),
+                    StepParams {
+                        volume,
+                        slide: None,
+                    },
+                ),
+                Step::Rest => E::Rest,
+                Step::Tie => E::Tie,
+            })
+            .collect()
+    }
+}
+
+/// A pattern file's contents. Tracks are in column order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Pattern {
+    pub tracks: Vec<Track>,
+    pub bpm: f32,
+    pub steps_per_beat: f32,
+    pub looping: bool,
+    /// How the file writes its tracks.
+    pub form: Form,
+}
+
+/// How a pattern file writes its tracks. `pattern.compile` refuses a
+/// pattern that mixes the two, so one form holds for every track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// `"C4, -, E4, &"`: no step volumes.
+    StepStrings,
+    /// `{ { note = "C4", volume = 0.8 }, "-", "E4", "&" }`.
+    Tokens,
+}
+
+/// Reads a pattern file's text into a pattern, or the reason it opens
+/// read-only.
+pub(crate) fn load(text: &str) -> Result<Pattern, ReadOnly> {
+    let data = restricted_loader::read(text).map_err(ReadOnly)?;
+    let Data::Table(entries) = data else {
+        return Err(ReadOnly("it doesn't return a table".into()));
+    };
+    let mut tracks = None;
+    let mut opts = None;
+    for (key, value) in entries {
+        let Data::Str(key) = key else {
+            return Err(reason(format!(
+                "it has a {} key; a pattern file has only `tracks` and `opts`",
+                kind(&key)
+            )));
+        };
+        match key.as_str() {
+            "tracks" => tracks = Some(read_tracks(value)?),
+            "opts" => opts = Some(value),
+            _ => {
+                return Err(reason(format!(
+                    "`{key}` isn't part of a pattern file; it has only `tracks` and `opts`"
+                )));
+            }
+        }
+    }
+    let (tracks, form) = tracks.ok_or_else(|| reason("it has no `tracks`"))?;
+    let opts = opts.ok_or_else(|| reason("it has no `opts`"))?;
+    let Data::Table(opts) = opts else {
+        return Err(reason(format!("`opts` is a {}, not a table", kind(&opts))));
+    };
+    let mut pattern = Pattern {
+        tracks: Vec::new(),
+        bpm: DEFAULT_BPM,
+        steps_per_beat: DEFAULT_STEPS_PER_BEAT,
+        looping: true,
+        form,
+    };
+    let mut links = None;
+    for (key, value) in opts {
+        let Data::Str(key) = key else {
+            return Err(reason(format!(
+                "`opts` has a {} key; options are named",
+                kind(&key)
+            )));
+        };
+        match key.as_str() {
+            "bpm" => pattern.bpm = positive("opts.bpm", &value)?,
+            "steps_per_beat" => pattern.steps_per_beat = positive("opts.steps_per_beat", &value)?,
+            "loop" => {
+                let Data::Bool(looping) = value else {
+                    return Err(reason(format!(
+                        "`opts.loop` is a {}, not a boolean",
+                        kind(&value)
+                    )));
+                };
+                pattern.looping = looping;
+            }
+            "patches" => links = Some(read_links(value)?),
+            _ => return Err(reason(format!("`opts.{key}` isn't a pattern option"))),
+        }
+    }
+    if tracks.is_empty() {
+        return Ok(pattern);
+    }
+    let links = links.ok_or_else(|| reason("it has no `opts.patches`"))?;
+    if let Some((track, _)) = links
+        .iter()
+        .find(|(track, _)| !tracks.iter().any(|(name, _)| name == track))
+    {
+        return Err(reason(format!(
+            "`opts.patches.{track}` links a patch for a track the pattern doesn't have"
+        )));
+    }
+    for (name, steps) in tracks {
+        let Some((_, patch)) = links.iter().find(|(track, _)| *track == name) else {
+            return Err(reason(format!(
+                "track `{name}` has no patch in `opts.patches`"
+            )));
+        };
+        pattern.tracks.push(Track {
+            patch: patch.clone(),
+            name,
+            steps,
+        });
+    }
+    Ok(pattern)
+}
+
+fn reason(text: impl Into<String>) -> ReadOnly {
+    ReadOnly(text.into())
+}
+
+fn kind(data: &Data) -> &'static str {
+    match data {
+        Data::Bool(_) => "boolean",
+        Data::Int(_) | Data::Num(_) => "number",
+        Data::Str(_) => "string",
+        Data::Table(_) => "table",
+        Data::PatchLink(_) => "patch link",
+    }
+}
+
+/// A finite number, or `None` for any other value.
+fn number(value: &Data) -> Option<f32> {
+    let v = match value {
+        Data::Int(i) => *i as f64,
+        Data::Num(n) => *n,
+        _ => return None,
+    };
+    v.is_finite().then_some(v as f32)
+}
+
+/// The positive number at `opts.<name>`, as `pattern.compile` requires.
+fn positive(name: &str, value: &Data) -> Result<f32, ReadOnly> {
+    let v = number(value)
+        .ok_or_else(|| reason(format!("`{name}` is a {}, not a number", kind(value))))?;
+    if v <= 0.0 {
+        return Err(reason(format!("`{name}` must be positive")));
+    }
+    Ok(v)
+}
+
+/// `opts.patches`: each track's patch name, in file order.
+fn read_links(value: Data) -> Result<Vec<(String, String)>, ReadOnly> {
+    let Data::Table(entries) = value else {
+        return Err(reason(format!(
+            "`opts.patches` is a {}, not a table",
+            kind(&value)
+        )));
+    };
+    entries
+        .into_iter()
+        .map(|(key, value)| match (key, value) {
+            (Data::Str(track), Data::PatchLink(patch)) => Ok((track, patch)),
+            (Data::Str(track), _) => Err(reason(format!(
+                "`opts.patches.{track}` isn't require(\"patches.<name>\")"
+            ))),
+            _ => Err(reason("patch names must be strings")),
+        })
+        .collect()
+}
+
+/// A track name and its steps.
+type NamedSteps = (String, Vec<Step>);
+
+/// The tracks in file order, each with its steps, and the form they're
+/// written in.
+fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), ReadOnly> {
+    let Data::Table(entries) = value else {
+        return Err(reason(format!(
+            "`tracks` is a {}, not a table",
+            kind(&value)
+        )));
+    };
+    let mut tracks = Vec::new();
+    let mut forms = Vec::new();
+    for (key, value) in entries {
+        let Data::Str(name) = key else {
+            return Err(reason("track names must be strings"));
+        };
+        let steps = match value {
+            Data::Str(steps) => {
+                forms.push(Form::StepStrings);
+                crate::pattern::parse_step_string(&steps)
+                    .map_err(|e| reason(format!("track `{name}`: {e}")))?
+                    .into_iter()
+                    .map(from_engine)
+                    .collect()
+            }
+            Data::Table(tokens) => {
+                forms.push(Form::Tokens);
+                read_tokens(&name, tokens)?
+            }
+            other => {
+                return Err(reason(format!(
+                    "track `{name}` is a {}, not a step string or token array",
+                    kind(&other)
+                )));
+            }
+        };
+        tracks.push((name, steps));
+    }
+    if forms.contains(&Form::StepStrings) && forms.contains(&Form::Tokens) {
+        return Err(reason(
+            "it mixes step strings and token arrays, which pattern.compile refuses",
+        ));
+    }
+    if tracks.len() > MAX_TRACKS {
+        return Err(reason(format!(
+            "it has {} tracks; the editor shows up to {MAX_TRACKS}",
+            tracks.len()
+        )));
+    }
+    let form = forms.first().copied().unwrap_or(Form::Tokens);
+    Ok((tracks, form))
+}
+
+/// A token array's steps, in order.
+fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, ReadOnly> {
+    if entries.is_empty() {
+        return Err(reason(format!("track `{track}` has no steps")));
+    }
+    let mut steps = Vec::with_capacity(entries.len());
+    for (i, (key, token)) in entries.into_iter().enumerate() {
+        match key {
+            Data::Int(n) if n == i as i64 + 1 => {}
+            Data::Str(key) => {
+                return Err(reason(format!(
+                    "track `{track}` has a named entry `{key}`; a token array only lists steps"
+                )));
+            }
+            _ => {
+                return Err(reason(format!(
+                    "track `{track}` has a step out of order; a token array only lists steps"
+                )));
+            }
+        }
+        steps.push(read_token(track, token)?);
+    }
+    Ok(steps)
+}
+
+/// One entry of a token array: `"C4"`, `"-"`, `"&"`, or a note table
+/// `{ note = "C4", volume = 0.8 }` (or `{ "C4", volume = 0.8 }`).
+fn read_token(track: &str, token: Data) -> Result<Step, ReadOnly> {
+    let note = |text: &str| {
+        crate::pattern::parse_note_token(text)
+            .map(from_engine)
+            .map_err(|e| reason(format!("track `{track}`: {e}")))
+    };
+    let fields = match token {
+        Data::Str(text) => return note(&text),
+        Data::Table(fields) => fields,
+        other => {
+            return Err(reason(format!(
+                "track `{track}` has a {} step; a step is a note string or a note table",
+                kind(&other)
+            )));
+        }
+    };
+    let mut step = None;
+    let mut volume = None;
+    for (key, value) in fields {
+        let key = match key {
+            Data::Int(1) => "note".to_string(),
+            Data::Str(key) => key,
+            other => {
+                return Err(reason(format!(
+                    "track `{track}` has a step with a {} key",
+                    kind(&other)
+                )));
+            }
+        };
+        match key.as_str() {
+            "note" => {
+                let Data::Str(text) = value else {
+                    return Err(reason(format!(
+                        "track `{track}` has a step note that is a {}, not a string",
+                        kind(&value)
+                    )));
+                };
+                step = Some(note(&text)?);
+            }
+            "volume" => {
+                volume = Some(number(&value).ok_or_else(|| {
+                    reason(format!(
+                        "track `{track}` has a step volume that is a {}, not a number",
+                        kind(&value)
+                    ))
+                })?);
+            }
+            _ => {
+                return Err(reason(format!(
+                    "track `{track}` has a step with `{key}`; the editor writes only `note` and `volume`"
+                )));
+            }
+        }
+    }
+    match step {
+        Some(Step::Note { midi, .. }) => Ok(Step::Note { midi, volume }),
+        // The engine plays a rest or tie the same with or without a volume.
+        Some(other) => Ok(other),
+        None => Err(reason(format!(
+            "track `{track}` has a step table without a note"
+        ))),
+    }
+}
+
+/// An engine step as a document step.
+fn from_engine(step: crate::pattern::Step) -> Step {
+    match step {
+        crate::pattern::Step::Pitch(hz, params) => Step::Note {
+            midi: super::pitch::hz_to_midi(hz).round() as i32,
+            volume: params.volume,
+        },
+        crate::pattern::Step::Rest => Step::Rest,
+        crate::pattern::Step::Tie => Step::Tie,
+    }
+}
+
+/// A note's name in a pattern file, sharps only: MIDI 61 is `C#4`.
+pub(crate) fn note_name(midi: i32) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let octave = midi.div_euclid(12) - 1;
+    format!("{}{octave}", NAMES[midi.rem_euclid(12) as usize])
+}
+
+/// A step as a step-string token.
+fn token(step: Step) -> String {
+    match step {
+        Step::Note { midi, .. } => note_name(midi),
+        Step::Rest => "-".into(),
+        Step::Tie => "&".into(),
+    }
+}
+
+/// A step as a token-array entry: a note with a step volume is a table.
+fn token_entry(step: Step) -> String {
+    match step {
+        Step::Note {
+            midi,
+            volume: Some(v),
+        } => format!(
+            "{{ note = \"{}\", volume = {} }}",
+            note_name(midi),
+            format_number(v)
+        ),
+        other => format!("\"{}\"", token(other)),
+    }
+}
+
+/// How many token-array entries a line holds.
+const TOKENS_PER_LINE: usize = 4;
+
+/// A track name as a table key: bare when it's a Lua name, else
+/// `["..."]`.
+fn key(name: &str) -> String {
+    let mut chars = name.chars();
+    let lua_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !restricted_loader::KEYWORDS.contains(&name);
+    if lua_name {
+        name.to_string()
+    } else {
+        format!("[{}]", lua_string(name))
+    }
+}
+
+/// `text` as a double-quoted Lua string literal.
+fn lua_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for b in text.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The file text for a pattern.
+pub(crate) fn save(pattern: &Pattern) -> String {
+    let mut out = String::from(HEADER);
+    out.push_str("return {\n  tracks = {\n");
+    for track in &pattern.tracks {
+        match pattern.form {
+            Form::StepStrings => {
+                let steps: Vec<String> = track.steps.iter().map(|s| token(*s)).collect();
+                out.push_str(&format!(
+                    "    {} = \"{}\",\n",
+                    key(&track.name),
+                    steps.join(", ")
+                ));
+            }
+            Form::Tokens => {
+                out.push_str(&format!("    {} = {{\n", key(&track.name)));
+                for line in track.steps.chunks(TOKENS_PER_LINE) {
+                    let entries: Vec<String> = line.iter().map(|s| token_entry(*s)).collect();
+                    out.push_str(&format!("      {},\n", entries.join(", ")));
+                }
+                out.push_str("    },\n");
+            }
+        }
+    }
+    out.push_str("  },\n  opts = {\n");
+    out.push_str(&format!("    bpm = {},\n", format_number(pattern.bpm)));
+    out.push_str(&format!(
+        "    steps_per_beat = {},\n",
+        format_number(pattern.steps_per_beat)
+    ));
+    out.push_str(&format!("    loop = {},\n", pattern.looping));
+    out.push_str("    patches = {\n");
+    for track in &pattern.tracks {
+        out.push_str(&format!(
+            "      {} = require(\"patches.{}\"),\n",
+            key(&track.name),
+            track.patch
+        ));
+    }
+    out.push_str("    },\n  },\n}\n");
+    out
+}
+
+/// One edit to a [`Document`]. A gesture is the commands between
+/// [`Command::Begin`] and [`Command::End`]; any other command is a gesture
+/// on its own. Undo takes back one gesture.
+///
+/// Edits (notes, insert and delete, step volume, tracks, options, patch
+/// links) join this enum as variants, applied by [`apply`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Command {
+    /// A gesture starts (a key or mouse press).
+    #[allow(dead_code)] // sent by the editing gestures to come
+    Begin,
+    /// The gesture ends (the release).
+    #[allow(dead_code)] // sent by the editing gestures to come
+    End,
+    /// Takes back the last gesture.
+    Undo,
+}
+
+/// A pattern being edited: the [`Pattern`] plus its undo history. Editor
+/// state that isn't saved (edit mode, edit step, default step volume,
+/// mute, solo) lives in the tab, not here.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Document {
+    pattern: Pattern,
+    undo: Vec<Pattern>,
+    /// The pattern before the open gesture.
+    gesture: Option<Pattern>,
+}
+
+impl Document {
+    pub(crate) fn new(pattern: Pattern) -> Self {
+        Document {
+            pattern,
+            undo: Vec::new(),
+            gesture: None,
+        }
+    }
+
+    pub(crate) fn pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    /// Whether a gesture is open (between `Begin` and `End`).
+    pub(crate) fn in_gesture(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    fn end_gesture(&mut self) {
+        if let Some(before) = self.gesture.take()
+            && before != self.pattern
+        {
+            self.undo.push(before);
+        }
+    }
+}
+
+/// The document after `command`.
+pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
+    match command {
+        Command::Begin => {
+            doc.end_gesture();
+            doc.gesture = Some(doc.pattern.clone());
+        }
+        Command::End => doc.end_gesture(),
+        Command::Undo => {
+            doc.end_gesture();
+            if let Some(before) = doc.undo.pop() {
+                doc.pattern = before;
+            }
+        }
+    }
+    doc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pattern of step strings, as the editor writes it.
+    const STRINGS_FILE: &str = r#"-- Pattern file written by the nekomata pattern editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  tracks = {
+    lead = "C4, -, E4, &, G#4, -, -, -",
+    bass = "C2, &, -, C2",
+  },
+  opts = {
+    bpm = 132,
+    steps_per_beat = 4,
+    loop = true,
+    patches = {
+      lead = require("patches.lead"),
+      bass = require("patches.bass"),
+    },
+  },
+}
+"#;
+
+    #[test]
+    fn an_unchanged_step_string_file_saves_to_identical_text() {
+        let pattern = load(STRINGS_FILE).unwrap();
+        assert_eq!(save(&pattern), STRINGS_FILE);
+    }
+
+    /// A pattern of token arrays, as the editor writes it: notes with and
+    /// without a step volume, four steps a line.
+    const TOKENS_FILE: &str = r#"-- Pattern file written by the nekomata pattern editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  tracks = {
+    drums = {
+      { note = "C3", volume = 0.8 }, "-", "C3", "&",
+      { note = "D#3", volume = 0.25 }, "-",
+    },
+    bass = {
+      "A1", "-", "-", "-",
+    },
+  },
+  opts = {
+    bpm = 90.5,
+    steps_per_beat = 2,
+    loop = false,
+    patches = {
+      drums = require("patches.kit"),
+      bass = require("patches.kit"),
+    },
+  },
+}
+"#;
+
+    #[test]
+    fn an_unchanged_token_file_saves_to_identical_text() {
+        let pattern = load(TOKENS_FILE).unwrap();
+        assert_eq!(save(&pattern), TOKENS_FILE);
+    }
+
+    #[test]
+    fn a_note_without_a_step_volume_loads_without_one() {
+        let pattern = load(TOKENS_FILE).unwrap();
+        let drums = &pattern.tracks[0].steps;
+        assert_eq!(
+            drums[..3],
+            [
+                Step::Note {
+                    midi: 48,
+                    volume: Some(0.8)
+                },
+                Step::Rest,
+                Step::Note {
+                    midi: 48,
+                    volume: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn track_order_survives_a_load_and_save() {
+        let names =
+            |p: &Pattern| -> Vec<String> { p.tracks.iter().map(|t| t.name.clone()).collect() };
+        let pattern = load(STRINGS_FILE).unwrap();
+        assert_eq!(names(&pattern), ["lead", "bass"]);
+        assert_eq!(names(&load(&save(&pattern)).unwrap()), ["lead", "bass"]);
+    }
+
+    #[test]
+    fn a_positional_note_loads_and_saves_as_a_named_note() {
+        let text = TOKENS_FILE.replace(
+            r#"{ note = "C3", volume = 0.8 }"#,
+            r#"{ "C3", volume = 0.8 }"#,
+        );
+        assert_eq!(save(&load(&text).unwrap()), TOKENS_FILE);
+    }
+
+    fn reason(text: &str) -> String {
+        load(text).unwrap_err().0
+    }
+
+    /// A pattern file around the `tracks` and `opts` fields.
+    fn file(tracks: &str, opts: &str) -> String {
+        format!("return {{ tracks = {{ {tracks} }}, opts = {{ {opts} }} }}")
+    }
+
+    const LINK: &str = r#"patches = { a = require("patches.a") }"#;
+
+    #[test]
+    fn files_that_are_not_plain_pattern_data_load_read_only_with_a_reason() {
+        assert_eq!(
+            reason(r#"local n = "C4" return { tracks = { a = n } }"#),
+            "`local` on line 1 isn't plain data"
+        );
+        assert_eq!(reason("return 1"), "it doesn't return a table");
+        assert_eq!(
+            reason("return { tracks = {}, opts = {}, song = 1 }"),
+            "`song` isn't part of a pattern file; it has only `tracks` and `opts`"
+        );
+        assert_eq!(
+            reason("return { 1 }"),
+            "it has a number key; a pattern file has only `tracks` and `opts`"
+        );
+        assert_eq!(reason("return { opts = {} }"), "it has no `tracks`");
+        assert_eq!(reason("return { tracks = {} }"), "it has no `opts`");
+        assert_eq!(
+            reason("return { tracks = 1, opts = {} }"),
+            "`tracks` is a number, not a table"
+        );
+        assert_eq!(reason(&file(r#""C4""#, "")), "track names must be strings");
+        assert_eq!(
+            reason(&file("a = true", LINK)),
+            "track `a` is a boolean, not a step string or token array"
+        );
+        assert_eq!(
+            reason(&file(r#"a = "C4, H4""#, LINK)),
+            "track `a`: Invalid note: 'H4' - must start with A-G"
+        );
+        assert_eq!(
+            reason(&file(r#"a = """#, LINK)),
+            "track `a`: Empty token at step index 0"
+        );
+        assert_eq!(reason(&file("a = {}", LINK)), "track `a` has no steps");
+        assert_eq!(
+            reason(&file(r#"a = { x = "C4" }"#, LINK)),
+            "track `a` has a named entry `x`; a token array only lists steps"
+        );
+        assert_eq!(
+            reason(&file("a = { 4 }", LINK)),
+            "track `a` has a number step; a step is a note string or a note table"
+        );
+        assert_eq!(
+            reason(&file(r#"a = { { note = "C4", slide = true } }"#, LINK)),
+            "track `a` has a step with `slide`; the editor writes only `note` and `volume`"
+        );
+        assert_eq!(
+            reason(&file("a = { { volume = 1 } }", LINK)),
+            "track `a` has a step table without a note"
+        );
+        assert_eq!(
+            reason(&file(r#"a = { { note = "C4", volume = "loud" } }"#, LINK)),
+            "track `a` has a step volume that is a string, not a number"
+        );
+        assert_eq!(
+            reason(&file(
+                r#"a = "C4", b = { "C4" }"#,
+                r#"patches = { a = require("patches.a"), b = require("patches.a") }"#
+            )),
+            "it mixes step strings and token arrays, which pattern.compile refuses"
+        );
+        let nine: Vec<String> = (1..=9).map(|i| format!(r#"t{i} = "C4""#)).collect();
+        let links: Vec<String> = (1..=9)
+            .map(|i| format!(r#"t{i} = require("patches.a")"#))
+            .collect();
+        assert_eq!(
+            reason(&file(
+                &nine.join(", "),
+                &format!("patches = {{ {} }}", links.join(", "))
+            )),
+            "it has 9 tracks; the editor shows up to 8"
+        );
+    }
+
+    #[test]
+    fn options_pattern_compile_does_not_take_load_read_only_with_a_reason() {
+        let one = r#"a = "C4""#;
+        assert_eq!(
+            reason(&file(one, &format!("{LINK}, patch = {{}}"))),
+            "`opts.patch` isn't a pattern option"
+        );
+        assert_eq!(
+            reason(&file(one, &format!("{LINK}, bpm = \"fast\""))),
+            "`opts.bpm` is a string, not a number"
+        );
+        assert_eq!(
+            reason(&file(one, &format!("{LINK}, bpm = 0"))),
+            "`opts.bpm` must be positive"
+        );
+        assert_eq!(
+            reason(&file(one, &format!("{LINK}, steps_per_beat = -1"))),
+            "`opts.steps_per_beat` must be positive"
+        );
+        assert_eq!(
+            reason(&file(one, &format!("{LINK}, loop = 1"))),
+            "`opts.loop` is a number, not a boolean"
+        );
+        assert_eq!(reason(&file(one, "")), "it has no `opts.patches`");
+        assert_eq!(
+            reason(&file(one, "patches = { a = {} }")),
+            "`opts.patches.a` isn't require(\"patches.<name>\")"
+        );
+        assert_eq!(
+            reason(&file(
+                one,
+                r#"patches = { a = require("patches.a"), b = require("patches.b") }"#
+            )),
+            "`opts.patches.b` links a patch for a track the pattern doesn't have"
+        );
+        assert_eq!(
+            reason(&file(r#"a = "C4", b = "C4""#, LINK)),
+            "track `b` has no patch in `opts.patches`"
+        );
+    }
+
+    #[test]
+    fn options_left_out_take_pattern_compiles_defaults() {
+        let pattern = load(&file(r#"a = "C4""#, LINK)).unwrap();
+        assert_eq!(pattern.bpm, 120.0);
+        assert_eq!(pattern.steps_per_beat, 4.0);
+        assert!(pattern.looping);
+    }
+
+    #[test]
+    fn a_track_name_that_is_not_a_lua_name_is_written_as_a_string_key() {
+        let text = STRINGS_FILE
+            .replace("    lead = \"", "    [\"lead \\\"1\\\"\"] = \"")
+            .replace(
+                "      lead = require",
+                "      [\"lead \\\"1\\\"\"] = require",
+            )
+            .replace("    bass = \"", "    [\"end\"] = \"")
+            .replace("      bass = require", "      [\"end\"] = require");
+        let pattern = load(&text).unwrap();
+        assert_eq!(pattern.tracks[0].name, "lead \"1\"");
+        assert_eq!(pattern.tracks[1].name, "end");
+        assert_eq!(save(&pattern), text);
+    }
+
+    #[test]
+    fn a_pattern_without_tracks_loads_and_saves() {
+        let empty = load("return { tracks = {}, opts = {} }").unwrap();
+        assert!(empty.tracks.is_empty());
+        assert_eq!(load(&save(&empty)).unwrap(), empty);
+    }
+
+    /// Runs `text` as a pattern file in a real Lua VM with the engine API,
+    /// `patches` as stub patch files, and compiles it with the real
+    /// `pattern.compile`.
+    fn compile_in_engine(text: &str, patches: &[(&str, &str)]) -> crate::pattern::Pattern {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        crate::session::register_pattern_api(&lua).unwrap();
+        let package: mlua::Table = lua.globals().get("package").unwrap();
+        let preload: mlua::Table = package.get("preload").unwrap();
+        for (name, source) in patches {
+            let chunk = lua.load(*source).into_function().unwrap();
+            preload.set(format!("patches.{name}"), chunk).unwrap();
+        }
+        let file: mlua::Table = lua.load(text).eval().unwrap();
+        let pattern: mlua::Table = lua.globals().get("pattern").unwrap();
+        let compile: mlua::Function = pattern.get("compile").unwrap();
+        let tracks: mlua::Value = file.get("tracks").unwrap();
+        let opts: mlua::Table = file.get("opts").unwrap();
+        let id: u64 = compile.call((tracks, opts)).unwrap();
+        let handle = crate::pattern::PatternHandle::new(id);
+        let compiled = crate::pattern_registry::compiled(handle).expect("compiled pattern");
+        crate::pattern_registry::stop(handle);
+        compiled
+    }
+
+    /// Engine acceptance: the saved text compiles through the real
+    /// `pattern.compile` to the pattern the document describes, each
+    /// track playing the patch its `require` links.
+    #[test]
+    fn saved_text_compiles_through_pattern_compile_to_the_document() {
+        let stubs = [
+            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
+            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+            ("kit", "return { wave = synth.NOISE, volume = 0.5 }"),
+        ];
+        for text in [STRINGS_FILE, TOKENS_FILE] {
+            let doc = load(text).unwrap();
+            let engine = compile_in_engine(&save(&doc), &stubs);
+            assert_eq!(engine.bpm, doc.bpm);
+            assert_eq!(engine.steps_per_beat, doc.steps_per_beat);
+            assert_eq!(engine.looping, doc.looping);
+            assert_eq!(engine.tracks.len(), doc.tracks.len());
+            for track in &doc.tracks {
+                let compiled = engine
+                    .tracks
+                    .iter()
+                    .find(|t| t.name == track.name)
+                    .expect("every track compiles");
+                assert_eq!(compiled.steps, track.engine_steps(), "{}", track.name);
+                let (_, stub) = stubs.iter().find(|(n, _)| *n == track.patch).unwrap();
+                let volume: f32 = stub[stub.find("volume = ").unwrap() + 9..stub.len() - 2]
+                    .parse()
+                    .unwrap();
+                assert_eq!(compiled.patch.volume, Some(volume), "{}", track.name);
+            }
+        }
+        // One step checked against known values, not the conversion.
+        let engine = compile_in_engine(TOKENS_FILE, &stubs);
+        let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
+        let crate::pattern::Step::Pitch(hz, params) = drums.steps[0] else {
+            panic!("C3 is a note");
+        };
+        assert!((hz - 130.81).abs() < 0.01);
+        assert_eq!(params.volume, Some(0.8));
+    }
+
+    /// The saved text after running `commands` on the pattern in `text`.
+    fn edit(text: &str, commands: &[Command]) -> String {
+        let mut doc = Document::new(load(text).unwrap());
+        for &c in commands {
+            doc = apply(doc, c);
+        }
+        save(doc.pattern())
+    }
+
+    #[test]
+    fn undo_with_nothing_to_undo_changes_nothing() {
+        assert_eq!(edit(TOKENS_FILE, &[Command::Undo]), TOKENS_FILE);
+    }
+
+    #[test]
+    fn a_gesture_is_open_between_begin_and_end() {
+        let doc = apply(Document::new(load(TOKENS_FILE).unwrap()), Command::Begin);
+        assert!(doc.in_gesture());
+        let doc = apply(doc, Command::End);
+        assert!(!doc.in_gesture());
+        assert_eq!(save(doc.pattern()), TOKENS_FILE);
+    }
+}

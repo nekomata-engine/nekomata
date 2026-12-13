@@ -174,6 +174,16 @@ impl PatternRegistry {
         }
     }
 
+    fn seek(&mut self, handle: PatternHandle, step: usize) {
+        let Some(clock) = self.clocks.get_mut(&handle.id()) else {
+            return;
+        };
+        // A hair into the step, so rounding can't land on the one before.
+        clock.elapsed_seconds = (step as f32 + 1e-3) * clock.pattern.step_duration_seconds();
+        clock.current_step = step;
+        self.last_step.insert(handle.id(), usize::MAX);
+    }
+
     fn register_track_voice(&mut self, pattern_id: u64, track_hash: u64, voice_id: u32) {
         self.track_voices.insert((pattern_id, track_hash), voice_id);
     }
@@ -212,6 +222,24 @@ pub fn set_paused(handle: PatternHandle, paused: bool) {
 
 pub fn set_paused_all(paused: bool) {
     PATTERN_REGISTRY.lock().unwrap().set_paused_all(paused)
+}
+
+/// Moves a pattern's clock to the start of `step`; that step's notes play
+/// on the next [`advance`]. Lets the pattern editor play from its cursor.
+#[cfg(desktop)]
+pub(crate) fn seek(handle: PatternHandle, step: usize) {
+    PATTERN_REGISTRY.lock().unwrap().seek(handle, step)
+}
+
+/// The pattern a handle plays, as compiled: lets tests check what
+/// `pattern.compile` built.
+#[cfg(test)]
+pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
+    let registry = PATTERN_REGISTRY.lock().unwrap();
+    registry
+        .clocks
+        .get(&handle.id())
+        .map(|clock| clock.pattern.clone())
 }
 
 #[cfg(test)]
@@ -281,6 +309,31 @@ mod tests {
         assert_eq!(current_step(looping_handle), 0);
 
         let _ = stop(one_shot_handle);
+        reset_registry();
+    }
+
+    #[test]
+    fn a_pattern_sought_to_a_step_plays_from_that_step() {
+        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        reset_registry();
+
+        let patch = default_patch();
+        let p = compile_pattern("A4, C4, E4, G4", 60.0, 1.0, patch, true, Bus::Music).unwrap();
+        let handle = compile_and_add(p);
+        seek(handle, 2);
+
+        let (note_ons, _) = advance(0.016);
+        assert_eq!(current_step(handle), 2);
+        let e4 = crate::pattern::midi_to_freq(64);
+        assert!(
+            note_ons
+                .iter()
+                .any(|(owner, n)| *owner == handle.id() && n.patch.freq_hz == Some(e4)),
+            "step 2's note plays at once"
+        );
+        let _ = advance(1.0);
+        assert_eq!(current_step(handle), 3);
+
         reset_registry();
     }
 

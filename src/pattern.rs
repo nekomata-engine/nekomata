@@ -838,11 +838,11 @@ mod tests {
 
     #[test]
     fn util_note_parity() {
-        use crate::api::setup_api;
+        use crate::api::setup_api_lua55;
         use mlua::prelude::*;
 
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         let util_src = include_str!("../runtime/util.lua");
         let util_table: LuaTable = lua.load(util_src).set_name("util.lua").eval().unwrap();

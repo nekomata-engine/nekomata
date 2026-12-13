@@ -17,7 +17,8 @@ pub enum ExportTarget {
     All,
     /// Portable `.neko` bundle file (run with `nekomata run`).
     Bundle,
-    /// Linux x86_64 fused exe, packaged as `<name>-linux.zip`.
+    /// Linux x86_64 fused exe, packaged as `<name>-linux.zip`. A
+    /// `lua_vm = "luajit"` game is fused onto `nekomata-jit` (LuaJIT).
     Linux,
     /// Linux aarch64 (ARM64) fused exe, packaged as `<name>-linux-aarch64.zip`.
     /// For Raspberry Pi, ARM SBCs, ARM Linux handhelds, ARM cloud VMs.
@@ -26,7 +27,8 @@ pub enum ExportTarget {
     /// macOS universal (Apple Silicon + Intel) fused exe, packaged as
     /// `<name>-macos.zip`.
     Macos,
-    /// Windows x86_64 fused exe, packaged as `<name>-windows.zip`.
+    /// Windows x86_64 fused exe, packaged as `<name>-windows.zip`. A
+    /// `lua_vm = "luajit"` game is fused onto `nekomata-jit.exe` (LuaJIT).
     Windows,
     /// Web export packaged as `<name>-web.zip` (index.html + neko.{js,wasm} + game.neko).
     Web,
@@ -105,8 +107,12 @@ pub fn run(
     // Read `_config()` once for the whole export (game_id, icon, name,
     // and any future bundle metadata all consume this struct).
     // Failures fall back to defaults so a broken project file
-    // doesn't fail the export.
-    let project_config = crate::config::Config::read_for_export(&script_path);
+    // doesn't fail the export, unless the game names `lua_vm`: then the
+    // Lua VM (template, gate) can't be known and the export stops.
+    let project_config = crate::config::Config::read_for_export_declaring(&script_path)?;
+    // A `luajit` game runs on `lua55` on every target without LuaJIT, so
+    // it must compile there before anything ships (ADR 0012).
+    crate::export_gate::check(&bundle, project_config.lua_vm)?;
     let project_name =
         crate::project_name::ProjectName::resolve(project_config.name.as_deref(), Some(&path_hint));
     // GameId keys off the path hint (or `_config().game_id`), not the
@@ -125,8 +131,10 @@ pub fn run(
             }
         };
     let template_source = templates::Source::release()?;
+    let local_runtimes = local_runtimes();
     let opts = Opts {
         template_source: &template_source,
+        local_runtimes: &local_runtimes,
         template_path,
         template_url,
         no_cache,
@@ -178,6 +186,9 @@ pub fn run(
 struct Opts<'a> {
     /// Cache, base URL and version for auto-fetched templates.
     template_source: &'a templates::Source,
+    /// Executables on this machine that stand in for a template, with no
+    /// network: see [`local_runtimes`].
+    local_runtimes: &'a [(templates::Target, PathBuf)],
     template_path: Option<&'a str>,
     template_url: Option<&'a str>,
     no_cache: bool,
@@ -201,6 +212,14 @@ struct Opts<'a> {
     config: &'a crate::config::Config,
     /// The project's `main.lua`, for reading `sprites.png` (Android icon).
     script_path: &'a Path,
+}
+
+/// Prints the one-line note for a `target` where this game's `luajit`
+/// runs on `lua55` instead.
+fn note_lua55(target: templates::Target, opts: &Opts) {
+    if let Some(note) = crate::export_gate::lua55_note(target, opts.config.lua_vm) {
+        crate::msg::info!("{note}");
+    }
 }
 
 /// Opens `--android-keystore` for `target`, which must be one that
@@ -242,6 +261,7 @@ fn export_all(
     // overrides don't apply.
     let inner = Opts {
         template_source: opts.template_source,
+        local_runtimes: opts.local_runtimes,
         template_path: None,
         template_url: None,
         no_cache: opts.no_cache,
@@ -303,9 +323,14 @@ fn export_all(
 }
 
 /// Resolves a runtime for `target` from one of: explicit `--template-path`
-/// archive, explicit `--template-url` download, the running binary (when
-/// `target` matches the host, no network), or the shared cache
-/// (auto-fetched by version).
+/// archive, explicit `--template-url` download, a local executable (the
+/// running binary or the `nekomata-jit` next to it, when it is the template
+/// wanted; no network), or the shared cache (auto-fetched by version).
+///
+/// The template is `target`'s flavor for the game's Lua VM
+/// ([`templates::Target::for_lua_vm`]): a `luajit` game on Linux x64 or
+/// Windows x64 fuses onto `nekomata-jit`, so the exported game runs on
+/// LuaJIT itself (fused mode never hands off).
 fn export_one_target(
     bundle: &Bundle,
     project_name: &crate::project_name::ProjectName,
@@ -313,6 +338,8 @@ fn export_one_target(
     opts: &Opts,
     out_path: &Path,
 ) -> Result<()> {
+    note_lua55(target, opts);
+    let target = target.for_lua_vm(opts.config.lua_vm);
     if let Some(p) = opts.template_path {
         let path = Path::new(p);
         // A directory is treated as a pre-extracted template; a file goes
@@ -331,8 +358,8 @@ fn export_one_target(
         templates::download_with_verify(url, &archive)?;
         return export_from_archive(bundle, project_name, &archive, target, opts, out_path);
     }
-    if templates::Target::host() == Some(target) {
-        return export_from_host_exe(bundle, project_name, target, opts, out_path);
+    if let Some((_, exe)) = opts.local_runtimes.iter().find(|(t, _)| *t == target) {
+        return export_from_local_exe(bundle, project_name, target, exe, opts, out_path);
     }
     let runtime_dir = opts.template_source.ensure_cached(target, opts.no_cache)?;
     export_from_runtime_dir(bundle, project_name, &runtime_dir, target, opts, out_path)
@@ -358,6 +385,7 @@ fn export_android(
             opts.config.android_field_errors.join("\n  ")
         )));
     }
+    note_lua55(templates::Target::Android, opts);
     // Keeps a downloaded or extracted template alive until the APK is
     // written.
     let scratch = tempfile::tempdir()
@@ -443,8 +471,8 @@ fn export_android(
     Ok(())
 }
 
-/// Fuses against the currently-running binary. Used when the requested
-/// target matches the host: no network, no cache lookup.
+/// Fuses against the currently-running binary (`--target host`, and the
+/// host-only zip of `--target all` on unpublished platforms).
 fn export_from_host_exe(
     bundle: &Bundle,
     project_name: &crate::project_name::ProjectName,
@@ -454,6 +482,65 @@ fn export_from_host_exe(
 ) -> Result<()> {
     let current_exe =
         std::env::current_exe().map_err(|e| Error::Cli(format!("locating current exe: {e}")))?;
+    export_from_local_exe(bundle, project_name, target, &current_exe, opts, out_path)
+}
+
+/// Executables on this machine that are the runtime template for their
+/// target, so exporting to it needs no download: the running binary for
+/// its own template, and, from `nekomata` on a platform with LuaJIT, the
+/// `nekomata-jit` installed next to it for the LuaJIT template.
+fn local_runtimes() -> Vec<(templates::Target, PathBuf)> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let jit = Some(crate::jit_handoff::sibling_nekomata_jit(&exe)).filter(|jit| jit.is_file());
+    local_runtimes_for(
+        templates::Target::host(),
+        crate::lua_vm::LuaVm::RUNNING,
+        exe,
+        jit,
+    )
+}
+
+/// [`local_runtimes`] for a binary at `exe` linking `running`, on `host`,
+/// with `jit` the `nekomata-jit` next to it if there is one.
+fn local_runtimes_for(
+    host: Option<templates::Target>,
+    running: crate::lua_vm::LuaVm,
+    exe: PathBuf,
+    jit: Option<PathBuf>,
+) -> Vec<(templates::Target, PathBuf)> {
+    use crate::lua_vm::LuaVm;
+    let Some(host) = host else {
+        return Vec::new();
+    };
+    let jit_target = host.for_lua_vm(LuaVm::Luajit);
+    let has_luajit = host.has_luajit();
+    match running {
+        LuaVm::Lua55 => {
+            let mut out = vec![(host, exe)];
+            if let Some(jit) = jit.filter(|_| has_luajit) {
+                out.push((jit_target, jit));
+            }
+            out
+        }
+        // `nekomata-jit` is only the LuaJIT template: a lua55 game fused
+        // onto it wouldn't run.
+        LuaVm::Luajit if has_luajit => vec![(jit_target, exe)],
+        LuaVm::Luajit => Vec::new(),
+    }
+}
+
+/// Fuses onto `exe`, a runtime already on this machine: no network, no
+/// cache lookup.
+fn export_from_local_exe(
+    bundle: &Bundle,
+    project_name: &crate::project_name::ProjectName,
+    target: templates::Target,
+    exe: &Path,
+    opts: &Opts,
+    out_path: &Path,
+) -> Result<()> {
     let stage =
         tempfile::tempdir().map_err(|e| Error::Cli(format!("creating zip stage dir: {e}")))?;
     let staged_exe = staged_binary_path(
@@ -463,11 +550,12 @@ fn export_from_host_exe(
         opts.bundle_id,
         opts.icns_bytes,
     )?;
-    fuse_exe(bundle, &current_exe, &staged_exe, target)?;
+    fuse_exe(bundle, exe, &staged_exe, target)?;
     package_stage(stage.path(), out_path)?;
     crate::msg::info!(
-        "wrote {} (target: {target:?}, host fuse, {} game file(s), {} bundle bytes)",
+        "wrote {} (target: {target:?}, fused onto {}, {} game file(s), {} bundle bytes)",
         out_path.display(),
+        exe.display(),
         bundle.file_count(),
         bundle.total_bytes(),
     );
@@ -561,7 +649,7 @@ fn fuse_exe(
     bundle
         .fuse(base_exe, out_path)
         .map_err(|e| Error::Cli(format!("fusing bundle onto {}: {e}", base_exe.display())))?;
-    if target == templates::Target::Windows {
+    if target.is_windows() {
         // The shipped CLI runtime is console-subsystem so `nekomata run`
         // / `nekomata dev` and friends print to the terminal. Exported
         // games shouldn't pop up a black console window, so flip the
@@ -807,9 +895,10 @@ fn host_packaging_target() -> templates::Target {
 }
 
 fn staged_exe_name(slug: &str, target: templates::Target) -> String {
-    match target {
-        templates::Target::Windows => format!("{slug}.exe"),
-        _ => slug.to_owned(),
+    if target.is_windows() {
+        format!("{slug}.exe")
+    } else {
+        slug.to_owned()
     }
 }
 
@@ -1232,6 +1321,7 @@ mod tests {
     fn test_opts(template_source: &templates::Source) -> Opts<'_> {
         Opts {
             template_source,
+            local_runtimes: &[],
             template_path: None,
             template_url: None,
             no_cache: false,
@@ -1531,5 +1621,285 @@ mod tests {
         assert!(out.join("hello-web.zip").is_file());
         assert!(out.join("hello.neko").is_file());
         assert!(!out.join("hello-android.apk").exists());
+    }
+
+    /// A minimal PE image (enough for the Windows GUI-subsystem patch)
+    /// that starts with `marker` after the MZ header.
+    fn pe_stub(marker: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x100];
+        b[0..2].copy_from_slice(b"MZ");
+        b[2..2 + marker.len()].copy_from_slice(marker);
+        b[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        b[0x80..0x84].copy_from_slice(b"PE\0\0");
+        b
+    }
+
+    fn cache_native_template(cache: &Path, version: &str, target: &str, exe: &str, bytes: &[u8]) {
+        let dir = cache.join("templates").join(version).join(target);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(exe), bytes).unwrap();
+    }
+
+    fn zip_bytes(zip_path: &Path, name: &str) -> Vec<u8> {
+        let f = std::fs::File::open(zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(f).unwrap();
+        let mut entry = archive.by_name(name).unwrap();
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
+        out
+    }
+
+    fn config_for(vm: crate::lua_vm::LuaVm) -> &'static crate::config::Config {
+        Box::leak(Box::new(crate::config::Config {
+            lua_vm: vm,
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn a_luajit_game_exports_to_windows_onto_the_luajit_template() {
+        use crate::lua_vm::LuaVm;
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        cache_native_template(
+            &cache,
+            "9.9.9",
+            "windows",
+            "nekomata.exe",
+            &pe_stub(b"lua55"),
+        );
+        // Cached under the target's cache id (`windows-x64-luajit`), not
+        // its release asset name (`windows-x86_64-luajit`).
+        cache_native_template(
+            &cache,
+            "9.9.9",
+            templates::Target::WindowsLuajit.as_str(),
+            "nekomata-jit.exe",
+            &pe_stub(b"luajit"),
+        );
+        let source = offline_source(&cache);
+        let opts = Opts {
+            config: config_for(LuaVm::Luajit),
+            ..test_opts(&source)
+        };
+        let name = crate::project_name::ProjectName::resolve(Some("Hello"), None);
+        let out = dir.path().join("hello-windows.zip");
+        export_one_target(
+            &hello_bundle(),
+            &name,
+            templates::Target::Windows,
+            &opts,
+            &out,
+        )
+        .unwrap();
+        assert!(zip_bytes(&out, "hello.exe")[2..].starts_with(b"luajit"));
+    }
+
+    #[test]
+    fn a_luajit_game_never_falls_back_to_the_lua55_template() {
+        use crate::lua_vm::LuaVm;
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        cache_native_template(
+            &cache,
+            "9.9.9",
+            "windows",
+            "nekomata.exe",
+            &pe_stub(b"lua55"),
+        );
+        let source = offline_source(&cache);
+        let opts = Opts {
+            config: config_for(LuaVm::Luajit),
+            ..test_opts(&source)
+        };
+        let name = crate::project_name::ProjectName::resolve(Some("Hello"), None);
+        let out = dir.path().join("hello-windows.zip");
+        let err = export_one_target(
+            &hello_bundle(),
+            &name,
+            templates::Target::Windows,
+            &opts,
+            &out,
+        )
+        .unwrap_err()
+        .to_string();
+        // The error names the release asset it couldn't fetch
+        // (`windows-x86_64-luajit`), not the cache id.
+        let asset = templates::Target::WindowsLuajit.platform_str("9.9.9");
+        assert!(err.contains(asset), "{err}");
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_lua55_game_never_fetches_a_luajit_template() {
+        use crate::lua_vm::LuaVm;
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        cache_native_template(
+            &cache,
+            "9.9.9",
+            "windows",
+            "nekomata.exe",
+            &pe_stub(b"lua55"),
+        );
+        let source = offline_source(&cache);
+        let opts = Opts {
+            config: config_for(LuaVm::Lua55),
+            ..test_opts(&source)
+        };
+        let name = crate::project_name::ProjectName::resolve(Some("Hello"), None);
+        let out = dir.path().join("hello-windows.zip");
+        export_one_target(
+            &hello_bundle(),
+            &name,
+            templates::Target::Windows,
+            &opts,
+            &out,
+        )
+        .unwrap();
+        assert!(zip_bytes(&out, "hello.exe")[2..].starts_with(b"lua55"));
+        let cached: Vec<String> = templates::cached_templates(&cache.join("templates"))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.target)
+            .collect();
+        assert_eq!(cached, ["windows"]);
+    }
+
+    #[test]
+    fn a_luajit_game_on_this_machine_fuses_onto_the_local_nekomata_jit() {
+        use crate::lua_vm::LuaVm;
+        let dir = tempdir().unwrap();
+        let lua55 = dir.path().join("nekomata");
+        let jit = dir.path().join("nekomata-jit");
+        std::fs::write(&lua55, b"lua55 runtime").unwrap();
+        std::fs::write(&jit, b"luajit runtime").unwrap();
+        let local = [
+            (templates::Target::Linux, lua55),
+            (templates::Target::LinuxLuajit, jit),
+        ];
+        // Empty cache, dead base: only the local runtimes can satisfy it.
+        let source = offline_source(&dir.path().join("cache"));
+        let name = crate::project_name::ProjectName::resolve(Some("Hello"), None);
+        for (vm, want) in [
+            (LuaVm::Luajit, &b"luajit runtime"[..]),
+            (LuaVm::Lua55, &b"lua55 runtime"[..]),
+        ] {
+            let opts = Opts {
+                config: config_for(vm),
+                local_runtimes: &local,
+                ..test_opts(&source)
+            };
+            let out = dir.path().join(format!("{vm:?}.zip"));
+            export_one_target(
+                &hello_bundle(),
+                &name,
+                templates::Target::Linux,
+                &opts,
+                &out,
+            )
+            .unwrap();
+            assert!(zip_bytes(&out, "hello").starts_with(want), "{vm:?}");
+        }
+    }
+
+    #[test]
+    fn nekomata_stands_in_for_its_template_and_nekomata_jit_for_the_luajit_one() {
+        use crate::lua_vm::LuaVm;
+        use templates::Target;
+        let (exe, jit) = (PathBuf::from("nekomata"), PathBuf::from("nekomata-jit"));
+        assert_eq!(
+            local_runtimes_for(
+                Some(Target::Linux),
+                LuaVm::Lua55,
+                exe.clone(),
+                Some(jit.clone())
+            ),
+            [
+                (Target::Linux, exe.clone()),
+                (Target::LinuxLuajit, jit.clone())
+            ]
+        );
+        assert_eq!(
+            local_runtimes_for(Some(Target::Windows), LuaVm::Lua55, exe.clone(), None),
+            [(Target::Windows, exe.clone())]
+        );
+        // No LuaJIT on macOS: a stray nekomata-jit there is ignored.
+        assert_eq!(
+            local_runtimes_for(Some(Target::Macos), LuaVm::Lua55, exe.clone(), Some(jit)),
+            [(Target::Macos, exe.clone())]
+        );
+        assert!(local_runtimes_for(None, LuaVm::Lua55, exe, None).is_empty());
+    }
+
+    #[test]
+    fn nekomata_jit_only_stands_in_for_the_luajit_template() {
+        use crate::lua_vm::LuaVm;
+        use templates::Target;
+        let jit = PathBuf::from("nekomata-jit");
+        assert_eq!(
+            local_runtimes_for(Some(Target::Linux), LuaVm::Luajit, jit.clone(), None),
+            [(Target::LinuxLuajit, jit.clone())]
+        );
+        assert!(local_runtimes_for(Some(Target::Macos), LuaVm::Luajit, jit, None).is_empty());
+    }
+}
+
+#[cfg(all(test, not(luajit)))]
+mod lua55_gate_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    /// Exports, as a `.neko` bundle, a game whose `_config()` returns
+    /// `config` and whose `_update` assigns to a `for` loop variable
+    /// (line 5).
+    fn export_loop_assigning_game(config: &str, out: &Path) -> Result<()> {
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("main.lua");
+        std::fs::write(
+            &script,
+            format!(
+                "function _config() return {config} end\n\
+                 function _update()\n  \
+                 for i = 1, 3 do\n    \
+                 if i == 1 then\n      \
+                 i = 2\n    \
+                 end\n  \
+                 end\n\
+                 end\n"
+            ),
+        )
+        .unwrap();
+        run(
+            script.to_str().unwrap(),
+            Some(out.to_str().unwrap()),
+            ExportTarget::Bundle,
+            None,
+            None,
+            false,
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn refuses_a_luajit_game_that_assigns_to_a_for_loop_variable() {
+        let out_dir = tempdir().unwrap();
+        let out = out_dir.path().join("game.neko");
+        let err = export_loop_assigning_game(r#"{ lua_vm = "luajit" }"#, &out)
+            .expect_err("the export should be refused")
+            .to_string();
+        assert!(err.contains("main.lua:5:"), "{err}");
+        assert!(!out.exists(), "nothing ships from a refused export");
+    }
+
+    /// A game that never names `lua_vm` is `lua55`, which the gate
+    /// doesn't check.
+    #[test]
+    fn exports_the_same_game_left_on_lua55() {
+        let out_dir = tempdir().unwrap();
+        let out = out_dir.path().join("game.neko");
+        export_loop_assigning_game("{}", &out).unwrap();
+        assert!(out.is_file());
     }
 }

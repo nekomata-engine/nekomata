@@ -19,7 +19,7 @@ Android game is an APK holding `libnekomata.so` per ABI and the bundle at
 
 Tasks run through `just` (see `justfile`):
 
-- `just ok` — the full gate: changelog drift check, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`. The pre-push git hook runs this; run it before pushing. (`just setup` once per clone installs the hook via `core.hooksPath`.)
+- `just ok` — the full gate: changelog drift check, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, then clippy and tests again on the LuaJIT flavor. The pre-push git hook runs this; run it before pushing. (`just setup` once per clone installs the hook via `core.hooksPath`.)
 - `just test` / `cargo test` — run tests. Single test: `cargo test <name>` or `cargo test --test <file>`.
 - `just fmt` — `cargo fmt` plus `deno fmt` on markdown/html.
 - `just example <name>` — run an example in dev mode (live-reload). Flat file (`hello_nekomata`) or directory with `main.lua` (`spr`). `just examples` runs them all.
@@ -28,7 +28,8 @@ Tasks run through `just` (see `justfile`):
 - `just cat-art` — regenerate the cat pixel art (`assets/icon.png`, `docs/images/card-logo.png`, example sprite tiles) from `scripts/gen_cat_art.py` (needs Pillow).
 - `just licenses` — regenerate `THIRD_PARTY_LICENSES.md` (needs `cargo-about`). Done at release prep; CI does not check it.
 - `just changelog` — regenerate `CHANGELOG.md` from Conventional Commits since the fork point (needs `git-cliff`, full history + tags); `just ok` and CI fail if it drifts.
-- `just install` — release build copied to `~/.local/bin/nekomata`.
+- `just install` — release builds of `nekomata` and `nekomata-jit` copied to `~/.local/bin/`.
+- `just build-jit` / `just ok-jit` — build, or clippy and test, the LuaJIT flavor (`--no-default-features --features luajit`, binary `nekomata-jit`, ADR 0012). Desktop-only; web and Android build the default `lua55` flavor.
 
 Web (wasm) build, `target_os = "emscripten"`, needs `emcc` on PATH:
 - `just setup-web` then `just build-web` — builds the game-agnostic wasm runtime into `target/web/`.
@@ -76,6 +77,8 @@ raw `target_os = "emscripten"` / `"android"`:
 - `web` — `target_os = "emscripten"`
 - `android` — `target_os = "android"`
 - `desktop` — `not(any(web, android))`
+- `luajit` — the `nekomata-jit` build flavor (`feature = "luajit"`); gate code
+  or tests that must tell the Lua VMs apart on it
 
 Web and Android are real build targets and frequent sources of breakage;
 `just build-web` and `just build-android` both have to stay green. Anything filesystem-, CLI-, or native-toolchain-bound is

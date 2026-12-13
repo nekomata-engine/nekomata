@@ -4,6 +4,7 @@
 
 use crate::config::{DEFAULT_SPRITE_SIZE, Resolution};
 use crate::input::{ACTION_NAMES, KEY_TABLE, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT};
+use crate::lua_vm::LuaVm;
 use crate::modulator::ModShape;
 use crate::shader::{ShaderManager, ShaderValue};
 use crate::synth::Waveform;
@@ -138,10 +139,18 @@ fn validator_source(types: &[&str]) -> String {
         };
         let ty = format!("type({a})");
         let (wrong_type, got) = match int_range(base) {
-            // `not (lo <= a <= hi)` also rejects NaN, whose comparisons
+            // `not (lo <= a < hi + 1)` also rejects NaN, whose comparisons
             // are all false. Lua compares integers and floats exactly.
+            // The upper bound is the float just past `hi`: `i64::MAX`
+            // has no double, so `a <= hi` would let 2^63 through on
+            // LuaJIT, where the literal parses as a double. `hi as f64`
+            // already rounds `i64::MAX` up to 2^63; smaller bounds are
+            // exact, so the `+ 1.0` steps past them.
             Some((lo, hi)) => (
-                format!("not ({ty} == \"number\" and {a} >= {lo} and {a} <= {hi})"),
+                format!(
+                    "not ({ty} == \"number\" and {a} >= {lo} and {a} < {:?})",
+                    hi as f64 + 1.0
+                ),
                 format!("({ty} == \"number\" and \"out-of-range number\" or {ty})"),
             ),
             None => (format!("{ty} ~= {}", lua_lit(base)), ty),
@@ -279,8 +288,19 @@ pub fn install_print(lua: &Lua, sink: impl Fn(&str) + 'static) -> LuaResult<()> 
     lua.globals().set("print", print)
 }
 
-pub fn setup_api(lua: &Lua, dev: bool) -> LuaResult<()> {
+/// [`setup_api`] for a test of the engine API itself: a `lua55` game,
+/// outside dev mode.
+#[cfg(test)]
+pub(crate) fn setup_api_lua55(lua: &Lua) {
+    setup_api(lua, false, LuaVm::Lua55).unwrap();
+}
+
+/// Installs the static engine API tables for a game that declares the
+/// Lua VM `vm`, and shapes the standard library to match it
+/// ([`crate::portable_stdlib`]). Runs before any game code.
+pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     install_wrap_helper(lua)?;
+    crate::portable_stdlib::install(lua, vm)?;
     #[cfg(android)]
     install_print(lua, |line| {
         crate::android::log(crate::android::LogPriority::Info, line)
@@ -617,6 +637,16 @@ mod tests {
     }
 
     #[test]
+    fn the_build_flavor_picks_the_lua_vm() {
+        let lua = Lua::new();
+        let version: String = lua.globals().get("_VERSION").unwrap();
+        let expected = if cfg!(luajit) { "Lua 5.1" } else { "Lua 5.5" };
+        assert_eq!(version, expected);
+        let has_jit = !lua.globals().get::<LuaValue>("jit").unwrap().is_nil();
+        assert_eq!(has_jit, cfg!(luajit));
+    }
+
+    #[test]
     fn print_hands_each_call_to_the_sink_as_one_line_like_lua() {
         let lua = Lua::new();
         let lines = capture_print(&lua);
@@ -646,7 +676,7 @@ mod tests {
     #[test]
     fn setup_installs_expected_globals() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         let gfx: LuaTable = lua.globals().get("gfx").unwrap();
         let input: LuaTable = lua.globals().get("input").unwrap();
@@ -698,7 +728,7 @@ mod tests {
         use std::fs;
 
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         let dir = tempfile::TempDir::new().unwrap();
         let root = dir.path();
@@ -729,7 +759,7 @@ mod tests {
         use std::fs;
 
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         let dir = tempfile::TempDir::new().unwrap();
         let script = dir.path().join("main.lua");
@@ -940,7 +970,7 @@ mod tests {
     #[test]
     fn gfx_text_accepts_numbers_booleans_and_nil() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let drawn = Rc::new(RefCell::new(Vec::<String>::new()));
 
         let gfx: LuaTable = lua.globals().get("gfx").unwrap();
@@ -1014,13 +1044,13 @@ mod tests {
     #[test]
     fn is_dev_reflects_setup_arg() {
         let lua = Lua::new();
-        setup_api(&lua, true).unwrap();
+        setup_api(&lua, true, LuaVm::Lua55).unwrap();
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         assert!(neko.get::<bool>("IS_DEV").unwrap());
         assert!(!neko.get::<bool>("IS_RELEASE").unwrap());
 
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         assert!(!neko.get::<bool>("IS_DEV").unwrap());
         assert!(neko.get::<bool>("IS_RELEASE").unwrap());
@@ -1080,7 +1110,7 @@ mod tests {
     #[test]
     fn every_gfx_color_maps_to_a_distinct_palette_entry() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let gfx: LuaTable = lua.globals().get("gfx").unwrap();
 
         let magenta = color(i32::MAX); // known sentinel color
@@ -1126,7 +1156,7 @@ mod tests {
     #[test]
     fn every_input_constant_is_a_valid_action() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let input: LuaTable = lua.globals().get("input").unwrap();
         let mut checked = 0;
         for pair in input.pairs::<String, mlua::Value>() {
@@ -1156,7 +1186,7 @@ mod tests {
     #[test]
     fn script_can_call_full_api_under_scope() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         lua.scope(|scope| {
             let gfx: LuaTable = lua.globals().get("gfx")?;
@@ -1461,7 +1491,7 @@ mod tests {
     #[test]
     fn util_functions_compute_expected_values() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         lua.load(
             r#"
             local eq = function(a, b, label)
@@ -1563,7 +1593,7 @@ mod tests {
     #[test]
     fn util_ease_curves_land_on_both_ends_and_known_midpoints() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         lua.load(
             r#"
             local cases = {
@@ -1603,7 +1633,7 @@ mod tests {
     #[test]
     fn util_shape_assertions_fire_with_helpful_messages() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
 
         let cases: &[(&str, &str, &str)] = &[
             (
@@ -1665,7 +1695,7 @@ mod tests {
     #[test]
     fn nekomata_dump_renders_nested_table_with_sorted_keys() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         let dump: LuaFunction = neko.get("dump").unwrap();
         let t: LuaTable = lua
@@ -1696,7 +1726,7 @@ mod tests {
     #[test]
     fn nekomata_dump_handles_primitives_and_cycles() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         let dump: LuaFunction = neko.get("dump").unwrap();
 
@@ -1754,7 +1784,7 @@ mod tests {
     #[test]
     fn setup_exposes_platform_on_nekomata_table() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let neko: LuaTable = lua.globals().get("neko").unwrap();
         let p: String = neko.get("PLATFORM").unwrap();
         assert_eq!(p, current_platform());
@@ -1766,9 +1796,11 @@ mod tests {
         // so user code can call `debug.getinfo` / `debug.traceback` for
         // logging and third-party debuggers. Lock that in.
         let lua = unsafe { Lua::unsafe_new() };
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
+        // Not `return debug.getinfo(...)`: LuaJIT runs that as a tail
+        // call, which drops the chunk's frame from level 1.
         let info: LuaTable = lua
-            .load("return debug.getinfo(1, 'l')")
+            .load("local info = debug.getinfo(1, 'l'); return info")
             .eval()
             .expect("debug.getinfo should be callable");
         assert!(info.get::<i64>("currentline").is_ok());
@@ -1809,7 +1841,7 @@ mod tests {
     #[test]
     fn input_action_constants_keep_their_ids() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let input: LuaTable = lua.globals().get("input").unwrap();
         let expected = [
             ("LEFT", 1),
@@ -1838,7 +1870,7 @@ mod tests {
     fn every_util_function_is_declared_in_meta_nekomata_lua() {
         let meta = meta_nekomata_lua();
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let util: LuaTable = lua.globals().get("util").unwrap();
         let mut functions = Vec::new();
         for pair in util.pairs::<String, LuaValue>() {
@@ -1871,7 +1903,7 @@ mod tests {
     #[test]
     fn util_remap_maps_between_ranges() {
         let lua = Lua::new();
-        setup_api(&lua, false).unwrap();
+        setup_api_lua55(&lua);
         let v: f64 = lua
             .load("return util.remap(128, 0, 256, 0, 100)")
             .eval()

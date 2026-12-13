@@ -439,6 +439,27 @@ pub(crate) const INT_ROWS: &[Row] = &[
         tail_call: false,
         expect: Expected::Reached(&["7"]),
     },
+    // A whole-number float (every number under LuaJIT) passes like the
+    // integer it holds. The probe echoes the argument through `tostring`,
+    // which writes a whole-number float as `7` on LuaJIT.
+    Row {
+        types: &["i32", "u32", "u64"],
+        args: "7.0, 7.0, 7.0",
+        tail_call: false,
+        expect: Expected::Reached(if cfg!(luajit) {
+            &["7", "7", "7"]
+        } else {
+            &["7.0", "7.0", "7.0"]
+        }),
+    },
+    Row {
+        types: &["u32"],
+        args: "-1.0",
+        tail_call: false,
+        expect: Expected::Raised(
+            "caller:1: bad argument #1 to 'gfx.probe' (u32 expected, got out-of-range number)",
+        ),
+    },
     Row {
         types: &["i32"],
         args: "-1.5",
@@ -450,7 +471,12 @@ pub(crate) const INT_ROWS: &[Row] = &[
         types: &["i32"],
         args: "-2^31, 2^31 - 1",
         tail_call: false,
-        expect: Expected::Reached(&["-2147483648.0", "2147483647.0"]),
+        // `^` gives a float; LuaJIT writes whole-number floats without `.0`.
+        expect: Expected::Reached(if cfg!(luajit) {
+            &["-2147483648", "2147483647"]
+        } else {
+            &["-2147483648.0", "2147483647.0"]
+        }),
     },
     Row {
         types: &["i32"],
@@ -492,9 +518,19 @@ pub(crate) const INT_ROWS: &[Row] = &[
     },
     Row {
         types: &["u64"],
-        args: "math.maxinteger",
+        // LuaJIT has no `math.maxinteger` (numbers are doubles), so it
+        // checks the largest whole number a double holds exactly instead.
+        args: if cfg!(luajit) {
+            "2^53"
+        } else {
+            "math.maxinteger"
+        },
         tail_call: false,
-        expect: Expected::Reached(&["9223372036854775807"]),
+        expect: Expected::Reached(if cfg!(luajit) {
+            &["9007199254740992"]
+        } else {
+            &["9223372036854775807"]
+        }),
     },
     Row {
         types: &["u64"],
@@ -633,6 +669,8 @@ fn integer_arguments_reach_rust_truncated_or_not_at_all() {
     lua.globals().set("spr", wrapped).unwrap();
     let (a, b): (i32, i32) = lua.load("return spr(1.5), spr(-1.5)").eval().unwrap();
     assert_eq!((a, b), (1, -1));
+    let (int, float): (i32, i32) = lua.load("return spr(3), spr(3.0)").eval().unwrap();
+    assert_eq!((int, float), (3, 3));
     for bad in ["1e10", "-1e10", "0/0", "math.huge", "-math.huge"] {
         let msg: String = lua
             .load(format!("local ok, e = pcall(spr, {bad}) return e"))

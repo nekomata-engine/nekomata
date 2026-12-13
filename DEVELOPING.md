@@ -111,7 +111,17 @@ pinch).
 
 `just ok` runs the changelog drift check, fmt, clippy, and tests. Run before
 any commit. The drift check needs `cargo install git-cliff` and a full clone
-(history and tags).
+(history and tags). Clippy and tests run on both Lua VM build flavors.
+
+The engine builds in two flavors, one per Lua VM (ADR 0012). The default
+builds `nekomata` on Lua 5.5. The `luajit` cargo feature builds `nekomata-jit`
+on vendored LuaJIT instead: `cargo build --no-default-features --features
+luajit`, or `just build-jit`. mlua's Lua features can't be combined, so pass
+`--no-default-features`. `just ok-jit` runs clippy and tests on that flavor
+alone, and `just install` installs both binaries. Code that has to tell the
+VMs apart gates on the `luajit` cfg alias from `build.rs`. A test that only
+holds on one VM is gated on it, with a comment saying why. LuaJIT is
+desktop-only: web and Android always build the default flavor.
 
 `just example <name>` boots an example in dev mode with live reload.
 
@@ -269,6 +279,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   runs.
 - `check`: `check.yml` on `ubuntu-22.04`. Runs fmt, clippy, tests, and a
   release build. Uploads the binary as an artifact.
+- `check-jit`: `check.yml` again with `vm: luajit`. Runs clippy, tests and a
+  release build of `nekomata-jit` on `ubuntu-22.04`. Skipped by the same
+  filter as `check`.
 - `web`: builds the emscripten wasm runtime. Uploads `nekomata.js` and
   `nekomata.wasm`.
 - `web-smoke` (check name `web smoke`): runs the [web smoke
@@ -389,6 +402,8 @@ prereleases following semver convention.
 | `nekomata-<ver>-macos.tar.gz` | macOS universal (Apple Silicon + Intel) |
 | `nekomata-<ver>-macos-aarch64.tar.gz` | Alias of the universal binary; kept so `nekomata update` from <= v1.2.x arm Macs still resolves |
 | `nekomata-<ver>-windows-x86_64.zip`   | Windows 10+                                          |
+| `nekomata-<ver>-linux-x86_64-luajit.tar.gz` | `nekomata-jit` (LuaJIT) for Linux x86_64: the template a `lua_vm = "luajit"` game exports onto, and what `nekomata run`/`dev` fetches to run one when no `nekomata-jit` is next to `nekomata`. Cached as `linux-x64-luajit` |
+| `nekomata-<ver>-windows-x86_64-luajit.zip`  | `nekomata-jit.exe` (LuaJIT) for Windows 10+, likewise. Cached as `windows-x64-luajit` |
 | `nekomata-<ver>-wasm.tar.gz`          | Web runtime (`nekomata.js` + `nekomata.wasm` + shell.html) |
 | `nekomata-<ver>-android.tar.gz`       | Android runtime: `lib/<abi>/libnekomata.so` (arm64-v8a, x86_64) + `framework/android.jar` (API 34) |
 | `nekomata-<ver>-android-demo.apk`     | `hello_nekomata` exported from that template; what the emulator smoke test installs |
@@ -403,6 +418,27 @@ the URL convention `${NEKOMATA_TEMPLATE_BASE}/v<ver>/<file>`. The lookup is
 keyed by version: for releases before v1.3.0, `--target macos` resolves to
 `macos-aarch64` (the only macOS asset back then); from v1.3.0 it resolves to the
 universal `macos` asset.
+
+A game's declared Lua VM picks the flavor (ADR 0012): `--target linux` and
+`--target windows` export a `luajit` game onto the `*-luajit` asset (cached as
+`linux-x64-luajit` / `windows-x64-luajit`), and a `lua55` game never fetches
+it. A `luajit` game exported to any other target uses that target's usual
+(`lua55`) asset. On Linux x64 and Windows x64, `nekomata` fuses onto the
+`nekomata-jit` installed next to it instead of downloading, as it does with
+itself for a `lua55` game; `--template-path <dir>` holding `nekomata-jit`
+overrides either.
+
+The LuaJIT flavors' cache ids (`linux-x64-luajit`, `windows-x64-luajit`, also
+the cache directory names) differ from their release asset names, which follow
+the `platform_str` scheme of the other assets (`linux-x86_64-luajit`,
+`windows-x86_64-luajit`).
+
+The installers and `nekomata update` install only `nekomata`: a user who never
+writes `lua_vm = "luajit"` never downloads LuaJIT. `nekomata run`/`dev` finds
+`nekomata-jit` for a `luajit` game next to `nekomata` first (`just install`
+puts it there), then in the cached `*-luajit` template for this engine
+version, fetching it on first use. A dev build of an unreleased version has no
+template to fetch, so it needs `just install` or `just build-jit`.
 
 The Android jobs: `build-android` builds and audits both ABIs
 (`scripts/build_android.sh`), packages the template

@@ -6,11 +6,23 @@
 --
 -- Controls:
 --   left/right       move the spawner crosshair
---   btn1 (J / pad-A) spawn a batch  (held)
---   btn2 (K / pad-B) remove a batch (held)
+--   btn1 (J / pad-A) add 10,000 cats
+--   btn2 (K / pad-B) add 500 cats
+--   down             remove 10,000 cats
 --   btn3 (L / pad-Y) switch between plain and batched drawing
---   ` (backtick)     debug overlay: cat count and smoothed frame time
---                    (dev mode only: `just example catmark`)
+--   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
+--                    time (dev mode only: `just example catmark`)
+--   btn4 (; / pad-X) benchmark ramp: add 10,000 cats every 3 seconds,
+--                    printing each new count to the log, up to 500,000
+--                    cats or until frames average four times the 60 Hz
+--                    budget; press again to stop (also "Benchmark ramp"
+--                    in the pause menu)
+--
+-- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
+-- and `just catmark luajit` on nekomata-jit: release builds with the
+-- verbose per-second frame stats described below. Press btn4 to start
+-- the benchmark ramp, and read each "[catmark] N cats" line against the
+-- stats lines that follow it.
 --
 -- Baseline, 2026-12-08, release builds, 60 Hz budget (16.7 ms), with
 -- the generated per-binding argument validators (#60).
@@ -51,13 +63,25 @@
 --     late frames at 84,000-86,000, then settled; over from 99,000-101,000
 --   web: p99 50,000 / 50,000, avg 49,500 / 50,000 (plain: p99 27,500 /
 --     27,500, avg 27,500 / 27,000); over from 50,500 (43-57 of 60 late)
+-- Lua VMs (ADR 0012), batched mode, 2026-12-13, Linux, release builds
+-- (`just catmark` / `just catmark luajit`), cats added by hand with
+-- btn1/btn2 until frames first dipped below 60 fps (a rougher method
+-- than the stepped one above):
+--   lua55: 93,500    luajit: 140,000 (about 1.5x)
 -- The on-screen "frame ms" is a smoothed average of _update's dt (see
 -- FRAME_SMOOTHING), not the 1-second windows above.
 
 local SPAWN_Y = 16
 local SPAWNER_SPEED = 240 -- px/s, dpad slide rate
-local BATCH_SIZE = 500
-local BTN_COOLDOWN = 0.13 -- seconds between spawn ticks while held
+local BIG_STEP = 10000 -- cats per btn1 / down press
+local SMALL_STEP = 500 -- cats per btn2 press, and the starting count
+-- Benchmark ramp: the stepped method the baselines below were taken with.
+local RAMP_STEP = 10000 -- cats per step
+local RAMP_INTERVAL = 3 -- seconds per step
+local RAMP_MAX = 500000 -- cats that end the ramp
+-- Smoothed frame time that ends the ramp early: past ~15 fps there's
+-- nothing left to measure. (The readout tops out at 100 ms; see below.)
+local RAMP_STOP_MS = 4000 / 60
 -- Weight of the newest frame in the on-screen frame-time average. It
 -- reads _update's dt, which the engine caps at 0.1 s, so the readout
 -- tops out at 100 ms however slow a frame really is.
@@ -68,13 +92,13 @@ local GRAVITY = 1800
 local DAMPING = 0.85
 local MIN_SPEED = 30
 local INITIAL_VX_RANGE = 600 -- px/s, +/- this around 0
-local INITIAL_VY_RANGE = 600 -- px/s, biased upward (see spawn_batch)
+local INITIAL_VY_RANGE = 600 -- px/s, biased upward (see spawn)
 local BOUNCE_KICK_MIN = 180 -- px/s upward impulse on floor bounce
 local BOUNCE_KICK_RANGE = 240
 
-local function spawn_batch()
+local function spawn(n)
   local x, y = State.spawner_x, SPAWN_Y
-  for _ = 1, BATCH_SIZE do
+  for _ = 1, n do
     State.count = State.count + 1
     State.cats[State.count] = {
       x = x,
@@ -85,12 +109,42 @@ local function spawn_batch()
   end
 end
 
-local function despawn_batch()
-  local n = math.max(State.count - BATCH_SIZE, 0)
-  for i = State.count, n + 1, -1 do
+local function despawn(n)
+  local keep = math.max(State.count - n, 0)
+  for i = State.count, keep + 1, -1 do
     State.cats[i] = nil
   end
-  State.count = n
+  State.count = keep
+end
+
+local function mode_name()
+  return State.batched and "batched" or "plain"
+end
+
+local function toggle_ramp()
+  State.ramp = not State.ramp
+  State.ramp_timer = RAMP_INTERVAL
+  if State.ramp then
+    print(string.format("[catmark] ramp on %s: +%d cats every %ds from %d cats",
+      _VERSION, RAMP_STEP, RAMP_INTERVAL, State.count))
+  else
+    print(string.format("[catmark] ramp off at %d cats", State.count))
+  end
+end
+
+-- One step of the benchmark ramp, every RAMP_INTERVAL seconds.
+local function step_ramp(dt)
+  State.ramp_timer = State.ramp_timer - dt
+  if State.ramp_timer > 0 then return end
+  State.ramp_timer = RAMP_INTERVAL
+  if State.frame_ms > RAMP_STOP_MS or State.count >= RAMP_MAX then
+    State.ramp = false
+    print(string.format("[catmark] ramp done at %d cats %s (%.1f ms/frame)",
+      State.count, mode_name(), State.frame_ms))
+    return
+  end
+  spawn(RAMP_STEP)
+  print(string.format("[catmark] %d cats %s", State.count, mode_name()))
 end
 
 function _config()
@@ -105,15 +159,17 @@ function _init()
     cats = {},
     count = 0,
     spawner_x = neko.GAME_W / 2,
-    cooldown = 0,
     frame_ms = 1000 / 60,
     bound_r = neko.GAME_W - neko.SPRITE_SIZE,
     bound_b = neko.GAME_H - neko.SPRITE_SIZE,
     batched = false,
     -- Batched mode's positions {x1, y1, x2, y2, ...}, reused every frame.
     positions = {},
+    ramp = false,
+    ramp_timer = 0,
   }
-  spawn_batch()
+  spawn(SMALL_STEP)
+  neko.menu_item("Benchmark ramp", toggle_ramp)
 end
 
 function _update(dt)
@@ -128,16 +184,15 @@ function _update(dt)
   end
 
   if input.pressed(input.BTN3) then State.batched = not State.batched end
+  if input.pressed(input.BTN4) then toggle_ramp() end
+  if State.ramp then step_ramp(dt) end
 
-  -- Spawn / despawn while held, throttled by cooldown.
-  if State.cooldown > 0 then
-    State.cooldown = State.cooldown - dt
-  elseif input.held(input.BTN1) then
-    spawn_batch()
-    State.cooldown = BTN_COOLDOWN
-  elseif input.held(input.BTN2) then
-    despawn_batch()
-    State.cooldown = BTN_COOLDOWN
+  if input.pressed(input.BTN1) then
+    spawn(BIG_STEP)
+  elseif input.pressed(input.BTN2) then
+    spawn(SMALL_STEP)
+  elseif input.pressed(input.DOWN) then
+    despawn(BIG_STEP)
   end
 
   -- Localize for the hot loop.
@@ -184,6 +239,7 @@ function _update(dt)
     b.y = y
   end
 
+  neko.debug.set("lua", _VERSION)
   neko.debug.set("cats", State.count)
   neko.debug.set("frame ms", string.format("%.1f", State.frame_ms))
 end
@@ -219,7 +275,12 @@ function _draw(_)
   gfx.line(sx, SPAWN_Y - 5, sx, SPAWN_Y + 5, gfx.COLOR_WHITE)
 
   -- The overlay is dev-only, so the count stays on screen for release runs.
-  local label = "Cats: " .. State.count .. (State.batched and " batched" or " plain")
-  gfx.rect_fill(0, neko.GAME_H - 14, 140, 14, gfx.COLOR_WHITE)
+  local label = "Cats: " .. State.count .. " " .. mode_name() .. (State.ramp and " ramp" or "")
+  gfx.rect_fill(0, neko.GAME_H - 14, 160, 14, gfx.COLOR_WHITE)
   gfx.text(label, 4, neko.GAME_H - 12, gfx.COLOR_BLACK)
+  -- Control hints name each action's current binding (keyboard or pad).
+  local function key(action) return input.mapping_for(action) or "?" end
+  gfx.text(key(input.BTN4) .. (State.ramp and ": stop ramp" or ": benchmark ramp"), 4, 4, gfx.COLOR_WHITE)
+  gfx.text(string.format("%s: +10k  %s: +500  %s: -10k  %s: plain/batched",
+    key(input.BTN1), key(input.BTN2), key(input.DOWN), key(input.BTN3)), 4, 14, gfx.COLOR_LIGHT_GRAY)
 end

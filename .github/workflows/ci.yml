@@ -96,6 +96,16 @@ jobs:
     with:
       os: '["ubuntu-22.04"]'
 
+  check-jit:
+    # The same checks on the `nekomata-jit` build flavor (LuaJIT, ADR
+    # 0012), so a change can't break one Lua VM unnoticed. Linux x64 only.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/check.yml
+    with:
+      os: '["ubuntu-22.04"]'
+      vm: luajit
+
   examples:
     # An examples-only change skips `check`, so this runs the one test
     # that covers examples: every example script must parse. When code
@@ -301,7 +311,7 @@ jobs:
     # when every job it needs either succeeded or was skipped.
     name: ci ok
     if: always()
-    needs: [changes, changelog, check, examples, web, web-smoke, android]
+    needs: [changes, changelog, check, check-jit, examples, web, web-smoke, android]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:

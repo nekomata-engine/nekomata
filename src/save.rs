@@ -372,6 +372,36 @@ mod tests {
         assert_eq!(back.get::<i64>(3).unwrap(), 30);
     }
 
+    /// A sequence written with float keys (every key under LuaJIT) saves
+    /// as a JSON array and loads back as the same sequence.
+    #[test]
+    fn roundtrips_a_sequence_written_with_float_keys() {
+        let lua = Lua::new();
+        let t: mlua::Table = lua
+            .load(r#"return {[1.0] = "a", [2.0] = "b", [3.0] = "c"}"#)
+            .eval()
+            .unwrap();
+        let json = lua_to_json(&lua, Value::Table(t)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, serde_json::json!(["a", "b", "c"]));
+        let Value::Table(back) = json_to_lua(&lua, &json).unwrap() else {
+            panic!()
+        };
+        let items: Vec<String> = back.sequence_values().map(Result::unwrap).collect();
+        assert_eq!(items, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn rejects_a_fractional_key() {
+        let lua = Lua::new();
+        let t: mlua::Table = lua.load(r#"return {[1.5] = "a"}"#).eval().unwrap();
+        let err = lua_to_json(&lua, Value::Table(t)).unwrap_err().to_string();
+        assert!(
+            err.contains("table key must be a string or 1..n integer"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn rejects_sparse_integer_keys() {
         // {[6]=1, [7]=2} used to surface as "invalid type: integer `6`,

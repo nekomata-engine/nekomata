@@ -6,11 +6,25 @@ setup:
 # Last upstream usagi commit (#314). CHANGELOG.md is generated from FORK_POINT..HEAD only, so upstream history stays out of it.
 FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"
 
-# Run all checks and tests
+# Cargo flags for the `nekomata-jit` build flavor (LuaJIT, ADR 0012). The default flavor is `nekomata` on Lua 5.5.
+JIT := "--no-default-features --features luajit"
+
+# Run all checks and tests, on both Lua VM build flavors
 ok: changelog-check
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
+    cargo clippy {{ JIT }} --all-targets -- -D warnings
+    cargo test {{ JIT }}
+
+# Clippy and tests on the `nekomata-jit` (LuaJIT) flavor only.
+ok-jit:
+    cargo clippy {{ JIT }} --all-targets -- -D warnings
+    cargo test {{ JIT }}
+
+# Build `nekomata-jit` (LuaJIT) into target/debug/, next to `nekomata`.
+build-jit:
+    cargo build {{ JIT }}
 
 run:
     cargo run -- dev examples/hello_nekomata.lua
@@ -207,16 +221,32 @@ Examples:
 push-itch *args:
     ruby scripts/push_itch.rb {{ args }}
 
-# Release-build the nekomata binary and copy it to ~/.local/bin/ for testing.
+# Release-build `nekomata` and `nekomata-jit` (LuaJIT) and copy both to ~/.local/bin/ for testing.
 install:
     cargo build --release
+    cargo build --release {{ JIT }}
     mkdir -p ~/.local/bin
-    cp target/release/nekomata ~/.local/bin/
-    @echo "[nekomata] installed to ~/.local/bin/nekomata"
+    cp target/release/nekomata target/release/nekomata-jit ~/.local/bin/
+    @echo "[nekomata] installed nekomata and nekomata-jit to ~/.local/bin/"
 
-# Run a specific example in dev mode (live-reload on). Works for flat files (`just example hello_nekomata`) and directory examples `just example spr` -> examples/spr/main.lua.
-example name:
+# Run a specific example in dev mode (live-reload on). Works for flat files (`just example hello_nekomata`) and directory examples `just example spr` -> examples/spr/main.lua. Builds nekomata-jit too, so a `lua_vm = "luajit"` example (`just example luajit`) can hand off to it.
+example name: build-jit
     cargo run -- dev examples/{{ name }}
+
+# Headless catmark benchmark on both Lua VMs: the Lua side of a frame (physics plus draw calls into the engine, no rendering) at fixed cat counts. No window. Release builds.
+bench-catmark:
+    cargo test --release --lib bench_catmark -- --ignored --nocapture --test-threads=1
+    cargo test --release --no-default-features --features luajit --lib bench_catmark -- --ignored --nocapture --test-threads=1
+
+# Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
+catmark vm="lua55":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ vm }}" in
+      lua55) NEKOMATA_VERBOSE=1 cargo run --release -- run examples/catmark.lua ;;
+      luajit) NEKOMATA_VERBOSE=1 cargo run --release --no-default-features --features luajit --bin nekomata-jit -- run examples/catmark.lua ;;
+      *) echo "[nekomata] vm must be lua55 or luajit, got {{ vm }}" >&2; exit 1 ;;
+    esac
 
 examples:
     just example hello_nekomata
@@ -258,4 +288,5 @@ examples:
     just example to_json
     just example catmark
     just example pixel_perfect
+    just example luajit
     NEKOMATA_VERBOSE=1 just example diagnostics

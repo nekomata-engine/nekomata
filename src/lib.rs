@@ -20,6 +20,24 @@
 //!
 //! The Android build (`cfg(android)`) has no [`main`] at all: its entry
 //! is the C `main` in `android/entry.rs`, which raylib's glue calls.
+//!
+//! The `luajit` feature builds the same engine on LuaJIT as `nekomata-jit`
+//! (ADR 0012); `cfg(luajit)` marks the code that tells the Lua VMs apart.
+
+// These guards check the cargo features as passed, so they name them
+// raw: the `luajit` alias from `build.rs` is just `feature = "luajit"`,
+// and there's no `lua55` alias (the default flavor is `not(luajit)`),
+// so no alias can tell "both features on" or "neither" apart from the
+// flavors themselves.
+#[cfg(all(feature = "lua55", feature = "luajit"))]
+compile_error!(
+    "the `lua55` and `luajit` features can't be combined; build nekomata-jit with \
+     `--no-default-features --features luajit`"
+);
+#[cfg(not(any(feature = "lua55", feature = "luajit")))]
+compile_error!("pick a Lua VM: the `lua55` (default) or `luajit` feature");
+#[cfg(all(luajit, not(desktop)))]
+compile_error!("LuaJIT builds are desktop-only; web and Android run on `lua55` (ADR 0012)");
 
 #[cfg(any(android, desktop))]
 mod android;
@@ -44,6 +62,7 @@ mod frame_pacer;
 mod icon;
 mod images;
 mod input;
+mod lua_vm;
 mod modulator;
 mod msg;
 mod palette;
@@ -51,6 +70,7 @@ mod pattern;
 mod pattern_registry;
 mod pause;
 mod pixels;
+mod portable_stdlib;
 mod preprocess;
 mod project_name;
 mod render;
@@ -109,7 +129,11 @@ mod android_export;
 #[cfg(desktop)]
 mod export;
 #[cfg(desktop)]
+mod export_gate;
+#[cfg(desktop)]
 mod init;
+#[cfg(desktop)]
+mod jit_handoff;
 #[cfg(desktop)]
 mod launcher;
 #[cfg(desktop)]
@@ -420,19 +444,29 @@ fn start_session(path_arg: &str, dev: bool, force_fullscreen: bool) -> Result<()
         }
         let bundle = Bundle::load_from_path(Path::new(path_arg))
             .map_err(|e| Error::Cli(format!("loading bundle from {path_arg}: {e}")))?;
-        return run_bundled(bundle, force_fullscreen);
+        let vfs: std::rc::Rc<dyn vfs::VirtualFs> = std::rc::Rc::new(BundleBacked::new(bundle));
+        // A `luajit` bundle hands off like a source project. Fused mode
+        // never does: it runs on the runtime it was fused onto.
+        #[cfg(desktop)]
+        jit_handoff::maybe_hand_off(&vfs)?;
+        return session::run(vfs, false, force_fullscreen);
     }
 
     let script_path = cli::resolve_script_path(path_arg)?;
-    let mut vfs = FsBacked::from_script_path(Path::new(&script_path));
+    let mut game = FsBacked::from_script_path(Path::new(&script_path));
     if dev {
-        vfs = vfs.with_case_check();
+        game = game.with_case_check();
     }
-    session::run(std::rc::Rc::new(vfs), dev, force_fullscreen)
+    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = std::rc::Rc::new(game);
+    // A `luajit` game runs on `nekomata-jit` where the platform has it
+    // (ADR 0012). Returns only when the game runs in this process.
+    #[cfg(desktop)]
+    jit_handoff::maybe_hand_off(&vfs)?;
+    session::run(vfs, dev, force_fullscreen)
 }
 
-/// Runs a game from a bundle: fused mode, `nekomata run game.neko`, and
-/// the bundle in an Android APK.
+/// Runs a game from a bundle: fused mode and the bundle in an Android APK.
+#[cfg(any(desktop, android))]
 fn run_bundled(bundle: Bundle, force_fullscreen: bool) -> Result<()> {
     let vfs = std::rc::Rc::new(BundleBacked::new(bundle));
     session::run(vfs, false, force_fullscreen)

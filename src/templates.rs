@@ -4,6 +4,8 @@
 //! Archives come from `.github/workflows/release.yml`:
 //! - linux / macos: tar.gz with `nekomata` at root
 //! - windows: zip with `nekomata.exe`
+//! - linux / windows LuaJIT (`*-luajit`): the same, with `nekomata-jit`
+//!   (`nekomata-jit.exe`) in place of `nekomata` (ADR 0012)
 //! - wasm: tar.gz with `nekomata.js`, `nekomata.wasm`, `shell.html`
 //! - android: tar.gz with `lib/<abi>/libnekomata.so` and
 //!   `framework/android.jar` at root (`scripts/build_android.sh`'s layout)
@@ -11,6 +13,7 @@
 //! `find_file` walks the extraction tree so the layout doesn't have to
 //! be flat.
 
+use crate::lua_vm::LuaVm;
 use crate::{Error, Result};
 use std::fs::File;
 use std::io::{self, Read};
@@ -28,6 +31,13 @@ pub enum Target {
     /// framework jar. Not in `ALL`: it becomes an APK, not a fused zip
     /// (`export::export_android`).
     Android,
+    /// `nekomata-jit` for Linux x86_64: the runtime a `luajit` game fuses
+    /// onto (ADR 0012). Not in `ALL`: it's the `luajit` flavor of `Linux`,
+    /// chosen by [`Target::for_lua_vm`].
+    LinuxLuajit,
+    /// `nekomata-jit.exe` for Windows x86_64, the `luajit` flavor of
+    /// `Windows`.
+    WindowsLuajit,
 }
 
 impl Target {
@@ -40,7 +50,9 @@ impl Target {
     ];
 
     /// Short, user-facing name. Used for `--target` values, output zip
-    /// basenames, and the cache key.
+    /// basenames, and the cache key. The LuaJIT flavors aren't `--target`
+    /// values; their cache ids (`*-x64-luajit`) differ from their release
+    /// asset names (`*-x86_64-luajit`, [`Self::platform_str`]).
     pub fn as_str(self) -> &'static str {
         match self {
             Target::Linux => "linux",
@@ -52,7 +64,38 @@ impl Target {
             // "wasm" (see `platform_str`).
             Target::Wasm => "web",
             Target::Android => "android",
+            // Cache ids (and cache directory names) say `x64`; the release
+            // assets follow `platform_str`'s `x86_64` like every other
+            // asset. Renaming either would orphan caches or break fetches.
+            Target::LinuxLuajit => "linux-x64-luajit",
+            Target::WindowsLuajit => "windows-x64-luajit",
         }
+    }
+
+    /// The template a game that declares `vm` is exported onto for this
+    /// target: the `*-luajit` runtime for a `luajit` game on Linux x64 and
+    /// Windows x64, this target otherwise. A `luajit` game on any other
+    /// target runs on `lua55` there, and a `lua55` game never gets a
+    /// LuaJIT template.
+    pub fn for_lua_vm(self, vm: LuaVm) -> Target {
+        match (self, vm) {
+            (Target::Linux, LuaVm::Luajit) => Target::LinuxLuajit,
+            (Target::Windows, LuaVm::Luajit) => Target::WindowsLuajit,
+            _ => self,
+        }
+    }
+
+    /// Whether a `luajit` game runs on LuaJIT on this export target, i.e.
+    /// it has a `*-luajit` flavor ([`Self::for_lua_vm`]): the one place
+    /// that lists the platforms with LuaJIT (ADR 0012). `self` is a
+    /// `lua55` target as `--target` names it.
+    pub fn has_luajit(self) -> bool {
+        self.for_lua_vm(LuaVm::Luajit) != self
+    }
+
+    /// Whether this template's runtime is a Windows executable.
+    pub fn is_windows(self) -> bool {
+        matches!(self, Target::Windows | Target::WindowsLuajit)
     }
 
     /// Full platform string used in release-artifact filenames and the
@@ -71,14 +114,13 @@ impl Target {
             Target::Windows => "windows-x86_64",
             Target::Wasm => "wasm",
             Target::Android => "android",
+            Target::LinuxLuajit => "linux-x86_64-luajit",
+            Target::WindowsLuajit => "windows-x86_64-luajit",
         }
     }
 
     pub fn archive_ext(self) -> &'static str {
-        match self {
-            Target::Windows => "zip",
-            _ => "tar.gz",
-        }
+        if self.is_windows() { "zip" } else { "tar.gz" }
     }
 
     /// The target matching the currently-running binary, if it's one of
@@ -185,7 +227,8 @@ pub fn list_cache(root: &Path) -> Result<()> {
     }
     let entries = cached_templates(root)?;
     for t in &entries {
-        println!("{:<20} {:<10} {:>10} bytes", t.version, t.target, t.bytes);
+        // Wide enough for the longest target, `windows-x64-luajit`.
+        println!("{:<20} {:<18} {:>10} bytes", t.version, t.target, t.bytes);
     }
     let total: u64 = entries.iter().map(|t| t.bytes).sum();
     crate::msg::info!(
@@ -446,6 +489,14 @@ pub fn locate(dir: &Path, target: Target) -> Result<Runtime> {
         }),
         Target::Windows => Ok(Runtime::Native {
             exe: find_file(dir, "nekomata.exe")?,
+        }),
+        // Only `nekomata-jit` will do: a `nekomata` binary here would run
+        // the game on lua55.
+        Target::LinuxLuajit => Ok(Runtime::Native {
+            exe: find_file(dir, "nekomata-jit")?,
+        }),
+        Target::WindowsLuajit => Ok(Runtime::Native {
+            exe: find_file(dir, "nekomata-jit.exe")?,
         }),
         Target::Wasm => {
             let js = find_file(dir, "nekomata.js")?;
@@ -1077,6 +1128,169 @@ pub(crate) mod tests {
         }
         let err = locate(dir.path(), Target::Android).unwrap_err();
         assert!(err.to_string().contains("android.jar"), "got: {err}");
+    }
+
+    #[test]
+    fn a_luajit_game_exports_onto_the_luajit_template_for_linux_and_windows_x64() {
+        use crate::lua_vm::LuaVm;
+        assert_eq!(Target::Linux.for_lua_vm(LuaVm::Luajit), Target::LinuxLuajit);
+        assert_eq!(
+            Target::Windows.for_lua_vm(LuaVm::Luajit),
+            Target::WindowsLuajit
+        );
+    }
+
+    #[test]
+    fn a_luajit_game_keeps_the_lua55_template_where_there_is_no_luajit() {
+        use crate::lua_vm::LuaVm;
+        for t in [
+            Target::LinuxAarch64,
+            Target::Macos,
+            Target::Wasm,
+            Target::Android,
+        ] {
+            assert_eq!(t.for_lua_vm(LuaVm::Luajit), t, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn only_linux_and_windows_x64_have_luajit() {
+        let with: Vec<Target> = Target::ALL
+            .into_iter()
+            .chain([Target::Android])
+            .filter(|t| t.has_luajit())
+            .collect();
+        assert_eq!(with, [Target::Linux, Target::Windows]);
+    }
+
+    #[test]
+    fn a_lua55_game_never_selects_a_luajit_template() {
+        use crate::lua_vm::LuaVm;
+        for t in Target::ALL.into_iter().chain([Target::Android]) {
+            assert_eq!(t.for_lua_vm(LuaVm::Lua55), t, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn luajit_template_urls_name_the_luajit_archives() {
+        assert_eq!(
+            template_url("https://example.com", "1.5.0", Target::LinuxLuajit),
+            "https://example.com/v1.5.0/nekomata-1.5.0-linux-x86_64-luajit.tar.gz"
+        );
+        assert_eq!(
+            template_url("https://example.com", "1.5.0", Target::WindowsLuajit),
+            "https://example.com/v1.5.0/nekomata-1.5.0-windows-x86_64-luajit.zip"
+        );
+    }
+
+    #[test]
+    fn ensure_cached_fetches_verifies_and_caches_the_linux_luajit_template() {
+        let payload = make_tar_gz(&[("nekomata-jit", b"jit")]);
+        let sidecar = format!(
+            "{}  nekomata-1.5.0-linux-x86_64-luajit.tar.gz\n",
+            sha256_hex(&payload)
+        );
+        let base_url = canned_server(vec![("200 OK", payload), ("200 OK", sidecar.into_bytes())]);
+        let cache = tempdir().unwrap();
+        let dir = ensure_cached(
+            cache.path(),
+            base_url.trim_end_matches('/'),
+            "1.5.0",
+            Target::LinuxLuajit,
+            false,
+        )
+        .unwrap();
+        assert_eq!(dir, cache.path().join("templates/1.5.0/linux-x64-luajit"));
+        match locate(&dir, Target::LinuxLuajit).unwrap() {
+            Runtime::Native { exe } => assert_eq!(exe.file_name().unwrap(), "nekomata-jit"),
+            other => panic!("expected Native runtime, got {other:?}"),
+        }
+        // Warm: a dead base proves the second call stays offline.
+        let again = ensure_cached(
+            cache.path(),
+            "http://127.0.0.1:1",
+            "1.5.0",
+            Target::LinuxLuajit,
+            false,
+        )
+        .unwrap();
+        assert_eq!(again, dir);
+    }
+
+    #[test]
+    fn ensure_cached_fetches_the_windows_luajit_zip() {
+        let payload = make_zip(&[("nekomata-jit.exe", b"MZjit")]);
+        let sidecar = format!("{}  x\n", sha256_hex(&payload));
+        let base_url = canned_server(vec![("200 OK", payload), ("200 OK", sidecar.into_bytes())]);
+        let cache = tempdir().unwrap();
+        let dir = ensure_cached(
+            cache.path(),
+            base_url.trim_end_matches('/'),
+            "1.5.0",
+            Target::WindowsLuajit,
+            false,
+        )
+        .unwrap();
+        assert_eq!(dir, cache.path().join("templates/1.5.0/windows-x64-luajit"));
+        assert!(dir.join("nekomata-jit.exe").is_file());
+    }
+
+    #[test]
+    fn ensure_cached_rejects_a_luajit_template_that_fails_its_sha256() {
+        let payload = make_tar_gz(&[("nekomata-jit", b"jit")]);
+        let sidecar = format!("{}  x\n", "0".repeat(64));
+        let base_url = canned_server(vec![("200 OK", payload), ("200 OK", sidecar.into_bytes())]);
+        let cache = tempdir().unwrap();
+        let err = ensure_cached(
+            cache.path(),
+            base_url.trim_end_matches('/'),
+            "1.5.0",
+            Target::LinuxLuajit,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("mismatch"), "got: {err}");
+        assert!(
+            !cache
+                .path()
+                .join("templates/1.5.0/linux-x64-luajit")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_lua55_binary_is_not_a_luajit_template() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("nekomata"), b"lua55").unwrap();
+        std::fs::write(dir.path().join("nekomata.exe"), b"MZlua55").unwrap();
+        for t in [Target::LinuxLuajit, Target::WindowsLuajit] {
+            let err = locate(dir.path(), t).unwrap_err();
+            assert!(err.to_string().contains("nekomata-jit"), "{t:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn templates_list_and_clear_cover_the_luajit_templates() {
+        let cache = tempdir().unwrap();
+        for (target, exe) in [
+            ("linux", "nekomata"),
+            ("linux-x64-luajit", "nekomata-jit"),
+            ("windows-x64-luajit", "nekomata-jit.exe"),
+        ] {
+            let dir = cache.path().join("templates/1.5.0").join(target);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(exe), b"rt").unwrap();
+        }
+        let root = cache.path().join("templates");
+        let listed: Vec<String> = cached_templates(&root)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.target)
+            .collect();
+        assert_eq!(listed, ["linux", "linux-x64-luajit", "windows-x64-luajit"]);
+        list_cache(&root).unwrap();
+        clear_cache(&root).unwrap();
+        assert!(cached_templates(&root).unwrap().is_empty());
     }
 
     #[test]

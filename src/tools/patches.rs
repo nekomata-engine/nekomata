@@ -5,12 +5,16 @@
 //! finished change is saved to the file and played. Space plays the patch.
 //! A file that isn't plain patch data opens read-only with its reason. F2
 //! renames the selected patch file and rewrites the pattern files that
-//! link it ([`patch_rename`]).
+//! link it ([`patch_rename`]). The two-octave [`piano`] plays the patch at
+//! any note without changing its `freq`; an ADSR note sustains while its
+//! key is held.
 
 use super::audition;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::patch_doc::{self, Command, Document, Field, PatchDoc, ReadOnly};
 use super::patch_rename;
+use super::piano::{self, Piano};
+use super::pitch;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
@@ -75,6 +79,10 @@ pub(super) struct State {
     auto_release: Option<f32>,
     /// The new name being typed after F2, while a rename is in progress.
     renaming: Option<String>,
+    piano: Piano,
+    /// Sustained (ADSR) voices the piano keys started, by key, released
+    /// when the key comes up.
+    piano_voices: Vec<(KeyboardKey, u32)>,
 }
 
 impl State {
@@ -102,6 +110,8 @@ impl State {
             toast: None,
             auto_release: None,
             renaming: None,
+            piano: Piano::new(),
+            piano_voices: Vec::new(),
         }
     }
 
@@ -230,14 +240,14 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     let typing = state.entry.is_some();
     let n = state.names.len() as i32;
     if n > 0 && !typing && state.encoders.dragging().is_none() {
-        if rl.is_key_pressed(KeyboardKey::KEY_UP) || rl.is_key_pressed(KeyboardKey::KEY_W) {
+        if rl.is_key_pressed(KeyboardKey::KEY_UP) {
             state.active = if state.active <= 0 {
                 n - 1
             } else {
                 state.active - 1
             };
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_DOWN) || rl.is_key_pressed(KeyboardKey::KEY_S) {
+        if rl.is_key_pressed(KeyboardKey::KEY_DOWN) {
             state.active = if state.active < 0 || state.active >= n - 1 {
                 0
             } else {
@@ -269,6 +279,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         && rl.is_key_pressed(KeyboardKey::KEY_SPACE)
         && let Some(msg) = play(state)
     {
+        return Some(msg);
+    }
+    if let Some(msg) = piano_input(rl, state, typing) {
         return Some(msg);
     }
     if !typing && rl.is_key_pressed(KeyboardKey::KEY_F2) {
@@ -330,6 +343,39 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         // Stay in the rename so the name can be fixed.
         Err(reason) => Some(reason),
     }
+}
+
+/// The piano keys: a press plays the patch at the key's note, a release
+/// ends its sustained voice. `[` and `]` shift the octave. Ctrl leaves the
+/// keys to shortcuts (Ctrl+Z).
+fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<String> {
+    state.piano_voices.retain(|&(key, id)| {
+        let held = rl.is_key_down(key);
+        if !held {
+            audition::note_off(id);
+        }
+        held
+    });
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    if typing || ctrl {
+        return None;
+    }
+    if rl.is_key_pressed(piano::OCTAVE_DOWN) {
+        state.piano.shift(-1);
+    }
+    if rl.is_key_pressed(piano::OCTAVE_UP) {
+        state.piano.shift(1);
+    }
+    let mut toast = None;
+    for key in piano::KEYS {
+        if rl.is_key_pressed(key)
+            && let Some(midi) = state.piano.note(key)
+        {
+            toast = toast.or(play_key(state, key, midi));
+        }
+    }
+    toast
 }
 
 /// Encoders and editing keys: turns the encoder actions into document
@@ -412,16 +458,42 @@ fn knob_layout() -> Vec<(Field, Vector2)> {
         .collect()
 }
 
+/// The opened patch, or the toast saying why it can't play.
+fn playable(state: &State) -> Result<PatchDoc, String> {
+    if !state.can_play {
+        return Err("no audio device".into());
+    }
+    match state.opened.as_ref().map(|o| &o.doc) {
+        Some(Ok(doc)) => Ok(*doc.patch()),
+        Some(Err(_)) => Err("read-only patch: see the reason".into()),
+        None => Err("select a patch first".into()),
+    }
+}
+
+/// Plays the opened patch at MIDI note `midi` for the piano `key`; a
+/// sustained (ADSR) voice is held until the key comes up. The patch's own
+/// `freq` is unchanged.
+fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
+    let doc = match playable(state) {
+        Ok(doc) => doc,
+        Err(msg) => return Some(msg),
+    };
+    let id = audition::note_on(&PatchDoc {
+        freq: pitch::midi_to_hz(midi as f32),
+        ..doc
+    });
+    if doc.shape == ModShape::Adsr {
+        state.piano_voices.push((key, id));
+    }
+    None
+}
+
 /// Plays the opened patch; a sustained (ADSR) voice is held until Space
 /// comes up. Returns a toast when there is nothing to play.
 fn play(state: &mut State) -> Option<String> {
-    if !state.can_play {
-        return Some("no audio device".into());
-    }
-    let doc = match state.opened.as_ref().map(|o| &o.doc) {
-        Some(Ok(doc)) => *doc.patch(),
-        Some(Err(_)) => return Some("read-only patch: see the reason".into()),
-        None => return Some("select a patch first".into()),
+    let doc = match playable(state) {
+        Ok(doc) => doc,
+        Err(msg) => return Some(msg),
     };
     if let Some(id) = state.held_voice.take() {
         audition::note_off(id);
@@ -530,6 +602,14 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         "drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   F2: rename   (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
+    if state.can_play && state.renaming.is_none() && state.entry.is_none() {
+        let octave = state.piano.octave();
+        let piano_hint = format!(
+            "piano: Z-M (C{octave})  Q-U (C{})   [ ]: octave",
+            octave + 1
+        );
+        text(d, &piano_hint, EDIT_X, HINT_Y - 30.0, theme::TEXT_MUTED);
+    }
 }
 
 /// The encoder row, the waveform buttons, the shape toggle, Undo and

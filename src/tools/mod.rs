@@ -10,6 +10,7 @@ mod jukebox;
 mod patch_doc;
 mod patch_rename;
 mod patches;
+mod piano;
 mod pitch;
 mod restricted_loader;
 mod save_inspector;
@@ -234,8 +235,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame.
-        if !typing {
+        // takes effect on the same frame. The Patches tab keeps the number
+        // keys: they are its piano's sharps.
+        if !typing && state.active != Tool::Patches {
             if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
                 state.active = Tool::Jukebox;
             }

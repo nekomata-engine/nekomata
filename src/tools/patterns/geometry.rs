@@ -40,6 +40,24 @@ impl Grid {
         (row < *lens.get(track)?).then_some((track, row))
     }
 
+    /// The cell nearest `mouse` among `tracks` tracks of `rows` rows, for
+    /// a drag that leaves the grid: the mouse is held to the tracks and to
+    /// the rows on screen.
+    pub(crate) fn cell_at_clamped(
+        &self,
+        mouse: Vector2,
+        first_row: usize,
+        tracks: usize,
+        rows: usize,
+    ) -> (usize, usize) {
+        let x = (mouse.x - self.origin.x - self.gutter).max(0.0);
+        let y = (mouse.y - self.origin.y).max(0.0);
+        let track = (x / self.col_w.max(1.0)) as usize;
+        let shown = ((y / self.row_h.max(1.0)) as usize).min(self.rows_visible.saturating_sub(1));
+        let row = (first_row + shown).min(rows.saturating_sub(1));
+        (track.min(tracks.saturating_sub(1)), row)
+    }
+
     /// The rectangle of cell (`track`, `row`) with `first_row` at the top.
     /// Rows above `first_row` land above the grid.
     pub(crate) fn cell_rect(&self, track: usize, row: usize, first_row: usize) -> Rectangle {
@@ -161,5 +179,21 @@ mod tests {
             GRID.cell_at(at(80.0, 200.0 + 22.0 * 4.0), 0, &lens),
             Some((0, 4))
         );
+    }
+
+    #[test]
+    fn a_drag_off_the_grid_clamps_to_its_nearest_cell() {
+        // 3 tracks, 16 rows, 20 rows shown.
+        let cell = |x, y, first| GRID.cell_at_clamped(at(x, y), first, 3, 16);
+        assert_eq!(cell(100.0, 210.0, 0), (0, 0), "inside");
+        assert_eq!(cell(10.0, 100.0, 0), (0, 0), "above and left");
+        assert_eq!(
+            cell(2000.0, 2000.0, 0),
+            (2, 15),
+            "below and right: the last row"
+        );
+        assert_eq!(cell(70.0 + 112.0, 200.0 + 44.0, 0), (1, 2));
+        // Scrolled: rows above the first shown clamp to it.
+        assert_eq!(cell(100.0, 100.0, 4), (0, 4));
     }
 }

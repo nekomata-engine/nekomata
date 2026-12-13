@@ -137,6 +137,8 @@ pub(super) struct State {
     /// Where a selection started (Shift+arrows, Shift-click or a drag):
     /// the selection runs from here to the cursor.
     anchor: Option<(usize, usize)>,
+    /// Whether a mouse drag over the grid is selecting cells.
+    dragging: bool,
     /// The steps `Ctrl+C` copied.
     clip: Option<pattern_doc::Clip>,
     /// The rows `Ctrl+Space` loops, while that preview plays.
@@ -210,6 +212,7 @@ impl State {
             opened: None,
             cursor: (0, 0),
             anchor: None,
+            dragging: false,
             clip: None,
             loop_rows: None,
             editing: false,
@@ -398,6 +401,27 @@ impl State {
         }
         self.cursor = cell;
         self.clamp_cursor();
+    }
+
+    /// A mouse press on grid cell `cell`: moves the cursor there (Shift
+    /// extends the selection) and starts a drag.
+    fn press_cell(&mut self, cell: (usize, usize), extend: bool) {
+        if cell != self.cursor || !extend {
+            self.move_cursor(cell, extend);
+        }
+        self.dragging = true;
+    }
+
+    /// The mouse dragged to `cell` with the button held: the selection
+    /// runs from the pressed cell (or the Shift-click's anchor) to it.
+    fn drag_to(&mut self, cell: (usize, usize)) {
+        if self.dragging && cell != self.cursor {
+            self.move_cursor(cell, true);
+        }
+    }
+
+    fn release_drag(&mut self) {
+        self.dragging = false;
     }
 
     /// Copies the selection, or the cursor's step.
@@ -623,6 +647,7 @@ impl State {
         if other_file {
             self.stop();
             self.anchor = None;
+            self.dragging = false;
             self.cursor = (0, 0);
             self.first_row = 0;
             self.clear_mutes();
@@ -1383,7 +1408,8 @@ fn saved_mark(secs: u64) -> String {
 }
 
 /// Arrows move the cursor a step or a track; a click on a cell puts it
-/// there. With Shift, either extends the selection.
+/// there. With Shift, either extends the selection; a drag selects from
+/// the pressed cell to the one under the mouse.
 fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let Some(lens) = state.pattern().map(track_lens) else {
         return;
@@ -1404,11 +1430,16 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     } else if (tracks, rows) != (0, 0) {
         state.step_cursor(tracks, rows, shift);
     }
+    let mouse = rl.get_mouse_position();
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
-        && cell != state.cursor
+        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &lens)
     {
-        state.move_cursor(cell, shift);
+        state.press_cell(cell, shift);
+    } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
+        let rows = lens.iter().copied().max().unwrap_or(0);
+        state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
+    } else {
+        state.release_drag();
     }
     // The wheel scrolls the grid; over the header it turns the knobs.
     let wheel = rl.get_mouse_wheel_move();
@@ -2337,6 +2368,25 @@ mod tests {
         state.move_cursor((0, 2), false);
         assert_eq!(state.selection(), None);
         assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn a_mouse_drag_selects_from_the_pressed_cell_to_the_cell_under_the_mouse() {
+        let (_dir, mut state) = opened("drag", PATTERN);
+        state.press_cell((1, 0), false);
+        assert_eq!(state.selection(), None, "a click alone selects nothing");
+        state.drag_to((0, 2));
+        assert_eq!(state.cursor, (0, 2));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((1, 0), (0, 2)))
+        );
+        state.release_drag();
+        state.drag_to((0, 3));
+        assert_eq!(state.cursor, (0, 2), "the drag ended at the release");
+        // A new press drops the selection.
+        state.press_cell((0, 1), false);
+        assert_eq!(state.selection(), None);
     }
 
     #[test]

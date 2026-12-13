@@ -3,11 +3,14 @@
 //! widget, one encoder per field in a plain row, plus waveform buttons and
 //! an AHD / ADSR / DRUM toggle. Input becomes document [`Command`]s; each
 //! finished change is saved to the file and played. Space plays the patch.
-//! A file that isn't plain patch data opens read-only with its reason.
+//! A file that isn't plain patch data opens read-only with its reason. F2
+//! renames the selected patch file and rewrites the pattern files that
+//! link it ([`patch_rename`]).
 
 use super::audition;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::patch_doc::{self, Command, Document, Field, PatchDoc, ReadOnly};
+use super::patch_rename;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
@@ -70,6 +73,8 @@ pub(super) struct State {
     toast: Option<String>,
     /// Counts down to releasing a sustained voice an edit played.
     auto_release: Option<f32>,
+    /// The new name being typed after F2, while a rename is in progress.
+    renaming: Option<String>,
 }
 
 impl State {
@@ -96,13 +101,14 @@ impl State {
             pending: Vec::new(),
             toast: None,
             auto_release: None,
+            renaming: None,
         }
     }
 
-    /// Whether the tab takes every key press (a text box is open), so the
-    /// window's own shortcuts must not fire.
-    pub fn wants_keys(&self) -> bool {
-        self.entry.is_some()
+    /// True while a rename or an encoder value is being typed: the tools
+    /// window then leaves letter and number keys (and Escape) to this tab.
+    pub(super) fn is_typing(&self) -> bool {
+        self.renaming.is_some() || self.entry.is_some()
     }
 
     fn doc(&self) -> Option<&Document> {
@@ -211,7 +217,10 @@ fn patch_names(dir: &Path) -> Vec<String> {
     names
 }
 
-pub(super) fn handle_input(rl: &RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    if state.renaming.is_some() {
+        return type_rename(rl, state);
+    }
     state.rescan_timer -= dt;
     if state.rescan_timer <= 0.0 {
         state.rescan_timer = RESCAN_SECS;
@@ -262,7 +271,65 @@ pub(super) fn handle_input(rl: &RaylibHandle, state: &mut State, dt: f32) -> Opt
     {
         return Some(msg);
     }
+    if !typing && rl.is_key_pressed(KeyboardKey::KEY_F2) {
+        return match state.selected_name() {
+            Some(name) => {
+                state.renaming = Some(name.to_string());
+                None
+            }
+            None => Some("select a patch first".into()),
+        };
+    }
     state.toast.take()
+}
+
+/// Edits the new name: Enter renames, Escape cancels.
+fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
+    let typed = state.renaming.as_mut()?;
+    while let Some(c) = rl.get_char_pressed() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            typed.push(c);
+        }
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE)
+    {
+        typed.pop();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.renaming = None;
+        return None;
+    }
+    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        return None;
+    }
+    let new = typed.clone();
+    let (Some(old), Some(project)) = (
+        state.selected_name().map(str::to_string),
+        state.dir.as_deref().and_then(Path::parent),
+    ) else {
+        state.renaming = None;
+        return None;
+    };
+    if new == old {
+        state.renaming = None;
+        return None;
+    }
+    match patch_rename::rename(project, &old, &new) {
+        Ok(renamed) => {
+            state.renaming = None;
+            state.rescan();
+            state.active = state
+                .names
+                .iter()
+                .position(|n| *n == new)
+                .map_or(-1, |i| i as i32);
+            state.sync_selection();
+            Some(renamed.toast(&old, &new))
+        }
+        // Stay in the rename so the name can be fixed.
+        Err(reason) => Some(reason),
+    }
 }
 
 /// Encoders and editing keys: turns the encoder actions into document
@@ -430,7 +497,10 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     match &state.opened {
         None => text(d, "select a patch", x, y, theme::TEXT_MUTED),
         Some(opened) => {
-            text(d, &opened.name, x, y, theme::TEXT);
+            match &state.renaming {
+                Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
+                None => text(d, &opened.name, x, y, theme::TEXT),
+            }
             match &opened.doc {
                 Err(reason) => {
                     text(
@@ -450,10 +520,14 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
     }
 
-    let hint = if state.can_play {
-        "up/down: select   drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   ctrl+z: undo   space: play"
+    let hint = if state.renaming.is_some() {
+        "type the new name   enter: rename   esc: cancel"
+    } else if state.entry.is_some() {
+        "type a value   enter: set   esc: cancel"
+    } else if state.can_play {
+        "drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   ctrl+z: undo   space: play   F2: rename"
     } else {
-        "up/down: select   drag/wheel: turn (ctrl fine, shift snap)   (no audio device: can't play)"
+        "drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   F2: rename   (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
 }

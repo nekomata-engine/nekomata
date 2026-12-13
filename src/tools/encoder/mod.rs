@@ -177,7 +177,7 @@ pub(crate) struct TextEntry<K> {
 pub(crate) enum Entry {
     /// Enter: the typed text.
     Commit(String),
-    /// Clicked away.
+    /// Escape, or clicked away.
     Cancel,
 }
 
@@ -189,8 +189,12 @@ impl<K> TextEntry<K> {
         TextEntry { key, buf }
     }
 
-    /// Draws the raygui text box in `bounds`; returns how it closed.
+    /// Draws the raygui text box in `bounds`; returns how it closed. The
+    /// caller keeps Escape from quitting the window while one is open.
     pub(crate) fn draw(&mut self, d: &mut RaylibDrawHandle, bounds: Rectangle) -> Option<Entry> {
+        if d.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+            return Some(Entry::Cancel);
+        }
         if !d.gui_text_box(bounds, &mut self.buf, true) {
             return None;
         }

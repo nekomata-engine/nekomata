@@ -159,7 +159,7 @@ fn key_name(key: &Value) -> String {
 }
 
 /// A patch name as it appears after `patches.`: a plain file stem.
-fn is_patch_name(name: &str) -> bool {
+pub(crate) fn is_patch_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

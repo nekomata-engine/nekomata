@@ -5198,6 +5198,13 @@ mod tests {
             .eval()
             .unwrap();
         assert!(count > 0, "_init spawns the first batch of cats");
+        // The on-screen hints name each control's binding.
+        let labels: Vec<Option<String>> = game
+            .lua
+            .load("return { input.mapping_for(input.BTN1), input.mapping_for(input.BTN2), input.mapping_for(input.BTN3), input.mapping_for(input.BTN4), input.mapping_for(input.DOWN) }")
+            .eval()
+            .unwrap();
+        assert!(labels.iter().all(Option::is_some), "{labels:?}");
     }
 
     /// catmark's benchmark ramp (B) adds 10,000 cats every 3 seconds and

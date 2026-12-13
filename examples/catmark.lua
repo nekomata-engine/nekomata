@@ -7,12 +7,12 @@
 -- Controls:
 --   left/right       move the spawner crosshair
 --   btn1 (J / pad-A) add 10,000 cats
---   btn2 (K / pad-B) remove 10,000 cats
---   up / down        add / remove 500 cats
+--   btn2 (K / pad-B) add 500 cats
+--   down             remove 10,000 cats
 --   btn3 (L / pad-Y) switch between plain and batched drawing
 --   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
 --                    time (dev mode only: `just example catmark`)
---   B (pad: btn4)    benchmark ramp: add 10,000 cats every 3 seconds,
+--   btn4 (; / pad-X) benchmark ramp: add 10,000 cats every 3 seconds,
 --                    printing each new count to the log, up to 500,000
 --                    cats or until frames average four times the 60 Hz
 --                    budget; press again to stop (also "Benchmark ramp"
@@ -20,8 +20,8 @@
 --
 -- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
 -- and `just catmark luajit` on nekomata-jit: release builds with the
--- verbose per-second frame stats described below. Press B to start the
--- benchmark ramp, and read each "[catmark] N cats" line against the
+-- verbose per-second frame stats described below. Press btn4 to start
+-- the benchmark ramp, and read each "[catmark] N cats" line against the
 -- stats lines that follow it.
 --
 -- Baseline, 2026-12-08, release builds, 60 Hz budget (16.7 ms), with
@@ -68,8 +68,8 @@
 
 local SPAWN_Y = 16
 local SPAWNER_SPEED = 240 -- px/s, dpad slide rate
-local BIG_STEP = 10000 -- cats per btn1 / btn2 press
-local SMALL_STEP = 500 -- cats per up / down press, and the starting count
+local BIG_STEP = 10000 -- cats per btn1 / down press
+local SMALL_STEP = 500 -- cats per btn2 press, and the starting count
 -- Benchmark ramp: the stepped method the baselines below were taken with.
 local RAMP_STEP = 10000 -- cats per step
 local RAMP_INTERVAL = 3 -- seconds per step
@@ -179,17 +179,15 @@ function _update(dt)
   end
 
   if input.pressed(input.BTN3) then State.batched = not State.batched end
-  if input.key_pressed(input.KEY_B) or input.pressed(input.BTN4) then toggle_ramp() end
+  if input.pressed(input.BTN4) then toggle_ramp() end
   if State.ramp then step_ramp(dt) end
 
   if input.pressed(input.BTN1) then
     spawn(BIG_STEP)
   elseif input.pressed(input.BTN2) then
-    despawn(BIG_STEP)
-  elseif input.pressed(input.UP) then
     spawn(SMALL_STEP)
   elseif input.pressed(input.DOWN) then
-    despawn(SMALL_STEP)
+    despawn(BIG_STEP)
   end
 
   -- Localize for the hot loop.
@@ -275,6 +273,9 @@ function _draw(_)
   local label = "Cats: " .. State.count .. " " .. mode_name() .. (State.ramp and " ramp" or "")
   gfx.rect_fill(0, neko.GAME_H - 14, 160, 14, gfx.COLOR_WHITE)
   gfx.text(label, 4, neko.GAME_H - 12, gfx.COLOR_BLACK)
-  gfx.text(State.ramp and "B: stop ramp" or "B: benchmark ramp", 4, 4, gfx.COLOR_WHITE)
-  gfx.text("J/K: +/-10k  up/down: +/-500", 4, 14, gfx.COLOR_LIGHT_GRAY)
+  -- Control hints name each action's current binding (keyboard or pad).
+  local function key(action) return input.mapping_for(action) or "?" end
+  gfx.text(key(input.BTN4) .. (State.ramp and ": stop ramp" or ": benchmark ramp"), 4, 4, gfx.COLOR_WHITE)
+  gfx.text(string.format("%s: +10k  %s: +500  %s: -10k  %s: plain/batched",
+    key(input.BTN1), key(input.BTN2), key(input.DOWN), key(input.BTN3)), 4, 14, gfx.COLOR_LIGHT_GRAY)
 end

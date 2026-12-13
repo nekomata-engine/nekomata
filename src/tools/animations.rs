@@ -73,7 +73,11 @@ const AREA_R: f32 = PANEL_X + PANEL_W - 10.0;
 const BAND_Y: f32 = LIST_Y;
 const PREVIEW_W: f32 = 90.0;
 const PREVIEW_SPRITE: f32 = 56.0;
-const TRANSPORT_W: f32 = 250.0;
+/// Each speed toggle, wide enough for "0.25x" inside its 1 px border.
+const SPEED_W: f32 = 64.0;
+/// raygui's gap between toggles in a group (`GROUP_PADDING`).
+const SPEED_GAP: f32 = 2.0;
+const TRANSPORT_W: f32 = SPEEDS.len() as f32 * (SPEED_W + SPEED_GAP) - SPEED_GAP;
 const TRANSPORT_X: f32 = AREA_R - TRANSPORT_W;
 /// The whole-animation actions (undo, reverse, all frames at N fps), left
 /// of the transport.
@@ -1236,13 +1240,13 @@ fn draw_band(
         state.playing = !state.playing;
     }
     if d.gui_button(
-        Rectangle::new(TRANSPORT_X + 120.0, BAND_Y, 130.0, 30.0),
+        Rectangle::new(TRANSPORT_X + 120.0, BAND_Y, TRANSPORT_W - 120.0, 30.0),
         "Restart",
     ) {
         state.restart();
     }
     d.gui_toggle_group(
-        Rectangle::new(TRANSPORT_X, BAND_Y + 38.0, 60.0, 28.0),
+        Rectangle::new(TRANSPORT_X, BAND_Y + 38.0, SPEED_W, 28.0),
         SPEED_LABELS,
         &mut state.speed,
     );
@@ -1648,6 +1652,18 @@ mod tests {
             cursor(&state, far_away),
             MouseCursor::MOUSE_CURSOR_RESIZE_EW
         );
+    }
+
+    #[test]
+    fn every_speed_label_fits_its_toggle() {
+        let font = crate::font::bundled_for_measuring();
+        let size = (crate::font::MONOGRAM_SIZE * 2) as f32;
+        for label in SPEED_LABELS.split(';') {
+            // raygui clips a label to the toggle minus its 1 px border on
+            // each side, and shows "..." when it doesn't fit.
+            let w = font.measure_text(label, size, 0.0).x;
+            assert!(w <= SPEED_W - 2.0, "{label} is {w} px");
+        }
     }
 
     #[test]

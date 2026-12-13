@@ -79,8 +79,11 @@ pub fn preprocess(src: &[u8], vm: LuaVm) -> Result<Vec<u8>, DialectError> {
 /// but Lua 5.5 can't parse, so a `luajit` game stays portable to the
 /// platforms that run it on `lua55`. It flags `LL`/`ULL`/`i` number
 /// suffixes, `0b` binary literals, and non-ASCII bytes outside strings
-/// and comments (LuaJIT reads them as identifier characters). Strings,
-/// long strings and comments are skipped. Anything malformed on both
+/// and comments (LuaJIT reads them as identifier characters). It also
+/// flags what Lua 5.5 reads but LuaJIT can't (`//`, the bitwise
+/// operators, `<const>`/`<close>`): on a platform that runs the game on
+/// `lua55` those would pass dev and export, then break on LuaJIT.
+/// Strings, long strings and comments are skipped. Anything malformed on both
 /// VMs is left for the Lua parser to report; this is not a parser, and
 /// the export gate covers what it can't see.
 fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
@@ -125,6 +128,11 @@ fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
                           Lua 5.5 identifiers are ASCII"
                     .to_string(),
             });
+        } else if let Some(what) = lua55_only_syntax(&s[i..]) {
+            return Err(DialectError {
+                line,
+                message: format!("{what} is Lua 5.5-only; LuaJIT can't read it"),
+            });
         } else if c == b'.' {
             // `..` and `...` must not start a number on the next `.`.
             while i < s.len() && s[i] == b'.' {
@@ -135,6 +143,37 @@ fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
         }
     }
     Ok(())
+}
+
+/// What makes code starting at `s[0]` Lua-5.5-only, if anything: the
+/// `//` floor division, the bitwise operators `& | ~ << >>` (`~` other
+/// than in `~=`), or a `<const>` / `<close>` variable attribute. Each
+/// message names a replacement both VMs read.
+fn lua55_only_syntax(s: &[u8]) -> Option<String> {
+    let op = |text: &str, instead: &str| Some(format!("operator '{text}' (use {instead})"));
+    match (s[0], s.get(1)) {
+        (b'/', Some(b'/')) => op("//", "math.floor(a / b)"),
+        (b'&', _) => op("&", "bit.band"),
+        (b'|', _) => op("|", "bit.bor"),
+        (b'~', next) if next != Some(&b'=') => op("~", "bit.bxor or bit.bnot"),
+        (b'<', Some(b'<')) => op("<<", "bit.lshift"),
+        (b'>', Some(b'>')) => op(">>", "bit.rshift"),
+        (b'<', _) => variable_attribute(&s[1..])
+            .map(|name| format!("variable attribute '<{name}>' (drop it)")),
+        _ => None,
+    }
+}
+
+/// The attribute name if `s` (just after a `<`) reads `const>` or
+/// `close>`, with optional spaces around the name.
+fn variable_attribute(s: &[u8]) -> Option<&'static str> {
+    let s = s.trim_ascii_start();
+    let name = ["const", "close"]
+        .into_iter()
+        .find(|n| s.starts_with(n.as_bytes()))?;
+    let rest = &s[name.len()..];
+    let ident_ends = rest.first().is_none_or(|&b| !is_ident_cont(b));
+    (ident_ends && rest.trim_ascii_start().first() == Some(&b'>')).then_some(name)
 }
 
 /// Index just past the line break at `i`: `\r\n` and `\n\r` count as
@@ -640,6 +679,41 @@ mod tests {
             assert_eq!(e.line, line, "{src:?}: {e}");
             assert!(e.message.contains(needle), "{src:?}: {e}");
         }
+    }
+
+    #[test]
+    fn reports_each_lua55_only_operator_on_its_line() {
+        for (src, line, needle) in [
+            ("x = 7 // 2\n", 1, "'//'"),
+            ("x = 1\ny = a & b\n", 2, "'&'"),
+            ("x = a | b\n", 1, "'|'"),
+            ("x = 1\n\nx = a ~ b\n", 3, "'~'"),
+            ("x = ~a\n", 1, "'~'"),
+            ("x = 1 << 4\n", 1, "'<<'"),
+            ("x = 1\r\ny = 256 >> 4\n", 2, "'>>'"),
+            ("x = 1\nx //= 2\n", 2, "'//'"),
+            ("local N <const> = 4\n", 1, "'<const>'"),
+            ("local f < close > = io.open(p)\n", 1, "'<close>'"),
+        ] {
+            let e = jit_err(src);
+            assert_eq!(e.line, line, "{src:?}: {e}");
+            assert!(e.message.contains(needle), "{src:?}: {e}");
+            assert!(e.message.contains("LuaJIT can't"), "{src:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn accepts_operators_both_vms_read() {
+        jit_ok("if a ~= b and a <= b and a >= b and a < b and a > b then end\n");
+        jit_ok("x = a / b; x /= 2; x = #t .. s\n");
+        jit_ok("x = bit.band(a, b) % 3; y = a <const_b and c> d\n");
+    }
+
+    #[test]
+    fn does_not_flag_lua55_operators_inside_strings_and_comments() {
+        jit_ok("s = \"a // b & c | d ~ e << f >> g <const>\"\n");
+        jit_ok("x = 1 -- a // b & c | ~d\n");
+        jit_ok("--[[\na << b\n]]\ns = [[ x >> y <close> ]]\n");
     }
 
     #[test]

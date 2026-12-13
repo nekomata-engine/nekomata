@@ -623,7 +623,9 @@ Stick to the language both VMs share: Lua 5.1 syntax plus `goto`. Lua 5.5 has
 integer division (`//`), the bitwise operators (`&`, `|`, `~`, `<<`, `>>`) and
 `<const>`, and LuaJIT has number suffixes (`LL`, `ULL`, `i`), `0b` literals and
 non-ASCII names. Each of those works on only one VM. Use `bit.*` for bitwise
-maths and `math.floor(a / b)` for integer division.
+maths and `math.floor(a / b)` for integer division. In a `luajit` game, every
+platform reports any of them outside strings and comments as an error naming the
+file and line, and `nekomata export` refuses the game until it's fixed.
 
 A `lua55` game (the default) sees plain Lua 5.5 and has no `bit`.
 

@@ -761,6 +761,36 @@ fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
     }
 }
 
+/// The mouse cursor the tab wants: a left-right resize arrow while the
+/// mouse is over a block's right edge, where a press starts a retime, and
+/// for the whole of an edge drag, even once the mouse runs ahead of the
+/// edge. Anything else gets the default arrow.
+pub(super) fn cursor(state: &State, mouse: Vector2) -> MouseCursor {
+    let dragging_edge = matches!(state.drag, Some(Drag::Edge { .. }));
+    if dragging_edge || (!state.is_typing() && state.drag.is_none() && edge_under(state, mouse)) {
+        MouseCursor::MOUSE_CURSOR_RESIZE_EW
+    } else {
+        MouseCursor::MOUSE_CURSOR_DEFAULT
+    }
+}
+
+/// Whether `mouse` is on a block's right edge, as `press_row` hit-tests it.
+fn edge_under(state: &State, mouse: Vector2) -> bool {
+    let rows_rect = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, ROWS_H);
+    if !inside(rows_rect, mouse) || mouse.x < TIME_X {
+        return false;
+    }
+    let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
+    let Some(named) = state.animations().get(row) else {
+        return false;
+    };
+    let x = mouse.x - TIME_X + state.timeline.scroll;
+    matches!(
+        state.timeline.hit(&named.animation.frames, x),
+        Some(Hit::Edge(_))
+    )
+}
+
 /// The drag in progress: an edge follows the mouse (snapped, Shift for
 /// 1 ms) and is saved on release; a carried block drops onto the block
 /// under the mouse on release.
@@ -1560,6 +1590,64 @@ mod tests {
     #[test]
     fn a_missing_animations_folder_lists_nothing() {
         assert!(animation_names(Path::new("/nonexistent/nekomata/animations")).is_empty());
+    }
+
+    const WALK: &str = "return {\n  walk = {\n    mode = \"loop\",\n    frames = {\n      { spr = 1, ms = 100 },\n      { spr = 2, ms = 100 },\n    },\n  },\n}\n";
+
+    /// The tab with `walk` open, from a project on disk.
+    fn opened(dir: &tempfile::TempDir) -> State {
+        std::fs::create_dir_all(dir.path().join("animations")).unwrap();
+        std::fs::write(dir.path().join("animations/walk.lua"), WALK).unwrap();
+        let mut state = State::new(Some(dir.path()), 16);
+        state.active = 0;
+        state.sync_selection();
+        assert_eq!(state.animations().len(), 1);
+        state
+    }
+
+    /// The screen point on the first row at the right edge of `frame`.
+    fn on_edge(state: &State, frame: usize) -> Vector2 {
+        let b = state
+            .timeline
+            .blocks(&state.animations()[0].animation.frames)[frame];
+        Vector2::new(
+            TIME_X + b.x + b.w - state.timeline.scroll,
+            ROWS_Y + ROW_H / 2.0,
+        )
+    }
+
+    #[test]
+    fn the_cursor_turns_into_a_resize_arrow_over_a_block_edge() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = opened(&dir);
+        assert_eq!(
+            cursor(&state, on_edge(&state, 0)),
+            MouseCursor::MOUSE_CURSOR_RESIZE_EW
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_an_arrow_over_a_block_body_or_empty_space() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = opened(&dir);
+        let edge = on_edge(&state, 0);
+        let body = Vector2::new(TIME_X + 2.0 * 10.0, edge.y);
+        let below = Vector2::new(edge.x, ROWS_Y + ROW_H * 5.5);
+        assert_eq!(cursor(&state, body), MouseCursor::MOUSE_CURSOR_DEFAULT);
+        assert_eq!(cursor(&state, below), MouseCursor::MOUSE_CURSOR_DEFAULT);
+    }
+
+    #[test]
+    fn the_cursor_stays_a_resize_arrow_for_the_whole_edge_drag() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        let edge = on_edge(&state, 0);
+        press_row(&mut state, 0, edge, 0.0);
+        let far_away = Vector2::new(edge.x + 300.0, edge.y + 200.0);
+        assert_eq!(
+            cursor(&state, far_away),
+            MouseCursor::MOUSE_CURSOR_RESIZE_EW
+        );
     }
 
     #[test]

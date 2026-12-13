@@ -193,6 +193,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     // when the user edits / drops in / removes the file mid-session.
     let mut palette_mtime = vfs.as_ref().and_then(|v| v.palette_mtime());
 
+    let mut cursor = MouseCursor::MOUSE_CURSOR_DEFAULT;
     while !rl.window_should_close() {
         let dt = rl.get_frame_time();
 
@@ -309,6 +310,15 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
+        }
+        // Only the animation editor asks for a cursor other than the arrow.
+        let want = match state.active {
+            Tool::Animations => animations::cursor(&state.animations, rl.get_mouse_position()),
+            _ => MouseCursor::MOUSE_CURSOR_DEFAULT,
+        };
+        if want != cursor {
+            rl.set_mouse_cursor(want);
+            cursor = want;
         }
 
         {

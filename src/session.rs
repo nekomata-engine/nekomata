@@ -6037,6 +6037,29 @@ mod tests {
         }
 
         #[test]
+        fn an_animation_removed_from_a_re_saved_file_raises_on_the_next_call() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+
+            dev.save(
+                "animations/hero.lua",
+                "return { idle = { mode = \"loop\", frames = { { spr = 9, ms = 100 } } } }",
+            );
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            let err: String = dev.eval(
+                "local ok, err = pcall(function() return State.anim:spr() end)
+                 assert(not ok, 'expected an error')
+                 return tostring(err)",
+            );
+            assert!(err.contains(r#"no animation named "walk""#), "{err}");
+            assert!(err.contains("(have: idle)"), "{err}");
+        }
+
+        #[test]
         fn a_reload_binds_the_edited_callbacks() {
             let mut dev = Dev::start(&[("main.lua", "function _update() Ran = 'old' end")]);
 

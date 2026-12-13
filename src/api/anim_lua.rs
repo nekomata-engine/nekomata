@@ -37,6 +37,7 @@ pub(crate) fn anim_table(lua: &Lua) -> LuaResult<LuaTable> {
                 finite(t0, "t0")?;
                 finite(t1, "t1")?;
                 Ok(a.events_between(t0, t1)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .map(str::to_owned)
                     .collect::<Vec<_>>())

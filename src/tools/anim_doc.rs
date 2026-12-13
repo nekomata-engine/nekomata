@@ -1076,7 +1076,7 @@ return {
                 assert_eq!(animation.frame_at(t).map(|f| f.spr), spr, "{name} at {t}");
                 let fired: Vec<String> = events.call((&a, t, t + 0.0125)).unwrap();
                 assert_eq!(
-                    animation.events_between(t, t + 0.0125),
+                    animation.events_between(t, t + 0.0125).unwrap(),
                     fired,
                     "{name} over [{t}, {})",
                     t + 0.0125

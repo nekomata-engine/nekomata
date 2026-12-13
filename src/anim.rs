@@ -77,15 +77,26 @@ impl Animation {
     /// The animation events of frames whose start falls in the half-open
     /// range `[t0, t1)` seconds, in time order. A `loop` animation reports
     /// every cycle the range spans; a `once` animation only its first
-    /// pass. An empty or backward range reports nothing. `t0` and `t1`
-    /// must be finite.
-    pub fn events_between(&self, t0: f64, t1: f64) -> Vec<&str> {
+    /// pass. An empty or backward range reports nothing, and so does an
+    /// animation with no events, over any range. `t0` and `t1` must be
+    /// finite.
+    ///
+    /// A `loop` animation with events refuses a range longer than
+    /// [`MAX_EVENT_CYCLES`] cycles rather than drop or merge any: the
+    /// list would grow with the range, so an absurd range would hang.
+    pub fn events_between(&self, t0: f64, t1: f64) -> Result<Vec<&str>, RangeTooLong> {
         let mut out = Vec::new();
         if t1 <= t0 || !self.frames.iter().any(|f| f.event.is_some()) {
-            return out;
+            return Ok(out);
         }
         let total_ms = self.total_ms();
         let total = total_ms as f64 / 1000.0;
+        if self.mode == Mode::Loop {
+            let cycles = (t1 - t0) / total;
+            if cycles > MAX_EVENT_CYCLES as f64 {
+                return Err(RangeTooLong { cycles });
+            }
+        }
         let cycles = match self.mode {
             // One cycle either side absorbs rounding in the division; the
             // exact range check below decides.
@@ -108,6 +119,28 @@ impl Animation {
                 start_ms += u64::from(frame.ms);
             }
         }
-        out
+        Ok(out)
+    }
+}
+
+/// The most cycles of a `loop` animation one events query spans. Even a
+/// 1 ms cycle allows a 10 s range, far beyond any game frame's `dt`.
+pub const MAX_EVENT_CYCLES: u64 = 10_000;
+
+/// An events query over more than [`MAX_EVENT_CYCLES`] cycles of a `loop`
+/// animation with events.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeTooLong {
+    pub cycles: f64,
+}
+
+impl std::fmt::Display for RangeTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the range spans {:.0} cycles of a loop animation with events; \
+             at most {MAX_EVENT_CYCLES} are reported at once",
+            self.cycles.ceil()
+        )
     }
 }

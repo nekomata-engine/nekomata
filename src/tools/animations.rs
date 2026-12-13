@@ -497,7 +497,10 @@ impl State {
         self.clock = t1;
         let mut fired = Vec::new();
         for (i, named) in self.animations().iter().enumerate() {
-            for event in named.animation.events_between(t0, t1) {
+            // A preview frame never spans the cycle limit; if a stall
+            // somehow did, flashing nothing for that frame is harmless.
+            let events = named.animation.events_between(t0, t1).unwrap_or_default();
+            for event in events {
                 fired.push(Flash {
                     animation: i,
                     event: event.to_string(),

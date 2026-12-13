@@ -1078,9 +1078,9 @@ fn knob_input(rl: &RaylibHandle, state: &mut State) {
     }
 }
 
-/// The piano (audition, and a note in edit mode), `<` / `>` for its
-/// octave, `Backspace` for a rest and the backtick for a tie. Ctrl leaves
-/// the keys to shortcuts (Ctrl+Z).
+/// The piano (audition, and a note in edit mode), `[` / `]` for its
+/// octave (as in the patch editor), `Backspace` for a rest and the
+/// backtick for a tie. Ctrl leaves the keys to shortcuts (Ctrl+Z).
 fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
         let held = rl.is_key_down(key);
@@ -1092,10 +1092,10 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     if ctrl {
         return None;
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_COMMA) {
+    if rl.is_key_pressed(piano::OCTAVE_DOWN) {
         state.piano.shift(-1);
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_PERIOD) {
+    if rl.is_key_pressed(piano::OCTAVE_UP) {
         state.piano.shift(1);
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
@@ -1557,6 +1557,7 @@ fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
         "F1-F8: track",
         "shift+F: mute  ctrl+F: solo",
         "ctrl+n: new  ctrl+r: rename",
+        "[ ]: piano octave",
     ];
     let mut y = HINT_Y - 18.0 - 26.0 * lines.len() as f32;
     for line in lines {

@@ -807,7 +807,8 @@ mod tests {
     #[cfg(desktop)]
     #[test]
     fn the_luajit_example_declares_luajit() {
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luajit.lua");
+        let script =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/luajit/main.lua");
         assert_eq!(Config::read_for_export(&script).lua_vm, LuaVm::Luajit);
     }
 

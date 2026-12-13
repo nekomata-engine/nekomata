@@ -283,11 +283,11 @@ details, no specs.
   (streamed file) concept.
 - **Step** — one slot in a track's sequence: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
-  holds the previous note). Steps fire at BPM-derived intervals.
-- **Parameter lock** — a **step**'s own value for one **patch** field,
-  replacing the track's patch value for that step only. Volume is the
-  only lockable field.
-  _Avoid_: override, p-lock.
+  holds the previous note). Steps fire at BPM-derived intervals. There
+  is no empty step: a rest is what a cleared or new step holds.
+- **Step volume** — a pitch **step**'s own volume, replacing its track's
+  **patch** volume for that step only. The only per-step patch value.
+  _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer

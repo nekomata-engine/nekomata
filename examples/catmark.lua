@@ -11,15 +11,16 @@
 --   btn3 (L / pad-Y) switch between plain and batched drawing
 --   ` (backtick)     debug overlay: Lua VM, cat count and smoothed frame
 --                    time (dev mode only: `just example catmark`)
---   pause menu       "Benchmark ramp": add 1,000 cats every 3 seconds,
+--   B (pad: btn4)    benchmark ramp: add 1,000 cats every 3 seconds,
 --                    printing each new count to the log, until frames
---                    average twice the 60 Hz budget; pick it again to stop
+--                    average twice the 60 Hz budget; press again to stop
+--                    (also "Benchmark ramp" in the pause menu)
 --
 -- To compare the Lua VMs (ADR 0012), `just catmark` runs it on lua55
 -- and `just catmark luajit` on nekomata-jit: release builds with the
--- verbose per-second frame stats described below. Start the benchmark
--- ramp from the pause menu, and read each "[catmark] N cats" line
--- against the stats lines that follow it.
+-- verbose per-second frame stats described below. Press B to start the
+-- benchmark ramp, and read each "[catmark] N cats" line against the
+-- stats lines that follow it.
 --
 -- Baseline, 2026-12-08, release builds, 60 Hz budget (16.7 ms), with
 -- the generated per-binding argument validators (#60).
@@ -176,6 +177,7 @@ function _update(dt)
   end
 
   if input.pressed(input.BTN3) then State.batched = not State.batched end
+  if input.key_pressed(input.KEY_B) or input.pressed(input.BTN4) then toggle_ramp() end
   if State.ramp then step_ramp(dt) end
 
   -- Spawn / despawn while held, throttled by cooldown.
@@ -272,4 +274,7 @@ function _draw(_)
   local label = "Cats: " .. State.count .. " " .. mode_name() .. (State.ramp and " ramp" or "")
   gfx.rect_fill(0, neko.GAME_H - 14, 160, 14, gfx.COLOR_WHITE)
   gfx.text(label, 4, neko.GAME_H - 12, gfx.COLOR_BLACK)
+  if not State.ramp then
+    gfx.text("B: benchmark ramp", 4, 4, gfx.COLOR_WHITE)
+  end
 end

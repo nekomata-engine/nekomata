@@ -321,53 +321,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 let mut d_rt = d.begin_texture_mode(&thread, &mut canvas);
                 d_rt.clear_background(theme::BG);
 
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(20., 20., 170., 36.),
-                    "Jukebox [1]",
-                    state.active == Tool::Jukebox,
-                ) {
-                    state.active = Tool::Jukebox;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(200., 20., 210., 36.),
-                    "TilePicker [2]",
-                    state.active == Tool::TilePicker,
-                ) {
-                    state.active = Tool::TilePicker;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(420., 20., 250., 36.),
-                    "SaveInspector [3]",
-                    state.active == Tool::SaveInspector,
-                ) {
-                    state.active = Tool::SaveInspector;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(680., 20., 230., 36.),
-                    "ColorPalette [4]",
-                    state.active == Tool::ColorPalette,
-                ) {
-                    state.active = Tool::ColorPalette;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(920., 20., 170., 36.),
-                    "Patches [5]",
-                    state.active == Tool::Patches,
-                ) {
-                    state.active = Tool::Patches;
-                }
-                if tab_button(
-                    &mut d_rt,
-                    Rectangle::new(1100., 20., 110., 36.),
-                    "Anim [6]",
-                    state.active == Tool::Animations,
-                ) {
-                    state.active = Tool::Animations;
+                let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
+                for ((tool, label), rect) in TABS.iter().zip(tab_rects(widths)) {
+                    if tab_button(&mut d_rt, rect, label, state.active == *tool) {
+                        state.active = *tool;
+                    }
                 }
 
                 state.master_volume.draw(&mut d_rt, &font);
@@ -593,6 +551,41 @@ fn apply_theme(rl: &mut RaylibHandle) {
     rl.gui_set_style(GuiControl::STATUSBAR, P::TEXT_COLOR_NORMAL, c(theme::TEXT));
 }
 
+/// The tab bar, left to right: each tool and its label, with the number
+/// key that switches to it.
+const TABS: [(Tool, &str); 6] = [
+    (Tool::Jukebox, "Jukebox [1]"),
+    (Tool::TilePicker, "TilePicker [2]"),
+    (Tool::SaveInspector, "SaveInspector [3]"),
+    (Tool::ColorPalette, "ColorPalette [4]"),
+    (Tool::Patches, "Patches [5]"),
+    (Tool::Animations, "Anim [6]"),
+];
+
+const TAB_X: f32 = 20.0;
+const TAB_Y: f32 = 20.0;
+const TAB_H: f32 = 36.0;
+const TAB_GAP: f32 = 8.0;
+/// Room around a label inside its button, so raygui never clips it.
+const TAB_PADDING: f32 = 28.0;
+
+/// How wide a tab label draws at raygui's text size.
+fn tab_label_width(font: &Font, label: &str) -> f32 {
+    font.measure_text(label, (crate::font::MONOGRAM_SIZE * 2) as f32, 0.0)
+        .x
+}
+
+/// Each tab's button, packed left to right, sized to its label.
+fn tab_rects<const N: usize>(label_widths: [f32; N]) -> [Rectangle; N] {
+    let mut x = TAB_X;
+    label_widths.map(|label_w| {
+        let w = label_w + TAB_PADDING;
+        let rect = Rectangle::new(x, TAB_Y, w, TAB_H);
+        x += w + TAB_GAP;
+        rect
+    })
+}
+
 /// Tab-bar button. When `active`, swaps the NORMAL/FOCUSED color slots
 /// to the PRESSED palette for the duration of this draw so the active
 /// tab consistently reads as depressed regardless of mouse hover.
@@ -660,6 +653,44 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
             text_size,
             0.0,
             theme::TEXT,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tab_bar_tests {
+    use super::*;
+
+    fn rects() -> [Rectangle; 6] {
+        let font = crate::font::bundled_for_measuring();
+        tab_rects(TABS.map(|(_, label)| tab_label_width(font, label)))
+    }
+
+    #[test]
+    fn every_tab_label_fits_inside_its_button() {
+        let font = crate::font::bundled_for_measuring();
+        for ((_, label), rect) in TABS.iter().zip(rects()) {
+            assert!(tab_label_width(font, label) + 16.0 <= rect.width, "{label}");
+        }
+    }
+
+    #[test]
+    fn tabs_do_not_overlap_each_other() {
+        let rects = rects();
+        for pair in rects.windows(2) {
+            assert!(pair[0].x + pair[0].width < pair[1].x);
+        }
+    }
+
+    #[test]
+    fn the_last_tab_ends_before_the_volume_label() {
+        let font = crate::font::bundled_for_measuring();
+        let last = rects()[5];
+        assert!(
+            last.x + last.width + 8.0 <= master_volume::left_edge(font),
+            "tabs end at {}, volume label starts at {}",
+            last.x + last.width,
+            master_volume::left_edge(font)
         );
     }
 }

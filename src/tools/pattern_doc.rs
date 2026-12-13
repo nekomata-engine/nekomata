@@ -1047,6 +1047,57 @@ pub(crate) fn interpolate(
         .collect()
 }
 
+/// The (track, row) of every note inside `selection`, track by track.
+pub(crate) fn note_cells(pattern: &Pattern, selection: Selection) -> Vec<(usize, usize)> {
+    pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+        .flat_map(|(t, track)| {
+            track
+                .steps
+                .iter()
+                .enumerate()
+                .take(selection.last_row + 1)
+                .skip(selection.first_row)
+                .filter(|(_, step)| matches!(step, Step::Note { .. }))
+                .map(move |(row, _)| (t, row))
+        })
+        .collect()
+}
+
+/// The commands that give every note inside `selection` the step volume
+/// `map` makes of its current one, kept in 0..=1 and rounded to hundredths.
+/// A note without a step volume starts from what it plays at, its patch's
+/// volume (`patch_volume` of the track's patch name). Rests and ties are
+/// skipped. Bare [`Command::SetVolume`]s: the caller brackets them in a
+/// gesture.
+pub(crate) fn volume_changes(
+    pattern: &Pattern,
+    selection: Selection,
+    patch_volume: impl Fn(&str) -> f32,
+    map: impl Fn(f32) -> f32,
+) -> Vec<Command> {
+    note_cells(pattern, selection)
+        .into_iter()
+        .filter_map(|(t, row)| {
+            let track = &pattern.tracks[t];
+            let Step::Note { volume, .. } = track.steps[row] else {
+                return None;
+            };
+            let from = volume.unwrap_or_else(|| patch_volume(&track.patch));
+            let volume = (map(from).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            Some(Command::SetVolume {
+                track: t,
+                row,
+                volume,
+            })
+        })
+        .collect()
+}
+
 /// Applies an option command. Options never touch the tracks.
 fn set_option(pattern: &mut Pattern, option: Command) {
     let positive = |v: f32| v > 0.0 && v.is_finite();
@@ -2237,5 +2288,79 @@ return {{
         };
         assert!(v == 0.52 || v == 0.53, "{v}");
         assert_eq!(save(apply(doc, Command::Undo).pattern()), TOKENS_FILE);
+    }
+
+    /// The saved text after changing the step volumes of `selection` with
+    /// `to`, as one gesture (patches play at 0.5).
+    fn changed(selection: Selection, to: impl Fn(f32) -> f32) -> String {
+        let pattern = load(TOKENS_FILE).unwrap();
+        let mut commands = vec![Command::Begin];
+        commands.extend(volume_changes(&pattern, selection, |_| 0.5, to));
+        commands.push(Command::End);
+        edit(TOKENS_FILE, &commands)
+    }
+
+    #[test]
+    fn adding_to_a_selections_volumes_stops_each_note_at_1_on_its_own() {
+        // drums: C3 0.8, rest, C3 (none: the patch's 0.5), tie, D#3 0.25.
+        // +0.3 takes them to 1 (not 1.1), 0.8 and 0.55; the rest and the
+        // tie have no step volume and are skipped.
+        assert_eq!(
+            changed(Selection::between((0, 0), (0, 5)), |v| v + 0.3),
+            TOKENS_FILE.replace(
+                r#"{ note = "C3", volume = 0.8 }, "-", "C3", "&",
+      { note = "D#3", volume = 0.25 },"#,
+                r#"{ note = "C3", volume = 1 }, "-", { note = "C3", volume = 0.8 }, "&",
+      { note = "D#3", volume = 0.55 },"#
+            )
+        );
+    }
+
+    #[test]
+    fn lowering_a_selections_volumes_stops_each_note_at_0_on_its_own() {
+        assert_eq!(
+            changed(Selection::between((0, 0), (0, 4)), |v| v - 0.5),
+            TOKENS_FILE.replace(
+                r#"{ note = "C3", volume = 0.8 }, "-", "C3", "&",
+      { note = "D#3", volume = 0.25 },"#,
+                r#"{ note = "C3", volume = 0.3 }, "-", { note = "C3", volume = 0 }, "&",
+      { note = "D#3", volume = 0 },"#
+            )
+        );
+    }
+
+    #[test]
+    fn turning_back_within_one_gesture_restores_the_shape_and_undoes_as_one() {
+        // A drag works from the volumes it started on: +0.5 flattens drums
+        // at 1, and turning back to +0.1 within the same gesture brings the
+        // shape back.
+        let start = load(TOKENS_FILE).unwrap();
+        let all = Selection::between((0, 0), (1, 5));
+        let mut commands = vec![Command::Begin];
+        commands.extend(volume_changes(&start, all, |_| 0.5, |v| v + 0.5));
+        commands.extend(volume_changes(&start, all, |_| 0.5, |v| v + 0.1));
+        commands.push(Command::End);
+        assert_eq!(edit(TOKENS_FILE, &commands), changed(all, |v| v + 0.1));
+        commands.push(Command::Undo);
+        assert_eq!(edit(TOKENS_FILE, &commands), TOKENS_FILE);
+    }
+
+    #[test]
+    fn changed_selection_volumes_compile_through_pattern_compile() {
+        let text = changed(Selection::between((0, 0), (1, 5)), |v| v - 0.2);
+        let engine = compile_in_engine(
+            &text,
+            &[("kit", "return { wave = synth.SQUARE, volume = 0.5 }")],
+        );
+        let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
+        let volumes: Vec<Option<f32>> = drums
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                crate::pattern::Step::Pitch(_, p) => Some(p.volume),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(volumes, [Some(0.6), Some(0.3), Some(0.05)]);
     }
 }

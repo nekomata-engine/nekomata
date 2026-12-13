@@ -7,8 +7,11 @@
 //! Arrows and clicks move the cursor. Space plays the pattern from the top
 //! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
 //! the selected rows, through the pattern player on the music bus.
-//! Shift+arrows and Shift-click select a block of steps; `Ctrl+C` /
-//! `Ctrl+V` copy and paste it (or the cursor's step). The piano auditions
+//! Shift+arrows, Shift-click and a drag select a block of steps, and
+//! `Ctrl+A` the cursor's track, then every track; `Ctrl+C` / `Ctrl+V` copy
+//! and paste it (or the cursor's step). Over a selection of two or more
+//! notes the Step panel's step volume encoder is endless: a turn adds the
+//! same change to every note, each kept in 0..=1. The piano auditions
 //! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
 //! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
 //! deletes a step, Ctrl+arrows transpose (the selection, or the cursor
@@ -109,6 +112,8 @@ enum Key {
     Paste,
     /// `Ctrl+I`: interpolates the step volumes of the selected notes.
     Interpolate,
+    /// `Ctrl+A`: selects the cursor's track, then every track.
+    SelectAll,
 }
 
 /// The picked pattern file as last read from disk.
@@ -165,6 +170,8 @@ pub(super) struct State {
     /// The knob being dragged and its unsnapped sweep position, so a slow
     /// snapped drag still leaves its value.
     turning: Option<(Knob, f32)>,
+    /// A drag of the step volume knob over a selection of notes.
+    selection_drag: Option<SelectionDrag>,
     /// The text box a double-click opened over a knob.
     entry: Option<TextEntry<Knob>>,
     toast: Option<String>,
@@ -179,6 +186,20 @@ pub(super) struct State {
     open_patch: Option<String>,
     /// Whether the empty state's New pattern button was clicked.
     new_pattern_clicked: bool,
+}
+
+/// The step Shift snaps a selection's volume change to: the snap of the
+/// step volume knob over one note.
+const CHANGE_SNAP: f32 = 0.05;
+
+/// A drag of the step volume knob over two or more notes: it adds the
+/// same change to each, worked out from the volumes the drag started on.
+struct SelectionDrag {
+    start: Pattern,
+    /// The unsnapped change the drag has turned, in -1..=1.
+    raw: f32,
+    /// The change applied and shown, at the volume column's resolution.
+    shown: f32,
 }
 
 /// What a typed name renames.
@@ -237,6 +258,7 @@ impl State {
             rescan_timer: RESCAN_SECS,
             knobs: Encoders::new(),
             turning: None,
+            selection_drag: None,
             entry: None,
             toast: None,
             muted: [false; pattern_doc::MAX_TRACKS],
@@ -311,6 +333,7 @@ impl State {
                 return;
             }
             Key::Copy => return self.copy(),
+            Key::SelectAll => return self.select_all(),
             Key::Undo => return self.run(Command::Undo),
             _ if !self.editing => return,
             Key::Paste => return self.paste(),
@@ -448,6 +471,38 @@ impl State {
         self.dragging = false;
     }
 
+    /// Selects the cursor's track from row 0 to its end; when that (or
+    /// everything) is the selection already, every track to the longest
+    /// one's end.
+    fn select_all(&mut self) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let track = self.cursor.0;
+        let last_row = |len: usize| len.saturating_sub(1);
+        let one = Selection::between((track, 0), (track, last_row(self.track_len(track))));
+        let longest = pattern
+            .tracks
+            .iter()
+            .map(|t| t.steps.len())
+            .max()
+            .unwrap_or(0);
+        let last_track = pattern.tracks.len().saturating_sub(1);
+        let all = ((0, 0), (last_track, last_row(longest)));
+        let selected = self.selection();
+        let (anchor, cursor) =
+            if selected == Some(one) || selected == Some(Selection::between(all.0, all.1)) {
+                all
+            } else {
+                (
+                    (one.first_track, one.first_row),
+                    (one.last_track, one.last_row),
+                )
+            };
+        self.anchor = Some(anchor);
+        self.cursor = cursor;
+    }
+
     /// Copies the selection, or the cursor's step.
     fn copy(&mut self) {
         let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
@@ -478,7 +533,141 @@ impl State {
             Knob::StepsPerBeat => self.pattern().map(|p| p.steps_per_beat),
             Knob::EditStep => Some(self.edit_step as f32),
             Knob::DefaultVolume => Some(self.step_volume),
-            Knob::StepVolume => self.cursor_volume(),
+            Knob::StepVolume if self.volume_selection().is_some() => {
+                Some(self.selection_drag.as_ref().map_or(0.0, |n| n.shown))
+            }
+            Knob::StepVolume => self.knob_note_volume(),
+        }
+    }
+
+    /// The step the step volume knob sets: a selection's one note, else
+    /// the cursor's step.
+    fn volume_cell(&self) -> (usize, usize) {
+        match self.selected_notes() {
+            Some((_, notes)) if notes.len() == 1 => notes[0],
+            _ => self.cursor,
+        }
+    }
+
+    /// The selection and the (track, row) of each note in it.
+    fn selected_notes(&self) -> Option<(Selection, Vec<(usize, usize)>)> {
+        let selection = self.selection()?;
+        Some((
+            selection,
+            pattern_doc::note_cells(self.pattern()?, selection),
+        ))
+    }
+
+    /// The selection and its note count when it holds two or more notes:
+    /// the step volume knob then adds the same change to each.
+    fn volume_selection(&self) -> Option<(Selection, usize)> {
+        let (selection, notes) = self.selected_notes()?;
+        (notes.len() >= 2).then_some((selection, notes.len()))
+    }
+
+    /// The Step panel's line under the step volume knob, outside a
+    /// selection of two or more notes.
+    fn step_volume_label(&self) -> String {
+        if matches!(self.selected_notes(), Some((_, notes)) if notes.is_empty()) {
+            return "no notes".into();
+        }
+        let (track, row) = self.volume_cell();
+        let step = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .and_then(|t| t.steps.get(row));
+        match step {
+            Some(Step::Note {
+                volume: Some(v), ..
+            }) => format!("step vol {}", Knob::StepVolume.format(*v)),
+            Some(Step::Note { volume: None, .. }) => "step vol --".into(),
+            _ => "no step volume".into(),
+        }
+    }
+
+    /// Gives every note in `selection` the volume `map` makes of its own,
+    /// as one gesture.
+    fn change_volumes(&mut self, selection: Selection, map: impl Fn(f32) -> f32) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let sets =
+            pattern_doc::volume_changes(pattern, selection, |name| self.patch_volume(name), map);
+        self.run(Command::Begin);
+        for command in sets {
+            self.run(command);
+        }
+        self.run(Command::End);
+    }
+
+    /// Applies what the mouse did to the step volume knob over a selection
+    /// of notes: an endless knob whose turn adds to every note, each kept
+    /// in 0..=1. A drag is one undo; right-click sets them all to the
+    /// default step volume.
+    fn selection_knob(&mut self, selection: Selection, action: Action) {
+        match action {
+            Action::Begin => self.begin_selection_drag(),
+            Action::Turn { travel, fine, snap } => {
+                // A wheel tick comes without Begin: a gesture of its own.
+                let alone = self.selection_drag.is_none();
+                if alone {
+                    self.begin_selection_drag();
+                }
+                let Some(drag) = self.selection_drag.as_mut() else {
+                    return;
+                };
+                let travel = if fine {
+                    travel / encoder::geometry::FINE_DIVISOR
+                } else {
+                    travel
+                };
+                drag.raw = (drag.raw + travel).clamp(-1.0, 1.0);
+                drag.shown = if snap {
+                    (drag.raw / CHANGE_SNAP).round() * CHANGE_SNAP
+                } else {
+                    (drag.raw * 100.0).round() / 100.0
+                };
+                let shown = drag.shown;
+                let Some(drag) = self.selection_drag.as_ref() else {
+                    return;
+                };
+                let sets = pattern_doc::volume_changes(
+                    &drag.start,
+                    selection,
+                    |name| self.patch_volume(name),
+                    |v| v + shown,
+                );
+                for command in sets {
+                    self.run(command);
+                }
+                if alone {
+                    self.end_selection_drag();
+                }
+            }
+            Action::End => self.end_selection_drag(),
+            Action::Reset => {
+                let to = self.step_volume;
+                self.change_volumes(selection, |_| to);
+            }
+            Action::Type => self.entry = Some(TextEntry::new(Knob::StepVolume, "0")),
+        }
+    }
+
+    fn begin_selection_drag(&mut self) {
+        let Some(start) = self.pattern().cloned() else {
+            return;
+        };
+        self.run(Command::Begin);
+        self.selection_drag = Some(SelectionDrag {
+            start,
+            raw: 0.0,
+            shown: 0.0,
+        });
+    }
+
+    fn end_selection_drag(&mut self) {
+        if self.selection_drag.take().is_some() {
+            self.run(Command::End);
         }
     }
 
@@ -491,7 +680,7 @@ impl State {
             Knob::EditStep => self.edit_step = value as usize,
             Knob::DefaultVolume => self.step_volume = value,
             Knob::StepVolume => {
-                let (track, row) = self.cursor;
+                let (track, row) = self.volume_cell();
                 self.run(Command::SetVolume {
                     track,
                     row,
@@ -506,12 +695,13 @@ impl State {
         self.patches.volume(name).unwrap_or(1.0)
     }
 
-    /// The cursor note's step volume, or its patch's volume when it has
-    /// none (what it plays at). `None` on a read-only file and on a rest,
+    /// The step volume of the note the knob sets (a selection's one note,
+    /// else the cursor's), or its patch's volume when it has none (what it
+    /// plays at). `None` on a read-only file and on a rest,
     /// a tie or past the track's end: they have no step volume to set.
     /// Like the header's encoders, it works in play mode too.
-    fn cursor_volume(&self) -> Option<f32> {
-        let (track, row) = self.cursor;
+    fn knob_note_volume(&self) -> Option<f32> {
+        let (track, row) = self.volume_cell();
         let track = self.pattern()?.tracks.get(track)?;
         match track.steps.get(row)? {
             Step::Note { volume, .. } => Some(volume.unwrap_or(self.patch_volume(&track.patch))),
@@ -541,6 +731,11 @@ impl State {
     /// Applies what the mouse did to a header knob. A drag of a saved
     /// option is one gesture: saved on release, one undo.
     fn knob(&mut self, knob: Knob, action: Action) {
+        if knob == Knob::StepVolume
+            && let Some((selection, _)) = self.volume_selection()
+        {
+            return self.selection_knob(selection, action);
+        }
         let Some(current) = self.knob_value(knob) else {
             return;
         };
@@ -583,6 +778,19 @@ impl State {
     /// Applies a value typed into a knob's text box.
     fn type_knob(&mut self, knob: Knob, typed: &str) {
         self.entry = None;
+        if knob == Knob::StepVolume
+            && let Some((selection, _)) = self.volume_selection()
+        {
+            // Over a selection a typed value is a change, in the volume
+            // column's units: `-20` lowers every note by 0.2.
+            return match typed.trim().parse::<f32>() {
+                Ok(change) if change.is_finite() => {
+                    let change = (change / 100.0).clamp(-1.0, 1.0);
+                    self.change_volumes(selection, |v| v + change);
+                }
+                _ => self.toast = Some(format!("`{}` isn't a volume change", typed.trim())),
+            };
+        }
         if self.knob_value(knob).is_none() {
             return;
         }
@@ -1026,6 +1234,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     }
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_I) {
         state.press(Key::Interpolate);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_A) {
+        state.press(Key::SelectAll);
     }
     cursor_input(rl, state, ctrl, shift);
     let toast = edit_input(rl, state, ctrl);
@@ -1571,6 +1782,8 @@ fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
         "shift+F: mute  ctrl+F: solo",
         "ctrl+n: new  ctrl+r: rename",
         "[ ]: piano octave",
+        "ctrl+a: select track/all",
+        "ctrl+i: ramp step volumes",
     ];
     let mut y = HINT_Y - 18.0 - 26.0 * lines.len() as f32;
     for line in lines {
@@ -1817,6 +2030,28 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         Some(Step::Tie) => ("tie".to_string(), None),
         None => ("-".to_string(), None),
     };
+    // Over a selection of two or more notes the encoder is endless and
+    // shows the change it adds to each.
+    if let Some((_, notes)) = state.volume_selection() {
+        let change = state.knob_value(Knob::StepVolume).unwrap_or(0.0);
+        let selected = state.knobs.dragging() == Some(Knob::StepVolume);
+        encoder::draw_endless(
+            d,
+            step_knob_center(),
+            KNOB_RADIUS,
+            change,
+            theme::ACCENT,
+            true,
+            selected,
+        );
+        let readout = if state.selection_drag.is_some() {
+            format!("{notes} notes {}", signed_hundredths(change))
+        } else {
+            format!("{notes} notes")
+        };
+        text(d, font, &readout, x + 56.0, y + 12.0, theme::TEXT_DIM);
+        return;
+    }
     // The encoder turns over a note, in play mode too; it shows what the note
     // plays at (its patch's volume until it gets a step volume).
     let turning = state.knob_value(Knob::StepVolume);
@@ -1834,12 +2069,14 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         enabled,
         selected,
     );
-    let vol = match (step, volume) {
-        (Some(Step::Note { .. }), Some(v)) => format!("step vol {}", knob.format(v)),
-        (Some(Step::Note { .. }), None) => "step vol --".to_string(),
-        _ => "no step volume".to_string(),
-    };
-    text(d, font, &vol, x + 56.0, y + 12.0, theme::TEXT_DIM);
+    text(
+        d,
+        font,
+        &state.step_volume_label(),
+        x + 56.0,
+        y + 12.0,
+        theme::TEXT_DIM,
+    );
     y += 64.0;
     for line in [
         format!("track {} {}", t + 1, track.name),
@@ -1848,6 +2085,16 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
     ] {
         text(d, font, &clip(&line, 18), x, y, theme::TEXT_DIM);
         y += 26.0;
+    }
+}
+
+/// A step volume change in the volume column's units: `+15`, `-20`, `0`.
+fn signed_hundredths(change: f32) -> String {
+    let n = (change * 100.0).round() as i32;
+    if n > 0 {
+        format!("+{n}")
+    } else {
+        n.to_string()
     }
 }
 
@@ -1886,6 +2133,13 @@ mod tests {
         assert_eq!(grid_note(61), "C#4");
         assert_eq!(grid_note(69), "A-4");
         assert_eq!(grid_note(35), "B-1");
+    }
+
+    #[test]
+    fn a_volume_change_reads_signed_in_the_volume_columns_units() {
+        assert_eq!(signed_hundredths(0.15), "+15");
+        assert_eq!(signed_hundredths(-0.2), "-20");
+        assert_eq!(signed_hundredths(0.0), "0");
     }
 
     #[test]
@@ -2907,6 +3161,150 @@ mod tests {
         state.press(Key::Undo);
         assert_eq!(volume(&state, 1), None);
         assert_eq!(volume(&state, 2), Some(0.6));
+    }
+
+    /// RAMP with step volumes 0.2 and 0.9 on rows 0 and 1 (row 2 has
+    /// none: its patch plays at 1), rows 0-3 selected.
+    fn ramp_selected(tag: &str) -> (TempDir, State) {
+        let (dir, mut state) = opened(tag, RAMP);
+        state.type_knob(Knob::StepVolume, "0.2");
+        state.move_cursor((0, 1), false);
+        state.type_knob(Knob::StepVolume, "0.9");
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 3), true);
+        (dir, state)
+    }
+
+    fn volumes(state: &State) -> [Option<f32>; 3] {
+        [volume(state, 0), volume(state, 1), volume(state, 2)]
+    }
+
+    #[test]
+    fn over_a_selection_the_step_volume_knob_adds_to_every_note() {
+        let (dir, mut state) = ramp_selected("step-vol-relative");
+        // Relative: it shows the change, 0 before a turn.
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        state.knob(Knob::StepVolume, Action::Begin);
+        state.knob(Knob::StepVolume, wheel(10.0, false));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.2));
+        // Each note stops at 1 on its own.
+        assert_eq!(volumes(&state), [Some(0.4), Some(1.0), Some(1.0)]);
+        // Turning back works from the drag's start: row 1 isn't stuck at 1.
+        state.knob(Knob::StepVolume, wheel(-7.5, false));
+        state.knob(Knob::StepVolume, Action::End);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+        assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.95 }"#));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        // The drag is one undo.
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn a_lone_wheel_tick_over_a_selection_is_one_undo() {
+        let (_dir, mut state) = ramp_selected("step-vol-wheel");
+        state.knob(Knob::StepVolume, wheel(-5.0, false));
+        assert_eq!(volumes(&state), [Some(0.1), Some(0.8), Some(0.9)]);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn ctrl_turns_a_selection_finely_and_shift_snaps_the_change_to_fives() {
+        let (_dir, mut state) = ramp_selected("step-vol-fine-snap");
+        let turn = |ticks: f32, fine, snap| Action::Turn {
+            travel: encoder::geometry::wheel_travel(ticks),
+            fine,
+            snap,
+        };
+        state.knob(Knob::StepVolume, Action::Begin);
+        // Ten fine ticks are one plain tick: +0.02.
+        state.knob(Knob::StepVolume, turn(10.0, true, false));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.02));
+        // Snapped, +0.06 shows as +0.05.
+        state.knob(Knob::StepVolume, turn(2.0, false, true));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.05));
+        state.knob(Knob::StepVolume, Action::End);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+    }
+
+    #[test]
+    fn a_value_typed_over_a_selection_is_a_change_in_the_volume_columns_units() {
+        let (_dir, mut state) = ramp_selected("step-vol-typed");
+        state.type_knob(Knob::StepVolume, "-20");
+        assert_eq!(volumes(&state), [Some(0.0), Some(0.7), Some(0.8)]);
+        state.type_knob(Knob::StepVolume, "+5");
+        assert_eq!(volumes(&state), [Some(0.05), Some(0.75), Some(0.85)]);
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.0), Some(0.7), Some(0.8)]);
+        state.type_knob(Knob::StepVolume, "loud");
+        assert!(state.toast.take().is_some());
+    }
+
+    #[test]
+    fn right_click_over_a_selection_sets_every_note_to_the_default_step_volume() {
+        let (_dir, mut state) = ramp_selected("step-vol-reset");
+        state.type_knob(Knob::DefaultVolume, "0.6");
+        state.knob(Knob::StepVolume, Action::Reset);
+        assert_eq!(volumes(&state), [Some(0.6), Some(0.6), Some(0.6)]);
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn a_selection_with_one_note_sets_that_notes_volume() {
+        let (dir, mut state) = opened("step-vol-one", RAMP);
+        // Rows 2-3, the cursor on the tie: G4 is the one note.
+        state.move_cursor((0, 2), false);
+        state.move_cursor((0, 3), true);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(volume(&state, 2), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "G4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn the_step_panel_names_the_volume_the_knob_sets() {
+        let (_dir, mut state) = opened("step-vol-label", RAMP);
+        assert_eq!(state.step_volume_label(), "step vol --");
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(state.step_volume_label(), "step vol 0.50");
+        // A selection holding one note names that note's volume.
+        state.move_cursor((0, 3), false);
+        assert_eq!(state.step_volume_label(), "no step volume");
+        state.move_cursor((0, 2), true);
+        assert_eq!(state.step_volume_label(), "step vol --");
+        state.move_cursor((0, 3), false);
+        state.move_cursor((0, 3), true);
+        assert_eq!(state.step_volume_label(), "no notes");
+    }
+
+    #[test]
+    fn a_selection_without_notes_turns_the_step_volume_knob_off() {
+        let (dir, mut state) = opened("step-vol-no-notes", RAMP);
+        state.move_cursor((0, 3), false);
+        state.move_cursor((0, 3), true);
+        assert!(state.selection().is_some());
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.knob(Knob::StepVolume, wheel(5.0, false));
+        assert_eq!(on_disk(&dir), RAMP);
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_cursors_track_then_the_whole_pattern() {
+        let text = r#"return {
+  tracks = { lead = "C4, E4, G4, &", bass = "C2, -" },
+  opts = { patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+}"#;
+        let (_dir, mut state) = opened("select-all", text);
+        state.move_cursor((1, 1), false);
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((1, 0), (1, 1))));
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((0, 0), (1, 3))));
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((0, 0), (1, 3))));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! sibling modules and expose a small `State` + `handle_input` + `draw`
 //! API.
 
+mod anim_doc;
 mod audition;
 mod color_palette;
 mod encoder;
@@ -21,6 +22,7 @@ mod scope;
 mod sheet_view;
 pub(super) mod theme;
 mod tilepicker;
+mod timeline;
 
 use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
 use crate::vfs::{FsBacked, VirtualFs};

@@ -188,6 +188,18 @@ enum Naming {
     Track(usize),
 }
 
+impl Naming {
+    /// Whether the name box takes typed character `c`: a pattern name is a
+    /// file name (letters, digits, `_` and `-`), a track name lowercase
+    /// letters, digits and `_`.
+    fn takes(self, c: char) -> bool {
+        match self {
+            Naming::Pattern => c.is_ascii_alphanumeric() || c == '_' || c == '-',
+            Naming::Track(_) => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
+        }
+    }
+}
+
 /// What the patch menu picks a patch for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Menu {
@@ -1222,7 +1234,7 @@ fn menu_input(rl: &RaylibHandle, state: &mut State) {
 fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     let (target, typed) = state.naming.as_mut()?;
     while let Some(c) = rl.get_char_pressed() {
-        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+        if target.takes(c) {
             typed.push(c);
         }
     }
@@ -2003,6 +2015,15 @@ mod tests {
             steps(&state, 0),
             pattern_doc::load(PATTERN).unwrap().tracks[0].steps
         );
+    }
+
+    #[test]
+    fn a_track_name_box_takes_only_what_a_track_name_can_hold() {
+        let typed = |naming, s: &str| -> String {
+            s.chars().filter(|&c| Naming::takes(naming, c)).collect()
+        };
+        assert_eq!(typed(Naming::Track(0), "Bass-2_x 9"), "ass2_x9");
+        assert_eq!(typed(Naming::Pattern, "Bass-2_x 9"), "Bass-2_x9");
     }
 
     #[test]

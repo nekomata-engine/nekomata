@@ -566,6 +566,12 @@ pub fn engine() -> &'static AudioEngine {
     &ENGINE
 }
 
+/// Serializes tests that drive the global [`ENGINE`]: it has one producer
+/// and one consumer, and [`AudioEngine::active_owners`] renders on the
+/// test's thread.
+#[cfg(test)]
+pub(crate) static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 impl AudioEngine {
     /// Test-only: drains pending events (via a short render) and returns the

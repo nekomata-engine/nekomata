@@ -217,13 +217,9 @@ pub fn set_paused_all(paused: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
     use crate::audio_engine::{Bus, PatchOpts, engine};
     use crate::pattern::compile_pattern;
-    use std::sync::Mutex;
-
-    lazy_static::lazy_static! {
-        static ref TEST_GUARD: Mutex<()> = Mutex::new(());
-    }
 
     fn reset_registry() {
         let _ = stop_all();

@@ -12,8 +12,10 @@
 //! `slide_ms` only when the slide is non-zero. No bus: the game picks it.
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
+use super::patch_presets::Preset;
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, PatchOpts};
+use crate::effect::Xorshift32;
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
 use std::fmt;
@@ -248,6 +250,16 @@ impl PatchDoc {
             .collect()
     }
 
+    /// A patch with the given wave, shape and numeric fields; the rest
+    /// hold the engine's defaults, as in a file that leaves them out.
+    pub(crate) fn from_fields(wave: Waveform, shape: ModShape, fields: &[(Field, f32)]) -> Self {
+        let opts = PatchOpts {
+            shape: Some(shape_value(shape)),
+            ..PatchOpts::from_fields(fields)
+        };
+        PatchDoc::from_opts(opts, wave)
+    }
+
     fn from_opts(opts: PatchOpts, wave: Waveform) -> Self {
         let p = opts.resolve(0, Bus::Sfx);
         PatchDoc {
@@ -465,20 +477,39 @@ pub(crate) enum Command {
     },
     SetWave(Waveform),
     SetShape(ModShape),
+    /// Replaces the whole patch with a preset's, locks or not.
+    Preset(Preset),
+    /// Sets every unlocked field, and the wave unless locked, to a random
+    /// value drawn from this seed. The envelope shape stays.
+    Randomize(u32),
+    /// Nudges every unlocked numeric field a little along its sweep, by
+    /// amounts drawn from this seed. Wave and shape stay.
+    Mutate(u32),
+    /// Locks or unlocks a field against Randomize and Mutate. Not a patch
+    /// edit: nothing to undo.
+    ToggleLock(Lock),
     /// Takes back the last gesture.
     Undo,
     /// Back to the patch as the file held it when opened.
     Revert,
 }
 
-/// A patch being edited: the [`PatchDoc`] plus its undo history and the
-/// state "revert to saved" goes back to.
+/// What a lock keeps Randomize and Mutate off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lock {
+    Wave,
+    Field(Field),
+}
+
+/// A patch being edited: the [`PatchDoc`] plus its undo history, the
+/// state "revert to saved" goes back to, and the locked fields.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
     patch: PatchDoc,
     opened: PatchDoc,
     undo: Vec<PatchDoc>,
     gesture: Option<Gesture>,
+    locks: Vec<Lock>,
 }
 
 /// The gesture in progress: the patch before it, and the unsnapped
@@ -498,7 +529,13 @@ impl Document {
             opened: patch,
             undo: Vec::new(),
             gesture: None,
+            locks: Vec::new(),
         }
+    }
+
+    /// Whether Randomize and Mutate skip `lock`.
+    pub(crate) fn is_locked(&self, lock: Lock) -> bool {
+        self.locks.contains(&lock)
     }
 
     pub(crate) fn patch(&self) -> &PatchDoc {
@@ -539,6 +576,13 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             });
         }
         Command::End => doc.end_gesture(),
+        Command::ToggleLock(lock) => {
+            if let Some(i) = doc.locks.iter().position(|l| *l == lock) {
+                doc.locks.remove(i);
+            } else {
+                doc.locks.push(lock);
+            }
+        }
         Command::Undo => {
             doc.end_gesture();
             if let Some(before) = doc.undo.pop() {
@@ -583,7 +627,70 @@ fn change(doc: &mut Document, edit: Command) {
         Command::SetWave(wave) => p.wave = wave,
         Command::SetShape(shape) => p.shape = shape,
         Command::Revert => *p = doc.opened,
-        Command::Begin | Command::End | Command::Undo => unreachable!(),
+        Command::Preset(preset) => *p = preset.patch(),
+        Command::Randomize(seed) => randomize(p, &doc.locks, seed),
+        Command::Mutate(seed) => mutate(p, &doc.locks, seed),
+        Command::Begin | Command::End | Command::Undo | Command::ToggleLock(_) => unreachable!(),
+    }
+}
+
+/// The part of a field's sweep Randomize draws from, so a roll stays
+/// playable: short envelopes, a mid-range pitch, an audible volume.
+fn random_range(field: Field) -> (f32, f32) {
+    match field {
+        Field::Param | Field::Sustain | Field::Slide => (0.0, 1.0),
+        // MIDI 48 to 96 (C3 to C7) on the C1 to C8 sweep.
+        Field::Freq => (24.0 / 84.0, 72.0 / 84.0),
+        Field::Volume => (0.5, 1.0),
+        // 0 to 180 ms.
+        Field::Attack | Field::Hold => (0.0, 0.3),
+        // 20 to 720 ms.
+        Field::Decay | Field::Release | Field::SlideMs => (0.1, 0.6),
+    }
+}
+
+/// How far Mutate moves a field at most, in sweep positions.
+const MUTATE_SWEEP: f32 = 0.06;
+
+/// Randomize: every draw is taken whether or not its field is locked, so
+/// locking one field doesn't change what the others roll.
+fn randomize(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
+    let mut rng = Xorshift32::new(seed);
+    let waves = Waveform::LUA_CONSTS;
+    let wave = waves[(rng.next_f32() * waves.len() as f32) as usize % waves.len()].2;
+    if !locks.contains(&Lock::Wave) {
+        p.wave = wave;
+    }
+    // Half the rolls have no slide.
+    let slides = rng.next_f32() < 0.5;
+    for field in Field::ALL {
+        let (lo, hi) = random_range(field);
+        let n = lo + rng.next_f32() * (hi - lo);
+        if locks.contains(&Lock::Field(field)) {
+            continue;
+        }
+        let v = match field {
+            Field::Slide if !slides => 0.0,
+            _ => field.scale().value_at(n, true),
+        };
+        p.set(field, v);
+    }
+}
+
+/// Mutate: like [`randomize`], draws for locked fields too. A patch
+/// without a slide keeps none.
+fn mutate(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
+    let mut rng = Xorshift32::new(seed);
+    for field in Field::ALL {
+        let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
+        if locks.contains(&Lock::Field(field)) || (field == Field::Slide && p.slide == 0.0) {
+            continue;
+        }
+        let scale = field.scale();
+        p.set(
+            field,
+            scale.value_at(scale.to_n(p.get(field)) + nudge, false),
+        );
     }
 }
 
@@ -906,6 +1013,139 @@ return {
         assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
         commands.push(Command::Undo);
         assert_eq!(edit(AHD_FILE, &commands), changed);
+    }
+
+    /// The document after `commands` on the patch in `text`.
+    fn document(text: &str, commands: &[Command]) -> Document {
+        let mut doc = Document::new(load(text).unwrap());
+        for &c in commands {
+            doc = apply(doc, c);
+        }
+        doc
+    }
+
+    #[test]
+    fn randomize_is_deterministic_for_a_seed() {
+        let a = edit(AHD_FILE, &[Command::Randomize(7)]);
+        assert_eq!(a, edit(AHD_FILE, &[Command::Randomize(7)]));
+        assert_ne!(a, edit(AHD_FILE, &[Command::Randomize(8)]));
+        assert_ne!(a, AHD_FILE);
+    }
+
+    #[test]
+    fn randomize_rolls_every_unlocked_field_and_the_wave() {
+        let before = load(AHD_FILE).unwrap();
+        let rolls: Vec<PatchDoc> = (0..20)
+            .map(|seed| *document(AHD_FILE, &[Command::Randomize(seed)]).patch())
+            .collect();
+        for field in Field::ALL {
+            let moved = rolls.iter().filter(|r| r.get(field) != before.get(field));
+            assert!(moved.count() >= 10, "{field:?} rarely moves");
+        }
+        assert!(rolls.iter().filter(|r| r.wave != before.wave).count() >= 10);
+    }
+
+    #[test]
+    fn randomize_keeps_the_envelope_shape() {
+        for seed in 0..50 {
+            let doc = document(AHD_FILE, &[Command::Randomize(seed)]);
+            assert_eq!(doc.patch().shape, ModShape::Ahd);
+        }
+    }
+
+    #[test]
+    fn mutate_is_deterministic_for_a_seed() {
+        let a = edit(AHD_FILE, &[Command::Mutate(7)]);
+        assert_eq!(a, edit(AHD_FILE, &[Command::Mutate(7)]));
+        assert_ne!(a, edit(AHD_FILE, &[Command::Mutate(8)]));
+        assert_ne!(a, AHD_FILE);
+    }
+
+    #[test]
+    fn mutate_only_nudges_each_field_along_its_sweep() {
+        let before = load(AHD_FILE).unwrap();
+        for seed in 0..50 {
+            let after = *document(AHD_FILE, &[Command::Mutate(seed)]).patch();
+            assert_eq!(after.wave, before.wave);
+            assert_eq!(after.shape, before.shape);
+            for field in Field::ALL {
+                let scale = field.scale();
+                let moved = (scale.to_n(after.get(field)) - scale.to_n(before.get(field))).abs();
+                assert!(moved <= 0.1, "{field:?} moved {moved} with seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn randomize_and_mutate_never_change_a_locked_field() {
+        let before = load(AHD_FILE).unwrap();
+        let locked = [Field::Freq, Field::Decay, Field::Slide];
+        let mut setup: Vec<Command> = locked
+            .iter()
+            .map(|&f| Command::ToggleLock(Lock::Field(f)))
+            .collect();
+        setup.push(Command::ToggleLock(Lock::Wave));
+        for seed in 0..50 {
+            for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
+                let mut commands = setup.clone();
+                commands.extend([roll, roll, roll]);
+                let after = *document(AHD_FILE, &commands).patch();
+                assert_eq!(after.wave, before.wave, "{roll:?}");
+                for field in locked {
+                    assert_eq!(after.get(field), before.get(field), "{field:?} {roll:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lock_toggles_and_shows_on_the_document() {
+        let lock = Lock::Field(Field::Volume);
+        let doc = document(AHD_FILE, &[Command::ToggleLock(lock)]);
+        assert!(doc.is_locked(lock));
+        assert!(!doc.is_locked(Lock::Wave));
+        assert!(!doc.can_undo(), "a lock isn't a patch edit");
+        let doc = apply(doc, Command::ToggleLock(lock));
+        assert!(!doc.is_locked(lock));
+    }
+
+    #[test]
+    fn locking_a_field_leaves_the_others_rolls_alone() {
+        let free = *document(AHD_FILE, &[Command::Randomize(11)]).patch();
+        let locked = *document(
+            AHD_FILE,
+            &[
+                Command::ToggleLock(Lock::Field(Field::Param)),
+                Command::Randomize(11),
+            ],
+        )
+        .patch();
+        for field in Field::ALL.into_iter().filter(|f| *f != Field::Param) {
+            assert_eq!(locked.get(field), free.get(field), "{field:?}");
+        }
+    }
+
+    #[test]
+    fn randomize_mutate_and_presets_undo_in_one_step() {
+        for command in [
+            Command::Randomize(5),
+            Command::Mutate(5),
+            Command::Preset(Preset::Laser),
+        ] {
+            assert_eq!(edit(AHD_FILE, &[command, Command::Undo]), AHD_FILE);
+        }
+    }
+
+    #[test]
+    fn a_preset_replaces_the_whole_patch_even_locked_fields() {
+        let doc = document(
+            AHD_FILE,
+            &[
+                Command::ToggleLock(Lock::Field(Field::Freq)),
+                Command::Preset(Preset::Jump),
+            ],
+        );
+        assert_eq!(*doc.patch(), Preset::Jump.patch());
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod jukebox;
 mod master_volume;
 mod patch_banks;
 mod patch_doc;
+mod patch_presets;
 mod patch_rename;
 mod patches;
 mod piano;

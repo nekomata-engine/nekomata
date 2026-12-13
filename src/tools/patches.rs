@@ -12,11 +12,19 @@
 //! link it ([`patch_rename`]). The two-octave [`piano`] plays the patch at
 //! any note without changing its `freq`; an ADSR note sustains while its
 //! key is held.
+//!
+//! Starting points ([`patch_presets`]): the preset picker left of the
+//! encoders sets the open patch to a category preset, and New saves a new
+//! patch from it at once under an automatic name (`jump_1`). Randomize and
+//! Mutate, right of the encoders, roll the unlocked fields; the padlock
+//! over each encoder (or L for the selected one) and the one on the wave
+//! drawing lock a field against them.
 
 use super::audition;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::patch_banks::{self, Bank, Element, Selection};
-use super::patch_doc::{self, Command, Document, Field, PatchDoc, ReadOnly};
+use super::patch_doc::{self, Command, Document, Field, Lock, PatchDoc, ReadOnly};
+use super::patch_presets::{self, Preset};
 use super::patch_rename;
 use super::piano::{self, Piano};
 use super::pitch;
@@ -82,6 +90,15 @@ const KNOB_PITCH: f32 = 160.0;
 const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 58.0;
 const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 42.0;
 const STRIP_H: f32 = 36.0;
+/// The starting-point controls either side of the encoders: the preset
+/// picker and New on the left, Randomize and Mutate on the right.
+const SIDE_W: f32 = 120.0;
+const SIDE_H: f32 = 32.0;
+const SIDE_TOP: f32 = KNOB_Y - SIDE_H - 4.0;
+const SIDE_BOTTOM: f32 = KNOB_Y + 4.0;
+/// A padlock button's size; one sits over each encoder and one right of the
+/// wave drawing.
+const LOCK_SIZE: f32 = 22.0;
 
 /// The selected patch file as last read from disk.
 struct Opened {
@@ -130,6 +147,13 @@ pub(super) struct State {
     /// Sustained (ADSR) voices the piano keys started, by key, released
     /// when the key comes up.
     piano_voices: Vec<(KeyboardKey, u32)>,
+    /// The preset picker's choice, an index into [`Preset::ALL`].
+    preset: i32,
+    /// Whether New was clicked this frame.
+    new_patch: bool,
+    /// Mixed into each Randomize / Mutate seed so two clicks in the same
+    /// clock tick still differ.
+    rolls: u32,
 }
 
 impl State {
@@ -161,7 +185,54 @@ impl State {
             renaming: None,
             piano: Piano::new(),
             piano_voices: Vec::new(),
+            preset: 0,
+            new_patch: false,
+            rolls: 0,
         }
+    }
+
+    /// A seed for the next Randomize or Mutate.
+    fn next_seed(&mut self) -> u32 {
+        self.rolls = self.rolls.wrapping_add(1);
+        let clock = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() ^ d.as_secs() as u32);
+        clock ^ self.rolls.wrapping_mul(0x9e37_79b9)
+    }
+
+    fn picked_preset(&self) -> Preset {
+        Preset::ALL[(self.preset.max(0) as usize).min(Preset::ALL.len() - 1)]
+    }
+
+    /// Saves a new patch from the picked preset under the next free
+    /// `<preset>_<n>` name, selects it and plays it.
+    fn create_patch(&mut self) -> String {
+        let Some(dir) = self.dir.clone() else {
+            return "no project: nowhere to save a patch".into();
+        };
+        let preset = self.picked_preset();
+        self.rescan();
+        let name = patch_presets::new_patch_name(preset.name(), &self.names);
+        let path = dir.join(format!("{name}.lua"));
+        let written = std::fs::create_dir_all(&dir).and_then(|()| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+                .write_all(patch_doc::save(&preset.patch()).as_bytes())
+        });
+        if let Err(e) = written {
+            return format!("can't save {name}: {e}");
+        }
+        self.rescan();
+        self.active = self
+            .names
+            .iter()
+            .position(|n| *n == name)
+            .map_or(-1, |i| i as i32);
+        self.sync_selection();
+        play_change(self).unwrap_or_else(|| format!("new patch {name}"))
     }
 
     /// True while a rename or an encoder value is being typed: the tools
@@ -449,6 +520,12 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
         state.banks.next_bank(shape);
     }
+    if !ctrl
+        && rl.is_key_pressed(KeyboardKey::KEY_L)
+        && let Some(field) = state.banks.field(shape)
+    {
+        state.run(Command::ToggleLock(Lock::Field(field)));
+    }
     let f_keys = [
         KeyboardKey::KEY_F1,
         KeyboardKey::KEY_F2,
@@ -649,6 +726,9 @@ pub(super) fn after_draw(state: &mut State) {
     for command in std::mem::take(&mut state.pending) {
         state.run_and_play(command);
     }
+    if std::mem::take(&mut state.new_patch) {
+        state.toast = Some(state.create_patch());
+    }
     state.sync_selection();
 }
 
@@ -719,14 +799,16 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
     }
 
+    draw_new_patch(d, state);
+
     let hint = if state.renaming.is_some() {
         "type the new name   enter: rename   esc: cancel"
     } else if state.entry.is_some() {
         "type a value   enter: set   esc: cancel"
     } else if state.can_play {
-        "tab: bank  F1-F4: encoder  arrows: turn  space: play  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename"
+        "tab: bank  F1-F4: encoder  arrows: turn  L: lock  space: play  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename"
     } else {
-        "tab: bank  F1-F4: encoder  arrows: turn  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename  (no audio)"
+        "tab: bank  F1-F4: encoder  arrows: turn  L: lock  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
     if state.can_play && state.renaming.is_none() && state.entry.is_none() {
@@ -747,6 +829,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     let bank = state.banks.bank(shape);
     let shown = state.shown.map(|(f, _)| f);
     draw_screen(d, font, &patch, bank.element(), shown);
+    draw_locks(d, font, state, doc, bank.fields(shape));
 
     // Four encoders, coloured, unlabelled; a slot the bank leaves empty
     // (ENV 2 has two fields) is drawn blank.
@@ -819,6 +902,23 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         state.pending.push(Command::SetShape(shape));
     }
 
+    // Randomize and Mutate, right of the encoders.
+    let side_x = EDIT_X + EDIT_W - SIDE_W;
+    if d.gui_button(
+        Rectangle::new(side_x, SIDE_TOP, SIDE_W, SIDE_H),
+        "Randomize",
+    ) {
+        let seed = state.next_seed();
+        state.pending.push(Command::Randomize(seed));
+    }
+    if d.gui_button(
+        Rectangle::new(side_x, SIDE_BOTTOM, SIDE_W, SIDE_H),
+        "Mutate",
+    ) {
+        let seed = state.next_seed();
+        state.pending.push(Command::Mutate(seed));
+    }
+
     // Undo and Revert, top right beside the patch name.
     let right = EDIT_X + EDIT_W;
     if !doc.can_undo() {
@@ -863,6 +963,124 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
                 }
             }
         }
+    }
+}
+
+/// The preset picker and New, left of the encoders. Drawn with or
+/// without an open patch: New works on an empty `patches/` folder. Picking
+/// a preset sets the open patch to it.
+fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
+    let labels: Vec<&str> = Preset::ALL.iter().map(|p| p.name()).collect();
+    let before = state.preset;
+    d.gui_combo_box(
+        Rectangle::new(EDIT_X, SIDE_TOP, SIDE_W, SIDE_H),
+        &labels.join(";"),
+        &mut state.preset,
+    );
+    if state.preset != before && state.doc().is_some() {
+        let preset = state.picked_preset();
+        state.pending.push(Command::Preset(preset));
+    }
+    if d.gui_button(Rectangle::new(EDIT_X, SIDE_BOTTOM, SIDE_W, SIDE_H), "New") {
+        state.new_patch = true;
+    }
+}
+
+/// The padlocks: one over each encoder for its field and one at the wave
+/// drawing's right for the wave, filled when locked; a click toggles.
+/// Locked fields outside the showing bank are listed on the screen.
+fn draw_locks(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    state: &mut State,
+    doc: &Document,
+    fields: &[Field],
+) {
+    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+    let mut buttons: Vec<(Lock, Vector2, Color)> = fields
+        .iter()
+        .enumerate()
+        .map(|(slot, &f)| {
+            let c = knob_center(slot);
+            (
+                Lock::Field(f),
+                Vector2::new(c.x - LOCK_SIZE / 2.0, c.y - KNOB_RADIUS - LOCK_SIZE - 2.0),
+                theme::field_color(f),
+            )
+        })
+        .collect();
+    buttons.push((
+        Lock::Wave,
+        // In the gap between the wave and the envelope drawings.
+        Vector2::new(WAVE_BOX.x + WAVE_BOX.width + 1.0, WAVE_BOX.y),
+        theme::field_color(Field::Param),
+    ));
+    for (lock, at, color) in buttons {
+        let r = Rectangle::new(at.x, at.y, LOCK_SIZE, LOCK_SIZE);
+        let locked = doc.is_locked(lock);
+        let mut on = locked;
+        d.gui_toggle(r, "", &mut on);
+        if on != locked {
+            state.pending.push(Command::ToggleLock(lock));
+        }
+        let ink = if locked { color } else { theme::TEXT_MUTED };
+        draw_padlock(d, r, ink, locked);
+    }
+
+    let hidden: Vec<&str> = Field::ALL
+        .into_iter()
+        .filter(|f| doc.is_locked(Lock::Field(*f)) && !fields.contains(f))
+        .map(Field::key)
+        .collect();
+    if !hidden.is_empty() {
+        let s = format!("locked: {}", hidden.join(" "));
+        let w = font.measure_text(&s, SMALL, 0.0).x;
+        d.draw_text_ex(
+            font,
+            &s,
+            Vector2::new(SCREEN.x + SCREEN.width - 20.0 - w, SCREEN.y + 8.0),
+            SMALL,
+            0.0,
+            theme::TEXT_DIM,
+        );
+    }
+}
+
+/// A padlock inside `r`: closed and filled when `locked`, open otherwise.
+fn draw_padlock(d: &mut RaylibDrawHandle, r: Rectangle, color: Color, locked: bool) {
+    let body = Rectangle::new(
+        r.x + 5.0,
+        r.y + r.height / 2.0,
+        r.width - 10.0,
+        r.height / 2.0 - 4.0,
+    );
+    let cx = r.x + r.width / 2.0;
+    let lift = if locked { 0.0 } else { 3.0 };
+    let top = r.y + 4.0 - lift;
+    let half = body.width / 2.0 - 2.0;
+    // The shackle: two posts and a bar; open, one post lifts clear.
+    d.draw_line_ex(
+        Vector2::new(cx - half, body.y),
+        Vector2::new(cx - half, top),
+        2.0,
+        color,
+    );
+    d.draw_line_ex(
+        Vector2::new(cx + half, body.y - lift),
+        Vector2::new(cx + half, top),
+        2.0,
+        color,
+    );
+    d.draw_line_ex(
+        Vector2::new(cx - half, top),
+        Vector2::new(cx + half, top),
+        2.0,
+        color,
+    );
+    if locked {
+        d.draw_rectangle_rec(body, color);
+    } else {
+        d.draw_rectangle_lines_ex(body, 2.0, color);
     }
 }
 

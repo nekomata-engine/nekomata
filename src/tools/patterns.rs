@@ -8,7 +8,9 @@
 //! and stops it, Shift+Space plays from the cursor row, through the pattern
 //! player on the music bus. The piano auditions the cursor track's patch;
 //! `Esc` toggles edit mode, where it writes notes (`Backspace` a rest, the
-//! backtick a tie) and every change is saved to the file at once. A file
+//! backtick a tie), `Enter` inserts and `Delete` deletes a step,
+//! Ctrl+arrows transpose and Ctrl+E sets the track's end at the cursor
+//! row, and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
@@ -22,11 +24,12 @@
 //! and solo only change the preview, never the file.
 
 mod geometry;
+mod knobs;
 mod patch_watch;
 mod track_header;
 
 use super::audition;
-use super::encoder;
+use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::patch_doc::{self, ReadOnly};
 use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, Step};
@@ -36,6 +39,7 @@ use crate::audio_engine::{Bus, Event, PatchOpts, engine};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
+use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
 use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
 use std::collections::BTreeMap;
@@ -73,10 +77,6 @@ const STEP_X: f32 =
     GRID.origin.x + GRID.gutter + GRID.col_w * pattern_doc::MAX_TRACKS as f32 + 14.0;
 const STEP_W: f32 = PANEL_X + PANEL_W - 10.0 - STEP_X;
 
-/// The edit step and the default step volume a pattern opens with.
-const EDIT_STEP: usize = 1;
-const DEFAULT_STEP_VOLUME: f32 = 1.0;
-
 /// An editing key, as [`State::press`] takes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Key {
@@ -90,6 +90,14 @@ enum Key {
     Tie,
     /// `Ctrl+Z`.
     Undo,
+    /// `Enter`: wrapping insert at the cursor.
+    Insert,
+    /// `Delete`: deletes the cursor step.
+    Delete,
+    /// `Ctrl+arrows`: transposes the cursor note by this many semitones.
+    Transpose(i32),
+    /// `Ctrl+E`: the cursor row becomes its track's last step.
+    SetEnd,
 }
 
 /// The picked pattern file as last read from disk.
@@ -132,6 +140,13 @@ pub(super) struct State {
     rescan_timer: f32,
     /// The patches the open pattern links, re-read when their files change.
     patches: PatchWatch,
+    /// The header encoders' mouse state.
+    knobs: Encoders<Knob>,
+    /// The knob being dragged and its unsnapped sweep position, so a slow
+    /// snapped drag still leaves its value.
+    turning: Option<(Knob, f32)>,
+    /// The text box a double-click opened over a knob.
+    entry: Option<TextEntry<Knob>>,
     toast: Option<String>,
     /// Tracks muted and soloed in the preview, by column. Never saved.
     muted: [bool; pattern_doc::MAX_TRACKS],
@@ -184,6 +199,9 @@ impl State {
             playing: None,
             can_play,
             rescan_timer: RESCAN_SECS,
+            knobs: Encoders::new(),
+            turning: None,
+            entry: None,
             toast: None,
             muted: [false; pattern_doc::MAX_TRACKS],
             soloed: [false; pattern_doc::MAX_TRACKS],
@@ -251,11 +269,136 @@ impl State {
             },
             Key::Rest => Step::Rest,
             Key::Tie => Step::Tie,
+            Key::Insert | Key::Delete | Key::Transpose(_) | Key::SetEnd => {
+                return self.press_in_place(key);
+            }
         };
         let (track, row) = self.cursor;
+        let len = self.track_len(track);
+        if row >= len {
+            self.toast = Some("past the track end: Ctrl+E sets the end".into());
+            return;
+        }
         self.run(Command::Set { track, row, step });
-        self.cursor.1 = row + self.edit_step;
+        self.cursor.1 = (row + self.edit_step).min(len - 1);
         self.clamp_cursor();
+    }
+
+    /// An editing key that leaves the cursor where it is.
+    fn press_in_place(&mut self, key: Key) {
+        let (track, row) = self.cursor;
+        let command = match key {
+            Key::Insert => Command::Insert { track, row },
+            Key::Delete => Command::Delete { track, row },
+            Key::Transpose(semitones) => Command::Transpose {
+                track,
+                row,
+                semitones,
+            },
+            Key::SetEnd => Command::SetEnd { track, row },
+            _ => return,
+        };
+        self.run(command);
+    }
+
+    /// The step count of track `track` (0 without one).
+    fn track_len(&self, track: usize) -> usize {
+        self.pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map_or(0, |t| t.steps.len())
+    }
+
+    /// Moves the cursor `tracks` tracks right and `rows` rows down.
+    fn move_cursor(&mut self, tracks: isize, rows: isize) {
+        let (track, row) = self.cursor;
+        self.cursor = (
+            track.saturating_add_signed(tracks),
+            row.saturating_add_signed(rows),
+        );
+        self.clamp_cursor();
+    }
+
+    /// The value `knob` shows; `None` for an option without an editable
+    /// pattern.
+    fn knob_value(&self, knob: Knob) -> Option<f32> {
+        match knob {
+            Knob::Bpm => self.pattern().map(|p| p.bpm),
+            Knob::StepsPerBeat => self.pattern().map(|p| p.steps_per_beat),
+            Knob::EditStep => Some(self.edit_step as f32),
+            Knob::DefaultVolume => Some(self.step_volume),
+        }
+    }
+
+    /// Sets `knob` to `value` (already fitted): a saved option runs its
+    /// command, the editor state just changes.
+    fn set_knob(&mut self, knob: Knob, value: f32) {
+        match knob {
+            Knob::Bpm => self.run(Command::SetBpm(value)),
+            Knob::StepsPerBeat => self.run(Command::SetStepsPerBeat(value)),
+            Knob::EditStep => self.edit_step = value as usize,
+            Knob::DefaultVolume => self.step_volume = value,
+        }
+    }
+
+    /// Applies what the mouse did to a header knob. A drag of a saved
+    /// option is one gesture: saved on release, one undo.
+    fn knob(&mut self, knob: Knob, action: Action) {
+        let Some(current) = self.knob_value(knob) else {
+            return;
+        };
+        let scale = knob.scale();
+        match action {
+            Action::Begin => {
+                self.turning = Some((knob, scale.to_n(current)));
+                if knob.saved() {
+                    self.run(Command::Begin);
+                }
+            }
+            Action::Turn { travel, fine, snap } => {
+                let n = match self.turning {
+                    Some((k, n)) if k == knob => n,
+                    _ => scale.to_n(current),
+                };
+                let n = encoder::geometry::turned(n, travel, fine);
+                if let Some((k, held)) = &mut self.turning
+                    && *k == knob
+                {
+                    *held = n;
+                }
+                if let Some(v) = knob.fit(scale.value_at(n, snap)) {
+                    self.set_knob(knob, v);
+                }
+            }
+            Action::End => {
+                self.turning = None;
+                if knob.saved() {
+                    self.run(Command::End);
+                }
+            }
+            Action::Reset => self.set_knob(knob, knob.default_value()),
+            Action::Type => {
+                self.entry = Some(TextEntry::new(knob, &knob.format(current)));
+            }
+        }
+    }
+
+    /// Applies a value typed into a knob's text box.
+    fn type_knob(&mut self, knob: Knob, typed: &str) {
+        self.entry = None;
+        if self.knob_value(knob).is_none() {
+            return;
+        }
+        match knob.parse(typed) {
+            Some(v) => self.set_knob(knob, v),
+            None => self.toast = Some(format!("`{}` isn't a {} value", typed.trim(), knob.label())),
+        }
+    }
+
+    /// Turns `opts.loop` on or off.
+    fn toggle_loop(&mut self) {
+        if let Some(looping) = self.pattern().map(|p| p.looping) {
+            self.run(Command::SetLoop(!looping));
+        }
     }
 
     /// Plays the cursor track's patch at `midi` for the piano `key`; a
@@ -343,13 +486,13 @@ impl State {
             .map_or(0, |i| i as i32);
     }
 
-    /// Keeps the cursor on a step of a track, and its row on screen.
+    /// Keeps the cursor on a track, on a row a track can have (past its
+    /// end, so `Ctrl+E` can lengthen it), and on screen.
     fn clamp_cursor(&mut self) {
-        let lens = self.pattern().map(track_lens).unwrap_or_default();
+        let tracks = self.pattern().map_or(0, |p| p.tracks.len());
         let (track, row) = self.cursor;
-        let track = track.min(lens.len().saturating_sub(1));
-        let len = lens.get(track).copied().unwrap_or(1);
-        self.cursor = (track, row.min(len.saturating_sub(1)));
+        let track = track.min(tracks.saturating_sub(1));
+        self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
         self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
     }
 
@@ -751,6 +894,11 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         menu_input(rl, state);
         return state.toast.take();
     }
+    // A knob's text box takes the keys while it's open.
+    if state.entry.is_some() {
+        return state.toast.take();
+    }
+    knob_input(rl, state);
 
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
@@ -762,6 +910,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     }
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
         state.press(Key::Undo);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_E) {
+        state.press(Key::SetEnd);
     }
     cursor_input(rl, state, ctrl);
     let toast = edit_input(rl, state, ctrl);
@@ -780,6 +931,29 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         }
     }
     toast.or_else(|| state.toast.take())
+}
+
+/// The centre of header knob `i`.
+fn knob_center(i: usize) -> Vector2 {
+    Vector2::new(PANEL_X + 450.0 + i as f32 * 150.0, KNOB_Y)
+}
+
+/// The loop toggle, right of the header knobs.
+fn loop_rect() -> Rectangle {
+    let c = knob_center(Knob::HEADER.len());
+    Rectangle::new(c.x - KNOB_RADIUS, KNOB_Y - 16.0, 80.0, 32.0)
+}
+
+/// Drag, wheel, right-click and double-click on the header knobs.
+fn knob_input(rl: &RaylibHandle, state: &mut State) {
+    let layout: Vec<(Knob, Vector2)> = Knob::HEADER
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| (k, knob_center(i)))
+        .collect();
+    for (knob, action) in state.knobs.update(rl, &layout, KNOB_RADIUS) {
+        state.knob(knob, action);
+    }
 }
 
 /// The piano (audition, and a note in edit mode), `<` / `>` for its
@@ -808,6 +982,12 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     }
     if pressed(KeyboardKey::KEY_GRAVE) {
         state.press(Key::Tie);
+    }
+    if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
+        state.press(Key::Insert);
+    }
+    if pressed(KeyboardKey::KEY_DELETE) {
+        state.press(Key::Delete);
     }
     let mut toast = None;
     for key in piano::KEYS {
@@ -979,37 +1159,38 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
         return;
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
-    let (mut track, mut row) = state.cursor;
-    if !ctrl {
-        if pressed(KeyboardKey::KEY_UP) {
-            row = row.saturating_sub(1);
+    let arrow = |key, delta: isize| if pressed(key) { delta } else { 0 };
+    let tracks = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
+    let rows = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
+    if ctrl {
+        // Ctrl+Left/Right transpose by a semitone, Ctrl+Up/Down by an octave.
+        let semitones = tracks as i32 - rows as i32 * 12;
+        if semitones != 0 {
+            state.press(Key::Transpose(semitones));
         }
-        if pressed(KeyboardKey::KEY_DOWN) {
-            row += 1;
-        }
-        if pressed(KeyboardKey::KEY_LEFT) {
-            track = track.saturating_sub(1);
-        }
-        if pressed(KeyboardKey::KEY_RIGHT) {
-            track += 1;
-        }
+    } else if (tracks, rows) != (0, 0) {
+        state.move_cursor(tracks, rows);
     }
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
         && let Some(cell) = GRID.cell_at(rl.get_mouse_position(), state.first_row, &lens)
     {
-        (track, row) = cell;
+        state.cursor = cell;
+        state.clamp_cursor();
     }
+    // The wheel scrolls the grid; over the header it turns the knobs.
     let wheel = rl.get_mouse_wheel_move();
-    if wheel != 0.0 {
-        let rows = lens.iter().copied().max().unwrap_or(0);
+    if wheel != 0.0 && rl.get_mouse_position().y >= TRACK_HEADER_Y {
+        let rows = grid_rows(&lens, state.cursor.1);
         let most = rows.saturating_sub(GRID.rows_visible);
         let scrolled = state.first_row as f32 - wheel.signum() * 3.0;
         state.first_row = (scrolled.max(0.0) as usize).min(most);
     }
-    if (track, row) != state.cursor {
-        state.cursor = (track, row);
-        state.clamp_cursor();
-    }
+}
+
+/// The rows the grid shows: down to the longest track's end, or the cursor
+/// when it sits past every track's end.
+fn grid_rows(lens: &[usize], cursor_row: usize) -> usize {
+    lens.iter().copied().max().unwrap_or(0).max(cursor_row + 1)
 }
 
 /// Opens a pattern picked with the mouse during [`draw`], or creates one
@@ -1095,7 +1276,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let hint = match (state.editing, state.can_play) {
         (true, _) => {
-            "esc: play mode   piano: note   bksp: rest   `: tie   </>: octave   ctrl+z: undo   space: play"
+            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+z: undo"
         }
         (false, true) => {
             "esc: edit   piano: listen   </>: octave   space: play/stop   shift+space: from cursor   PgUp/Dn: pattern"
@@ -1259,7 +1440,7 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
 }
 
 /// The picker, the saved mark, the PLAY/EDIT badge, the piano's octave and
-/// the option encoders (read-only for now).
+/// the header encoders and the loop toggle.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = PANEL_X + 10.0;
     d.gui_combo_box(
@@ -1267,17 +1448,6 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         &format!("{};+ new pattern", state.names.join(";")),
         &mut state.active,
     );
-    if let Some((Naming::Pattern, typed)) = &state.naming {
-        text(
-            d,
-            font,
-            &format!("rename to: {typed}_"),
-            x + 232.0,
-            HEADER_Y + 4.0,
-            theme::ACCENT,
-        );
-        return;
-    }
     let Some(opened) = &state.opened else { return };
     let (mark, color) = match &opened.doc {
         Err(_) => ("read-only".to_string(), theme::DANGER),
@@ -1289,6 +1459,11 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             (mark, theme::TEXT_DIM)
         }
         Ok(_) => ("unsaved".to_string(), theme::DANGER),
+    };
+    // While the pattern is renamed (Ctrl+R), the typed name takes its place.
+    let (mark, color) = match &state.naming {
+        Some((Naming::Pattern, typed)) => (format!("rename to: {typed}_"), theme::ACCENT),
+        _ => (mark, color),
     };
     text(d, font, &mark, x + 232.0, HEADER_Y + 4.0, color);
     // The mode badge: EDIT in red, PLAY lit while the preview plays.
@@ -1310,66 +1485,49 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         HEADER_Y + 30.0,
         theme::TEXT_DIM,
     );
-    let Some(pattern) = state.pattern() else {
+    let Some(pattern_looping) = state.pattern().map(|p| p.looping) else {
         return;
     };
-    // Encoders at their sweep positions; turning them comes later.
-    let knobs = [
-        (
-            "bpm",
-            format_value(pattern.bpm),
-            (pattern.bpm - 40.0) / 200.0,
-        ),
-        (
-            "steps/beat",
-            format_value(pattern.steps_per_beat),
-            pattern.steps_per_beat / 16.0,
-        ),
-        (
-            "edit step",
-            state.edit_step.to_string(),
-            state.edit_step as f32 / 16.0,
-        ),
-        (
-            "note vol",
-            grid_volume(Some(state.step_volume)),
-            state.step_volume,
-        ),
-    ];
-    let mut kx = x + 440.0;
-    for (label, value, n) in knobs {
-        let center = Vector2::new(kx, KNOB_Y);
-        encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, false, false);
-        text(d, font, label, kx + 26.0, KNOB_Y - 24.0, theme::TEXT_MUTED);
-        text(d, font, &value, kx + 26.0, KNOB_Y - 2.0, theme::TEXT);
-        kx += 150.0;
+    for (i, knob) in Knob::HEADER.into_iter().enumerate() {
+        let Some(value) = state.knob_value(knob) else {
+            continue;
+        };
+        let center = knob_center(i);
+        let n = knob.scale().to_n(value);
+        let selected = state.knobs.dragging() == Some(knob);
+        encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
+        let kx = center.x + 26.0;
+        text(d, font, knob.label(), kx, KNOB_Y - 24.0, theme::TEXT_MUTED);
+        text(d, font, &knob.format(value), kx, KNOB_Y - 2.0, theme::TEXT);
     }
-    let looping = if pattern.looping {
-        "loop: on"
-    } else {
-        "loop: off"
-    };
-    text(d, font, looping, kx, KNOB_Y - 12.0, theme::TEXT_DIM);
-}
+    let mut on = pattern_looping;
+    d.gui_toggle(loop_rect(), "LOOP", &mut on);
+    if on != pattern_looping {
+        state.toggle_loop();
+    }
 
-/// A header value: whole numbers without a fraction, else two places.
-fn format_value(v: f32) -> String {
-    if v.fract() == 0.0 {
-        format!("{v:.0}")
-    } else {
-        format!("{v:.2}")
+    if let Some(entry) = &mut state.entry {
+        let i = Knob::HEADER
+            .iter()
+            .position(|k| *k == entry.key)
+            .unwrap_or(0);
+        let c = knob_center(i);
+        let bounds = Rectangle::new(c.x - 44.0, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
+        match entry.draw(d, bounds) {
+            None => {}
+            Some(Entry::Cancel) => state.entry = None,
+            Some(Entry::Commit(typed)) => {
+                let knob = entry.key;
+                state.type_knob(knob, &typed);
+            }
+        }
     }
 }
 
 /// Track headers, the row gutter, the steps, beat lines, the cursor and
 /// the playhead.
 fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
-    let rows = pattern
-        .tracks
-        .iter()
-        .map(|t| t.steps.len())
-        .max()
-        .unwrap_or(0);
+    let rows = grid_rows(&track_lens(pattern), state.cursor.1);
     let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
     let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
     let grid_h = GRID.row_h * GRID.rows_visible as f32;
@@ -1386,10 +1544,9 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     );
 
     // Row numbers and beat lines.
-    let beat = (pattern.steps_per_beat.round() as usize).max(1);
     for row in shown.clone() {
         let r = GRID.cell_rect(0, row, state.first_row);
-        let on_beat = row % beat == 0;
+        let on_beat = knobs::on_beat(row, pattern.steps_per_beat);
         let color = if on_beat {
             theme::TEXT_DIM
         } else {
@@ -1695,6 +1852,219 @@ mod tests {
         assert!(!state.editing);
         state.press(Key::Rest);
         assert_eq!(on_disk(&dir), "return { tracks = 1 + 1 }");
+    }
+
+    fn note(midi: i32) -> Step {
+        Step::Note { midi, volume: None }
+    }
+
+    #[test]
+    fn enter_inserts_and_delete_deletes_at_the_cursor_without_moving_it() {
+        let (dir, mut state) = opened("insert-delete", PATTERN);
+        state.press(Key::Insert);
+        state.press(Key::Delete);
+        assert_eq!(on_disk(&dir), PATTERN, "play mode does nothing");
+
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 1);
+        state.press(Key::Insert);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), Step::Tie, Step::Rest, note(64)]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        state.press(Key::Delete);
+        state.press(Key::Delete);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), note(64), Step::Rest, Step::Rest]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn ctrl_arrows_transpose_the_cursor_note() {
+        let (_dir, mut state) = opened("transpose", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Transpose(1));
+        state.press(Key::Transpose(12));
+        assert_eq!(steps(&state, 0)[0], note(73));
+        assert_eq!(state.cursor, (0, 0));
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0)[0], note(61));
+    }
+
+    #[test]
+    fn ctrl_e_sets_the_track_end_at_the_cursor_row() {
+        let (dir, mut state) = opened("set-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 0);
+        state.move_cursor(0, 2);
+        assert_eq!(state.cursor, (1, 2), "the cursor goes past a track's end");
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 1), [note(36), Step::Rest, Step::Rest]);
+        state.cursor = (0, 1);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), [note(60), Step::Rest]);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn the_cursor_stops_at_the_last_row_a_track_can_have() {
+        let (_dir, mut state) = opened("max-rows", PATTERN);
+        state.move_cursor(0, 1000);
+        assert_eq!(state.cursor, (0, pattern_doc::MAX_ROWS - 1));
+        state.move_cursor(5, 0);
+        assert_eq!(state.cursor.0, 1);
+    }
+
+    #[test]
+    fn a_step_past_the_track_end_isnt_written() {
+        let (dir, mut state) = opened("past-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 3);
+        state.press(Key::Piano(64));
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert_eq!(state.cursor, (1, 3));
+        assert!(state.toast.take().is_some_and(|t| t.contains("Ctrl+E")));
+    }
+
+    fn wheel(ticks: f32, snap: bool) -> Action {
+        Action::Turn {
+            travel: encoder::geometry::wheel_travel(ticks),
+            fine: false,
+            snap,
+        }
+    }
+
+    #[test]
+    fn edit_step_0_overwrites_in_place() {
+        let (_dir, mut state) = opened("edit-step-0", PATTERN);
+        state.knob(Knob::EditStep, wheel(-10.0, false));
+        assert_eq!(state.edit_step, 0);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        state.press(Key::Piano(67));
+        assert_eq!(state.cursor, (0, 0));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 67,
+                volume: Some(1.0)
+            }
+        );
+    }
+
+    #[test]
+    fn the_edit_step_moves_the_cursor_that_many_rows() {
+        let (_dir, mut state) = opened("edit-step-2", PATTERN);
+        state.knob(Knob::EditStep, Action::Type);
+        state.type_knob(Knob::EditStep, "2");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn new_notes_take_the_default_step_volume() {
+        let (dir, mut state) = opened("note-vol", PATTERN);
+        state.type_knob(Knob::DefaultVolume, "0.5");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(0.5)
+            }
+        );
+        assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.5 }"#));
+        // Right-click puts it back to 1.
+        state.knob(Knob::DefaultVolume, Action::Reset);
+        assert_eq!(state.step_volume, 1.0);
+    }
+
+    #[test]
+    fn changing_the_edit_step_or_default_step_volume_never_touches_the_file() {
+        let (dir, mut state) = opened("editor-state", PATTERN);
+        for knob in [Knob::EditStep, Knob::DefaultVolume] {
+            state.knob(knob, Action::Begin);
+            state.knob(knob, wheel(-3.0, false));
+            state.knob(knob, Action::End);
+            state.knob(knob, wheel(2.0, true));
+            state.knob(knob, Action::Reset);
+            state.type_knob(knob, "0");
+        }
+        assert_eq!(state.edit_step, 0);
+        assert_eq!(state.step_volume, 0.0);
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert!(state.saved_at().is_none());
+        // Nothing to undo either.
+        state.press(Key::ToggleEdit);
+        state.press(Key::Undo);
+        assert_eq!(on_disk(&dir), PATTERN);
+    }
+
+    #[test]
+    fn a_bpm_drag_saves_once_and_one_undo_takes_it_back() {
+        let (dir, mut state) = opened("bpm-drag", PATTERN);
+        state.knob(Knob::Bpm, Action::Begin);
+        // 100 bpm is 0.3 of the 40-240 sweep; a tenth more is 120.
+        state.knob(Knob::Bpm, wheel(2.0, false));
+        assert_eq!(on_disk(&dir), PATTERN, "not saved mid-drag");
+        state.knob(Knob::Bpm, wheel(3.0, false));
+        state.knob(Knob::Bpm, Action::End);
+        assert_eq!(state.pattern().unwrap().bpm, 120.0);
+        let saved = pattern_doc::load(&on_disk(&dir)).unwrap();
+        assert_eq!(saved.bpm, 120.0);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Undo);
+        assert_eq!(pattern_doc::load(&on_disk(&dir)).unwrap().bpm, 100.0);
+    }
+
+    #[test]
+    fn steps_per_beat_snaps_with_shift_and_saves() {
+        let (dir, mut state) = opened("spb", PATTERN);
+        state.knob(Knob::StepsPerBeat, wheel(1.0, false));
+        assert_eq!(state.pattern().unwrap().steps_per_beat, 4.14);
+        state.knob(Knob::StepsPerBeat, wheel(1.0, true));
+        assert_eq!(state.pattern().unwrap().steps_per_beat, 4.0);
+        state.type_knob(Knob::StepsPerBeat, "2.5");
+        assert!(on_disk(&dir).contains("steps_per_beat = 2.5,"));
+        state.type_knob(Knob::StepsPerBeat, "0");
+        assert!(state.toast.is_some(), "a non-positive value is refused");
+        assert!(on_disk(&dir).contains("steps_per_beat = 2.5,"));
+        state.knob(Knob::Bpm, Action::Reset);
+        assert!(on_disk(&dir).contains("bpm = 120,"));
+    }
+
+    #[test]
+    fn the_loop_toggle_saves_opts_loop() {
+        let (dir, mut state) = opened("loop", PATTERN);
+        state.toggle_loop();
+        assert!(on_disk(&dir).contains("loop = false,"));
+        state.toggle_loop();
+        assert!(on_disk(&dir).contains("loop = true,"));
+    }
+
+    #[test]
+    fn the_option_knobs_never_rewrite_a_read_only_file() {
+        let text = "return { tracks = 1 + 1 }";
+        let (dir, mut state) = opened("knobs-read-only", text);
+        state.knob(Knob::Bpm, wheel(3.0, false));
+        state.knob(Knob::StepsPerBeat, Action::Reset);
+        state.type_knob(Knob::Bpm, "90");
+        state.toggle_loop();
+        assert_eq!(on_disk(&dir), text);
     }
 
     #[test]

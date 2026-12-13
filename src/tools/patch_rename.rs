@@ -125,7 +125,7 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
 
 /// Every `*.lua` file in `dir` as (stem, path), sorted by stem. A missing
 /// folder has none.
-fn lua_files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
+pub(crate) fn lua_files(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };

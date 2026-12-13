@@ -305,17 +305,10 @@ impl State {
 /// The patch names (file stems) of every `*.lua` file in `dir`, sorted.
 /// A missing folder has none.
 fn patch_names(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lua"))
-        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
-        .collect();
-    names.sort();
-    names
+    patch_rename::lua_files(dir)
+        .into_iter()
+        .map(|(stem, _)| stem)
+        .collect()
 }
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
@@ -963,16 +956,24 @@ fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
 mod tests {
     use super::*;
 
+    /// A throwaway folder, removed on drop even when the test fails.
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn lists_the_lua_files_in_the_patches_folder_by_name() {
-        let dir = std::env::temp_dir().join(format!("nekomata-patches-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("nested.lua")).unwrap();
+        let dir =
+            TempDir(std::env::temp_dir().join(format!("nekomata-patches-{}", std::process::id())));
+        std::fs::create_dir_all(dir.0.join("nested.lua")).unwrap();
         for file in ["jump.lua", "coin.lua", "notes.txt"] {
-            std::fs::write(dir.join(file), "return {}").unwrap();
+            std::fs::write(dir.0.join(file), "return {}").unwrap();
         }
-        let names = patch_names(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(names, ["coin", "jump"]);
+        assert_eq!(patch_names(&dir.0), ["coin", "jump"]);
     }
 
     #[test]

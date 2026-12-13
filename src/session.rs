@@ -5009,12 +5009,12 @@ mod tests {
               end
               for _, p in ipairs({
                 "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
-                "neko", "util",
+                "neko", "util", "anim",
                 "input.pressed", "music.play", "synth.sfx", "pattern.play",
                 "effect.flash", "neko.menu_item", "neko.save", "neko.load",
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
-                "gfx.spr_batch", "gfx.spr_batch_ex",
+                "gfx.spr_batch", "gfx.spr_batch_ex", "anim.frame", "anim.events",
               }) do has(p) end
             end
             "#,
@@ -5022,7 +5022,7 @@ mod tests {
         let game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error.is_none(), "{:?}", game.last_error);
         let present: Vec<String> = game.lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 26, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 29, "missing from _init: {present:?}");
     }
 
     #[test]
@@ -5820,7 +5820,7 @@ mod tests {
               Apis = {}
               for _, t in ipairs({
                 "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
-                "neko", "util",
+                "neko", "util", "anim",
               }) do
                 if type(_G[t]) == "table" then table.insert(Apis, t) end
               end
@@ -5839,7 +5839,7 @@ mod tests {
         .unwrap();
         assert!(game.last_error.is_none(), "{:?}", game.last_error);
         let apis: Vec<String> = game.lua.load("return Apis").eval().unwrap();
-        assert_eq!(apis.len(), 9, "missing after reset: {apis:?}");
+        assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
     }
     /// **Live reload**'s script step, against an on-disk **project**:
     /// the in-memory bundle VFS has no mtimes, so it can't stand in for

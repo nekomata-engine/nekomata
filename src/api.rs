@@ -438,6 +438,9 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     let util_table: LuaTable = lua.load(util_src).set_name("nekomata/util.lua").eval()?;
     lua.globals().set("util", util_table)?;
 
+    // Animation playback (ADR 0015): the pure core, bound from Rust.
+    lua.globals().set("anim", anim_lua::anim_table(lua)?)?;
+
     Ok(())
 }
 
@@ -2002,3 +2005,7 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod validator_table;
+
+mod anim_lua;
+#[cfg(test)]
+mod anim_tests;

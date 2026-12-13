@@ -195,7 +195,7 @@ The canonical game-state container is `State`, set inside `_init`. Module
 imports kept as globals are `Player = require("player")`. The shipped
 `.luarc.json` enables `lowercase-global`, so any unguarded lowercase assignment
 at file scope is flagged as an accidental missing `local`. Engine API (`gfx`,
-`input`, `sfx`, `music`, `synth`, `pattern`, `effect`, `neko`, `util`) stays
+`input`, `sfx`, `music`, `synth`, `pattern`, `effect`, `neko`, `util`, `anim`) stays
 lowercase and is exempt
 from the lint via `meta/nekomata.lua`.
 
@@ -393,6 +393,11 @@ util.point_in_circ(p, c)
 util.rect_overlap(a, b)
 util.circ_overlap(a, b)
 util.circ_rect_overlap(c, r)
+
+-- Animation
+
+anim.frame(a, t)        -- sprite index showing at t seconds
+anim.events(a, t0, t1)  -- animation events whose frames start in [t0, t1)
 ```
 
 ### Compound assignment operators
@@ -1407,6 +1412,43 @@ instead of a confusing nil-arithmetic explosion deep inside the helper.
 - `util.rect_overlap(a, b)` — AABB overlap. Edge-adjacent rects don't overlap.
 - `util.circ_overlap(a, b)` — circle-vs-circle. Tangent circles don't overlap.
 - `util.circ_rect_overlap(c, r)` — circle-vs-rect via closest-point method.
+
+### `anim`
+
+Plays **animations**: named lists of **animation frames**, each a sprite index
+held for a number of milliseconds, with an optional **animation event** name
+(ADR 0015). An animation is a plain table:
+
+```lua
+local WALK = {
+  mode = "loop", -- "loop" wraps forever; "once" holds its last frame
+  frames = {
+    { spr = 249, ms = 125, event = "step" },
+    { spr = 250, ms = 125 },
+  },
+}
+```
+
+- `anim.frame(a, t)` — the sprite index showing at `t` seconds. A `loop`
+  animation wraps, negative `t` included; a `once` animation holds its last
+  frame from its end onward. An animation with no frames gives `nil`.
+- `anim.events(a, t0, t1)` — the list of animation events whose frames start in
+  the half-open range `[t0, t1)`, in time order. A `loop` animation reports
+  every cycle the range spans; a `once` animation only its first pass. Passing
+  the previous game frame's `t` as `t0` and this one's as `t1` reports each event
+  once, even for frames shorter than a game frame.
+
+Both functions keep no state, so a crowd of props can share one animation, each
+offset by its own phase:
+
+```lua
+gfx.spr(anim.frame(TORCH, State.t + torch.phase), torch.x, torch.y)
+```
+
+Drive `t` with your own clock summed from `dt` (`State.t += dt`), not
+`neko.elapsed`: `neko.elapsed` is wall-clock time, so animations driven by it
+keep running through slow-mo, hitstop and the pause menu. A game module named
+`anim` (`local anim = require("anim")`) shadows the engine table in that file.
 
 ### `neko`
 

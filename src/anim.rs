@@ -1,0 +1,113 @@
+//! The pure animation core (ADR 0015): which **animation frame** shows
+//! at a time, and which **animation events** a time range crosses.
+//!
+//! It knows nothing of Lua. The `anim` engine table
+//! (`src/api/anim_lua.rs`) converts a game's animation table into
+//! an [`Animation`] and calls in here, and the animation editor's preview
+//! calls the same functions on its parsed document, so the preview and
+//! the game can't disagree.
+
+/// How an **animation** behaves past its last **animation frame**.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Wraps to the first frame forever, in both directions of time.
+    Loop,
+    /// Plays once, then holds its last frame.
+    Once,
+}
+
+impl Mode {
+    /// The mode named `name` as an animation file writes it.
+    pub fn from_name(name: &str) -> Option<Mode> {
+        match name {
+            "loop" => Some(Mode::Loop),
+            "once" => Some(Mode::Once),
+            _ => None,
+        }
+    }
+}
+
+/// One step of an **animation**: a sprite index held for `ms`
+/// milliseconds, with an optional **animation event** fired as it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub spr: i64,
+    /// Always at least 1.
+    pub ms: u32,
+    pub event: Option<String>,
+}
+
+/// A named animation's playable data (the name lives in the file that
+/// holds it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Animation {
+    pub mode: Mode,
+    pub frames: Vec<Frame>,
+}
+
+impl Animation {
+    /// Total length of one pass, in ms.
+    fn total_ms(&self) -> u64 {
+        self.frames.iter().map(|f| u64::from(f.ms)).sum()
+    }
+
+    /// The frame showing at `t` seconds, or `None` when there are no
+    /// frames. A `loop` animation wraps (negative `t` too); a `once`
+    /// animation shows its first frame before 0 and holds its last frame
+    /// from its end onward. `t` must be finite.
+    pub fn frame_at(&self, t: f64) -> Option<&Frame> {
+        let last = self.frames.last()?;
+        let total = self.total_ms() as f64 / 1000.0;
+        let t = match self.mode {
+            Mode::Loop => t.rem_euclid(total),
+            Mode::Once if t >= total => return Some(last),
+            Mode::Once => t,
+        };
+        let mut end_ms = 0u64;
+        for frame in &self.frames {
+            end_ms += u64::from(frame.ms);
+            if end_ms as f64 / 1000.0 > t {
+                return Some(frame);
+            }
+        }
+        // Rounding in `rem_euclid` can land exactly on `total`.
+        Some(last)
+    }
+
+    /// The animation events of frames whose start falls in the half-open
+    /// range `[t0, t1)` seconds, in time order. A `loop` animation reports
+    /// every cycle the range spans; a `once` animation only its first
+    /// pass. An empty or backward range reports nothing. `t0` and `t1`
+    /// must be finite.
+    pub fn events_between(&self, t0: f64, t1: f64) -> Vec<&str> {
+        let mut out = Vec::new();
+        if t1 <= t0 || !self.frames.iter().any(|f| f.event.is_some()) {
+            return out;
+        }
+        let total_ms = self.total_ms();
+        let total = total_ms as f64 / 1000.0;
+        let cycles = match self.mode {
+            // One cycle either side absorbs rounding in the division; the
+            // exact range check below decides.
+            Mode::Loop => ((t0 / total).floor() - 1.0, (t1 / total).floor() + 1.0),
+            Mode::Once => (0.0, 0.0),
+        };
+        // Counting in integers ends the loop even where `k + 1.0 == k`.
+        let count = (cycles.1 - cycles.0) as u64;
+        for i in 0..=count {
+            let k = cycles.0 + i as f64;
+            let mut start_ms = 0u64;
+            for frame in &self.frames {
+                let start = (k * total_ms as f64 + start_ms as f64) / 1000.0;
+                if let Some(event) = &frame.event
+                    && start >= t0
+                    && start < t1
+                {
+                    out.push(event.as_str());
+                }
+                start_ms += u64::from(frame.ms);
+            }
+        }
+        out
+    }
+}

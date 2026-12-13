@@ -130,7 +130,8 @@ fn read_game_id(vfs: &FsBacked) -> Result<Option<crate::game_id::GameId>, String
     // `debug.*` and we don't want the save inspector to be the one place
     // that crashes on it. See session.rs.
     let lua = unsafe { Lua::unsafe_new() };
-    crate::api::setup_api(&lua, false).map_err(|e| format!("setup_api: {e}"))?;
+    crate::api::setup_api(&lua, false, crate::lua_vm::LuaVm::Lua55)
+        .map_err(|e| format!("setup_api: {e}"))?;
     // install_require needs Rc<dyn VirtualFs>; the tools' FsBacked
     // isn't shared so we clone into an Rc just for this Lua instance.
     let rc: std::rc::Rc<dyn crate::vfs::VirtualFs> = std::rc::Rc::new(vfs.clone());

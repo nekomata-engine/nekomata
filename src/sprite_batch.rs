@@ -86,6 +86,14 @@ mod tests {
     }
 
     #[test]
+    fn whole_number_floats_are_the_same_points_as_integers() {
+        let ints: Vec<LuaValue> = [3, -4, 0, 7].map(LuaValue::Integer).into();
+        let floats: Vec<LuaValue> = [3.0, -4.0, 0.0, 7.0].map(LuaValue::Number).into();
+        assert_eq!(pts(&floats), pts(&ints));
+        assert_eq!(pts(&floats), Ok(vec![(3.0, -4.0), (0.0, 7.0)]));
+    }
+
+    #[test]
     fn points_round_to_pixels_as_gfx_spr_does() {
         // gfx.spr rounds half away from zero (f32::round in its draw path).
         let values = [

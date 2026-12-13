@@ -1,6 +1,14 @@
-//! Tiny Lua source preprocessor for compound-assignment convenience
-//! operators. Stock Lua 5.4 has no `+=`/`-=`/etc.; we rewrite them to
-//! plain `LHS = LHS op (RHS)` before the chunk hits `lua.load()`.
+//! Chunk preparation: every Lua file a game loads (main script,
+//! `require`d modules, the export-time config VM, the dev compile check)
+//! passes through [`preprocess`] before `lua.load()`, on every Lua VM.
+//! It first strips a leading UTF-8 BOM and a `#` first line, which
+//! `luaL_loadfile` and LuaJIT skip but loading a buffer does not. For a
+//! `luajit` game it then runs the **dialect check** (see
+//! [`check_dialect`]), and finally it rewrites compound-assignment
+//! operators.
+//!
+//! Stock Lua has no `+=`/`-=`/etc.; we rewrite them to plain
+//! `LHS = LHS op (RHS)`.
 //!
 //! The rewrite is intentionally line-anchored, matching PICO-8's
 //! preprocessor: a line whose body parses as `<indent> LHS op= RHS
@@ -17,6 +25,10 @@
 //! Known limitation: the LHS is duplicated verbatim, same as PICO-8 —
 //! `t[f()] += 1` evaluates `f()` twice. Documented; if anyone hits it
 //! they can rewrite the line by hand.
+
+use std::ops::ControlFlow;
+
+use crate::lua_vm::LuaVm;
 
 /// Operators we rewrite. The text is matched as-is at the source level
 /// once the LHS has been consumed and trailing whitespace skipped.
@@ -37,10 +49,318 @@ enum LexState {
     LongString(usize),
 }
 
-/// Rewrites compound-assignment lines in `src`. Bytes that aren't valid
-/// UTF-8 are returned unchanged so the Lua parser produces the real
-/// error rather than us masking it.
-pub fn preprocess(src: &[u8]) -> Vec<u8> {
+/// Syntax LuaJIT accepts but Lua 5.5 can't parse, found by the
+/// **dialect check** in a `luajit` game. `line` is 1-based and counts
+/// lines of the file as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialectError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for DialectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+/// Prepares a Lua file for loading by a game on Lua VM `vm`: strips a
+/// BOM and a `#` first line, runs the dialect check for a `luajit` game
+/// (an error names the line), then rewrites compound-assignment lines.
+/// Bytes that aren't valid UTF-8 skip the rewrite so the Lua parser
+/// produces the real error rather than us masking it.
+pub fn preprocess(src: &[u8], vm: LuaVm) -> Result<Vec<u8>, DialectError> {
+    let src = strip_file_prefix(src);
+    if vm == LuaVm::Luajit {
+        check_dialect(src)?;
+    }
+    Ok(rewrite_compound_ops(src))
+}
+
+/// The **dialect check**: a lexical pass that finds what LuaJIT reads
+/// but Lua 5.5 can't parse, so a `luajit` game stays portable to the
+/// platforms that run it on `lua55`. It flags `LL`/`ULL`/`i` number
+/// suffixes, `0b` binary literals, and non-ASCII bytes outside strings
+/// and comments (LuaJIT reads them as identifier characters). It also
+/// flags what Lua 5.5 reads but LuaJIT can't (`//`, the bitwise
+/// operators, `<const>`/`<close>`): on a platform that runs the game on
+/// `lua55` those would pass dev and export, then break on LuaJIT.
+/// Strings, long strings and comments are skipped. Anything malformed on both
+/// VMs is left for the Lua parser to report; this is not a parser, and
+/// the export gate covers what it can't see.
+fn check_dialect(s: &[u8]) -> Result<(), DialectError> {
+    let found = scan_code(s, |token, line| {
+        let message = match token {
+            Token::Number(text) => {
+                let text = String::from_utf8_lossy(text);
+                luajit_only_number(&text)
+                    .map(|what| format!("{what} '{text}' is LuaJIT-only; Lua 5.5 can't read it"))
+            }
+            Token::Other(rest) if rest[0] >= 0x80 => Some(
+                "non-ASCII character outside a string or comment is LuaJIT-only; \
+                 Lua 5.5 identifiers are ASCII"
+                    .to_string(),
+            ),
+            Token::Other(rest) => lua55_only_syntax(rest)
+                .map(|what| format!("{what} is Lua 5.5-only; LuaJIT can't read it")),
+            Token::Name(_) | Token::ShortString(_) => None,
+        };
+        match message {
+            Some(message) => ControlFlow::Break(DialectError { line, message }),
+            None => ControlFlow::Continue(()),
+        }
+    });
+    found.map_or(Ok(()), Err)
+}
+
+/// Whether Lua file `src` names `name` in code: as a name (`t.name`,
+/// `{ name = 1 }`), or as a short string that is exactly `name`
+/// (`t["name"]`). Comments, long strings and longer strings don't count.
+pub fn names_in_code(src: &[u8], name: &str) -> bool {
+    let name = name.as_bytes();
+    scan_code(strip_file_prefix(src), |token, _| match token {
+        Token::Name(t) | Token::ShortString(t) if t == name => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
+}
+
+/// A piece of Lua code found by [`scan_code`].
+enum Token<'a> {
+    Name(&'a [u8]),
+    Number(&'a [u8]),
+    /// A quoted string's contents, escapes as written.
+    ShortString(&'a [u8]),
+    /// Any other byte that starts code (an operator, a bracket, a stray
+    /// byte), with the rest of the input after it. Runs of `.` are not
+    /// reported.
+    Other(&'a [u8]),
+}
+
+/// A lexical pass over Lua file `s` that skips comments and long
+/// strings and hands every other [`Token`], with its 1-based line, to
+/// `visit` until it breaks. Not a parser: malformed code is lexed as
+/// best it can be, for the Lua parser to report.
+fn scan_code<B>(s: &[u8], mut visit: impl FnMut(Token<'_>, usize) -> ControlFlow<B>) -> Option<B> {
+    let mut line = 1;
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        let start = i;
+        let token = if c == b'\n' || c == b'\r' {
+            i = skip_newline(s, i);
+            line += 1;
+            None
+        } else if c == b'-' && s.get(i + 1) == Some(&b'-') {
+            if let Some(level) = long_bracket_level(&s[i + 2..]) {
+                i = skip_long_bracket(s, i + 2 + level + 2, level, &mut line);
+            } else {
+                while i < s.len() && s[i] != b'\n' && s[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            None
+        } else if let Some(level) = long_bracket_level(&s[i..]) {
+            i = skip_long_bracket(s, i + level + 2, level, &mut line);
+            None
+        } else if c == b'"' || c == b'\'' {
+            let string_line = line;
+            i = skip_short_string(s, i, &mut line);
+            let closed = i > start + 1 && s[i - 1] == c;
+            let end = if closed { i - 1 } else { i };
+            // A string's line is where it opens.
+            match visit(Token::ShortString(&s[start + 1..end]), string_line) {
+                ControlFlow::Break(b) => return Some(b),
+                ControlFlow::Continue(()) => None,
+            }
+        } else if is_ident_start(c) {
+            while i < s.len() && is_ident_cont(s[i]) {
+                i += 1;
+            }
+            Some(Token::Name(&s[start..i]))
+        } else if c.is_ascii_digit() || (c == b'.' && s.get(i + 1).is_some_and(u8::is_ascii_digit))
+        {
+            i = scan_number(s, i);
+            Some(Token::Number(&s[start..i]))
+        } else if c == b'.' {
+            // `..` and `...` must not start a number on the next `.`.
+            while i < s.len() && s[i] == b'.' {
+                i += 1;
+            }
+            None
+        } else {
+            i += 1;
+            Some(Token::Other(&s[start..]))
+        };
+        if let Some(token) = token
+            && let ControlFlow::Break(b) = visit(token, line)
+        {
+            return Some(b);
+        }
+    }
+    None
+}
+
+/// What makes code starting at `s[0]` Lua-5.5-only, if anything: the
+/// `//` floor division, the bitwise operators `& | ~ << >>` (`~` other
+/// than in `~=`), or a `<const>` / `<close>` variable attribute. Each
+/// message names a replacement both VMs read.
+fn lua55_only_syntax(s: &[u8]) -> Option<String> {
+    let op = |text: &str, instead: &str| Some(format!("operator '{text}' (use {instead})"));
+    match (s[0], s.get(1)) {
+        (b'/', Some(b'/')) => op("//", "math.floor(a / b)"),
+        (b'&', _) => op("&", "bit.band"),
+        (b'|', _) => op("|", "bit.bor"),
+        (b'~', next) if next != Some(&b'=') => op("~", "bit.bxor or bit.bnot"),
+        (b'<', Some(b'<')) => op("<<", "bit.lshift"),
+        (b'>', Some(b'>')) => op(">>", "bit.rshift"),
+        (b'<', _) => variable_attribute(&s[1..])
+            .map(|name| format!("variable attribute '<{name}>' (drop it)")),
+        _ => None,
+    }
+}
+
+/// The attribute name if `s` (just after a `<`) reads `const>` or
+/// `close>`, with optional spaces around the name.
+fn variable_attribute(s: &[u8]) -> Option<&'static str> {
+    let s = s.trim_ascii_start();
+    let name = ["const", "close"]
+        .into_iter()
+        .find(|n| s.starts_with(n.as_bytes()))?;
+    let rest = &s[name.len()..];
+    let ident_ends = rest.first().is_none_or(|&b| !is_ident_cont(b));
+    (ident_ends && rest.trim_ascii_start().first() == Some(&b'>')).then_some(name)
+}
+
+/// Index just past the line break at `i`: `\r\n` and `\n\r` count as
+/// one, as in Lua's lexer.
+fn skip_newline(s: &[u8], i: usize) -> usize {
+    match (s[i], s.get(i + 1)) {
+        (b'\r', Some(b'\n')) | (b'\n', Some(b'\r')) => i + 2,
+        _ => i + 1,
+    }
+}
+
+/// From inside a long bracket of `level`, returns the index just past
+/// its `]==]` close (or the end of input), counting lines.
+fn skip_long_bracket(s: &[u8], mut i: usize, level: usize, line: &mut usize) -> usize {
+    while i < s.len() {
+        match s[i] {
+            b'\n' | b'\r' => {
+                i = skip_newline(s, i);
+                *line += 1;
+            }
+            b']' => {
+                let eqs = s[i + 1..].iter().take_while(|&&b| b == b'=').count();
+                if eqs == level && s.get(i + 1 + eqs) == Some(&b']') {
+                    return i + eqs + 2;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// From the opening quote at `i`, returns the index just past the
+/// closing one. An escaped line break (`\` + newline, or inside `\z`)
+/// counts a line; an unescaped one ends the (malformed) string there.
+fn skip_short_string(s: &[u8], mut i: usize, line: &mut usize) -> usize {
+    let quote = s[i];
+    i += 1;
+    while i < s.len() {
+        match s[i] {
+            c if c == quote => return i + 1,
+            b'\n' | b'\r' => return i,
+            b'\\' if i + 1 < s.len() => {
+                if matches!(s[i + 1], b'\n' | b'\r') {
+                    i = skip_newline(s, i + 1);
+                    *line += 1;
+                } else if s[i + 1] == b'z' {
+                    i += 2;
+                    while i < s.len() && s[i].is_ascii_whitespace() {
+                        if matches!(s[i], b'\n' | b'\r') {
+                            i = skip_newline(s, i);
+                            *line += 1;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 2;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Index just past a numeral starting at `i`, read the way LuaJIT reads
+/// one: identifier characters and `.`, plus a sign right after an
+/// exponent letter.
+fn scan_number(s: &[u8], mut i: usize) -> usize {
+    let start = i;
+    while i < s.len() {
+        let c = s[i];
+        let sign_after_exp =
+            i > start && matches!(c, b'+' | b'-') && matches!(s[i - 1], b'e' | b'E' | b'p' | b'P');
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || sign_after_exp {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// What makes numeral `text` LuaJIT-only, if anything: a `0b` prefix, or
+/// an `LL`/`ULL`/`i` suffix on a numeral Lua 5.5 reads. Numerals neither
+/// VM reads return `None`, for the parser to report.
+fn luajit_only_number(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("0b") {
+        return Some("binary literal");
+    }
+    let base = ["ull", "ll", "i"]
+        .iter()
+        .find_map(|suffix| lower.strip_suffix(suffix))?;
+    is_lua55_numeral(base).then_some("number suffix in")
+}
+
+/// Whether Lua 5.5 reads lowercase `s` as a numeral: decimal
+/// `d[.d][e[±]d]` or hex `0x h[.h][p[±]d]`, with at least one mantissa
+/// digit.
+fn is_lua55_numeral(s: &str) -> bool {
+    let (is_digit, exp, body): (fn(&u8) -> bool, u8, &str) = match s.strip_prefix("0x") {
+        Some(rest) => (u8::is_ascii_hexdigit, b'p', rest),
+        None => (u8::is_ascii_digit, b'e', s),
+    };
+    let b = body.as_bytes();
+    let (mantissa, exponent) = match b.iter().position(|&c| c == exp) {
+        Some(p) => (&b[..p], Some(&b[p + 1..])),
+        None => (b, None),
+    };
+    let (int, frac) = match mantissa.iter().position(|&c| c == b'.') {
+        Some(p) => (&mantissa[..p], &mantissa[p + 1..]),
+        None => (mantissa, &[][..]),
+    };
+    let mantissa_ok = (!int.is_empty() || !frac.is_empty())
+        && int.iter().all(is_digit)
+        && frac.iter().all(is_digit);
+    let exponent_ok = exponent.is_none_or(|e| {
+        let e = e
+            .strip_prefix(b"+")
+            .or_else(|| e.strip_prefix(b"-"))
+            .unwrap_or(e);
+        !e.is_empty() && e.iter().all(u8::is_ascii_digit)
+    });
+    mantissa_ok && exponent_ok
+}
+
+/// Rewrites compound-assignment lines (see the module docs).
+fn rewrite_compound_ops(src: &[u8]) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(src) else {
         return src.to_vec();
     };
@@ -61,6 +381,23 @@ pub fn preprocess(src: &[u8]) -> Vec<u8> {
         state = advance_lex_state(state, body);
     }
     out.into_bytes()
+}
+
+/// Strips what `luaL_loadfile` skips but loading a buffer does not: a
+/// leading UTF-8 BOM, then a first line starting with `#` (e.g. `#!`).
+/// LuaJIT's loader skips both too, so this keeps every Lua VM (and the
+/// web build) reading the same files. The `#` line's terminator stays,
+/// so line numbers in errors still match the file.
+fn strip_file_prefix(src: &[u8]) -> &[u8] {
+    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
+    if src.first() != Some(&b'#') {
+        return src;
+    }
+    let line_end = src
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .unwrap_or(src.len());
+    &src[line_end..]
 }
 
 fn split_trailing_newline(line: &str) -> (&str, &str) {
@@ -366,7 +703,117 @@ mod tests {
     use super::*;
 
     fn pp(src: &str) -> String {
-        String::from_utf8(preprocess(src.as_bytes())).unwrap()
+        String::from_utf8(preprocess(src.as_bytes(), LuaVm::Lua55).unwrap()).unwrap()
+    }
+
+    /// The dialect error a `luajit` game gets for `src`.
+    fn jit_err(src: &str) -> DialectError {
+        match preprocess(src.as_bytes(), LuaVm::Luajit) {
+            Ok(out) => panic!("{src:?} passed: {:?}", String::from_utf8_lossy(&out)),
+            Err(e) => e,
+        }
+    }
+
+    fn jit_ok(src: &str) {
+        if let Err(e) = preprocess(src.as_bytes(), LuaVm::Luajit) {
+            panic!("{src:?} was flagged: {e}");
+        }
+    }
+
+    #[test]
+    fn reports_each_luajit_only_number_on_its_line() {
+        for (src, line, needle) in [
+            ("x = 1LL\n", 1, "1LL"),
+            ("x = 1\ny = 2ULL\n", 2, "2ULL"),
+            ("x = 1\n\ny = 0xffull\n", 3, "0xffull"),
+            ("x = 1\r\ny = 3i\n", 2, "3i"),
+            ("x = 1\ny = 1.5e3I\n", 2, "1.5e3I"),
+            ("a = {\n 1,\n 0b1010,\n}\n", 3, "0b1010"),
+            ("x = 0B11\n", 1, "0B11"),
+        ] {
+            let e = jit_err(src);
+            assert_eq!(e.line, line, "{src:?}: {e}");
+            assert!(e.message.contains(needle), "{src:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn reports_each_lua55_only_operator_on_its_line() {
+        for (src, line, needle) in [
+            ("x = 7 // 2\n", 1, "'//'"),
+            ("x = 1\ny = a & b\n", 2, "'&'"),
+            ("x = a | b\n", 1, "'|'"),
+            ("x = 1\n\nx = a ~ b\n", 3, "'~'"),
+            ("x = ~a\n", 1, "'~'"),
+            ("x = 1 << 4\n", 1, "'<<'"),
+            ("x = 1\r\ny = 256 >> 4\n", 2, "'>>'"),
+            ("x = 1\nx //= 2\n", 2, "'//'"),
+            ("local N <const> = 4\n", 1, "'<const>'"),
+            ("local f < close > = io.open(p)\n", 1, "'<close>'"),
+        ] {
+            let e = jit_err(src);
+            assert_eq!(e.line, line, "{src:?}: {e}");
+            assert!(e.message.contains(needle), "{src:?}: {e}");
+            assert!(e.message.contains("LuaJIT can't"), "{src:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn accepts_operators_both_vms_read() {
+        jit_ok("if a ~= b and a <= b and a >= b and a < b and a > b then end\n");
+        jit_ok("x = a / b; x /= 2; x = #t .. s\n");
+        jit_ok("x = bit.band(a, b) % 3; y = a <const_b and c> d\n");
+    }
+
+    #[test]
+    fn does_not_flag_lua55_operators_inside_strings_and_comments() {
+        jit_ok("s = \"a // b & c | d ~ e << f >> g <const>\"\n");
+        jit_ok("x = 1 -- a // b & c | ~d\n");
+        jit_ok("--[[\na << b\n]]\ns = [[ x >> y <close> ]]\n");
+    }
+
+    #[test]
+    fn reports_a_non_ascii_identifier_on_its_line() {
+        let e = jit_err("local x = 1\nlocal caf\u{e9} = 2\n");
+        assert_eq!(e.line, 2, "{e}");
+        assert!(e.message.contains("non-ASCII"), "{e}");
+    }
+
+    #[test]
+    fn counts_lines_inside_long_strings_and_comments() {
+        let e = jit_err("s = [[\na\nb]]\n--[==[\nc\n]==]\nx = 1LL\n");
+        assert_eq!(e.line, 7, "{e}");
+    }
+
+    #[test]
+    fn does_not_flag_luajit_syntax_inside_strings_and_comments() {
+        jit_ok("s = \"1LL 0b1 caf\u{e9}\"\n");
+        jit_ok("s = '2ULL \\' 3i'\n");
+        jit_ok("s = \"a\\\n0b1\"\n");
+        jit_ok("s = [[\n1LL\n0b1 caf\u{e9}]]\n");
+        jit_ok("s = [==[ ]] 1LL ]==]\n");
+        jit_ok("x = 1 -- 1LL 0b1 caf\u{e9}\n");
+        jit_ok("--[[\n1LL\ncaf\u{e9}\n]]\nx = 1\n");
+    }
+
+    #[test]
+    fn accepts_numbers_both_vms_read() {
+        jit_ok("a = {1, 1.5, .5, 3., 1e10, 1E-3, 2.5e+2, 0xff, 0XBEEF, 0x1p4, 0x.8P-1}\n");
+        jit_ok("x1ll = 1; y_0b1 = 2; i = x1ll + y_0b1\n");
+        jit_ok("s = 1 .. 2\nt = a.b0LL\n");
+    }
+
+    #[test]
+    fn lua55_games_are_not_checked() {
+        assert_eq!(pp("x = 1LL\n"), "x = 1LL\n");
+        assert_eq!(pp("x = 0b1\n"), "x = 0b1\n");
+        assert_eq!(pp("caf\u{e9} = 1\n"), "caf\u{e9} = 1\n");
+    }
+
+    #[test]
+    fn a_luajit_game_still_gets_the_rewrite_and_prefix_strip() {
+        let out = preprocess("\u{feff}#!lua\nx += 1\n".as_bytes(), LuaVm::Luajit).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "\nx = x + (1)\n");
     }
 
     #[test]
@@ -451,12 +898,39 @@ mod tests {
     fn pass_through_on_invalid_utf8() {
         let bad = vec![b'x', b' ', b'+', b'=', b' ', 0xff, b'\n'];
         // Not valid UTF-8 → preprocessor returns input unchanged.
-        assert_eq!(preprocess(&bad), bad);
+        assert_eq!(preprocess(&bad, LuaVm::Lua55).unwrap(), bad);
     }
 
     #[test]
     fn preserves_crlf_line_endings() {
         assert_eq!(pp("x += 1\r\n"), "x = x + (1)\r\n");
+    }
+
+    #[test]
+    fn strips_leading_utf8_bom() {
+        assert_eq!(pp("\u{feff}x = 1\n"), "x = 1\n");
+    }
+
+    #[test]
+    fn blanks_a_hash_first_line_keeping_its_newline() {
+        // The newline stays so every later line keeps its line number.
+        assert_eq!(pp("#!/usr/bin/env lua\nx = 1\n"), "\nx = 1\n");
+        assert_eq!(pp("# comment\r\nx = 1\r\n"), "\r\nx = 1\r\n");
+        assert_eq!(pp("#!lua"), "");
+    }
+
+    #[test]
+    fn strips_a_bom_then_a_hash_first_line() {
+        assert_eq!(
+            pp("\u{feff}#!/usr/bin/env lua\nx += 1\n"),
+            "\nx = x + (1)\n"
+        );
+    }
+
+    #[test]
+    fn only_the_first_line_is_a_hash_line() {
+        assert_eq!(pp("x = 1\n#t\n"), "x = 1\n#t\n");
+        assert_eq!(pp(" #!x\n"), " #!x\n");
     }
 
     #[test]

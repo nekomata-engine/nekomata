@@ -35,6 +35,24 @@ jobs:
             os: windows-2022
             ext: ".exe"
             archive: zip
+          # LuaJIT runtime templates (ADR 0012): `nekomata-jit`, the
+          # binary a `lua_vm = "luajit"` game is fused onto for Linux x64
+          # and Windows x64 (templates.rs `*Luajit` targets).
+          - name: linux-x86_64-luajit
+            os: ubuntu-22.04
+            ext: ""
+            archive: tar.gz
+            bin: nekomata-jit
+            features: "--no-default-features --features luajit"
+          - name: windows-x86_64-luajit
+            os: windows-2022
+            ext: ".exe"
+            archive: zip
+            bin: nekomata-jit
+            features: "--no-default-features --features luajit"
+    env:
+      # The binary this flavor builds (`nekomata-jit` for LuaJIT).
+      BIN: ${{ matrix.bin || 'nekomata' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -64,7 +82,15 @@ jobs:
             | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build
-        run: cargo build --release --locked ${{ matrix.features }}
+        shell: bash
+        run: cargo build --release --locked ${{ matrix.features }} --bin "$BIN"
+
+      - name: Check the LuaJIT template links LuaJIT
+        # export fuses a luajit game onto this binary and runs it as is
+        # (no hand-off), so it must really be the LuaJIT flavor.
+        if: matrix.bin == 'nekomata-jit'
+        shell: bash
+        run: grep -q "LuaJIT 2.1" "target/release/$BIN${{ matrix.ext }}"
 
       - name: Resolve version
         id: ver
@@ -75,7 +101,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p staging
-          cp "target/release/nekomata${{ matrix.ext }}" staging/
+          cp "target/release/$BIN${{ matrix.ext }}" staging/
           cp THIRD_PARTY_LICENSES.md staging/
 
       - name: Package (tar.gz)

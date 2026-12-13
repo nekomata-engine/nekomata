@@ -2,6 +2,7 @@
 //! through the `VirtualFs` trait so they don't know or care whether the
 //! bytes came from disk or from a compiled bundle.
 
+use crate::lua_vm::LuaVm;
 use crate::preprocess::preprocess;
 use crate::vfs::VirtualFs;
 use mlua::prelude::*;
@@ -11,6 +12,64 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
+
+/// Lua chunk name for a file path. The `@` prefix makes Lua treat the
+/// name as a file: errors read `path:line:` and, when the path is longer
+/// than Lua's chunk-id limit, keep its tail (`...game/player.lua:1:`)
+/// instead of cutting the file name off as `[string "/long/pre..."]`.
+pub fn file_chunk_name(path: &str) -> String {
+    format!("@{path}")
+}
+
+/// The Lua VM whose dialect the files a Lua state loads are prepared
+/// for, kept in its app data. See [`set_chunk_dialect`].
+#[derive(Clone, Copy)]
+struct ChunkDialect(LuaVm);
+
+/// Makes every Lua file `lua` loads from now on (`load_script`,
+/// `require`, `compile_changed_lua`) go through the chunk preparation
+/// for `vm`, so a `luajit` game's files get the **dialect check**. A
+/// state that never had this called prepares files as `lua55`.
+pub fn set_chunk_dialect(lua: &Lua, vm: LuaVm) {
+    lua.set_app_data(ChunkDialect(vm));
+}
+
+/// Chunk names of the files the game has loaded (main script and every
+/// `require`d module), kept in the Lua state's app data. The live-reload
+/// pre-check compiles only these: a flat-file game shares its folder with
+/// other scripts it never loads. Compared as paths, so `/` and `\` match
+/// on Windows.
+#[derive(Default)]
+struct LoadedFiles(std::collections::HashSet<std::path::PathBuf>);
+
+/// Records that the game loads the file behind `chunk_name`, before it is
+/// prepared, so a file that fails to load is still re-checked once saved.
+fn note_loaded(lua: &Lua, chunk_name: &str) {
+    if lua.app_data_ref::<LoadedFiles>().is_none() {
+        lua.set_app_data(LoadedFiles::default());
+    }
+    if let Some(mut loaded) = lua.app_data_mut::<LoadedFiles>() {
+        loaded.0.insert(chunk_name.into());
+    }
+}
+
+fn is_loaded(lua: &Lua, chunk_name: &str) -> bool {
+    lua.app_data_ref::<LoadedFiles>()
+        .is_some_and(|loaded| loaded.0.contains(std::path::Path::new(chunk_name)))
+}
+
+/// Prepares `bytes`, the file behind chunk `chunk_name`, for loading
+/// into `lua` (see [`preprocess`]). A dialect-check failure becomes a
+/// syntax error that reads like Lua's own: `path:line: message`.
+fn prepare_chunk(lua: &Lua, bytes: &[u8], chunk_name: &str) -> LuaResult<Vec<u8>> {
+    let vm = lua
+        .app_data_ref::<ChunkDialect>()
+        .map_or(LuaVm::Lua55, |d| d.0);
+    preprocess(bytes, vm).map_err(|e| LuaError::SyntaxError {
+        message: format!("{chunk_name}:{}: {}", e.line, e.message),
+        incomplete_input: false,
+    })
+}
 
 /// Per-sfx voice pool size. Overflow steals round-robin.
 const SFX_VOICES_PER_SOUND: usize = 8;
@@ -22,12 +81,15 @@ pub fn load_script(lua: &Lua, vfs: &dyn VirtualFs) -> LuaResult<()> {
     let bytes = vfs
         .read_script()
         .ok_or_else(|| LuaError::RuntimeError("script not found".to_string()))?;
-    let prepared = preprocess(&bytes);
-    lua.load(&prepared).set_name(vfs.script_name()).exec()
+    let name = vfs.script_name();
+    note_loaded(lua, &name);
+    let prepared = prepare_chunk(lua, &bytes, &name)?;
+    lua.load(&prepared).set_name(file_chunk_name(&name)).exec()
 }
 
-/// Compiles, without running, every `.lua` file changed since `since`
-/// (see `VirtualFs::lua_files_changed_since`), after the same
+/// Compiles, without running, every `.lua` file the game has loaded that
+/// changed since `since` (see `VirtualFs::lua_files_changed_since`); a
+/// file it hasn't loaded yet is checked when it is `require`d. Uses the same
 /// preprocessing `require` and `load_script` apply, so an error names the
 /// same chunk and line. Returns the first compile error.
 pub fn compile_changed_lua(
@@ -36,13 +98,20 @@ pub fn compile_changed_lua(
     since: Option<SystemTime>,
 ) -> LuaResult<()> {
     for source in vfs.lua_files_changed_since(since) {
-        let prepared = preprocess(&source.bytes);
+        if !is_loaded(lua, &source.chunk_name) {
+            continue;
+        }
+        let prepared = prepare_chunk(lua, &source.bytes, &source.chunk_name)?;
         lua.load(prepared.as_slice())
-            .set_name(source.chunk_name)
+            .set_name(file_chunk_name(&source.chunk_name))
             .into_function()?;
     }
     Ok(())
 }
+
+/// The `package` field holding `require`'s searchers: `searchers` since
+/// Lua 5.2, `loaders` on LuaJIT (Lua 5.1).
+const SEARCHERS: &str = if cfg!(luajit) { "loaders" } else { "searchers" };
 
 /// Replaces `package.searchers` with `[preload, vfs]`. Stock Lua ships
 /// four searchers — preload, the Lua loader (uses `package.path`), the C
@@ -57,8 +126,9 @@ pub fn compile_changed_lua(
 /// is preserved; only the script is re-exec'd).
 pub fn install_require(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
     let package: LuaTable = lua.globals().get("package")?;
-    let stock_searchers: LuaTable = package.get("searchers")?;
-    // searchers[1] is the preload searcher in every Lua 5.2+ build.
+    let stock_searchers: LuaTable = package.get(SEARCHERS)?;
+    // searchers[1] is the preload searcher in every Lua 5.2+ build, and
+    // loaders[1] in LuaJIT.
     let preload_searcher: LuaValue = stock_searchers.get(1)?;
 
     let vfs_for_searcher = vfs.clone();
@@ -84,12 +154,13 @@ pub fn install_require(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
                     // process with STATUS_STACK_BUFFER_OVERRUN. Keeping the loader
                     // Lua-only confines the longjmp to Lua/C frames back to the
                     // require pcall which is fine on every platform.
-                    let prepared = preprocess(&bytes);
-                    let loader: LuaFunction = match lua
-                        .load(prepared.as_slice())
-                        .set_name(chunk_name.as_str())
-                        .into_function()
-                    {
+                    note_loaded(lua, &chunk_name);
+                    let compiled = prepare_chunk(lua, &bytes, &chunk_name).and_then(|prepared| {
+                        lua.load(prepared.as_slice())
+                            .set_name(file_chunk_name(&chunk_name))
+                            .into_function()
+                    });
+                    let loader: LuaFunction = match compiled {
                         Ok(f) => f,
                         Err(e) => {
                             // Build a Lua closure that throws when called. error()
@@ -119,7 +190,7 @@ pub fn install_require(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
     let new_searchers = lua.create_table()?;
     new_searchers.raw_push(preload_searcher)?;
     new_searchers.raw_push(searcher)?;
-    package.set("searchers", new_searchers)?;
+    package.set(SEARCHERS, new_searchers)?;
 
     Ok(())
 }
@@ -1136,6 +1207,64 @@ mod tests {
     }
 
     #[test]
+    fn main_and_required_module_load_with_a_bom_and_a_hash_first_line() {
+        let lua = Lua::new();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("main.lua"),
+            "\u{feff}#!/usr/bin/env lua\nresult = require('mod').go()\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("mod.lua"),
+            "\u{feff}# module\nreturn { go = function() return 7 end }\n",
+        )
+        .unwrap();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(&root.join("main.lua")));
+        install_require(&lua, vfs.clone()).unwrap();
+        load_script(&lua, vfs.as_ref()).unwrap();
+        assert_eq!(lua.globals().get::<i32>("result").unwrap(), 7);
+    }
+
+    #[test]
+    fn errors_after_a_hash_first_line_keep_the_file_line_number() {
+        let lua = Lua::new();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("main.lua");
+        fs::write(&path, "\u{feff}#!/usr/bin/env lua\nx = 1\nerror('boom')\n").unwrap();
+        let vfs = FsBacked::from_script_path(&path);
+        let err = load_script(&lua, &vfs).unwrap_err().to_string();
+        assert!(err.contains(":3: boom"), "{err}");
+    }
+
+    #[test]
+    fn errors_in_a_deeply_nested_game_still_name_the_file() {
+        // Lua cuts long chunk names to ~60 bytes. A game under a long
+        // path (macOS/Windows temp dirs, deep project folders) must still
+        // report which file failed, for the main script and for modules.
+        let lua = Lua::new();
+        let dir = TempDir::new().unwrap();
+        let root = dir
+            .path()
+            .join("a_rather_long_folder_name/another_long_folder_name");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.lua"), "x = 1\nerror('boom')\n").unwrap();
+        fs::write(root.join("player.lua"), "return { hp = = 5 }").unwrap();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(&root.join("main.lua")));
+        install_require(&lua, vfs.clone()).unwrap();
+
+        let err = load_script(&lua, vfs.as_ref()).unwrap_err().to_string();
+        assert!(err.contains("main.lua:2: boom"), "{err}");
+        let err = lua
+            .load("require('player')")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("player.lua:1:"), "{err}");
+    }
+
+    #[test]
     fn require_loader_applies_compound_op_preprocessor() {
         // Same as above but for `require`d modules: the preprocessor
         // must run before the searcher-side `lua.load` too, otherwise
@@ -1209,6 +1338,10 @@ mod tests {
 
     /// Every `.lua` in `examples/` (including `<subdir>/main.lua`) must at
     /// least parse. Catches broken examples before `just example X` does.
+    // The examples are `lua55` games and use Lua 5.5 syntax (`//`,
+    // bitwise operators) that LuaJIT rejects. `nekomata-jit` only runs
+    // games that opt into `luajit` (ADR 0012).
+    #[cfg(not(luajit))]
     #[test]
     fn every_example_script_parses() {
         let lua = Lua::new();
@@ -1230,11 +1363,18 @@ mod tests {
         }
     }
 
+    // catmark is the benchmark run on both VMs (ADR 0012), so it stays
+    // in the syntax LuaJIT and Lua 5.5 share.
+    #[test]
+    fn catmark_parses_on_this_lua_vm() {
+        parse_ok(&Lua::new(), std::path::Path::new("examples/catmark.lua"));
+    }
+
     fn parse_ok(lua: &Lua, path: &std::path::Path) {
         let src = fs::read(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
         // Examples may use compound operators; the runtime applies the
         // preprocessor before `lua.load`, so the parse test must too.
-        let prepared = preprocess(&src);
+        let prepared = preprocess(&src, LuaVm::Lua55).unwrap();
         lua.load(prepared.as_slice())
             .set_name(path.to_str().unwrap())
             .into_function()

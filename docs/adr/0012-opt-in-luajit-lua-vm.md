@@ -32,8 +32,8 @@ runs on `lua55`, which only gives up speed.
   `lua55`, which is what runs it on every target that has no LuaJIT
   build. Web never gets LuaJIT, since it has no wasm backend.
 - **LuaJIT targets in the first version:** Linux x64 and Windows x64.
-  macOS, Android and web run `luajit` games on `lua55`, and export prints
-  a one-line note saying so.
+  Every other platform (macOS, Linux ARM64, Android, web) runs `luajit`
+  games on `lua55`, and export prints a one-line note saying so.
 - **The standard library follows the declared `lua_vm`.** A `lua55` game
   sees plain Lua 5.5. A `luajit` game sees one portable environment on
   both VMs: `bit` and `table.unpack` are shimmed in, and `unpack`,
@@ -48,7 +48,9 @@ runs on `lua55`, which only gives up speed.
 - **Dialect checks.** In dev, `nekomata-jit` runs a lexical check and
   reports, in the error overlay, syntax that LuaJIT accepts but 5.5
   rejects: `LL`/`ULL`/`i` number suffixes, `0b` literals, and non-ASCII
-  identifiers. Export (on the 5.5 binary) compiles every `.lua` file on
+  identifiers. The same check runs wherever a `luajit` game runs on 5.5
+  and flags what 5.5 accepts but LuaJIT rejects: `//`, the bitwise
+  operators and `<const>`/`<close>`. Export (on the 5.5 binary) compiles every `.lua` file on
   Lua 5.5 and refuses to export a `luajit` game that fails. That gate
   catches the two cases a lexer can't: assigning to a `for` loop
   variable, and a label repeated in a nested block.

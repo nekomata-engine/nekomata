@@ -9,6 +9,8 @@ description = "2D game engine for rapid prototyping with Lua, featuring live rel
 keywords = ["gamedev", "lua"]
 categories = ["game-engines"]
 exclude = ["examples", ".zed", "docs", "justfile", "*.sh"]
+# `cargo run` runs `nekomata`; there's also `nekomata-jit` (see [[bin]]).
+default-run = "nekomata"
 
 # The engine is a library with a thin `nekomata` binary over it (ADR 0009).
 # The bin links the `rlib`. Android loads the library as `libnekomata.so`,
@@ -23,11 +25,29 @@ name = "nekomata"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
+# Two build flavors of one crate, one per Lua VM (ADR 0012). mlua's Lua
+# features can't be combined, so each flavor builds its own binary:
+#   cargo build                                         -> nekomata (Lua 5.5)
+#   cargo build --no-default-features --features luajit -> nekomata-jit
+# Web and Android only build the default flavor.
 [[bin]]
 name = "nekomata"
 path = "src/main.rs"
+required-features = ["lua55"]
+
+[[bin]]
+name = "nekomata-jit"
+path = "src/main_jit.rs"
+required-features = ["luajit"]
 
 [features]
+# The Lua VM the engine links (ADR 0012). Exactly one: `lua55` is the
+# default; `luajit` (vendored LuaJIT 2.1) builds `nekomata-jit` and needs
+# `--no-default-features`. Code that tells them apart gates on the `luajit`
+# cfg alias from `build.rs`.
+default = ["lua55"]
+lua55 = ["mlua/lua55"]
+luajit = ["mlua/luajit"]
 # Build against OpenGL ES 2.0 (GLSL 100) instead of desktop GL 3.3. Used by
 # the linux-aarch64 release for better compat (e.g. Raspberry Pi).
 gles = ["sola-raylib/opengl_es_20"]
@@ -39,7 +59,8 @@ android-crash-test = []
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 lazy_static = "1"
-mlua = { version = "0.11", features = ["lua55", "vendored", "serde"] }
+# The Lua VM (`lua55` or `luajit`) comes from this crate's features above.
+mlua = { version = "0.11", features = ["vendored", "serde"] }
 serde_json = "1"
 # Used for SHA-256 verification of downloaded templates against published
 # sidecars and game_id hash fallback.
@@ -52,7 +73,7 @@ sola-raylib = { version = "6.4.1", features = ["noscreenshot"] }
 png = "0.17"
 
 # `build.rs` defines the `desktop` / `web` / `android` cfg aliases that
-# Rust code gates on (ADR 0009).
+# Rust code gates on (ADR 0009), and `luajit` for the Lua VM (ADR 0012).
 [build-dependencies]
 cfg_aliases = "0.2"
 

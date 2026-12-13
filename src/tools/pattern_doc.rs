@@ -518,6 +518,9 @@ pub(crate) enum Command {
         row: usize,
         step: Step,
     },
+    /// Writes `step` on every step inside `selection` (`Backspace` over a
+    /// selection writes rests). Cells past a track's end stay empty.
+    Fill { selection: Selection, step: Step },
 }
 
 /// A pattern being edited: the [`Pattern`] plus its undo history. Editor
@@ -602,11 +605,119 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
             *cell = step;
         }
+        Command::Fill { selection, step } => return fill(pattern, selection, step),
         Command::Begin | Command::End | Command::Undo => unreachable!("not an edit"),
     }
     // Step strings can't hold step volumes, so an edited pattern is written
     // as token arrays.
     pattern.form = Form::Tokens;
+}
+
+/// A rectangle of grid cells: tracks `first_track..=last_track`, rows
+/// `first_row..=last_row`. Rows past a shorter track's end are in the
+/// rectangle but hold no step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Selection {
+    pub first_track: usize,
+    pub last_track: usize,
+    pub first_row: usize,
+    pub last_row: usize,
+}
+
+impl Selection {
+    /// The cells between two corners (track, row), in either order: the
+    /// anchor and the cursor of a Shift+arrows or Shift-click selection.
+    pub(crate) fn between(a: (usize, usize), b: (usize, usize)) -> Self {
+        Selection {
+            first_track: a.0.min(b.0),
+            last_track: a.0.max(b.0),
+            first_row: a.1.min(b.1),
+            last_row: a.1.max(b.1),
+        }
+    }
+
+    /// The one cell (track, row).
+    pub(crate) fn cell(cell: (usize, usize)) -> Self {
+        Self::between(cell, cell)
+    }
+
+    pub(crate) fn contains(&self, (track, row): (usize, usize)) -> bool {
+        (self.first_track..=self.last_track).contains(&track)
+            && (self.first_row..=self.last_row).contains(&row)
+    }
+}
+
+/// Copied steps: one column per track, top row first. A column is shorter
+/// than the others where its track ended inside the selection.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Clip {
+    pub columns: Vec<Vec<Step>>,
+}
+
+/// The steps of `pattern` inside `selection` (a step, a block or a whole
+/// track). Tracks past the last one are left out.
+pub(crate) fn copy(pattern: &Pattern, selection: Selection) -> Clip {
+    let columns = pattern
+        .tracks
+        .iter()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+        .map(|track| {
+            track
+                .steps
+                .iter()
+                .take(selection.last_row + 1)
+                .skip(selection.first_row)
+                .copied()
+                .collect()
+        })
+        .collect();
+    Clip { columns }
+}
+
+/// [`Command::Fill`]: `step` on every step inside `selection`.
+fn fill(pattern: &mut Pattern, selection: Selection, step: Step) {
+    let mut changed = false;
+    for track in pattern
+        .tracks
+        .iter_mut()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+    {
+        for cell in track
+            .steps
+            .iter_mut()
+            .take(selection.last_row + 1)
+            .skip(selection.first_row)
+        {
+            changed |= *cell != step;
+            *cell = step;
+        }
+    }
+    if changed {
+        pattern.form = Form::Tokens;
+    }
+}
+
+/// The commands that paste `clip` with its top-left step at `at` (track,
+/// row), as one gesture: each step keeps its place relative to the
+/// others, and steps falling past a track's end, or past the last track,
+/// are dropped (a paste never lengthens a track or adds one).
+pub(crate) fn paste(clip: &Clip, at: (usize, usize)) -> Vec<Command> {
+    let sets = clip.columns.iter().enumerate().flat_map(|(t, column)| {
+        column
+            .iter()
+            .enumerate()
+            .map(move |(r, &step)| Command::Set {
+                track: at.0 + t,
+                row: at.1 + r,
+                step,
+            })
+    });
+    std::iter::once(Command::Begin)
+        .chain(sets)
+        .chain(std::iter::once(Command::End))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1096,5 +1207,106 @@ return {{
         let doc = apply(doc, Command::End);
         assert!(!doc.in_gesture());
         assert_eq!(save(doc.pattern()), TOKENS_FILE);
+    }
+
+    #[test]
+    fn a_selection_spans_its_two_corners_whichever_way_it_was_drawn() {
+        let down_right = Selection::between((0, 1), (2, 5));
+        assert_eq!(Selection::between((2, 5), (0, 1)), down_right);
+        assert_eq!(Selection::between((2, 1), (0, 5)), down_right);
+        assert_eq!(
+            down_right,
+            Selection {
+                first_track: 0,
+                last_track: 2,
+                first_row: 1,
+                last_row: 5
+            }
+        );
+        assert!(down_right.contains((1, 3)));
+        assert!(down_right.contains((2, 5)));
+        assert!(!down_right.contains((3, 3)));
+        assert!(!down_right.contains((1, 0)));
+        assert_eq!(Selection::cell((1, 4)), Selection::between((1, 4), (1, 4)));
+    }
+
+    /// The saved text after copying `selection` and pasting it at `at`.
+    fn copy_paste(selection: Selection, at: (usize, usize)) -> String {
+        let clip = copy(&load(TOKENS_FILE).unwrap(), selection);
+        edit(TOKENS_FILE, &paste(&clip, at))
+    }
+
+    #[test]
+    fn a_pasted_block_keeps_its_shape_and_clips_at_each_tracks_end() {
+        // Rows 0-1 of both tracks, pasted at row 3: drums takes both rows,
+        // bass (4 steps) only the first.
+        let pasted = copy_paste(Selection::between((0, 0), (1, 1)), (0, 3));
+        assert_eq!(
+            pasted,
+            TOKENS_FILE
+                .replace(
+                    r#""C3", "&",
+      { note = "D#3", volume = 0.25 }, "-","#,
+                    r#""C3", { note = "C3", volume = 0.8 },
+      "-", "-","#
+                )
+                .replace(r#""A1", "-", "-", "-","#, r#""A1", "-", "-", "A1","#)
+        );
+    }
+
+    #[test]
+    fn columns_pasted_past_the_last_track_are_dropped() {
+        // Both tracks' first row, pasted on bass: drums's step lands on bass,
+        // bass's would be a third track.
+        let pasted = copy_paste(Selection::between((0, 0), (1, 0)), (1, 2));
+        assert_eq!(
+            pasted,
+            TOKENS_FILE.replace(
+                r#""A1", "-", "-", "-","#,
+                r#""A1", "-", { note = "C3", volume = 0.8 }, "-","#
+            )
+        );
+    }
+
+    #[test]
+    fn a_whole_track_copies_onto_another() {
+        let pasted = copy_paste(Selection::between((1, 0), (1, 3)), (0, 0));
+        assert_eq!(
+            pasted,
+            TOKENS_FILE.replace(
+                r#"{ note = "C3", volume = 0.8 }, "-", "C3", "&","#,
+                r#""A1", "-", "-", "-","#
+            )
+        );
+    }
+
+    #[test]
+    fn a_paste_is_one_gesture_for_undo() {
+        let clip = copy(
+            &load(TOKENS_FILE).unwrap(),
+            Selection::between((0, 0), (1, 1)),
+        );
+        let mut commands = paste(&clip, (0, 2));
+        commands.push(Command::Undo);
+        assert_eq!(edit(TOKENS_FILE, &commands), TOKENS_FILE);
+    }
+
+    #[test]
+    fn filling_a_selection_with_rests_clears_it_in_one_gesture() {
+        let fill = Command::Fill {
+            selection: Selection::between((0, 2), (1, 5)),
+            step: Step::Rest,
+        };
+        // bass's rows 2-3 are rests already, and it has no rows 4-5.
+        assert_eq!(
+            edit(TOKENS_FILE, &[fill]),
+            TOKENS_FILE.replace(
+                r#""C3", "&",
+      { note = "D#3", volume = 0.25 }, "-","#,
+                r#""-", "-",
+      "-", "-","#
+            )
+        );
+        assert_eq!(edit(TOKENS_FILE, &[fill, Command::Undo]), TOKENS_FILE);
     }
 }

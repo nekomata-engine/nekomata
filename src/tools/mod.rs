@@ -18,6 +18,7 @@ mod pitch;
 mod restricted_loader;
 mod save_inspector;
 mod scope;
+mod sheet_view;
 pub(super) mod theme;
 mod tilepicker;
 

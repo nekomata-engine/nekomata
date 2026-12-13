@@ -1104,6 +1104,50 @@ function _draw(dt) end
 ---@field y number
 ---@field r number
 
+---Animation playback mode: `"loop"` wraps forever; `"once"` plays one
+---pass and holds its last animation frame.
+---@alias Nekomata.AnimationMode "loop"|"once"
+
+---One step of an animation: a sprite index held for `ms` milliseconds.
+---@class Nekomata.AnimationFrame
+---@field spr integer  1-based sprite index, as `gfx.spr` takes
+---@field ms integer  how long the frame shows, in milliseconds (at least 1)
+---@field event? string  animation event fired as the frame starts
+
+---An animation: an ordered list of animation frames and how it plays
+---past its last one. Animation files under `animations/` return a table
+---of these by name (ADR 0015).
+---@class Nekomata.Animation
+---@field mode Nekomata.AnimationMode
+---@field frames Nekomata.AnimationFrame[]
+
+---Animation playback. Pure functions of time: they keep no state, so
+---many sprites can share one animation, each offset by its own phase.
+---Drive `t` from a clock summed from `dt`, not `neko.elapsed`, so
+---animations respect slow-mo, hitstop and the pause menu.
+---@class Nekomata.Anim
+anim = {}
+
+---Returns the sprite index of the animation frame showing at `t`
+---seconds. A `"loop"` animation wraps, negative `t` included; a
+---`"once"` animation holds its last frame from its end onward. Returns
+---nil for an animation with no frames.
+---@param a Nekomata.Animation
+---@param t number  seconds since the animation started
+---@return integer? spr
+function anim.frame(a, t) end
+
+---Returns the animation events of frames whose start falls in the
+---half-open range `[t0, t1)` seconds, in time order. A `"loop"`
+---animation reports every cycle the range spans; a `"once"` animation
+---only its first pass. An empty or backward range returns `{}`. Passing
+---consecutive ranges (`t_prev, t`) reports each event exactly once.
+---@param a Nekomata.Animation
+---@param t0 number  range start, seconds (inclusive)
+---@param t1 number  range end, seconds (exclusive)
+---@return string[] events
+function anim.events(a, t0, t1) end
+
 ---Drop-in math/geometry helpers. Pure Lua, no engine state. Source
 ---lives in `runtime/util.lua` — read it for full implementations or
 ---fork it if you want different semantics.

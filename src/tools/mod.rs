@@ -296,6 +296,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
+                // The rename rewrote the pattern files' links: the open
+                // pattern follows, keeping its undo.
+                if let Some((old, new)) = state.patches.take_renamed() {
+                    state.patterns.patch_renamed(&old, &new);
+                }
             }
             Tool::Patterns => {
                 if let Some(msg) = patterns::handle_input(&mut rl, &mut state.patterns, dt) {
@@ -398,6 +403,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         if state.active == Tool::Patterns {
             patterns::after_draw(&mut state.patterns);
+            // "Open in Patch editor" on a track header.
+            if let Some(patch) = state.patterns.take_open_patch() {
+                state.patches.select(&patch);
+                state.active = Tool::Patches;
+            }
         }
     }
 

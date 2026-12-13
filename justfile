@@ -233,6 +233,11 @@ install:
 example name: build-jit
     cargo run -- dev examples/{{ name }}
 
+# Headless catmark benchmark on both Lua VMs: the Lua side of a frame (physics plus draw calls into the engine, no rendering) at fixed cat counts. No window. Release builds.
+bench-catmark:
+    cargo test --release --lib bench_catmark -- --ignored --nocapture --test-threads=1
+    cargo test --release --no-default-features --features luajit --lib bench_catmark -- --ignored --nocapture --test-threads=1
+
 # Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
 catmark vm="lua55":
     #!/usr/bin/env bash

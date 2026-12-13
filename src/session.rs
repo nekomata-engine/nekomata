@@ -5207,7 +5207,98 @@ mod tests {
         assert!(labels.iter().all(Option::is_some), "{labels:?}");
     }
 
-    /// catmark's benchmark ramp (B) adds 10,000 cats every 3 seconds and
+    /// Headless catmark benchmark (`just bench-catmark`): the Lua side of
+    /// a frame at fixed cat counts on the Lua VM this build links, for
+    /// comparing `lua55` and `luajit` (ADR 0012). `_update` is catmark's
+    /// physics loop. `_draw` runs against no-op draw functions; plain
+    /// mode's `gfx.spr` stub sits behind the same argument validator as
+    /// the real one, so each call still pays the Lua-to-engine crossing.
+    /// Rendering and vsync are left out. Ignored by default; run with
+    /// `--ignored --nocapture` on a release build.
+    #[test]
+    #[ignore]
+    fn bench_catmark() {
+        const COUNTS: [i64; 4] = [50_000, 100_000, 200_000, 500_000];
+        const WARMUP: usize = 10;
+        const FRAMES: usize = 60;
+
+        let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
+        let vfs = project(&[("main.lua", &main)]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let lua = &game.lua;
+        let gfx: LuaTable = lua.globals().get("gfx").unwrap();
+        let spr = lua
+            .create_function(|_, _: (i32, f32, f32, Option<f32>)| Ok(()))
+            .unwrap();
+        gfx.set(
+            "spr",
+            wrap(lua, spr, "gfx.spr", &["i32", "number", "number", "number?"]).unwrap(),
+        )
+        .unwrap();
+        let noop = lua.create_function(|_, _: LuaMultiValue| Ok(())).unwrap();
+        for name in ["clear", "line", "rect_fill", "text"] {
+            gfx.set(name, noop.clone()).unwrap();
+        }
+        let fill: LuaFunction = lua
+            .load(
+                "local n, batched = ...
+                 math.randomseed(1)
+                 _init()
+                 local cats = State.cats
+                 for i = State.count + 1, n do
+                   cats[i] = {
+                     x = math.random() * 300, y = math.random() * 160,
+                     vx = (math.random() - 0.5) * 600, vy = (math.random() - 0.8) * 600,
+                   }
+                 end
+                 State.count = n
+                 State.batched = batched
+                 collectgarbage()",
+            )
+            .into_function()
+            .unwrap();
+        let update: LuaFunction = lua.globals().get("_update").unwrap();
+        let draw: LuaFunction = lua.globals().get("_draw").unwrap();
+
+        println!(
+            "catmark headless, {_VERSION}, ms per frame (mean of {FRAMES})",
+            _VERSION = lua.globals().get::<String>("_VERSION").unwrap()
+        );
+        println!(
+            "{:>8} {:>8} {:>9} {:>9} {:>9}",
+            "mode", "cats", "update", "draw", "total"
+        );
+        for batched in [false, true] {
+            for n in COUNTS {
+                fill.call::<()>((n, batched)).unwrap();
+                let (mut up, mut dr) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+                for frame in 0..WARMUP + FRAMES {
+                    let t = std::time::Instant::now();
+                    update.call::<()>(1.0 / 60.0).unwrap();
+                    let u = t.elapsed();
+                    let t = std::time::Instant::now();
+                    draw.call::<()>(1.0 / 60.0).unwrap();
+                    let d = t.elapsed();
+                    if frame >= WARMUP {
+                        up += u;
+                        dr += d;
+                    }
+                }
+                let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / FRAMES as f64;
+                println!(
+                    "{:>8} {:>8} {:>9.2} {:>9.2} {:>9.2}",
+                    if batched { "batched" } else { "plain" },
+                    n,
+                    ms(up),
+                    ms(dr),
+                    ms(up + dr)
+                );
+            }
+        }
+    }
+
+    /// catmark's benchmark ramp (btn4) adds 10,000 cats every 3 seconds and
     /// stops at 500,000 cats or once frames average four times the 60 Hz
     /// budget, the same steps on both Lua VMs.
     #[test]

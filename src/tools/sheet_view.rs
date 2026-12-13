@@ -42,6 +42,16 @@ impl Cell {
     pub fn index(self, cols: i32) -> i32 {
         self.row * cols + self.col + 1
     }
+
+    /// The cell a 1-based `spr` index names on a sheet `cols` cells wide,
+    /// or `None` for an index below 1 or a sheet with no columns.
+    pub fn from_index(index: i64, cols: i32) -> Option<Self> {
+        if index < 1 || cols <= 0 {
+            return None;
+        }
+        let i = i32::try_from(index - 1).ok()?;
+        Some(Self::new(i % cols, i / cols))
+    }
 }
 
 /// A rectangle of cells drawn outlined on the sheet, with an optional
@@ -596,6 +606,16 @@ mod tests {
             v.cell_at_clamped(Vector2::new(9999.0, 9999.0), 64, 32),
             Cell::new(3, 1)
         );
+    }
+
+    #[test]
+    fn a_sprite_index_finds_its_cell_and_back() {
+        assert_eq!(Cell::from_index(1, 16), Some(Cell::new(0, 0)));
+        assert_eq!(Cell::from_index(18, 16), Some(Cell::new(1, 1)));
+        assert_eq!(Cell::new(1, 1).index(16), 18);
+        assert_eq!(Cell::from_index(0, 16), None);
+        assert_eq!(Cell::from_index(-3, 16), None);
+        assert_eq!(Cell::from_index(5, 0), None);
     }
 
     #[test]

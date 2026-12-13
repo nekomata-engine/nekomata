@@ -61,16 +61,20 @@ pub enum Handoff {
     StayOnLua55,
 }
 
-/// Decides the hand-off for a game that declares `declared`, run by a
-/// binary that links `running`, on a platform that has LuaJIT or not
-/// ([`crate::templates::Target::has_luajit`] of the host). Only `nekomata` (`lua55`) ever hands off;
-/// `nekomata-jit` runs whatever it's given.
+/// Decides the hand-off for a binary that links `running`, on a platform
+/// that has LuaJIT or not ([`crate::templates::Target::has_luajit`] of the
+/// host), for a game that declares `declared()`. Only `nekomata`
+/// (`lua55`) ever hands off; `nekomata-jit` runs whatever it's given, so
+/// it never calls `declared`, which runs the game's `main.lua`.
 #[cfg(desktop)]
-pub fn handoff(declared: LuaVm, running: LuaVm, has_luajit: bool) -> Handoff {
-    match (declared, running) {
-        (LuaVm::Luajit, LuaVm::Lua55) if has_luajit => Handoff::ToNekomataJit,
-        (LuaVm::Luajit, LuaVm::Lua55) => Handoff::StayOnLua55,
-        _ => Handoff::Stay,
+pub fn handoff(running: LuaVm, has_luajit: bool, declared: impl FnOnce() -> LuaVm) -> Handoff {
+    if running == LuaVm::Luajit {
+        return Handoff::Stay;
+    }
+    match declared() {
+        LuaVm::Luajit if has_luajit => Handoff::ToNekomataJit,
+        LuaVm::Luajit => Handoff::StayOnLua55,
+        LuaVm::Lua55 => Handoff::Stay,
     }
 }
 
@@ -81,7 +85,7 @@ mod tests {
     #[test]
     fn a_luajit_game_on_lua55_hands_off_where_the_platform_has_luajit() {
         assert_eq!(
-            handoff(LuaVm::Luajit, LuaVm::Lua55, true),
+            handoff(LuaVm::Lua55, true, || LuaVm::Luajit),
             Handoff::ToNekomataJit
         );
     }
@@ -89,23 +93,26 @@ mod tests {
     #[test]
     fn a_luajit_game_runs_on_lua55_where_the_platform_has_no_luajit() {
         assert_eq!(
-            handoff(LuaVm::Luajit, LuaVm::Lua55, false),
+            handoff(LuaVm::Lua55, false, || LuaVm::Luajit),
             Handoff::StayOnLua55
         );
     }
 
+    /// `nekomata-jit` runs whatever it's given, so it doesn't pay for
+    /// reading `_config()` to find out.
     #[test]
-    fn nekomata_jit_never_hands_off() {
-        for declared in [LuaVm::Lua55, LuaVm::Luajit] {
-            assert_eq!(handoff(declared, LuaVm::Luajit, true), Handoff::Stay);
-        }
+    fn nekomata_jit_never_hands_off_or_reads_the_declaration() {
+        assert_eq!(
+            handoff(LuaVm::Luajit, true, || panic!("read the declared VM")),
+            Handoff::Stay
+        );
     }
 
     #[test]
     fn a_lua55_game_stays() {
         for has_luajit in [true, false] {
             assert_eq!(
-                handoff(LuaVm::Lua55, LuaVm::Lua55, has_luajit),
+                handoff(LuaVm::Lua55, has_luajit, || LuaVm::Lua55),
                 Handoff::Stay
             );
         }

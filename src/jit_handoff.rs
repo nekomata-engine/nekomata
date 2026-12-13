@@ -22,16 +22,11 @@ use crate::vfs::VirtualFs;
 
 /// Hands `game` (a source project or a `.neko` bundle) to `nekomata-jit` if it declares
 /// `luajit` and this platform has LuaJIT; otherwise returns so the caller
-/// runs it here. The declared VM is [`declared_lua_vm`]'s decision, so a
-/// `luajit` game whose `main.lua` doesn't compile on Lua 5.5 still hands
-/// off. `nekomata-jit` never hands off, so it doesn't read it here.
+/// runs it here. The declared VM is [`declared_lua_vm`]'s decision,
+/// which [`handoff`] asks for only when it matters.
 pub fn maybe_hand_off(game: &Rc<dyn VirtualFs>) -> Result<()> {
-    if LuaVm::RUNNING == LuaVm::Luajit {
-        return Ok(());
-    }
-    let declared = declared_lua_vm(game);
     let has_luajit = Target::host().is_some_and(Target::has_luajit);
-    match handoff(declared, LuaVm::RUNNING, has_luajit) {
+    match handoff(LuaVm::RUNNING, has_luajit, || declared_lua_vm(game)) {
         Handoff::Stay => Ok(()),
         Handoff::StayOnLua55 => {
             crate::msg::info!(

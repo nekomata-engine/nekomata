@@ -11,11 +11,17 @@ pub struct StepParams {
 pub enum Step {
     Pitch(f32, StepParams),
     Rest,
-    Tie,
+    /// Holds the previous note. A sliding tie glides the held voice to the
+    /// track's next note over one step (legato, ADR 0016).
+    Tie {
+        slide: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct Track {
+    /// Only tests read it today; kept so a track knows its own name.
+    #[allow(dead_code)]
     pub name: String,
     pub steps: Vec<Step>,
     pub patch: crate::audio_engine::PatchOpts,
@@ -25,17 +31,19 @@ pub struct Track {
 pub struct NoteOn {
     #[allow(dead_code)]
     pub owner: u64,
-    pub track_name_hash: u64,
     pub patch: crate::audio_engine::PatchOpts,
     pub bus: crate::audio_engine::Bus,
+    /// A retriggered glide from the track's previous note (a sliding pitch
+    /// step, ADR 0016); `None` plays the note plain.
+    pub glide: Option<PitchGlide>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepType {
-    Pitch,
-    Rest,
-    Tie,
-    Silent,
+/// Where a retriggered note's pitch starts, relative to its own, and how
+/// long it takes to get there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PitchGlide {
+    pub from_semitones: f32,
+    pub ms: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -61,51 +69,60 @@ impl Pattern {
         self.tracks.iter().map(|t| t.steps.len()).max().unwrap_or(0)
     }
 
+    #[cfg(test)]
     fn note_ons_at_step(&self, step_idx: usize, owner: u64) -> Vec<NoteOn> {
         let mut notes = Vec::new();
-        for track in &self.tracks {
-            let Some(track_step_idx) = self.track_step_index(track, step_idx) else {
-                continue;
-            };
-
-            if let Step::Pitch(freq, params) = track.steps[track_step_idx] {
-                let mut patch = track.patch;
-                patch.freq_hz = Some(freq);
-                if let Some(vol) = params.volume {
-                    patch.volume = Some(vol);
-                }
-                let track_name_hash = {
-                    use std::collections::hash_map::DefaultHasher;
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = DefaultHasher::new();
-                    track.name.hash(&mut hasher);
-                    hasher.finish()
-                };
-                notes.push(NoteOn {
-                    owner,
-                    track_name_hash,
-                    patch,
-                    bus: self.bus,
-                });
+        for track in 0..self.tracks.len() {
+            if let Some(Step::Pitch(freq, params)) = self.track_step(track, step_idx) {
+                notes.push(self.note_on(track, freq, params, owner));
             }
         }
         notes
     }
 
-    pub fn step_type_per_track(&self, step_idx: usize) -> Vec<(String, StepType)> {
-        let mut result = Vec::new();
-        for track in &self.tracks {
-            let step_type = match self.track_step_index(track, step_idx) {
-                Some(idx) => match track.steps[idx] {
-                    Step::Pitch(_, _) => StepType::Pitch,
-                    Step::Rest => StepType::Rest,
-                    Step::Tie => StepType::Tie,
-                },
-                None => StepType::Silent,
+    /// The step `track` plays at the shared `step_idx`, or `None` once a
+    /// one-shot track has run out.
+    pub fn track_step(&self, track: usize, step_idx: usize) -> Option<Step> {
+        let track = &self.tracks[track];
+        self.track_step_index(track, step_idx)
+            .map(|idx| track.steps[idx])
+    }
+
+    /// The pitch of `track`'s next pitch step after `step_idx`, skipping
+    /// ties and wrapping in loop mode. `None` if a rest or the end of a
+    /// one-shot track comes first: a sliding tie there holds (ADR 0016).
+    pub fn next_pitch(&self, track: usize, step_idx: usize) -> Option<f32> {
+        let len = self.max_track_len();
+        for k in 1..=len {
+            let next = if self.looping {
+                (step_idx + k) % len
+            } else {
+                step_idx + k
             };
-            result.push((track.name.clone(), step_type));
+            match self.track_step(track, next)? {
+                Step::Pitch(freq, _) => return Some(freq),
+                Step::Tie { .. } => continue,
+                Step::Rest => return None,
+            }
         }
-        result
+        None
+    }
+
+    /// The note-on for `track` playing `freq` with this step's params. No
+    /// glide: the caller adds one from the track's playback history.
+    pub fn note_on(&self, track: usize, freq: f32, params: StepParams, owner: u64) -> NoteOn {
+        let track = &self.tracks[track];
+        let mut patch = track.patch;
+        patch.freq_hz = Some(freq);
+        if let Some(vol) = params.volume {
+            patch.volume = Some(vol);
+        }
+        NoteOn {
+            owner,
+            patch,
+            bus: self.bus,
+            glide: None,
+        }
     }
 
     fn track_step_index(&self, track: &Track, step_idx: usize) -> Option<usize> {
@@ -191,16 +208,13 @@ impl PatternClock {
         let track_step_idx = self.pattern.track_step_index(track, self.current_step)?;
         match track.steps[track_step_idx] {
             Step::Pitch(f, _) => Some(f),
-            Step::Rest | Step::Tie => None,
+            Step::Rest | Step::Tie { .. } => None,
         }
     }
 
+    #[cfg(test)]
     pub fn current_note_ons(&self, owner: u64) -> Vec<NoteOn> {
         self.pattern.note_ons_at_step(self.current_step, owner)
-    }
-
-    pub fn current_step_types(&self) -> Vec<(String, StepType)> {
-        self.pattern.step_type_per_track(self.current_step)
     }
 }
 
@@ -253,7 +267,7 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     }
 
     if token == "&" {
-        return Ok(Step::Tie);
+        return Ok(Step::Tie { slide: false });
     }
 
     if token.is_empty() {
@@ -558,7 +572,7 @@ mod tests {
             _ => panic!("Expected valid note tokens"),
         }
         assert_eq!(parse_note_token("-"), Ok(Step::Rest));
-        assert_eq!(parse_note_token("&"), Ok(Step::Tie));
+        assert_eq!(parse_note_token("&"), Ok(Step::Tie { slide: false }));
     }
 
     #[test]
@@ -583,11 +597,11 @@ mod tests {
         let steps = parse_step_string("A4, &, &, -, C#4, &").unwrap();
         assert_eq!(steps.len(), 6);
         assert!(matches!(steps[0], Step::Pitch(..)));
-        assert_eq!(steps[1], Step::Tie);
-        assert_eq!(steps[2], Step::Tie);
+        assert_eq!(steps[1], Step::Tie { slide: false });
+        assert_eq!(steps[2], Step::Tie { slide: false });
         assert_eq!(steps[3], Step::Rest);
         assert!(matches!(steps[4], Step::Pitch(..)));
-        assert_eq!(steps[5], Step::Tie);
+        assert_eq!(steps[5], Step::Tie { slide: false });
     }
 
     #[test]

@@ -88,6 +88,33 @@ impl State {
     /// Silences the tracks that aren't audible in the playing preview (and
     /// gives the others their steps back).
     pub(super) fn apply_mutes(&self) {
+        self.push_tracks(|_| true);
+    }
+
+    /// An edit changed the open pattern from `before`: sends the tracks it
+    /// changed to the playing preview, so the next step plays them. Muted
+    /// tracks stay silent.
+    pub(super) fn edited(&self, before: &Pattern) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let changed: Vec<bool> = pattern
+            .tracks
+            .iter()
+            .map(|t| {
+                before
+                    .tracks
+                    .iter()
+                    .find(|b| b.name == t.name)
+                    .is_none_or(|b| b.steps != t.steps)
+            })
+            .collect();
+        self.push_tracks(|i| changed[i]);
+    }
+
+    /// Sends the tracks `pushed` picks (by column) to the playing preview,
+    /// cut to its loop and silenced when not audible.
+    fn push_tracks(&self, pushed: impl Fn(usize) -> bool) {
         let (Some(handle), Some(pattern)) = (self.playing, self.pattern()) else {
             return;
         };
@@ -97,6 +124,9 @@ impl State {
             .map(|(first, last)| loop_rows(pattern, first, last));
         let pattern = looped.as_ref().unwrap_or(pattern);
         for (i, track) in pattern.tracks.iter().enumerate() {
+            if !pushed(i) {
+                continue;
+            }
             let steps = if self.audible(i) {
                 track.engine_steps()
             } else {

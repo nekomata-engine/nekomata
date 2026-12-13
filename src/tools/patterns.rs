@@ -247,8 +247,19 @@ impl State {
     }
 
     /// Runs `command` on the open document and writes the file once no
-    /// gesture is open and the pattern differs from it.
+    /// gesture is open and the pattern differs from it. A playing preview
+    /// hears the change from its next step.
     fn run(&mut self, command: Command) {
+        let Some(before) = self.pattern().cloned() else {
+            return;
+        };
+        self.apply_command(command);
+        if self.playing.is_some() && self.pattern() != Some(&before) {
+            self.edited(&before);
+        }
+    }
+
+    fn apply_command(&mut self, command: Command) {
         let Some(opened) = self.opened.as_mut() else {
             return;
         };
@@ -2637,6 +2648,46 @@ mod tests {
         state.toggle_mute(0);
         let looped = loop_rows(state.pattern().unwrap(), 1, 1);
         assert_eq!(lead_steps(&state), looped.tracks[0].engine_steps());
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn edits_reach_the_playing_preview_and_muted_tracks_stay_silent() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("live-edit");
+        let mut state = State::new(Some(&dir.0), true);
+        let lead_steps = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            compiled.tracks[0].steps.clone()
+        };
+        assert_eq!(state.play(0), None);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::Rest);
+        state.press(Key::Undo);
+        assert_eq!(
+            lead_steps(&state),
+            state.pattern().unwrap().tracks[0].engine_steps(),
+            "undo is heard too"
+        );
+
+        // A muted track takes the edit but stays silent.
+        state.toggle_mute(0);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[1], Step::Tie);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest; 4]);
+
+        // A loop plays its own rows of the edited pattern.
+        state.toggle_mute(0);
+        state.move_cursor((0, 2), false);
+        assert_eq!(state.play_loop(), None);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
 
         state.stop();
         crate::pattern_registry::stop_all();

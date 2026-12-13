@@ -29,6 +29,7 @@
 mod geometry;
 mod knobs;
 mod patch_watch;
+mod playback;
 mod track_header;
 
 use super::audition;
@@ -38,14 +39,12 @@ use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, Selection, Step};
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
-use crate::audio_engine::{Bus, Event, PatchOpts, engine};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
 use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -673,81 +672,6 @@ impl State {
         self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
         self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
     }
-
-    /// Starts the preview from row `from`, replacing one already playing.
-    fn play(&mut self, from: usize) -> Option<String> {
-        if self.can_play && self.opened.as_ref().is_some_and(|o| o.doc.is_err()) {
-            self.stop();
-            return Some("read-only pattern: see the reason".into());
-        }
-        let pattern = self.pattern().cloned();
-        let msg = self.play_pattern(pattern.as_ref(), from);
-        self.apply_mutes();
-        msg
-    }
-
-    /// Loops the selected rows (or the cursor's row) in the preview,
-    /// replacing one already playing.
-    fn play_loop(&mut self) -> Option<String> {
-        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
-        let rows = (selection.first_row, selection.last_row);
-        let looped = self.pattern().map(|p| loop_rows(p, rows.0, rows.1));
-        let msg = self.play_pattern(looped.as_ref(), 0);
-        if self.playing.is_some() {
-            self.loop_rows = Some(rows);
-            self.apply_mutes();
-        }
-        msg
-    }
-
-    /// Plays `pattern` (the open one, or a loop cut from it) from row
-    /// `from`.
-    fn play_pattern(&mut self, pattern: Option<&Pattern>, from: usize) -> Option<String> {
-        self.stop();
-        if !self.can_play {
-            return Some("no audio device".into());
-        }
-        let Some(pattern) = pattern else {
-            return Some("pick a pattern first".into());
-        };
-        let Some(patches_dir) = &self.patches_dir else {
-            return Some("no project".into());
-        };
-        match compile_preview(pattern, patches_dir) {
-            Ok(compiled) => {
-                let handle = crate::pattern_registry::compile_and_add(compiled);
-                crate::pattern_registry::seek(handle, from);
-                crate::pattern_registry::play(handle);
-                self.playing = Some(handle);
-                None
-            }
-            Err(msg) => Some(msg),
-        }
-    }
-
-    /// Stops the preview and releases its voices.
-    fn stop(&mut self) {
-        self.loop_rows = None;
-        if let Some(p) = self.playing.take() {
-            crate::pattern_registry::stop(p);
-            engine().post(Event::StopOwner { owner: p.id() });
-        }
-    }
-
-    /// The grid row playing in each track, while the preview plays.
-    fn playhead(&self, track_len: usize, looping: bool) -> Option<usize> {
-        let p = self.playing.as_ref()?;
-        let step = crate::pattern_registry::current_step(*p);
-        if let Some((first, last)) = self.loop_rows {
-            let row = first + step % (last - first + 1);
-            return (row < track_len).then_some(row);
-        }
-        if looping {
-            Some(step % track_len.max(1))
-        } else {
-            (step < track_len).then_some(step)
-        }
-    }
 }
 
 /// Patterns and tracks: creating and renaming pattern files, adding,
@@ -959,27 +883,6 @@ impl State {
         self.muted = [false; pattern_doc::MAX_TRACKS];
         self.soloed = [false; pattern_doc::MAX_TRACKS];
     }
-
-    /// Silences the tracks that aren't audible in the playing preview (and
-    /// gives the others their steps back).
-    fn apply_mutes(&self) {
-        let (Some(handle), Some(pattern)) = (self.playing, self.pattern()) else {
-            return;
-        };
-        // The preview plays the whole pattern, or a loop cut from it.
-        let looped = self
-            .loop_rows
-            .map(|(first, last)| loop_rows(pattern, first, last));
-        let pattern = looped.as_ref().unwrap_or(pattern);
-        for (i, track) in pattern.tracks.iter().enumerate() {
-            let steps = if self.audible(i) {
-                track.engine_steps()
-            } else {
-                vec![crate::pattern::Step::Rest; track.steps.len()]
-            };
-            crate::pattern_registry::set_track_steps(handle, &track.name, steps);
-        }
-    }
 }
 
 /// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
@@ -991,53 +894,8 @@ fn file_names(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The pattern `Ctrl+Space` loops: rows `first..=last` of every track,
-/// looping. A track that ends inside the rows rests through the rest.
-fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern {
-    let mut looped = pattern.clone();
-    looped.looping = true;
-    for track in &mut looped.tracks {
-        track.steps = (first..=last)
-            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
-            .collect();
-    }
-    looped
-}
-
 fn track_lens(pattern: &Pattern) -> Vec<usize> {
     pattern.tracks.iter().map(|t| t.steps.len()).collect()
-}
-
-/// The engine pattern the preview plays: `pattern` with each track's
-/// linked patch read from `patches_dir`, on the music bus. A link to a
-/// patch that's missing or read-only is the reason it can't play.
-fn compile_preview(
-    pattern: &Pattern,
-    patches_dir: &Path,
-) -> Result<crate::pattern::Pattern, String> {
-    if pattern.tracks.is_empty() {
-        return Err("the pattern has no tracks yet".into());
-    }
-    let mut steps = BTreeMap::new();
-    let mut patches: BTreeMap<String, PatchOpts> = BTreeMap::new();
-    for track in &pattern.tracks {
-        let path = patches_dir.join(format!("{}.lua", track.patch));
-        let text = std::fs::read_to_string(&path)
-            .map_err(|_| format!("can't play: patch `{}` is missing", track.patch))?;
-        let patch = patch_doc::load(&text)
-            .map_err(|r| format!("can't play: patch `{}` is read-only: {r}", track.patch))?;
-        patches.insert(track.name.clone(), patch.to_opts());
-        steps.insert(track.name.clone(), track.engine_steps());
-    }
-    crate::pattern::compile_multi_track_pattern_with_steps(
-        &steps,
-        pattern.bpm,
-        pattern.steps_per_beat,
-        &patches,
-        pattern.looping,
-        Bus::Music,
-    )
-    .map_err(|e| format!("can't play: {e}"))
 }
 
 /// A note as the grid shows it: three characters, a natural with a dash
@@ -1961,7 +1819,9 @@ fn clip(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::playback::{compile_preview, loop_rows};
     use super::*;
+    use crate::audio_engine::Bus;
 
     /// A throwaway folder, removed on drop even when the test fails.
     struct TempDir(PathBuf);

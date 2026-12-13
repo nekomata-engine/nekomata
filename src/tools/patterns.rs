@@ -1048,9 +1048,22 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     toast.or_else(|| state.toast.take())
 }
 
-/// The centre of header knob `i`.
+/// How far right of a header knob's centre its label and value start.
+const KNOB_LABEL_DX: f32 = 26.0;
+/// Room between a header knob's label and the next knob.
+const KNOB_GAP: f32 = 16.0;
+
+/// The centre of header knob `i` (`Knob::HEADER.len()` is the loop
+/// toggle's slot). Each knob leaves room for its label, or its widest
+/// value (`240.5`), before the next one: Monogram's glyphs are half the
+/// text size wide.
 fn knob_center(i: usize) -> Vector2 {
-    Vector2::new(PANEL_X + 450.0 + i as f32 * 150.0, KNOB_Y)
+    let width = |chars: usize| chars as f32 * SMALL / 2.0;
+    let x = Knob::HEADER.iter().take(i).fold(PANEL_X + 450.0, |x, k| {
+        let room = width(k.label().len()).max(width("240.5".len()));
+        x + KNOB_LABEL_DX + room + KNOB_GAP + KNOB_RADIUS
+    });
+    Vector2::new(x, KNOB_Y)
 }
 
 /// The loop toggle, right of the header knobs.
@@ -1627,7 +1640,7 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         let n = knob.scale().to_n(value);
         let selected = state.knobs.dragging() == Some(knob);
         encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
-        let kx = center.x + 26.0;
+        let kx = center.x + KNOB_LABEL_DX;
         text(d, font, knob.label(), kx, KNOB_Y - 24.0, theme::TEXT_MUTED);
         text(d, font, &knob.format(value), kx, KNOB_Y - 2.0, theme::TEXT);
     }
@@ -2016,6 +2029,30 @@ mod tests {
             steps(&state, 0),
             pattern_doc::load(PATTERN).unwrap().tracks[0].steps
         );
+    }
+
+    #[test]
+    fn header_knob_labels_end_before_the_next_knob_and_all_fit_the_canvas() {
+        // Monogram is monospaced: a glyph is half its size wide.
+        let width = |s: &str| s.len() as f32 * SMALL / 2.0;
+        let slots = Knob::HEADER.len();
+        for i in 0..slots {
+            let knob = Knob::HEADER[i];
+            let widest = width(knob.label()).max(width("240.5"));
+            let label_end = knob_center(i).x + KNOB_LABEL_DX + widest;
+            let next_left = if i + 1 < slots {
+                knob_center(i + 1).x - KNOB_RADIUS
+            } else {
+                loop_rect().x
+            };
+            assert!(
+                label_end < next_left,
+                "{} runs into the next knob",
+                knob.label()
+            );
+        }
+        let r = loop_rect();
+        assert!(r.x + r.width <= PANEL_X + PANEL_W);
     }
 
     #[test]

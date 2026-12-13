@@ -16,7 +16,9 @@
 //! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
 //! deletes a step, Ctrl+arrows transpose (the selection, or the cursor
 //! note) and Ctrl+E sets the track's end (each selected track's) at the
-//! cursor row, and every change is saved to the file at once. A file
+//! cursor row (rows past a track's end are shown dim and take the cursor;
+//! steps a shorter end cut off come back when the track grows again, until
+//! another pattern opens), and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
 //! error. A linked patch saved in the patch editor, or edited by hand,
@@ -49,6 +51,7 @@ use geometry::Grid;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
 use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -171,6 +174,11 @@ pub(super) struct State {
     turning: Option<(Knob, f32)>,
     /// A drag of the step volume knob over a selection of notes.
     selection_drag: Option<SelectionDrag>,
+    /// Each track's steps as the editor last saw them at their longest, by
+    /// track name: what `Ctrl+E` cut off lies past the track's end, and
+    /// lengthening brings it back. Editor state, never saved; forgotten
+    /// when another pattern opens.
+    shadows: HashMap<String, Vec<Step>>,
     /// The text box a double-click opened over a knob.
     entry: Option<TextEntry<Knob>>,
     toast: Option<String>,
@@ -272,6 +280,7 @@ impl State {
             knobs: Encoders::new(),
             turning: None,
             selection_drag: None,
+            shadows: HashMap::new(),
             entry: None,
             toast: None,
             muted: [false; pattern_doc::MAX_TRACKS],
@@ -345,7 +354,15 @@ impl State {
             Key::Copy => return self.copy(),
             Key::SelectAll => return self.select_all(),
             Key::Undo => return self.run(Command::Undo),
-            _ if !self.editing => return,
+            // The piano only plays in play mode; the editing keys say why
+            // they did nothing.
+            Key::Piano(_) if !self.editing => return,
+            _ if !self.editing => {
+                if self.doc().is_some() {
+                    self.toast = Some("play mode: Esc switches to edit mode".into());
+                }
+                return;
+            }
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Rest if self.selection().is_some() => {
@@ -395,7 +412,7 @@ impl State {
                     })
                     .collect(),
                 Key::SetEnd => (selection.first_track..=selection.last_track)
-                    .map(|track| Command::SetEnd { track, row })
+                    .flat_map(|track| self.set_end_commands(track, row))
                     .collect(),
                 _ => Vec::new(),
             };
@@ -416,10 +433,39 @@ impl State {
                 row,
                 semitones,
             },
-            Key::SetEnd => Command::SetEnd { track, row },
+            Key::SetEnd => {
+                let commands = self.set_end_commands(track, row);
+                self.run(Command::Begin);
+                for command in commands {
+                    self.run(command);
+                }
+                return self.run(Command::End);
+            }
             _ => return,
         };
         self.run(command);
+    }
+
+    /// The commands that end track `track` at `row`: shortening keeps the
+    /// cut steps in the track's shadow, lengthening refills the new rows
+    /// from it (rests past what it holds).
+    fn set_end_commands(&mut self, track: usize, row: usize) -> Vec<Command> {
+        let Some(t) = self.pattern().and_then(|p| p.tracks.get(track)) else {
+            return Vec::new();
+        };
+        let (name, steps) = (t.name.clone(), t.steps.clone());
+        let len = (row + 1).min(pattern_doc::MAX_ROWS);
+        let shadow = self.shadows.entry(name).or_default();
+        // The shadow is the track as it is now, then what lies past its end.
+        let tail = shadow.get(steps.len()..).unwrap_or_default().to_vec();
+        *shadow = steps.iter().copied().chain(tail).collect();
+        let restored = (steps.len()..len).filter_map(|row| match shadow.get(row) {
+            Some(&step) if step != Step::Rest => Some(Command::Set { track, row, step }),
+            _ => None,
+        });
+        std::iter::once(Command::SetEnd { track, row })
+            .chain(restored)
+            .collect()
     }
 
     /// The step count of track `track` (0 without one).
@@ -885,6 +931,7 @@ impl State {
         }
         if other_file {
             self.stop();
+            self.shadows.clear();
             self.anchor = None;
             self.dragging = false;
             self.cursor = (0, 0);
@@ -1062,6 +1109,13 @@ impl State {
     /// Removes track `track`. Mute and solo start over: they're by column.
     fn remove_track(&mut self, track: usize) {
         let before = self.track_count();
+        if let Some(name) = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map(|t| t.name.clone())
+        {
+            self.shadows.remove(&name);
+        }
         self.run(Command::RemoveTrack { track });
         if self.track_count() < before {
             self.clear_mutes();
@@ -1553,12 +1607,14 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
         state.step_cursor(tracks, rows, shift);
     }
     let mouse = rl.get_mouse_position();
+    // Every row the grid shows takes a click, past a track's end too.
+    let rows = grid_rows(&lens, state.cursor.1);
+    let reach = vec![rows; lens.len()];
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &lens)
+        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &reach)
     {
         state.press_cell(cell, shift);
     } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
-        let rows = lens.iter().copied().max().unwrap_or(0);
         state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
     } else {
         state.release_drag();
@@ -1573,10 +1629,17 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     }
 }
 
-/// The rows the grid shows: down to the longest track's end, or the cursor
-/// when it sits past every track's end.
+/// The empty rows the grid shows past the longest track's end, so a
+/// click there can move the cursor for `Ctrl+E` to lengthen a track.
+const ROWS_PAST_END: usize = 16;
+
+/// The rows the grid shows: [`ROWS_PAST_END`] past the longest track's
+/// end, and down to the cursor, but no further than a track can go.
 fn grid_rows(lens: &[usize], cursor_row: usize) -> usize {
-    lens.iter().copied().max().unwrap_or(0).max(cursor_row + 1)
+    let longest = lens.iter().copied().max().unwrap_or(0);
+    (longest + ROWS_PAST_END)
+        .max(cursor_row + 1)
+        .min(pattern_doc::MAX_ROWS)
 }
 
 /// Opens a pattern picked with the mouse during [`draw`], creates one
@@ -1762,13 +1825,17 @@ fn draw_patch_items(
     let mouse = d.get_mouse_position();
     for (i, patch) in patches.iter().enumerate() {
         let r = track_header::menu_item_rect(anchor, i);
-        let fill = if r.check_collision_point_rec(mouse) {
+        let hovered = r.check_collision_point_rec(mouse);
+        let fill = if hovered {
             theme::SELECTION
         } else {
             theme::SURFACE_HIGH
         };
         d.draw_rectangle_rec(r, fill);
-        let color = if current == Some(patch.as_str()) {
+        // Dark ink on the selection fill; the linked patch in the accent.
+        let color = if hovered {
+            theme::ON_SELECTION
+        } else if current == Some(patch.as_str()) {
             theme::ACCENT
         } else {
             theme::TEXT
@@ -1869,8 +1936,8 @@ const HINT_SILENT: &str =
 /// fits its width.
 const KEY_REFERENCE: [&str; 10] = [
     "F1-F8: track",
-    "shift+F: mute",
-    "ctrl+F: solo",
+    "shift+F1-8: mute",
+    "ctrl+F1-8: solo",
     "ctrl+a: select all",
     "ctrl+c/v: copy/paste",
     "ctrl+e: track end",
@@ -2033,6 +2100,10 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
         let playhead = state.playhead(track.steps.len(), pattern.looping);
         for row in shown.clone() {
             let r = GRID.cell_rect(t, row, state.first_row);
+            // Past the track's end: dim, empty, still a place for the cursor.
+            if row >= track.steps.len() {
+                d.draw_rectangle_rec(r, theme::BG);
+            }
             if playhead == Some(row) {
                 d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
             }
@@ -2313,8 +2384,14 @@ mod tests {
     #[test]
     fn play_mode_never_changes_the_file() {
         let (dir, mut state) = opened("play-mode", PATTERN);
-        for key in [Key::Piano(64), Key::Rest, Key::Tie] {
+        state.press(Key::Piano(64));
+        assert_eq!(state.toast, None, "the piano just plays");
+        for key in [Key::Rest, Key::Tie, Key::SetEnd] {
             state.press(key);
+            assert!(
+                state.toast.take().is_some_and(|t| t.contains("edit mode")),
+                "{key:?} says why it did nothing"
+            );
         }
         assert!(!state.editing);
         assert_eq!(on_disk(&dir), PATTERN);
@@ -2513,6 +2590,48 @@ mod tests {
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
+    }
+
+    #[test]
+    fn lengthening_a_shortened_track_brings_back_the_cut_steps() {
+        let (_dir, mut state) = opened("end-restores", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead[..1]);
+        state.cursor = (0, 5);
+        state.press(Key::SetEnd);
+        let mut longer = lead.clone();
+        longer.extend([Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 0), longer, "cut steps back, then rests");
+        // One undo per Ctrl+E.
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), lead[..1]);
+    }
+
+    #[test]
+    fn the_cut_steps_are_forgotten_when_another_pattern_opens() {
+        let (dir, mut state) = opened("end-forgets", PATTERN);
+        std::fs::write(dir.0.join("patterns/other.lua"), PATTERN).unwrap();
+        state.rescan();
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        state.select_pattern("other");
+        state.select_pattern("song");
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+    }
+
+    #[test]
+    fn the_grid_shows_rows_past_the_longest_track_up_to_the_last_row() {
+        assert_eq!(grid_rows(&[4, 1], 0), 4 + ROWS_PAST_END);
+        assert_eq!(grid_rows(&[4], 30), 31, "down to the cursor");
+        assert_eq!(grid_rows(&[60], 0), pattern_doc::MAX_ROWS);
     }
 
     #[test]

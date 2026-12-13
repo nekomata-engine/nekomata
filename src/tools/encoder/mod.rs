@@ -197,6 +197,11 @@ impl<K> TextEntry<K> {
         }
     }
 
+    /// Whether nothing has been typed (or everything was deleted).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     /// Draws the raygui text box in `bounds`; returns how it closed. The
     /// caller keeps Escape from quitting the window while one is open.
     pub(crate) fn draw(&mut self, d: &mut RaylibDrawHandle, bounds: Rectangle) -> Option<Entry> {

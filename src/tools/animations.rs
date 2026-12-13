@@ -993,7 +993,7 @@ pub(super) fn draw(
         draw_drawer(d, font, state, texture);
     }
     draw_entry(d, state);
-    draw_naming(d, state);
+    draw_naming(d, font, state);
 
     for (i, hint) in [
         "PgUp/Dn file  up/down row  P play  Home restart  wheel zoom  shift+wheel scroll  \
@@ -1166,7 +1166,7 @@ fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
 /// The animation-name text box: over the add row when adding, over the
 /// row's name when renaming. Enter commits; a refused name keeps the box
 /// open and says why. Escape or a click away cancels.
-fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
+fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let Some(mut entry) = state.naming.take() else {
         return;
     };
@@ -1180,7 +1180,32 @@ fn draw_naming(d: &mut RaylibDrawHandle, state: &mut State) {
             Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
         }
     };
-    match entry.draw(d, bounds) {
+    let closed = entry.draw(d, bounds);
+    // raygui shows no label, so say what the box is for and how to leave it.
+    let text_y = |size: f32| bounds.y + (bounds.height - size) * 0.5;
+    if entry.is_empty() {
+        d.draw_text_ex(
+            font,
+            "animation name",
+            Vector2::new(bounds.x + 10.0, text_y(SMALL)),
+            SMALL,
+            0.0,
+            theme::TEXT_MUTED,
+        );
+    }
+    let hint = match entry.key {
+        Naming::Add => "Enter: add  Esc: cancel",
+        Naming::Rename(_) => "Enter: rename  Esc: cancel",
+    };
+    d.draw_text_ex(
+        font,
+        hint,
+        Vector2::new(bounds.x + bounds.width + 8.0, text_y(TINY)),
+        TINY,
+        0.0,
+        theme::TEXT_DIM,
+    );
+    match closed {
         None => state.naming = Some(entry),
         Some(Entry::Cancel) => {}
         Some(Entry::Commit(typed)) => {

@@ -540,6 +540,12 @@ fn apply_theme(rl: &mut RaylibHandle) {
     );
     rl.gui_set_style(GuiControl::DEFAULT, P::BORDER_WIDTH, 1);
 
+    // A text box being typed in: a dark field with an accent border. raygui
+    // draws the text cursor in BORDER_COLOR_PRESSED, so the DEFAULT accent
+    // fill above would hide it and leave a blank blue block.
+    rl.gui_set_style(GuiControl::TEXTBOX, P::BASE_COLOR_PRESSED, c(theme::BG));
+    rl.gui_set_style(GuiControl::TEXTBOX, P::TEXT_COLOR_PRESSED, c(theme::TEXT));
+
     // Tool panels (gui_panel) read BACKGROUND_COLOR for their body and
     // LINE_COLOR for their border.
     rl.gui_set_style(GuiControl::DEFAULT, D::BACKGROUND_COLOR, c(theme::SURFACE));

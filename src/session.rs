@@ -806,25 +806,6 @@ fn register_music_api(
     Ok(())
 }
 
-/// Reads a `synth.*` options table into a `PatchOpts`. Shared by `synth.sfx`
-/// and `synth.music`, which differ only in the bus the voice rides.
-fn read_patch_opts(opts: &LuaTable) -> LuaResult<crate::audio_engine::PatchOpts> {
-    Ok(crate::audio_engine::PatchOpts {
-        wave: opts.get::<Option<i32>>("wave")?,
-        freq_hz: opts.get::<Option<f32>>("freq")?,
-        volume: opts.get::<Option<f32>>("volume")?,
-        param: opts.get::<Option<f32>>("param")?,
-        shape: opts.get::<Option<i32>>("shape")?,
-        attack_ms: opts.get::<Option<f32>>("attack")?,
-        hold_ms: opts.get::<Option<f32>>("hold")?,
-        decay_ms: opts.get::<Option<f32>>("decay")?,
-        sustain: opts.get::<Option<f32>>("sustain")?,
-        release_ms: opts.get::<Option<f32>>("release")?,
-        slide_semitones: opts.get::<Option<f32>>("slide")?,
-        slide_ms: opts.get::<Option<f32>>("slide_ms")?,
-    })
-}
-
 /// Installs the synthesized-sound API at session startup. The closures post
 /// events to the `'static` `audio_engine`, so they're callable from any of
 /// `_init`/`_update`/`_draw` with no per-frame borrow to scope. A voice is
@@ -841,7 +822,7 @@ fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let sfx = lua.create_function(|_, opts: LuaTable| {
         let id = engine().next_id();
-        let patch = read_patch_opts(&opts)?.resolve(id, Bus::Sfx);
+        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Sfx);
         engine().post(Event::NoteOn(patch));
         Ok(id)
     })?;
@@ -849,7 +830,7 @@ fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let music = lua.create_function(|_, opts: LuaTable| {
         let id = engine().next_id();
-        let patch = read_patch_opts(&opts)?.resolve(id, Bus::Music);
+        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Music);
         engine().post(Event::NoteOn(patch));
         Ok(id)
     })?;
@@ -990,7 +971,7 @@ fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
 
         let parse_patch = |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
             match patch_tbl_opt {
-                Some(t) => read_patch_opts(&t),
+                Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
                 None => Ok(crate::audio_engine::PatchOpts {
                     wave: Some(0),
                     freq_hz: None,

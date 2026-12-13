@@ -77,6 +77,27 @@ pub struct PatchOpts {
 }
 
 impl PatchOpts {
+    /// Reads a `synth.*` options table into a `PatchOpts`. The one reader for
+    /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
+    /// window, so a patch means the same thing everywhere. Missing keys stay
+    /// `None`; a value of the wrong type is an error.
+    pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
+        Ok(Self {
+            wave: opts.get::<Option<i32>>("wave")?,
+            freq_hz: opts.get::<Option<f32>>("freq")?,
+            volume: opts.get::<Option<f32>>("volume")?,
+            param: opts.get::<Option<f32>>("param")?,
+            shape: opts.get::<Option<i32>>("shape")?,
+            attack_ms: opts.get::<Option<f32>>("attack")?,
+            hold_ms: opts.get::<Option<f32>>("hold")?,
+            decay_ms: opts.get::<Option<f32>>("decay")?,
+            sustain: opts.get::<Option<f32>>("sustain")?,
+            release_ms: opts.get::<Option<f32>>("release")?,
+            slide_semitones: opts.get::<Option<f32>>("slide")?,
+            slide_ms: opts.get::<Option<f32>>("slide_ms")?,
+        })
+    }
+
     /// Resolves a PatchOpts into a fully-defaulted Patch on `bus`. All
     /// unspecified fields use engine defaults; shape defaults to 0 (AHD);
     /// out-of-range values are clamped.
@@ -613,6 +634,50 @@ mod tests {
     // Build a fresh engine (not the global) so tests don't share state.
     fn fresh() -> AudioEngine {
         AudioEngine::new()
+    }
+
+    #[test]
+    fn patch_opts_reads_every_synth_option_from_a_lua_table() {
+        let lua = mlua::Lua::new();
+        let tbl: mlua::Table = lua
+            .load(
+                "return { wave = 2, freq = 330, volume = 0.25, param = 0.1, shape = 1,
+                   attack = 5, hold = 6, decay = 7, sustain = 0.4, release = 8,
+                   slide = -12, slide_ms = 90 }",
+            )
+            .eval()
+            .unwrap();
+        let opts = PatchOpts::from_lua_table(&tbl).unwrap();
+        assert_eq!(opts.wave, Some(2));
+        assert_eq!(opts.freq_hz, Some(330.0));
+        assert_eq!(opts.volume, Some(0.25));
+        assert_eq!(opts.param, Some(0.1));
+        assert_eq!(opts.shape, Some(1));
+        assert_eq!(opts.attack_ms, Some(5.0));
+        assert_eq!(opts.hold_ms, Some(6.0));
+        assert_eq!(opts.decay_ms, Some(7.0));
+        assert_eq!(opts.sustain, Some(0.4));
+        assert_eq!(opts.release_ms, Some(8.0));
+        assert_eq!(opts.slide_semitones, Some(-12.0));
+        assert_eq!(opts.slide_ms, Some(90.0));
+    }
+
+    #[test]
+    fn patch_opts_leaves_missing_lua_options_unset() {
+        let lua = mlua::Lua::new();
+        let tbl = lua.create_table().unwrap();
+        let opts = PatchOpts::from_lua_table(&tbl).unwrap();
+        assert_eq!(opts.wave, None);
+        assert_eq!(opts.freq_hz, None);
+        assert_eq!(opts.hold_ms, None);
+        assert_eq!(opts.slide_ms, None);
+    }
+
+    #[test]
+    fn patch_opts_rejects_a_non_numeric_lua_option() {
+        let lua = mlua::Lua::new();
+        let tbl: mlua::Table = lua.load("return { freq = 'high' }").eval().unwrap();
+        assert!(PatchOpts::from_lua_table(&tbl).is_err());
     }
 
     #[test]

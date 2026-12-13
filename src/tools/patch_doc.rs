@@ -314,7 +314,7 @@ impl fmt::Display for ReadOnly {
 /// Reads a patch file's text into a document, or the reason it opens
 /// read-only.
 pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
-    let data = restricted_loader::run(text, "patch file").map_err(ReadOnly)?;
+    let data = restricted_loader::read(text).map_err(ReadOnly)?;
     let Data::Table(entries) = data else {
         return Err(ReadOnly("it doesn't return a table".into()));
     };
@@ -833,6 +833,11 @@ return {
         assert_eq!(
             reason("return { freq = math.floor(440.5) }"),
             "it uses `math`; only synth constants and require(\"patches.<name>\") are allowed"
+        );
+        // Code a save would flatten opens read-only.
+        assert_eq!(
+            reason("return { freq = 220 * 2 }"),
+            "`*` on line 1 isn't plain data"
         );
     }
 

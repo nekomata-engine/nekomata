@@ -53,9 +53,11 @@ const NORMAL_SPEED: i32 = 2;
 /// Two presses on the same block this close together (seconds) are a
 /// double-click.
 const DOUBLE_CLICK_SECS: f64 = 0.4;
-/// The "all frames at N fps" value the tab opens with, and its range.
-const DEFAULT_FPS: u32 = 8;
-const MAX_FPS: u32 = 60;
+/// The frame rates "Even out" offers: the ones pixel-art cycles use.
+const FPS_PRESETS: [u32; 4] = [6, 8, 12, 24];
+const FPS_LABELS: &str = "6;8;12;24";
+/// Index of 8 fps in [`FPS_PRESETS`], the rate the tab opens with.
+const DEFAULT_FPS_PRESET: i32 = 1;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
@@ -79,7 +81,7 @@ const SPEED_W: f32 = 64.0;
 const SPEED_GAP: f32 = 2.0;
 const TRANSPORT_W: f32 = SPEEDS.len() as f32 * (SPEED_W + SPEED_GAP) - SPEED_GAP;
 const TRANSPORT_X: f32 = AREA_R - TRANSPORT_W;
-/// The whole-animation actions (undo, reverse, all frames at N fps), left
+/// The whole-animation actions (undo, reverse, even out), left
 /// of the transport.
 const ACTIONS_W: f32 = 200.0;
 const ACTIONS_X: f32 = TRANSPORT_X - ACTIONS_W - 10.0;
@@ -206,8 +208,8 @@ pub(super) struct State {
     entry: Option<TextEntry<(usize, usize)>>,
     /// The open animation-name text box.
     naming: Option<TextEntry<Naming>>,
-    /// The "all frames at N fps" value.
-    fps: u32,
+    /// Index into [`FPS_PRESETS`]: the rate "Even out" sets.
+    fps_preset: i32,
     /// Commands the raygui controls produced during the draw.
     pending: Vec<Command>,
     /// A message for the tools window's toast.
@@ -244,7 +246,7 @@ impl State {
             last_press: None,
             entry: None,
             naming: None,
-            fps: DEFAULT_FPS,
+            fps_preset: DEFAULT_FPS_PRESET,
             pending: Vec::new(),
             toast: None,
             first_row: 0,
@@ -954,7 +956,7 @@ pub(super) fn draw(
         }
         Some(Ok(_)) => {
             draw_band(d, font, state, texture);
-            draw_actions(d, state);
+            draw_actions(d, font, state);
             draw_rows(d, font, state, texture);
         }
     }
@@ -995,9 +997,9 @@ pub(super) fn draw(
 }
 
 /// The whole-animation actions beside the transport: undo, revert, add an
-/// animation, reverse the selected animation, and set all its frames to
-/// N fps.
-fn draw_actions(d: &mut RaylibDrawHandle, state: &mut State) {
+/// animation, reverse the selected animation, and even out its frames at a
+/// preset frame rate.
+fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
         return;
     };
@@ -1028,34 +1030,38 @@ fn draw_actions(d: &mut RaylibDrawHandle, state: &mut State) {
     if !has_row {
         d.gui_disable();
     }
-    if d.gui_button(
-        Rectangle::new(ACTIONS_X, row(1.0), ACTIONS_W, ACTION_H),
-        "Reverse",
-    ) {
+    // Pick a frame rate, then "Even out" gives every frame of the selected
+    // animation the same duration at that rate: 8 fps is 125 ms a frame.
+    let fps = fps_row();
+    d.gui_toggle_group(fps.toggle.at(row(1.0)), FPS_LABELS, &mut state.fps_preset);
+    d.draw_text_ex(
+        font,
+        "fps",
+        Vector2::new(fps.caption.x, row(1.0) + (ACTION_H - SMALL) * 0.5),
+        SMALL,
+        0.0,
+        theme::TEXT_DIM,
+    );
+    let [reverse, even] = action_row(&[REVERSE_W]);
+    if d.gui_button(reverse.at(row(2.0)), "Reverse") {
         state.pending.push(Command::Reverse {
             animation: state.selected,
         });
     }
-    // An fps stepper, and the button that sets every frame of the selected
-    // animation to it: "all frames at N fps".
-    let y = row(2.0);
-    let [minus, plus, all] = action_row(&[ACTION_H, ACTION_H]);
-    if d.gui_button(minus.at(y), "-") {
-        state.fps = state.fps.saturating_sub(1).max(1);
-    }
-    if d.gui_button(plus.at(y), "+") {
-        state.fps = (state.fps + 1).min(MAX_FPS);
-    }
-    if d.gui_button(all.at(y), &all_fps_label(state.fps)) {
+    if d.gui_button(even.at(row(2.0)), "Even out") {
+        let preset = state.fps_preset.clamp(0, FPS_PRESETS.len() as i32 - 1) as usize;
         state.pending.push(Command::SetFps {
             animation: state.selected,
-            fps: state.fps,
+            fps: FPS_PRESETS[preset],
         });
     }
     d.gui_enable();
 }
 
 const UNDO_W: f32 = 60.0;
+const REVERSE_W: f32 = 90.0;
+/// The "fps" caption after the frame-rate toggles.
+const FPS_CAPTION_W: f32 = 40.0;
 const REVERT_W: f32 = 80.0;
 const ACTION_GAP: f32 = 6.0;
 
@@ -1084,9 +1090,28 @@ fn action_row<const N: usize>(widths: &[f32]) -> [Span; N] {
     })
 }
 
-/// The "all frames at N fps" button's label.
-fn all_fps_label(fps: u32) -> String {
-    format!("All {fps} fps")
+/// The frame-rate row: one toggle per preset (raygui lays them out from
+/// the first one's span, 2 px apart), then the "fps" caption.
+struct FpsRow {
+    toggle: Span,
+    caption: Span,
+}
+
+fn fps_row() -> FpsRow {
+    let n = FPS_PRESETS.len() as f32;
+    let toggles_w = ACTIONS_W - ACTION_GAP - FPS_CAPTION_W;
+    let toggle_w = ((toggles_w - (n - 1.0) * SPEED_GAP) / n).floor();
+    let caption_x = ACTIONS_X + n * (toggle_w + SPEED_GAP) - SPEED_GAP + ACTION_GAP;
+    FpsRow {
+        toggle: Span {
+            x: ACTIONS_X,
+            w: toggle_w,
+        },
+        caption: Span {
+            x: caption_x,
+            w: ACTIONS_X + ACTIONS_W - caption_x,
+        },
+    }
 }
 
 /// The animation-event text box over the block being edited. Enter sets
@@ -1741,10 +1766,15 @@ mod tests {
         fits("Undo", undo);
         fits("Revert", revert);
         fits("Add", add);
-        let [minus, plus, all] = action_row(&[ACTION_H, ACTION_H]);
-        fits("-", minus);
-        fits("+", plus);
-        fits(&all_fps_label(MAX_FPS), all);
+        let [reverse, even] = action_row(&[REVERSE_W]);
+        fits("Reverse", reverse);
+        fits("Even out", even);
+        let fps = fps_row();
+        for label in FPS_LABELS.split(';') {
+            fits(label, fps.toggle);
+        }
+        fits("fps", fps.caption);
+        assert!(fps.caption.x + fps.caption.w <= ACTIONS_X + ACTIONS_W);
     }
 
     #[test]

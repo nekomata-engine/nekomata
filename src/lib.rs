@@ -24,6 +24,11 @@
 //! The `luajit` feature builds the same engine on LuaJIT as `nekomata-jit`
 //! (ADR 0012); `cfg(luajit)` marks the code that tells the Lua VMs apart.
 
+// These guards check the cargo features as passed, so they name them
+// raw: the `luajit` alias from `build.rs` is just `feature = "luajit"`,
+// and there's no `lua55` alias (the default flavor is `not(luajit)`),
+// so no alias can tell "both features on" or "neither" apart from the
+// flavors themselves.
 #[cfg(all(feature = "lua55", feature = "luajit"))]
 compile_error!(
     "the `lua55` and `luajit` features can't be combined; build nekomata-jit with \

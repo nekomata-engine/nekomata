@@ -676,31 +676,14 @@ impl State {
 
     /// Starts the preview from row `from`, replacing one already playing.
     fn play(&mut self, from: usize) -> Option<String> {
-        self.stop();
-        if !self.can_play {
-            return Some("no audio device".into());
+        if self.can_play && self.opened.as_ref().is_some_and(|o| o.doc.is_err()) {
+            self.stop();
+            return Some("read-only pattern: see the reason".into());
         }
-        let Some(opened) = &self.opened else {
-            return Some("pick a pattern first".into());
-        };
-        let pattern = match &opened.doc {
-            Ok(doc) => doc.pattern(),
-            Err(_) => return Some("read-only pattern: see the reason".into()),
-        };
-        let Some(patches_dir) = &self.patches_dir else {
-            return Some("no project".into());
-        };
-        match compile_preview(pattern, patches_dir) {
-            Ok(compiled) => {
-                let handle = crate::pattern_registry::compile_and_add(compiled);
-                crate::pattern_registry::seek(handle, from);
-                crate::pattern_registry::play(handle);
-                self.playing = Some(handle);
-                self.apply_mutes();
-                None
-            }
-            Err(msg) => Some(msg),
-        }
+        let pattern = self.pattern().cloned();
+        let msg = self.play_pattern(pattern.as_ref(), from);
+        self.apply_mutes();
+        msg
     }
 
     /// Loops the selected rows (or the cursor's row) in the preview,

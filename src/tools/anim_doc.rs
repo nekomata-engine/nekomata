@@ -346,26 +346,21 @@ pub(crate) enum Command {
     },
     /// Takes back the last gesture.
     Undo,
-    /// Back to the file as it was when opened.
-    Revert,
 }
 
-/// An animation file being edited: the [`AnimFile`] plus its undo history
-/// and the state "revert" goes back to.
+/// An animation file being edited: the [`AnimFile`] plus its undo history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Document {
     file: AnimFile,
-    opened: AnimFile,
     undo: Vec<AnimFile>,
     /// The file before the open gesture, while one is open.
     gesture: Option<AnimFile>,
 }
 
 impl Document {
-    /// Opens `file` for editing; "revert" goes back to it.
+    /// Opens `file` for editing.
     pub(crate) fn new(file: AnimFile) -> Self {
         Document {
-            opened: file.clone(),
             file,
             undo: Vec::new(),
             gesture: None,
@@ -383,11 +378,6 @@ impl Document {
     /// Whether a gesture is open (between `Begin` and `End`).
     pub(crate) fn in_gesture(&self) -> bool {
         self.gesture.is_some()
-    }
-
-    /// Whether the file differs from the file as opened.
-    pub(crate) fn is_changed(&self) -> bool {
-        self.file != self.opened
     }
 
     fn end_gesture(&mut self) {
@@ -596,7 +586,6 @@ fn change(doc: &mut Document, edit: Command) {
                 doc.file.animations.remove(animation);
             }
         }
-        Command::Revert => doc.file = doc.opened.clone(),
         Command::Begin | Command::End | Command::Undo => unreachable!(),
     }
 }
@@ -781,6 +770,11 @@ return {
             .iter()
             .cloned()
             .fold(Document::new(load(text).unwrap()), apply)
+    }
+
+    /// Whether `doc` still holds exactly the file `text` opened as.
+    fn unchanged(doc: &Document, text: &str) -> bool {
+        doc.file() == &load(text).unwrap()
     }
 
     /// The saved text of `text` after `commands`.
@@ -1009,33 +1003,19 @@ return {
 
     #[test]
     fn a_gesture_that_changes_nothing_leaves_nothing_to_undo() {
-        let unchanged = Command::SetMode {
+        let same_mode = Command::SetMode {
             animation: 0,
             mode: Mode::Loop,
         };
-        let doc = document(PLAYER_FILE, &[Command::Begin, unchanged, Command::End]);
+        let doc = document(PLAYER_FILE, &[Command::Begin, same_mode, Command::End]);
         assert!(!doc.can_undo());
-        assert!(!doc.is_changed());
+        assert!(unchanged(&doc, PLAYER_FILE));
     }
 
     #[test]
     fn a_gesture_is_open_from_begin_to_end() {
         assert!(document(PLAYER_FILE, &[Command::Begin]).in_gesture());
         assert!(!document(PLAYER_FILE, &[Command::Begin, Command::End]).in_gesture());
-    }
-
-    #[test]
-    fn revert_goes_back_to_the_file_as_opened_and_can_be_undone() {
-        let [a, b] = ATTACK_ONCE_AND_LOOPING;
-        let edited = edit(PLAYER_FILE, &[a.clone(), b.clone()]);
-        assert_eq!(
-            edit(PLAYER_FILE, &[a.clone(), b.clone(), Command::Revert]),
-            PLAYER_FILE
-        );
-        assert_eq!(
-            edit(PLAYER_FILE, &[a, b, Command::Revert, Command::Undo]),
-            edited
-        );
     }
 
     #[test]
@@ -1047,7 +1027,7 @@ return {
                 mode: Mode::Once,
             }],
         );
-        assert!(!doc.is_changed());
+        assert!(unchanged(&doc, PLAYER_FILE));
     }
 
     /// The bridge between the editor and the game: the file's text run in
@@ -1131,7 +1111,10 @@ return {
             let command = add(name);
             assert_eq!(refusal(&doc, &command).as_deref(), Some(reason), "{name}");
             let after = apply(doc.clone(), command);
-            assert!(!after.is_changed() && !after.can_undo(), "{name}");
+            assert!(
+                unchanged(&after, PLAYER_FILE) && !after.can_undo(),
+                "{name}"
+            );
         }
         assert_eq!(refusal(&doc, &add("run_2")), None);
     }

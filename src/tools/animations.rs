@@ -1015,9 +1015,8 @@ pub(super) fn draw(
     }
 }
 
-/// The whole-animation actions beside the transport: undo, revert, add an
-/// animation, reverse the selected animation, and even out its frames at a
-/// preset frame rate.
+/// The whole-animation actions beside the transport: undo, reverse the
+/// selected animation, and even out its frames at a preset frame rate.
 fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
         return;
@@ -1026,20 +1025,12 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let has_row = !state.animations().is_empty();
     let row = |i: f32| BAND_Y + i * (ACTION_H + 6.0);
 
-    let is_changed = doc.is_changed();
     if !can_undo {
         d.gui_disable();
     }
-    let [undo, revert] = action_row(&[UNDO_W]);
+    let [undo] = action_row(&[]);
     if d.gui_button(undo.at(row(0.0)), "Undo") {
         state.pending.push(Command::Undo);
-    }
-    d.gui_enable();
-    if !is_changed {
-        d.gui_disable();
-    }
-    if d.gui_button(revert.at(row(0.0)), "Revert") {
-        state.pending.push(Command::Revert);
     }
     d.gui_enable();
 
@@ -1074,7 +1065,6 @@ fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     d.gui_enable();
 }
 
-const UNDO_W: f32 = 60.0;
 const REVERSE_W: f32 = 90.0;
 /// The "fps" caption after the frame-rate toggles.
 const FPS_CAPTION_W: f32 = 40.0;
@@ -1814,9 +1804,8 @@ mod tests {
             let w = font.measure_text(label, SMALL, 0.0).x;
             assert!(w <= span.w - 2.0, "{label} is {w} px in {} px", span.w);
         };
-        let [undo, revert] = action_row(&[UNDO_W]);
+        let [undo] = action_row(&[]);
         fits("Undo", undo);
-        fits("Revert", revert);
         let add = add_rect(ROWS_Y);
         fits(
             "+ Add",
@@ -1838,7 +1827,7 @@ mod tests {
 
     #[test]
     fn an_action_row_ends_at_the_column_edge() {
-        let [_, last] = action_row(&[UNDO_W]);
+        let [_, last] = action_row(&[REVERSE_W]);
         assert_eq!(last.x + last.w, ACTIONS_X + ACTIONS_W);
     }
 

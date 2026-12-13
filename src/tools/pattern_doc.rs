@@ -13,8 +13,8 @@ const HEADER: &str = "\
 ";
 
 /// `pattern.compile`'s defaults for options a file leaves out.
-const DEFAULT_BPM: f32 = 120.0;
-const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
+pub(crate) const DEFAULT_BPM: f32 = 120.0;
+pub(crate) const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
 
 /// The most tracks a pattern holds: the grid shows them side by side.
 pub(crate) const MAX_TRACKS: usize = 8;
@@ -544,6 +544,13 @@ pub(crate) enum Command {
     /// deletes the steps past it, lengthening adds rests. At most
     /// [`MAX_ROWS`] steps.
     SetEnd { track: usize, row: usize },
+    /// Sets `opts.bpm`. A value that isn't positive changes nothing.
+    SetBpm(f32),
+    /// Sets `opts.steps_per_beat` (any positive number). A value that isn't
+    /// positive changes nothing.
+    SetStepsPerBeat(f32),
+    /// Sets `opts.loop`.
+    SetLoop(bool),
 }
 
 /// A pattern being edited: the [`Pattern`] plus its undo history. Editor
@@ -615,6 +622,10 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 /// Applies an edit inside the open gesture.
 fn change(pattern: &mut Pattern, edit: Command) {
     match edit {
+        Command::SetBpm(_) | Command::SetStepsPerBeat(_) | Command::SetLoop(_) => {
+            // Options sit in `opts`, so the tracks keep their form.
+            return set_option(pattern, edit);
+        }
         Command::Set { track, row, step } => {
             let Some(cell) = pattern
                 .tracks
@@ -713,6 +724,17 @@ fn delete_step(pattern: &mut Pattern, track: usize, row: usize) -> bool {
         *last = Step::Rest;
     }
     *steps != before[..]
+}
+
+/// Applies an option command. Options never touch the tracks.
+fn set_option(pattern: &mut Pattern, option: Command) {
+    let positive = |v: f32| v > 0.0 && v.is_finite();
+    match option {
+        Command::SetBpm(bpm) if positive(bpm) => pattern.bpm = bpm,
+        Command::SetStepsPerBeat(spb) if positive(spb) => pattern.steps_per_beat = spb,
+        Command::SetLoop(looping) => pattern.looping = looping,
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -1327,6 +1349,74 @@ return {{
             track.steps.len()
         };
         assert_eq!((len("lead"), len("bass")), (6, 12));
+    }
+
+    #[test]
+    fn setting_the_options_writes_them_and_keeps_step_strings() {
+        let expected = STRINGS_FILE
+            .replace("bpm = 132", "bpm = 90.5")
+            .replace("steps_per_beat = 4", "steps_per_beat = 2.5")
+            .replace("loop = true", "loop = false");
+        let commands = [
+            Command::SetBpm(90.5),
+            Command::SetStepsPerBeat(2.5),
+            Command::SetLoop(false),
+        ];
+        assert_eq!(edit(STRINGS_FILE, &commands), expected);
+    }
+
+    #[test]
+    fn options_that_are_not_positive_or_unchanged_change_nothing() {
+        for c in [
+            Command::SetBpm(0.0),
+            Command::SetBpm(-3.0),
+            Command::SetBpm(f32::NAN),
+            Command::SetStepsPerBeat(0.0),
+            Command::SetBpm(132.0),
+            Command::SetLoop(true),
+        ] {
+            let doc = apply(Document::new(load(STRINGS_FILE).unwrap()), c);
+            assert_eq!(save(doc.pattern()), STRINGS_FILE, "{c:?}");
+            // Nothing changed, so nothing to undo.
+            assert_eq!(apply(doc.clone(), Command::Undo), doc);
+        }
+    }
+
+    #[test]
+    fn a_turn_of_the_bpm_encoder_is_one_undo() {
+        let commands = [
+            Command::Begin,
+            Command::SetBpm(133.0),
+            Command::SetBpm(140.0),
+            Command::End,
+        ];
+        let turned = edit(TOKENS_FILE, &commands);
+        assert!(turned.contains("bpm = 140,"));
+        let mut undone = commands.to_vec();
+        undone.push(Command::Undo);
+        assert_eq!(edit(TOKENS_FILE, &undone), TOKENS_FILE);
+    }
+
+    /// Engine acceptance: the options the editor sets are the ones the real
+    /// `pattern.compile` plays.
+    #[test]
+    fn set_options_compile_through_pattern_compile() {
+        let stubs = [
+            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
+            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+        ];
+        let text = edit(
+            STRINGS_FILE,
+            &[
+                Command::SetBpm(97.25),
+                Command::SetStepsPerBeat(3.5),
+                Command::SetLoop(false),
+            ],
+        );
+        let engine = compile_in_engine(&text, &stubs);
+        assert_eq!(engine.bpm, 97.25);
+        assert_eq!(engine.steps_per_beat, 3.5);
+        assert!(!engine.looping);
     }
 
     #[test]

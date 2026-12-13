@@ -2,6 +2,9 @@
 //! (ADR 0014): every pattern file under `patterns/` that links the old name
 //! through `require("patches.<old>")` is rewritten to the new name.
 
+use super::restricted_loader::is_patch_name;
+use std::path::Path;
+
 /// `text` with every `require` link to patch `old` pointed at `new`, or
 /// `None` when it has no such link (the file is then left untouched).
 pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> {
@@ -52,14 +55,25 @@ fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-use super::restricted_loader::is_patch_name;
-use std::path::Path;
-
 /// What a rename changed.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Renamed {
     /// The pattern files (stems) whose links were rewritten, sorted.
     pub patterns: Vec<String>,
+}
+
+impl Renamed {
+    /// The toast after renaming `old` to `new`: what changed, and a
+    /// warning that game code's own `require` calls weren't touched.
+    pub(crate) fn toast(&self, old: &str, new: &str) -> String {
+        let n = self.patterns.len();
+        let patterns = if n == 1 { "pattern" } else { "patterns" };
+        format!(
+            "renamed {old} to {new}\n\
+             {n} {patterns} updated\n\
+             fix require(\"patches.{old}\") in game code by hand"
+        )
+    }
 }
 
 /// Renames `patches/<old>.lua` to `patches/<new>.lua` under `project_dir`
@@ -271,5 +285,22 @@ mod tests {
         );
         assert_eq!(rewritten[1], None);
         assert_eq!(rewritten[2], None);
+    }
+
+    #[test]
+    fn the_toast_counts_the_patterns_and_warns_about_game_code() {
+        let two = Renamed {
+            patterns: vec!["intro".into(), "verse".into()],
+        };
+        assert_eq!(
+            two.toast("bass", "sub"),
+            "renamed bass to sub\n\
+             2 patterns updated\n\
+             fix require(\"patches.bass\") in game code by hand"
+        );
+        let one = Renamed {
+            patterns: vec!["verse".into()],
+        };
+        assert!(one.toast("bass", "sub").contains("\n1 pattern updated\n"));
     }
 }

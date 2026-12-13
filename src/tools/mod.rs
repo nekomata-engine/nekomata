@@ -50,9 +50,10 @@ pub(super) struct Toast {
 }
 
 impl Toast {
+    /// A multi-line message (`\n`) stays up longer, a line's worth each.
     pub fn new(message: String) -> Self {
         Self {
-            timer: TOAST_SECS,
+            timer: TOAST_SECS * message.lines().count().max(1) as f32,
             message,
         }
     }
@@ -225,22 +226,29 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
 
+        // While a tab takes typed text, its keys are its own: no tab
+        // shortcuts, and Escape cancels the typing instead of quitting.
+        let typing = state.active == Tool::Patches && state.patches.is_typing();
+        rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
+
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame.
-        if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
-            state.active = Tool::Jukebox;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
-            state.active = Tool::TilePicker;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
-            state.active = Tool::SaveInspector;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
-            state.active = Tool::ColorPalette;
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
-            state.active = Tool::Patches;
+        if !typing {
+            if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
+                state.active = Tool::Jukebox;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
+                state.active = Tool::TilePicker;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
+                state.active = Tool::SaveInspector;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
+                state.active = Tool::ColorPalette;
+            }
+            if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
+                state.active = Tool::Patches;
+            }
         }
 
         let tex = sprites.as_ref().and_then(|s| s.texture());
@@ -263,7 +271,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
             }
             Tool::Patches => {
-                if let Some(msg) = patches::handle_input(&rl, &mut state.patches, dt) {
+                if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -581,17 +589,27 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
     // smaller than the surrounding labels, which made the toast read as
     // a tooltip rather than a confirmation.
     let text_size = (crate::font::MONOGRAM_SIZE * 2) as f32;
-    let w = 420.0;
-    let h = 56.0;
+    // One line per `\n`; the panel grows to fit the widest line.
+    let line_h = text_size + 4.0;
+    let lines: Vec<&str> = message.lines().collect();
+    let widest = lines
+        .iter()
+        .map(|l| font.measure_text(l, text_size, 0.0).x)
+        .fold(0.0, f32::max);
+    let w = (widest + 28.0).max(420.0);
+    let h = (56.0 - line_h) + line_h * lines.len().max(1) as f32;
     let x = CANVAS_W - w - 20.0;
     let y = CANVAS_H - h - 20.0;
     d.gui_panel(Rectangle::new(x, y, w, h), "");
-    d.draw_text_ex(
-        font,
-        message,
-        Vector2::new(x + 14.0, y + (h - text_size) * 0.5),
-        text_size,
-        0.0,
-        theme::TEXT,
-    );
+    let top = y + (h - line_h * lines.len() as f32) * 0.5 + 2.0;
+    for (i, line) in lines.iter().enumerate() {
+        d.draw_text_ex(
+            font,
+            line,
+            Vector2::new(x + 14.0, top + line_h * i as f32),
+            text_size,
+            0.0,
+            theme::TEXT,
+        );
+    }
 }

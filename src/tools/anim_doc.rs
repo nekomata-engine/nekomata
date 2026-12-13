@@ -4,7 +4,7 @@
 //! one back into file text.
 
 use super::restricted_loader::{self, Data};
-use crate::anim::{Animation, AnimationFrame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode, Number};
 use std::fmt;
 
 /// An animation file's named animations, in file order.
@@ -97,11 +97,9 @@ fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
                 mode = Some(
                     match &value {
                         Data::Str(s) => Mode::from_name(s),
-                        _ => None,
+                        _ => Err(Mode::RULE),
                     }
-                    .ok_or_else(|| {
-                        ReadOnly(format!("`{name}.mode` must be \"loop\" or \"once\""))
-                    })?,
+                    .map_err(|rule| ReadOnly(format!("`{name}.mode` {rule}")))?,
                 );
             }
             Data::Str(k) if k == "frames" => frames = Some(frame_list(name, value)?),
@@ -156,16 +154,15 @@ fn frame(at: &str, value: Data) -> Result<AnimationFrame, ReadOnly> {
         };
         match k.as_str() {
             "spr" => {
-                spr = Some(integer(&value).ok_or_else(|| {
-                    ReadOnly(format!("`{at}.spr` must be an integer sprite index"))
-                })?);
+                spr = Some(
+                    AnimationFrame::spr_from(number(&value))
+                        .map_err(|rule| ReadOnly(format!("`{at}.spr` {rule}")))?,
+                );
             }
             "ms" => {
                 ms = Some(
-                    integer(&value)
-                        .and_then(|ms| u32::try_from(ms).ok())
-                        .filter(|&ms| ms >= 1)
-                        .ok_or_else(|| ReadOnly(format!("`{at}.ms` must be a positive integer")))?,
+                    AnimationFrame::ms_from(number(&value))
+                        .map_err(|rule| ReadOnly(format!("`{at}.ms` {rule}")))?,
                 );
             }
             "event" => {
@@ -184,11 +181,11 @@ fn frame(at: &str, value: Data) -> Result<AnimationFrame, ReadOnly> {
     })
 }
 
-/// A whole number, written with or without a fraction (`125` or `125.0`).
-fn integer(value: &Data) -> Option<i64> {
+/// `value` if it is a number.
+fn number(value: &Data) -> Option<Number> {
     match *value {
-        Data::Int(i) => Some(i),
-        Data::Num(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => Some(n as i64),
+        Data::Int(i) => Some(Number::Integer(i)),
+        Data::Num(n) => Some(Number::Float(n)),
         _ => None,
     }
 }

@@ -17,12 +17,37 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// The mode named `name` as an animation file writes it.
-    pub fn from_name(name: &str) -> Option<Mode> {
+    /// What a mode must be: the message for any value that isn't one,
+    /// after the caller says where the value sits.
+    pub const RULE: &'static str = "must be \"loop\" or \"once\"";
+
+    /// The mode named `name` as an animation file writes it, or
+    /// [`Mode::RULE`].
+    pub fn from_name(name: &str) -> Result<Mode, &'static str> {
         match name {
-            "loop" => Some(Mode::Loop),
-            "once" => Some(Mode::Once),
-            _ => None,
+            "loop" => Ok(Mode::Loop),
+            "once" => Ok(Mode::Once),
+            _ => Err(Self::RULE),
+        }
+    }
+}
+
+/// A number as Lua holds it. LuaJIT has no integer subtype, and a file
+/// may write a whole number as `125.0`, so both forms are read alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number {
+    Integer(i64),
+    Float(f64),
+}
+
+impl Number {
+    /// The number as an integer, if it is a whole number that converts
+    /// exactly.
+    fn whole(self) -> Option<i64> {
+        match self {
+            Number::Integer(i) => Some(i),
+            Number::Float(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => Some(n as i64),
+            Number::Float(_) => None,
         }
     }
 }
@@ -35,6 +60,26 @@ pub struct AnimationFrame {
     /// Always at least 1.
     pub ms: u32,
     pub event: Option<String>,
+}
+
+impl AnimationFrame {
+    /// A frame's `spr` from its value (`None` when it isn't a number), or
+    /// what `spr` must be, for the caller to prefix with where it sits.
+    pub fn spr_from(value: Option<Number>) -> Result<i64, &'static str> {
+        value
+            .and_then(Number::whole)
+            .ok_or("must be an integer sprite index")
+    }
+
+    /// A frame's `ms` from its value (`None` when it isn't a number), or
+    /// what `ms` must be, for the caller to prefix with where it sits.
+    pub fn ms_from(value: Option<Number>) -> Result<u32, &'static str> {
+        value
+            .and_then(Number::whole)
+            .and_then(|ms| u32::try_from(ms).ok())
+            .filter(|&ms| ms >= 1)
+            .ok_or("must be a positive integer")
+    }
 }
 
 /// A named animation's playable data (the name lives in the file that

@@ -3,7 +3,7 @@
 //! afresh, so a re-saved animation file takes effect at once.
 
 use super::{fallible, wrap};
-use crate::anim::{Animation, AnimationFrame, Mode};
+use crate::anim::{Animation, AnimationFrame, Mode, Number};
 use mlua::prelude::*;
 
 /// Builds the `anim` table: `anim.frame(a, t)` and
@@ -70,9 +70,9 @@ fn finite(t: f64, name: &str) -> Result<(), String> {
 fn animation_from_lua(a: &LuaTable) -> Result<Animation, String> {
     let mode = match a.raw_get::<LuaValue>("mode") {
         Ok(LuaValue::String(s)) => Mode::from_name(&s.to_string_lossy()),
-        _ => None,
+        _ => Err(Mode::RULE),
     }
-    .ok_or("mode must be \"loop\" or \"once\"")?;
+    .map_err(|rule| format!("mode {rule}"))?;
     let Ok(LuaValue::Table(list)) = a.raw_get::<LuaValue>("frames") else {
         return Err("frames must be a list of { spr, ms, event? }".into());
     };
@@ -81,12 +81,10 @@ fn animation_from_lua(a: &LuaTable) -> Result<Animation, String> {
         let Ok(LuaValue::Table(f)) = list.raw_get::<LuaValue>(i) else {
             return Err(format!("frames[{i}] must be a table {{ spr, ms, event? }}"));
         };
-        let spr = integer(&f, "spr")
-            .ok_or_else(|| format!("frames[{i}].spr must be an integer sprite index"))?;
-        let ms = integer(&f, "ms")
-            .and_then(|ms| u32::try_from(ms).ok())
-            .filter(|&ms| ms >= 1)
-            .ok_or_else(|| format!("frames[{i}].ms must be a positive integer"))?;
+        let spr = AnimationFrame::spr_from(number(&f, "spr"))
+            .map_err(|rule| format!("frames[{i}].spr {rule}"))?;
+        let ms = AnimationFrame::ms_from(number(&f, "ms"))
+            .map_err(|rule| format!("frames[{i}].ms {rule}"))?;
         let event = match f.raw_get::<LuaValue>("event") {
             Ok(LuaValue::Nil) => None,
             Ok(LuaValue::String(s)) => Some(s.to_string_lossy()),
@@ -97,12 +95,11 @@ fn animation_from_lua(a: &LuaTable) -> Result<Animation, String> {
     Ok(Animation { mode, frames })
 }
 
-/// `t[key]` as an integer, accepting a float with no fractional part
-/// (LuaJIT has no integer subtype).
-fn integer(t: &LuaTable, key: &str) -> Option<i64> {
+/// `t[key]` if it is a number.
+fn number(t: &LuaTable, key: &str) -> Option<Number> {
     match t.raw_get::<LuaValue>(key).ok()? {
-        LuaValue::Integer(i) => Some(i),
-        LuaValue::Number(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => Some(n as i64),
+        LuaValue::Integer(i) => Some(Number::Integer(i)),
+        LuaValue::Number(n) => Some(Number::Float(n)),
         _ => None,
     }
 }

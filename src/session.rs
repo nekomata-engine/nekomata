@@ -5337,6 +5337,31 @@ mod tests {
         assert_eq!(reloads, 0, "a fresh VM has not reloaded yet");
     }
 
+    /// The animation example loads its animation file and plays it: idle
+    /// with no input, and a bonk that reports its event and then ends.
+    #[cfg(not(luajit))]
+    #[test]
+    fn the_animation_example_plays_its_animation_file() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/animation/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let (name, spr, bonk_events, done): (String, i64, String, bool) = game
+            .lua
+            .load(
+                "_update(1 / 60)
+                 local name, spr = State.cat.name, State.cat:spr()
+                 State.cat:play('bonk')
+                 local events = table.concat(State.cat:update(1), ',')
+                 return name, spr, events, State.cat:done()",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((name.as_str(), spr), ("idle", 1));
+        assert_eq!((bonk_events.as_str(), done), ("bonk", true));
+    }
+
     #[test]
     fn build_game_records_script_errors_instead_of_failing() {
         let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);
@@ -5961,6 +5986,54 @@ mod tests {
 
             assert_eq!(dev.reload(), ScriptReload::Reloaded);
             assert_eq!(dev.eval::<(i32, i32)>("return State.score, Inits"), (2, 1));
+        }
+
+        const ANIM_MAIN: &str = r#"
+            local Anims = require("animations.hero")
+            function _init()
+              State = { anim = anim.player(Anims) }
+              State.anim:play("walk")
+            end
+            function _update() State.anim:update(0.1) end
+        "#;
+
+        /// A 200 ms `walk` of sprites `a` then `b`, 100 ms each.
+        fn hero(a: i32, b: i32) -> String {
+            format!(
+                "return {{ walk = {{ mode = \"loop\", frames = {{ \
+                 {{ spr = {a}, ms = 100 }}, {{ spr = {b}, ms = 100 }} }} }} }}"
+            )
+        }
+
+        #[test]
+        fn an_animation_player_in_state_keeps_its_clock_across_a_reload() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
+
+            dev.save("main.lua", &format!("{ANIM_MAIN}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 1);
+        }
+
+        #[test]
+        fn a_re_saved_animation_file_changes_the_playing_sprite_without_a_reset() {
+            let mut dev = Dev::start(&[
+                ("main.lua", ANIM_MAIN),
+                ("animations/hero.lua", &hero(1, 2)),
+            ]);
+            dev.update();
+
+            dev.save("animations/hero.lua", &hero(7, 8));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 8);
         }
 
         #[test]

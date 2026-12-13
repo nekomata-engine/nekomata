@@ -8,7 +8,8 @@
 --
 -- The top line shows which VM is running (_VERSION is "Lua 5.1" on
 -- LuaJIT). The swarm below is plain Lua maths, the kind of loop LuaJIT
--- speeds up; Up/Down change its size, and the frame time is printed.
+-- speeds up; Up/Down change its size, and the frame time is drawn on
+-- screen under the VM line.
 --
 -- Run it with `just example luajit` (builds nekomata-jit first).
 

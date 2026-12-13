@@ -5339,7 +5339,6 @@ mod tests {
 
     /// The animation example loads its animation file and plays it: idle
     /// with no input, and a bonk that reports its event and then ends.
-    #[cfg(not(luajit))]
     #[test]
     fn the_animation_example_plays_its_animation_file() {
         let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(

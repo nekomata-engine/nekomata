@@ -1055,7 +1055,10 @@ return {
 
     /// The bridge between the editor and the game: the file's text run in
     /// Lua and played through `anim` shows the same sprites and fires the
-    /// same events as the document's preview, at sampled times.
+    /// same events as the document's preview, at sampled times. Runs on
+    /// both Lua VMs: `Lua::new()` is the VM this build links, and
+    /// `setup_api_lua55` only shapes the standard library as for a `lua55`
+    /// game.
     #[test]
     fn the_document_plays_exactly_as_anim_plays_the_same_text_in_lua() {
         use mlua::{Function, Lua, Table};

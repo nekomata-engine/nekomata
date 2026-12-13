@@ -398,6 +398,11 @@ util.circ_rect_overlap(c, r)
 
 anim.frame(a, t)        -- sprite index showing at t seconds
 anim.events(a, t0, t1)  -- animation events whose frames start in [t0, t1)
+p = anim.player(set)    -- animation player over a table of animations by name
+p:play(name, restart?)  -- no-op if already playing, unless restart
+p:update(dt)            -- advance by dt * p.speed; returns events crossed
+p:spr()                 -- sprite index showing now
+p:done()                -- true once a "once" animation has ended
 ```
 
 ### Compound assignment operators
@@ -1449,6 +1454,72 @@ Drive `t` with your own clock summed from `dt` (`State.t += dt`), not
 `neko.elapsed`: `neko.elapsed` is wall-clock time, so animations driven by it
 keep running through slow-mo, hitstop and the pause menu. A game module named
 `anim` (`local anim = require("anim")`) shadows the engine table in that file.
+
+#### Animation files and the animation player
+
+An **animation file** is a module under the project's `animations/` folder
+holding one character's or object's animations by name. It is plain data
+(the animation editor writes it), and `nekomata export` bundles it like any
+other module:
+
+```lua
+-- animations/hero.lua
+return {
+  idle = { mode = "loop", frames = { { spr = 1, ms = 500 }, { spr = 2, ms = 500 } } },
+  walk = {
+    mode = "loop",
+    frames = {
+      { spr = 3, ms = 125, event = "step" },
+      { spr = 4, ms = 125 },
+    },
+  },
+}
+```
+
+A character plays it through an **animation player**, which keeps its own
+clock:
+
+```lua
+local Anims = require("animations.hero")
+
+function _init()
+  State = { anim = anim.player(Anims), x = 60 }
+end
+
+function _update(dt)
+  State.anim:play(moving and "walk" or "idle") -- no-op if already playing
+  for _, e in ipairs(State.anim:update(dt)) do
+    if e == "step" then sfx.play("step") end
+  end
+end
+
+function _draw()
+  gfx.spr(State.anim:spr(), State.x, 60)
+end
+```
+
+- `anim.player(set)` — a player over `set`, a table of animations by name.
+  Nothing plays until the first `play`; until then `spr()` is `nil`.
+- `p:play(name, restart?)` — plays `name`. Playing the animation already
+  playing does nothing unless `restart` is true, so calling it every frame is
+  fine. A new name or a restart starts from the first frame, and the next
+  `update` reports that frame's event. An unknown name raises an error listing
+  the names `set` has.
+- `p:update(dt)` — advances the clock by `dt * p.speed` and returns the list of
+  animation events crossed. Each event is reported once per pass, even when its
+  frame is shorter than a game frame, and switching animations never reports
+  events from the one you left.
+- `p:spr()` — the sprite index showing now.
+- `p:done()` — true once a `once` animation has reached its end (it holds its
+  last frame). Always false for a `loop`.
+- `p.speed` — clock multiplier, default 1. Set it from the character's velocity
+  to speed a walk cycle up, or to 0 to freeze it.
+
+Pass the game's `dt`, not `neko.elapsed` (wall-clock time), so slow-mo, hitstop
+and the pause menu slow or stop animations too. Keep the player in `State`: it
+stores only its set, the animation name, `t` and `speed`, and looks the
+animation up by name on every call, so it survives live reload, and a re-saved
+animation file changes what it shows without F5.
 
 ### `neko`
 

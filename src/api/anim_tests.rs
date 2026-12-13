@@ -185,3 +185,162 @@ fn a_malformed_animation_or_time_raises_an_error_naming_the_problem() {
       fails(function() anim.frame(WALK) end, "anim.frame")
     "#);
 }
+
+// The animation player (runtime/anim.lua): a clock advanced by the
+// game's `dt`, looking its animation up by name on every call.
+
+/// `SET` holds `WALK`, a `once` animation `hit` (50 + 50 ms, events on
+/// both frames) and `idle`, a single 1 s frame.
+const SET: &str = r#"
+  local SET = {
+    walk = WALK,
+    hit = { mode = "once", frames = { { spr = 20, ms = 50, event = "swing" }, { spr = 21, ms = 50, event = "hit" } } },
+    idle = { mode = "loop", frames = { { spr = 1, ms = 1000 } } },
+  }
+"#;
+
+fn run_player(body: &str) {
+    run(&format!("{SET}\n{body}"));
+}
+
+#[test]
+fn a_player_shows_the_frame_its_clock_has_reached() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("walk")
+      eq(p:spr(), 10, "starts on the first frame")
+      p:update(0.2)
+      eq(p:spr(), 11, "0.2 s in")
+      p:update(0.2)
+      eq(p:spr(), 12, "0.4 s in")
+      p:update(0.2)
+      eq(p:spr(), 10, "wrapped to 0.1 s into the next cycle")
+    "#,
+    );
+}
+
+#[test]
+fn playing_the_current_animation_again_keeps_its_clock() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("walk")
+      p:update(0.2)
+      p:play("walk")
+      eq(p:spr(), 11, "still 0.2 s in")
+      eq(list(p:update(0.2)), "land", "and the clock carries on")
+    "#,
+    );
+}
+
+#[test]
+fn a_restart_starts_the_animation_over_and_reports_its_first_event() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("walk")
+      eq(list(p:update(0.2)), "step", "the first update reports the first frame's event")
+      p:play("walk", true)
+      eq(p:spr(), 10, "back on the first frame")
+      eq(list(p:update(0.01)), "step", "the first event again")
+    "#,
+    );
+}
+
+#[test]
+fn switching_animations_reports_only_the_new_animations_events() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("walk")
+      p:update(0.3)
+      p:play("hit")
+      eq(list(p:update(0.08)), "swing,hit", "hit from its start, nothing from walk")
+    "#,
+    );
+}
+
+#[test]
+fn update_returns_each_event_once_across_many_small_steps() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("walk")
+      local got = {}
+      for _ = 1, 59 do
+        for _, e in ipairs(p:update(1 / 60)) do got[#got + 1] = e end
+      end
+      eq(list(got), "step,land,step,land", "just under a second at 60 fps")
+    "#,
+    );
+}
+
+#[test]
+fn speed_scales_how_far_an_update_advances() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      eq(p.speed, 1, "speed defaults to 1")
+      p:play("walk")
+      p.speed = 0.5
+      p:update(0.4)
+      eq(p:spr(), 11, "half speed: 0.2 s in")
+      p.speed = 0
+      eq(list(p:update(10)), "", "speed 0 holds, as in hitstop")
+      eq(p:spr(), 11, "still 0.2 s in")
+      p.speed = 2
+      p:update(0.1)
+      eq(p:spr(), 12, "double speed: 0.4 s in")
+    "#,
+    );
+}
+
+#[test]
+fn done_is_true_only_once_a_once_animation_reaches_its_end() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      eq(p:done(), false, "nothing playing")
+      p:play("hit")
+      eq(p:done(), false, "at its start")
+      p:update(0.099)
+      eq(p:done(), false, "just before its end")
+      p:update(0.001)
+      eq(p:done(), true, "at its end")
+      p:update(5)
+      eq(p:done(), true, "long after")
+      eq(p:spr(), 21, "holding its last frame")
+      p:play("hit", true)
+      eq(p:done(), false, "restarted")
+      p:play("walk")
+      p:update(100)
+      eq(p:done(), false, "a loop is never done")
+    "#,
+    );
+}
+
+#[test]
+fn a_player_before_its_first_play_shows_nothing() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      eq(p:spr(), nil, "no sprite")
+      eq(list(p:update(1)), "", "no events")
+    "#,
+    );
+}
+
+#[test]
+fn playing_an_unknown_animation_raises_an_error_listing_the_known_ones() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      local ok, err = pcall(p.play, p, "wlak")
+      assert(not ok, "expected an error")
+      err = tostring(err)
+      assert(err:find('"wlak"', 1, true), err)
+      assert(err:find("hit, idle, walk", 1, true), err)
+    "#,
+    );
+}

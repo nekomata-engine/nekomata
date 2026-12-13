@@ -60,6 +60,13 @@ enum Tool {
     Patterns,
 }
 
+impl Tool {
+    /// Whether the tab plays sound, so the header shows the master volume.
+    fn plays_audio(self) -> bool {
+        matches!(self, Tool::Jukebox | Tool::Patches | Tool::Patterns)
+    }
+}
+
 pub(super) struct Toast {
     pub timer: f32,
     pub message: String,
@@ -288,7 +295,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
 
-        state.master_volume.update(&rl, audio);
+        if state.active.plays_audio() {
+            state.master_volume.update(&rl, audio);
+        }
 
         let tex = sprites.texture();
         match state.active {
@@ -360,7 +369,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     }
                 }
 
-                state.master_volume.draw(&mut d_rt, &font);
+                if state.active.plays_audio() {
+                    state.master_volume.draw(&mut d_rt, &font);
+                }
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(

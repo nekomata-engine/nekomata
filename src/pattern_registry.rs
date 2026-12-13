@@ -22,9 +22,10 @@ struct TrackPlayback {
     /// The pitch the track last played in this playback; rests keep it. A
     /// sliding note glides from here (ADR 0016).
     prev_pitch: Option<f32>,
-    /// A sliding tie has sent `voice` gliding to the next note, which then
-    /// continues it instead of retriggering.
-    legato: bool,
+    /// A sliding tie has sent `voice` gliding to this pitch. The next note
+    /// continues the voice if it is that pitch; any other (a step skipped
+    /// on a long frame) retriggers.
+    legato_to: Option<f32>,
 }
 
 /// A legato glide posted to a held voice by a sliding tie.
@@ -201,7 +202,7 @@ fn play_step(
 ) {
     match pattern.track_step(track, step_idx) {
         Some(Step::Pitch(freq, params)) => {
-            if state.legato
+            if state.legato_to == Some(freq)
                 && let Some(voice) = state.voice
             {
                 // A sliding tie already glided the held voice here.
@@ -226,12 +227,12 @@ fn play_step(
                 state.voice = Some(voice);
                 out.note_ons.push((owner, note_on, voice));
             }
-            state.legato = false;
+            state.legato_to = None;
             state.prev_pitch = Some(freq);
         }
         Some(Step::Tie { slide }) => {
             if slide
-                && !state.legato
+                && state.legato_to.is_none()
                 && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, step_idx))
             {
                 out.glides.push((
@@ -242,14 +243,14 @@ fn play_step(
                         glide_ms: pattern.step_duration_seconds() * 1000.0,
                     },
                 ));
-                state.legato = true;
+                state.legato_to = Some(to);
             }
         }
         Some(Step::Rest) | None => {
             if let Some(voice) = state.voice.take() {
                 out.note_offs.push((owner, voice));
             }
-            state.legato = false;
+            state.legato_to = None;
         }
     }
 }
@@ -746,6 +747,25 @@ mod tests {
                 landing.note_ons.is_empty() && landing.note_offs.is_empty(),
                 "E4 continues the held voice: {landing:?}"
             );
+            reset_registry();
+        }
+
+        #[test]
+        fn a_note_other_than_the_glide_target_retriggers_after_a_skipped_step() {
+            // A long frame skips the landing E4 and lands on G4: G4 isn't
+            // where the held voice glided, so it must start its own voice.
+            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            reset_registry();
+            let h = play(
+                vec![note("C4"), slide_tie(), note("E4"), note("G4")],
+                sustaining(),
+                false,
+            );
+            let _ = advance(0.1);
+            assert_eq!(advance(1.0).glides.len(), 1);
+            let skipped = advance(2.0);
+            assert_eq!(glide_of(&skipped, h), None);
+            assert_eq!(skipped.note_offs.len(), 1, "the held voice is released");
             reset_registry();
         }
 

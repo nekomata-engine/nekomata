@@ -197,12 +197,6 @@ impl PatchDoc {
         }
     }
 
-    /// Whether the patch's shape uses `field`: `sustain` and `release` are
-    /// ADSR only (and only saved for ADSR).
-    pub(crate) fn uses(&self, field: Field) -> bool {
-        self.shape == ModShape::Adsr || !matches!(field, Field::Sustain | Field::Release)
-    }
-
     /// Sets a field, kept in its limits and at its scale's resolution.
     pub(crate) fn set(&mut self, field: Field, value: f32) {
         let (lo, hi) = field.limits();
@@ -922,17 +916,6 @@ return {
         assert_eq!(Field::Volume.parse("loud"), None);
         assert_eq!(Field::Attack.parse("C4"), None);
         assert_eq!(Field::Attack.parse("inf"), None);
-    }
-
-    #[test]
-    fn sustain_and_release_are_used_by_adsr_only() {
-        let ahd = load(AHD_FILE).unwrap();
-        let adsr = load(ADSR_HOLD_FILE).unwrap();
-        for field in [Field::Sustain, Field::Release] {
-            assert!(!ahd.uses(field) && adsr.uses(field), "{field:?}");
-        }
-        assert!(ahd.uses(Field::Hold) && adsr.uses(Field::Hold));
-        assert!(ahd.uses(Field::SlideMs));
     }
 
     #[test]

@@ -1,16 +1,22 @@
 //! Patches tab: lists the project's patch files (`patches/*.lua`), opens
-//! the selected one as a [`Document`] and edits it with the shared encoder
-//! widget, one encoder per field in a plain row, plus waveform buttons and
-//! an AHD / ADSR / DRUM toggle. Input becomes document [`Command`]s; each
-//! finished change is saved to the file and played. Space plays the patch.
-//! A file that isn't plain patch data opens read-only with its reason. F2
+//! the selected one as a [`Document`] and edits it in layout B: one
+//! display-only screen (wave, envelope, pitch curve and the live output
+//! trace, each in its field's colour) over four encoders whose fields the
+//! current [`Bank`] picks ([`patch_banks`]), and a bottom strip with the
+//! bank buttons, waveform icons and the AHD / ADSR / DRUM toggle. Tab
+//! cycles banks, F1–F4 select an encoder, the arrows turn it. Input becomes
+//! document [`Command`]s; each finished change is saved to the file and
+//! played. Space plays the patch; PageUp / PageDown pick the file.
+//! A file that isn't plain patch data opens read-only with its reason. Ctrl+R
 //! renames the selected patch file and rewrites the pattern files that
 //! link it ([`patch_rename`]).
 
 use super::audition;
-use super::encoder::{self, Action, Encoders, Entry, TextEntry};
+use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
+use super::patch_banks::{self, Bank, Element, Selection};
 use super::patch_doc::{self, Command, Document, Field, PatchDoc, ReadOnly};
 use super::patch_rename;
+use super::scope;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
@@ -29,13 +35,49 @@ const WHEEL_PLAY_SECS: f32 = 0.25;
 /// How long a sustained voice played after an edit holds before release.
 const AUTO_RELEASE_SECS: f32 = 0.4;
 
-/// The editing area right of the file list, and the encoder row in it.
+/// How long a turned field's name and value stay on the screen.
+const VALUE_SECS: f32 = 1.0;
+
+/// The editing area right of the file list: the screen, the encoders
+/// under it and the bottom strip.
 const EDIT_X: f32 = 430.0;
+const EDIT_W: f32 = 810.0;
 const ROW_Y: f32 = PANEL_Y + 70.0;
-const KNOB_RADIUS: f32 = 30.0;
-const KNOB_PITCH: f32 = 80.0;
-const KNOB_Y: f32 = ROW_Y + 100.0;
-const BUTTON_Y: f32 = KNOB_Y + 110.0;
+const SCREEN: Rectangle = Rectangle {
+    x: EDIT_X,
+    y: ROW_Y + 34.0,
+    width: EDIT_W,
+    height: 290.0,
+};
+const WAVE_BOX: Rectangle = Rectangle {
+    x: SCREEN.x + 16.0,
+    y: SCREEN.y + 40.0,
+    width: 240.0,
+    height: 90.0,
+};
+const PITCH_BOX: Rectangle = Rectangle {
+    x: WAVE_BOX.x,
+    y: WAVE_BOX.y + WAVE_BOX.height + 16.0,
+    width: WAVE_BOX.width,
+    height: 70.0,
+};
+const ENV_BOX: Rectangle = Rectangle {
+    x: WAVE_BOX.x + WAVE_BOX.width + 24.0,
+    y: WAVE_BOX.y,
+    width: SCREEN.x + SCREEN.width - 16.0 - (WAVE_BOX.x + WAVE_BOX.width + 24.0),
+    height: PITCH_BOX.y + PITCH_BOX.height - WAVE_BOX.y,
+};
+const TRACE_BOX: Rectangle = Rectangle {
+    x: WAVE_BOX.x,
+    y: PITCH_BOX.y + PITCH_BOX.height + 14.0,
+    width: SCREEN.width - 32.0,
+    height: SCREEN.y + SCREEN.height - 12.0 - (PITCH_BOX.y + PITCH_BOX.height + 14.0),
+};
+const KNOB_RADIUS: f32 = 34.0;
+const KNOB_PITCH: f32 = 160.0;
+const KNOB_Y: f32 = SCREEN.y + SCREEN.height + 58.0;
+const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 42.0;
+const STRIP_H: f32 = 36.0;
 
 /// The selected patch file as last read from disk.
 struct Opened {
@@ -59,8 +101,13 @@ pub(super) struct State {
     can_play: bool,
     rescan_timer: f32,
     encoders: Encoders<Field>,
-    /// The encoder last pressed, drawn with a ring.
-    selected: Option<Field>,
+    /// The bank showing and the selected encoder (drawn with a ring).
+    banks: Selection,
+    /// The field last turned and how long its value stays on the screen.
+    shown: Option<(Field, f32)>,
+    /// Whether an arrow-key turn (one gesture while arrows are held) is
+    /// open.
+    arrow_turning: bool,
     /// The open text box, if a double-click opened one.
     entry: Option<TextEntry<Field>>,
     /// The patch when the current drag began, to tell if it changed.
@@ -73,7 +120,7 @@ pub(super) struct State {
     toast: Option<String>,
     /// Counts down to releasing a sustained voice an edit played.
     auto_release: Option<f32>,
-    /// The new name being typed after F2, while a rename is in progress.
+    /// The new name being typed after Ctrl+R, while a rename is in progress.
     renaming: Option<String>,
 }
 
@@ -94,7 +141,9 @@ impl State {
             can_play,
             rescan_timer: RESCAN_SECS,
             encoders: Encoders::new(),
-            selected: None,
+            banks: Selection::new(),
+            shown: None,
+            arrow_turning: false,
             entry: None,
             pressed: None,
             wheel_play: None,
@@ -189,6 +238,8 @@ impl State {
         self.entry = None;
         self.pressed = None;
         self.wheel_play = None;
+        self.arrow_turning = false;
+        self.shown = None;
     }
 
     fn rescan(&mut self) {
@@ -230,14 +281,14 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     let typing = state.entry.is_some();
     let n = state.names.len() as i32;
     if n > 0 && !typing && state.encoders.dragging().is_none() {
-        if rl.is_key_pressed(KeyboardKey::KEY_UP) || rl.is_key_pressed(KeyboardKey::KEY_W) {
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
             state.active = if state.active <= 0 {
                 n - 1
             } else {
                 state.active - 1
             };
         }
-        if rl.is_key_pressed(KeyboardKey::KEY_DOWN) || rl.is_key_pressed(KeyboardKey::KEY_S) {
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
             state.active = if state.active < 0 || state.active >= n - 1 {
                 0
             } else {
@@ -271,7 +322,10 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     {
         return Some(msg);
     }
-    if !typing && rl.is_key_pressed(KeyboardKey::KEY_F2) {
+    // Ctrl+R, not F2: F1–F4 select encoders.
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    if !typing && ctrl && rl.is_key_pressed(KeyboardKey::KEY_R) {
         return match state.selected_name() {
             Some(name) => {
                 state.renaming = Some(name.to_string());
@@ -332,26 +386,44 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     }
 }
 
-/// Encoders and editing keys: turns the encoder actions into document
-/// commands, saves and plays.
+/// Encoders and editing keys: turns the encoder actions and the bank,
+/// F1–F4 and arrow keys into document commands, saves and plays.
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let Some(patch) = state.doc().map(|d| *d.patch()) else {
         return;
     };
+    let shape = patch.shape;
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    let shift =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
         state.run_and_play(Command::Undo);
     }
+    if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
+        state.banks.next_bank(shape);
+    }
+    let f_keys = [
+        KeyboardKey::KEY_F1,
+        KeyboardKey::KEY_F2,
+        KeyboardKey::KEY_F3,
+        KeyboardKey::KEY_F4,
+    ];
+    for (slot, key) in f_keys.into_iter().enumerate() {
+        if rl.is_key_pressed(key) {
+            state.banks.select(slot, shape);
+        }
+    }
+    arrow_input(rl, state, shape, shift);
 
-    let knobs: Vec<(Field, Vector2)> = knob_layout()
-        .into_iter()
-        .filter(|(f, _)| patch.uses(*f) || state.encoders.dragging() == Some(*f))
-        .collect();
+    let fields = state.banks.bank(shape).fields(shape);
+    let knobs: Vec<(Field, Vector2)> = knob_layout(fields);
     for (field, action) in state.encoders.update(rl, &knobs, KNOB_RADIUS) {
+        if let Some(slot) = fields.iter().position(|f| *f == field) {
+            state.banks.select(slot, shape);
+        }
         match action {
             Action::Begin => {
-                state.selected = Some(field);
                 state.pressed = state.doc().map(|d| *d.patch());
                 state.run(Command::Begin);
             }
@@ -363,8 +435,8 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
                     fine,
                     snap,
                 };
+                state.shown = Some((field, VALUE_SECS));
                 if state.run(turn) && !dragging {
-                    state.selected = Some(field);
                     state.wheel_play = Some(WHEEL_PLAY_SECS);
                 }
             }
@@ -376,11 +448,10 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
                 }
             }
             Action::Reset => {
-                state.selected = Some(field);
+                state.shown = Some((field, VALUE_SECS));
                 state.run_and_play(Command::Set(field, field.default_value()));
             }
             Action::Type => {
-                state.selected = Some(field);
                 state.entry = Some(TextEntry::new(
                     field,
                     &patch_doc::format_number(patch.get(field)),
@@ -398,18 +469,74 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
             }
         }
     }
+    if let Some(field) = state.encoders.dragging() {
+        state.shown = Some((field, VALUE_SECS));
+    } else if let Some((_, t)) = &mut state.shown {
+        *t -= dt;
+        if *t <= 0.0 {
+            state.shown = None;
+        }
+    }
 }
 
-/// Each encoder's field and centre, in file order.
-fn knob_layout() -> Vec<(Field, Vector2)> {
-    Field::ALL
-        .into_iter()
+/// The arrows turn the selected encoder: Up / Down by a wheel tick,
+/// Left / Right by a fine one, Shift snapping. Holding arrows is one
+/// gesture (one undo step); the patch plays when they are let go.
+fn arrow_input(rl: &RaylibHandle, state: &mut State, shape: ModShape, snap: bool) {
+    const ARROWS: [(KeyboardKey, f32, bool); 4] = [
+        (KeyboardKey::KEY_UP, 1.0, false),
+        (KeyboardKey::KEY_DOWN, -1.0, false),
+        (KeyboardKey::KEY_RIGHT, 1.0, true),
+        (KeyboardKey::KEY_LEFT, -1.0, true),
+    ];
+    if state.encoders.dragging().is_some() {
+        return;
+    }
+    let Some(field) = state.banks.field(shape) else {
+        return;
+    };
+    for (key, ticks, fine) in ARROWS {
+        if !(rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key)) {
+            continue;
+        }
+        if !state.arrow_turning {
+            state.arrow_turning = true;
+            state.wheel_play = None;
+            state.pressed = state.doc().map(|d| *d.patch());
+            state.run(Command::Begin);
+        }
+        state.run(Command::Turn {
+            field,
+            travel: geometry::wheel_travel(ticks),
+            fine,
+            snap,
+        });
+        state.shown = Some((field, VALUE_SECS));
+    }
+    let held = ARROWS.iter().any(|(key, _, _)| rl.is_key_down(*key));
+    if state.arrow_turning && !held {
+        state.arrow_turning = false;
+        state.run(Command::End);
+        let changed = state.pressed.take() != state.doc().map(|d| *d.patch());
+        if changed && let Some(msg) = play_change(state) {
+            state.toast = Some(msg);
+        }
+    }
+}
+
+/// Each encoder's field and centre, left to right, for the showing bank.
+fn knob_layout(fields: &[Field]) -> Vec<(Field, Vector2)> {
+    fields
+        .iter()
         .enumerate()
-        .map(|(i, f)| {
-            let x = EDIT_X + KNOB_RADIUS + 10.0 + i as f32 * KNOB_PITCH;
-            (f, Vector2::new(x, KNOB_Y))
-        })
+        .map(|(i, f)| (*f, knob_center(i)))
         .collect()
+}
+
+/// The centre of encoder `slot` (0 to 3).
+fn knob_center(slot: usize) -> Vector2 {
+    let mid = EDIT_X + EDIT_W / 2.0;
+    Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
 }
 
 /// Plays the opened patch; a sustained (ADSR) voice is held until Space
@@ -525,55 +652,65 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.entry.is_some() {
         "type a value   enter: set   esc: cancel"
     } else if state.can_play {
-        "drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   ctrl+z: undo   space: play   F2: rename"
+        "tab: bank  F1-F4: encoder  arrows: turn  space: play  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename"
     } else {
-        "drag/wheel: turn (ctrl fine, shift snap)   double-click: type   right-click: reset   F2: rename   (no audio)"
+        "tab: bank  F1-F4: encoder  arrows: turn  ctrl+z: undo  pgup/pgdn: patch  ctrl+r: rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
 }
 
-/// The encoder row, the waveform buttons, the shape toggle, Undo and
-/// Revert, and an open text box.
+/// The screen, the four encoders, the bottom strip (banks, waveforms,
+/// shape), Undo and Revert, and an open text box.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
-    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let patch = *doc.patch();
-    let centered = |d: &mut RaylibDrawHandle, s: &str, cx: f32, y: f32, color: Color| {
-        let w = font.measure_text(s, SMALL, 0.0).x;
-        d.draw_text_ex(font, s, Vector2::new(cx - w / 2.0, y), SMALL, 0.0, color);
-    };
+    let shape = patch.shape;
+    let bank = state.banks.bank(shape);
+    let shown = state.shown.map(|(f, _)| f);
+    draw_screen(d, font, &patch, bank.element(), shown);
 
-    for (field, c) in knob_layout() {
-        let used = patch.uses(field);
-        let scale = field.scale();
-        encoder::draw(
-            d,
-            c,
-            KNOB_RADIUS,
-            scale.to_n(patch.get(field)),
-            theme::field_color(field),
-            used,
-            state.selected == Some(field),
-        );
-        let label_color = if used {
-            theme::field_color(field)
-        } else {
-            theme::TEXT_MUTED
-        };
-        centered(d, field.key(), c.x, c.y - KNOB_RADIUS - 28.0, label_color);
-        if used {
-            centered(
+    // Four encoders, coloured, unlabelled; a slot the bank leaves empty
+    // (ENV 2 has two fields) is drawn blank.
+    let fields = bank.fields(shape);
+    let selected = state.banks.slot(shape);
+    for slot in 0..4 {
+        let c = knob_center(slot);
+        match fields.get(slot) {
+            Some(&field) => encoder::draw(
                 d,
-                &field.format(patch.get(field)),
-                c.x,
-                c.y + KNOB_RADIUS + 6.0,
-                theme::TEXT_DIM,
-            );
+                c,
+                KNOB_RADIUS,
+                field.scale().to_n(patch.get(field)),
+                theme::field_color(field),
+                true,
+                slot == selected,
+            ),
+            None => encoder::draw(d, c, KNOB_RADIUS, 0.0, theme::BORDER, false, false),
+        }
+    }
+
+    // Bottom strip: bank buttons in fixed slots (ENV 2 only for ADSR).
+    let mut x = EDIT_X;
+    for (slot, b) in [Bank::Osc, Bank::Env, Bank::Env2, Bank::Pitch]
+        .into_iter()
+        .enumerate()
+    {
+        let r = Rectangle::new(EDIT_X + slot as f32 * 78.0, STRIP_Y, 74.0, STRIP_H);
+        x = r.x + r.width;
+        if !patch_banks::banks(shape).contains(&b) {
+            continue;
+        }
+        let mut on = b == bank;
+        d.gui_toggle(r, b.label(), &mut on);
+        if on && b != bank {
+            state.banks.show(b);
         }
     }
 
     // Waveforms: one toggle per wave, each showing one cycle.
+    let wave_x = x + 18.0;
     for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
-        let r = Rectangle::new(EDIT_X + i as f32 * 76.0, BUTTON_Y, 68.0, 44.0);
+        let r = Rectangle::new(wave_x + i as f32 * 56.0, STRIP_Y, 52.0, STRIP_H);
+        x = r.x + r.width;
         let mut on = patch.wave == wave;
         d.gui_toggle(r, "", &mut on);
         if on && patch.wave != wave {
@@ -589,10 +726,10 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
 
     // Envelope shape, in ModShape::LUA_CONSTS order (AHD, ADSR, DRUM).
     let shapes: Vec<ModShape> = ModShape::LUA_CONSTS.iter().map(|(_, _, s)| *s).collect();
-    let mut active = shapes.iter().position(|s| *s == patch.shape).unwrap_or(0) as i32;
+    let mut active = shapes.iter().position(|s| *s == shape).unwrap_or(0) as i32;
     let before = active;
     d.gui_toggle_group(
-        Rectangle::new(EDIT_X + 400.0, BUTTON_Y, 100.0, 44.0),
+        Rectangle::new(x + 18.0, STRIP_Y, 62.0, STRIP_H),
         "AHD;ADSR;DRUM",
         &mut active,
     );
@@ -602,11 +739,15 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         state.pending.push(Command::SetShape(shape));
     }
 
-    let undo_y = BUTTON_Y + 70.0;
+    // Undo and Revert, top right beside the patch name.
+    let right = EDIT_X + EDIT_W;
     if !doc.can_undo() {
         d.gui_disable();
     }
-    if d.gui_button(Rectangle::new(EDIT_X, undo_y, 150.0, 36.0), "Undo") {
+    if d.gui_button(
+        Rectangle::new(right - 330.0, ROW_Y - 6.0, 110.0, 32.0),
+        "Undo",
+    ) {
         state.pending.push(Command::Undo);
     }
     d.gui_enable();
@@ -614,7 +755,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         d.gui_disable();
     }
     if d.gui_button(
-        Rectangle::new(EDIT_X + 160.0, undo_y, 220.0, 36.0),
+        Rectangle::new(right - 210.0, ROW_Y - 6.0, 210.0, 32.0),
         "Revert to saved",
     ) {
         state.pending.push(Command::Revert);
@@ -622,11 +763,11 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     d.gui_enable();
 
     if let Some(entry) = &mut state.entry {
-        let c = knob_layout()
-            .into_iter()
-            .find(|(f, _)| *f == entry.key)
-            .map_or(Vector2::new(EDIT_X, KNOB_Y), |(_, c)| c);
-        let bounds = Rectangle::new(c.x - 38.0, c.y + KNOB_RADIUS + 2.0, 76.0, 30.0);
+        let c = fields
+            .iter()
+            .position(|f| *f == entry.key)
+            .map_or(knob_center(0), knob_center);
+        let bounds = Rectangle::new(c.x - 44.0, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
         match entry.draw(d, bounds) {
             None => {}
             Some(Entry::Cancel) => state.entry = None,
@@ -643,6 +784,160 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
             }
         }
     }
+}
+
+/// The display-only screen: the wave, the envelope, the pitch curve and
+/// the live output trace, each in its field's colour. `outlined` is the
+/// drawing the showing bank drives; `shown` is the field being turned,
+/// whose name and value appear while it turns.
+fn draw_screen(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    patch: &PatchDoc,
+    outlined: Element,
+    shown: Option<Field>,
+) {
+    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 3) as f32;
+    d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
+    d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
+
+    draw_wave(d, patch, WAVE_BOX);
+    draw_envelope(d, patch, ENV_BOX);
+    draw_pitch(d, patch, PITCH_BOX);
+    draw_trace(d, TRACE_BOX);
+
+    let r = match outlined {
+        Element::Wave => WAVE_BOX,
+        Element::Envelope => ENV_BOX,
+        Element::PitchCurve => PITCH_BOX,
+    };
+    let r = Rectangle::new(r.x - 6.0, r.y - 6.0, r.width + 12.0, r.height + 12.0);
+    d.draw_rectangle_rounded_lines_ex(r, 0.08, 6, 2.0, theme::TEXT);
+
+    if let Some(field) = shown {
+        let s = format!("{} {}", field.key(), field.format(patch.get(field)));
+        d.draw_text_ex(
+            font,
+            &s,
+            Vector2::new(SCREEN.x + 20.0, SCREEN.y + 4.0),
+            LARGE,
+            0.0,
+            theme::field_color(field),
+        );
+    }
+}
+
+/// Two cycles of the wave at the patch's `param`, in `param`'s colour.
+fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
+    const POINTS: usize = 160;
+    let (mid, amp) = (r.y + r.height / 2.0, r.height / 2.0 - 4.0);
+    // A fixed seed keeps the noise drawing still.
+    let mut rng = 0x2545_f491_u32;
+    let points: Vec<Vector2> = (0..=POINTS)
+        .map(|i| {
+            let u = i as f32 / POINTS as f32;
+            // Just inside each cycle so the last point isn't the next one.
+            let t = (u * 2.0).min(1.999).fract();
+            let s = crate::synth::sample(patch.wave, t, patch.param, &mut rng);
+            Vector2::new(r.x + u * r.width, mid - s.clamp(-1.0, 1.0) * amp)
+        })
+        .collect();
+    d.draw_line_strip(&points, theme::field_color(Field::Param));
+}
+
+/// The envelope's outline over time, each stage in its field's colour and
+/// as tall as the volume. ADSR shows the sustain for a fixed stretch, and
+/// DRUM's decay curves like the engine's.
+fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
+    const SUSTAIN_MS: f32 = 250.0;
+    const STEPS: usize = 24;
+    let adsr = patch.shape == ModShape::Adsr;
+    let floor = if adsr { patch.sustain } else { 0.0 };
+    // (field it's coloured by, duration, start level, end level)
+    let mut stages = vec![
+        (Field::Attack, patch.attack, 0.0, 1.0),
+        (Field::Hold, patch.hold, 1.0, 1.0),
+        (Field::Decay, patch.decay, 1.0, floor),
+    ];
+    if adsr {
+        stages.push((Field::Sustain, SUSTAIN_MS, floor, floor));
+        stages.push((Field::Release, patch.release, floor, 0.0));
+    }
+    let total: f32 = stages.iter().map(|s| s.1).sum::<f32>().max(1.0);
+    let height = (r.height - 4.0) * patch.volume;
+    let base = r.y + r.height - 2.0;
+    d.draw_line_ex(
+        Vector2::new(r.x, base),
+        Vector2::new(r.x + r.width, base),
+        1.0,
+        theme::SURFACE_HIGH,
+    );
+    let mut t = 0.0;
+    for (field, ms, from, to) in stages {
+        let x0 = r.x + t / total * r.width;
+        t += ms;
+        let x1 = r.x + t / total * r.width;
+        let points: Vec<Vector2> = (0..=STEPS)
+            .map(|i| {
+                let u = i as f32 / STEPS as f32;
+                let left = if field == Field::Decay && patch.shape == ModShape::Drum {
+                    (1.0 - u) * (1.0 - u)
+                } else {
+                    1.0 - u
+                };
+                let level = to + (from - to) * left;
+                Vector2::new(x0 + (x1 - x0) * u, base - level * height)
+            })
+            .collect();
+        d.draw_line_strip(&points, theme::field_color(field));
+    }
+}
+
+/// The pitch over time: the slide ramp in `slide_ms`'s colour, then the
+/// slid-to pitch in `slide`'s, against a line at the patch's own pitch.
+fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
+    let mid = r.y + r.height / 2.0;
+    // Two octaves fill half the box.
+    let per_semitone = (r.height / 2.0 - 4.0) / 24.0;
+    let total = (patch.slide_ms * 1.5).max(100.0);
+    let end = Vector2::new(
+        r.x + (patch.slide_ms / total).min(1.0) * r.width,
+        mid - patch.slide.clamp(-24.0, 24.0) * per_semitone,
+    );
+    d.draw_line_ex(
+        Vector2::new(r.x, mid),
+        Vector2::new(r.x + r.width, mid),
+        1.0,
+        theme::SURFACE_HIGH,
+    );
+    d.draw_line_ex(
+        Vector2::new(r.x, mid),
+        end,
+        3.0,
+        theme::field_color(Field::SlideMs),
+    );
+    d.draw_line_ex(
+        end,
+        Vector2::new(r.x + r.width, end.y),
+        3.0,
+        theme::field_color(Field::Slide),
+    );
+}
+
+/// What the audio device is playing now, one sample per pixel.
+fn draw_trace(d: &mut RaylibDrawHandle, r: Rectangle) {
+    let mut samples = [0.0f32; 1024];
+    scope::latest(&mut samples);
+    let mid = r.y + r.height / 2.0;
+    let amp = r.height / 2.0 - 2.0;
+    let n = r.width as usize;
+    let points: Vec<Vector2> = (0..n)
+        .map(|x| {
+            let s = samples[x * samples.len() / n];
+            Vector2::new(r.x + x as f32, mid - s.clamp(-1.0, 1.0) * amp)
+        })
+        .collect();
+    d.draw_line_strip(&points, theme::TEXT_MUTED);
 }
 
 /// One cycle of `wave` drawn across `r`, inset.

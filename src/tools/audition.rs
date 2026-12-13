@@ -19,6 +19,8 @@ pub(super) fn attach_mixer(audio: &'static RaylibAudio) {
     engine().set_music_volume(1.0);
     // SAFETY: `audio` is 'static, so it outlives the attachment.
     unsafe { crate::audio_engine::attach(audio) };
+    // After the mixer, so the patch screen's trace sees its voices.
+    super::scope::attach(audio);
 }
 
 /// Starts `doc` at its own pitch and returns the voice id. AHD and DRUM

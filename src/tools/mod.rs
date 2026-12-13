@@ -7,12 +7,14 @@ mod audition;
 mod color_palette;
 mod encoder;
 mod jukebox;
+mod patch_banks;
 mod patch_doc;
 mod patch_rename;
 mod patches;
 mod pitch;
 mod restricted_loader;
 mod save_inspector;
+mod scope;
 pub(super) mod theme;
 mod tilepicker;
 

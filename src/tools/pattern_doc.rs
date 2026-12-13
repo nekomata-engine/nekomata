@@ -502,7 +502,7 @@ pub(crate) fn save(pattern: &Pattern) -> String {
 ///
 /// Edits (notes, insert and delete, step volume, tracks, options, patch
 /// links) join this enum as variants, applied by [`apply`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (a key or mouse press).
     Begin,
@@ -518,6 +518,78 @@ pub(crate) enum Command {
         row: usize,
         step: Step,
     },
+    /// Appends a track of [`NEW_TRACK_STEPS`] rests linking `patch`, named
+    /// after it (`bass`, then `bass_2`). Nothing past [`MAX_TRACKS`], or for
+    /// a name `require` can't link.
+    AddTrack { patch: String },
+    /// Renames a track (its key in `tracks` and `opts.patches`). A name
+    /// [`track_name_problem`] refuses changes nothing.
+    RenameTrack { track: usize, name: String },
+    /// Removes a track; the others keep their order.
+    RemoveTrack { track: usize },
+    /// Links a track to another patch.
+    SetPatch { track: usize, patch: String },
+    /// Points every link to patch `old` at `new`: the patch file was
+    /// renamed (see `patch_rename`). Not an edit: it isn't undone, and it
+    /// rewrites the undo history too, so undo never brings back a link to a
+    /// patch that's gone. The file keeps its form.
+    RewritePatchLink { old: String, new: String },
+}
+
+/// How many rests a new track starts with: a bar at four steps a beat.
+pub(crate) const NEW_TRACK_STEPS: usize = 16;
+
+/// A new pattern: no tracks, and `pattern.compile`'s default options.
+pub(crate) fn new_pattern() -> Pattern {
+    Pattern {
+        tracks: Vec::new(),
+        bpm: DEFAULT_BPM,
+        steps_per_beat: DEFAULT_STEPS_PER_BEAT,
+        looping: true,
+        form: Form::Tokens,
+    }
+}
+
+/// Why `name` can't be the name of track `track`, or `None` when it can.
+/// A track name is a lowercase Lua name no other track has.
+pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) -> Option<String> {
+    let mut chars = name.chars();
+    let lua_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !restricted_loader::KEYWORDS.contains(&name);
+    if !lua_name {
+        return Some(format!(
+            "\"{name}\" isn't a track name: use lowercase letters, digits and _"
+        ));
+    }
+    let taken = pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .any(|(i, t)| i != track && t.name == name);
+    taken.then(|| format!("a track named {name} already exists"))
+}
+
+/// The name a new track on `patch` gets: the patch's name, or the first
+/// free `<patch>_2`, `<patch>_3`...
+fn new_track_name(pattern: &Pattern, patch: &str) -> String {
+    let taken = |name: &str| pattern.tracks.iter().any(|t| t.name == name);
+    if !taken(patch) {
+        return patch.to_string();
+    }
+    (2..)
+        .map(|n| format!("{patch}_{n}"))
+        .find(|name| !taken(name))
+        .expect("a free name")
+}
+
+/// Every link to patch `old` in `pattern`, pointed at `new`.
+fn rewrite_patch_link(pattern: &mut Pattern, old: &str, new: &str) {
+    for track in pattern.tracks.iter_mut().filter(|t| t.patch == old) {
+        track.patch = new.to_string();
+    }
 }
 
 /// A pattern being edited: the [`Pattern`] plus its undo history. Editor
@@ -572,6 +644,22 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 doc.pattern = before;
             }
         }
+        Command::RewritePatchLink { old, new } => {
+            if !restricted_loader::is_patch_name(&new) {
+                return doc;
+            }
+            let Document {
+                pattern,
+                undo,
+                gesture,
+            } = &mut doc;
+            for p in std::iter::once(pattern)
+                .chain(undo.iter_mut())
+                .chain(gesture.iter_mut())
+            {
+                rewrite_patch_link(p, &old, &new);
+            }
+        }
         edit => {
             let own_gesture = doc.gesture.is_none();
             if own_gesture {
@@ -602,7 +690,43 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
             *cell = step;
         }
-        Command::Begin | Command::End | Command::Undo => unreachable!("not an edit"),
+        Command::AddTrack { patch } => {
+            if pattern.tracks.len() >= MAX_TRACKS || !restricted_loader::is_patch_name(&patch) {
+                return;
+            }
+            pattern.tracks.push(Track {
+                name: new_track_name(pattern, &patch),
+                patch,
+                steps: vec![Step::Rest; NEW_TRACK_STEPS],
+            });
+        }
+        Command::RenameTrack { track, name } => {
+            if track >= pattern.tracks.len()
+                || pattern.tracks[track].name == name
+                || track_name_problem(pattern, track, &name).is_some()
+            {
+                return;
+            }
+            pattern.tracks[track].name = name;
+        }
+        Command::RemoveTrack { track } => {
+            if track >= pattern.tracks.len() {
+                return;
+            }
+            pattern.tracks.remove(track);
+        }
+        Command::SetPatch { track, patch } => {
+            let Some(t) = pattern.tracks.get_mut(track) else {
+                return;
+            };
+            if t.patch == patch || !restricted_loader::is_patch_name(&patch) {
+                return;
+            }
+            t.patch = patch;
+        }
+        Command::Begin | Command::End | Command::Undo | Command::RewritePatchLink { .. } => {
+            unreachable!("not an edit")
+        }
     }
     // Step strings can't hold step volumes, so an edited pattern is written
     // as token arrays.
@@ -939,8 +1063,8 @@ return {
     /// The saved text after running `commands` on the pattern in `text`.
     fn edit(text: &str, commands: &[Command]) -> String {
         let mut doc = Document::new(load(text).unwrap());
-        for &c in commands {
-            doc = apply(doc, c);
+        for c in commands {
+            doc = apply(doc, c.clone());
         }
         save(doc.pattern())
     }
@@ -1087,6 +1211,246 @@ return {{
             lead.steps[..2],
             [crate::pattern::Step::Pitch(_, p), crate::pattern::Step::Tie] if p.volume == Some(0.5)
         ));
+    }
+
+    /// A pattern file with the given tracks section lines and links, as
+    /// the editor writes it (four token entries a line).
+    fn tokens_file(tracks: &str, links: &str) -> String {
+        format!(
+            "-- Pattern file written by the nekomata pattern editor.\n\
+             -- Hand edits that aren't plain data are lost when the editor saves.\n\
+             return {{\n  tracks = {{\n{tracks}  }},\n  opts = {{\n    bpm = 132,\n    \
+             steps_per_beat = 4,\n    loop = true,\n    patches = {{\n{links}    }},\n  }},\n}}\n"
+        )
+    }
+
+    const LEAD_TOKENS: &str = "    lead = {\n      \"C4\", \"-\", \"E4\", \"&\",\n      \"G#4\", \"-\", \"-\", \"-\",\n    },\n";
+    const BASS_TOKENS: &str = "    bass = {\n      \"C2\", \"&\", \"-\", \"C2\",\n    },\n";
+    const LEAD_LINK: &str = "      lead = require(\"patches.lead\"),\n";
+    const BASS_LINK: &str = "      bass = require(\"patches.bass\"),\n";
+    const RESTS_16: &str = "      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n";
+
+    fn add_track(patch: &str) -> Command {
+        Command::AddTrack {
+            patch: patch.into(),
+        }
+    }
+
+    #[test]
+    fn adding_a_track_appends_a_bar_of_rests_named_after_its_patch() {
+        assert_eq!(
+            edit(STRINGS_FILE, &[add_track("pad")]),
+            tokens_file(
+                &format!("{LEAD_TOKENS}{BASS_TOKENS}    pad = {{\n{RESTS_16}    }},\n"),
+                &format!("{LEAD_LINK}{BASS_LINK}      pad = require(\"patches.pad\"),\n"),
+            )
+        );
+    }
+
+    #[test]
+    fn a_second_track_on_a_patch_gets_a_numbered_name() {
+        let names = |text: &str| -> Vec<String> {
+            load(text)
+                .unwrap()
+                .tracks
+                .iter()
+                .map(|t| t.name.clone())
+                .collect()
+        };
+        let text = edit(STRINGS_FILE, &[add_track("bass"), add_track("bass")]);
+        assert_eq!(names(&text), ["lead", "bass", "bass_2", "bass_3"]);
+        let pattern = load(&text).unwrap();
+        assert!(pattern.tracks[1..].iter().all(|t| t.patch == "bass"));
+    }
+
+    #[test]
+    fn a_pattern_holds_eight_tracks_at_most() {
+        let eight: Vec<Command> = (0..6).map(|_| add_track("pad")).collect();
+        let full = edit(STRINGS_FILE, &eight);
+        assert_eq!(load(&full).unwrap().tracks.len(), MAX_TRACKS);
+        assert_eq!(edit(&full, &[add_track("pad")]), full);
+    }
+
+    #[test]
+    fn a_track_needs_a_patch_name_require_can_link() {
+        assert_eq!(edit(STRINGS_FILE, &[add_track("low pad")]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[add_track("")]), STRINGS_FILE);
+    }
+
+    fn rename_track(track: usize, name: &str) -> Command {
+        Command::RenameTrack {
+            track,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn renaming_a_track_renames_its_key_and_its_link_in_place() {
+        assert_eq!(
+            edit(STRINGS_FILE, &[rename_track(0, "melody")]),
+            tokens_file(
+                &format!("{}{BASS_TOKENS}", LEAD_TOKENS.replace("lead", "melody")),
+                &format!("      melody = require(\"patches.lead\"),\n{BASS_LINK}"),
+            )
+        );
+    }
+
+    #[test]
+    fn a_track_name_that_is_taken_or_not_a_lua_name_is_refused() {
+        let pattern = load(STRINGS_FILE).unwrap();
+        assert_eq!(track_name_problem(&pattern, 0, "lead_2"), None);
+        assert_eq!(track_name_problem(&pattern, 0, "lead"), None);
+        assert_eq!(
+            track_name_problem(&pattern, 0, "bass").as_deref(),
+            Some("a track named bass already exists")
+        );
+        for bad in ["", "2nd", "Lead", "lead-1", "end"] {
+            assert_eq!(
+                track_name_problem(&pattern, 0, bad),
+                Some(format!(
+                    "\"{bad}\" isn't a track name: use lowercase letters, digits and _"
+                ))
+            );
+            assert_eq!(edit(STRINGS_FILE, &[rename_track(0, bad)]), STRINGS_FILE);
+        }
+        assert_eq!(edit(STRINGS_FILE, &[rename_track(0, "bass")]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn removing_a_track_keeps_the_others_in_order() {
+        let three = edit(STRINGS_FILE, &[add_track("pad")]);
+        assert_eq!(
+            edit(&three, &[Command::RemoveTrack { track: 1 }]),
+            tokens_file(
+                &format!("{LEAD_TOKENS}    pad = {{\n{RESTS_16}    }},\n"),
+                &format!("{LEAD_LINK}      pad = require(\"patches.pad\"),\n"),
+            )
+        );
+        assert_eq!(
+            edit(STRINGS_FILE, &[Command::RemoveTrack { track: 2 }]),
+            STRINGS_FILE
+        );
+    }
+
+    #[test]
+    fn removing_every_track_leaves_an_empty_pattern() {
+        let none = edit(
+            STRINGS_FILE,
+            &[
+                Command::RemoveTrack { track: 0 },
+                Command::RemoveTrack { track: 0 },
+            ],
+        );
+        assert!(load(&none).unwrap().tracks.is_empty());
+    }
+
+    fn set_patch(track: usize, patch: &str) -> Command {
+        Command::SetPatch {
+            track,
+            patch: patch.into(),
+        }
+    }
+
+    #[test]
+    fn setting_a_patch_relinks_one_track_and_two_tracks_may_share_a_patch() {
+        assert_eq!(
+            edit(STRINGS_FILE, &[set_patch(0, "bass")]),
+            tokens_file(
+                &format!("{LEAD_TOKENS}{BASS_TOKENS}"),
+                &format!("      lead = require(\"patches.bass\"),\n{BASS_LINK}"),
+            )
+        );
+        assert_eq!(edit(STRINGS_FILE, &[set_patch(0, "lead")]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set_patch(0, "a.b")]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn track_edits_undo_one_at_a_time() {
+        let added = edit(STRINGS_FILE, &[add_track("pad")]);
+        assert_eq!(
+            edit(
+                STRINGS_FILE,
+                &[add_track("pad"), rename_track(2, "keys"), Command::Undo]
+            ),
+            added
+        );
+        assert_eq!(
+            edit(
+                STRINGS_FILE,
+                &[
+                    Command::RemoveTrack { track: 0 },
+                    set_patch(0, "lead"),
+                    Command::Undo,
+                    Command::Undo
+                ]
+            ),
+            STRINGS_FILE
+        );
+    }
+
+    fn rewrite(old: &str, new: &str) -> Command {
+        Command::RewritePatchLink {
+            old: old.into(),
+            new: new.into(),
+        }
+    }
+
+    #[test]
+    fn rewriting_a_patch_link_updates_every_track_on_it_as_the_file_rewrite_does() {
+        // Both `drums` and `bass` link `kit`.
+        let rewritten = edit(TOKENS_FILE, &[rewrite("kit", "drum_kit")]);
+        assert_eq!(
+            rewritten,
+            TOKENS_FILE.replace("patches.kit", "patches.drum_kit")
+        );
+        assert_eq!(
+            Some(rewritten),
+            super::super::patch_rename::rewrite_links(TOKENS_FILE, "kit", "drum_kit")
+        );
+        // Only exact names: `lead` is not `lead_2`, and a step-string file
+        // keeps its form.
+        assert_eq!(
+            edit(STRINGS_FILE, &[rewrite("lea", "x"), rewrite("bass", "sub")]),
+            STRINGS_FILE.replace("patches.bass", "patches.sub")
+        );
+    }
+
+    #[test]
+    fn a_rewritten_patch_link_is_not_undone_and_holds_through_undo() {
+        // The patch file was renamed on disk; undo must never bring back a
+        // link to the old name.
+        let text = edit(
+            TOKENS_FILE,
+            &[
+                set(1, 1, Step::Tie),
+                rewrite("kit", "drum_kit"),
+                Command::Undo,
+                Command::Undo,
+            ],
+        );
+        assert_eq!(text, TOKENS_FILE.replace("patches.kit", "patches.drum_kit"));
+    }
+
+    #[test]
+    fn a_new_pattern_has_no_tracks_and_the_engine_runs_its_file() {
+        let text = save(&new_pattern());
+        let pattern = load(&text).unwrap();
+        assert!(pattern.tracks.is_empty());
+        assert_eq!(pattern, new_pattern());
+        // Once it has a track it compiles through the real pattern.compile.
+        let mut doc = Document::new(pattern);
+        doc = apply(doc, add_track("lead"));
+        let engine = compile_in_engine(
+            &save(doc.pattern()),
+            &[("lead", "return { wave = synth.SQUARE }")],
+        );
+        assert_eq!(engine.bpm, 120.0);
+        assert_eq!(engine.steps_per_beat, 4.0);
+        assert!(engine.looping);
+        assert_eq!(
+            engine.tracks[0].steps,
+            doc.pattern().tracks[0].engine_steps()
+        );
     }
 
     #[test]

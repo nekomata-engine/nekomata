@@ -100,6 +100,8 @@ enum Key {
     /// `Ctrl+V`: pastes the copied steps at the selection's top-left
     /// corner, or the cursor.
     Paste,
+    /// `Ctrl+I`: interpolates the step volumes of the selected notes.
+    Interpolate,
 }
 
 /// The picked pattern file as last read from disk.
@@ -246,6 +248,7 @@ impl State {
             _ if !self.editing => return,
             Key::Undo => return self.run(Command::Undo),
             Key::Paste => return self.paste(),
+            Key::Interpolate => return self.interpolate(),
             Key::Rest if self.selection().is_some() => {
                 let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
                 return self.run(Command::Fill {
@@ -388,6 +391,7 @@ impl State {
             Knob::StepsPerBeat => self.pattern().map(|p| p.steps_per_beat),
             Knob::EditStep => Some(self.edit_step as f32),
             Knob::DefaultVolume => Some(self.step_volume),
+            Knob::StepVolume => self.cursor_volume(),
         }
     }
 
@@ -399,6 +403,53 @@ impl State {
             Knob::StepsPerBeat => self.run(Command::SetStepsPerBeat(value)),
             Knob::EditStep => self.edit_step = value as usize,
             Knob::DefaultVolume => self.step_volume = value,
+            Knob::StepVolume => {
+                let (track, row) = self.cursor;
+                self.run(Command::SetVolume {
+                    track,
+                    row,
+                    volume: value,
+                });
+            }
+        }
+    }
+
+    /// What the patch `name` plays at: its volume once loaded, else 1.
+    fn patch_volume(&self, name: &str) -> f32 {
+        self.patches.volume(name).unwrap_or(1.0)
+    }
+
+    /// The cursor note's step volume, or its patch's volume when it has
+    /// none (what it plays at). `None` outside edit mode and on a rest, a
+    /// tie or past the track's end: they have no step volume to set.
+    fn cursor_volume(&self) -> Option<f32> {
+        if !self.editing {
+            return None;
+        }
+        let (track, row) = self.cursor;
+        let track = self.pattern()?.tracks.get(track)?;
+        match track.steps.get(row)? {
+            Step::Note { volume, .. } => Some(volume.unwrap_or(self.patch_volume(&track.patch))),
+            _ => None,
+        }
+    }
+
+    /// Interpolates the selected notes' step volumes, one undo.
+    fn interpolate(&mut self) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let commands = match self.selection() {
+            Some(selection) => {
+                pattern_doc::interpolate(pattern, selection, |name| self.patch_volume(name))
+            }
+            None => Vec::new(),
+        };
+        if commands.is_empty() {
+            self.toast = Some("select two notes or more to interpolate".into());
+        }
+        for command in commands {
+            self.run(command);
         }
     }
 
@@ -802,6 +853,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_V) {
         state.press(Key::Paste);
     }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_I) {
+        state.press(Key::Interpolate);
+    }
     cursor_input(rl, state, ctrl, shift);
     let toast = edit_input(rl, state, ctrl);
 
@@ -834,12 +888,19 @@ fn loop_rect() -> Rectangle {
     Rectangle::new(c.x - KNOB_RADIUS, KNOB_Y - 16.0, 80.0, 32.0)
 }
 
-/// Drag, wheel, right-click and double-click on the header knobs.
+/// The centre of the Step panel's step volume knob.
+fn step_knob_center() -> Vector2 {
+    Vector2::new(STEP_X + 24.0, TRACK_HEADER_Y + 56.0)
+}
+
+/// Drag, wheel, right-click and double-click on the header knobs and the
+/// Step panel's.
 fn knob_input(rl: &RaylibHandle, state: &mut State) {
     let layout: Vec<(Knob, Vector2)> = Knob::HEADER
         .into_iter()
         .enumerate()
         .map(|(i, k)| (k, knob_center(i)))
+        .chain([(Knob::StepVolume, step_knob_center())])
         .collect();
     for (knob, action) in state.knobs.update(rl, &layout, KNOB_RADIUS) {
         state.knob(knob, action);
@@ -1014,7 +1075,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let hint = match (state.editing, state.can_play) {
         (true, _) => {
-            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+z: undo"
+            "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+e: end  ctrl+c/v: copy/paste  ctrl+i: interp  ctrl+z: undo"
         }
         (false, true) => {
             "esc: edit   shift+arrows: select   space: play/stop   shift+space: from cursor   ctrl+space: loop selection"
@@ -1095,8 +1156,12 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             .iter()
             .position(|k| *k == entry.key)
             .unwrap_or(0);
-        let c = knob_center(i);
-        let bounds = Rectangle::new(c.x - 44.0, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
+        // The Step panel's box sits right of its knob, inside the panel.
+        let (c, left) = match entry.key {
+            Knob::StepVolume => (step_knob_center(), KNOB_RADIUS),
+            _ => (knob_center(i), 44.0),
+        };
+        let bounds = Rectangle::new(c.x - left, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
         match entry.draw(d, bounds) {
             None => {}
             Some(Entry::Cancel) => state.entry = None,
@@ -1276,19 +1341,27 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         Some(Step::Tie) => ("tie".to_string(), None),
         None => ("-".to_string(), None),
     };
+    // The encoder turns in edit mode over a note; it shows what the note
+    // plays at (its patch's volume until it gets a step volume).
+    let turning = state.knob_value(Knob::StepVolume);
+    let shown = turning.or(volume).unwrap_or(0.0);
+    let selected = state.knobs.dragging() == Some(Knob::StepVolume);
+    let knob = Knob::StepVolume;
+    let n = knob.scale().to_n(shown);
+    let enabled = turning.is_some();
     encoder::draw(
         d,
-        Vector2::new(x + 24.0, y + 24.0),
-        22.0,
-        volume.unwrap_or(0.0),
+        step_knob_center(),
+        KNOB_RADIUS,
+        n,
         theme::ACCENT,
-        false,
-        false,
+        enabled,
+        selected,
     );
     let vol = match (step, volume) {
-        (Some(Step::Note { .. }), Some(v)) => format!("volume {}", grid_volume(Some(v))),
-        (Some(Step::Note { .. }), None) => "volume: patch".to_string(),
-        _ => "volume --".to_string(),
+        (Some(Step::Note { .. }), Some(v)) => format!("step vol {}", knob.format(v)),
+        (Some(Step::Note { .. }), None) => "step vol --".to_string(),
+        _ => "no step volume".to_string(),
     };
     text(d, font, &vol, x + 56.0, y + 12.0, theme::TEXT_DIM);
     y += 64.0;
@@ -1916,5 +1989,77 @@ mod tests {
             compile_preview(&pattern, &dir.0).unwrap_err(),
             "can't play: patch `bass` is read-only: `*` on line 1 isn't plain data"
         );
+    }
+
+    /// Three notes and a tie on `lead`, none with a step volume.
+    const RAMP: &str = r#"return {
+  tracks = { lead = "C4, E4, G4, &" },
+  opts = { patches = { lead = require("patches.lead") } },
+}"#;
+
+    fn volume(state: &State, row: usize) -> Option<f32> {
+        match steps(state, 0)[row] {
+            Step::Note { volume, .. } => volume,
+            _ => panic!("row {row} isn't a note"),
+        }
+    }
+
+    #[test]
+    fn the_step_volume_encoder_sets_the_cursor_notes_volume() {
+        let (dir, mut state) = opened("step-vol", RAMP);
+        // Play mode leaves it alone.
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.press(Key::ToggleEdit);
+        // A note without one starts from its patch's volume.
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(volume(&state, 0), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+
+        // A drag is one undo.
+        state.knob(Knob::StepVolume, Action::Begin);
+        state.knob(Knob::StepVolume, wheel(-3.0, false));
+        state.knob(Knob::StepVolume, wheel(-3.0, false));
+        state.knob(Knob::StepVolume, Action::End);
+        assert!(volume(&state, 0).unwrap() < 0.5);
+        state.press(Key::Undo);
+        assert_eq!(volume(&state, 0), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn rests_and_ties_have_no_step_volume_encoder() {
+        let (dir, mut state) = opened("step-vol-tie", RAMP);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 3), false);
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(on_disk(&dir), RAMP);
+    }
+
+    #[test]
+    fn ctrl_i_interpolates_the_selected_notes_as_one_undo() {
+        let (_dir, mut state) = opened("interpolate", RAMP);
+        state.press(Key::ToggleEdit);
+        state.type_knob(Knob::StepVolume, "0.2");
+        state.move_cursor((0, 2), false);
+        state.type_knob(Knob::StepVolume, "0.6");
+        // Rows 0-3: the tie at the end is skipped.
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 3), true);
+        state.press(Key::Interpolate);
+        assert_eq!(volume(&state, 1), Some(0.4));
+        state.press(Key::Undo);
+        assert_eq!(volume(&state, 1), None);
+        assert_eq!(volume(&state, 2), Some(0.6));
+    }
+
+    #[test]
+    fn ctrl_i_without_two_notes_selected_says_so() {
+        let (dir, mut state) = opened("interpolate-none", RAMP);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Interpolate);
+        assert!(state.toast.take().is_some());
+        assert_eq!(on_disk(&dir), RAMP);
     }
 }

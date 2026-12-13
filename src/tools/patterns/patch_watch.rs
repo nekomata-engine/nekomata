@@ -70,6 +70,13 @@ impl PatchWatch {
             .err()
             .map(String::as_str)
     }
+
+    /// The volume the patch `name` plays at (1 when it sets none), or
+    /// `None` when it isn't loaded.
+    pub fn volume(&self, name: &str) -> Option<f32> {
+        let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
+        Some(opts.volume.unwrap_or(1.0))
+    }
 }
 
 fn read(path: &Path) -> Result<PatchOpts, String> {

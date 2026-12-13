@@ -2,6 +2,7 @@
 //! each one sets, its sweep and snap, its default, and how a typed value
 //! reads. `bpm` and `steps_per_beat` are the pattern's saved options; the
 //! edit step and the default step volume are editor state, never saved.
+//! The Step panel's step volume encoder sets the cursor note's volume.
 
 use crate::tools::encoder::geometry::{Curve, Scale, Snap};
 
@@ -22,6 +23,8 @@ pub(super) enum Knob {
     EditStep,
     /// The step volume every new note gets.
     DefaultVolume,
+    /// The cursor note's step volume, in the Step panel (not the header).
+    StepVolume,
 }
 
 impl Knob {
@@ -33,9 +36,9 @@ impl Knob {
         Knob::DefaultVolume,
     ];
 
-    /// Whether the knob sets a saved option (so it changes the file).
+    /// Whether the knob changes the file (a drag is then one undo).
     pub(super) fn saved(self) -> bool {
-        matches!(self, Knob::Bpm | Knob::StepsPerBeat)
+        matches!(self, Knob::Bpm | Knob::StepsPerBeat | Knob::StepVolume)
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -44,6 +47,7 @@ impl Knob {
             Knob::StepsPerBeat => "steps/beat",
             Knob::EditStep => "edit step",
             Knob::DefaultVolume => "note vol",
+            Knob::StepVolume => "step vol",
         }
     }
 
@@ -70,7 +74,7 @@ impl Knob {
                 snap: Snap::Step(1.0),
                 per_unit: 1.0,
             },
-            Knob::DefaultVolume => Scale {
+            Knob::DefaultVolume | Knob::StepVolume => Scale {
                 curve: Curve::Linear { min: 0.0, max: 1.0 },
                 snap: Snap::Step(0.05),
                 per_unit: 100.0,
@@ -85,7 +89,7 @@ impl Knob {
             Knob::Bpm => crate::tools::pattern_doc::DEFAULT_BPM,
             Knob::StepsPerBeat => crate::tools::pattern_doc::DEFAULT_STEPS_PER_BEAT,
             Knob::EditStep => EDIT_STEP as f32,
-            Knob::DefaultVolume => DEFAULT_STEP_VOLUME,
+            Knob::DefaultVolume | Knob::StepVolume => DEFAULT_STEP_VOLUME,
         }
     }
 
@@ -100,10 +104,11 @@ impl Knob {
         let v = match self {
             Knob::Bpm | Knob::StepsPerBeat => value,
             Knob::EditStep => value.clamp(0.0, MAX_EDIT_STEP as f32),
-            Knob::DefaultVolume => value.clamp(0.0, 1.0),
+            Knob::DefaultVolume | Knob::StepVolume => value.clamp(0.0, 1.0),
         };
         let v = (v * per_unit).round() / per_unit;
-        (!self.saved() || v > 0.0).then_some(v)
+        let option = matches!(self, Knob::Bpm | Knob::StepsPerBeat);
+        (!option || v > 0.0).then_some(v)
     }
 
     /// A typed value, as [`Knob::fit`] keeps it.
@@ -114,7 +119,7 @@ impl Knob {
     /// The value as shown beside the encoder.
     pub(super) fn format(self, v: f32) -> String {
         match self {
-            Knob::DefaultVolume => format!("{v:.2}"),
+            Knob::DefaultVolume | Knob::StepVolume => format!("{v:.2}"),
             _ => crate::tools::patch_doc::format_number(v),
         }
     }
@@ -166,6 +171,8 @@ mod tests {
         assert_eq!(Knob::Bpm.parse("300"), Some(300.0), "past the sweep");
         assert_eq!(Knob::DefaultVolume.parse("1.5"), Some(1.0));
         assert_eq!(Knob::DefaultVolume.parse("0.333"), Some(0.33));
+        assert_eq!(Knob::StepVolume.parse("0"), Some(0.0), "a saved 0 is fine");
+        assert_eq!(Knob::StepVolume.parse("1.5"), Some(1.0));
     }
 
     #[test]
@@ -177,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn only_bpm_and_steps_per_beat_are_saved() {
+    fn only_bpm_and_steps_per_beat_are_saved_in_the_header() {
         let saved: Vec<Knob> = Knob::HEADER.into_iter().filter(|k| k.saved()).collect();
         assert_eq!(saved, [Knob::Bpm, Knob::StepsPerBeat]);
     }

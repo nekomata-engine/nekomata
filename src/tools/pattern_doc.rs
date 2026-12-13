@@ -547,6 +547,14 @@ pub(crate) enum Command {
     /// Writes `step` on every step inside `selection` (`Backspace` over a
     /// selection writes rests). Cells past a track's end stay empty.
     Fill { selection: Selection, step: Step },
+    /// Sets the step volume of the note at `row` of track `track`, held to
+    /// 0..=1. Rests and ties have no step volume, so they stay as they are.
+    /// A step volume is never removed.
+    SetVolume {
+        track: usize,
+        row: usize,
+        volume: f32,
+    },
     /// Sets `opts.bpm`. A value that isn't positive changes nothing.
     SetBpm(f32),
     /// Sets `opts.steps_per_beat` (any positive number). A value that isn't
@@ -667,6 +675,11 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
         }
         Command::Fill { selection, step } => return fill(pattern, selection, step),
+        Command::SetVolume { track, row, volume } => {
+            if !set_step_volume(pattern, track, row, volume) {
+                return;
+            }
+        }
         Command::Begin | Command::End | Command::Undo => unreachable!("not an edit"),
     }
     // Step strings can't hold step volumes, so an edited pattern is written
@@ -728,6 +741,22 @@ fn delete_step(pattern: &mut Pattern, track: usize, row: usize) -> bool {
         *last = Step::Rest;
     }
     *steps != before[..]
+}
+
+/// [`Command::SetVolume`]; whether anything changed.
+fn set_step_volume(pattern: &mut Pattern, track: usize, row: usize, volume: f32) -> bool {
+    let Some([Step::Note { volume: held, .. }, ..]) = steps_from(pattern, track, row) else {
+        return false;
+    };
+    if !volume.is_finite() {
+        return false;
+    }
+    let volume = Some(volume.clamp(0.0, 1.0));
+    if *held == volume {
+        return false;
+    }
+    *held = volume;
+    true
 }
 
 /// A rectangle of grid cells: tracks `first_track..=last_track`, rows
@@ -831,6 +860,64 @@ pub(crate) fn paste(clip: &Clip, at: (usize, usize)) -> Vec<Command> {
                 step,
             })
     });
+    std::iter::once(Command::Begin)
+        .chain(sets)
+        .chain(std::iter::once(Command::End))
+        .collect()
+}
+
+/// The commands that interpolate step volumes over `selection` (`Ctrl+I`),
+/// as one gesture: in each track, the notes between the range's first and
+/// last note get volumes on a straight line between those two notes',
+/// rounded to hundredths. Rests and ties are skipped. An end note without a
+/// step volume ramps from what it plays at, its patch's volume
+/// (`patch_volume` of the track's patch name). Tracks with fewer than two
+/// notes in range are left alone; empty when every track is.
+pub(crate) fn interpolate(
+    pattern: &Pattern,
+    selection: Selection,
+    patch_volume: impl Fn(&str) -> f32,
+) -> Vec<Command> {
+    let mut sets = Vec::new();
+    for (t, track) in pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+    {
+        let notes: Vec<(usize, Option<f32>)> = track
+            .steps
+            .iter()
+            .enumerate()
+            .take(selection.last_row + 1)
+            .skip(selection.first_row)
+            .filter_map(|(r, step)| match *step {
+                Step::Note { volume, .. } => Some((r, volume)),
+                _ => None,
+            })
+            .collect();
+        let (Some(&(first, a)), Some(&(last, b))) = (notes.first(), notes.last()) else {
+            continue;
+        };
+        if first == last {
+            continue;
+        }
+        let a = a.unwrap_or_else(|| patch_volume(&track.patch));
+        let b = b.unwrap_or_else(|| patch_volume(&track.patch));
+        for &(row, _) in &notes {
+            let at = (row - first) as f32 / (last - first) as f32;
+            let volume = ((a + (b - a) * at) * 100.0).round() / 100.0;
+            sets.push(Command::SetVolume {
+                track: t,
+                row,
+                volume,
+            });
+        }
+    }
+    if sets.is_empty() {
+        return sets;
+    }
     std::iter::once(Command::Begin)
         .chain(sets)
         .chain(std::iter::once(Command::End))
@@ -1638,5 +1725,130 @@ return {{
             )
         );
         assert_eq!(edit(TOKENS_FILE, &[fill, Command::Undo]), TOKENS_FILE);
+    }
+
+    fn set_volume(track: usize, row: usize, volume: f32) -> Command {
+        Command::SetVolume { track, row, volume }
+    }
+
+    #[test]
+    fn setting_a_step_volume_gives_a_note_one_or_replaces_it() {
+        // drums row 2 has no step volume; row 4 has 0.25.
+        assert_eq!(
+            edit(TOKENS_FILE, &[set_volume(0, 2, 0.5), set_volume(0, 4, 1.0)]),
+            TOKENS_FILE.replace(
+                r#""C3", "&",
+      { note = "D#3", volume = 0.25 },"#,
+                r#"{ note = "C3", volume = 0.5 }, "&",
+      { note = "D#3", volume = 1 },"#
+            )
+        );
+    }
+
+    #[test]
+    fn rests_and_ties_have_no_step_volume_to_set() {
+        let commands = [set_volume(0, 1, 0.5), set_volume(0, 3, 0.5)];
+        assert_eq!(edit(TOKENS_FILE, &commands), TOKENS_FILE);
+    }
+
+    #[test]
+    fn a_step_volume_stays_between_0_and_1() {
+        assert_eq!(
+            edit(
+                TOKENS_FILE,
+                &[set_volume(0, 0, 1.5), set_volume(0, 2, -1.0)]
+            ),
+            TOKENS_FILE
+                .replace(
+                    r#"{ note = "C3", volume = 0.8 }"#,
+                    r#"{ note = "C3", volume = 1 }"#
+                )
+                .replace(r#""C3", "&""#, r#"{ note = "C3", volume = 0 }, "&""#)
+        );
+    }
+
+    #[test]
+    fn setting_a_step_volume_on_a_step_string_file_writes_token_arrays() {
+        let edited = edit(STRINGS_FILE, &[set_volume(0, 0, 0.5)]);
+        assert!(edited.contains(r#"{ note = "C4", volume = 0.5 }, "-", "E4", "&","#));
+    }
+
+    #[test]
+    fn an_unchanged_step_volume_leaves_a_step_string_file_alone() {
+        // A rest has no step volume, so the step strings stay; likewise a
+        // note set to the volume it already has.
+        let doc = apply(
+            Document::new(load(STRINGS_FILE).unwrap()),
+            set_volume(0, 1, 0.5),
+        );
+        assert_eq!(save(doc.pattern()), STRINGS_FILE);
+        assert_eq!(edit(TOKENS_FILE, &[set_volume(0, 0, 0.8)]), TOKENS_FILE);
+    }
+
+    /// The saved text after setting drums's row 4 to 0.4, then
+    /// interpolating `selection` (patches play at 0.5).
+    fn interpolated(selection: Selection) -> String {
+        let mut doc = Document::new(load(TOKENS_FILE).unwrap());
+        doc = apply(doc, set_volume(0, 4, 0.4));
+        for c in interpolate(doc.pattern(), selection, |_| 0.5) {
+            doc = apply(doc, c);
+        }
+        save(doc.pattern())
+    }
+
+    #[test]
+    fn interpolating_ramps_the_notes_between_the_first_and_last_note() {
+        // drums: C3 0.8, rest, C3 (none), tie, D#3 0.4, rest. The rests
+        // and the tie are skipped; the middle note sits halfway.
+        assert_eq!(
+            interpolated(Selection::between((0, 0), (0, 5))),
+            TOKENS_FILE.replace(
+                r#""C3", "&",
+      { note = "D#3", volume = 0.25 },"#,
+                r#"{ note = "C3", volume = 0.6 }, "&",
+      { note = "D#3", volume = 0.4 },"#
+            )
+        );
+    }
+
+    #[test]
+    fn an_end_note_without_a_step_volume_ramps_from_its_patch_volume() {
+        // Rows 2-4: C3 (none: the patch's 0.5) to D#3 0.4.
+        assert_eq!(
+            interpolated(Selection::between((0, 2), (0, 4))),
+            TOKENS_FILE.replace(
+                r#""C3", "&",
+      { note = "D#3", volume = 0.25 },"#,
+                r#"{ note = "C3", volume = 0.5 }, "&",
+      { note = "D#3", volume = 0.4 },"#
+            )
+        );
+    }
+
+    #[test]
+    fn a_track_with_fewer_than_two_notes_in_range_is_left_alone() {
+        // bass has one note; drums's rows 1-3 hold one.
+        let pattern = load(TOKENS_FILE).unwrap();
+        let selection = Selection::between((0, 1), (1, 3));
+        assert!(interpolate(&pattern, selection, |_| 0.5).is_empty());
+    }
+
+    #[test]
+    fn interpolating_writes_hundredths_in_one_gesture() {
+        // 0.8 to 0.25 over rows 0-4: the middle note's 0.525 is rounded.
+        let pattern = load(TOKENS_FILE).unwrap();
+        let selection = Selection::between((0, 0), (0, 4));
+        let mut doc = Document::new(pattern.clone());
+        for c in interpolate(&pattern, selection, |_| 0.5) {
+            doc = apply(doc, c);
+        }
+        let Step::Note {
+            volume: Some(v), ..
+        } = doc.pattern().tracks[0].steps[2]
+        else {
+            panic!("row 2 is a note with a step volume");
+        };
+        assert!(v == 0.52 || v == 0.53, "{v}");
+        assert_eq!(save(apply(doc, Command::Undo).pattern()), TOKENS_FILE);
     }
 }

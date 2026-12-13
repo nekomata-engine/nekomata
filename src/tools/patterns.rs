@@ -636,6 +636,7 @@ impl State {
         let msg = self.play_pattern(looped.as_ref(), 0);
         if self.playing.is_some() {
             self.loop_rows = Some(rows);
+            self.apply_mutes();
         }
         msg
     }
@@ -906,6 +907,11 @@ impl State {
         let (Some(handle), Some(pattern)) = (self.playing, self.pattern()) else {
             return;
         };
+        // The preview plays the whole pattern, or a loop cut from it.
+        let looped = self
+            .loop_rows
+            .map(|(first, last)| loop_rows(pattern, first, last));
+        let pattern = looped.as_ref().unwrap_or(pattern);
         for (i, track) in pattern.tracks.iter().enumerate() {
             let steps = if self.audible(i) {
                 track.engine_steps()
@@ -2631,6 +2637,16 @@ mod tests {
         );
         state.toggle_solo(0);
         assert_ne!(lead_steps(&state), rests, "the soloed track plays");
+
+        // A looped row range: muted, then unmuted to its own rows.
+        state.toggle_solo(0);
+        state.toggle_mute(0);
+        state.move_cursor((0, 1), false);
+        assert_eq!(state.play_loop(), None);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        state.toggle_mute(0);
+        let looped = loop_rows(state.pattern().unwrap(), 1, 1);
+        assert_eq!(lead_steps(&state), looped.tracks[0].engine_steps());
 
         state.stop();
         crate::pattern_registry::stop_all();

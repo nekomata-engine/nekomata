@@ -7,10 +7,12 @@ mod audition;
 mod color_palette;
 mod encoder;
 mod jukebox;
+mod master_volume;
 mod patch_banks;
 mod patch_doc;
 mod patch_rename;
 mod patches;
+mod piano;
 mod pitch;
 mod restricted_loader;
 mod save_inspector;
@@ -70,6 +72,7 @@ struct State {
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     patches: patches::State,
+    master_volume: master_volume::MasterVolume,
     toast: Option<Toast>,
 }
 
@@ -173,6 +176,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        master_volume: master_volume::MasterVolume::new(),
         toast: None,
     };
 
@@ -236,8 +240,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame.
-        if !typing {
+        // takes effect on the same frame. The Patches tab keeps the number
+        // keys: they are its piano's sharps.
+        if !typing && state.active != Tool::Patches {
             if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
                 state.active = Tool::Jukebox;
             }
@@ -254,6 +259,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 state.active = Tool::Patches;
             }
         }
+
+        state.master_volume.update(&rl, audio);
 
         let tex = sprites.as_ref().and_then(|s| s.texture());
         match state.active {
@@ -331,6 +338,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 ) {
                     state.active = Tool::Patches;
                 }
+
+                state.master_volume.draw(&mut d_rt, &font);
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(

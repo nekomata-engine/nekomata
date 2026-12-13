@@ -217,6 +217,28 @@ details, no specs.
 - **Tools window** — the in-engine developer workbench (tilepicker,
   jukebox, save inspector, color palette), separate from any running
   **session**. **Desktop-only**.
+- **Pattern editor** — the **tools window** tab for authoring a
+  **pattern** on a step grid while hearing it exactly as the game will.
+  It reads and writes **pattern files**. It never edits a **patch**: it
+  plays each track's **patch file** as last saved by the **patch
+  editor**.
+  _Avoid_: tracker, sequencer.
+- **Edit step** — in the **pattern editor**, how many **steps** the
+  cursor moves down after a note, rest or tie is entered. Adjustable;
+  `0` keeps the cursor in place.
+- **Pattern file** — a **module** under the **project**'s `patterns/`
+  folder holding one **pattern**'s data, named after the file. Owned by
+  the **pattern editor**: plain data only, rewritten whole on save. A
+  game requires it and compiles it. Its **tracks**' **patches** are
+  links to **patch files**, never copies, so editing a patch file
+  changes every pattern that uses it.
+- **Patch editor** — the **tools window** tab for shaping one **patch**
+  and auditioning it at any pitch. It reads and writes **patch files**.
+- **Patch file** — a **module** under the **project**'s `patches/`
+  folder holding one **patch**, named after the file. Carries no
+  **bus**: the game picks the bus where it plays the patch. Its
+  frequency is the patch's base pitch, which a **pattern**'s notes
+  override.
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.
@@ -246,6 +268,7 @@ details, no specs.
   automatically; old patterns are torn down so notes don't orphan.
   Extensible to per-track effects (delay/reverb) and MML notation without
   breaking existing game code. May gain file-based steps later.
+  _Avoid_: tune, song (nekomata has no arrangement of patterns).
 - **Pattern handle** — an opaque integer identifier returned by
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
   across the pattern's lifetime; invalid after live reload.
@@ -260,7 +283,11 @@ details, no specs.
   (streamed file) concept.
 - **Step** — one slot in a track's sequence: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
-  holds the previous note). Steps fire at BPM-derived intervals.
+  holds the previous note). Steps fire at BPM-derived intervals. There
+  is no empty step: a rest is what a cleared or new step holds.
+- **Step volume** — a pitch **step**'s own volume, replacing its track's
+  **patch** volume for that step only. The only per-step patch value.
+  _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer

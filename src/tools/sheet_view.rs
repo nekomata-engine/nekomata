@@ -486,10 +486,6 @@ pub(super) fn cell_rect(a: Cell, b: Cell) -> (Cell, i32, i32) {
 /// The cells of the rectangle spanning `start` and `end`, row by row,
 /// in the drag's direction: rows run from `start`'s row toward `end`'s,
 /// and within a row columns run from `start`'s column toward `end`'s.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the animation editor's sheet drawer")
-)]
 pub(super) fn cell_run(start: Cell, end: Cell) -> Vec<Cell> {
     let col_step = if end.col < start.col { -1 } else { 1 };
     let row_step = if end.row < start.row { -1 } else { 1 };

@@ -36,6 +36,9 @@ const HEADER: &str = "\
 -- Hand edits that aren't plain data are lost when the editor saves.
 ";
 
+/// The duration of a frame added to an animation with no frames.
+pub(crate) const FIRST_FRAME_MS: u32 = 100;
+
 /// Lua's reserved words, which can't name an animation.
 const KEYWORDS: [&str; 22] = [
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
@@ -254,7 +257,6 @@ fn lua_string(s: &str) -> String {
 /// other command is a gesture on its own. Undo takes back one gesture.
 /// Animations and frames are addressed by their index in the file; an
 /// index past the end changes nothing.
-#[cfg_attr(not(test), expect(dead_code, reason = "editing lands in #194"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     /// A gesture starts (mouse press).
@@ -264,6 +266,48 @@ pub(crate) enum Command {
     SetMode {
         animation: usize,
         mode: Mode,
+    },
+    /// Inserts a frame for each sprite index in `sprs`, in order, before
+    /// frame `at` (past the end appends). Each takes the duration of the
+    /// animation's last frame, or [`FIRST_FRAME_MS`] when it has none.
+    InsertFrames {
+        animation: usize,
+        at: usize,
+        sprs: Vec<i64>,
+    },
+    /// Sets a frame's duration, at least 1 ms.
+    SetMs {
+        animation: usize,
+        frame: usize,
+        ms: u32,
+    },
+    /// Takes frame `from` out and puts it back so it ends up at index `to`
+    /// (past the end puts it last).
+    MoveFrame {
+        animation: usize,
+        from: usize,
+        to: usize,
+    },
+    DeleteFrame {
+        animation: usize,
+        frame: usize,
+    },
+    /// Sets a frame's animation event, or clears it with `None` or a blank
+    /// name. Surrounding spaces are dropped.
+    SetEvent {
+        animation: usize,
+        frame: usize,
+        event: Option<String>,
+    },
+    /// Gives every frame `round(1000 / fps)` ms (at least 1). 0 fps does
+    /// nothing.
+    SetFps {
+        animation: usize,
+        fps: u32,
+    },
+    /// Puts the frames in the opposite order.
+    Reverse {
+        animation: usize,
     },
     /// Takes back the last gesture.
     Undo,
@@ -282,9 +326,6 @@ pub(crate) struct Document {
     gesture: Option<AnimFile>,
 }
 
-// The animation editor opens files read-only until its editing commands
-// land (#194); until then only the tests edit a document.
-#[cfg_attr(not(test), expect(dead_code, reason = "editing lands in #194"))]
 impl Document {
     /// Opens `file` for editing; "revert" goes back to it.
     pub(crate) fn new(file: AnimFile) -> Self {
@@ -324,7 +365,6 @@ impl Document {
 }
 
 /// The document after `command`.
-#[cfg_attr(not(test), expect(dead_code, reason = "editing lands in #194"))]
 pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     match command {
         Command::Begin => {
@@ -352,13 +392,92 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     doc
 }
 
+/// The frames of animation `animation`, if there is one.
+fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<Frame>> {
+    doc.file
+        .animations
+        .get_mut(animation)
+        .map(|named| &mut named.animation.frames)
+}
+
 /// Applies an edit inside the open gesture.
-#[cfg_attr(not(test), expect(dead_code, reason = "editing lands in #194"))]
 fn change(doc: &mut Document, edit: Command) {
     match edit {
         Command::SetMode { animation, mode } => {
             if let Some(named) = doc.file.animations.get_mut(animation) {
                 named.animation.mode = mode;
+            }
+        }
+        Command::InsertFrames {
+            animation,
+            at,
+            sprs,
+        } => {
+            let Some(frames) = frames_mut(doc, animation) else {
+                return;
+            };
+            let ms = frames.last().map_or(FIRST_FRAME_MS, |f| f.ms);
+            let at = at.min(frames.len());
+            frames.splice(
+                at..at,
+                sprs.into_iter().map(|spr| Frame {
+                    spr,
+                    ms,
+                    event: None,
+                }),
+            );
+        }
+        Command::SetMs {
+            animation,
+            frame,
+            ms,
+        } => {
+            if let Some(f) = frames_mut(doc, animation).and_then(|fs| fs.get_mut(frame)) {
+                f.ms = ms.max(1);
+            }
+        }
+        Command::MoveFrame {
+            animation,
+            from,
+            to,
+        } => {
+            if let Some(frames) = frames_mut(doc, animation)
+                && from < frames.len()
+            {
+                let frame = frames.remove(from);
+                frames.insert(to.min(frames.len()), frame);
+            }
+        }
+        Command::DeleteFrame { animation, frame } => {
+            if let Some(frames) = frames_mut(doc, animation)
+                && frame < frames.len()
+            {
+                frames.remove(frame);
+            }
+        }
+        Command::SetEvent {
+            animation,
+            frame,
+            event,
+        } => {
+            if let Some(f) = frames_mut(doc, animation).and_then(|fs| fs.get_mut(frame)) {
+                f.event = event
+                    .map(|e| e.trim().to_string())
+                    .filter(|e| !e.is_empty());
+            }
+        }
+        Command::SetFps { animation, fps } => {
+            if fps == 0 {
+                return;
+            }
+            let ms = ((1000.0 / f64::from(fps)).round() as u32).max(1);
+            for f in frames_mut(doc, animation).into_iter().flatten() {
+                f.ms = ms;
+            }
+        }
+        Command::Reverse { animation } => {
+            if let Some(frames) = frames_mut(doc, animation) {
+                frames.reverse();
             }
         }
         Command::Revert => doc.file = doc.opened.clone(),
@@ -571,6 +690,162 @@ return {
     }
 
     #[test]
+    fn picked_cells_insert_after_a_frame_taking_the_last_frames_duration() {
+        let saved = edit(
+            PLAYER_FILE,
+            &[Command::InsertFrames {
+                animation: 1,
+                at: 1,
+                sprs: vec![7, 8],
+            }],
+        );
+        assert_eq!(
+            saved,
+            PLAYER_FILE.replace(
+                "      { spr = 261, ms = 200, event = \"hit\" },\n",
+                "      { spr = 7, ms = 200 },\n      { spr = 8, ms = 200 },\n      { spr = 261, ms = 200, event = \"hit\" },\n"
+            )
+        );
+    }
+
+    #[test]
+    fn cells_picked_into_an_empty_animation_last_100_ms_and_append() {
+        let text = "return { idle = { mode = 'loop', frames = {} } }";
+        let saved = edit(
+            text,
+            &[
+                Command::InsertFrames {
+                    animation: 0,
+                    at: 0,
+                    sprs: vec![3],
+                },
+                Command::InsertFrames {
+                    animation: 0,
+                    at: usize::MAX,
+                    sprs: vec![4],
+                },
+            ],
+        );
+        assert!(
+            saved.contains(
+                "    frames = {\n      { spr = 3, ms = 100 },\n      { spr = 4, ms = 100 },\n    },"
+            ),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn set_ms_retimes_a_frame_and_never_goes_below_one() {
+        let retime = |ms| Command::SetMs {
+            animation: 0,
+            frame: 1,
+            ms,
+        };
+        assert_eq!(
+            edit(PLAYER_FILE, &[retime(40)]),
+            PLAYER_FILE.replace("spr = 250, ms = 125", "spr = 250, ms = 40")
+        );
+        assert_eq!(
+            edit(PLAYER_FILE, &[retime(0)]),
+            PLAYER_FILE.replace("spr = 250, ms = 125", "spr = 250, ms = 1")
+        );
+    }
+
+    const WALK_SWAPPED: &str =
+        "      { spr = 250, ms = 125 },\n      { spr = 249, ms = 125, event = \"step\" },\n";
+    const WALK: &str =
+        "      { spr = 249, ms = 125, event = \"step\" },\n      { spr = 250, ms = 125 },\n";
+
+    #[test]
+    fn move_frame_puts_a_frame_at_another_position() {
+        let moved = |from, to| {
+            edit(
+                PLAYER_FILE,
+                &[Command::MoveFrame {
+                    animation: 0,
+                    from,
+                    to,
+                }],
+            )
+        };
+        assert_eq!(moved(0, 1), PLAYER_FILE.replace(WALK, WALK_SWAPPED));
+        assert_eq!(moved(1, 0), PLAYER_FILE.replace(WALK, WALK_SWAPPED));
+        // Past the end moves it last.
+        assert_eq!(moved(0, 9), PLAYER_FILE.replace(WALK, WALK_SWAPPED));
+        assert_eq!(moved(9, 0), PLAYER_FILE);
+    }
+
+    #[test]
+    fn delete_frame_removes_it_from_the_saved_text() {
+        let deleted = |frame| {
+            edit(
+                PLAYER_FILE,
+                &[Command::DeleteFrame {
+                    animation: 1,
+                    frame,
+                }],
+            )
+        };
+        assert_eq!(
+            deleted(0),
+            PLAYER_FILE.replace("      { spr = 260, ms = 80 },\n", "")
+        );
+        assert_eq!(deleted(5), PLAYER_FILE);
+    }
+
+    #[test]
+    fn set_event_sets_or_clears_a_frames_event() {
+        let set = |frame, event: Option<&str>| {
+            edit(
+                PLAYER_FILE,
+                &[Command::SetEvent {
+                    animation: 0,
+                    frame,
+                    event: event.map(str::to_string),
+                }],
+            )
+        };
+        assert_eq!(
+            set(1, Some("land")),
+            PLAYER_FILE.replace(
+                "{ spr = 250, ms = 125 }",
+                "{ spr = 250, ms = 125, event = \"land\" }"
+            )
+        );
+        let cleared = PLAYER_FILE.replace(", event = \"step\"", "");
+        assert_eq!(set(0, None), cleared);
+        // An empty or blank name clears too: an event needs a name.
+        assert_eq!(set(0, Some("  ")), cleared);
+    }
+
+    #[test]
+    fn set_fps_gives_every_frame_a_thousand_over_fps_ms_rounded() {
+        let at = |fps| edit(PLAYER_FILE, &[Command::SetFps { animation: 1, fps }]);
+        assert_eq!(
+            at(6),
+            PLAYER_FILE
+                .replace("spr = 260, ms = 80", "spr = 260, ms = 167")
+                .replace("spr = 261, ms = 200", "spr = 261, ms = 167")
+        );
+        // Faster than 1000 fps still lasts a millisecond; 0 fps does nothing.
+        assert_eq!(
+            at(5000),
+            PLAYER_FILE
+                .replace("spr = 260, ms = 80", "spr = 260, ms = 1")
+                .replace("spr = 261, ms = 200", "spr = 261, ms = 1")
+        );
+        assert_eq!(at(0), PLAYER_FILE);
+    }
+
+    #[test]
+    fn reverse_plays_the_frames_backwards_keeping_their_events() {
+        assert_eq!(
+            edit(PLAYER_FILE, &[Command::Reverse { animation: 0 }]),
+            PLAYER_FILE.replace(WALK, WALK_SWAPPED)
+        );
+    }
+
+    #[test]
     fn undo_takes_back_one_whole_gesture() {
         let [a, b] = ATTACK_ONCE_AND_LOOPING;
         let doc = document(
@@ -579,6 +854,34 @@ return {
         );
         assert_eq!(save(doc.file()), PLAYER_FILE);
         assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_whole_edge_drag_and_a_whole_picked_run_each_undo_in_one_step() {
+        let retime = |ms| Command::SetMs {
+            animation: 0,
+            frame: 0,
+            ms,
+        };
+        let pick = Command::InsertFrames {
+            animation: 0,
+            at: 2,
+            sprs: vec![251, 252, 253],
+        };
+        let drag = [
+            Command::Begin,
+            retime(130),
+            retime(150),
+            retime(170),
+            Command::End,
+        ];
+        let after_drag = edit(PLAYER_FILE, &drag);
+        let mut commands = drag.to_vec();
+        commands.push(pick);
+        commands.push(Command::Undo);
+        assert_eq!(edit(PLAYER_FILE, &commands), after_drag);
+        commands.push(Command::Undo);
+        assert_eq!(edit(PLAYER_FILE, &commands), PLAYER_FILE);
     }
 
     #[test]

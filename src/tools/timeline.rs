@@ -14,6 +14,11 @@ const ZOOM_PER_NOTCH: f32 = 1.25;
 /// The narrowest a block is drawn, however short its frame, so it stays
 /// visible and can be picked.
 pub(super) const MIN_BLOCK_W: f32 = 24.0;
+/// What a dragged block edge snaps to, in ms, without Shift.
+const EDGE_SNAP_MS: f64 = 10.0;
+/// How close to a block's right edge, in pixels either side, a press
+/// grabs the edge rather than the block.
+const EDGE_GRAB: f32 = 4.0;
 
 /// The time axis shared by every row: its zoom and how far it is scrolled.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,6 +44,15 @@ pub(super) struct Block {
     pub w: f32,
 }
 
+/// What a press at an x on a row lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hit {
+    /// The body of frame `n`'s block.
+    Block(usize),
+    /// The right edge of frame `n`'s block: dragging it retimes the frame.
+    Edge(usize),
+}
+
 impl Timeline {
     pub(super) fn ms_to_px(&self, ms: f64) -> f32 {
         (ms * f64::from(self.px_per_ms)) as f32
@@ -55,6 +69,33 @@ impl Timeline {
         self.px_per_ms =
             (self.px_per_ms * ZOOM_PER_NOTCH.powf(notches)).clamp(MIN_PX_PER_MS, MAX_PX_PER_MS);
         self.scroll = (self.ms_to_px(ms) - anchor).max(0.0);
+    }
+
+    /// A frame's duration while its block's right edge is dragged `dx`
+    /// pixels from where the drag started on a frame of `start_ms`: snapped
+    /// to [`EDGE_SNAP_MS`], or to 1 ms when `fine` (Shift), and never
+    /// below 1 ms. Measured from the drag's start rather than the block's
+    /// left, so grabbing a block widened to [`MIN_BLOCK_W`] doesn't jump.
+    pub(super) fn edge_drag_ms(&self, start_ms: u32, dx: f32, fine: bool) -> u32 {
+        let step = if fine { 1.0 } else { EDGE_SNAP_MS };
+        let ms = f64::from(start_ms) + self.px_to_ms(dx);
+        ((ms / step).round() * step).clamp(1.0, f64::from(u32::MAX)) as u32
+    }
+
+    /// What `x` (in the time area, scroll included) lands on among
+    /// `frames`' blocks. An edge wins over the block body next to it.
+    pub(super) fn hit(&self, frames: &[Frame], x: f32) -> Option<Hit> {
+        let blocks = self.blocks(frames);
+        if let Some(i) = blocks
+            .iter()
+            .position(|b| (x - (b.x + b.w)).abs() < EDGE_GRAB)
+        {
+            return Some(Hit::Edge(i));
+        }
+        blocks
+            .iter()
+            .position(|b| x >= b.x && x < b.x + b.w)
+            .map(Hit::Block)
     }
 
     /// Each frame's block, in order: as wide as its duration but never
@@ -181,6 +222,53 @@ mod tests {
             blocks,
             [Block { x: 0.0, w: 50.0 }, Block { x: 50.0, w: 125.0 }]
         );
+    }
+
+    #[test]
+    fn an_edge_drag_snaps_to_10_ms() {
+        let tl = Timeline::default();
+        // 0.5 px per ms: 13 px is 26 ms.
+        assert_eq!(tl.edge_drag_ms(125, 13.0, false), 150);
+        assert_eq!(tl.edge_drag_ms(125, -13.0, false), 100);
+        assert_eq!(tl.edge_drag_ms(125, 0.0, false), 130);
+    }
+
+    #[test]
+    fn a_shift_edge_drag_snaps_to_1_ms() {
+        let tl = Timeline::default();
+        assert_eq!(tl.edge_drag_ms(125, 13.0, true), 151);
+        assert_eq!(tl.edge_drag_ms(125, 0.6, true), 126);
+        assert_eq!(tl.edge_drag_ms(125, 0.0, true), 125);
+    }
+
+    #[test]
+    fn an_edge_drag_never_makes_a_frame_shorter_than_1_ms() {
+        let tl = Timeline::default();
+        assert_eq!(tl.edge_drag_ms(30, -400.0, false), 1);
+        assert_eq!(tl.edge_drag_ms(30, -400.0, true), 1);
+        assert_eq!(tl.edge_drag_ms(4, 0.0, false), 1);
+    }
+
+    #[test]
+    fn an_edge_drag_follows_the_zoom() {
+        let mut tl = Timeline::default();
+        tl.zoom_at(1.0, 0.0);
+        // 0.625 px per ms: 50 px is 80 ms.
+        assert_eq!(tl.edge_drag_ms(100, 50.0, false), 180);
+    }
+
+    #[test]
+    fn a_press_near_a_blocks_right_edge_grabs_the_edge() {
+        let tl = Timeline::default();
+        let f = frames(&[100, 250]);
+        // Blocks at 0..50 and 50..175.
+        assert_eq!(tl.hit(&f, 10.0), Some(Hit::Block(0)));
+        assert_eq!(tl.hit(&f, 48.0), Some(Hit::Edge(0)));
+        assert_eq!(tl.hit(&f, 52.0), Some(Hit::Edge(0)));
+        assert_eq!(tl.hit(&f, 100.0), Some(Hit::Block(1)));
+        assert_eq!(tl.hit(&f, 177.0), Some(Hit::Edge(1)));
+        assert_eq!(tl.hit(&f, 200.0), None);
+        assert_eq!(tl.hit(&f, -10.0), None);
     }
 
     #[test]

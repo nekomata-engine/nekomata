@@ -26,9 +26,7 @@ The installer fetches the latest release from GitHub, verifies its SHA-256
 checksum, and installs `nekomata` to `~/.local/bin/` (`%USERPROFILE%\.local\bin\`
 on Windows). On Windows it adds that folder to your user `PATH`. On Linux and
 macOS it leaves your shell profile alone: if the folder isn't on `PATH` yet, it
-prints the `export PATH=...` line to add yourself. On Linux x64 and Windows x64
-it also installs `nekomata-jit` next to `nekomata`, which runs `lua_vm = "luajit"`
-games (see `_config`).
+prints the `export PATH=...` line to add yourself.
 
 Earlier versions of the installer used `~/.neko/bin/`. If the installer finds
 a copy there, it tells you how to remove it, so only one `nekomata` is on `PATH`.
@@ -91,9 +89,6 @@ Replace the `nekomata` binary with a newer release, or run `nekomata update` to 
 the latest. Then run `nekomata refresh` inside a project to refresh the LSP type
 stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md`). It won't
 touch `main.lua`.
-
-On Linux x64 and Windows x64, `nekomata update` also installs that release's
-`nekomata-jit` next to `nekomata` (backed up the same way).
 
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
@@ -546,9 +541,10 @@ Supported fields:
   run full-screen, with the status and navigation bars hidden. Optional.
 - `lua_vm` (default `"lua55"`): the Lua VM the game runs on. `"luajit"` opts
   into LuaJIT on Linux x64 and Windows x64: `nekomata run` and `nekomata dev`
-  hand the game to the `nekomata-jit` installed next to `nekomata` (same
-  arguments; live reload works as usual), and stop with an error if it's
-  missing. On every other platform (macOS, web, Android) a `luajit` game runs
+  hand the game to `nekomata-jit` (same arguments; live reload works as
+  usual). The first time, `nekomata` downloads and verifies the `nekomata-jit`
+  that matches its version, as `nekomata export` does with its templates, and
+  stops with an error if it can't. On every other platform (macOS, web, Android) a `luajit` game runs
   on Lua 5.5, so it has to run unchanged on both VMs. Any other value is
   reported and the game runs on `"lua55"`. Optional. `_config()` is read
   once before the game starts to find `lua_vm`. If that read fails (a file

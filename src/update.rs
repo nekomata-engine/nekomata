@@ -2,11 +2,6 @@
 //! from GitHub. Reuses the templates download + verify + extract pipeline (same
 //! archives, same SHA-256 sidecars), then hands the extracted binary to
 //! `self_replace` for the platform-specific in-place swap.
-//!
-//! Where the platform has LuaJIT (Linux x64, Windows x64; ADR 0012) it also
-//! installs that release's `nekomata-jit`, from the same `*-luajit` archive
-//! a `luajit` game exports onto, next to `nekomata`, so `run`/`dev` can
-//! hand a `luajit` game to it.
 
 use crate::templates::{self, Runtime, Target};
 use crate::{Error, Result, msg};
@@ -85,20 +80,36 @@ pub fn run() -> Result<()> {
 
     msg::info!("updating v{current} -> v{latest}");
 
-    let new_exe = fetch_runtime(scratch.path(), &latest, target)?;
-    let new_jit = if target.has_luajit() {
-        let jit_target = target.for_lua_vm(crate::lua_vm::LuaVm::Luajit);
-        Some(fetch_runtime(scratch.path(), &latest, jit_target)?)
-    } else {
-        None
+    let archive = scratch.path().join(format!(
+        "nekomata-{latest}-{}.{}",
+        target.platform_str(&latest),
+        target.archive_ext()
+    ));
+    let url = templates::template_url(&templates::template_base(), &latest, target);
+    msg::info!("downloading {url}");
+    templates::download_with_verify(&url, &archive)?;
+
+    let extract_dir = scratch.path().join("extract");
+    templates::extract(&archive, &extract_dir)?;
+    let new_exe = match templates::locate(&extract_dir, target)? {
+        Runtime::Native { exe } => exe,
+        Runtime::Web { .. } | Runtime::Android => {
+            return Err(Error::Cli(
+                "expected native binary in update archive, found a web or Android runtime".into(),
+            ));
+        }
     };
 
-    // `nekomata-jit` first: it isn't the running binary, so a failure
-    // (it's running a game, on Windows) leaves both binaries as they were.
-    let jit_backup = match &new_jit {
-        Some(new_jit) => replace_nekomata_jit(&current_exe, new_jit, current)?,
-        None => None,
-    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&new_exe)
+            .map_err(|e| Error::Cli(format!("stat {}: {e}", new_exe.display())))?
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&new_exe, perms)
+            .map_err(|e| Error::Cli(format!("chmod {}: {e}", new_exe.display())))?;
+    }
 
     let backup = backup_path(&current_exe, current);
     std::fs::copy(&current_exe, &backup).map_err(|e| {
@@ -116,82 +127,7 @@ pub fn run() -> Result<()> {
         "updated to v{latest}; previous binary saved to {}",
         backup.display()
     );
-    if let Some(jit_backup) = jit_backup {
-        msg::info!(
-            "updated nekomata-jit; previous binary saved to {}",
-            jit_backup.display()
-        );
-    } else if new_jit.is_some() {
-        msg::info!("installed nekomata-jit next to nekomata");
-    }
     Ok(())
-}
-
-/// Downloads, verifies and extracts `target`'s release archive for
-/// `version` into `scratch`, and returns its executable, made executable.
-fn fetch_runtime(scratch: &Path, version: &str, target: Target) -> Result<PathBuf> {
-    let archive = scratch.join(format!(
-        "nekomata-{version}-{}.{}",
-        target.platform_str(version),
-        target.archive_ext()
-    ));
-    let url = templates::template_url(&templates::template_base(), version, target);
-    msg::info!("downloading {url}");
-    templates::download_with_verify(&url, &archive)?;
-
-    let extract_dir = scratch.join(format!("extract-{}", target.as_str()));
-    templates::extract(&archive, &extract_dir)?;
-    let exe = match templates::locate(&extract_dir, target)? {
-        Runtime::Native { exe } => exe,
-        Runtime::Web { .. } | Runtime::Android => {
-            return Err(Error::Cli(
-                "expected native binary in update archive, found a web or Android runtime".into(),
-            ));
-        }
-    };
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&exe)
-            .map_err(|e| Error::Cli(format!("stat {}: {e}", exe.display())))?
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&exe, perms)
-            .map_err(|e| Error::Cli(format!("chmod {}: {e}", exe.display())))?;
-    }
-    Ok(exe)
-}
-
-/// Moves `new_jit` into place as the `nekomata-jit` next to `exe`. An
-/// existing one is first backed up as for `nekomata` (named after
-/// `version`, the `nekomata` being replaced) and older backups pruned;
-/// returns that backup. `new_jit` must be on the same filesystem.
-fn replace_nekomata_jit(exe: &Path, new_jit: &Path, version: &str) -> Result<Option<PathBuf>> {
-    let jit = crate::jit_handoff::nekomata_jit_path(exe);
-    let backup = if jit.is_file() {
-        let backup = backup_path(&jit, version);
-        std::fs::copy(&jit, &backup).map_err(|e| {
-            Error::Cli(format!(
-                "backing up {} to {}: {e}",
-                jit.display(),
-                backup.display()
-            ))
-        })?;
-        Some(backup)
-    } else {
-        None
-    };
-    std::fs::rename(new_jit, &jit).map_err(|e| {
-        Error::Cli(format!(
-            "replacing {}: {e}. Close any game it is running and try again",
-            jit.display()
-        ))
-    })?;
-    if let Some(backup) = &backup {
-        prune_old_backups(&jit, backup);
-    }
-    Ok(backup)
 }
 
 /// Appends `.v<version>.bak` to the path without replacing the existing
@@ -344,37 +280,6 @@ fn parse_tag_name(json: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn replaces_nekomata_jit_next_to_nekomata_and_backs_it_up() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let exe = dir.path().join("nekomata");
-        let jit = dir
-            .path()
-            .join(format!("nekomata-jit{}", std::env::consts::EXE_SUFFIX));
-        std::fs::write(&jit, b"old").unwrap();
-        let new = dir.path().join("staged");
-        std::fs::write(&new, b"new").unwrap();
-
-        let backup = replace_nekomata_jit(&exe, &new, "1.0.0").unwrap();
-
-        assert_eq!(std::fs::read(&jit).unwrap(), b"new");
-        assert_eq!(std::fs::read(backup.unwrap()).unwrap(), b"old");
-    }
-
-    #[test]
-    fn installs_nekomata_jit_where_there_was_none() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let exe = dir.path().join("nekomata");
-        let new = dir.path().join("staged");
-        std::fs::write(&new, b"new").unwrap();
-
-        let backup = replace_nekomata_jit(&exe, &new, "1.0.0").unwrap();
-
-        let jit = crate::jit_handoff::find_nekomata_jit(&exe).unwrap();
-        assert_eq!(std::fs::read(jit).unwrap(), b"new");
-        assert_eq!(backup, None);
-    }
 
     #[test]
     fn parses_tag_name_strips_v_prefix() {

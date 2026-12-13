@@ -402,8 +402,8 @@ prereleases following semver convention.
 | `nekomata-<ver>-macos.tar.gz` | macOS universal (Apple Silicon + Intel) |
 | `nekomata-<ver>-macos-aarch64.tar.gz` | Alias of the universal binary; kept so `nekomata update` from <= v1.2.x arm Macs still resolves |
 | `nekomata-<ver>-windows-x86_64.zip`   | Windows 10+                                          |
-| `nekomata-<ver>-linux-x86_64-luajit.tar.gz` | `nekomata-jit` (LuaJIT) for Linux x86_64: the template a `lua_vm = "luajit"` game exports onto, and what `install.sh` and `nekomata update` install next to `nekomata` |
-| `nekomata-<ver>-windows-x86_64-luajit.zip`  | `nekomata-jit.exe` (LuaJIT) for Windows 10+, likewise (`install.ps1`, `nekomata update`) |
+| `nekomata-<ver>-linux-x86_64-luajit.tar.gz` | `nekomata-jit` (LuaJIT) for Linux x86_64: the template a `lua_vm = "luajit"` game exports onto, and what `nekomata run`/`dev` fetches to run one when no `nekomata-jit` is next to `nekomata` |
+| `nekomata-<ver>-windows-x86_64-luajit.zip`  | `nekomata-jit.exe` (LuaJIT) for Windows 10+, likewise |
 | `nekomata-<ver>-wasm.tar.gz`          | Web runtime (`nekomata.js` + `nekomata.wasm` + shell.html) |
 | `nekomata-<ver>-android.tar.gz`       | Android runtime: `lib/<abi>/libnekomata.so` (arm64-v8a, x86_64) + `framework/android.jar` (API 34) |
 | `nekomata-<ver>-android-demo.apk`     | `hello_nekomata` exported from that template; what the emulator smoke test installs |
@@ -427,6 +427,13 @@ it. A `luajit` game exported to any other target uses that target's usual
 `nekomata-jit` installed next to it instead of downloading, as it does with
 itself for a `lua55` game; `--template-path <dir>` holding `nekomata-jit`
 overrides either.
+
+The installers and `nekomata update` install only `nekomata`: a user who never
+writes `lua_vm = "luajit"` never downloads LuaJIT. `nekomata run`/`dev` finds
+`nekomata-jit` for a `luajit` game next to `nekomata` first (`just install`
+puts it there), then in the cached `*-luajit` template for this engine
+version, fetching it on first use. A dev build of an unreleased version has no
+template to fetch, so it needs `just install` or `just build-jit`.
 
 The Android jobs: `build-android` builds and audits both ABIs
 (`scripts/build_android.sh`), packages the template

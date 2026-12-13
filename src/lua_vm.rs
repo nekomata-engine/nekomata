@@ -52,7 +52,7 @@ impl LuaVm {
 pub enum Handoff {
     /// Run the game in this process.
     Stay,
-    /// Replace this process with the `nekomata-jit` installed next to it,
+    /// Replace this process with `nekomata-jit` (see `crate::jit_handoff`),
     /// passing the same arguments. It runs the whole session.
     ToNekomataJit,
     /// The game declares `luajit` but this platform has no LuaJIT build:

@@ -1,8 +1,10 @@
 //! The `nekomata` -> `nekomata-jit` hand-off for `run` and `dev` (ADR 0012).
 //!
-//! A source project or `.neko` bundle that declares `lua_vm = "luajit"` is handed to the
-//! `nekomata-jit` installed next to this executable, with the same
-//! arguments, on platforms that have LuaJIT. `nekomata-jit` runs the whole
+//! A source project or `.neko` bundle that declares `lua_vm = "luajit"` is
+//! handed to `nekomata-jit`, with the same arguments, on platforms that have
+//! LuaJIT: the one next to this executable, else the one in this engine
+//! version's `*-luajit` runtime template, fetched (SHA-256 verified) the
+//! first time a `luajit` game runs. `nekomata-jit` runs the whole
 //! session, live reload included. Elsewhere the game runs here on `lua55`.
 //! The decision itself is [`crate::lua_vm::handoff`]; this module is the
 //! process side. On Unix the hand-off replaces this process (`exec`); on
@@ -42,32 +44,56 @@ pub fn maybe_hand_off(game: &Rc<dyn VirtualFs>) -> Result<()> {
         Handoff::ToNekomataJit => {
             let exe = std::env::current_exe()
                 .map_err(|e| Error::Cli(format!("locating the nekomata executable: {e}")))?;
-            let jit = find_nekomata_jit(&exe)?;
+            let jit_target = Target::host()
+                .map(|host| host.for_lua_vm(LuaVm::Luajit))
+                .ok_or_else(|| Error::Cli("no LuaJIT runtime for this platform".into()))?;
+            let jit = locate_nekomata_jit(&exe, jit_target, || {
+                crate::templates::Source::release()?.ensure_cached(jit_target, false)
+            })?;
             Err(replace_process(&jit))
         }
     }
 }
 
-/// Where the `nekomata-jit` next to `exe` lives, whether or not it exists.
-pub(crate) fn nekomata_jit_path(exe: &Path) -> PathBuf {
+/// Where the `nekomata-jit` next to `exe` lives, whether or not it
+/// exists: the one place that names that sibling (hand-off, export).
+pub(crate) fn sibling_nekomata_jit(exe: &Path) -> PathBuf {
     let dir = exe.parent().unwrap_or(Path::new("."));
     dir.join(format!("nekomata-jit{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// The `nekomata-jit` next to `exe`, or an error naming where it looked.
-pub(crate) fn find_nekomata_jit(exe: &Path) -> Result<PathBuf> {
-    let jit = nekomata_jit_path(exe);
-    if jit.is_file() {
-        Ok(jit)
-    } else {
-        Err(Error::Cli(format!(
-            "this game declares lua_vm = \"luajit\", but {} is missing. Install \
-             nekomata-jit next to nekomata (run the installer again or \
-             `nekomata update`; from source: `just install`, or `just build-jit` \
-             for target/debug), or set lua_vm = \"lua55\"",
-            jit.display()
-        )))
+/// The `nekomata-jit` to hand a `luajit` game to, in order: the one next
+/// to `exe` (`just install`, a dev build); else the one in this engine
+/// version's `jit_target` runtime template, which `fetch_template` returns
+/// the cached directory of, downloading and verifying it the first time.
+/// Never `lua55`: no `nekomata-jit` is an error saying how to get one.
+fn locate_nekomata_jit(
+    exe: &Path,
+    jit_target: Target,
+    fetch_template: impl FnOnce() -> Result<PathBuf>,
+) -> Result<PathBuf> {
+    let sibling = sibling_nekomata_jit(exe);
+    if sibling.is_file() {
+        return Ok(sibling);
     }
+    let from_template =
+        fetch_template().and_then(|dir| match crate::templates::locate(&dir, jit_target)? {
+            crate::templates::Runtime::Native { exe } => Ok(exe),
+            _ => Err(Error::Cli(format!(
+                "{} holds no nekomata-jit",
+                dir.display()
+            ))),
+        });
+    from_template.map_err(|e| {
+        Error::Cli(format!(
+            "this game declares lua_vm = \"luajit\", but there's no nekomata-jit \
+             next to nekomata ({}) and the {} runtime couldn't be fetched: {e}. \
+             From source, `just install` puts nekomata-jit next to nekomata (or \
+             `just build-jit` for target/debug); or set lua_vm = \"lua55\"",
+            sibling.display(),
+            jit_target.as_str()
+        ))
+    })
 }
 
 /// Runs `jit` with this process's arguments in place of this process.
@@ -98,8 +124,14 @@ fn replace_process(jit: &Path) -> Error {
 mod tests {
     use super::*;
 
+    const JIT_TARGET: Target = Target::LinuxLuajit;
+
+    fn no_fetch() -> Result<PathBuf> {
+        panic!("fetched a template although nekomata-jit is next to nekomata")
+    }
+
     #[test]
-    fn finds_nekomata_jit_next_to_the_running_executable() {
+    fn uses_the_nekomata_jit_next_to_the_running_executable_without_fetching() {
         let dir = tempfile::TempDir::new().unwrap();
         let exe = dir
             .path()
@@ -108,16 +140,52 @@ mod tests {
             .path()
             .join(format!("nekomata-jit{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&jit, b"").unwrap();
-        assert_eq!(find_nekomata_jit(&exe).unwrap(), jit);
+        assert_eq!(
+            locate_nekomata_jit(&exe, JIT_TARGET, no_fetch).unwrap(),
+            jit
+        );
     }
 
     #[test]
-    fn a_missing_nekomata_jit_is_a_clear_error_naming_where_it_looked() {
+    fn otherwise_uses_the_luajit_runtime_template() {
+        let install = tempfile::TempDir::new().unwrap();
+        let exe = install.path().join("nekomata");
+        let template = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(template.path().join("nested")).unwrap();
+        let jit = template.path().join("nested/nekomata-jit");
+        std::fs::write(&jit, b"").unwrap();
+
+        let found =
+            locate_nekomata_jit(&exe, JIT_TARGET, || Ok(template.path().to_path_buf())).unwrap();
+
+        assert_eq!(found, jit);
+    }
+
+    #[test]
+    fn no_nekomata_jit_anywhere_is_a_clear_error() {
         let dir = tempfile::TempDir::new().unwrap();
         let exe = dir.path().join("nekomata");
-        let msg = find_nekomata_jit(&exe).unwrap_err().to_string();
+        let msg = locate_nekomata_jit(&exe, JIT_TARGET, || {
+            Err(Error::Cli("downloading x: 404".into()))
+        })
+        .unwrap_err()
+        .to_string();
         assert!(msg.contains("lua_vm = \"luajit\""), "{msg}");
-        assert!(msg.contains("nekomata-jit"), "{msg}");
         assert!(msg.contains(&dir.path().display().to_string()), "{msg}");
+        assert!(msg.contains("404"), "{msg}");
+        assert!(msg.contains("just install"), "{msg}");
+        assert!(msg.contains("lua_vm = \"lua55\""), "{msg}");
+    }
+
+    #[test]
+    fn a_template_without_nekomata_jit_is_an_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exe = dir.path().join("nekomata");
+        let template = tempfile::TempDir::new().unwrap();
+        std::fs::write(template.path().join("nekomata"), b"").unwrap();
+        let msg = locate_nekomata_jit(&exe, JIT_TARGET, || Ok(template.path().to_path_buf()))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("nekomata-jit"), "{msg}");
     }
 }

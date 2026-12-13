@@ -493,7 +493,7 @@ fn local_runtimes() -> Vec<(templates::Target, PathBuf)> {
     let Ok(exe) = std::env::current_exe() else {
         return Vec::new();
     };
-    let jit = crate::jit_handoff::find_nekomata_jit(&exe).ok();
+    let jit = Some(crate::jit_handoff::sibling_nekomata_jit(&exe)).filter(|jit| jit.is_file());
     local_runtimes_for(
         templates::Target::host(),
         crate::lua_vm::LuaVm::RUNNING,

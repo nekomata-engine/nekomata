@@ -5,7 +5,8 @@
 //!
 //! - **Top band:** every animation in the file playing side by side from
 //!   one preview clock, its animation events flashing as they fire, beside
-//!   the transport (play/pause, restart, speed).
+//!   the transport (play/pause, restart, speed) and the whole-animation
+//!   actions ("Undo", "Reverse", "Even out").
 //! - **Rows:** one per animation, name and mode on the left, its frames as
 //!   blocks on a shared ms ruler on the right ([`timeline`]), events as
 //!   flags above their blocks, and a playhead. The wheel zooms the time
@@ -19,12 +20,14 @@
 //! Editing: picking sheet cells inserts frames into the selected row,
 //! dragging a block's right edge retimes it, dragging a block onto another
 //! moves it, Delete removes the selected frame, and double-clicking a
-//! block or its flag edits its animation event. Each row's `ren`, `dup`
-//! and `del` rename, duplicate and delete its animation; "Add" in the top
-//! band adds one, and "New file" under the list creates an animation file
-//! with the next free name. Every finished gesture is
-//! written to the file at once, as the patch editor does, so a game
-//! running in dev mode reloads it; Ctrl+Z undoes one gesture. A file that
+//! block or its flag edits its animation event. Clicking a row's mode
+//! toggles loop/once, and its `ren`, `dup` and `del` rename, duplicate and
+//! delete its animation; "+ Add" under the last row adds one, and "New
+//! file" under the list creates an animation file with the next free name.
+//! "Reverse" flips the selected animation's frames and "Even out" gives
+//! them one duration at the frame rate picked beside it. Every finished
+//! gesture is written to the file at once, as the patch editor does, so a
+//! game running in dev mode reloads it; Ctrl+Z undoes one gesture. A file that
 //! isn't plain animation data opens read-only and refuses edits, saying
 //! why.
 

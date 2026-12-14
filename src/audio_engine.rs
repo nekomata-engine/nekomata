@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use crate::modulator::{Envelope, ModShape};
 use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
-use crate::synth::{LoopOsc, SynthSpec};
+use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
 
 /// Bus tag for routing voices to different volume sliders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,11 @@ pub const MAX_PATTERNS: usize = 8;
 /// absorbs bursts (e.g. a chord) with margin.
 const RING_CAP: usize = 256;
 const RING_MASK: usize = RING_CAP - 1;
+
+/// How long a live volume change (`SetParam`) takes to reach its target:
+/// long enough not to click, short enough to sound immediate.
+const VOLUME_RAMP_MS: f32 = 5.0;
+const VOLUME_RAMP_SAMPLES: u32 = (VOLUME_RAMP_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
 /// Envelope parameters (attack, hold, decay, sustain, release).
 #[derive(Debug, Clone, Copy)]
@@ -196,9 +201,10 @@ pub enum Event {
     StopOwner { owner: u64 },
     /// Live-update fields of the voice with this id; `None` fields are left
     /// unchanged. `freq_hz` glides click-free (phase is continuous);
-    /// `volume` swells. A no-op if no live voice matches. Envelope/waveform
-    /// are not retargetable mid-voice (the envelope is a running state
-    /// machine), so they stay baked at note-on. Note: `freq_hz` is the
+    /// `volume` ramps over ~5 ms (ADR 0018); a non-finite one is ignored.
+    /// A no-op if no live voice matches. Envelope/waveform are not
+    /// retargetable mid-voice (the envelope is a running state machine),
+    /// so they stay baked at note-on. Note: `freq_hz` is the
     /// voice's *base* frequency, which any active pitch `slide` bends around
     /// — retuning a still-sliding voice rebases the bend. In practice slide
     /// is used on fire-and-forget one-shots and `set_freq` on un-slid
@@ -265,7 +271,14 @@ struct Voice {
     glide: Envelope,
     /// Where the glide starts, in semitones from `freq_hz`; `0` = no glide.
     glide_from_semitones: f32,
+    /// The volume the voice is playing at now; a set-param ramps it.
     volume: f32,
+    /// Where a set-param volume ramp is heading.
+    volume_target: f32,
+    /// How much the ramp moves `volume` each sample.
+    volume_step: f32,
+    /// Samples left in the volume ramp; `0` = not ramping.
+    volume_ramp_left: u32,
     /// Which master volume bus scales this voice (Sfx / Music slider).
     bus: Bus,
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
@@ -288,6 +301,9 @@ impl Voice {
             glide: Envelope::silent(),
             glide_from_semitones: 0.0,
             volume: 0.0,
+            volume_target: 0.0,
+            volume_step: 0.0,
+            volume_ramp_left: 0,
             bus: Bus::Sfx,
             gate: false,
             seq: 0,
@@ -324,6 +340,9 @@ impl Voice {
                 0.0
             },
             volume: p.volume.clamp(0.0, 1.0),
+            volume_target: p.volume.clamp(0.0, 1.0),
+            volume_step: 0.0,
+            volume_ramp_left: 0,
             bus: p.bus,
             gate: true,
             seq,
@@ -351,19 +370,34 @@ impl Voice {
             self.freq_hz
         };
         let s = self.osc.next_sample(eff_freq) * g * self.volume;
+        if self.volume_ramp_left > 0 {
+            self.volume_ramp_left -= 1;
+            self.volume = if self.volume_ramp_left == 0 {
+                self.volume_target
+            } else {
+                self.volume + self.volume_step
+            };
+        }
         if self.amp.is_done() {
             self.active = false;
         }
         s
     }
 
-    /// Live-updates a sounding voice; `None` fields stay put.
+    /// Live-updates a sounding voice; `None` fields stay put. A new volume
+    /// ramps in linearly over [`VOLUME_RAMP_MS`] from wherever the volume
+    /// is now (mid-ramp included), so the change doesn't click. The ramp
+    /// scales the output alongside the envelope, never through it.
     fn set_param(&mut self, freq_hz: Option<f32>, volume: Option<f32>) {
         if let Some(f) = freq_hz {
             self.freq_hz = f;
         }
-        if let Some(v) = volume {
-            self.volume = v.clamp(0.0, 1.0);
+        // A NaN volume would poison the mix until the voice ends.
+        if let Some(v) = volume.filter(|v| v.is_finite()) {
+            let target = v.clamp(0.0, 1.0);
+            self.volume_target = target;
+            self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
+            self.volume_step = (target - self.volume) / VOLUME_RAMP_SAMPLES as f32;
         }
     }
 
@@ -1056,7 +1090,10 @@ mod tests {
         let steps = vec![
             note("C4"),
             slide("E4"),
-            Step::Tie { slide: true },
+            Step::Tie {
+                slide: true,
+                volume: None,
+            },
             note("G4"),
             Step::Rest,
         ];
@@ -1354,11 +1391,69 @@ mod tests {
             freq_hz: Some(110.0),
             volume: None,
         });
-        unsafe { e.render(&mut buf, 8) }; // drains the SetParam events
+        // Drains the SetParam events and runs past the volume ramp.
+        let mut long = vec![0.0f32; 512 * 2];
+        unsafe { e.render(&mut long, 512) };
         let voices = unsafe { &*e.voices.get() };
         let v = voices.iter().find(|v| v.active && v.id == 5).unwrap();
         assert_eq!(v.freq_hz, 880.0);
         assert_eq!(v.volume, 0.25);
+    }
+
+    #[test]
+    fn a_non_finite_volume_change_is_ignored() {
+        let e = fresh();
+        e.post(Event::NoteOn(patch(4, 0.5)));
+        let _ = render_ms(&e, 1);
+        e.post(Event::SetParam {
+            id: 4,
+            freq_hz: None,
+            volume: Some(f32::NAN),
+        });
+        let out = render_ms(&e, 10);
+        assert!(out.iter().all(|s| s.is_finite()), "the mix stays finite");
+        let voices = unsafe { &*e.voices.get() };
+        let v = voices.iter().find(|v| v.active && v.id == 4).unwrap();
+        assert_eq!(v.volume, 0.5);
+    }
+
+    #[test]
+    fn a_volume_change_ramps_over_about_five_ms_instead_of_jumping() {
+        // Peak level over 0.5 ms windows: a 440 Hz square's half period
+        // is ~50 samples, so each 22-sample window catches its plateau.
+        fn levels(mono: &[f32]) -> Vec<f32> {
+            mono.chunks(22)
+                .map(|w| w.iter().fold(0.0f32, |m, s| m.max(s.abs())))
+                .collect()
+        }
+
+        let e = fresh();
+        // Quiet, so the soft clip stays near linear.
+        e.post(Event::NoteOn(patch(3, 0.2)));
+        let _ = render_ms(&e, 20); // settle on the sustain level
+        let before = levels(&render_ms(&e, 5));
+        let full = before.iter().copied().fold(0.0f32, f32::max);
+        assert!(full > 0.05, "a held note sounds: {full}");
+
+        e.post(Event::SetParam {
+            id: 3,
+            freq_hz: None,
+            volume: Some(0.05),
+        });
+        let after = levels(&render_ms(&e, 15));
+        let ratio = |w: usize| after[w] / full;
+        // 0.5 ms in: barely moved, not already at a quarter.
+        assert!(ratio(0) > 0.85, "no jump: {:?}", &after[..4]);
+        // ~2.5 ms in: about halfway down.
+        let mid = ratio(5);
+        assert!((0.4..0.8).contains(&mid), "mid-ramp {mid}: {after:?}");
+        // From ~6 ms on: settled at the new volume.
+        for w in 12..after.len() {
+            assert!(
+                (ratio(w) - 0.25).abs() < 0.03,
+                "settled at a quarter, window {w}: {after:?}"
+            );
+        }
     }
 
     #[test]

@@ -12,9 +12,12 @@ pub enum Step {
     Pitch(f32, StepParams),
     Rest,
     /// Holds the previous note. A sliding tie glides the held voice to the
-    /// track's next note over one step (legato, ADR 0016).
+    /// track's next note over one step (legato, ADR 0016). A step volume
+    /// changes the held voice's volume on this step, as a note's step
+    /// volume replaces its patch volume.
     Tie {
         slide: bool,
+        volume: Option<f32>,
     },
 }
 
@@ -254,7 +257,10 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     }
 
     if token == "&" {
-        return Ok(Step::Tie { slide: false });
+        return Ok(Step::Tie {
+            slide: false,
+            volume: None,
+        });
     }
 
     if token.is_empty() {
@@ -559,7 +565,13 @@ mod tests {
             _ => panic!("Expected valid note tokens"),
         }
         assert_eq!(parse_note_token("-"), Ok(Step::Rest));
-        assert_eq!(parse_note_token("&"), Ok(Step::Tie { slide: false }));
+        assert_eq!(
+            parse_note_token("&"),
+            Ok(Step::Tie {
+                slide: false,
+                volume: None
+            })
+        );
     }
 
     #[test]
@@ -584,11 +596,29 @@ mod tests {
         let steps = parse_step_string("A4, &, &, -, C#4, &").unwrap();
         assert_eq!(steps.len(), 6);
         assert!(matches!(steps[0], Step::Pitch(..)));
-        assert_eq!(steps[1], Step::Tie { slide: false });
-        assert_eq!(steps[2], Step::Tie { slide: false });
+        assert_eq!(
+            steps[1],
+            Step::Tie {
+                slide: false,
+                volume: None
+            }
+        );
+        assert_eq!(
+            steps[2],
+            Step::Tie {
+                slide: false,
+                volume: None
+            }
+        );
         assert_eq!(steps[3], Step::Rest);
         assert!(matches!(steps[4], Step::Pitch(..)));
-        assert_eq!(steps[5], Step::Tie { slide: false });
+        assert_eq!(
+            steps[5],
+            Step::Tie {
+                slide: false,
+                volume: None
+            }
+        );
     }
 
     #[test]

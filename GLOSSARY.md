@@ -315,8 +315,10 @@ details, no specs.
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
   holds the previous note). Steps fire at BPM-derived intervals. There
   is no empty step: a rest is what a cleared or new step holds.
-- **Step volume** — a pitch **step**'s own volume, replacing its track's
-  **patch** volume for that step only. The only per-step patch value.
+- **Step volume** — a **step**'s own volume. On a pitch step it replaces
+  its track's **patch** volume for that step only; on a **tie** it changes
+  the held voice's volume from that step on (ramped over ~5 ms). The only
+  per-step patch value.
   _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step slide** — the per-step `slide = true` flag that makes a
   **glide**. On a pitch **step** it retriggers: a new voice starts at the
@@ -388,8 +390,8 @@ details, no specs.
 - **Parameter change** — a live update to a sounding voice addressed by
   its id, posted as an event like note-on/off. Frequency
   (`synth.set_freq`, a click-free jump, not a **glide**) and volume
-  (`synth.set_volume`) only; the envelope and waveform stay baked from
-  note-on.
+  (`synth.set_volume`, ramped over ~5 ms so it doesn't click, ADR 0018)
+  only; the envelope and waveform stay baked from note-on.
 - **Modulator** — a time-varying control applied to a voice, evaluated
   per sample in the callback. Realized as an **envelope** per target: an
   amplitude envelope scales gain (multiplicative), a pitch envelope (a

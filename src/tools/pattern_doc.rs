@@ -97,6 +97,7 @@ impl Track {
                 Step::Rest => E::Rest,
                 Step::Tie { slide } => E::Tie {
                     slide: slide == Some(true),
+                    volume: None,
                 },
             })
             .collect()
@@ -442,7 +443,7 @@ fn from_engine(step: crate::pattern::Step) -> Step {
             slide: params.slide,
         },
         crate::pattern::Step::Rest => Step::Rest,
-        crate::pattern::Step::Tie { slide } => Step::Tie {
+        crate::pattern::Step::Tie { slide, .. } => Step::Tie {
             slide: slide.then_some(true),
         },
     }
@@ -3052,8 +3053,20 @@ return {
             panic!("E4 is a note");
         };
         assert_eq!(e4.slide, None);
-        assert_eq!(lead.steps[2], crate::pattern::Step::Tie { slide: true });
-        assert_eq!(lead.steps[6], crate::pattern::Step::Tie { slide: true });
+        assert_eq!(
+            lead.steps[2],
+            crate::pattern::Step::Tie {
+                slide: true,
+                volume: None
+            }
+        );
+        assert_eq!(
+            lead.steps[6],
+            crate::pattern::Step::Tie {
+                slide: true,
+                volume: None
+            }
+        );
         // A loaded `slide = false` compiles too.
         let engine = compile_in_engine(SLIDES_FILE, &stubs);
         assert_eq!(

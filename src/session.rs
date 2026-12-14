@@ -1794,7 +1794,7 @@ struct Session {
     /// Custom pause-menu items registered from Lua via
     /// `neko.menu_item`. Cleared automatically before each `_init`
     /// re-run so the script's registrations always land on a fresh
-    /// slate. Shared with the Lua side via Rc<RefCell>.
+    /// slate. Shared with the Lua side via `Rc<RefCell>`.
     menu_items: crate::menu_items::MenuItemStore,
     /// Mirror of `settings.fullscreen` that Lua reads / flips via
     /// `neko.is_fullscreen` / `neko.toggle_fullscreen`. The actual

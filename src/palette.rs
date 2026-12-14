@@ -156,7 +156,7 @@ thread_local! {
 }
 
 /// Replaces the active palette. Subsequent `color()` calls resolve
-/// through the new palette. Cheap; clones a Vec<Color>.
+/// through the new palette. Cheap; clones a `Vec<Color>`.
 pub fn set_active(palette: Palette) {
     ACTIVE.with(|p| *p.borrow_mut() = palette);
 }

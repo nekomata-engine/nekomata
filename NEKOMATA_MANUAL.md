@@ -2296,11 +2296,18 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 - **Ctrl+V** pastes what was copied at the cursor.
 - **Ctrl+I** interpolates the step volumes of the selected notes (two or more)
   into a ramp.
+- **/** toggles the step slide of the cursor's note or tie, or of every note
+  and tie in the selection (rests are skipped): on, unless they all slide
+  already. A sliding note glides from the track's last note over its patch's
+  `slide_ms`; a sliding tie glides legato to the next note over one step (see
+  `pattern.compile`). The grid marks a sliding step with a `/`.
 
 In either mode:
 
 - The Step panel's knob sets the cursor note's step volume. Over a selection of
   two or more notes it adds the same change to every note.
+- The Step panel's **slide** box toggles the step slide, as **/** does. Under
+  the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
 - The track headers: click the name to rename the track, **M** and **S** to mute
   and solo, the patch name to link another patch, **^** to open the patch in the

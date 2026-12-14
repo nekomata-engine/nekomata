@@ -23,8 +23,8 @@ pub enum Action {
         freq_hz: f32,
         glide_ms: f32,
     },
-    /// Set the held `voice`'s volume: a note's step volume, when the note
-    /// continues a voice a sliding tie glided to it.
+    /// Set the held `voice`'s volume: a tie's step volume, or a note's when
+    /// the note continues a voice a sliding tie glided to it.
     SetVolume { voice: u32, volume: f32 },
 }
 
@@ -187,7 +187,10 @@ fn play_step(
             state.legato_to = None;
             state.prev_pitch = Some(freq);
         }
-        Some(Step::Tie { slide }) => {
+        Some(Step::Tie { slide, volume }) => {
+            if let (Some(voice), Some(volume)) = (state.voice, volume) {
+                emit(Action::SetVolume { voice, volume });
+            }
             if slide
                 && state.legato_to.is_none()
                 && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, step_idx))
@@ -480,11 +483,17 @@ mod tests {
         }
 
         fn tie() -> Step {
-            Step::Tie { slide: false }
+            Step::Tie {
+                slide: false,
+                volume: None,
+            }
         }
 
         fn slide_tie() -> Step {
-            Step::Tie { slide: true }
+            Step::Tie {
+                slide: true,
+                volume: None,
+            }
         }
 
         fn sustaining() -> PatchOpts {
@@ -680,6 +689,68 @@ mod tests {
             assert!(glides(&p.step()).is_empty());
             assert!(glides(&p.step()).is_empty());
             assert!(note_ons(&p.step()).is_empty(), "E4 continues");
+        }
+
+        fn tie_with_volume(slide: bool) -> Step {
+            Step::Tie {
+                slide,
+                volume: Some(0.25),
+            }
+        }
+
+        #[test]
+        fn a_tie_with_a_volume_sets_the_held_voice_volume_and_leaves_the_pitch() {
+            let mut p = one_track(
+                vec![note("C4"), tie_with_volume(false)],
+                sustaining(),
+                false,
+            );
+            let _ = p.run(1);
+            assert_eq!(
+                p.step(),
+                vec![Action::SetVolume {
+                    voice: 1,
+                    volume: 0.25
+                }]
+            );
+        }
+
+        #[test]
+        fn a_tie_with_a_volume_and_no_held_voice_sends_nothing() {
+            let mut first = one_track(
+                vec![tie_with_volume(false), note("C4")],
+                sustaining(),
+                false,
+            );
+            assert!(first.run(1).is_empty(), "a tie on the first step");
+            let mut after_rest = one_track(
+                vec![note("C4"), Step::Rest, tie_with_volume(false)],
+                sustaining(),
+                false,
+            );
+            let _ = after_rest.run(1);
+            let _ = after_rest.step();
+            assert!(after_rest.step().is_empty(), "a tie after a rest");
+        }
+
+        #[test]
+        fn a_sliding_tie_with_a_volume_glides_and_sets_the_volume() {
+            let mut p = one_track(
+                vec![note("C4"), tie_with_volume(true), note("E4")],
+                sustaining(),
+                false,
+            );
+            let _ = p.run(1);
+            let tie_step = p.step();
+            assert_eq!(glides(&tie_step).len(), 1, "{tie_step:?}");
+            assert!(
+                tie_step.contains(&Action::SetVolume {
+                    voice: 1,
+                    volume: 0.25
+                }),
+                "{tie_step:?}"
+            );
+            assert!(p.step().is_empty(), "E4 continues the held voice");
         }
 
         #[test]

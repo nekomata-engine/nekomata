@@ -493,8 +493,8 @@ function synth.stop_all() end
 function synth.set_freq(id, freq) end
 
 ---Live-updates the volume of a sounding voice (swells / fades). Rides on top
----of the voice's bus level (the SFX or MUSIC slider). A no-op if the voice has
----ended.
+---of the voice's bus level (the SFX or MUSIC slider). The change ramps in over
+---about 5 ms so it doesn't click. A no-op if the voice has ended.
 ---@param id     integer  an id returned by `synth.sfx` or `synth.music`
 ---@param volume number   `0..1`
 function synth.set_volume(id, volume) end
@@ -571,6 +571,12 @@ pattern = {}
 ---wrap glides from the previous pass. `slide` must be `true` or `false`
 ---and can't go on a rest. This is not the patch's `slide`, which bends
 ---every note away from its own pitch.
+---
+---`volume` is the step's volume. On a note it replaces the patch volume;
+---on a tie (`{ note = "&", volume = 0.2 }`) it changes the held note's
+---volume from that step on (ramped over ~5 ms, pitch untouched), so ties
+---can fade a long note. A tie with nothing to hold does nothing, and it
+---combines with `slide = true`.
 ---
 ---Every track needs a matching entry in `opts.patches`; a patch is the
 ---synth voice shape (the same fields as `synth.sfx` opts, including a

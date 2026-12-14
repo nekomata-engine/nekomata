@@ -1285,7 +1285,8 @@ of which bus it plays on):
   click-free (continuous oscillator phase). Call it every frame for portamento,
   vibrato, or sirens.
 - `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
-  (`0..1`), on top of its bus volume.
+  (`0..1`), on top of its bus volume. The change ramps in over about 5 ms, so
+  it doesn't click.
 
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest. The synth is paused and resumed alongside music by the pause menu, and
@@ -1357,6 +1358,12 @@ pattern is rebuilt from it when needed.
     before the rest. `slide` must be `true` or `false`, and a rest can't slide.
     It's separate from the patch's `slide`, which bends each note away from its
     own pitch. `examples/glide.lua` plays both kinds.
+  - `volume` in an override table is the step's volume. On a note it replaces
+    the patch volume for that note. On a tie (`{ note = "&", volume = 0.2 }`)
+    it changes the held note's volume from that step on, ramping over about
+    5 ms; the pitch stays put, so a run of ties can fade a long note. A tie
+    with no note to hold (the first step, or after a rest) does nothing. It
+    combines with `slide = true`: the held note both glides and changes volume.
   - `opts.patches` maps each track name to a patch: the same fields as
     `synth.sfx` opts. Use `shape = synth.ADSR` to let tied notes ring out.
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default

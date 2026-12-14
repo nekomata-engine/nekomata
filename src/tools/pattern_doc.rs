@@ -64,7 +64,10 @@ impl Track {
                     },
                 ),
                 Step::Rest => E::Rest,
-                Step::Tie => E::Tie { slide: false },
+                Step::Tie => E::Tie {
+                    slide: false,
+                    volume: None,
+                },
             })
             .collect()
     }

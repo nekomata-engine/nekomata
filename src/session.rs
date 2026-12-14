@@ -947,6 +947,7 @@ fn parse_token_table(
                     Step::Rest => Step::Rest,
                     Step::Tie { .. } => Step::Tie {
                         slide: slide == Some(true),
+                        volume,
                     },
                 }
             }
@@ -6549,6 +6550,38 @@ mod tests {
                     "slide = {bad}: {err}"
                 );
             }
+        }
+
+        /// The steps a Lua token table compiles to.
+        fn steps_of(track: &str) -> Vec<crate::pattern::Step> {
+            let lua = Lua::new();
+            let tbl: mlua::Table = lua.load(format!("return {track}")).eval().unwrap();
+            super::super::parse_token_table(&tbl, "lead").unwrap()
+        }
+
+        #[test]
+        fn a_tie_keeps_its_step_volume_and_a_bare_tie_has_none() {
+            use crate::pattern::Step;
+            let steps = steps_of(
+                r#"{ "C4", { note = "&", volume = 0.5 }, "&", { note = "&", slide = true, volume = 0.25 }, "E4" }"#,
+            );
+            assert_eq!(
+                steps[1..4],
+                [
+                    Step::Tie {
+                        slide: false,
+                        volume: Some(0.5)
+                    },
+                    Step::Tie {
+                        slide: false,
+                        volume: None
+                    },
+                    Step::Tie {
+                        slide: true,
+                        volume: Some(0.25)
+                    },
+                ]
+            );
         }
 
         #[test]

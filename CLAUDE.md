@@ -81,7 +81,7 @@ Which gate a piece of code takes, and the lib-crate `dead_code` trap, are in
 
 ### Issue tracker
 
-GitHub Issues on `nekomata-engine/nekomata`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Reading, filing or closing issues on `nekomata-engine/nekomata`: the `gh` commands and filing rules are in `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

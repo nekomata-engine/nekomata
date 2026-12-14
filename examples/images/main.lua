@@ -57,6 +57,9 @@ local function update_actor(actor, dt, left, right, up, down)
   actor.x = util.clamp(actor.x + dx * actor.speed * dt, 0, neko.GAME_W - DISPLAY_SIZE)
   actor.y = util.clamp(actor.y + dy * actor.speed * dt, 0, PLAY_AREA_H - DISPLAY_SIZE)
 
+  -- Images animate by hand: step through the strip's frames on a timer.
+  -- Sprite-sheet animation has an engine API instead: `anim.player`
+  -- (see examples/animation).
   if dx ~= 0 or dy ~= 0 then
     actor.anim_t = actor.anim_t + dt
     while actor.anim_t >= FRAME_TIME do

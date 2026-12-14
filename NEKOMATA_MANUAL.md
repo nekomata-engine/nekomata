@@ -1435,7 +1435,9 @@ instead of a confusing nil-arithmetic explosion deep inside the helper.
 
 Plays **animations**: named lists of **animation frames**, each a sprite index
 held for a number of milliseconds, with an optional **animation event** name
-(ADR 0015). An animation is a plain table:
+(ADR 0015). Animations index the sprite sheet only: to animate an **image**
+strip, step its source rect yourself with `gfx.img_sspr_ex`, as
+`examples/images` does. An animation is a plain table:
 
 ```lua
 local WALK = {

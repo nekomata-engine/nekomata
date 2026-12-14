@@ -34,8 +34,10 @@ trim = false
 
 [git]
 conventional_commits = true
-# Merge commits and non-conventional subjects are dropped.
-filter_unconventional = true
+# Merge commits and non-conventional subjects are dropped by the last
+# commit parser, not by this filter: filtering them here makes git-cliff
+# warn about every merge commit on each run.
+filter_unconventional = false
 split_commits = false
 protect_breaking_commits = true
 filter_commits = false
@@ -46,12 +48,12 @@ commit_parsers = [
   { message = "^chore\\(release\\): v?[0-9]", skip = true },
   # Drop diverge-scoped tracker bookkeeping (e.g. `docs(diverge): ...`), any type.
   { message = "^[a-z]+\\(diverge\\)", skip = true },
-  { message = "^feat", group = "<!-- 0 -->Added" },
-  { message = "^fix", group = "<!-- 1 -->Fixed" },
-  { message = "^refactor", group = "<!-- 2 -->Changed" },
-  { message = "^perf", group = "<!-- 2 -->Changed" },
-  { message = "^docs", group = "<!-- 3 -->Documentation" },
-  { message = "^test", group = "<!-- 4 -->Tests" },
-  { message = "^(chore|build|ci|style)", group = "<!-- 5 -->Chores" },
+  { message = "^feat[(!:]", group = "<!-- 0 -->Added" },
+  { message = "^fix[(!:]", group = "<!-- 1 -->Fixed" },
+  { message = "^refactor[(!:]", group = "<!-- 2 -->Changed" },
+  { message = "^perf[(!:]", group = "<!-- 2 -->Changed" },
+  { message = "^docs[(!:]", group = "<!-- 3 -->Documentation" },
+  { message = "^test[(!:]", group = "<!-- 4 -->Tests" },
+  { message = "^(chore|build|ci|style)[(!:]", group = "<!-- 5 -->Chores" },
   { message = ".*", skip = true },
 ]

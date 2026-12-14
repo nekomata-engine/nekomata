@@ -63,11 +63,11 @@ Only tagged versions are rendered; for cutting a release see
 DEVELOPING.md "Release Prep".
 """)]
 changelog *args:
-    git-cliff --config cliff.toml --output CHANGELOG.md {{ args }} {{ FORK_POINT }}..HEAD
+    RUST_LOG=warn git-cliff --config cliff.toml --output CHANGELOG.md {{ args }} {{ FORK_POINT }}..HEAD
 
 # Fail if CHANGELOG.md differs from a fresh `just changelog`. Offline: reads local git history only.
 changelog-check:
-    git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
+    RUST_LOG=warn git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
 
 # Open the Nekomata tools window. Optional path is forwarded to `nekomata tools`.
 

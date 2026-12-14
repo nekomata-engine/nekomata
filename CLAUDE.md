@@ -22,8 +22,9 @@ the list doesn't tell you:
 
 - `just ok` is the gate the pre-push hook runs (`just setup` installs the
   hook once per clone): changelog drift, the raw-`target_os` check, Lua
-  lint (`just lint-lua`, skipped without lua-language-server), fmt, clippy
-  `-D warnings` and tests, on both Lua VM flavors. Run it before pushing.
+  lint (`just lint-lua`, skipped without lua-language-server), rustdoc
+  (`just doc-check`), fmt, clippy `-D warnings` and tests, on both Lua VM
+  flavors. Run it before pushing.
 - `just build-web` needs `emcc` on PATH; `just build-android` needs the NDK
   r27d and the Rust Android targets (DEVELOPING.md → "Android Build Notes").
   Run both when a change touches gated code or deps: `just ok` builds

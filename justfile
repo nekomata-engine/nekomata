@@ -10,7 +10,7 @@ FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"
 JIT := "--no-default-features --features luajit"
 
 # Run all checks and tests, on both Lua VM build flavors
-ok: changelog-check check-cfg lint-lua
+ok: changelog-check check-cfg lint-lua doc-check
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
@@ -68,6 +68,11 @@ changelog *args:
 # Fail if CHANGELOG.md differs from a fresh `just changelog`. Offline: reads local git history only.
 changelog-check:
     RUST_LOG=warn git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
+
+# Fail on a broken doc comment: an intra-doc link to nothing, or `<T>` that rustdoc reads as an HTML tag. Both flavors, private items included; desktop cfg only.
+doc-check:
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items {{ JIT }}
 
 # Fail on a raw `target_os = "emscripten"`/`"android"` in Rust code: gate on the `web`/`android`/`desktop` cfg aliases from build.rs instead (build.rs and Cargo.toml are the only places that name them).
 check-cfg:

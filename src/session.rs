@@ -5534,6 +5534,101 @@ mod tests {
         assert_eq!(cams, vec![324.0, 202.0, 0.0, 0.0, 640.0, 396.0]);
     }
 
+    /// The Pico-8 shim's `camera` persists as in Pico-8: every shim
+    /// drawing call re-applies it through `gfx.camera`, frame after
+    /// frame, until `camera()` puts it back at the origin. `camera`
+    /// returns the previous position.
+    #[test]
+    fn the_pico8_shim_camera_persists_across_draw_calls() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/pico8/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let log: Vec<String> = game
+            .lua
+            .load(
+                "local log = {}
+                 -- Record every gfx call the shim makes, by name and args.
+                 gfx = setmetatable({}, { __index = function(_, k)
+                   return function(...)
+                     log[#log + 1] = k .. '(' .. table.concat({ ... }, ',') .. ')'
+                   end
+                 end })
+                 local function mark(s) log[#log + 1] = s end
+                 mark('ret ' .. table.concat({ camera(10, 20) }, ','))
+                 rectfill(0, 0, 3, 3, 8)
+                 mark('next frame')
+                 pset(1, 2, 7)
+                 mark('ret ' .. table.concat({ camera(5) }, ','))
+                 circ(1, 1, 2, 0)
+                 mark('ret ' .. table.concat({ camera() }, ','))
+                 spr(0, 4, 4)
+                 cls(1)
+                 return log",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            log,
+            vec![
+                "ret 0,0",
+                "camera(10,20)",
+                "rect_fill(0,0,4,4,9)",
+                "next frame",
+                "camera(10,20)",
+                "px(1,2,8)",
+                "ret 10,20",
+                "camera(5,0)",
+                "circ(1,1,2,1)",
+                "ret 5,0",
+                "camera(0,0)",
+                "spr(1,4,4)",
+                "clear(2)",
+            ]
+        );
+    }
+
+    /// The pico8 example scrolls a world wider than the screen: its
+    /// camera centres the ship and stops at the world's edges.
+    #[test]
+    fn the_pico8_example_scrolls_with_the_ship() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/pico8/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let cams: Vec<f64> = game
+            .lua
+            .load(
+                "local out = {}
+                 for _, x in ipairs({ 312, 0, 10000 }) do
+                   State.p.x = x
+                   _update(0)
+                   out[#out + 1] = State.cam_x
+                 end
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        // 320-wide screen on a 960-wide world; the ship is 16 wide.
+        assert_eq!(cams, vec![160.0, 0.0, 640.0]);
+        // Its _draw scrolls the world, then draws the HUD unshifted.
+        let (first, last): (String, String) = game
+            .lua
+            .load(
+                "local cams = {}
+                 gfx = setmetatable({ camera = function(x, y)
+                   cams[#cams + 1] = string.format('%d,%d', x, y)
+                 end }, { __index = function() return function() end end })
+                 _draw(0)
+                 return cams[1], cams[#cams]",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((first.as_str(), last.as_str()), ("640,0", "0,0"));
+    }
+
     /// The band example loads its pattern and patch files and plays the
     /// verse, then switches to the chorus.
     #[test]

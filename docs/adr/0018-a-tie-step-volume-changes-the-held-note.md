@@ -67,5 +67,10 @@ not only ties.
 - `Step::Tie` carries `volume: Option<f32>`; a bare `"&"` has none.
 - `synth.set_volume` lags its target by up to 5 ms. No game is expected to
   depend on the jump.
-- The pattern editor doesn't edit tie volumes yet (a separate ticket under
-  #166): it reads a tie's volume as a plain tie.
+- The pattern editor edits a tie's volume like a note's (#202). `Ctrl+I`
+  ramps from a selection's first note to its last note or tie, ties
+  included, so a note and its ties fade. The Step panel knob over a
+  selection moves notes and ties that have a volume and leaves bare ties
+  to follow the note they hold (a selection of bare ties alone moves
+  them). An unset end of a ramp, or a tie's knob, starts from what the
+  step plays at: the held note's volume for a tie.

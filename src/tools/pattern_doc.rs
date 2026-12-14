@@ -42,15 +42,20 @@ pub(crate) enum Step {
         slide: Option<bool>,
     },
     Rest,
-    /// Holds the note before, with its step slide.
+    /// Holds the note before: its step volume if it has one (the held
+    /// note's volume changes to it; ADR 0018), and its step slide.
     Tie {
+        volume: Option<f32>,
         slide: Option<bool>,
     },
 }
 
 impl Step {
-    /// A tie without a step slide.
-    pub(crate) const TIE: Step = Step::Tie { slide: None };
+    /// A tie without a step volume or a step slide.
+    pub(crate) const TIE: Step = Step::Tie {
+        volume: None,
+        slide: None,
+    };
 
     /// Whether the step slides. Rests never do.
     pub(crate) fn slides(&self) -> bool {
@@ -59,8 +64,20 @@ impl Step {
             Step::Note {
                 slide: Some(true),
                 ..
-            } | Step::Tie { slide: Some(true) }
+            } | Step::Tie {
+                slide: Some(true),
+                ..
+            }
         )
+    }
+
+    /// The step volume of a note or tie, `None` when it has none (and on a
+    /// rest).
+    pub(crate) fn volume(&self) -> Option<f32> {
+        match *self {
+            Step::Note { volume, .. } | Step::Tie { volume, .. } => volume,
+            Step::Rest => None,
+        }
     }
 
     /// Whether the step can take a slide: a note or a tie.
@@ -95,9 +112,9 @@ impl Track {
                     StepParams { volume, slide },
                 ),
                 Step::Rest => E::Rest,
-                Step::Tie { slide } => E::Tie {
+                Step::Tie { volume, slide } => E::Tie {
                     slide: slide == Some(true),
-                    volume: None,
+                    volume,
                 },
             })
             .collect()
@@ -420,8 +437,7 @@ fn read_token(track: &str, token: Data) -> Result<Step, ReadOnly> {
             volume,
             slide,
         }),
-        // The engine plays a tie the same with or without a volume.
-        Some(Step::Tie { .. }) => Ok(Step::Tie { slide }),
+        Some(Step::Tie { .. }) => Ok(Step::Tie { volume, slide }),
         Some(Step::Rest) if slide == Some(true) => Err(reason(format!(
             "track `{track}` has a rest that slides, which pattern.compile refuses"
         ))),
@@ -443,7 +459,8 @@ fn from_engine(step: crate::pattern::Step) -> Step {
             slide: params.slide,
         },
         crate::pattern::Step::Rest => Step::Rest,
-        crate::pattern::Step::Tie { slide, .. } => Step::Tie {
+        crate::pattern::Step::Tie { slide, volume } => Step::Tie {
+            volume,
             slide: slide.then_some(true),
         },
     }
@@ -467,13 +484,11 @@ fn token(step: Step) -> String {
     }
 }
 
-/// A step as a token-array entry: a note with a step volume or a slide,
-/// and a tie with a slide, are tables (`note`, then `volume`, then
-/// `slide`).
+/// A step as a token-array entry: a note or tie with a step volume or a
+/// slide is a table (`note`, then `volume`, then `slide`).
 fn token_entry(step: Step) -> String {
     let (volume, slide) = match step {
-        Step::Note { volume, slide, .. } => (volume, slide),
-        Step::Tie { slide } => (None, slide),
+        Step::Note { volume, slide, .. } | Step::Tie { volume, slide } => (volume, slide),
         Step::Rest => (None, None),
     };
     if volume.is_none() && slide.is_none() {
@@ -607,8 +622,8 @@ pub(crate) enum Command {
     /// Writes `step` on every step inside `selection` (`Backspace` over a
     /// selection writes rests). Cells past a track's end stay empty.
     Fill { selection: Selection, step: Step },
-    /// Sets the step volume of the note at `row` of track `track`, held to
-    /// 0..=1. Rests and ties have no step volume, so they stay as they are.
+    /// Sets the step volume of the note or tie at `row` of track `track`,
+    /// held to 0..=1. Rests have no step volume, so they stay as they are.
     /// A step volume is never removed.
     SetVolume {
         track: usize,
@@ -986,7 +1001,13 @@ fn delete_step(pattern: &mut Pattern, track: usize, row: usize) -> bool {
 
 /// [`Command::SetVolume`]; whether anything changed.
 fn set_step_volume(pattern: &mut Pattern, track: usize, row: usize, volume: f32) -> bool {
-    let Some([Step::Note { volume: held, .. }, ..]) = steps_from(pattern, track, row) else {
+    let Some(
+        [
+            Step::Note { volume: held, .. } | Step::Tie { volume: held, .. },
+            ..,
+        ],
+    ) = steps_from(pattern, track, row)
+    else {
         return false;
     };
     if !volume.is_finite() {
@@ -1005,7 +1026,7 @@ fn set_step_slide(pattern: &mut Pattern, track: usize, row: usize, on: bool) -> 
     let Some([step, ..]) = steps_from(pattern, track, row) else {
         return false;
     };
-    let (Step::Note { slide, .. } | Step::Tie { slide }) = step else {
+    let (Step::Note { slide, .. } | Step::Tie { slide, .. }) = step else {
         return false;
     };
     let new = match (on, *slide) {
@@ -1178,13 +1199,33 @@ pub(crate) fn paste(clip: &Clip, at: (usize, usize)) -> Vec<Command> {
         .collect()
 }
 
+/// What step `row` of `track` plays at: a note's or tie's step volume; a
+/// note without one plays at its patch's volume (`patch_volume` of the
+/// track's patch name), and a tie without one at what the note it holds
+/// plays at by then (ADR 0018).
+pub(crate) fn plays_at(track: &Track, row: usize, patch_volume: impl Fn(&str) -> f32) -> f32 {
+    for step in track.steps[..=row].iter().rev() {
+        match *step {
+            Step::Note {
+                volume: Some(v), ..
+            }
+            | Step::Tie {
+                volume: Some(v), ..
+            } => return v,
+            Step::Tie { volume: None, .. } => {}
+            Step::Note { volume: None, .. } | Step::Rest => break,
+        }
+    }
+    patch_volume(&track.patch)
+}
+
 /// The commands that interpolate step volumes over `selection` (`Ctrl+I`),
-/// as one gesture: in each track, the notes between the range's first and
-/// last note get volumes on a straight line between those two notes',
-/// rounded to hundredths. Rests and ties are skipped. An end note without a
-/// step volume ramps from what it plays at, its patch's volume
-/// (`patch_volume` of the track's patch name). Tracks with fewer than two
-/// notes in range are left alone; empty when every track is.
+/// as one gesture: in each track, the notes and ties from the range's
+/// first note to its last note or tie get volumes on a straight line
+/// between those two steps', rounded to hundredths, so a note and its ties
+/// fade. Rests are skipped. An end step without a step volume ramps from
+/// what it plays at ([`plays_at`]). Tracks with fewer than two such steps
+/// in range are left alone; empty when every track is.
 pub(crate) fn interpolate(
     pattern: &Pattern,
     selection: Selection,
@@ -1198,26 +1239,26 @@ pub(crate) fn interpolate(
         .take(selection.last_track + 1)
         .skip(selection.first_track)
     {
-        let notes: Vec<(usize, Option<f32>)> = track
+        // Ties before the first note hold a note outside the range.
+        let points: Vec<usize> = track
             .steps
             .iter()
             .enumerate()
             .take(selection.last_row + 1)
             .skip(selection.first_row)
-            .filter_map(|(r, step)| match *step {
-                Step::Note { volume, .. } => Some((r, volume)),
-                _ => None,
-            })
+            .skip_while(|(_, step)| !matches!(step, Step::Note { .. }))
+            .filter(|(_, step)| !matches!(step, Step::Rest))
+            .map(|(r, _)| r)
             .collect();
-        let (Some(&(first, a)), Some(&(last, b))) = (notes.first(), notes.last()) else {
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
             continue;
         };
         if first == last {
             continue;
         }
-        let a = a.unwrap_or_else(|| patch_volume(&track.patch));
-        let b = b.unwrap_or_else(|| patch_volume(&track.patch));
-        for &(row, _) in &notes {
+        let a = plays_at(track, first, &patch_volume);
+        let b = plays_at(track, last, &patch_volume);
+        for &row in &points {
             let at = (row - first) as f32 / (last - first) as f32;
             let volume = ((a + (b - a) * at) * 100.0).round() / 100.0;
             sets.push(Command::SetVolume {
@@ -1236,53 +1277,67 @@ pub(crate) fn interpolate(
         .collect()
 }
 
-/// The (track, row) of every note inside `selection`, track by track.
-pub(crate) fn note_cells(pattern: &Pattern, selection: Selection) -> Vec<(usize, usize)> {
-    pattern
-        .tracks
-        .iter()
-        .enumerate()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-        .flat_map(|(t, track)| {
-            track
-                .steps
-                .iter()
-                .enumerate()
-                .take(selection.last_row + 1)
-                .skip(selection.first_row)
-                .filter(|(_, step)| matches!(step, Step::Note { .. }))
-                .map(move |(row, _)| (t, row))
-        })
-        .collect()
+/// The (track, row) of every step inside `selection` a step volume change
+/// moves, track by track: the notes, and the ties with a step volume. A
+/// tie without one is left to follow the note it holds, unless the
+/// selection holds nothing else: then its ties are what moves.
+pub(crate) fn volume_cells(pattern: &Pattern, selection: Selection) -> Vec<(usize, usize)> {
+    let cells = |keep: fn(&Step) -> bool| -> Vec<(usize, usize)> {
+        pattern
+            .tracks
+            .iter()
+            .enumerate()
+            .take(selection.last_track + 1)
+            .skip(selection.first_track)
+            .flat_map(|(t, track)| {
+                track
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .take(selection.last_row + 1)
+                    .skip(selection.first_row)
+                    .filter(move |(_, step)| keep(step))
+                    .map(move |(row, _)| (t, row))
+            })
+            .collect()
+    };
+    let cells_with_volume = cells(|step| {
+        matches!(
+            step,
+            Step::Note { .. }
+                | Step::Tie {
+                    volume: Some(_),
+                    ..
+                }
+        )
+    });
+    if !cells_with_volume.is_empty() {
+        return cells_with_volume;
+    }
+    cells(|step| matches!(step, Step::Tie { .. }))
 }
 
-/// The commands that give every note inside `selection` the step volume
-/// `map` makes of its current one, kept in 0..=1 and rounded to hundredths.
-/// A note without a step volume starts from what it plays at, its patch's
-/// volume (`patch_volume` of the track's patch name). Rests and ties are
-/// skipped. Bare [`Command::SetVolume`]s: the caller brackets them in a
-/// gesture.
+/// The commands that give every step of [`volume_cells`] inside
+/// `selection` the step volume `map` makes of its current one, kept in
+/// 0..=1 and rounded to hundredths. A step without a step volume starts
+/// from what it plays at ([`plays_at`]). Bare [`Command::SetVolume`]s: the
+/// caller brackets them in a gesture.
 pub(crate) fn volume_changes(
     pattern: &Pattern,
     selection: Selection,
     patch_volume: impl Fn(&str) -> f32,
     map: impl Fn(f32) -> f32,
 ) -> Vec<Command> {
-    note_cells(pattern, selection)
+    volume_cells(pattern, selection)
         .into_iter()
-        .filter_map(|(t, row)| {
-            let track = &pattern.tracks[t];
-            let Step::Note { volume, .. } = track.steps[row] else {
-                return None;
-            };
-            let from = volume.unwrap_or_else(|| patch_volume(&track.patch));
+        .map(|(t, row)| {
+            let from = plays_at(&pattern.tracks[t], row, &patch_volume);
             let volume = (map(from).clamp(0.0, 1.0) * 100.0).round() / 100.0;
-            Some(Command::SetVolume {
+            Command::SetVolume {
                 track: t,
                 row,
                 volume,
-            })
+            }
         })
         .collect()
 }
@@ -1365,9 +1420,11 @@ pub(crate) fn regrid_steps(steps: &[Step], from: f32, to: f32) -> (Vec<Step>, us
             *cell = Step::TIE;
         }
     }
-    // A tie keeps its slide where its row lands, if a tie is still there.
+    // A tie keeps its step volume and slide where its row lands, if a tie
+    // is still there.
     for (row, step) in steps.iter().enumerate() {
-        if let Step::Tie { slide: Some(_) } = step
+        if let Step::Tie { volume, slide } = step
+            && (volume.is_some() || slide.is_some())
             && let Some(cell @ Step::Tie { .. }) = out.get_mut(at(row))
         {
             *cell = *step;
@@ -2519,9 +2576,48 @@ return {{
     }
 
     #[test]
-    fn rests_and_ties_have_no_step_volume_to_set() {
-        let commands = [set_volume(0, 1, 0.5), set_volume(0, 3, 0.5)];
-        assert_eq!(edit(TOKENS_FILE, &commands), TOKENS_FILE);
+    fn rests_have_no_step_volume_to_set() {
+        assert_eq!(edit(TOKENS_FILE, &[set_volume(0, 1, 0.5)]), TOKENS_FILE);
+    }
+
+    #[test]
+    fn a_tie_with_a_step_volume_loads_and_saves_to_identical_text() {
+        let text = TOKENS_FILE.replace(
+            r#""C3", "&","#,
+            r#""C3", { note = "&", volume = 0.4, slide = true },"#,
+        );
+        let pattern = load(&text).unwrap();
+        assert_eq!(
+            pattern.tracks[0].steps[3],
+            Step::Tie {
+                volume: Some(0.4),
+                slide: Some(true)
+            }
+        );
+        assert_eq!(save(&pattern), text);
+    }
+
+    #[test]
+    fn a_ties_step_volume_compiles_through_pattern_compile() {
+        let text = edit(TOKENS_FILE, &[set_volume(0, 3, 0.3)]);
+        let engine = compile_in_engine(&text, &[("kit", "return { volume = 0.5 }")]);
+        let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
+        assert_eq!(
+            drums.steps[3],
+            crate::pattern::Step::Tie {
+                slide: false,
+                volume: Some(0.3)
+            }
+        );
+    }
+
+    #[test]
+    fn setting_a_ties_step_volume_writes_a_tie_table() {
+        // drums row 3 is a bare tie.
+        assert_eq!(
+            edit(TOKENS_FILE, &[set_volume(0, 3, 0.8)]),
+            TOKENS_FILE.replace(r#""C3", "&","#, r#""C3", { note = "&", volume = 0.8 },"#)
+        );
     }
 
     #[test]
@@ -2570,18 +2666,56 @@ return {{
     }
 
     #[test]
-    fn interpolating_ramps_the_notes_between_the_first_and_last_note() {
+    fn interpolating_ramps_the_steps_between_the_first_and_last_note() {
         // drums: C3 0.8, rest, C3 (none), tie, D#3 0.4, rest. The rests
-        // and the tie are skipped; the middle note sits halfway.
+        // are skipped; the middle note sits halfway and the tie a step
+        // further, so the held C3 fades on.
         assert_eq!(
             interpolated(Selection::between((0, 0), (0, 5))),
             TOKENS_FILE.replace(
                 r#""C3", "&",
       { note = "D#3", volume = 0.25 },"#,
-                r#"{ note = "C3", volume = 0.6 }, "&",
+                r#"{ note = "C3", volume = 0.6 }, { note = "&", volume = 0.5 },
       { note = "D#3", volume = 0.4 },"#
             )
         );
+    }
+
+    #[test]
+    fn interpolating_a_note_and_its_ties_fades_the_held_note() {
+        // bass: A1 (none: the patch's 0.5) held by three ties, the last
+        // set to 0.2: the two between step down to it.
+        let text = TOKENS_FILE.replace(
+            r#""A1", "-", "-", "-","#,
+            r#""A1", "&", "&", { note = "&", volume = 0.2 },"#,
+        );
+        let pattern = load(&text).unwrap();
+        let mut doc = Document::new(pattern.clone());
+        for c in interpolate(&pattern, Selection::between((1, 0), (1, 3)), |_| 0.5) {
+            doc = apply(doc, c);
+        }
+        assert!(
+            save(doc.pattern()).contains(
+                r#"{ note = "A1", volume = 0.5 }, { note = "&", volume = 0.4 }, { note = "&", volume = 0.3 }, { note = "&", volume = 0.2 },"#
+            ),
+            "{}",
+            save(doc.pattern())
+        );
+    }
+
+    #[test]
+    fn an_end_tie_without_a_step_volume_ramps_from_what_it_holds() {
+        // Rows 0-3: C3 0.8 to the tie holding C3 (none: the patch's 0.5).
+        let pattern = load(TOKENS_FILE).unwrap();
+        let mut doc = Document::new(pattern.clone());
+        for c in interpolate(&pattern, Selection::between((0, 0), (0, 3)), |_| 0.5) {
+            doc = apply(doc, c);
+        }
+        let volumes: Vec<Option<f32>> = doc.pattern().tracks[0].steps[..4]
+            .iter()
+            .map(Step::volume)
+            .collect();
+        assert_eq!(volumes, [Some(0.8), None, Some(0.6), Some(0.5)]);
     }
 
     #[test]
@@ -2592,17 +2726,20 @@ return {{
             TOKENS_FILE.replace(
                 r#""C3", "&",
       { note = "D#3", volume = 0.25 },"#,
-                r#"{ note = "C3", volume = 0.5 }, "&",
+                r#"{ note = "C3", volume = 0.5 }, { note = "&", volume = 0.45 },
       { note = "D#3", volume = 0.4 },"#
             )
         );
     }
 
     #[test]
-    fn a_track_with_fewer_than_two_notes_in_range_is_left_alone() {
-        // bass has one note; drums's rows 1-3 hold one.
+    fn a_track_with_fewer_than_two_steps_in_range_is_left_alone() {
+        // bass has one note; drums's rows 1-2 hold one, and in rows 3-5 the
+        // tie holds a note before the range.
         let pattern = load(TOKENS_FILE).unwrap();
-        let selection = Selection::between((0, 1), (1, 3));
+        let selection = Selection::between((0, 1), (1, 2));
+        assert!(interpolate(&pattern, selection, |_| 0.5).is_empty());
+        let selection = Selection::between((0, 3), (0, 5));
         assert!(interpolate(&pattern, selection, |_| 0.5).is_empty());
     }
 
@@ -2649,6 +2786,50 @@ return {{
       { note = "D#3", volume = 0.55 },"#
             )
         );
+    }
+
+    #[test]
+    fn a_selections_volume_change_moves_ties_with_a_step_volume_only() {
+        // A tie without one follows the note it holds; one with a step
+        // volume moves with the notes.
+        let text = TOKENS_FILE.replace(
+            r#""A1", "-", "-", "-","#,
+            r#""A1", "&", { note = "&", volume = 0.2 }, "-","#,
+        );
+        let pattern = load(&text).unwrap();
+        let mut commands = vec![Command::Begin];
+        commands.extend(volume_changes(
+            &pattern,
+            Selection::between((1, 0), (1, 3)),
+            |_| 0.5,
+            |v| v + 0.1,
+        ));
+        commands.push(Command::End);
+        assert!(
+            edit(&text, &commands).contains(
+                r#"{ note = "A1", volume = 0.6 }, "&", { note = "&", volume = 0.3 }, "-","#
+            ),
+            "{}",
+            edit(&text, &commands)
+        );
+    }
+
+    #[test]
+    fn a_selection_of_bare_ties_moves_the_ties() {
+        // Nothing else to follow: the ties start from what they hold.
+        let text = TOKENS_FILE.replace(
+            r#""A1", "-", "-", "-","#,
+            r#"{ note = "A1", volume = 0.6 }, "&", "&", "-","#,
+        );
+        let pattern = load(&text).unwrap();
+        let ties = Selection::between((1, 1), (1, 3));
+        assert_eq!(volume_cells(&pattern, ties), [(1, 1), (1, 2)]);
+        let mut commands = vec![Command::Begin];
+        commands.extend(volume_changes(&pattern, ties, |_| 0.5, |v| v - 0.1));
+        commands.push(Command::End);
+        assert!(edit(&text, &commands).contains(
+            r#"{ note = "A1", volume = 0.6 }, { note = "&", volume = 0.5 }, { note = "&", volume = 0.5 }, "-","#
+        ));
     }
 
     #[test]
@@ -2711,7 +2892,10 @@ return {{
                 };
                 match t {
                     "-" => Step::Rest,
-                    "&" => Step::Tie { slide },
+                    "&" => Step::Tie {
+                        volume: None,
+                        slide,
+                    },
                     n => Step::Note {
                         midi: crate::tools::pitch::hz_to_midi(
                             crate::tools::pitch::parse_note(n).expect("a note"),
@@ -2880,8 +3064,20 @@ return {
                 slide: Some(true)
             }
         );
-        assert_eq!(lead[2], Step::Tie { slide: Some(true) });
-        assert_eq!(lead[6], Step::Tie { slide: Some(false) });
+        assert_eq!(
+            lead[2],
+            Step::Tie {
+                volume: None,
+                slide: Some(true)
+            }
+        );
+        assert_eq!(
+            lead[6],
+            Step::Tie {
+                volume: None,
+                slide: Some(false)
+            }
+        );
         assert_eq!(save(&pattern), SLIDES_FILE);
     }
 
@@ -3080,5 +3276,18 @@ return {
         // Going finer, the sliding tie at row 1 lands on row 2, still a tie.
         let (steps, _) = regridded("C4/, &/, &, D4", 2.0, 4.0);
         assert_eq!(steps, track_steps("C4/, &, &/, &, &, &, D4, &"));
+    }
+
+    #[test]
+    fn regridding_keeps_a_ties_step_volume() {
+        let mut from = track_steps("C4, &, &, D4");
+        from[1] = Step::Tie {
+            volume: Some(0.3),
+            slide: None,
+        };
+        let (steps, _) = regrid_steps(&from, 2.0, 4.0);
+        let mut want = track_steps("C4, &, &, &, &, &, D4, &");
+        want[2] = from[1];
+        assert_eq!(steps, want);
     }
 }

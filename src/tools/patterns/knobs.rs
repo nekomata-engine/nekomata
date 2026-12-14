@@ -58,7 +58,8 @@ impl Knob {
                 Scale {
                     curve: Curve::Linear {
                         min: 40.0,
-                        max: 240.0,
+                        // 120, the default, sits in the middle.
+                        max: 200.0,
                     },
                     snap: Snap::Step(1.0),
                     per_unit: 10.0,
@@ -68,7 +69,8 @@ impl Knob {
             Knob::StepsPerBeat => (
                 "steps/beat",
                 Scale {
-                    curve: Curve::Linear { min: 1.0, max: 8.0 },
+                    // 4, the default, sits in the middle.
+                    curve: Curve::Linear { min: 1.0, max: 7.0 },
                     snap: Snap::Step(1.0),
                     // Whole rows a beat: a fraction puts beats between rows.
                     per_unit: 1.0,
@@ -173,11 +175,18 @@ mod tests {
     }
 
     #[test]
+    fn the_options_defaults_sit_in_the_middle_of_their_sweep() {
+        for knob in [Knob::Bpm, Knob::StepsPerBeat] {
+            assert_eq!(knob.scale().to_n(knob.default_value()), 0.5, "{knob:?}");
+        }
+    }
+
+    #[test]
     fn steps_per_beat_is_always_a_whole_number() {
         // A small turn stays on 4; a bigger one steps to 5, Shift or not.
         assert_eq!(turn(Knob::StepsPerBeat, 4.0, 1.0, false), 4.0);
-        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 4.0, false), 5.0);
-        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 4.0, true), 5.0);
+        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 5.0, false), 5.0);
+        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 5.0, true), 5.0);
         assert_eq!(Knob::StepsPerBeat.parse("2.5"), Some(3.0));
         assert_eq!(Knob::StepsPerBeat.parse("0.4"), Some(1.0));
     }

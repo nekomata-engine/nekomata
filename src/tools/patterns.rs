@@ -2944,10 +2944,10 @@ mod tests {
     fn a_bpm_drag_saves_once_and_one_undo_takes_it_back() {
         let (dir, mut state) = opened("bpm-drag", PATTERN);
         state.knob(Knob::Bpm, Action::Begin);
-        // 100 bpm is 0.3 of the 40-240 sweep; a tenth more is 120.
+        // 100 bpm is 0.375 of the 40-200 sweep; an eighth more is 120.
         state.knob(Knob::Bpm, wheel(2.0, false));
         assert_eq!(on_disk(&dir), PATTERN, "not saved mid-drag");
-        state.knob(Knob::Bpm, wheel(3.0, false));
+        state.knob(Knob::Bpm, wheel(4.25, false));
         state.knob(Knob::Bpm, Action::End);
         assert_eq!(state.pattern().unwrap().bpm, 120.0);
         let saved = pattern_doc::load(&on_disk(&dir)).unwrap();

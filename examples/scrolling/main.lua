@@ -23,7 +23,9 @@ local PLAYER_SIZE = 8
 local GEM_SIZE = 6
 
 function _config()
-  return { name = "scrolling" }
+  -- Integer scaling: at a fractional scale some game pixels are a screen
+  -- pixel taller than others, and scrolling makes those rows shimmer.
+  return { name = "scrolling", pixel_perfect = true }
 end
 
 function _init()

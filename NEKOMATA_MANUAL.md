@@ -889,6 +889,9 @@ end
 - Positions are rounded to whole pixels, so sprites don't shimmer while
   scrolling. Keep fractional camera positions in your own state if you smooth
   them; negative positions work.
+- Set `pixel_perfect = true` in `_config` for a scrolling game. At a
+  fractional window scale some game pixels are a screen pixel taller or wider
+  than others, and scrolling makes those rows shimmer.
 - It returns the previous whole-pixel `x, y`, so drawing code can restore it:
   `local px, py = gfx.camera(); draw_hud(); gfx.camera(px, py)`.
 - Pass both `x` and `y`, or neither; anything else is an error.

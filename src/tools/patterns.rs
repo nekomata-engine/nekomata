@@ -101,6 +101,8 @@ enum Key {
     Tie,
     /// `Ctrl+Z`.
     Undo,
+    /// `Ctrl+Shift+Z`.
+    Redo,
     /// `Enter`: wrapping insert at the cursor.
     Insert,
     /// `Delete`: deletes the cursor step.
@@ -359,10 +361,10 @@ impl State {
         }
     }
 
-    /// Applies an editing key. Outside edit mode only `Esc`, copy and undo
-    /// do anything: the piano and the editing keys never write in play
-    /// mode, but the encoders and track management do, so undo takes them
-    /// back there too.
+    /// Applies an editing key. Outside edit mode only `Esc`, copy, undo
+    /// and redo do anything: the piano and the editing keys never write in
+    /// play mode, but the encoders and track management do, so undo and
+    /// redo work there too.
     fn press(&mut self, key: Key) {
         let step = match key {
             Key::ToggleEdit => {
@@ -372,6 +374,7 @@ impl State {
             Key::Copy => return self.copy(),
             Key::SelectAll => return self.select_all(),
             Key::Undo => return self.run(Command::Undo),
+            Key::Redo => return self.run(Command::Redo),
             // The piano only plays in play mode; the editing keys say why
             // they did nothing.
             Key::Piano(_) if !self.editing => return,
@@ -1398,7 +1401,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         state.press(Key::ToggleEdit);
     }
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
-        state.press(Key::Undo);
+        state.press(if shift { Key::Redo } else { Key::Undo });
     }
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_E) {
         state.press(Key::SetEnd);
@@ -2071,7 +2074,7 @@ const HINT_SILENT: &str =
 
 /// The shortcuts at the foot of the Step panel, one per line so each
 /// fits its width.
-const KEY_REFERENCE: [&str; 10] = [
+const KEY_REFERENCE: [&str; 11] = [
     "F1-F8: track",
     "shift+F1-8: mute",
     "ctrl+F1-8: solo",
@@ -2081,6 +2084,7 @@ const KEY_REFERENCE: [&str; 10] = [
     "ctrl+i: ramp volume",
     "ctrl+space: loop sel",
     "ctrl+n/r: new/rename",
+    "ctrl+shift+z: redo",
     "[ ]: piano octave",
 ];
 
@@ -2490,6 +2494,19 @@ mod tests {
         assert!(state.editing);
         state.click_header(centre(toolbar().mode));
         assert!(!state.editing);
+    }
+
+    #[test]
+    fn redo_puts_an_undone_edit_back_in_play_mode_too() {
+        let (dir, mut state) = opened("redo", PATTERN);
+        let bpm = |dir: &TempDir| pattern_doc::load(&on_disk(dir)).unwrap().bpm;
+        // PATTERN plays at 100; right-click resets bpm to 120.
+        state.knob(Knob::Bpm, Action::Reset);
+        assert_eq!(bpm(&dir), 120.0);
+        state.press(Key::Undo);
+        assert_eq!(bpm(&dir), 100.0);
+        state.press(Key::Redo);
+        assert_eq!(bpm(&dir), 120.0);
     }
 
     #[test]

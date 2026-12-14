@@ -511,6 +511,8 @@ pub(crate) enum Command {
     End,
     /// Takes back the last gesture.
     Undo,
+    /// Puts back the last gesture undone, until a new edit.
+    Redo,
     /// Writes `step` at `row` of track `track` (a note, a rest or a tie).
     /// A cell outside the tracks changes nothing.
     Set {
@@ -645,6 +647,8 @@ fn rewrite_patch_link(pattern: &mut Pattern, old: &str, new: &str) {
 pub(crate) struct Document {
     pattern: Pattern,
     undo: Vec<Pattern>,
+    /// What undo took back, latest last; a new edit clears it.
+    redo: Vec<Pattern>,
     /// The pattern before the open gesture.
     gesture: Option<Pattern>,
 }
@@ -654,6 +658,7 @@ impl Document {
         Document {
             pattern,
             undo: Vec::new(),
+            redo: Vec::new(),
             gesture: None,
         }
     }
@@ -672,6 +677,8 @@ impl Document {
             && before != self.pattern
         {
             self.undo.push(before);
+            // A new edit: what was undone can't be redone over it.
+            self.redo.clear();
         }
     }
 }
@@ -687,7 +694,15 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
         Command::Undo => {
             doc.end_gesture();
             if let Some(before) = doc.undo.pop() {
-                doc.pattern = before;
+                let undone = std::mem::replace(&mut doc.pattern, before);
+                doc.redo.push(undone);
+            }
+        }
+        Command::Redo => {
+            doc.end_gesture();
+            if let Some(after) = doc.redo.pop() {
+                let before = std::mem::replace(&mut doc.pattern, after);
+                doc.undo.push(before);
             }
         }
         Command::RewritePatchLink { old, new } => {
@@ -697,10 +712,12 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             let Document {
                 pattern,
                 undo,
+                redo,
                 gesture,
             } = &mut doc;
             for p in std::iter::once(pattern)
                 .chain(undo.iter_mut())
+                .chain(redo.iter_mut())
                 .chain(gesture.iter_mut())
             {
                 rewrite_patch_link(p, &old, &new);
@@ -791,6 +808,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
         Command::Begin
         | Command::End
         | Command::Undo
+        | Command::Redo
         | Command::RewritePatchLink { .. }
         | Command::Regrid(_) => {
             unreachable!("not an edit")
@@ -1616,6 +1634,54 @@ return {{
         assert_eq!(edit(STRINGS_FILE, &[set(0, 1, Step::Rest)]), STRINGS_FILE);
         assert_eq!(edit(STRINGS_FILE, &[set(0, 8, Step::Rest)]), STRINGS_FILE);
         assert_eq!(edit(STRINGS_FILE, &[set(2, 0, Step::Rest)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn redo_puts_back_what_undo_took_one_gesture_at_a_time() {
+        let c5 = Step::Note {
+            midi: 72,
+            volume: Some(1.0),
+        };
+        let edits = [set(1, 1, Step::Tie), set(1, 2, c5)];
+        let both = edit(TOKENS_FILE, &edits);
+        let mut commands = edits.to_vec();
+        commands.extend([Command::Undo, Command::Undo, Command::Redo]);
+        assert_eq!(edit(TOKENS_FILE, &commands), edit(TOKENS_FILE, &edits[..1]));
+        commands.push(Command::Redo);
+        assert_eq!(edit(TOKENS_FILE, &commands), both);
+        // Nothing left to redo.
+        commands.push(Command::Redo);
+        assert_eq!(edit(TOKENS_FILE, &commands), both);
+    }
+
+    #[test]
+    fn a_new_edit_after_undo_clears_redo() {
+        let commands = [
+            set(1, 1, Step::Tie),
+            Command::Undo,
+            set(1, 3, Step::Tie),
+            Command::Redo,
+        ];
+        assert_eq!(
+            edit(TOKENS_FILE, &commands),
+            edit(TOKENS_FILE, &[set(1, 3, Step::Tie)])
+        );
+    }
+
+    #[test]
+    fn a_patch_rename_reaches_what_redo_puts_back() {
+        let doc = Document::new(load(TOKENS_FILE).unwrap());
+        let doc = apply(doc, set(1, 1, Step::Tie));
+        let doc = apply(doc, Command::Undo);
+        let doc = apply(
+            doc,
+            Command::RewritePatchLink {
+                old: "kit".into(),
+                new: "drums".into(),
+            },
+        );
+        let doc = apply(doc, Command::Redo);
+        assert!(doc.pattern().tracks.iter().all(|t| t.patch == "drums"));
     }
 
     #[test]

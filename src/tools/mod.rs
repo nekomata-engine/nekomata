@@ -272,26 +272,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // takes effect on the same frame. The Patches tab keeps the number
         // keys: they are its piano's sharps, as they are the Patterns tab's.
         if !typing && !matches!(state.active, Tool::Patches | Tool::Patterns) {
-            if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
-                state.active = Tool::Jukebox;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
-                state.active = Tool::TilePicker;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
-                state.active = Tool::SaveInspector;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
-                state.active = Tool::ColorPalette;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
-                state.active = Tool::Patches;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_SIX) {
-                state.active = Tool::Animations;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_SEVEN) {
-                state.active = Tool::Patterns;
+            // Number key N opens the Nth tab.
+            for (key, (tool, _)) in TAB_KEYS.into_iter().zip(TABS) {
+                if rl.is_key_pressed(key) {
+                    state.active = tool;
+                }
             }
         }
 
@@ -613,12 +598,23 @@ fn apply_theme(rl: &mut RaylibHandle) {
 /// key that switches to it.
 const TABS: [(Tool, &str); 7] = [
     (Tool::Jukebox, "Jukebox [1]"),
-    (Tool::TilePicker, "Tiles [2]"),
-    (Tool::SaveInspector, "Saves [3]"),
+    (Tool::Patches, "Patches [2]"),
+    (Tool::Patterns, "Patterns [3]"),
     (Tool::ColorPalette, "Palette [4]"),
-    (Tool::Patches, "Patches [5]"),
+    (Tool::TilePicker, "Tiles [5]"),
     (Tool::Animations, "Anim [6]"),
-    (Tool::Patterns, "Patterns [7]"),
+    (Tool::SaveInspector, "Saves [7]"),
+];
+
+/// The number keys that open the tabs, in [`TABS`] order.
+const TAB_KEYS: [KeyboardKey; 7] = [
+    KeyboardKey::KEY_ONE,
+    KeyboardKey::KEY_TWO,
+    KeyboardKey::KEY_THREE,
+    KeyboardKey::KEY_FOUR,
+    KeyboardKey::KEY_FIVE,
+    KeyboardKey::KEY_SIX,
+    KeyboardKey::KEY_SEVEN,
 ];
 
 const TAB_X: f32 = 20.0;
@@ -723,6 +719,14 @@ mod tab_bar_tests {
     fn rects() -> [Rectangle; TABS.len()] {
         let font = crate::font::bundled_for_measuring();
         tab_rects(TABS.map(|(_, label)| tab_label_width(font, label)))
+    }
+
+    #[test]
+    fn each_tab_label_names_the_number_key_that_opens_it() {
+        assert_eq!(TAB_KEYS.len(), TABS.len());
+        for (i, (_, label)) in TABS.iter().enumerate() {
+            assert!(label.ends_with(&format!("[{}]", i + 1)), "{label}");
+        }
     }
 
     #[test]

@@ -48,10 +48,10 @@ local function pc(c)
 end
 
 -- The stored Pico-8 camera. Every drawing wrapper but `cls` (which fills
--- the whole screen anyway) calls `cam()` first.
+-- the whole screen anyway) calls `apply_camera()` first.
 local cam_x, cam_y = 0, 0
 
-local function cam()
+local function apply_camera()
   gfx.camera(cam_x, cam_y)
 end
 
@@ -68,29 +68,29 @@ cls = function(c)
 end
 
 rect = function(x0, y0, x1, y1, c)
-  cam()
+  apply_camera()
   local x, y, w, h = rect_args(x0, y0, x1, y1)
   gfx.rect(x, y, w, h, pc(c))
 end
 
 rectfill = function(x0, y0, x1, y1, c)
-  cam()
+  apply_camera()
   local x, y, w, h = rect_args(x0, y0, x1, y1)
   gfx.rect_fill(x, y, w, h, pc(c))
 end
 
 circ = function(x, y, r, c)
-  cam()
+  apply_camera()
   gfx.circ(x, y, r, pc(c))
 end
 
 circfill = function(x, y, r, c)
-  cam()
+  apply_camera()
   gfx.circ_fill(x, y, r, pc(c))
 end
 
 line = function(x0, y0, x1, y1, c)
-  cam()
+  apply_camera()
   -- Pico-8 treats `line(x,y,x,y)` as a single-pixel draw because its
   -- endpoints are inclusive; raylib's DrawLine on a zero-length line
   -- draws nothing. Bridge that with gfx.px to keep `for star in
@@ -103,7 +103,7 @@ line = function(x0, y0, x1, y1, c)
 end
 
 print = function(s, x, y, c)
-  cam()
+  apply_camera()
   gfx.text(tostring(s), x or 0, y or 0, c and pc(c) or gfx.COLOR_WHITE)
 end
 
@@ -113,7 +113,7 @@ end
 -- args are ignored — nekomata doesn't have multi-tile sprite draws yet;
 -- pass single-tile indices.
 spr = function(n, x, y, _w, _h, flip_x, flip_y)
-  cam()
+  apply_camera()
   if flip_x or flip_y then
     -- nekomata's spr_ex has more knobs than Pico-8 ever exposed; pass the
     -- identity values for rotation / tint / alpha so this wrapper
@@ -128,7 +128,7 @@ end
 -- Forwards to `gfx.sspr` for plain 1:1 draws and `gfx.sspr_ex` when any
 -- power arg (dest size or flip) is given.
 sspr = function(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y)
-  cam()
+  apply_camera()
   local plain = dw == nil and dh == nil and not flip_x and not flip_y
   if plain then
     gfx.sspr(sx, sy, sw, sh, dx, dy)
@@ -143,7 +143,7 @@ sspr = function(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y)
 end
 
 pset = function(x, y, c)
-  cam()
+  apply_camera()
   gfx.px(x, y, pc(c))
 end
 

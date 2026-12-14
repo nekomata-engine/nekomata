@@ -128,6 +128,6 @@ function _draw(_dt)
   gfx.camera()
   gfx.rect_fill(0, 0, neko.GAME_W, 14, gfx.COLOR_BLACK)
   gfx.text(string.format("gems %d/%d", State.taken, #State.gems), 2, 0, gfx.COLOR_WHITE)
-  local cam = string.format("camera %d,%d", util.round(State.cam.x), util.round(State.cam.y))
-  gfx.text(cam, neko.GAME_W - neko.measure_text(cam) - 2, 0, gfx.COLOR_LIGHT_GRAY)
+  local cam_label = string.format("camera %d,%d", util.round(State.cam.x), util.round(State.cam.y))
+  gfx.text(cam_label, neko.GAME_W - neko.measure_text(cam_label) - 2, 0, gfx.COLOR_LIGHT_GRAY)
 end

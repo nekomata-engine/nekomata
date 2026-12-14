@@ -4992,6 +4992,17 @@ mod tests {
         )))
     }
 
+    /// Builds the example at `script` (a repo-relative path) in dev mode
+    /// with a headless link, asserting it loaded without an error.
+    fn load_example(script: &str) -> GameLua {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new(script),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        game
+    }
+
     /// A game measuring "hello" in the engine font (monogram: 6 px
     /// advance per glyph, 12 px line height), from `_init`.
     fn measure_hello(call: &str) -> (i32, i32) {
@@ -5236,8 +5247,14 @@ mod tests {
     }
 
     /// The `gfx` functions `run_draw` registers for `_draw` only, read
-    /// from its source: running `_draw` needs a window, and some of these
-    /// (`gfx.camera`) exist nowhere else.
+    /// from its source text rather than from the `gfx` table `_draw`
+    /// sees: running `_draw` needs a window (there is no headless
+    /// display), and each name is set next to its own scoped closure
+    /// over the frame's draw handle, so there is no list to share. Some
+    /// of these (`gfx.camera`) exist nowhere else, so this is what keeps
+    /// their meta stubs checked. It guards against a draw-time function
+    /// missing from `meta/nekomata.lua`; it can't catch a `gfx_tbl.set`
+    /// with a non-literal name, which `expect` below rejects.
     fn draw_time_gfx_functions() -> Vec<String> {
         let src = include_str!("session.rs");
         let start = src
@@ -5453,11 +5470,7 @@ mod tests {
     /// whichever Lua VM this build links, in dev, where live reload counts.
     #[test]
     fn the_luajit_example_passes_its_checks_on_this_lua_vm() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/luajit/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/luajit/main.lua");
         assert_eq!(game.config.lua_vm, LuaVm::Luajit);
         let failed: Vec<String> = game
             .lua
@@ -5479,11 +5492,7 @@ mod tests {
     /// with no input, and a bonk that reports its event and then ends.
     #[test]
     fn the_animation_example_plays_its_animation_file() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/animation/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/animation/main.lua");
         let (name, spr, bonk_events, done): (String, i64, String, bool) = game
             .lua
             .load(
@@ -5504,11 +5513,7 @@ mod tests {
     /// shows past an edge.
     #[test]
     fn the_scrolling_example_keeps_its_camera_inside_the_level() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/scrolling/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/scrolling/main.lua");
         let cams: Vec<f64> = game
             .lua
             .load(
@@ -5540,11 +5545,7 @@ mod tests {
     /// returns the previous position.
     #[test]
     fn the_pico8_shim_camera_persists_across_draw_calls() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/pico8/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/pico8/main.lua");
         let log: Vec<String> = game
             .lua
             .load(
@@ -5593,11 +5594,7 @@ mod tests {
     /// camera centres the ship and stops at the world's edges.
     #[test]
     fn the_pico8_example_scrolls_with_the_ship() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/pico8/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/pico8/main.lua");
         let cams: Vec<f64> = game
             .lua
             .load(
@@ -5636,11 +5633,7 @@ mod tests {
         let _guard = crate::audio_engine::ENGINE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/band/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/band/main.lua");
         let (verse, chorus): (bool, bool) = game
             .lua
             .load(

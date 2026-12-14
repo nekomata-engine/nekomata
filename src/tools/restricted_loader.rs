@@ -25,7 +25,7 @@ const MAX_DEPTH: usize = 16;
 
 /// Lua's reserved words: never a field name, never a value but `true` and
 /// `false`.
-const KEYWORDS: [&str; 22] = [
+pub(crate) const KEYWORDS: [&str; 22] = [
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
     "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
 ];
@@ -80,6 +80,17 @@ fn parse(text: &str, dialect: Dialect) -> Result<Data, String> {
         return Err(p.unexpected());
     }
     Ok(data)
+}
+
+/// A Lua name (`[A-Za-z_][A-Za-z0-9_]*`, not a keyword): usable as a bare
+/// table key.
+pub(crate) fn is_lua_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !KEYWORDS.contains(&name)
 }
 
 /// A patch name as it appears after `patches.`: a plain file stem.

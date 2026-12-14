@@ -1,0 +1,3827 @@
+//! Patterns tab: the pattern editor (layout A, a pattern grid). Lists the
+//! project's pattern files (`patterns/*.lua`), opens the picked one as a
+//! [`Document`] and shows it on a pattern grid: a header row (the picker,
+//! a read-only or unsaved mark, the PLAY badge and the pattern's options as encoders),
+//! one column per track (notes and step volumes) under a header naming the
+//! track and its linked patch, and the Step panel for the cursor's step.
+//! Arrows and clicks move the cursor. Space plays the pattern from the top
+//! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
+//! the selected rows, through the pattern player on the music bus.
+//! Shift+arrows, Shift-click and a drag select a block of steps, and
+//! `Ctrl+A` the cursor's track, then every track; `Ctrl+C` / `Ctrl+V` copy
+//! and paste it (or the cursor's step). Over a selection of two or more
+//! notes the Step panel's step volume encoder is endless: a turn adds the
+//! same change to every note, each kept in 0..=1. The piano auditions
+//! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
+//! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
+//! deletes a step, Ctrl+arrows transpose (the selection, or the cursor
+//! note) and Ctrl+E sets the track's end (each selected track's) at the
+//! cursor row (rows past a track's end are shown dim and take the cursor;
+//! steps a shorter end cut off come back when the track grows again, until
+//! another pattern opens), and every change is saved to the file at once. A file
+//! that isn't plain pattern data opens read-only with its reason; a link
+//! to a patch that doesn't load (missing, or not plain data) is drawn as an
+//! error. A linked patch saved in the patch editor, or edited by hand,
+//! reloads into the playing preview.
+//!
+//! The picker lists the pattern files; `+` beside it (or `Ctrl+N`, or the
+//! empty state's button) saves `pattern_<n>` at once, and `x` deletes the
+//! open one after a second click. `Ctrl+R` renames the file.
+//! The track headers ([`track_header`]) rename, mute, solo, relink, open
+//! and remove tracks, and `+` adds one from the patches in `patches/`.
+//! `F1`–`F8` jump to a track, `Shift` mutes it and `Ctrl` solos it; mute
+//! and solo only change the preview, never the file.
+
+mod geometry;
+mod knobs;
+mod patch_watch;
+mod playback;
+mod toolbar;
+mod track_header;
+
+use super::audition;
+use super::encoder::{self, Action, Encoders, Entry, TextEntry};
+use super::patch_doc::{self, ReadOnly};
+use super::patch_rename;
+use super::pattern_doc::{self, Command, Document, Pattern, Selection, Step};
+use super::piano::{self, Piano};
+use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
+use crate::pattern::PatternHandle;
+use crate::tools::theme;
+use geometry::Grid;
+use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
+use patch_watch::PatchWatch;
+use sola_raylib::prelude::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use toolbar::Toolbar;
+
+/// How often the file list is re-checked, so pattern files added or
+/// removed outside the tools window show up.
+const RESCAN_SECS: f32 = 1.0;
+
+const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+
+/// The header row: picker, marks and the option encoders.
+const HEADER_Y: f32 = PANEL_Y + 34.0;
+const KNOB_RADIUS: f32 = 18.0;
+const KNOB_Y: f32 = HEADER_Y + 30.0;
+/// Track headers sit between the header row and the grid.
+const TRACK_HEADER_Y: f32 = HEADER_Y + 66.0;
+const TRACK_HEADER_H: f32 = 50.0;
+
+/// The pattern grid: a row-number gutter, then 112px per track.
+const GRID: Grid = Grid {
+    origin: Vector2 {
+        x: PANEL_X + 10.0,
+        y: TRACK_HEADER_Y + TRACK_HEADER_H + 4.0,
+    },
+    gutter: 40.0,
+    col_w: 112.0,
+    row_h: 24.0,
+    rows_visible: ((HINT_Y - 8.0 - (TRACK_HEADER_Y + TRACK_HEADER_H + 4.0)) / 24.0) as usize,
+};
+
+/// The Step panel, right of the grid.
+const STEP_X: f32 =
+    GRID.origin.x + GRID.gutter + GRID.col_w * pattern_doc::MAX_TRACKS as f32 + 14.0;
+const STEP_W: f32 = PANEL_X + PANEL_W - 10.0 - STEP_X;
+
+/// An editing key, as [`State::press`] takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Key {
+    /// `Esc`: edit mode on or off.
+    ToggleEdit,
+    /// A piano key, as the MIDI note it plays.
+    Piano(i32),
+    /// `Backspace`.
+    Rest,
+    /// The backtick key.
+    Tie,
+    /// `Ctrl+Z`.
+    Undo,
+    /// `Ctrl+Shift+Z`.
+    Redo,
+    /// `Enter`: wrapping insert at the cursor.
+    Insert,
+    /// `Delete`: deletes the cursor step.
+    Delete,
+    /// `Ctrl+arrows`: transposes the selected notes, or the cursor note,
+    /// by this many semitones.
+    Transpose(i32),
+    /// `Ctrl+E`: the cursor row becomes the last step of each selected
+    /// track, or the cursor's track.
+    SetEnd,
+    /// `Ctrl+C`: copies the selection, or the cursor's step.
+    Copy,
+    /// `Ctrl+V`: pastes the copied steps at the selection's top-left
+    /// corner, or the cursor.
+    Paste,
+    /// `Ctrl+I`: interpolates the step volumes of the selected notes.
+    Interpolate,
+    /// `Ctrl+A`: selects the cursor's track, then every track.
+    SelectAll,
+}
+
+/// The picked pattern file as last read from disk.
+struct Opened {
+    name: String,
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    doc: Result<Document, ReadOnly>,
+    /// The pattern as last written to the file.
+    on_disk: Option<Pattern>,
+}
+
+pub(super) struct State {
+    /// The project's `patterns/` and `patches/` folders.
+    dir: Option<PathBuf>,
+    patches_dir: Option<PathBuf>,
+    names: Vec<String>,
+    /// The picked pattern, an index into `names`.
+    active: i32,
+    opened: Option<Opened>,
+    /// The cursor's (track, row).
+    cursor: (usize, usize),
+    /// Where a selection started (Shift+arrows, Shift-click or a drag):
+    /// the selection runs from here to the cursor.
+    anchor: Option<(usize, usize)>,
+    /// Whether a mouse drag over the grid is selecting cells.
+    dragging: bool,
+    /// The steps `Ctrl+C` copied.
+    clip: Option<pattern_doc::Clip>,
+    /// The rows `Ctrl+Space` loops, while that preview plays.
+    loop_rows: Option<(usize, usize)>,
+    /// Edit mode: the piano and the editing keys write to the grid. Off
+    /// when a pattern opens; never on for a read-only file.
+    editing: bool,
+    /// Rows the cursor moves down after a step is written.
+    edit_step: usize,
+    /// The step volume every new note gets.
+    step_volume: f32,
+    piano: Piano,
+    /// Sustained piano voices, by the key holding them.
+    piano_voices: Vec<(KeyboardKey, u32)>,
+    /// The first grid row on screen.
+    first_row: usize,
+    /// The pattern playing in the preview.
+    playing: Option<PatternHandle>,
+    can_play: bool,
+    rescan_timer: f32,
+    /// The patches the open pattern links, re-read when their files change.
+    patches: PatchWatch,
+    /// The header encoders' mouse state.
+    knobs: Encoders<Knob>,
+    /// The knob being dragged and its unsnapped sweep position, so a slow
+    /// snapped drag still leaves its value.
+    turning: Option<(Knob, f32)>,
+    /// A drag of the step volume knob over a selection of notes.
+    selection_drag: Option<SelectionDrag>,
+    /// The pattern a steps per beat turn started on: the grid it converts
+    /// from, and what it counts lost notes against.
+    regrid_start: Option<Pattern>,
+    /// Each track's steps as the editor last saw them at their longest, by
+    /// track name: what `Ctrl+E` cut off lies past the track's end, and
+    /// lengthening brings it back. Editor state, never saved; forgotten
+    /// when another pattern opens.
+    shadows: HashMap<String, Vec<Step>>,
+    /// The text box a double-click opened over a knob.
+    entry: Option<TextEntry<Knob>>,
+    toast: Option<String>,
+    /// Tracks muted and soloed in the preview, by column. Never saved.
+    muted: [bool; pattern_doc::MAX_TRACKS],
+    soloed: [bool; pattern_doc::MAX_TRACKS],
+    /// A pattern or track name being typed, and the text so far.
+    naming: Option<(Naming, String)>,
+    /// The open patch menu.
+    menu: Option<Menu>,
+    /// The patch "open in Patch editor" asked for, for the tools window.
+    open_patch: Option<String>,
+    /// Whether the empty state's New pattern button was clicked.
+    new_pattern_clicked: bool,
+    /// Seconds left to confirm a delete with a second click; 0 when none
+    /// was asked for.
+    delete_armed: f32,
+    /// Whether the pattern picker's list is open.
+    picker_open: bool,
+}
+
+/// The toolbar: the header's one row of controls.
+fn toolbar() -> Toolbar {
+    toolbar::layout(toolbar_metrics())
+}
+
+fn toolbar_metrics() -> toolbar::Metrics {
+    // Monogram's glyphs are half the text size wide.
+    let width = |s: &str| s.len() as f32 * SMALL / 2.0;
+    toolbar::Metrics {
+        left: PANEL_X + 10.0,
+        centre_y: KNOB_Y,
+        glyph_w: SMALL / 2.0,
+        knob_radius: KNOB_RADIUS,
+        label_dx: KNOB_LABEL_DX,
+        // Each knob's label, or its widest value.
+        knob_text: Knob::HEADER.map(|k| width(k.label()).max(width("240.5"))),
+    }
+}
+
+/// How long a first click on delete waits for the second.
+const DELETE_CONFIRM_SECS: f32 = 3.0;
+
+/// The step Shift snaps a selection's volume change to: the snap of the
+/// step volume knob over one note.
+const CHANGE_SNAP: f32 = 0.05;
+
+/// A drag of the step volume knob over two or more notes: it adds the
+/// same change to each, worked out from the volumes the drag started on.
+struct SelectionDrag {
+    start: Pattern,
+    /// The unsnapped change the drag has turned, in -1..=1.
+    raw: f32,
+    /// The change applied and shown, at the volume column's resolution.
+    shown: f32,
+}
+
+/// What a typed name renames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Naming {
+    Pattern,
+    Track(usize),
+}
+
+impl Naming {
+    /// Whether the name box takes typed character `c`: a pattern name is a
+    /// file name (letters, digits, `_` and `-`), a track name lowercase
+    /// letters, digits and `_`.
+    fn takes(self, c: char) -> bool {
+        match self {
+            Naming::Pattern => c.is_ascii_alphanumeric() || c == '_' || c == '-',
+            Naming::Track(_) => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
+        }
+    }
+}
+
+/// What the patch menu picks a patch for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Menu {
+    AddTrack,
+    SetPatch(usize),
+}
+
+impl State {
+    /// `project_dir` is the project root; pattern files live in its
+    /// `patterns/` folder and the patches they link in `patches/`.
+    /// `can_play` is false without an audio device.
+    pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
+        let dir = project_dir.map(|d| d.join("patterns"));
+        let patches_dir = project_dir.map(|d| d.join("patches"));
+        let mut state = Self {
+            names: dir.as_deref().map(file_names).unwrap_or_default(),
+            patches: PatchWatch::default(),
+            dir,
+            patches_dir,
+            active: 0,
+            opened: None,
+            cursor: (0, 0),
+            anchor: None,
+            dragging: false,
+            clip: None,
+            loop_rows: None,
+            editing: false,
+            edit_step: EDIT_STEP,
+            step_volume: DEFAULT_STEP_VOLUME,
+            piano: Piano::new(),
+            piano_voices: Vec::new(),
+            first_row: 0,
+            playing: None,
+            can_play,
+            rescan_timer: RESCAN_SECS,
+            knobs: Encoders::new(),
+            turning: None,
+            selection_drag: None,
+            regrid_start: None,
+            shadows: HashMap::new(),
+            entry: None,
+            toast: None,
+            muted: [false; pattern_doc::MAX_TRACKS],
+            soloed: [false; pattern_doc::MAX_TRACKS],
+            naming: None,
+            menu: None,
+            open_patch: None,
+            new_pattern_clicked: false,
+            delete_armed: 0.0,
+            picker_open: false,
+        };
+        state.sync_selection();
+        state
+    }
+
+    fn doc(&self) -> Option<&Document> {
+        self.opened.as_ref().and_then(|o| o.doc.as_ref().ok())
+    }
+
+    fn pattern(&self) -> Option<&Pattern> {
+        self.doc().map(Document::pattern)
+    }
+
+    /// Runs `command` on the open document and writes the file once no
+    /// gesture is open and the pattern differs from it. A playing preview
+    /// hears the change from its next step.
+    fn run(&mut self, command: Command) {
+        let Some(before) = self.pattern().cloned() else {
+            return;
+        };
+        self.apply_command(command);
+        if self.playing.is_some() && self.pattern() != Some(&before) {
+            self.edited(&before);
+        }
+    }
+
+    fn apply_command(&mut self, command: Command) {
+        let Some(opened) = self.opened.as_mut() else {
+            return;
+        };
+        let Ok(doc) = opened.doc.as_mut() else {
+            return;
+        };
+        *doc = pattern_doc::apply(doc.clone(), command);
+        if doc.in_gesture() || opened.on_disk.as_ref() == Some(doc.pattern()) {
+            return;
+        }
+        let pattern = doc.pattern().clone();
+        match std::fs::write(&opened.path, pattern_doc::save(&pattern)) {
+            Ok(()) => {
+                opened.on_disk = Some(pattern);
+                opened.mtime = std::fs::metadata(&opened.path)
+                    .and_then(|m| m.modified())
+                    .ok();
+            }
+            Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
+        }
+    }
+
+    /// Applies an editing key. Outside edit mode only `Esc`, copy, undo
+    /// and redo do anything: the piano and the editing keys never write in
+    /// play mode, but the encoders and track management do, so undo and
+    /// redo work there too.
+    fn press(&mut self, key: Key) {
+        let step = match key {
+            Key::ToggleEdit => {
+                self.editing = !self.editing && self.doc().is_some();
+                return;
+            }
+            Key::Copy => return self.copy(),
+            Key::SelectAll => return self.select_all(),
+            Key::Undo => return self.run(Command::Undo),
+            Key::Redo => return self.run(Command::Redo),
+            // The piano only plays in play mode; the editing keys say why
+            // they did nothing.
+            Key::Piano(_) if !self.editing => return,
+            _ if !self.editing => {
+                if self.doc().is_some() {
+                    self.toast = Some("play mode: Esc switches to edit mode".into());
+                }
+                return;
+            }
+            Key::Paste => return self.paste(),
+            Key::Interpolate => return self.interpolate(),
+            Key::Rest if self.selection().is_some() => {
+                let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+                return self.run(Command::Fill {
+                    selection,
+                    step: Step::Rest,
+                });
+            }
+            Key::Piano(midi) => Step::Note {
+                midi,
+                volume: Some(self.step_volume),
+            },
+            Key::Rest => Step::Rest,
+            Key::Tie => Step::Tie,
+            Key::Insert | Key::Delete | Key::Transpose(_) | Key::SetEnd => {
+                return self.press_in_place(key);
+            }
+        };
+        let (track, row) = self.cursor;
+        let len = self.track_len(track);
+        if row >= len {
+            self.toast = Some("past the track end: Ctrl+E sets the end".into());
+            return;
+        }
+        self.run(Command::Set { track, row, step });
+        self.cursor.1 = (row + self.edit_step).min(len - 1);
+        self.clamp_cursor();
+    }
+
+    /// An editing key that leaves the cursor where it is. Transpose and
+    /// set-end act over the selection when there is one, as one gesture
+    /// (one undo).
+    fn press_in_place(&mut self, key: Key) {
+        let (track, row) = self.cursor;
+        if let Some(selection) = self.selection() {
+            let commands: Vec<Command> = match key {
+                Key::Transpose(semitones) => (selection.first_track..=selection.last_track)
+                    .flat_map(|track| {
+                        (selection.first_row..=selection.last_row).map(move |row| {
+                            Command::Transpose {
+                                track,
+                                row,
+                                semitones,
+                            }
+                        })
+                    })
+                    .collect(),
+                Key::SetEnd => (selection.first_track..=selection.last_track)
+                    .flat_map(|track| self.set_end_commands(track, row))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if !commands.is_empty() {
+                self.run(Command::Begin);
+                for command in commands {
+                    self.run(command);
+                }
+                self.run(Command::End);
+                return;
+            }
+        }
+        let command = match key {
+            Key::Insert => Command::Insert { track, row },
+            Key::Delete => Command::Delete { track, row },
+            Key::Transpose(semitones) => Command::Transpose {
+                track,
+                row,
+                semitones,
+            },
+            Key::SetEnd => {
+                let commands = self.set_end_commands(track, row);
+                self.run(Command::Begin);
+                for command in commands {
+                    self.run(command);
+                }
+                return self.run(Command::End);
+            }
+            _ => return,
+        };
+        self.run(command);
+    }
+
+    /// The commands that end track `track` at `row`: shortening keeps the
+    /// cut steps in the track's shadow, lengthening refills the new rows
+    /// from it (rests past what it holds).
+    fn set_end_commands(&mut self, track: usize, row: usize) -> Vec<Command> {
+        let Some(t) = self.pattern().and_then(|p| p.tracks.get(track)) else {
+            return Vec::new();
+        };
+        let (name, steps) = (t.name.clone(), t.steps.clone());
+        let len = (row + 1).min(pattern_doc::MAX_ROWS);
+        let shadow = self.shadows.entry(name).or_default();
+        // The shadow is the track as it is now, then what lies past its end.
+        let tail = shadow.get(steps.len()..).unwrap_or_default().to_vec();
+        *shadow = steps.iter().copied().chain(tail).collect();
+        let restored = (steps.len()..len).filter_map(|row| match shadow.get(row) {
+            Some(&step) if step != Step::Rest => Some(Command::Set { track, row, step }),
+            _ => None,
+        });
+        std::iter::once(Command::SetEnd { track, row })
+            .chain(restored)
+            .collect()
+    }
+
+    /// The step count of track `track` (0 without one).
+    fn track_len(&self, track: usize) -> usize {
+        self.pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map_or(0, |t| t.steps.len())
+    }
+
+    /// Moves the cursor `tracks` tracks right and `rows` rows down;
+    /// `extend` (Shift) as in [`State::move_cursor`].
+    fn step_cursor(&mut self, tracks: isize, rows: isize, extend: bool) {
+        let (track, row) = self.cursor;
+        let cell = (
+            track.saturating_add_signed(tracks),
+            row.saturating_add_signed(rows),
+        );
+        self.move_cursor(cell, extend);
+    }
+
+    /// The selected cells: from the anchor to the cursor. `None` without
+    /// a selection (the cursor's step alone).
+    fn selection(&self) -> Option<Selection> {
+        self.anchor.map(|a| Selection::between(a, self.cursor))
+    }
+
+    /// Moves the cursor to `cell` (kept on a track, and on a row a track
+    /// can have: it may sit past its track's end). `extend` (Shift)
+    /// grows the selection from where the cursor was; a plain move drops
+    /// it.
+    fn move_cursor(&mut self, cell: (usize, usize), extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = cell;
+        self.clamp_cursor();
+    }
+
+    /// A mouse press on grid cell `cell`: moves the cursor there (Shift
+    /// extends the selection) and starts a drag.
+    fn press_cell(&mut self, cell: (usize, usize), extend: bool) {
+        if cell != self.cursor || !extend {
+            self.move_cursor(cell, extend);
+        }
+        self.dragging = true;
+    }
+
+    /// The mouse dragged to `cell` with the button held: the selection
+    /// runs from the pressed cell (or the Shift-click's anchor) to it.
+    fn drag_to(&mut self, cell: (usize, usize)) {
+        if self.dragging && cell != self.cursor {
+            self.move_cursor(cell, true);
+        }
+    }
+
+    fn release_drag(&mut self) {
+        self.dragging = false;
+    }
+
+    /// Selects the cursor's track from row 0 to its end; when that (or
+    /// everything) is the selection already, every track to the longest
+    /// one's end.
+    fn select_all(&mut self) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let track = self.cursor.0;
+        let last_row = |len: usize| len.saturating_sub(1);
+        let one = Selection::between((track, 0), (track, last_row(self.track_len(track))));
+        let longest = pattern
+            .tracks
+            .iter()
+            .map(|t| t.steps.len())
+            .max()
+            .unwrap_or(0);
+        let last_track = pattern.tracks.len().saturating_sub(1);
+        let all = ((0, 0), (last_track, last_row(longest)));
+        let selected = self.selection();
+        let (anchor, cursor) =
+            if selected == Some(one) || selected == Some(Selection::between(all.0, all.1)) {
+                all
+            } else {
+                (
+                    (one.first_track, one.first_row),
+                    (one.last_track, one.last_row),
+                )
+            };
+        self.anchor = Some(anchor);
+        self.cursor = cursor;
+    }
+
+    /// Copies the selection, or the cursor's step.
+    fn copy(&mut self) {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        if let Some(pattern) = self.pattern() {
+            self.clip = Some(pattern_doc::copy(pattern, selection));
+        }
+    }
+
+    /// Pastes the copied steps at the selection's top-left corner, or the
+    /// cursor, as one gesture.
+    fn paste(&mut self) {
+        let Some(clip) = self.clip.clone() else {
+            return;
+        };
+        let at = self
+            .selection()
+            .map_or(self.cursor, |s| (s.first_track, s.first_row));
+        for command in pattern_doc::paste(&clip, at) {
+            self.run(command);
+        }
+    }
+
+    /// The value `knob` shows; `None` for an option without an editable
+    /// pattern.
+    fn knob_value(&self, knob: Knob) -> Option<f32> {
+        match knob {
+            Knob::Octave => Some(self.piano.octave() as f32),
+            Knob::Bpm => self.pattern().map(|p| p.bpm),
+            Knob::StepsPerBeat => self.pattern().map(|p| p.steps_per_beat),
+            Knob::EditStep => Some(self.edit_step as f32),
+            Knob::DefaultVolume => Some(self.step_volume),
+            Knob::StepVolume if self.volume_selection().is_some() => {
+                Some(self.selection_drag.as_ref().map_or(0.0, |n| n.shown))
+            }
+            Knob::StepVolume => self.knob_note_volume(),
+        }
+    }
+
+    /// The step the step volume knob sets: a selection's one note, else
+    /// the cursor's step.
+    fn volume_cell(&self) -> (usize, usize) {
+        match self.selected_notes() {
+            Some((_, notes)) if notes.len() == 1 => notes[0],
+            _ => self.cursor,
+        }
+    }
+
+    /// The selection and the (track, row) of each note in it.
+    fn selected_notes(&self) -> Option<(Selection, Vec<(usize, usize)>)> {
+        let selection = self.selection()?;
+        Some((
+            selection,
+            pattern_doc::note_cells(self.pattern()?, selection),
+        ))
+    }
+
+    /// The selection and its note count when it holds two or more notes:
+    /// the step volume knob then adds the same change to each.
+    fn volume_selection(&self) -> Option<(Selection, usize)> {
+        let (selection, notes) = self.selected_notes()?;
+        (notes.len() >= 2).then_some((selection, notes.len()))
+    }
+
+    /// The Step panel's line under the step volume knob, outside a
+    /// selection of two or more notes.
+    fn step_volume_label(&self) -> String {
+        if matches!(self.selected_notes(), Some((_, notes)) if notes.is_empty()) {
+            return "no notes".into();
+        }
+        let (track, row) = self.volume_cell();
+        let step = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .and_then(|t| t.steps.get(row));
+        match step {
+            Some(Step::Note {
+                volume: Some(v), ..
+            }) => format!("step vol {}", Knob::StepVolume.format(*v)),
+            Some(Step::Note { volume: None, .. }) => "step vol --".into(),
+            _ => "no step volume".into(),
+        }
+    }
+
+    /// Gives every note in `selection` the volume `map` makes of its own,
+    /// as one gesture.
+    fn change_volumes(&mut self, selection: Selection, map: impl Fn(f32) -> f32) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let sets =
+            pattern_doc::volume_changes(pattern, selection, |name| self.patch_volume(name), map);
+        self.run(Command::Begin);
+        for command in sets {
+            self.run(command);
+        }
+        self.run(Command::End);
+    }
+
+    /// Applies what the mouse did to the step volume knob over a selection
+    /// of notes: an endless knob whose turn adds to every note, each kept
+    /// in 0..=1. A drag is one undo; right-click sets them all to the
+    /// default step volume.
+    fn selection_knob(&mut self, selection: Selection, action: Action) {
+        match action {
+            Action::Begin => self.begin_selection_drag(),
+            Action::Turn { travel, fine, snap } => {
+                // A wheel tick comes without Begin: a gesture of its own.
+                let alone = self.selection_drag.is_none();
+                if alone {
+                    self.begin_selection_drag();
+                }
+                let Some(drag) = self.selection_drag.as_mut() else {
+                    return;
+                };
+                let travel = if fine {
+                    travel / encoder::geometry::FINE_DIVISOR
+                } else {
+                    travel
+                };
+                drag.raw = (drag.raw + travel).clamp(-1.0, 1.0);
+                drag.shown = if snap {
+                    (drag.raw / CHANGE_SNAP).round() * CHANGE_SNAP
+                } else {
+                    (drag.raw * 100.0).round() / 100.0
+                };
+                let shown = drag.shown;
+                let Some(drag) = self.selection_drag.as_ref() else {
+                    return;
+                };
+                let sets = pattern_doc::volume_changes(
+                    &drag.start,
+                    selection,
+                    |name| self.patch_volume(name),
+                    |v| v + shown,
+                );
+                for command in sets {
+                    self.run(command);
+                }
+                if alone {
+                    self.end_selection_drag();
+                }
+            }
+            Action::End => self.end_selection_drag(),
+            Action::Reset => {
+                let to = self.step_volume;
+                self.change_volumes(selection, |_| to);
+            }
+            Action::Type => self.entry = Some(TextEntry::new(Knob::StepVolume, "0")),
+        }
+    }
+
+    fn begin_selection_drag(&mut self) {
+        let Some(start) = self.pattern().cloned() else {
+            return;
+        };
+        self.run(Command::Begin);
+        self.selection_drag = Some(SelectionDrag {
+            start,
+            raw: 0.0,
+            shown: 0.0,
+        });
+    }
+
+    fn end_selection_drag(&mut self) {
+        if self.selection_drag.take().is_some() {
+            self.run(Command::End);
+        }
+    }
+
+    /// Sets `knob` to `value` (already fitted): a saved option runs its
+    /// command, the editor state just changes.
+    fn set_knob(&mut self, knob: Knob, value: f32) {
+        match knob {
+            Knob::Octave => self.piano.shift(value as i32 - self.piano.octave()),
+            Knob::Bpm => self.run(Command::SetBpm(value)),
+            Knob::StepsPerBeat => self.regrid(value),
+            Knob::EditStep => self.edit_step = value as usize,
+            Knob::DefaultVolume => self.step_volume = value,
+            Knob::StepVolume => {
+                let (track, row) = self.volume_cell();
+                self.run(Command::SetVolume {
+                    track,
+                    row,
+                    volume: value,
+                });
+            }
+        }
+    }
+
+    /// Moves the pattern onto a grid of `steps_per_beat` steps a beat,
+    /// keeping the tempo and where each note falls in its beat. Counted
+    /// from where a knob turn started, notes merged or pushed off the end
+    /// are reported; undo brings them back.
+    fn regrid(&mut self, steps_per_beat: f32) {
+        let start = self
+            .regrid_start
+            .clone()
+            .or_else(|| self.pattern().cloned());
+        self.run(Command::Regrid(steps_per_beat));
+        if let Some((_, lost)) = start.and_then(|p| pattern_doc::regrid(&p, steps_per_beat))
+            && lost > 0
+        {
+            let notes = if lost == 1 { "note" } else { "notes" };
+            self.toast = Some(format!(
+                "{lost} {notes} merged on the new grid: Ctrl+Z brings them back"
+            ));
+        }
+    }
+
+    /// What the patch `name` plays at: its volume once loaded, else 1.
+    fn patch_volume(&self, name: &str) -> f32 {
+        self.patches.volume(name).unwrap_or(1.0)
+    }
+
+    /// The step volume of the note the knob sets (a selection's one note,
+    /// else the cursor's), or its patch's volume when it has none (what it
+    /// plays at). `None` on a read-only file and on a rest,
+    /// a tie or past the track's end: they have no step volume to set.
+    /// Like the header's encoders, it works in play mode too.
+    fn knob_note_volume(&self) -> Option<f32> {
+        let (track, row) = self.volume_cell();
+        let track = self.pattern()?.tracks.get(track)?;
+        match track.steps.get(row)? {
+            Step::Note { volume, .. } => Some(volume.unwrap_or(self.patch_volume(&track.patch))),
+            _ => None,
+        }
+    }
+
+    /// Interpolates the selected notes' step volumes, one undo.
+    fn interpolate(&mut self) {
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let commands = match self.selection() {
+            Some(selection) => {
+                pattern_doc::interpolate(pattern, selection, |name| self.patch_volume(name))
+            }
+            None => Vec::new(),
+        };
+        if commands.is_empty() {
+            self.toast = Some("select two notes or more to interpolate".into());
+        }
+        for command in commands {
+            self.run(command);
+        }
+    }
+
+    /// Applies what the mouse did to a header knob. A drag of a saved
+    /// option is one gesture: saved on release, one undo.
+    fn knob(&mut self, knob: Knob, action: Action) {
+        if knob == Knob::StepVolume
+            && let Some((selection, _)) = self.volume_selection()
+        {
+            return self.selection_knob(selection, action);
+        }
+        let Some(current) = self.knob_value(knob) else {
+            return;
+        };
+        let scale = knob.scale();
+        match action {
+            Action::Begin => {
+                self.turning = Some((knob, scale.to_n(current)));
+                if knob == Knob::StepsPerBeat {
+                    self.regrid_start = self.pattern().cloned();
+                }
+                if knob.saved() {
+                    self.run(Command::Begin);
+                }
+            }
+            Action::Turn { travel, fine, snap } => {
+                let n = match self.turning {
+                    Some((k, n)) if k == knob => n,
+                    _ => scale.to_n(current),
+                };
+                let n = encoder::geometry::turned(n, travel, fine);
+                if let Some((k, held)) = &mut self.turning
+                    && *k == knob
+                {
+                    *held = n;
+                }
+                if let Some(v) = knob.fit(scale.value_at(n, snap)) {
+                    self.set_knob(knob, v);
+                }
+            }
+            Action::End => {
+                self.turning = None;
+                self.regrid_start = None;
+                if knob.saved() {
+                    self.run(Command::End);
+                }
+            }
+            Action::Reset => self.set_knob(knob, knob.default_value()),
+            Action::Type => {
+                self.entry = Some(TextEntry::new(knob, &knob.format(current)));
+            }
+        }
+    }
+
+    /// Applies a value typed into a knob's text box.
+    fn type_knob(&mut self, knob: Knob, typed: &str) {
+        self.entry = None;
+        if knob == Knob::StepVolume
+            && let Some((selection, _)) = self.volume_selection()
+        {
+            // Over a selection a typed value is a change, in the volume
+            // column's units: `-20` lowers every note by 0.2.
+            return match typed.trim().parse::<f32>() {
+                Ok(change) if change.is_finite() => {
+                    let change = (change / 100.0).clamp(-1.0, 1.0);
+                    self.change_volumes(selection, |v| v + change);
+                }
+                _ => self.toast = Some(format!("`{}` isn't a volume change", typed.trim())),
+            };
+        }
+        if self.knob_value(knob).is_none() {
+            return;
+        }
+        match knob.parse(typed) {
+            Some(v) => self.set_knob(knob, v),
+            None => self.toast = Some(format!("`{}` isn't a {} value", typed.trim(), knob.label())),
+        }
+    }
+
+    /// Turns `opts.loop` on or off.
+    fn toggle_loop(&mut self) {
+        if let Some(looping) = self.pattern().map(|p| p.looping) {
+            self.run(Command::SetLoop(!looping));
+        }
+    }
+
+    /// Plays the cursor track's patch at `midi` for the piano `key`; a
+    /// sustained (ADSR) voice is held until the key comes up.
+    fn audition(&mut self, key: KeyboardKey, midi: i32) -> Option<String> {
+        if !self.can_play {
+            return None;
+        }
+        let track = self.pattern()?.tracks.get(self.cursor.0)?;
+        let path = self
+            .patches_dir
+            .as_ref()?
+            .join(format!("{}.lua", track.patch));
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Some(format!("patch `{}` is missing", track.patch));
+        };
+        let patch = match patch_doc::load(&text) {
+            Ok(patch) => patch,
+            Err(r) => return Some(format!("patch `{}` is read-only: {r}", track.patch)),
+        };
+        let id = audition::note_on(&patch_doc::PatchDoc {
+            freq: super::pitch::midi_to_hz(midi as f32),
+            ..patch
+        });
+        if patch.shape == crate::modulator::ModShape::Adsr {
+            self.piano_voices.push((key, id));
+        }
+        None
+    }
+
+    fn selected_name(&self) -> Option<&str> {
+        usize::try_from(self.active)
+            .ok()
+            .and_then(|i| self.names.get(i))
+            .map(String::as_str)
+    }
+
+    /// Opens the picked file when the pick changed, or re-reads it when it
+    /// changed on disk.
+    fn sync_selection(&mut self) {
+        let (Some(dir), Some(name)) = (self.dir.clone(), self.selected_name()) else {
+            if self.opened.take().is_some() {
+                self.stop();
+            }
+            return;
+        };
+        let path = dir.join(format!("{name}.lua"));
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some(o) = &self.opened
+            && o.name == name
+            && o.mtime == mtime
+        {
+            return;
+        }
+        let other_file = self.opened.as_ref().is_none_or(|o| o.name != name);
+        let pattern = std::fs::read_to_string(&path)
+            .map_err(|e| ReadOnly(format!("can't read it: {e}")))
+            .and_then(|text| pattern_doc::load(&text));
+        self.opened = Some(Opened {
+            name: name.to_string(),
+            path,
+            mtime,
+            on_disk: pattern.as_ref().ok().cloned(),
+            doc: pattern.map(Document::new),
+        });
+        if other_file || self.doc().is_none() {
+            self.editing = false;
+        }
+        if other_file {
+            self.stop();
+            self.shadows.clear();
+            self.anchor = None;
+            self.dragging = false;
+            self.cursor = (0, 0);
+            self.first_row = 0;
+            self.clear_mutes();
+        }
+        self.clamp_cursor();
+    }
+
+    fn rescan(&mut self) {
+        let Some(dir) = &self.dir else { return };
+        let selected = self.selected_name().map(str::to_string);
+        self.names = file_names(dir);
+        self.active = selected
+            .and_then(|s| self.names.iter().position(|n| *n == s))
+            .map_or(0, |i| i as i32);
+    }
+
+    /// Keeps the cursor on a track, on a row a track can have (past its
+    /// end, so `Ctrl+E` can lengthen it), and on screen.
+    fn clamp_cursor(&mut self) {
+        let tracks = self.pattern().map_or(0, |p| p.tracks.len());
+        let (track, row) = self.cursor;
+        let track = track.min(tracks.saturating_sub(1));
+        self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
+        self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
+    }
+}
+
+/// Patterns and tracks: creating and renaming pattern files, adding,
+/// renaming, removing and relinking tracks, and the preview's mute and
+/// solo (never saved).
+impl State {
+    /// Saves a new, empty pattern at once as the next free `pattern_<n>`,
+    /// creating `patterns/` if needed, and opens it. Returns the toast.
+    fn create_pattern(&mut self) -> String {
+        let Some(dir) = self.dir.clone() else {
+            return "no project: nowhere to save a pattern".into();
+        };
+        self.rescan();
+        let name = (1..)
+            .map(|n| format!("pattern_{n}"))
+            .find(|n| !self.names.iter().any(|m| m.eq_ignore_ascii_case(n)))
+            .expect("a free name");
+        let path = dir.join(format!("{name}.lua"));
+        let written = std::fs::create_dir_all(&dir).and_then(|()| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+                .write_all(pattern_doc::save(&pattern_doc::new_pattern()).as_bytes())
+        });
+        if let Err(e) = written {
+            return format!("can't save {name}: {e}");
+        }
+        self.rescan();
+        self.select_pattern(&name);
+        format!("created patterns/{name}.lua")
+    }
+
+    fn select_pattern(&mut self, name: &str) {
+        self.active = self
+            .names
+            .iter()
+            .position(|n| n == name)
+            .map_or(0, |i| i as i32);
+        self.sync_selection();
+    }
+
+    /// The delete button: the first click asks for a second, which deletes
+    /// the open pattern's file within [`DELETE_CONFIRM_SECS`] and opens
+    /// the next pattern. There is no undo.
+    fn press_delete(&mut self) {
+        let Some(opened) = &self.opened else { return };
+        let name = opened.name.clone();
+        if self.delete_armed <= 0.0 {
+            self.delete_armed = DELETE_CONFIRM_SECS;
+            self.toast = Some(format!("click x again to delete patterns/{name}.lua"));
+            return;
+        }
+        self.delete_armed = 0.0;
+        let path = opened.path.clone();
+        self.stop();
+        if let Err(e) = std::fs::remove_file(&path) {
+            self.toast = Some(format!("can't delete {name}: {e}"));
+            return;
+        }
+        let at = self.active;
+        self.rescan();
+        self.active = at.min(self.names.len() as i32 - 1).max(0);
+        self.sync_selection();
+        self.toast = Some(format!("deleted patterns/{name}.lua"));
+    }
+
+    /// A click at `mouse` on a toolbar button: `+` (new pattern), `x`
+    /// (delete), the mode (switches play and edit mode, as `Esc`) or LOOP;
+    /// whether it hit one.
+    fn click_header(&mut self, mouse: Vector2) -> bool {
+        let bar = toolbar();
+        let hit = |r: Rectangle| r.check_collision_point_rec(mouse);
+        if hit(bar.new) {
+            self.toast = Some(self.create_pattern());
+        } else if hit(bar.delete) {
+            self.press_delete();
+        } else if hit(bar.mode) {
+            self.press(Key::ToggleEdit);
+        } else if hit(bar.looping) {
+            self.toggle_loop();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Why the open file isn't being saved: it's read-only, or the last
+    /// write failed. `None` while every change is on disk.
+    fn file_mark(&self) -> Option<&'static str> {
+        let opened = self.opened.as_ref()?;
+        match &opened.doc {
+            Err(_) => Some("read-only"),
+            Ok(doc) if opened.on_disk.as_ref() != Some(doc.pattern()) => Some("unsaved"),
+            Ok(_) => None,
+        }
+    }
+
+    /// Counts down an unconfirmed delete.
+    fn tick_delete(&mut self, dt: f32) {
+        self.delete_armed = (self.delete_armed - dt).max(0.0);
+    }
+
+    /// Renames the open pattern's file to `patterns/<new>.lua`, keeping it
+    /// open with its undo. Returns why it can't, or `None`.
+    fn rename_pattern(&mut self, new: &str) -> Option<String> {
+        let opened = self.opened.as_ref()?;
+        let old = opened.name.clone();
+        if new == old {
+            return None;
+        }
+        if !super::restricted_loader::is_patch_name(new) {
+            return Some(format!(
+                "\"{new}\" isn't a pattern name: use letters, digits, _ and -"
+            ));
+        }
+        // Case-insensitive, so the check holds on macOS and Windows too.
+        if self
+            .names
+            .iter()
+            .any(|n| *n != old && n.eq_ignore_ascii_case(new))
+        {
+            return Some(format!("a pattern named {new} already exists"));
+        }
+        let to = opened.path.with_file_name(format!("{new}.lua"));
+        if let Err(e) = std::fs::rename(&opened.path, &to) {
+            return Some(format!("can't rename {old}: {e}"));
+        }
+        let opened = self.opened.as_mut()?;
+        opened.name = new.to_string();
+        opened.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
+        opened.path = to;
+        self.rescan();
+        self.select_pattern(new);
+        None
+    }
+
+    /// The patches a track can link: the stems of `patches/*.lua`.
+    fn patch_names(&self) -> Vec<String> {
+        self.patches_dir
+            .as_deref()
+            .map(file_names)
+            .unwrap_or_default()
+    }
+
+    fn track_count(&self) -> usize {
+        self.pattern().map_or(0, |p| p.tracks.len())
+    }
+
+    /// Adds a track linking `patch` and moves the cursor to it.
+    fn add_track(&mut self, patch: &str) {
+        let before = self.track_count();
+        self.run(Command::AddTrack {
+            patch: patch.to_string(),
+        });
+        if self.track_count() > before {
+            self.cursor = (before, 0);
+            self.clamp_cursor();
+        }
+    }
+
+    /// Renames track `track`. Returns why it can't, or `None`.
+    fn rename_track(&mut self, track: usize, name: &str) -> Option<String> {
+        let pattern = self.pattern()?;
+        if pattern.tracks.get(track)?.name == name {
+            return None;
+        }
+        if let Some(problem) = pattern_doc::track_name_problem(pattern, track, name) {
+            return Some(problem);
+        }
+        self.run(Command::RenameTrack {
+            track,
+            name: name.to_string(),
+        });
+        None
+    }
+
+    /// Removes track `track`. Mute and solo start over: they're by column.
+    fn remove_track(&mut self, track: usize) {
+        let before = self.track_count();
+        if let Some(name) = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map(|t| t.name.clone())
+        {
+            self.shadows.remove(&name);
+        }
+        self.run(Command::RemoveTrack { track });
+        if self.track_count() < before {
+            self.clear_mutes();
+            self.clamp_cursor();
+        }
+    }
+
+    /// Links track `track` to `patch`.
+    fn set_patch(&mut self, track: usize, patch: &str) {
+        self.run(Command::SetPatch {
+            track,
+            patch: patch.to_string(),
+        });
+    }
+
+    /// Asks the tools window to open track `track`'s patch in the Patch
+    /// editor.
+    fn open_patch(&mut self, track: usize) {
+        self.open_patch = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .map(|t| t.patch.clone());
+    }
+
+    /// The patch "open in Patch editor" asked for, once.
+    pub(super) fn take_open_patch(&mut self) -> Option<String> {
+        self.open_patch.take()
+    }
+
+    /// The patch editor renamed patch `old` to `new`, rewriting the links
+    /// in the pattern files. Rewrites the open pattern's links the same
+    /// way, its undo history included, so it stays open with its undo and
+    /// never writes the old link back.
+    pub(super) fn patch_renamed(&mut self, old: &str, new: &str) {
+        let Some(opened) = self.opened.as_mut() else {
+            return;
+        };
+        // A read-only file isn't rewritten here: it reloads from disk.
+        let Ok(doc) = opened.doc.as_mut() else {
+            return;
+        };
+        let rewrite = Command::RewritePatchLink {
+            old: old.to_string(),
+            new: new.to_string(),
+        };
+        *doc = pattern_doc::apply(doc.clone(), rewrite.clone());
+        if let Some(on_disk) = opened.on_disk.take() {
+            let rewritten = pattern_doc::apply(Document::new(on_disk), rewrite);
+            opened.on_disk = Some(rewritten.pattern().clone());
+        }
+        opened.mtime = std::fs::metadata(&opened.path)
+            .and_then(|m| m.modified())
+            .ok();
+    }
+
+    /// `F1`–`F8`: the cursor jumps to track `track`, keeping its row.
+    fn select_track(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.cursor.0 = track;
+            self.clamp_cursor();
+        }
+    }
+
+    /// Whether track `track` sounds in the preview: when any track is
+    /// soloed, only the soloed ones; else every track not muted.
+    fn audible(&self, track: usize) -> bool {
+        if self.soloed.contains(&true) {
+            self.soloed.get(track) == Some(&true)
+        } else {
+            self.muted.get(track) != Some(&true)
+        }
+    }
+
+    fn toggle_mute(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.muted[track] = !self.muted[track];
+            self.apply_mutes();
+        }
+    }
+
+    fn toggle_solo(&mut self, track: usize) {
+        if track < self.track_count() {
+            self.soloed[track] = !self.soloed[track];
+            self.apply_mutes();
+        }
+    }
+
+    fn clear_mutes(&mut self) {
+        self.muted = [false; pattern_doc::MAX_TRACKS];
+        self.soloed = [false; pattern_doc::MAX_TRACKS];
+    }
+}
+
+/// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
+/// has none.
+fn file_names(dir: &Path) -> Vec<String> {
+    patch_rename::lua_files(dir)
+        .into_iter()
+        .map(|(stem, _)| stem)
+        .collect()
+}
+
+fn track_lens(pattern: &Pattern) -> Vec<usize> {
+    pattern.tracks.iter().map(|t| t.steps.len()).collect()
+}
+
+/// A note as the grid shows it: three characters, a natural with a dash
+/// (`C-4`), a sharp with its `#` (`C#4`).
+fn grid_note(midi: i32) -> String {
+    let name = pattern_doc::note_name(midi);
+    if name.as_bytes().get(1) == Some(&b'#') {
+        name
+    } else {
+        format!("{}-{}", &name[..1], &name[1..])
+    }
+}
+
+/// A step volume as the grid's volume column shows it: `80` for 0.8.
+fn grid_volume(volume: Option<f32>) -> String {
+    match volume {
+        Some(v) => format!("{:.0}", (v * 100.0).clamp(0.0, 100.0)),
+        None => "--".into(),
+    }
+}
+
+/// Advances the preview. Runs every frame, whichever tab shows, so a
+/// pattern keeps time while it plays.
+pub(super) fn tick(state: &mut State, dt: f32) {
+    reload_patches(state);
+    let Some(p) = &state.playing else { return };
+    let ended = crate::pattern_registry::advance(dt).ended;
+    if ended.contains(&p.id()) {
+        state.playing = None;
+    }
+}
+
+/// Re-reads the linked patches whose files changed (a save in the patch
+/// editor, or a hand edit) and swaps them into the playing preview, so the
+/// next note sounds the new patch. A patch that stops loading keeps its
+/// last good sound while playing and is marked on its track headers.
+fn reload_patches(state: &mut State) {
+    let (Some(dir), Some(pattern)) = (&state.patches_dir, state.pattern()) else {
+        return;
+    };
+    let tracks: Vec<(String, String)> = pattern
+        .tracks
+        .iter()
+        .map(|t| (t.name.clone(), t.patch.clone()))
+        .collect();
+    let reloaded = state
+        .patches
+        .refresh(dir, tracks.iter().map(|(_, patch)| patch.as_str()));
+    let Some(handle) = state.playing else { return };
+    for (patch, opts) in reloaded {
+        for (track, _) in tracks.iter().filter(|(_, p)| *p == patch) {
+            crate::pattern_registry::set_track_patch(handle, track, opts);
+        }
+    }
+}
+
+pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    state.rescan_timer -= dt;
+    if state.rescan_timer <= 0.0 {
+        state.rescan_timer = RESCAN_SECS;
+        state.rescan();
+    }
+    let n = state.names.len() as i32;
+    if n > 0 {
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
+            state.active = (state.active - 1).rem_euclid(n);
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
+            state.active = (state.active + 1).rem_euclid(n);
+        }
+    }
+    state.tick_delete(dt);
+    state.sync_selection();
+    // The picker's open list sits over the grid: clicks there are its.
+    if state.picker_open {
+        return state.toast.take();
+    }
+    if state.naming.is_some() {
+        return type_name(rl, state).or_else(|| state.toast.take());
+    }
+    if state.menu.is_some() {
+        menu_input(rl, state);
+        return state.toast.take();
+    }
+    // A knob's text box takes the keys while it's open.
+    if state.entry.is_some() {
+        return state.toast.take();
+    }
+    knob_input(rl, state);
+    let mouse = rl.get_mouse_position();
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        state.click_header(mouse);
+    }
+
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    let shift =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    track_input(rl, state, ctrl, shift);
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.press(Key::ToggleEdit);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
+        state.press(if shift { Key::Redo } else { Key::Undo });
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_E) {
+        state.press(Key::SetEnd);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_C) {
+        state.press(Key::Copy);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_V) {
+        state.press(Key::Paste);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_I) {
+        state.press(Key::Interpolate);
+    }
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_A) {
+        state.press(Key::SelectAll);
+    }
+    cursor_input(rl, state, ctrl, shift);
+    let toast = edit_input(rl, state, ctrl);
+
+    if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+        let msg = if ctrl {
+            state.play_loop()
+        } else if shift {
+            state.play(state.cursor.1)
+        } else if state.playing.is_some() {
+            state.stop();
+            None
+        } else {
+            state.play(0)
+        };
+        if msg.is_some() {
+            return msg;
+        }
+    }
+    toast.or_else(|| state.toast.take())
+}
+
+/// How far right of a header knob's centre its label and value start.
+const KNOB_LABEL_DX: f32 = 26.0;
+/// The centre of header knob `i`, in `Knob::HEADER` order.
+fn knob_center(i: usize) -> Vector2 {
+    toolbar().knobs[i]
+}
+
+/// The centre of the Step panel's step volume knob.
+fn step_knob_center() -> Vector2 {
+    Vector2::new(STEP_X + 24.0, TRACK_HEADER_Y + 56.0)
+}
+
+/// Drag, wheel, right-click and double-click on the header knobs and the
+/// Step panel's.
+fn knob_input(rl: &RaylibHandle, state: &mut State) {
+    let layout: Vec<(Knob, Vector2)> = Knob::HEADER
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| (k, knob_center(i)))
+        .chain([(Knob::StepVolume, step_knob_center())])
+        .collect();
+    for (knob, action) in state.knobs.update(rl, &layout, KNOB_RADIUS) {
+        state.knob(knob, action);
+    }
+}
+
+/// The piano (audition, and a note in edit mode), `[` / `]` for its
+/// octave (as in the patch editor), `Backspace` for a rest and the
+/// backtick for a tie. Ctrl leaves the keys to shortcuts (Ctrl+Z).
+fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
+    state.piano_voices.retain(|&(key, id)| {
+        let held = rl.is_key_down(key);
+        if !held {
+            audition::note_off(id);
+        }
+        held
+    });
+    if ctrl {
+        return None;
+    }
+    if rl.is_key_pressed(piano::OCTAVE_DOWN) {
+        state.piano.shift(-1);
+    }
+    if rl.is_key_pressed(piano::OCTAVE_UP) {
+        state.piano.shift(1);
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    if pressed(KeyboardKey::KEY_BACKSPACE) {
+        state.press(Key::Rest);
+    }
+    if pressed(KeyboardKey::KEY_GRAVE) {
+        state.press(Key::Tie);
+    }
+    if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
+        state.press(Key::Insert);
+    }
+    if pressed(KeyboardKey::KEY_DELETE) {
+        state.press(Key::Delete);
+    }
+    let mut toast = None;
+    for key in piano::KEYS {
+        if rl.is_key_pressed(key)
+            && let Some(midi) = state.piano.note(key)
+        {
+            toast = toast.or(state.audition(key, midi));
+            state.press(Key::Piano(midi));
+        }
+    }
+    toast
+}
+
+const F_KEYS: [KeyboardKey; pattern_doc::MAX_TRACKS] = [
+    KeyboardKey::KEY_F1,
+    KeyboardKey::KEY_F2,
+    KeyboardKey::KEY_F3,
+    KeyboardKey::KEY_F4,
+    KeyboardKey::KEY_F5,
+    KeyboardKey::KEY_F6,
+    KeyboardKey::KEY_F7,
+    KeyboardKey::KEY_F8,
+];
+
+/// The empty pattern's patch list sits under this.
+fn first_track_anchor() -> Rectangle {
+    Rectangle::new(PANEL_X + 10.0, TRACK_HEADER_Y, 180.0, 26.0)
+}
+
+/// Patterns and tracks: `Ctrl+N` a new pattern, `Ctrl+R` renames it,
+/// `F1`–`F8` jump to a track (`Shift` mutes it, `Ctrl` solos it), and the
+/// track headers' parts take clicks.
+fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
+    if ctrl && rl.is_key_pressed(KeyboardKey::KEY_N) {
+        state.toast = Some(state.create_pattern());
+    }
+    if ctrl
+        && rl.is_key_pressed(KeyboardKey::KEY_R)
+        && let Some(opened) = &state.opened
+    {
+        state.naming = Some((Naming::Pattern, opened.name.clone()));
+    }
+    for (i, key) in F_KEYS.into_iter().enumerate() {
+        if rl.is_key_pressed(key) {
+            if shift {
+                state.toggle_mute(i);
+            } else if ctrl {
+                state.toggle_solo(i);
+            } else {
+                state.select_track(i);
+            }
+        }
+    }
+    if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        return;
+    }
+    let Some(tracks) = state.pattern().map(|p| p.tracks.len()) else {
+        return;
+    };
+    let mouse = rl.get_mouse_position();
+    if tracks == 0 {
+        let patches = state.patch_names();
+        if let Some(i) = track_header::menu_item_at(first_track_anchor(), patches.len(), mouse) {
+            state.add_track(&patches[i]);
+        }
+        return;
+    }
+    if tracks < pattern_doc::MAX_TRACKS
+        && track_header::add_rect(tracks).check_collision_point_rec(mouse)
+    {
+        state.menu = Some(Menu::AddTrack);
+        return;
+    }
+    use track_header::Part;
+    match track_header::part_at(mouse, tracks) {
+        Some((t, Part::Name)) => {
+            let name = state.pattern().map(|p| p.tracks[t].name.clone());
+            state.naming = name.map(|n| (Naming::Track(t), n));
+        }
+        Some((t, Part::Mute)) => state.toggle_mute(t),
+        Some((t, Part::Solo)) => state.toggle_solo(t),
+        Some((t, Part::Patch)) => state.menu = Some(Menu::SetPatch(t)),
+        Some((t, Part::Open)) => state.open_patch(t),
+        Some((t, Part::Remove)) => state.remove_track(t),
+        None => {}
+    }
+}
+
+/// Where the open patch menu hangs from.
+fn menu_anchor(state: &State, menu: Menu) -> Rectangle {
+    match menu {
+        Menu::AddTrack => track_header::add_rect(state.track_count()),
+        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Patch),
+    }
+}
+
+/// While the patch menu is open: a click on a patch picks it, any other
+/// click or `Esc` closes the menu.
+fn menu_input(rl: &RaylibHandle, state: &mut State) {
+    let Some(menu) = state.menu else { return };
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.menu = None;
+        return;
+    }
+    if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        return;
+    }
+    state.menu = None;
+    let patches = state.patch_names();
+    let anchor = menu_anchor(state, menu);
+    let Some(i) = track_header::menu_item_at(anchor, patches.len(), rl.get_mouse_position()) else {
+        return;
+    };
+    match menu {
+        Menu::AddTrack => state.add_track(&patches[i]),
+        Menu::SetPatch(t) => state.set_patch(t, &patches[i]),
+    }
+}
+
+/// Edits the name being typed: `Enter` renames, `Esc` cancels. A name
+/// that's refused stays open to be fixed, with the reason as the toast.
+fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
+    let (target, typed) = state.naming.as_mut()?;
+    while let Some(c) = rl.get_char_pressed() {
+        if target.takes(c) {
+            typed.push(c);
+        }
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE)
+    {
+        typed.pop();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.naming = None;
+        return None;
+    }
+    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        return None;
+    }
+    let (target, typed) = (*target, typed.clone());
+    let problem = match target {
+        Naming::Pattern => state.rename_pattern(&typed),
+        Naming::Track(t) => state.rename_track(t, &typed),
+    };
+    if problem.is_none() {
+        state.naming = None;
+    }
+    problem
+}
+
+/// Arrows move the cursor a step or a track; a click on a cell puts it
+/// there. With Shift, either extends the selection; a drag selects from
+/// the pressed cell to the one under the mouse.
+fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
+    let Some(lens) = state.pattern().map(track_lens) else {
+        return;
+    };
+    if lens.is_empty() {
+        return;
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    let arrow = |key, delta: isize| if pressed(key) { delta } else { 0 };
+    let tracks = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
+    let rows = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
+    if ctrl {
+        // Ctrl+Left/Right transpose by a semitone, Ctrl+Up/Down by an octave.
+        let semitones = tracks as i32 - rows as i32 * 12;
+        if semitones != 0 {
+            state.press(Key::Transpose(semitones));
+        }
+    } else if (tracks, rows) != (0, 0) {
+        state.step_cursor(tracks, rows, shift);
+    }
+    let mouse = rl.get_mouse_position();
+    // Every row the grid shows takes a click, past a track's end too.
+    let rows = grid_rows(&lens, state.cursor.1);
+    let reach = vec![rows; lens.len()];
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
+        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &reach)
+    {
+        state.press_cell(cell, shift);
+    } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
+        state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
+    } else {
+        state.release_drag();
+    }
+    // The wheel scrolls the grid; over the header it turns the knobs.
+    let wheel = rl.get_mouse_wheel_move();
+    if wheel != 0.0 && rl.get_mouse_position().y >= TRACK_HEADER_Y {
+        let rows = grid_rows(&lens, state.cursor.1);
+        let most = rows.saturating_sub(GRID.rows_visible);
+        let scrolled = state.first_row as f32 - wheel.signum() * 3.0;
+        state.first_row = (scrolled.max(0.0) as usize).min(most);
+    }
+}
+
+/// The empty rows the grid shows past the longest track's end, so a
+/// click there can move the cursor for `Ctrl+E` to lengthen a track.
+const ROWS_PAST_END: usize = 16;
+
+/// The rows the grid shows: [`ROWS_PAST_END`] past the longest track's
+/// end, and down to the cursor, but no further than a track can go.
+fn grid_rows(lens: &[usize], cursor_row: usize) -> usize {
+    let longest = lens.iter().copied().max().unwrap_or(0);
+    (longest + ROWS_PAST_END)
+        .max(cursor_row + 1)
+        .min(pattern_doc::MAX_ROWS)
+}
+
+/// Opens a pattern picked with the mouse during [`draw`], creates one
+/// when a New pattern button was clicked, or deletes the open one.
+pub(super) fn after_draw(state: &mut State) {
+    if std::mem::take(&mut state.new_pattern_clicked) {
+        state.toast = Some(state.create_pattern());
+    }
+    state.sync_selection();
+}
+
+pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    draw_tab(d, font, state);
+    if state.dir.is_none() || state.names.is_empty() {
+        return;
+    }
+    // While the pattern is renamed (Ctrl+R), the typed name takes the
+    // picker's place.
+    match &state.naming {
+        Some((Naming::Pattern, typed)) => draw_name_box(d, font, typed),
+        // Last, so its open list covers the grid.
+        _ => draw_picker(d, state),
+    }
+}
+
+/// The new name being typed for the pattern, in the picker's place.
+fn draw_name_box(d: &mut RaylibDrawHandle, font: &Font, typed: &str) {
+    let bar = toolbar();
+    let r = Rectangle::new(
+        bar.picker.x,
+        bar.picker.y,
+        bar.delete.x + bar.delete.width - bar.picker.x,
+        bar.picker.height,
+    );
+    d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+    // Monogram's glyphs are half the text size wide; the end of a long
+    // name stays in view.
+    let fits = ((r.width - 16.0) / (SMALL / 2.0)) as usize;
+    let shown = format!("{typed}_");
+    let skip = shown.chars().count().saturating_sub(fits);
+    let shown: String = shown.chars().skip(skip).collect();
+    text(d, font, &shown, r.x + 8.0, r.y + 4.0, theme::TEXT);
+}
+
+/// The pattern picker, a dropdown of the files in `patterns/`, outlined
+/// red when the open file isn't being saved.
+fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State) {
+    let picker = toolbar().picker;
+    if d.gui_dropdown_box(
+        picker,
+        &state.names.join(";"),
+        &mut state.active,
+        state.picker_open,
+    ) {
+        state.picker_open = !state.picker_open;
+    }
+    // A file the editor isn't saving (read-only, or a failed write).
+    if !state.picker_open && state.file_mark().is_some() {
+        d.draw_rectangle_lines_ex(picker, 2.0, theme::DANGER);
+    }
+}
+
+fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    d.gui_panel(
+        Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
+        "Patterns",
+    );
+    let x = PANEL_X + 10.0;
+    if state.dir.is_none() {
+        text(
+            d,
+            font,
+            "no project. Run `nekomata tools path/to/project`.",
+            x,
+            HEADER_Y,
+            theme::TEXT_DIM,
+        );
+        return;
+    }
+    if state.names.is_empty() {
+        text(
+            d,
+            font,
+            "no patterns yet: pattern files live in patterns/*.lua",
+            x,
+            HEADER_Y,
+            theme::TEXT_MUTED,
+        );
+        if d.gui_button(
+            Rectangle::new(x, HEADER_Y + 36.0, 180.0, 32.0),
+            "New pattern",
+        ) {
+            state.new_pattern_clicked = true;
+        }
+        return;
+    }
+
+    draw_header(d, font, state);
+
+    let Some(opened) = &state.opened else { return };
+    match &opened.doc {
+        Err(reason) => {
+            let y = TRACK_HEADER_Y;
+            text(
+                d,
+                font,
+                "read-only: this file isn't plain pattern data.",
+                x,
+                y,
+                theme::DANGER,
+            );
+            text(d, font, &reason.0, x, y + 26.0, theme::DANGER);
+        }
+        Ok(doc) if doc.pattern().tracks.is_empty() => {
+            text(
+                d,
+                font,
+                "no tracks yet: pick the first track's patch",
+                x,
+                TRACK_HEADER_Y,
+                theme::TEXT_MUTED,
+            );
+            draw_patch_items(d, font, &state.patch_names(), first_track_anchor(), None);
+        }
+        Ok(doc) => {
+            let pattern = doc.pattern().clone();
+            draw_grid(d, font, state, &pattern);
+            draw_step_panel(d, font, state, &pattern);
+            draw_track_keys(d, font);
+        }
+    }
+
+    let hint = match (state.editing, state.can_play) {
+        (true, _) => HINT_EDIT,
+        (false, true) => HINT_PLAY,
+        (false, false) => HINT_SILENT,
+    };
+    let hint = if state.naming.is_some() {
+        "type the new name   enter: rename   esc: cancel"
+    } else if state.menu.is_some() {
+        "click a patch to link it   esc: close"
+    } else {
+        hint
+    };
+    text(d, font, hint, x, HINT_Y, theme::TEXT_MUTED);
+    if let Some(menu) = state.menu {
+        let current = match menu {
+            Menu::SetPatch(t) => state.pattern().and_then(|p| p.tracks.get(t)),
+            Menu::AddTrack => None,
+        }
+        .map(|t| t.patch.clone());
+        let anchor = menu_anchor(state, menu);
+        draw_patch_items(d, font, &state.patch_names(), anchor, current.as_deref());
+    }
+}
+
+/// The patch menu's items under `anchor`, `current` (the linked patch)
+/// marked. No patches: a line saying so.
+fn draw_patch_items(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    patches: &[String],
+    anchor: Rectangle,
+    current: Option<&str>,
+) {
+    if patches.is_empty() {
+        let r = track_header::menu_item_rect(anchor, 0);
+        d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+        text(
+            d,
+            font,
+            "no patches: make one in Patches",
+            r.x + 4.0,
+            r.y,
+            theme::TEXT_MUTED,
+        );
+        return;
+    }
+    let mouse = d.get_mouse_position();
+    for (i, patch) in patches.iter().enumerate() {
+        let r = track_header::menu_item_rect(anchor, i);
+        let hovered = r.check_collision_point_rec(mouse);
+        let fill = if hovered {
+            theme::SELECTION
+        } else {
+            theme::SURFACE_HIGH
+        };
+        d.draw_rectangle_rec(r, fill);
+        // Dark ink on the selection fill; the linked patch in the accent.
+        let color = if hovered {
+            theme::ON_SELECTION
+        } else if current == Some(patch.as_str()) {
+            theme::ACCENT
+        } else {
+            theme::TEXT
+        };
+        text(d, font, &clip(patch, 14), r.x + 4.0, r.y, color);
+    }
+}
+
+/// One track's header: number and name (or the name being typed), M and
+/// S, the linked patch (red when it doesn't load), `^` and `x`.
+fn draw_track_header(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    state: &State,
+    t: usize,
+    track: &pattern_doc::Track,
+) {
+    use track_header::{Part, rect};
+    let name = rect(t, Part::Name);
+    d.draw_rectangle_rec(
+        Rectangle::new(name.x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H),
+        theme::SURFACE_HIGH,
+    );
+    let hover = |d: &RaylibDrawHandle, r: Rectangle| hovered(d, state, r);
+    if hover(d, name) {
+        d.draw_rectangle_rec(name, theme::BORDER);
+    }
+    match &state.naming {
+        Some((Naming::Track(n), typed)) if *n == t => {
+            let typed = format!("{typed}_");
+            text(d, font, &typed, name.x + 2.0, name.y - 2.0, theme::ACCENT);
+        }
+        _ => {
+            let color = if state.audible(t) {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            let label = clip(&format!("{} {}", t + 1, track.name), 6);
+            text(d, font, &label, name.x + 2.0, name.y - 2.0, color);
+        }
+    }
+    for (part, label, on, lit) in [
+        (Part::Mute, "M", state.muted[t], theme::DANGER),
+        (Part::Solo, "S", state.soloed[t], theme::ACCENT),
+    ] {
+        let r = rect(t, part);
+        let over = hover(d, r);
+        if on {
+            d.draw_rectangle_rec(r, lit);
+            if over {
+                d.draw_rectangle_lines_ex(r, 1.0, theme::TEXT);
+            }
+        } else {
+            draw_control(d, r, over);
+        }
+        let ink = match (on, over) {
+            (true, _) => theme::ON_ACCENT,
+            (false, true) => theme::TEXT,
+            (false, false) => theme::TEXT_DIM,
+        };
+        text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
+    }
+    let patch = rect(t, Part::Patch);
+    let over = hover(d, patch);
+    let (label, color) = if state.patches.error(&track.patch).is_some() {
+        (format!("!{}", track.patch), theme::DANGER)
+    } else if over {
+        (track.patch.clone(), theme::TEXT)
+    } else {
+        (track.patch.clone(), theme::TEXT_DIM)
+    };
+    draw_control(d, patch, over);
+    text(
+        d,
+        font,
+        &clip(&label, 6),
+        patch.x + 2.0,
+        patch.y - 2.0,
+        color,
+    );
+    for (part, label) in [(Part::Open, "^"), (Part::Remove, "x")] {
+        let r = rect(t, part);
+        let over = hover(d, r);
+        draw_control(d, r, over);
+        let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
+        text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
+    }
+}
+
+/// How a toolbar button reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Look {
+    /// A plain button, as raygui draws one.
+    Plain,
+    /// Switched on (LOOP, a playing preview): the accent fill.
+    On,
+    /// Edit mode, or a delete waiting for its second click.
+    Danger,
+}
+
+/// A toolbar button in the tools window's raygui style: a surface fill,
+/// a border that turns accent under the mouse, its label centred.
+fn draw_button(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    r: Rectangle,
+    label: &str,
+    look: Look,
+    hovered: bool,
+) {
+    let (fill, border, ink) = match look {
+        Look::Plain => (theme::SURFACE, theme::BORDER, theme::TEXT),
+        Look::On => (theme::ACCENT, theme::ACCENT, theme::ON_ACCENT),
+        Look::Danger => (theme::DANGER, theme::DANGER, theme::ON_ACCENT),
+    };
+    let border = match (hovered, look) {
+        (true, Look::Plain) => theme::ACCENT,
+        (true, Look::On | Look::Danger) => theme::TEXT,
+        _ => border,
+    };
+    d.draw_rectangle_rec(r, fill);
+    d.draw_rectangle_lines_ex(r, 1.0, border);
+    let w = label.chars().count() as f32 * SMALL / 2.0;
+    text(
+        d,
+        font,
+        label,
+        r.x + ((r.width - w) / 2.0).round(),
+        r.y + ((r.height - SMALL) / 2.0).round(),
+        ink,
+    );
+}
+
+/// Whether the mouse is over header control `r`, and nothing (the patch
+/// menu, the pattern picker's list) is open over it.
+fn hovered(d: &RaylibDrawHandle, state: &State, r: Rectangle) -> bool {
+    state.menu.is_none()
+        && !state.picker_open
+        && r.check_collision_point_rec(d.get_mouse_position())
+}
+
+/// A header control's frame: filled, with a brighter border, while the
+/// mouse is over it.
+fn draw_control(d: &mut RaylibDrawHandle, r: Rectangle, hovered: bool) {
+    if hovered {
+        d.draw_rectangle_rec(r, theme::BORDER);
+        d.draw_rectangle_lines_ex(r, 1.0, theme::TEXT_DIM);
+    } else {
+        d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+    }
+}
+
+/// The `+` slot right of the last track, while a track can be added.
+fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, state: &State, tracks: usize) {
+    if tracks >= pattern_doc::MAX_TRACKS {
+        return;
+    }
+    let r = track_header::add_rect(tracks);
+    let over = hovered(d, state, r);
+    draw_control(d, r, over);
+    let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
+    text(d, font, "+", r.x + 9.0, r.y + 12.0, ink);
+}
+
+/// The hint line under the grid, by mode: the keys used most. The rest
+/// are in the Step panel's [`KEY_REFERENCE`].
+const HINT_EDIT: &str =
+    "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: transpose  ctrl+z: undo";
+const HINT_PLAY: &str =
+    "esc: edit  shift+arrows: select  space: play  shift+space: from cursor  ctrl+z: undo";
+const HINT_SILENT: &str =
+    "esc: edit  arrows/click: cursor  PgUp/Dn: pattern  ctrl+z: undo  (no audio)";
+
+/// The shortcuts at the foot of the Step panel, one per line so each
+/// fits its width.
+const KEY_REFERENCE: [&str; 11] = [
+    "F1-F8: track",
+    "shift+F1-8: mute",
+    "ctrl+F1-8: solo",
+    "ctrl+a: select all",
+    "ctrl+c/v: copy/paste",
+    "ctrl+e: track end",
+    "ctrl+i: ramp volume",
+    "ctrl+space: loop sel",
+    "ctrl+n/r: new/rename",
+    "ctrl+shift+z: redo",
+    "[ ]: piano octave",
+];
+
+/// The height of a key reference line.
+const KEY_LINE_H: f32 = 24.0;
+
+/// The shortcuts, at the foot of the Step panel.
+fn draw_track_keys(d: &mut RaylibDrawHandle, font: &Font) {
+    let mut y = HINT_Y - 18.0 - KEY_LINE_H * KEY_REFERENCE.len() as f32;
+    for line in KEY_REFERENCE {
+        text(d, font, line, STEP_X, y, theme::TEXT_MUTED);
+        y += KEY_LINE_H;
+    }
+}
+
+fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
+    d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
+}
+
+/// The toolbar: `+` and `x` beside the picker (drawn last, over the
+/// grid), the mode button, the octave knob, the pattern's options and
+/// the editor's settings, split by dividers.
+fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    if state.opened.is_none() {
+        return;
+    }
+    let bar = toolbar();
+    let row = |x: f32| {
+        (
+            Vector2::new(x, bar.mode.y),
+            Vector2::new(x, bar.mode.y + bar.mode.height),
+        )
+    };
+    for x in bar.dividers {
+        let (top, bottom) = row(x);
+        d.draw_line_ex(top, bottom, 1.0, theme::BORDER);
+    }
+    let over = |d: &RaylibDrawHandle, r: Rectangle| hovered(d, state, r);
+
+    let delete = if state.delete_armed > 0.0 { "?" } else { "x" };
+    let delete_look = if state.delete_armed > 0.0 {
+        Look::Danger
+    } else {
+        Look::Plain
+    };
+    draw_button(d, font, bar.new, "+", Look::Plain, over(d, bar.new));
+    draw_button(
+        d,
+        font,
+        bar.delete,
+        delete,
+        delete_look,
+        over(d, bar.delete),
+    );
+
+    // The mode: EDIT in red, PLAY lit while the preview plays.
+    let (mode, look) = if state.editing {
+        ("EDIT", Look::Danger)
+    } else if state.playing.is_some() {
+        ("PLAY", Look::On)
+    } else {
+        ("PLAY", Look::Plain)
+    };
+    draw_button(d, font, bar.mode, mode, look, over(d, bar.mode));
+
+    let Some(pattern_looping) = state.pattern().map(|p| p.looping) else {
+        return;
+    };
+    for (i, knob) in Knob::HEADER.into_iter().enumerate() {
+        let Some(value) = state.knob_value(knob) else {
+            continue;
+        };
+        let center = bar.knobs[i];
+        let n = knob.scale().to_n(value);
+        let selected = state.knobs.dragging() == Some(knob);
+        encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
+        let kx = center.x + KNOB_LABEL_DX;
+        text(d, font, knob.label(), kx, KNOB_Y - 24.0, theme::TEXT_MUTED);
+        text(d, font, &knob.format(value), kx, KNOB_Y - 2.0, theme::TEXT);
+    }
+    let look = if pattern_looping {
+        Look::On
+    } else {
+        Look::Plain
+    };
+    draw_button(d, font, bar.looping, "LOOP", look, over(d, bar.looping));
+
+    if let Some(entry) = &mut state.entry {
+        let i = Knob::HEADER
+            .iter()
+            .position(|k| *k == entry.key)
+            .unwrap_or(0);
+        // The Step panel's box sits right of its knob, inside the panel.
+        let (c, left) = match entry.key {
+            Knob::StepVolume => (step_knob_center(), KNOB_RADIUS),
+            _ => (knob_center(i), 44.0),
+        };
+        let bounds = Rectangle::new(c.x - left, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
+        match entry.draw(d, bounds) {
+            None => {}
+            Some(Entry::Cancel) => state.entry = None,
+            Some(Entry::Commit(typed)) => {
+                let knob = entry.key;
+                state.type_knob(knob, &typed);
+            }
+        }
+    }
+}
+
+/// Track headers, the row gutter, the steps, beat lines, the cursor and
+/// the playhead.
+fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
+    let rows = grid_rows(&track_lens(pattern), state.cursor.1);
+    let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
+    let selection = state.selection();
+    let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
+    let grid_h = GRID.row_h * GRID.rows_visible as f32;
+    // Edit mode turns the border and the cursor red.
+    let (border, border_w, cursor) = if state.editing {
+        (theme::DANGER, 2.0, theme::DANGER)
+    } else {
+        (theme::BORDER, 1.0, theme::ACCENT)
+    };
+    // Row numbers and beat lines.
+    for row in shown.clone() {
+        let r = GRID.cell_rect(0, row, state.first_row);
+        let on_beat = knobs::on_beat(row, pattern.steps_per_beat);
+        let color = if on_beat {
+            theme::TEXT_DIM
+        } else {
+            theme::TEXT_MUTED
+        };
+        text(
+            d,
+            font,
+            &format!("{row:02}"),
+            GRID.origin.x + 8.0,
+            r.y,
+            color,
+        );
+        if on_beat && row != state.first_row {
+            d.draw_line_ex(
+                Vector2::new(GRID.origin.x, r.y),
+                Vector2::new(GRID.origin.x + grid_w, r.y),
+                1.0,
+                theme::BORDER,
+            );
+        }
+    }
+
+    for (t, track) in pattern.tracks.iter().enumerate() {
+        let col_x = GRID.origin.x + GRID.gutter + t as f32 * GRID.col_w;
+        draw_track_header(d, font, state, t, track);
+        if t > 0 {
+            d.draw_line_ex(
+                Vector2::new(col_x, GRID.origin.y),
+                Vector2::new(col_x, GRID.origin.y + grid_h),
+                1.0,
+                theme::BORDER,
+            );
+        }
+
+        let playhead = state.playhead(track.steps.len(), pattern.looping);
+        for row in shown.clone() {
+            let r = GRID.cell_rect(t, row, state.first_row);
+            // Past the track's end: dim, empty, still a place for the cursor.
+            if row >= track.steps.len() {
+                d.draw_rectangle_rec(r, theme::BG);
+            }
+            if playhead == Some(row) {
+                d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+            }
+            if selection.is_some_and(|s| s.contains((t, row))) {
+                d.draw_rectangle_rec(
+                    r,
+                    Color {
+                        a: 0x50,
+                        ..theme::SELECTION
+                    },
+                );
+            }
+            if state.cursor == (t, row) {
+                d.draw_rectangle_lines_ex(r, 2.0, cursor);
+            }
+            let Some(step) = track.steps.get(row) else {
+                continue;
+            };
+            draw_step(d, font, *step, r);
+        }
+    }
+    // The border last, so the dim rows past a track's end don't cover it.
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(GRID.origin.x, GRID.origin.y, grid_w, grid_h),
+        border_w,
+        border,
+    );
+    draw_add_track(d, font, state, pattern.tracks.len());
+}
+
+/// One cell: the note column, then the volume column.
+fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, r: Rectangle) {
+    let note_x = r.x + 8.0;
+    let mid_y = r.y + r.height / 2.0;
+    match step {
+        Step::Note { midi, volume } => {
+            text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
+            text(
+                d,
+                font,
+                &grid_volume(volume),
+                r.x + 60.0,
+                r.y,
+                theme::TEXT_DIM,
+            );
+        }
+        // A dim `···`.
+        Step::Rest => {
+            for i in 0..3 {
+                d.draw_rectangle_rec(
+                    Rectangle::new(note_x + 4.0 + i as f32 * 10.0, mid_y, 2.0, 2.0),
+                    theme::TEXT_MUTED,
+                );
+            }
+        }
+        // A `│` through the cell: the note before holds.
+        Step::Tie => {
+            d.draw_line_ex(
+                Vector2::new(note_x + 16.0, r.y),
+                Vector2::new(note_x + 16.0, r.y + r.height),
+                2.0,
+                theme::TEXT_DIM,
+            );
+        }
+    }
+}
+
+/// The cursor step's details.
+fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
+    let x = STEP_X;
+    let mut y = TRACK_HEADER_Y;
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(x - 6.0, y - 4.0, STEP_W, HINT_Y - 12.0 - y),
+        1.0,
+        theme::BORDER,
+    );
+    text(d, font, "Step", x, y, theme::TEXT);
+    y += 32.0;
+    let (t, row) = state.cursor;
+    let Some(track) = pattern.tracks.get(t) else {
+        return;
+    };
+    let step = track.steps.get(row).copied();
+    let (what, volume) = match step {
+        Some(Step::Note { midi, volume }) => (pattern_doc::note_name(midi), volume),
+        Some(Step::Rest) => ("rest".to_string(), None),
+        Some(Step::Tie) => ("tie".to_string(), None),
+        None => ("-".to_string(), None),
+    };
+    // Over a selection of two or more notes the encoder is endless and
+    // shows the change it adds to each.
+    if let Some((_, notes)) = state.volume_selection() {
+        let change = state.knob_value(Knob::StepVolume).unwrap_or(0.0);
+        let selected = state.knobs.dragging() == Some(Knob::StepVolume);
+        encoder::draw_endless(
+            d,
+            step_knob_center(),
+            KNOB_RADIUS,
+            change,
+            theme::ACCENT,
+            true,
+            selected,
+        );
+        let readout = if state.selection_drag.is_some() {
+            format!("{notes} notes {}", signed_hundredths(change))
+        } else {
+            format!("{notes} notes")
+        };
+        text(d, font, &readout, x + 56.0, y + 12.0, theme::TEXT_DIM);
+        return;
+    }
+    // The encoder turns over a note, in play mode too; it shows what the note
+    // plays at (its patch's volume until it gets a step volume).
+    let turning = state.knob_value(Knob::StepVolume);
+    let shown = turning.or(volume).unwrap_or(0.0);
+    let selected = state.knobs.dragging() == Some(Knob::StepVolume);
+    let knob = Knob::StepVolume;
+    let n = knob.scale().to_n(shown);
+    let enabled = turning.is_some();
+    encoder::draw(
+        d,
+        step_knob_center(),
+        KNOB_RADIUS,
+        n,
+        theme::ACCENT,
+        enabled,
+        selected,
+    );
+    text(
+        d,
+        font,
+        &state.step_volume_label(),
+        x + 56.0,
+        y + 12.0,
+        theme::TEXT_DIM,
+    );
+    y += 64.0;
+    for line in [
+        format!("track {} {}", t + 1, track.name),
+        format!("row {row:02} of {}", track.steps.len()),
+        what,
+    ] {
+        text(d, font, &clip(&line, 18), x, y, theme::TEXT_DIM);
+        y += 26.0;
+    }
+}
+
+/// A step volume change in the volume column's units: `+15`, `-20`, `0`.
+fn signed_hundredths(change: f32) -> String {
+    let n = (change * 100.0).round() as i32;
+    if n > 0 {
+        format!("+{n}")
+    } else {
+        n.to_string()
+    }
+}
+
+/// `s` cut to `max` characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playback::{compile_preview, loop_rows};
+    use super::*;
+    use crate::audio_engine::Bus;
+
+    /// A throwaway folder, removed on drop even when the test fails.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("nekomata-patterns-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_grid_writes_naturals_with_a_dash_and_sharps_with_a_hash() {
+        assert_eq!(grid_note(60), "C-4");
+        assert_eq!(grid_note(61), "C#4");
+        assert_eq!(grid_note(69), "A-4");
+        assert_eq!(grid_note(35), "B-1");
+    }
+
+    fn text_width(s: &str) -> f32 {
+        crate::font::bundled_for_measuring()
+            .measure_text(s, SMALL, 0.0)
+            .x
+    }
+
+    #[test]
+    fn every_key_reference_line_fits_the_step_panel() {
+        for line in KEY_REFERENCE {
+            assert!(text_width(line) <= STEP_W - 6.0, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_key_reference_sits_below_the_step_details() {
+        // The Step panel's details end 32 + 64 + 3 lines of 26 below the
+        // track header row.
+        let details_end = TRACK_HEADER_Y + 32.0 + 64.0 + 3.0 * 26.0;
+        let keys_top = HINT_Y - 18.0 - KEY_LINE_H * KEY_REFERENCE.len() as f32;
+        assert!(keys_top >= details_end, "{keys_top} < {details_end}");
+    }
+
+    #[test]
+    fn every_hint_line_fits_the_panel() {
+        for hint in [
+            HINT_EDIT,
+            HINT_PLAY,
+            HINT_SILENT,
+            "type the new name   enter: rename   esc: cancel",
+            "click a patch to link it   esc: close",
+        ] {
+            assert!(text_width(hint) <= PANEL_W - 20.0, "{hint}");
+        }
+    }
+
+    fn centre(r: Rectangle) -> Vector2 {
+        Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
+    #[test]
+    fn a_click_on_the_mode_badge_switches_play_and_edit_mode() {
+        let (_dir, mut state) = opened("badge", PATTERN);
+        assert!(state.click_header(centre(toolbar().mode)));
+        assert!(state.editing);
+        state.click_header(centre(toolbar().mode));
+        assert!(!state.editing);
+    }
+
+    #[test]
+    fn redo_puts_an_undone_edit_back_in_play_mode_too() {
+        let (dir, mut state) = opened("redo", PATTERN);
+        let bpm = |dir: &TempDir| pattern_doc::load(&on_disk(dir)).unwrap().bpm;
+        // PATTERN plays at 100; right-click resets bpm to 120.
+        state.knob(Knob::Bpm, Action::Reset);
+        assert_eq!(bpm(&dir), 120.0);
+        state.press(Key::Undo);
+        assert_eq!(bpm(&dir), 100.0);
+        state.press(Key::Redo);
+        assert_eq!(bpm(&dir), 120.0);
+    }
+
+    #[test]
+    fn the_octave_knob_sets_the_piano_octave_and_never_the_file() {
+        let (dir, mut state) = opened("octave", PATTERN);
+        assert_eq!(state.knob_value(Knob::Octave), Some(4.0));
+        state.knob(Knob::Octave, wheel(5.0, false));
+        assert_eq!(state.piano.octave(), 5);
+        state.type_knob(Knob::Octave, "2");
+        assert_eq!(state.piano.octave(), 2);
+        state.knob(Knob::Octave, Action::Reset);
+        assert_eq!(state.piano.octave(), 4);
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert!(!state.click_header(Vector2::new(0.0, 0.0)));
+    }
+
+    #[test]
+    fn the_toolbar_fits_the_panel_without_overlaps() {
+        let m = toolbar_metrics();
+        let bar = toolbar();
+        assert!(bar.right_edge(&m) <= PANEL_X + PANEL_W - 10.0);
+        for pair in bar.spans(&m).windows(2) {
+            assert!(
+                pair[0].1 <= pair[1].0,
+                "{:?} overlaps {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn the_toolbar_buttons_make_patterns_delete_them_and_toggle_loop() {
+        let (dir, mut state) = opened("toolbar-buttons", PATTERN);
+        let bar = toolbar();
+        let looping = state.pattern().unwrap().looping;
+        assert!(state.click_header(centre(bar.looping)));
+        assert_eq!(state.pattern().unwrap().looping, !looping);
+        state.click_header(centre(bar.new));
+        assert_eq!(state.selected_name(), Some("pattern_1"));
+        state.click_header(centre(bar.delete));
+        state.click_header(centre(bar.delete));
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
+    }
+
+    #[test]
+    fn only_a_file_the_editor_isnt_saving_is_marked() {
+        let (_dir, state) = opened("mark-saved", PATTERN);
+        assert_eq!(state.file_mark(), None);
+        let text = PATTERN.replace("opts = {", "opts = { tempo = 1,");
+        let (_dir, state) = opened("mark-read-only", &text);
+        assert_eq!(state.file_mark(), Some("read-only"));
+    }
+
+    #[test]
+    fn a_volume_change_reads_signed_in_the_volume_columns_units() {
+        assert_eq!(signed_hundredths(0.15), "+15");
+        assert_eq!(signed_hundredths(-0.2), "-20");
+        assert_eq!(signed_hundredths(0.0), "0");
+    }
+
+    #[test]
+    fn the_volume_column_shows_hundredths_or_dashes() {
+        assert_eq!(grid_volume(Some(0.8)), "80");
+        assert_eq!(grid_volume(Some(0.05)), "5");
+        assert_eq!(grid_volume(Some(1.0)), "100");
+        assert_eq!(grid_volume(None), "--");
+    }
+
+    const PATTERN: &str = r#"return {
+  tracks = { lead = "C4, -, E4, &", bass = "C2" },
+  opts = { bpm = 100, patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+}"#;
+
+    #[test]
+    fn the_preview_plays_each_track_with_its_linked_patch_on_the_music_bus() {
+        let dir = TempDir::new("preview");
+        std::fs::write(dir.0.join("lead.lua"), "return { volume = 0.25 }").unwrap();
+        std::fs::write(dir.0.join("bass.lua"), "return { volume = 0.75 }").unwrap();
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        let compiled = compile_preview(&pattern, &dir.0).unwrap();
+        assert_eq!(compiled.bpm, 100.0);
+        assert_eq!(compiled.bus, Bus::Music);
+        let lead = compiled.tracks.iter().find(|t| t.name == "lead").unwrap();
+        assert_eq!(lead.patch.volume, Some(0.25));
+        assert_eq!(lead.steps.len(), 4);
+        let bass = compiled.tracks.iter().find(|t| t.name == "bass").unwrap();
+        assert_eq!(bass.patch.volume, Some(0.75));
+    }
+
+    /// A project holding `patterns/song.lua` with `text`, opened in the
+    /// tab without audio.
+    fn opened(tag: &str, text: &str) -> (TempDir, State) {
+        let dir = TempDir::new(tag);
+        std::fs::create_dir_all(dir.0.join("patterns")).unwrap();
+        std::fs::write(dir.0.join("patterns/song.lua"), text).unwrap();
+        let state = State::new(Some(&dir.0), false);
+        (dir, state)
+    }
+
+    fn on_disk(dir: &TempDir) -> String {
+        std::fs::read_to_string(dir.0.join("patterns/song.lua")).unwrap()
+    }
+
+    fn steps(state: &State, track: usize) -> Vec<Step> {
+        state.pattern().unwrap().tracks[track].steps.clone()
+    }
+
+    #[test]
+    fn play_mode_never_changes_the_file() {
+        let (dir, mut state) = opened("play-mode", PATTERN);
+        state.press(Key::Piano(64));
+        assert_eq!(state.toast, None, "the piano just plays");
+        for key in [Key::Rest, Key::Tie, Key::SetEnd] {
+            state.press(key);
+            assert!(
+                state.toast.take().is_some_and(|t| t.contains("edit mode")),
+                "{key:?} says why it did nothing"
+            );
+        }
+        assert!(!state.editing);
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert_eq!(state.cursor, (0, 0));
+    }
+
+    #[test]
+    fn in_edit_mode_the_piano_writes_a_note_and_the_cursor_moves_by_the_edit_step() {
+        let (dir, mut state) = opened("edit-note", PATTERN);
+        state.press(Key::ToggleEdit);
+        assert!(state.editing);
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(1.0)
+            }
+        );
+        assert_eq!(state.cursor, (0, 1));
+        // Autosaved: the file holds the edit.
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn backspace_writes_a_rest_and_backtick_a_tie() {
+        let (_dir, mut state) = opened("rest-tie", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[..2], [Step::Rest, Step::Tie]);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_last_step_of_its_track() {
+        let (_dir, mut state) = opened("last-step", PATTERN);
+        state.press(Key::ToggleEdit);
+        for _ in 0..6 {
+            state.press(Key::Rest);
+        }
+        assert_eq!(state.cursor, (0, 3));
+    }
+
+    #[test]
+    fn undo_takes_back_one_edit_and_saves() {
+        let (dir, mut state) = opened("undo", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        state.press(Key::Tie);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(1.0)
+            }
+        );
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn undo_works_in_play_mode_too() {
+        let (dir, mut state) = opened("undo-play", PATTERN);
+        state.type_knob(Knob::Bpm, "90");
+        state.toggle_loop();
+        assert!(!state.editing);
+        state.press(Key::Undo);
+        assert!(state.pattern().unwrap().looping, "the loop toggle undone");
+        state.press(Key::Undo);
+        assert_eq!(state.pattern().unwrap().bpm, 100.0);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            pattern_doc::load(PATTERN).unwrap()
+        );
+        // The piano still never writes in play mode.
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0),
+            pattern_doc::load(PATTERN).unwrap().tracks[0].steps
+        );
+    }
+
+    #[test]
+    fn a_track_name_box_takes_only_what_a_track_name_can_hold() {
+        let typed = |naming, s: &str| -> String {
+            s.chars().filter(|&c| Naming::takes(naming, c)).collect()
+        };
+        assert_eq!(typed(Naming::Track(0), "Bass-2_x 9"), "ass2_x9");
+        assert_eq!(typed(Naming::Pattern, "Bass-2_x 9"), "Bass-2_x9");
+    }
+
+    #[test]
+    fn esc_toggles_edit_mode_but_a_read_only_file_never_enters_it() {
+        let (_dir, mut state) = opened("toggle", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::ToggleEdit);
+        assert!(!state.editing);
+        let (dir, mut state) = opened("read-only", "return { tracks = 1 + 1 }");
+        state.press(Key::ToggleEdit);
+        assert!(!state.editing);
+        state.press(Key::Rest);
+        assert_eq!(on_disk(&dir), "return { tracks = 1 + 1 }");
+    }
+
+    fn note(midi: i32) -> Step {
+        Step::Note { midi, volume: None }
+    }
+
+    #[test]
+    fn enter_inserts_and_delete_deletes_at_the_cursor_without_moving_it() {
+        let (dir, mut state) = opened("insert-delete", PATTERN);
+        state.press(Key::Insert);
+        state.press(Key::Delete);
+        assert_eq!(on_disk(&dir), PATTERN, "play mode does nothing");
+
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 1);
+        state.press(Key::Insert);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), Step::Tie, Step::Rest, note(64)]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        state.press(Key::Delete);
+        state.press(Key::Delete);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), note(64), Step::Rest, Step::Rest]
+        );
+        assert_eq!(state.cursor, (0, 1));
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn ctrl_arrows_transpose_the_cursor_note() {
+        let (_dir, mut state) = opened("transpose", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Transpose(1));
+        state.press(Key::Transpose(12));
+        assert_eq!(steps(&state, 0)[0], note(73));
+        assert_eq!(state.cursor, (0, 0));
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0)[0], note(61));
+    }
+
+    #[test]
+    fn ctrl_e_sets_the_track_end_at_the_cursor_row() {
+        let (dir, mut state) = opened("set-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 0);
+        state.step_cursor(0, 2, false);
+        assert_eq!(state.cursor, (1, 2), "the cursor goes past a track's end");
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 1), [note(36), Step::Rest, Step::Rest]);
+        state.cursor = (0, 1);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), [note(60), Step::Rest]);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn lengthening_a_shortened_track_brings_back_the_cut_steps() {
+        let (_dir, mut state) = opened("end-restores", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead[..1]);
+        state.cursor = (0, 5);
+        state.press(Key::SetEnd);
+        let mut longer = lead.clone();
+        longer.extend([Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 0), longer, "cut steps back, then rests");
+        // One undo per Ctrl+E.
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), lead[..1]);
+    }
+
+    #[test]
+    fn the_cut_steps_are_forgotten_when_another_pattern_opens() {
+        let (dir, mut state) = opened("end-forgets", PATTERN);
+        std::fs::write(dir.0.join("patterns/other.lua"), PATTERN).unwrap();
+        state.rescan();
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        state.select_pattern("other");
+        state.select_pattern("song");
+        state.press(Key::ToggleEdit);
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+    }
+
+    #[test]
+    fn the_grid_shows_rows_past_the_longest_track_up_to_the_last_row() {
+        assert_eq!(grid_rows(&[4, 1], 0), 4 + ROWS_PAST_END);
+        assert_eq!(grid_rows(&[4], 30), 31, "down to the cursor");
+        assert_eq!(grid_rows(&[60], 0), pattern_doc::MAX_ROWS);
+    }
+
+    #[test]
+    fn the_cursor_stops_at_the_last_row_a_track_can_have() {
+        let (_dir, mut state) = opened("max-rows", PATTERN);
+        state.step_cursor(0, 1000, false);
+        assert_eq!(state.cursor, (0, pattern_doc::MAX_ROWS - 1));
+        state.step_cursor(5, 0, false);
+        assert_eq!(state.cursor.0, 1);
+    }
+
+    #[test]
+    fn a_step_past_the_track_end_isnt_written() {
+        let (dir, mut state) = opened("past-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.cursor = (1, 3);
+        state.press(Key::Piano(64));
+        assert_eq!(on_disk(&dir), PATTERN);
+        assert_eq!(state.cursor, (1, 3));
+        assert!(state.toast.take().is_some_and(|t| t.contains("Ctrl+E")));
+    }
+
+    fn wheel(ticks: f32, snap: bool) -> Action {
+        Action::Turn {
+            travel: encoder::geometry::wheel_travel(ticks),
+            fine: false,
+            snap,
+        }
+    }
+
+    #[test]
+    fn edit_step_0_overwrites_in_place() {
+        let (_dir, mut state) = opened("edit-step-0", PATTERN);
+        state.knob(Knob::EditStep, wheel(-10.0, false));
+        assert_eq!(state.edit_step, 0);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        state.press(Key::Piano(67));
+        assert_eq!(state.cursor, (0, 0));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 67,
+                volume: Some(1.0)
+            }
+        );
+    }
+
+    #[test]
+    fn the_edit_step_moves_the_cursor_that_many_rows() {
+        let (_dir, mut state) = opened("edit-step-2", PATTERN);
+        state.knob(Knob::EditStep, Action::Type);
+        state.type_knob(Knob::EditStep, "2");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn new_notes_take_the_default_step_volume() {
+        let (dir, mut state) = opened("note-vol", PATTERN);
+        state.type_knob(Knob::DefaultVolume, "0.5");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 64,
+                volume: Some(0.5)
+            }
+        );
+        assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.5 }"#));
+        // Right-click puts it back to 1.
+        state.knob(Knob::DefaultVolume, Action::Reset);
+        assert_eq!(state.step_volume, 1.0);
+    }
+
+    #[test]
+    fn changing_the_edit_step_or_default_step_volume_never_touches_the_file() {
+        let (dir, mut state) = opened("editor-state", PATTERN);
+        for knob in [Knob::EditStep, Knob::DefaultVolume] {
+            state.knob(knob, Action::Begin);
+            state.knob(knob, wheel(-3.0, false));
+            state.knob(knob, Action::End);
+            state.knob(knob, wheel(2.0, true));
+            state.knob(knob, Action::Reset);
+            state.type_knob(knob, "0");
+        }
+        assert_eq!(state.edit_step, 0);
+        assert_eq!(state.step_volume, 0.0);
+        assert_eq!(on_disk(&dir), PATTERN);
+        // Nothing to undo either.
+        state.press(Key::ToggleEdit);
+        state.press(Key::Undo);
+        assert_eq!(on_disk(&dir), PATTERN);
+    }
+
+    #[test]
+    fn a_bpm_drag_saves_once_and_one_undo_takes_it_back() {
+        let (dir, mut state) = opened("bpm-drag", PATTERN);
+        state.knob(Knob::Bpm, Action::Begin);
+        // 100 bpm is 0.375 of the 40-200 sweep; an eighth more is 120.
+        state.knob(Knob::Bpm, wheel(2.0, false));
+        assert_eq!(on_disk(&dir), PATTERN, "not saved mid-drag");
+        state.knob(Knob::Bpm, wheel(4.25, false));
+        state.knob(Knob::Bpm, Action::End);
+        assert_eq!(state.pattern().unwrap().bpm, 120.0);
+        let saved = pattern_doc::load(&on_disk(&dir)).unwrap();
+        assert_eq!(saved.bpm, 120.0);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Undo);
+        assert_eq!(pattern_doc::load(&on_disk(&dir)).unwrap().bpm, 100.0);
+    }
+
+    #[test]
+    fn changing_steps_per_beat_moves_the_notes_onto_the_new_grid() {
+        let text = r#"return {
+  tracks = { kick = "C2, -, -, -, C2, -, -, -", hat = "C4, D4, E4, F4" },
+  opts = { patches = { kick = require("patches.kick"), hat = require("patches.hat") } },
+}"#;
+        let (_dir, mut state) = opened("regrid", text);
+        state.type_knob(Knob::StepsPerBeat, "3");
+        let kick: Vec<bool> = steps(&state, 0)
+            .iter()
+            .map(|s| matches!(s, Step::Note { .. }))
+            .collect();
+        assert_eq!(kick, [true, false, false, true, false, false]);
+        assert_eq!(state.pattern().unwrap().bpm, 120.0, "the tempo stays");
+        // hat's E4 and F4 met on one row.
+        assert!(
+            state
+                .toast
+                .take()
+                .is_some_and(|t| t.starts_with("1 note merged"))
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 1).len(), 4);
+    }
+
+    #[test]
+    fn steps_per_beat_saves_whole_numbers_only() {
+        let (dir, mut state) = opened("spb", PATTERN);
+        // A small turn stays on 4: nothing changes, nothing is written.
+        state.knob(Knob::StepsPerBeat, wheel(1.0, false));
+        assert_eq!(state.pattern().unwrap().steps_per_beat, 4.0);
+        assert_eq!(on_disk(&dir), PATTERN);
+        state.knob(Knob::StepsPerBeat, wheel(5.0, false));
+        assert!(on_disk(&dir).contains("steps_per_beat = 5,"));
+        state.type_knob(Knob::StepsPerBeat, "2.5");
+        assert!(on_disk(&dir).contains("steps_per_beat = 3,"));
+        state.type_knob(Knob::StepsPerBeat, "fast");
+        assert!(state.toast.is_some(), "a non-number is refused");
+        assert!(on_disk(&dir).contains("steps_per_beat = 3,"));
+        state.knob(Knob::Bpm, Action::Reset);
+        assert!(on_disk(&dir).contains("bpm = 120,"));
+    }
+
+    #[test]
+    fn the_loop_toggle_saves_opts_loop() {
+        let (dir, mut state) = opened("loop", PATTERN);
+        state.toggle_loop();
+        assert!(on_disk(&dir).contains("loop = false,"));
+        state.toggle_loop();
+        assert!(on_disk(&dir).contains("loop = true,"));
+    }
+
+    #[test]
+    fn the_option_knobs_never_rewrite_a_read_only_file() {
+        let text = "return { tracks = 1 + 1 }";
+        let (dir, mut state) = opened("knobs-read-only", text);
+        state.knob(Knob::Bpm, wheel(3.0, false));
+        state.knob(Knob::StepsPerBeat, Action::Reset);
+        state.type_knob(Knob::Bpm, "90");
+        state.toggle_loop();
+        assert_eq!(on_disk(&dir), text);
+    }
+
+    #[test]
+    fn shift_moves_extend_a_selection_from_where_the_cursor_was_and_plain_moves_drop_it() {
+        let (_dir, mut state) = opened("select", PATTERN);
+        assert_eq!(state.selection(), None);
+        state.move_cursor((0, 1), true);
+        state.move_cursor((1, 1), true);
+        // bass has one step: the cursor may still sit past its end.
+        assert_eq!(state.cursor, (1, 1));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((0, 0), (1, 1)))
+        );
+        state.move_cursor((0, 2), false);
+        assert_eq!(state.selection(), None);
+        assert_eq!(state.cursor, (0, 2));
+    }
+
+    #[test]
+    fn a_mouse_drag_selects_from_the_pressed_cell_to_the_cell_under_the_mouse() {
+        let (_dir, mut state) = opened("drag", PATTERN);
+        state.press_cell((1, 0), false);
+        assert_eq!(state.selection(), None, "a click alone selects nothing");
+        state.drag_to((0, 2));
+        assert_eq!(state.cursor, (0, 2));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((1, 0), (0, 2)))
+        );
+        state.release_drag();
+        state.drag_to((0, 3));
+        assert_eq!(state.cursor, (0, 2), "the drag ended at the release");
+        // A new press drops the selection.
+        state.press_cell((0, 1), false);
+        assert_eq!(state.selection(), None);
+    }
+
+    #[test]
+    fn a_copied_selection_pastes_at_the_cursor_and_one_undo_takes_it_back() {
+        let (dir, mut state) = opened("paste", PATTERN);
+        // Copying works in play mode; pasting needs edit mode.
+        state.move_cursor((0, 2), true);
+        state.press(Key::Copy);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Paste);
+        assert_eq!(on_disk(&dir), PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Paste);
+        let c4 = Step::Note {
+            midi: 60,
+            volume: None,
+        };
+        let e4 = Step::Note {
+            midi: 64,
+            volume: None,
+        };
+        // Rows 0-2 land on rows 1-3; the third is clipped at the track's end.
+        assert_eq!(steps(&state, 0), [c4, c4, Step::Rest, e4]);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), [c4, Step::Rest, e4, Step::Tie]);
+    }
+
+    #[test]
+    fn backspace_over_a_selection_writes_rests_across_it() {
+        let (_dir, mut state) = opened("clear", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 2), false);
+        state.move_cursor((0, 3), true);
+        state.press(Key::Rest);
+        assert_eq!(steps(&state, 0)[2..], [Step::Rest, Step::Rest]);
+        assert_eq!(state.cursor, (0, 3), "the cursor stays");
+        assert_eq!(
+            steps(&state, 1),
+            [Step::Note {
+                midi: 36,
+                volume: None
+            }]
+        );
+        assert!(state.selection().is_some(), "the selection stays");
+    }
+
+    #[test]
+    fn ctrl_arrows_transpose_every_selected_note_as_one_undo() {
+        let (dir, mut state) = opened("transpose-selection", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((1, 3), true);
+        state.press(Key::Transpose(2));
+        let n = |midi| Step::Note { midi, volume: None };
+        // Rests, ties and rows past bass's end stay as they are.
+        assert_eq!(steps(&state, 0), [n(62), Step::Rest, n(66), Step::Tie]);
+        assert_eq!(steps(&state, 1), [n(38)]);
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0), [n(60), Step::Rest, n(64), Step::Tie]);
+        assert_eq!(steps(&state, 1), [n(36)]);
+    }
+
+    #[test]
+    fn ctrl_e_sets_every_selected_tracks_end_as_one_undo() {
+        let (_dir, mut state) = opened("set-end-selection", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.move_cursor((1, 1), true);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0).len(), 2);
+        assert_eq!(steps(&state, 1).len(), 2);
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(steps(&state, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_selection_past_a_tracks_end_copies_and_fills_only_its_steps() {
+        let (_dir, mut state) = opened("select-past-end", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((1, 0), false);
+        state.move_cursor((1, 5), true);
+        assert_eq!(state.cursor, (1, 5));
+        state.press(Key::Rest);
+        assert_eq!(steps(&state, 1), [Step::Rest], "no track grows");
+    }
+
+    #[test]
+    fn a_selection_loop_plays_only_its_rows() {
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        let looped = loop_rows(&pattern, 1, 2);
+        assert!(looped.looping);
+        let e4 = Step::Note {
+            midi: 64,
+            volume: None,
+        };
+        assert_eq!(looped.tracks[0].steps, [Step::Rest, e4]);
+        // bass ends before row 1: it rests through the loop.
+        assert_eq!(looped.tracks[1].steps, [Step::Rest, Step::Rest]);
+        assert_eq!(looped.tracks[1].patch, "bass");
+    }
+
+    /// A project with `patterns/song.lua` (one `lead` track) and its patch.
+    fn song_project(tag: &str) -> TempDir {
+        let dir = TempDir::new(tag);
+        std::fs::create_dir_all(dir.0.join("patterns")).unwrap();
+        std::fs::create_dir_all(dir.0.join("patches")).unwrap();
+        std::fs::write(
+            dir.0.join("patterns/song.lua"),
+            r#"return {
+  tracks = { lead = "C4, E4, G4, C5" },
+  opts = { bpm = 120, patches = { lead = require("patches.lead") } },
+}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.25 }").unwrap();
+        dir
+    }
+
+    fn playing_lead_volume(state: &State) -> Option<f32> {
+        let compiled = crate::pattern_registry::compiled(state.playing?)?;
+        compiled
+            .tracks
+            .iter()
+            .find(|t| t.name == "lead")?
+            .patch
+            .volume
+    }
+
+    #[test]
+    fn a_saved_patch_reloads_into_the_playing_pattern() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("reload");
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state, 0.1);
+        assert_eq!(playing_lead_volume(&state), Some(0.25));
+
+        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.5 }").unwrap();
+        tick(&mut state, 0.1);
+        assert!(state.playing.is_some(), "playback carries on");
+        assert_eq!(playing_lead_volume(&state), Some(0.5));
+        assert_eq!(state.patches.error("lead"), None);
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_patch_that_stops_loading_is_an_error_until_it_is_fixed() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("broken");
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state, 0.1);
+
+        let lead = dir.0.join("patches/lead.lua");
+        std::fs::remove_file(&lead).unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(state.patches.error("lead"), Some("missing"));
+        assert!(state.playing.is_some(), "playback carries on");
+        assert_eq!(
+            playing_lead_volume(&state),
+            Some(0.25),
+            "with the last good patch"
+        );
+
+        std::fs::write(&lead, "return { volume = 2 * 0.5 }").unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(
+            state.patches.error("lead"),
+            Some("read-only: `*` on line 1 isn't plain data")
+        );
+
+        std::fs::write(&lead, "return { volume = 0.75 }").unwrap();
+        tick(&mut state, 0.1);
+        assert_eq!(state.patches.error("lead"), None);
+        assert_eq!(playing_lead_volume(&state), Some(0.75));
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    fn read(dir: &TempDir, rel: &str) -> Option<String> {
+        std::fs::read_to_string(dir.0.join(rel)).ok()
+    }
+
+    #[test]
+    fn a_new_pattern_is_saved_at_once_as_the_next_free_pattern_n() {
+        let dir = TempDir::new("new-pattern");
+        let mut state = State::new(Some(&dir.0), false);
+        assert!(state.names.is_empty(), "the empty state shows");
+
+        assert_eq!(state.create_pattern(), "created patterns/pattern_1.lua");
+        let empty = pattern_doc::save(&pattern_doc::new_pattern());
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), Some(empty));
+        assert_eq!(state.selected_name(), Some("pattern_1"));
+        assert!(state.pattern().unwrap().tracks.is_empty());
+
+        assert_eq!(state.create_pattern(), "created patterns/pattern_2.lua");
+        assert_eq!(state.selected_name(), Some("pattern_2"));
+        assert_eq!(state.names, ["pattern_1", "pattern_2"]);
+    }
+
+    #[test]
+    fn deleting_a_pattern_takes_a_second_click_and_opens_the_next() {
+        let dir = TempDir::new("delete-pattern");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.create_pattern();
+        state.select_pattern("pattern_1");
+
+        // The first click only asks.
+        state.press_delete();
+        assert!(read(&dir, "patterns/pattern_1.lua").is_some());
+        assert!(state.toast.take().is_some_and(|t| t.contains("again")));
+
+        state.press_delete();
+        assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
+        assert_eq!(state.names, ["pattern_2"]);
+        assert_eq!(state.selected_name(), Some("pattern_2"));
+    }
+
+    #[test]
+    fn an_unconfirmed_delete_lapses() {
+        let dir = TempDir::new("delete-lapses");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.press_delete();
+        state.tick_delete(DELETE_CONFIRM_SECS + 0.1);
+        state.press_delete();
+        assert!(
+            read(&dir, "patterns/pattern_1.lua").is_some(),
+            "asked again"
+        );
+    }
+
+    #[test]
+    fn deleting_the_last_pattern_leaves_the_empty_state() {
+        let dir = TempDir::new("delete-last");
+        let mut state = State::new(Some(&dir.0), false);
+        state.create_pattern();
+        state.press_delete();
+        state.press_delete();
+        assert!(state.names.is_empty());
+        assert!(state.opened.is_none());
+    }
+
+    #[test]
+    fn renaming_the_pattern_renames_its_file_and_keeps_it_open() {
+        let (dir, mut state) = opened("rename-pattern", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(state.rename_pattern("verse"), None);
+        assert_eq!(read(&dir, "patterns/song.lua"), None);
+        assert_eq!(state.selected_name(), Some("verse"));
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/verse.lua").unwrap()).unwrap(),
+            *state.pattern().unwrap()
+        );
+        // Still the same document: the edit undoes, into the renamed file.
+        state.press(Key::Undo);
+        assert_eq!(
+            read(&dir, "patterns/verse.lua").unwrap(),
+            pattern_doc::save(&pattern_doc::load(PATTERN).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_pattern_name_that_is_taken_or_not_a_file_name_is_refused() {
+        let (dir, mut state) = opened("rename-refused", PATTERN);
+        std::fs::write(dir.0.join("patterns/intro.lua"), PATTERN).unwrap();
+        state.rescan();
+        assert_eq!(
+            state.rename_pattern("Intro").as_deref(),
+            Some("a pattern named Intro already exists")
+        );
+        assert_eq!(
+            state.rename_pattern("my song").as_deref(),
+            Some("\"my song\" isn't a pattern name: use letters, digits, _ and -")
+        );
+        assert_eq!(state.rename_pattern("song"), None, "unchanged is fine");
+        assert_eq!(read(&dir, "patterns/song.lua").as_deref(), Some(PATTERN));
+    }
+
+    /// `song_project` plus a `bass` patch.
+    fn two_patch_project(tag: &str) -> (TempDir, State) {
+        let dir = song_project(tag);
+        std::fs::write(dir.0.join("patches/bass.lua"), "return { volume = 0.5 }").unwrap();
+        let state = State::new(Some(&dir.0), false);
+        (dir, state)
+    }
+
+    fn track_names(state: &State) -> Vec<String> {
+        let tracks = &state.pattern().unwrap().tracks;
+        tracks.iter().map(|t| t.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_track_picker_lists_the_patches_and_adds_a_track_outside_edit_mode() {
+        let (dir, mut state) = two_patch_project("add-track");
+        assert_eq!(state.patch_names(), ["bass", "lead"]);
+        state.add_track("bass");
+        state.add_track("bass");
+        assert_eq!(track_names(&state), ["lead", "bass", "bass_2"]);
+        assert_eq!(state.cursor, (2, 0), "the cursor moves to the new track");
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).unwrap(),
+            *state.pattern().unwrap()
+        );
+    }
+
+    #[test]
+    fn tracks_are_renamed_and_removed_and_relinked_and_saved() {
+        let (dir, mut state) = two_patch_project("track-edits");
+        state.add_track("bass");
+        assert_eq!(state.rename_track(1, "low"), None);
+        assert_eq!(
+            state.rename_track(1, "lead").as_deref(),
+            Some("a track named lead already exists")
+        );
+        state.set_patch(0, "bass");
+        state.remove_track(1);
+        let pattern = state.pattern().unwrap();
+        assert_eq!(track_names(&state), ["lead"]);
+        assert_eq!(pattern.tracks[0].patch, "bass");
+        assert_eq!(
+            pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).unwrap(),
+            *pattern
+        );
+    }
+
+    #[test]
+    fn a_read_only_pattern_takes_no_track_edits() {
+        let (dir, mut state) = opened("read-only-tracks", "return { tracks = 1 + 1 }");
+        state.add_track("lead");
+        state.remove_track(0);
+        assert_eq!(
+            read(&dir, "patterns/song.lua").as_deref(),
+            Some("return { tracks = 1 + 1 }")
+        );
+    }
+
+    #[test]
+    fn f_keys_jump_mute_and_solo_but_never_change_the_file() {
+        let (dir, mut state) = opened("mute-solo", PATTERN);
+        let before = std::fs::metadata(dir.0.join("patterns/song.lua"))
+            .and_then(|m| m.modified())
+            .unwrap();
+        state.select_track(1);
+        assert_eq!(state.cursor, (1, 0));
+        state.select_track(5);
+        assert_eq!(state.cursor, (1, 0), "no sixth track");
+
+        state.toggle_mute(0);
+        assert_eq!([state.audible(0), state.audible(1)], [false, true]);
+        state.toggle_solo(0);
+        assert_eq!([state.audible(0), state.audible(1)], [true, false]);
+        state.toggle_solo(1);
+        assert_eq!([state.audible(0), state.audible(1)], [true, true]);
+        state.toggle_solo(0);
+        state.toggle_solo(1);
+        state.toggle_mute(0);
+        assert_eq!([state.audible(0), state.audible(1)], [true, true]);
+        state.toggle_mute(7);
+
+        assert_eq!(on_disk(&dir), PATTERN);
+        let after = std::fs::metadata(dir.0.join("patterns/song.lua"))
+            .and_then(|m| m.modified())
+            .unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn muted_tracks_are_silent_in_the_preview() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("mute-preview");
+        let mut state = State::new(Some(&dir.0), true);
+        let lead_steps = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            compiled.tracks[0].steps.clone()
+        };
+        let rests = vec![crate::pattern::Step::Rest; 4];
+        state.toggle_mute(0);
+        assert_eq!(state.play(0), None);
+        assert_eq!(lead_steps(&state), rests);
+        // Unmuting while it plays brings the notes back.
+        state.toggle_mute(0);
+        assert_eq!(
+            lead_steps(&state),
+            state.pattern().unwrap().tracks[0].engine_steps()
+        );
+        state.toggle_solo(0);
+        assert_ne!(lead_steps(&state), rests, "the soloed track plays");
+
+        // A looped row range: muted, then unmuted to its own rows.
+        state.toggle_solo(0);
+        state.toggle_mute(0);
+        state.move_cursor((0, 1), false);
+        assert_eq!(state.play_loop(), None);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        state.toggle_mute(0);
+        let looped = loop_rows(state.pattern().unwrap(), 1, 1);
+        assert_eq!(lead_steps(&state), looped.tracks[0].engine_steps());
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn edits_reach_the_playing_preview_and_muted_tracks_stay_silent() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("live-edit");
+        let mut state = State::new(Some(&dir.0), true);
+        let lead_steps = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            compiled.tracks[0].steps.clone()
+        };
+        assert_eq!(state.play(0), None);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::Rest);
+        state.press(Key::Undo);
+        assert_eq!(
+            lead_steps(&state),
+            state.pattern().unwrap().tracks[0].engine_steps(),
+            "undo is heard too"
+        );
+
+        // A muted track takes the edit but stays silent.
+        state.toggle_mute(0);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[1], Step::Tie);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest; 4]);
+
+        // A loop plays its own rows of the edited pattern.
+        state.toggle_mute(0);
+        state.move_cursor((0, 2), false);
+        assert_eq!(state.play_loop(), None);
+        state.press(Key::Rest);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_note_written_on_a_rest_while_playing_sounds_on_its_next_pass() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::pattern_registry::stop_all();
+        let dir = song_project("live-note");
+        let mut state = State::new(Some(&dir.0), true);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.press(Key::Rest);
+        assert_eq!(state.play(0), None);
+        let id = state.playing.unwrap().id();
+        let notes = |dt| {
+            let ons = crate::pattern_registry::advance(dt).note_ons;
+            ons.iter().filter(|(owner, _, _)| *owner == id).count()
+        };
+        // 120 bpm, 4 steps a beat: a step is 0.125s.
+        assert_eq!(notes(0.01), 1, "row 0 plays");
+        state.move_cursor((0, 1), false);
+        state.press(Key::Piano(62));
+        assert_eq!(
+            notes(0.125),
+            1,
+            "row 1, a rest until now, plays the new note"
+        );
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn a_patch_renamed_in_the_patch_editor_relinks_the_open_pattern_and_keeps_its_undo() {
+        let (dir, mut state) = two_patch_project("patch-renamed");
+        state.press(Key::ToggleEdit);
+        state.press(Key::Rest);
+        patch_rename::rename(&dir.0, "lead", "melody").unwrap();
+        state.patch_renamed("lead", "melody");
+        state.sync_selection();
+        assert_eq!(state.pattern().unwrap().tracks[0].patch, "melody");
+        assert_eq!(steps(&state, 0)[0], Step::Rest, "the edit is still there");
+        assert_eq!(
+            pattern_doc::load(&on_disk(&dir)).unwrap(),
+            *state.pattern().unwrap()
+        );
+        // Undo takes back the edit, but never the new link.
+        state.press(Key::Undo);
+        assert_ne!(steps(&state, 0)[0], Step::Rest);
+        assert!(on_disk(&dir).contains("require(\"patches.melody\")"));
+        assert!(!on_disk(&dir).contains("patches.lead"));
+    }
+
+    #[test]
+    fn open_in_patch_editor_asks_for_the_tracks_patch() {
+        let (_dir, mut state) = two_patch_project("open-patch");
+        state.add_track("bass");
+        state.open_patch(1);
+        assert_eq!(state.take_open_patch().as_deref(), Some("bass"));
+        assert_eq!(state.take_open_patch(), None);
+    }
+
+    #[test]
+    fn a_missing_or_read_only_patch_is_why_the_preview_cant_play() {
+        let dir = TempDir::new("missing");
+        std::fs::write(dir.0.join("lead.lua"), "return { volume = 0.25 }").unwrap();
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        assert_eq!(
+            compile_preview(&pattern, &dir.0).unwrap_err(),
+            "can't play: patch `bass` is missing"
+        );
+        std::fs::write(dir.0.join("bass.lua"), "return { volume = 2 * 0.5 }").unwrap();
+        assert_eq!(
+            compile_preview(&pattern, &dir.0).unwrap_err(),
+            "can't play: patch `bass` is read-only: `*` on line 1 isn't plain data"
+        );
+    }
+
+    /// Three notes and a tie on `lead`, none with a step volume.
+    const RAMP: &str = r#"return {
+  tracks = { lead = "C4, E4, G4, &" },
+  opts = { patches = { lead = require("patches.lead") } },
+}"#;
+
+    fn volume(state: &State, row: usize) -> Option<f32> {
+        match steps(state, 0)[row] {
+            Step::Note { volume, .. } => volume,
+            _ => panic!("row {row} isn't a note"),
+        }
+    }
+
+    #[test]
+    fn the_step_volume_encoder_sets_the_cursor_notes_volume() {
+        let (dir, mut state) = opened("step-vol", RAMP);
+        state.press(Key::ToggleEdit);
+        // A note without one starts from its patch's volume.
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(volume(&state, 0), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+
+        // A drag is one undo.
+        state.knob(Knob::StepVolume, Action::Begin);
+        state.knob(Knob::StepVolume, wheel(-3.0, false));
+        state.knob(Knob::StepVolume, wheel(-3.0, false));
+        state.knob(Knob::StepVolume, Action::End);
+        assert!(volume(&state, 0).unwrap() < 0.5);
+        state.press(Key::Undo);
+        assert_eq!(volume(&state, 0), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn the_step_volume_encoder_works_in_play_mode_too() {
+        let (dir, mut state) = opened("step-vol-play", RAMP);
+        assert!(!state.editing);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(volume(&state, 0), Some(0.4));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.4 }"#));
+    }
+
+    #[test]
+    fn a_read_only_file_has_no_step_volume_encoder() {
+        let text = RAMP.replace("opts = {", "opts = { tempo = 1,");
+        let (dir, mut state) = opened("step-vol-read-only", &text);
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.type_knob(Knob::StepVolume, "0.4");
+        assert_eq!(on_disk(&dir), text);
+    }
+
+    #[test]
+    fn rests_and_ties_have_no_step_volume_encoder() {
+        let (dir, mut state) = opened("step-vol-tie", RAMP);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 3), false);
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(on_disk(&dir), RAMP);
+    }
+
+    #[test]
+    fn ctrl_i_interpolates_the_selected_notes_as_one_undo() {
+        let (_dir, mut state) = opened("interpolate", RAMP);
+        state.press(Key::ToggleEdit);
+        state.type_knob(Knob::StepVolume, "0.2");
+        state.move_cursor((0, 2), false);
+        state.type_knob(Knob::StepVolume, "0.6");
+        // Rows 0-3: the tie at the end is skipped.
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 3), true);
+        state.press(Key::Interpolate);
+        assert_eq!(volume(&state, 1), Some(0.4));
+        state.press(Key::Undo);
+        assert_eq!(volume(&state, 1), None);
+        assert_eq!(volume(&state, 2), Some(0.6));
+    }
+
+    /// RAMP with step volumes 0.2 and 0.9 on rows 0 and 1 (row 2 has
+    /// none: its patch plays at 1), rows 0-3 selected.
+    fn ramp_selected(tag: &str) -> (TempDir, State) {
+        let (dir, mut state) = opened(tag, RAMP);
+        state.type_knob(Knob::StepVolume, "0.2");
+        state.move_cursor((0, 1), false);
+        state.type_knob(Knob::StepVolume, "0.9");
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 3), true);
+        (dir, state)
+    }
+
+    fn volumes(state: &State) -> [Option<f32>; 3] {
+        [volume(state, 0), volume(state, 1), volume(state, 2)]
+    }
+
+    #[test]
+    fn over_a_selection_the_step_volume_knob_adds_to_every_note() {
+        let (dir, mut state) = ramp_selected("step-vol-relative");
+        // Relative: it shows the change, 0 before a turn.
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        state.knob(Knob::StepVolume, Action::Begin);
+        state.knob(Knob::StepVolume, wheel(10.0, false));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.2));
+        // Each note stops at 1 on its own.
+        assert_eq!(volumes(&state), [Some(0.4), Some(1.0), Some(1.0)]);
+        // Turning back works from the drag's start: row 1 isn't stuck at 1.
+        state.knob(Knob::StepVolume, wheel(-7.5, false));
+        state.knob(Knob::StepVolume, Action::End);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+        assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.95 }"#));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        // The drag is one undo.
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn a_lone_wheel_tick_over_a_selection_is_one_undo() {
+        let (_dir, mut state) = ramp_selected("step-vol-wheel");
+        state.knob(Knob::StepVolume, wheel(-5.0, false));
+        assert_eq!(volumes(&state), [Some(0.1), Some(0.8), Some(0.9)]);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn ctrl_turns_a_selection_finely_and_shift_snaps_the_change_to_fives() {
+        let (_dir, mut state) = ramp_selected("step-vol-fine-snap");
+        let turn = |ticks: f32, fine, snap| Action::Turn {
+            travel: encoder::geometry::wheel_travel(ticks),
+            fine,
+            snap,
+        };
+        state.knob(Knob::StepVolume, Action::Begin);
+        // Ten fine ticks are one plain tick: +0.02.
+        state.knob(Knob::StepVolume, turn(10.0, true, false));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.02));
+        // Snapped, +0.06 shows as +0.05.
+        state.knob(Knob::StepVolume, turn(2.0, false, true));
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(0.05));
+        state.knob(Knob::StepVolume, Action::End);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+    }
+
+    #[test]
+    fn a_value_typed_over_a_selection_is_a_change_in_the_volume_columns_units() {
+        let (_dir, mut state) = ramp_selected("step-vol-typed");
+        state.type_knob(Knob::StepVolume, "-20");
+        assert_eq!(volumes(&state), [Some(0.0), Some(0.7), Some(0.8)]);
+        state.type_knob(Knob::StepVolume, "+5");
+        assert_eq!(volumes(&state), [Some(0.05), Some(0.75), Some(0.85)]);
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.0), Some(0.7), Some(0.8)]);
+        state.type_knob(Knob::StepVolume, "loud");
+        assert!(state.toast.take().is_some());
+    }
+
+    #[test]
+    fn right_click_over_a_selection_sets_every_note_to_the_default_step_volume() {
+        let (_dir, mut state) = ramp_selected("step-vol-reset");
+        state.type_knob(Knob::DefaultVolume, "0.6");
+        state.knob(Knob::StepVolume, Action::Reset);
+        assert_eq!(volumes(&state), [Some(0.6), Some(0.6), Some(0.6)]);
+        state.press(Key::Undo);
+        assert_eq!(volumes(&state), [Some(0.2), Some(0.9), None]);
+    }
+
+    #[test]
+    fn a_selection_with_one_note_sets_that_notes_volume() {
+        let (dir, mut state) = opened("step-vol-one", RAMP);
+        // Rows 2-3, the cursor on the tie: G4 is the one note.
+        state.move_cursor((0, 2), false);
+        state.move_cursor((0, 3), true);
+        assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(volume(&state, 2), Some(0.5));
+        assert!(on_disk(&dir).contains(r#"{ note = "G4", volume = 0.5 }"#));
+    }
+
+    #[test]
+    fn the_step_panel_names_the_volume_the_knob_sets() {
+        let (_dir, mut state) = opened("step-vol-label", RAMP);
+        assert_eq!(state.step_volume_label(), "step vol --");
+        state.type_knob(Knob::StepVolume, "0.5");
+        assert_eq!(state.step_volume_label(), "step vol 0.50");
+        // A selection holding one note names that note's volume.
+        state.move_cursor((0, 3), false);
+        assert_eq!(state.step_volume_label(), "no step volume");
+        state.move_cursor((0, 2), true);
+        assert_eq!(state.step_volume_label(), "step vol --");
+        state.move_cursor((0, 3), false);
+        state.move_cursor((0, 3), true);
+        assert_eq!(state.step_volume_label(), "no notes");
+    }
+
+    #[test]
+    fn a_selection_without_notes_turns_the_step_volume_knob_off() {
+        let (dir, mut state) = opened("step-vol-no-notes", RAMP);
+        state.move_cursor((0, 3), false);
+        state.move_cursor((0, 3), true);
+        assert!(state.selection().is_some());
+        assert_eq!(state.knob_value(Knob::StepVolume), None);
+        state.knob(Knob::StepVolume, wheel(5.0, false));
+        assert_eq!(on_disk(&dir), RAMP);
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_cursors_track_then_the_whole_pattern() {
+        let text = r#"return {
+  tracks = { lead = "C4, E4, G4, &", bass = "C2, -" },
+  opts = { patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+}"#;
+        let (_dir, mut state) = opened("select-all", text);
+        state.move_cursor((1, 1), false);
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((1, 0), (1, 1))));
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((0, 0), (1, 3))));
+        state.press(Key::SelectAll);
+        assert_eq!(state.selection(), Some(Selection::between((0, 0), (1, 3))));
+    }
+
+    #[test]
+    fn ctrl_i_without_two_notes_selected_says_so() {
+        let (dir, mut state) = opened("interpolate-none", RAMP);
+        state.press(Key::ToggleEdit);
+        state.press(Key::Interpolate);
+        assert!(state.toast.take().is_some());
+        assert_eq!(on_disk(&dir), RAMP);
+    }
+}

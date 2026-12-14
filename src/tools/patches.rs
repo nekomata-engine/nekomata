@@ -119,6 +119,9 @@ pub(super) struct State {
     /// Mixed into each Randomize / Mutate seed so two clicks in the same
     /// clock tick still differ.
     rolls: u32,
+    /// The last rename (old, new), for the tools window to pass on to the
+    /// open pattern.
+    renamed: Option<(String, String)>,
 }
 
 impl State {
@@ -151,7 +154,24 @@ impl State {
             preset: 0,
             new_patch: false,
             rolls: 0,
+            renamed: None,
         }
+    }
+
+    /// The patch rename that just happened, as (old, new), once.
+    pub(super) fn take_renamed(&mut self) -> Option<(String, String)> {
+        self.renamed.take()
+    }
+
+    /// Opens patch `name` ("open in Patch editor" from the Patterns tab).
+    pub(super) fn select(&mut self, name: &str) {
+        self.rescan();
+        self.active = self
+            .names
+            .iter()
+            .position(|n| n == name)
+            .map_or(-1, |i| i as i32);
+        self.sync_selection();
     }
 
     /// A seed for the next Randomize or Mutate.
@@ -400,6 +420,7 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     match patch_rename::rename(project, &old, &new) {
         Ok(renamed) => {
             state.renaming = None;
+            state.renamed = Some((old.clone(), new.clone()));
             state.rescan();
             state.active = state
                 .names

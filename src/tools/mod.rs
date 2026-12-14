@@ -15,6 +15,8 @@ mod patch_doc;
 mod patch_presets;
 mod patch_rename;
 mod patches;
+mod pattern_doc;
+mod patterns;
 mod piano;
 mod pitch;
 mod restricted_loader;
@@ -47,7 +49,7 @@ pub(super) const HINT_Y: f32 = PANEL_Y + PANEL_H - 24.0;
 
 const TOAST_SECS: f32 = 2.5;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Tool {
     Jukebox,
     TilePicker,
@@ -55,6 +57,14 @@ enum Tool {
     ColorPalette,
     Patches,
     Animations,
+    Patterns,
+}
+
+impl Tool {
+    /// Whether the tab plays sound, so the header shows the master volume.
+    fn plays_audio(self) -> bool {
+        matches!(self, Tool::Jukebox | Tool::Patches | Tool::Patterns)
+    }
 }
 
 pub(super) struct Toast {
@@ -80,7 +90,12 @@ struct State {
     color_palette: color_palette::State,
     patches: patches::State,
     animations: animations::State,
+    patterns: patterns::State,
     master_volume: master_volume::MasterVolume,
+    /// The tab the mouse button went down on. A tab opens only on a click
+    /// that starts and ends on it, so a knob drag released over the tab
+    /// bar doesn't switch tabs.
+    pressed_tab: Option<Tool>,
     toast: Option<Toast>,
 }
 
@@ -185,7 +200,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         ),
         patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
+        patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
         master_volume: master_volume::MasterVolume::new(),
+        pressed_tab: None,
         toast: None,
     };
 
@@ -204,6 +221,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         let dst = letterbox_rect(rl.get_screen_width(), rl.get_screen_height());
         rl.set_mouse_offset(Vector2::new(-dst.x, -dst.y));
         rl.set_mouse_scale(CANVAS_W / dst.width, CANVAS_H / dst.height);
+        if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+            let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
+            state.pressed_tab = tab_at(rl.get_mouse_position(), tab_rects(widths));
+        }
 
         if let Some(toast) = &mut state.toast {
             toast.timer -= dt;
@@ -250,35 +271,27 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
+        // The Patterns tab takes Escape for its edit mode.
         let typing = (state.active == Tool::Patches && state.patches.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing());
-        rl.set_exit_key((!typing).then_some(KeyboardKey::KEY_ESCAPE));
+        let quits = !typing && state.active != Tool::Patterns;
+        rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame. The Patches tab keeps the number
-        // keys: they are its piano's sharps.
-        if !typing && state.active != Tool::Patches {
-            if rl.is_key_pressed(KeyboardKey::KEY_ONE) {
-                state.active = Tool::Jukebox;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_TWO) {
-                state.active = Tool::TilePicker;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_THREE) {
-                state.active = Tool::SaveInspector;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_FOUR) {
-                state.active = Tool::ColorPalette;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_FIVE) {
-                state.active = Tool::Patches;
-            }
-            if rl.is_key_pressed(KeyboardKey::KEY_SIX) {
-                state.active = Tool::Animations;
+        // keys: they are its piano's sharps, as they are the Patterns tab's.
+        if !typing && !matches!(state.active, Tool::Patches | Tool::Patterns) {
+            // Number key N opens the Nth tab.
+            for (key, (tool, _)) in TAB_KEYS.into_iter().zip(TABS) {
+                if rl.is_key_pressed(key) {
+                    state.active = tool;
+                }
             }
         }
 
-        state.master_volume.update(&rl, audio);
+        if state.active.plays_audio() {
+            state.master_volume.update(&rl, audio);
+        }
 
         let tex = sprites.texture();
         match state.active {
@@ -303,6 +316,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
+                // The rename rewrote the pattern files' links: the open
+                // pattern follows, keeping its undo.
+                if let Some((old, new)) = state.patches.take_renamed() {
+                    state.patterns.patch_renamed(&old, &new);
+                }
+            }
+            Tool::Patterns => {
+                if let Some(msg) = patterns::handle_input(&mut rl, &mut state.patterns, dt) {
+                    state.toast = Some(Toast::new(msg));
+                }
             }
             Tool::Animations => {
                 if let Some(msg) = animations::handle_input(&mut rl, &mut state.animations, tex, dt)
@@ -320,6 +343,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             rl.set_mouse_cursor(want);
             cursor = want;
         }
+        // The pattern preview keeps time whichever tab shows.
+        patterns::tick(&mut state.patterns, dt);
 
         {
             let mut d = rl.begin_drawing(&thread);
@@ -333,12 +358,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
                 let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
                 for ((tool, label), rect) in TABS.iter().zip(tab_rects(widths)) {
-                    if tab_button(&mut d_rt, rect, label, state.active == *tool) {
+                    if tab_button(&mut d_rt, rect, label, state.active == *tool)
+                        && state.pressed_tab == Some(*tool)
+                    {
                         state.active = *tool;
                     }
                 }
 
-                state.master_volume.draw(&mut d_rt, &font);
+                if state.active.plays_audio() {
+                    state.master_volume.draw(&mut d_rt, &font);
+                }
 
                 match state.active {
                     Tool::Jukebox => jukebox::draw(
@@ -375,6 +404,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     Tool::Animations => {
                         animations::draw(&mut d_rt, &font, &mut state.animations, tex);
                     }
+                    Tool::Patterns => patterns::draw(&mut d_rt, &font, &mut state.patterns),
                 }
 
                 if let Some(toast) = &state.toast {
@@ -405,6 +435,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         if state.active == Tool::Animations {
             animations::after_draw(&mut state.animations);
+        }
+        if state.active == Tool::Patterns {
+            patterns::after_draw(&mut state.patterns);
+            // "Open in Patch editor" on a track header.
+            if let Some(patch) = state.patterns.take_open_patch() {
+                state.patches.select(&patch);
+                state.active = Tool::Patches;
+            }
         }
     }
 
@@ -569,13 +607,25 @@ fn apply_theme(rl: &mut RaylibHandle) {
 
 /// The tab bar, left to right: each tool and its label, with the number
 /// key that switches to it.
-const TABS: [(Tool, &str); 6] = [
+const TABS: [(Tool, &str); 7] = [
     (Tool::Jukebox, "Jukebox [1]"),
-    (Tool::TilePicker, "TilePicker [2]"),
-    (Tool::SaveInspector, "SaveInspector [3]"),
-    (Tool::ColorPalette, "ColorPalette [4]"),
-    (Tool::Patches, "Patches [5]"),
+    (Tool::Patches, "Patches [2]"),
+    (Tool::Patterns, "Patterns [3]"),
+    (Tool::ColorPalette, "Palette [4]"),
+    (Tool::TilePicker, "Tiles [5]"),
     (Tool::Animations, "Anim [6]"),
+    (Tool::SaveInspector, "Saves [7]"),
+];
+
+/// The number keys that open the tabs, in [`TABS`] order.
+const TAB_KEYS: [KeyboardKey; 7] = [
+    KeyboardKey::KEY_ONE,
+    KeyboardKey::KEY_TWO,
+    KeyboardKey::KEY_THREE,
+    KeyboardKey::KEY_FOUR,
+    KeyboardKey::KEY_FIVE,
+    KeyboardKey::KEY_SIX,
+    KeyboardKey::KEY_SEVEN,
 ];
 
 const TAB_X: f32 = 20.0;
@@ -589,6 +639,14 @@ const TAB_PADDING: f32 = 28.0;
 fn tab_label_width(font: &Font, label: &str) -> f32 {
     font.measure_text(label, (crate::font::MONOGRAM_SIZE * 2) as f32, 0.0)
         .x
+}
+
+/// The tab whose button holds `mouse`.
+fn tab_at(mouse: Vector2, rects: [Rectangle; TABS.len()]) -> Option<Tool> {
+    TABS.iter()
+        .zip(rects)
+        .find(|(_, r)| r.check_collision_point_rec(mouse))
+        .map(|((tool, _), _)| *tool)
 }
 
 /// Each tab's button, packed left to right, sized to its label.
@@ -677,9 +735,27 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
 mod tab_bar_tests {
     use super::*;
 
-    fn rects() -> [Rectangle; 6] {
+    fn rects() -> [Rectangle; TABS.len()] {
         let font = crate::font::bundled_for_measuring();
         tab_rects(TABS.map(|(_, label)| tab_label_width(font, label)))
+    }
+
+    #[test]
+    fn a_press_is_on_a_tab_only_inside_its_button() {
+        let rects = rects();
+        let inside = |r: Rectangle| Vector2::new(r.x + 4.0, r.y + 4.0);
+        assert_eq!(tab_at(inside(rects[0]), rects), Some(TABS[0].0));
+        assert_eq!(tab_at(inside(rects[2]), rects), Some(TABS[2].0));
+        // Below the tab bar, as a knob drag would start.
+        assert_eq!(tab_at(Vector2::new(rects[0].x + 4.0, 200.0), rects), None);
+    }
+
+    #[test]
+    fn each_tab_label_names_the_number_key_that_opens_it() {
+        assert_eq!(TAB_KEYS.len(), TABS.len());
+        for (i, (_, label)) in TABS.iter().enumerate() {
+            assert!(label.ends_with(&format!("[{}]", i + 1)), "{label}");
+        }
     }
 
     #[test]
@@ -701,7 +777,7 @@ mod tab_bar_tests {
     #[test]
     fn the_last_tab_ends_before_the_volume_label() {
         let font = crate::font::bundled_for_measuring();
-        let last = rects()[5];
+        let last = rects()[TABS.len() - 1];
         assert!(
             last.x + last.width + 8.0 <= master_volume::left_edge(font),
             "tabs end at {}, volume label starts at {}",

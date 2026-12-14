@@ -2218,12 +2218,6 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     } else {
         (theme::BORDER, 1.0, theme::ACCENT)
     };
-    d.draw_rectangle_lines_ex(
-        Rectangle::new(GRID.origin.x, GRID.origin.y, grid_w, grid_h),
-        border_w,
-        border,
-    );
-
     // Row numbers and beat lines.
     for row in shown.clone() {
         let r = GRID.cell_rect(0, row, state.first_row);
@@ -2291,6 +2285,12 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             draw_step(d, font, *step, r);
         }
     }
+    // The border last, so the dim rows past a track's end don't cover it.
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(GRID.origin.x, GRID.origin.y, grid_w, grid_h),
+        border_w,
+        border,
+    );
     draw_add_track(d, font, state, pattern.tracks.len());
 }
 

@@ -10,8 +10,9 @@
 -- fire from 0.50).
 --
 -- On keyboard, stick 1 reads WASD and stick 2 the arrow keys. On a
--- touch screen the touch stick is on: a finger landing in the right
--- half drives stick 2.
+-- touch screen the overlay shows a button for every action, and the
+-- touch stick is on: a finger landing in the right half, off the
+-- buttons, drives stick 2.
 --
 -- Start opens the pause menu (remap screens, input tester).
 
@@ -38,7 +39,11 @@ local STICK_SIZE = 36
 local BAR_W = 90
 
 function _config()
-  return { name = "Input Test", touch_stick = true }
+  local touch_buttons = {}
+  for i, entry in ipairs(ACTIONS) do
+    touch_buttons[i] = entry[2]
+  end
+  return { name = "Input Test", touch_buttons = touch_buttons, touch_stick = true }
 end
 
 function _init()

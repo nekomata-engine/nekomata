@@ -133,6 +133,7 @@ function _draw(_dt)
   for i = 1, input.MAX_TOUCHES do
     if input.touch_held(i) then
       local x, y = input.touch(i)
+      assert(x and y, "a held touch has a position")
       down = down + 1
       held[#held + 1] = tostring(i)
       gfx.circ_fill(x, y, 10, TOUCH_COLORS[i])

@@ -10,7 +10,7 @@ FORK_POINT := "4d2d2cd298d0289329959d8ccf8c3442265c27dc"
 JIT := "--no-default-features --features luajit"
 
 # Run all checks and tests, on both Lua VM build flavors
-ok: changelog-check
+ok: changelog-check check-cfg lint-lua
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
@@ -68,6 +68,31 @@ changelog *args:
 # Fail if CHANGELOG.md differs from a fresh `just changelog`. Offline: reads local git history only.
 changelog-check:
     RUST_LOG=warn git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
+
+# Fail on a raw `target_os = "emscripten"`/`"android"` in Rust code: gate on the `web`/`android`/`desktop` cfg aliases from build.rs instead (build.rs and Cargo.toml are the only places that name them).
+check-cfg:
+    @! grep -rnE --include='*.rs' 'target_os *= *"(emscripten|android)"' src tests || { echo "[nekomata] raw target_os gate above; use the web/android/desktop cfg aliases from build.rs" >&2; exit 1; }
+
+[doc("""
+Lint the repo's Lua (examples, runtime/, meta/, templates) with
+lua-language-server against `.luarc.json`: Information level and up, so
+`lowercase-global` (a global that isn't `Capitalized`) fails it. Skips
+with a note when lua-language-server isn't installed; CI always runs it.
+""")]
+lint-lua:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    lls=$(command -v lua-language-server || ls ~/.local/share/nvim/mason/bin/lua-language-server 2>/dev/null)
+    if [ -z "$lls" ]; then
+      echo "[nekomata] lua-language-server not found; skipping Lua lint (CI runs it)" >&2
+      exit 0
+    fi
+    tmp=$(mktemp -d)
+    "$lls" --check=. --checklevel=Information --check_format=pretty --logpath="$tmp" >"$tmp/out" 2>&1
+    status=$?
+    tr '\r' '\n' <"$tmp/out" | grep -vE '^ *(>|=|Initializing)|^ *$'
+    rm -rf "$tmp"
+    exit $status
 
 # Open the Nekomata tools window. Optional path is forwarded to `nekomata tools`.
 

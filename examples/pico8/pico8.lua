@@ -29,6 +29,9 @@
 --   * `print` shadows Lua's stdout `print`. If you need stdout from a
 --     pico8 example, use `io.write`.
 
+-- The bare lowercase globals are this module's point.
+---@diagnostic disable: lowercase-global
+
 local function rect_args(x0, y0, x1, y1)
   return x0, y0, x1 - x0 + 1, y1 - y0 + 1
 end

@@ -103,6 +103,7 @@ function _draw()
   gfx.text("WASD: player  IJKL: enemy", 6, 92, gfx.COLOR_WHITE)
 
   local aw, ah = gfx.img_size("arrow")
+  assert(aw and ah, "images/arrow.png is missing")
   gfx.text(
     string.format("arrow is %dx%d, has_img(\"missing\") = %s", aw, ah, gfx.has_img("missing")),
     6, 104, gfx.COLOR_LIGHT_GRAY

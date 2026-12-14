@@ -251,6 +251,9 @@ jobs:
           cache-dependency-path: tests/web-smoke/package-lock.json
 
       - name: Install Playwright and its browsers
+        # Usually about a minute. A stalled download used to hang here for
+        # the job's whole 20 minutes; fail fast so a re-run is quick.
+        timeout-minutes: 8
         working-directory: tests/web-smoke
         run: |
           npm ci --ignore-scripts

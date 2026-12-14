@@ -306,9 +306,10 @@ Runs `check.yml` on `ubuntu-22.04-arm` (plus a `--features gles` build),
 - by hand: `gh workflow run platforms.yml` or the Actions tab;
 - weekly, Monday 06:00 UTC, so platform-only breakage shows up between
   releases;
-- on a PR that edits `platforms.yml` or `check.yml`;
-- from the release wizard, which starts it on `main` in its `just ok` stage
-  and waits for it before making the release commit.
+- on a PR that edits `platforms.yml` or `check.yml`.
+
+`release.yml` runs the same `check.yml` jobs on the tag, so a release is
+tested on these platforms without a separate run first.
 
 If a job is cancelled because no runner picked it up, re-run it:
 `gh run rerun <id> --failed`.
@@ -331,9 +332,8 @@ walks through everything below, from Release Prep to Post Release: it runs the
 commands, pauses for the manual checks, and can be stopped and re-run, since
 finished stages skip themselves.
 
-1. Run `just ok` to ensure all checks pass, and start the platforms workflow
-   on `main` (`gh workflow run platforms.yml --ref main`) unless a run on
-   `origin/main`'s commit is already going or passed (see
+1. Run `just ok` to ensure all checks pass. macOS, Windows and Linux arm64
+   are tested by the release workflow itself (see
    [Platforms](#platforms-githubworkflowsplatformsyml))
 2. Run `just examples` to verify everything is working as expected
 3. Test syntax error recovery in a `require` to ensure it works
@@ -358,30 +358,31 @@ finished stages skip themselves.
    `Cargo.lock`. Review the diff and commit it. (See
    [Third-party licenses](#third-party-licenses) for setup.)
 10. Update the current version in NEKOMATA_MANUAL.md
-11. Wait for the platforms run from step 1 to pass (`gh run watch <id>`). If
-    it fails, re-run the failed jobs (`gh run rerun <id> --failed`) or fix
-    the breakage before going on
-12. Run `just changelog --tag vX.Y.Z` to generate the new version's section,
+11. Run `just changelog --tag vX.Y.Z` to generate the new version's section,
     commit it as `chore(release): vX.Y.Z`, and tag that commit before pushing
     (the drift check only matches once the tag exists; the release commit
     itself is excluded so the section stays stable after tagging)
+12. On top of the release commit, bump `Cargo.toml` to the next version with a
+    `-dev` suffix (`v1.1.0` → `1.2.0-dev`), run `cargo update -p nekomata`, and
+    commit it as `chore: start 1.2.0-dev`. It goes out in the release PR, so
+    `main` never claims to be the published version
 
 ### Tagging
 
-`main` only takes pull requests, so the release commits go out on a
-`release/vX.Y.Z` branch together with the tag. Pushing a tag matching `v*`
-triggers a release build from the tagged commit, so it doesn't wait for the
-PR's CI:
+`main` only takes pull requests, so the release commit and the `-dev` bump on
+top of it go out on a `release/vX.Y.Z` branch together with the tag. Pushing a
+tag matching `v*` triggers a release build from the tagged commit, so it
+doesn't wait for the PR's CI:
 
 ```sh
-git tag -a v0.1.0
+git tag -a v0.1.0 <release commit>
 # paste in the changelog into the tag
 git push --atomic origin HEAD:refs/heads/release/v0.1.0 v0.1.0
 ```
 
 Then open a PR from `release/v0.1.0` and merge it with a **merge commit**, not
 squash or rebase: the tag points at the release commit, which has to stay in
-`main`'s history.
+`main`'s history. The merge also moves `main` to the next `-dev` version.
 
 A local tag of the same name that isn't on a release commit, such as one of
 upstream usagi's own `vX.Y.Z` tags fetched from its repository, makes the
@@ -391,7 +392,10 @@ vX.Y.Z`.
 ### Publishing the Release
 
 The workflow builds release binaries on every supported target, packages them,
-and creates a GitHub Release **as a draft** with the archives attached. Once the
+and creates a GitHub Release **as a draft** with the archives attached. The
+draft waits for the Android emulator smoke test and the macOS, Windows and
+Linux arm64 checks (`check.yml`); if one fails, there's no draft. A job GitHub
+couldn't place on a runner shows as cancelled: `gh run rerun <id> --failed`. Once the
 workflow finishes, there will be a draft release.
 
 Copy the Changelog notes and assets on the Releases page, then click Publish to
@@ -473,12 +477,8 @@ Share the release:
 
 Push a new version of notetris to itch.io: `./examples/notetris/push.rb`
 
-After the release is made, bump the version in `Cargo.toml` to the next version
-that will be worked on and add the `-dev` suffix. So if `v1.1.0` was just
-released, update it to `1.2.0-dev` and run `cargo update -p nekomata`. Commit it
-on its own branch and open a PR, once the release PR is merged (both change the
-version line). This helps make it clear that what's on `main` is not the
-published version nor the upcoming version (yet).
+The next `-dev` version needs no step of its own: it's the commit on top of
+the release commit in the release PR (Release Prep step 12).
 
 ## Build Environment Notes
 

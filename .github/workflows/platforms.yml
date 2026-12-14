@@ -3,8 +3,8 @@ name: Platforms
 # The native builds kept off every PR: macOS, Windows and Linux arm64 (with
 # its `gles` build), plus the universal macOS binary. Run it by hand from the
 # Actions tab or with `gh workflow run platforms.yml`; it also runs weekly so
-# platform-only breakage surfaces between releases. The release wizard starts
-# it on main and waits for it before making the release commit.
+# platform-only breakage surfaces between releases. release.yml runs the same
+# checks on the tag before it drafts a release.
 
 on:
   workflow_dispatch:

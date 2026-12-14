@@ -11,6 +11,14 @@ permissions:
   contents: write
 
 jobs:
+  # The native checks CI keeps off every PR (macOS, Windows, Linux arm64),
+  # the same ones platforms.yml runs weekly. They run beside the builds and
+  # `publish` needs them, so a release that fails them is never drafted.
+  check:
+    uses: ./.github/workflows/check.yml
+    with:
+      os: '["ubuntu-22.04-arm", "macos-15", "windows-2022"]'
+
   build:
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -374,8 +382,9 @@ jobs:
 
   publish:
     name: publish
-    # smoke-android gates the release: no draft if the APK can't boot.
-    needs: [build, build-macos, build-web, build-android, smoke-android]
+    # smoke-android and the native checks gate the release: no draft if the
+    # APK can't boot or a platform's tests fail.
+    needs: [check, build, build-macos, build-web, build-android, smoke-android]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4

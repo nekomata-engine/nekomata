@@ -5,6 +5,205 @@ Release history for nekomata, generated from Conventional Commits by
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [2.1.0] - 2026-12-14
+
+### Added
+
+- **menu:** neko.menu_item replaces an entry with the same label
+- **reload:** keep module tables across live reload so existing objects run edited methods
+- **dev:** skip a live reload when a changed file doesn't compile
+- **update:** name the backup after the replaced version and keep only the latest
+- **build:** build the engine as nekomata-jit on LuaJIT
+- opt a game into LuaJIT with lua_vm and hand off to nekomata-jit
+- **export:** refuse luajit games that don't compile on Lua 5.5
+- report LuaJIT-only syntax in dev for luajit games
+- give luajit games one portable standard library on both VMs
+- **export:** fuse luajit games onto the LuaJIT runtime templates
+- **examples:** check the LuaJIT dev loop and compare catmark across Lua VMs
+- **examples:** add a benchmark ramp to catmark
+- **examples:** start catmark's benchmark ramp with B
+- **examples:** ramp catmark to 500,000 cats in 10,000 steps
+- **examples:** add 10,000 or 500 cats per press in catmark
+- **examples:** drive catmark from the action buttons
+- **tools:** add a Patches tab that plays patch files
+- **tools:** edit and save patches with the shared encoder widget
+- **tools:** rename a patch and rewrite its pattern links
+- **tools:** rename the selected patch with F2 in the Patches tab
+- **tools:** lay out the patch editor as a colour screen over encoder banks
+- **tools:** play a patch at any note from a two-octave QWERTY piano
+- **tools:** add a master volume encoder to the tools window header
+- **tools:** add presets, Randomize, Mutate and field locks to the patch editor
+- **tools:** lock each patch field from its drawing on the screen
+- **tools:** stop the patch editor playing on every edit
+- **tools:** play the patch after Randomize and Mutate
+- **api:** add anim.frame and anim.events for playing animations
+- **tools:** add the animation document and timeline geometry
+- **tools:** find a sprite index's cell on the sheet
+- **tools:** reload the sprite sheet when sprites.png changes
+- **tools:** add a read-only animation editor tab
+- **api:** add anim.player to play animation files with your own dt
+- **tools:** edit animation frames in the animation document
+- **tools:** edit and autosave animation files in the animation editor
+- **tools:** add, rename, duplicate and delete animations in the document
+- **tools:** manage animations and animation files in the animation editor
+- **tools:** show a resize cursor on animation frame edges
+- **tools:** even out animation frames at a preset frame rate
+- **tools:** add animations from a row at the end of the table
+- **tools:** open and play pattern files in a Patterns tab
+- **tools:** write notes, rests and ties in the pattern editor's edit mode
+- **tools:** reload linked patches into the playing pattern when they change
+- **tools:** insert, delete, transpose and set the track end in the pattern editor
+- **tools:** set a pattern's bpm, steps per beat and loop
+- **tools:** turn the pattern editor's header encoders
+- **tools:** select, copy, paste and loop steps in the pattern editor
+- **tools:** transpose and set the track end over a pattern selection
+- **tools:** set and interpolate step volumes in the pattern editor
+- **tools:** add, rename, remove and relink pattern tracks in the pattern document
+- **tools:** create patterns and add, rename, mute, solo and remove tracks in the Patterns tab
+- **tools:** select a cell range in the pattern editor by dragging the mouse
+- **tools:** change a selection's step volumes and select tracks with Ctrl+A in the pattern editor
+- **tools:** pick, add and delete patterns from a dropdown in the pattern editor
+- **tools:** lengthen pattern tracks by mouse and bring back the steps Ctrl+E cut
+- **tools:** switch mode and octave by mouse in the pattern editor header
+- **tools:** lay the pattern editor's header out as one uniform toolbar
+- **tools:** keep the pattern editor's steps per beat a whole number
+- **tools:** reorder the tools window's tabs
+- **tools:** move a pattern onto the new grid when its steps per beat changes
+- **tools:** set the pattern editor's piano octave with a knob
+- **tools:** redo in the pattern editor with Ctrl+Shift+Z
+- **audio:** start pattern notes on the exact sample of their step
+- **touch:** add an opt-in touch stick that feeds input.stick(2)
+- **examples:** show every touch button in input_test
+- **pattern:** a tie's step volume changes the held note's volume
+- **tools:** toggle per-step slide in the pattern editor
+- **pattern:** edit step volumes on ties in the pattern editor
+- **examples:** add a band example that plays pattern and patch files
+
+### Fixed
+
+- **reload:** objects spawned between live reloads pick up later edits too
+- **menu:** neko.menu_item works at the top level of the main script on first load
+- **examples:** keep jumper's music playing across live reloads
+- **install:** install to ~/.local/bin and fix the Windows installer
+- load Lua files that start with a UTF-8 BOM or a # line
+- keep the file name in Lua errors from deeply nested games
+- **export:** run the dialect check in the luajit export gate
+- keep LuaJIT-only modules out of luajit games and let them require bit
+- decide a game's Lua VM in one place and run a lua55 game's main.lua once
+- **install:** install nekomata-jit next to nekomata on Linux x64 and Windows x64
+- hand a luajit .neko bundle to nekomata-jit on nekomata run
+- report Lua 5.5-only syntax in a luajit game
+- read lua_vm only from _config()
+- fetch nekomata-jit only for luajit games
+- name every platform that runs a luajit game on Lua 5.5
+- only dialect-check the files a luajit game loads
+- **examples:** give the luajit example its own folder
+- **ci:** skip builds for docs-only PRs when main has moved on
+- **tools:** open a patch file that isn't plain data read-only
+- **tools:** roll the envelope shape in Randomize unless it is locked
+- **tools:** tidy the patch editor's hint, value readout, text box and trace
+- **pattern:** play per-step slide
+- **pattern:** retrigger a note a sliding tie didn't glide to
+- **anim:** refuse an events range over 10000 loop cycles instead of hanging
+- **tools:** size tab buttons to their labels so the Anim tab fits
+- **tools:** draw animation editor sprites at a whole-number scale
+- **tools:** use dark text on a selected animation frame block
+- **tools:** widen the animation preview speed toggles
+- **tools:** make the animation editor's action buttons readable
+- **tools:** show the selected animation's time within its pass
+- **tools:** make the selected animation row stand out
+- **tools:** make text boxes being typed in readable
+- **tools:** open the animation name box where the Add button sits
+- **tools:** mute and solo tracks in the pattern editor's looped preview too
+- **tools:** let the step volume encoder turn in the pattern editor's play mode too
+- **tools:** undo in the pattern editor's play mode too
+- **tools:** play pattern editor edits on the next step of a running preview
+- **tools:** name new pattern tracks so they can be renamed, and keep the name box to valid characters
+- **tools:** shift the pattern editor's piano octave with [ and ], as in the patch editor
+- **tools:** space the pattern editor's header knobs so their labels don't overlap
+- **tools:** show the master volume only on the tabs that play sound
+- **tools:** keep the pattern grid's border over the rows past a track's end
+- **tools:** open a tools tab only on a click that starts on it
+- **tools:** centre the pattern editor's bpm and steps per beat knobs on their defaults
+
+### Changed
+
+- **session:** run the live reload script step without a window
+- **reload:** name live reload sources, share the meta-stub skip and tidy reload tests
+- list the platforms with LuaJIT in one place
+- name LuaVm by one path
+- open a source project's files once for the Lua VM hand-off and the session
+- let the hand-off decision skip reading lua_vm on nekomata-jit
+- **synth:** move the synth options reader beside PatchOpts
+- **tools:** build editor patches with synth.sfx's own options reader
+- **tools:** give each patch field its own colour
+- **tools:** share the patch file listing and harden test cleanup
+- **tools:** extract the sheet view from the tilepicker
+- **tools:** let the restricted loader read plain data only
+- **anim:** name the frame and named-animation types after the glossary
+- **anim:** keep the rules for a valid animation in the anim core
+- **tools:** pass the sprite sheet and track row to draw_track as structs
+- **tools:** drop Revert from the animation editor
+- **tools:** gate the preview's registry hooks on desktop and share their track lookup
+- **tools:** share the Lua-name check and drop a stale allow in the pattern document
+- **tools:** keep each pattern editor knob's label, sweep and default in one table
+- **tools:** call the pattern editor's grid a pattern grid, as the glossary does
+- **tools:** play the whole pattern through the same helper as the selection loop
+- **tools:** move the pattern editor's preview playback into its own module
+
+### Documentation
+
+- give the repo a proper README and call the manual NEKOMATA_MANUAL.md
+- **glossary:** add Module, prefer "live reload" over "hot reload"
+- **manual:** spell out the rules for scripts that live reload cleanly
+- **init:** state the live reload rules in the new-project template
+- explain that classes keep their identity on live reload only in their own module
+- **manual:** describe reset as rebuilding the Lua state from scratch
+- **pattern:** show a pattern example that keeps playing across live reloads
+- call it live reload in code comments and the API stubs
+- **style:** document Capitalized module and class tables as the exception to snake_case locals
+- bring LuaJIT back as an opt-in Lua VM (ADR 0012)
+- triage IDEAS.md and define the camera
+- explain why LuaJIT template cache ids differ from release asset names
+- explain why the Lua VM feature guards name cargo features directly
+- say the luajit example draws its frame time on screen
+- **examples:** record catmark on both Lua VMs
+- design the patch and pattern editors for synth authoring
+- rename parameter lock to step volume
+- design the animation editor and animation files
+- decide what a per-step slide plays
+- **adr:** describe the animation player's update as returning the events crossed
+- **examples:** point the images example to anim.player for sprite-sheet animation
+- **manual:** note that animations index the sprite sheet only
+- **manual:** document the Patches, Patterns and Anim tools
+- **agents:** list all seven tools window tabs
+- **readme:** list the patch, pattern and animation editors
+- **release:** check every tools tab and the tools screenshot at release
+- **manual:** show the Patterns, Patches and Anim tabs in screenshots
+
+### Tests
+
+- pin whole-number floats wherever the engine takes an integer
+- set up the engine API for a lua55 game with one helper
+- add a headless catmark benchmark for both Lua VMs
+- **audio:** share one lock for tests that drive the global engine
+- **tools:** open the example animation file in the animation document
+- **anim:** check an animation removed by a re-saved file fails loudly in a playing player
+- **anim:** run the animation example test on LuaJIT too
+- **tools:** check a note written on a rest sounds in the running pattern preview
+
+### Chores
+
+- skip the heavy jobs for examples-only changes and just check every example parses
+- **art:** generate the GitHub organization avatar with just cat-art
+- start 2.1.0-dev
+- run clippy and tests on the nekomata-jit build too
+- format the nested-path error test
+- cargo fmt src/assets.rs
+- **release:** build and publish the LuaJIT runtime templates
+- drop test patches committed by mistake
+- drop test patches and pattern committed by mistake
+
 ## [2.0.0] - 2026-12-11
 
 ### Added

@@ -17,7 +17,8 @@ pub(super) const MAX_EDIT_STEP: usize = 16;
 pub(super) enum Knob {
     /// `opts.bpm`.
     Bpm,
-    /// `opts.steps_per_beat`: any positive number; Shift snaps to whole ones.
+    /// `opts.steps_per_beat`: a whole number of grid rows a beat, 1 or more
+    /// (the engine takes fractions; the editor never writes one).
     StepsPerBeat,
     /// Rows the cursor moves down after a write (0 writes in place).
     EditStep,
@@ -69,7 +70,8 @@ impl Knob {
                 Scale {
                     curve: Curve::Linear { min: 1.0, max: 8.0 },
                     snap: Snap::Step(1.0),
-                    per_unit: 100.0,
+                    // Whole rows a beat: a fraction puts beats between rows.
+                    per_unit: 1.0,
                 },
                 crate::tools::pattern_doc::DEFAULT_STEPS_PER_BEAT,
             ),
@@ -108,16 +110,18 @@ impl Knob {
         self.spec().default
     }
 
-    /// `value` made one the knob holds: options stay positive, the edit
-    /// step whole and in 0..=16, the volume in 0..=1, all at the scale's
-    /// resolution. `None` when it can't be one.
+    /// `value` made one the knob holds: options stay positive, steps per
+    /// beat whole and at least 1, the edit step whole and in 0..=16, the
+    /// volume in 0..=1, all at the scale's resolution. `None` when it can't
+    /// be one.
     pub(super) fn fit(self, value: f32) -> Option<f32> {
         if !value.is_finite() {
             return None;
         }
         let per_unit = self.scale().per_unit;
         let v = match self {
-            Knob::Bpm | Knob::StepsPerBeat => value,
+            Knob::Bpm => value,
+            Knob::StepsPerBeat => value.max(1.0),
             Knob::EditStep => value.clamp(0.0, MAX_EDIT_STEP as f32),
             Knob::DefaultVolume | Knob::StepVolume => value.clamp(0.0, 1.0),
         };
@@ -169,10 +173,13 @@ mod tests {
     }
 
     #[test]
-    fn steps_per_beat_turns_freely_and_shift_snaps_it_to_whole_numbers() {
-        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 1.0, false), 4.14);
-        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 1.0, true), 4.0);
+    fn steps_per_beat_is_always_a_whole_number() {
+        // A small turn stays on 4; a bigger one steps to 5, Shift or not.
+        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 1.0, false), 4.0);
+        assert_eq!(turn(Knob::StepsPerBeat, 4.0, 4.0, false), 5.0);
         assert_eq!(turn(Knob::StepsPerBeat, 4.0, 4.0, true), 5.0);
+        assert_eq!(Knob::StepsPerBeat.parse("2.5"), Some(3.0));
+        assert_eq!(Knob::StepsPerBeat.parse("0.4"), Some(1.0));
     }
 
     #[test]
@@ -186,8 +193,7 @@ mod tests {
 
     #[test]
     fn typed_options_must_be_positive_numbers() {
-        assert_eq!(Knob::StepsPerBeat.parse(" 2.5 "), Some(2.5));
-        assert_eq!(Knob::StepsPerBeat.parse("0"), None);
+        assert_eq!(Knob::StepsPerBeat.parse(" 3 "), Some(3.0));
         assert_eq!(Knob::Bpm.parse("-90"), None);
         assert_eq!(Knob::Bpm.parse("fast"), None);
         assert_eq!(Knob::Bpm.parse("300"), Some(300.0), "past the sweep");

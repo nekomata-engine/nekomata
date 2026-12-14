@@ -2958,17 +2958,19 @@ mod tests {
     }
 
     #[test]
-    fn steps_per_beat_snaps_with_shift_and_saves() {
+    fn steps_per_beat_saves_whole_numbers_only() {
         let (dir, mut state) = opened("spb", PATTERN);
+        // A small turn stays on 4: nothing changes, nothing is written.
         state.knob(Knob::StepsPerBeat, wheel(1.0, false));
-        assert_eq!(state.pattern().unwrap().steps_per_beat, 4.14);
-        state.knob(Knob::StepsPerBeat, wheel(1.0, true));
         assert_eq!(state.pattern().unwrap().steps_per_beat, 4.0);
+        assert_eq!(on_disk(&dir), PATTERN);
+        state.knob(Knob::StepsPerBeat, wheel(5.0, false));
+        assert!(on_disk(&dir).contains("steps_per_beat = 5,"));
         state.type_knob(Knob::StepsPerBeat, "2.5");
-        assert!(on_disk(&dir).contains("steps_per_beat = 2.5,"));
-        state.type_knob(Knob::StepsPerBeat, "0");
-        assert!(state.toast.is_some(), "a non-positive value is refused");
-        assert!(on_disk(&dir).contains("steps_per_beat = 2.5,"));
+        assert!(on_disk(&dir).contains("steps_per_beat = 3,"));
+        state.type_knob(Knob::StepsPerBeat, "fast");
+        assert!(state.toast.is_some(), "a non-number is refused");
+        assert!(on_disk(&dir).contains("steps_per_beat = 3,"));
         state.knob(Knob::Bpm, Action::Reset);
         assert!(on_disk(&dir).contains("bpm = 120,"));
     }

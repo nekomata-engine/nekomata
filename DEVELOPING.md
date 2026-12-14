@@ -279,6 +279,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   so changing them runs everything.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
   runs.
+- `lint`: `just check-cfg` (no raw `target_os` gate in Rust code) and
+  `just lint-lua` (lua-language-server, pinned in the job, against
+  `.luarc.json`). Always runs.
 - `check`: `check.yml` on `ubuntu-22.04`. Runs fmt, clippy, tests, and a
   release build. Uploads the binary as an artifact.
 - `check-jit`: `check.yml` again with `vm: luajit`. Runs clippy, tests and a

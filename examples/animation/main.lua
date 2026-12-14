@@ -73,6 +73,9 @@ function _draw()
     gfx.circ(p.x, p.y, 1 + (PUFF_TIME - p.t) * 10, gfx.COLOR_LIGHT_GRAY)
   end
   local cat = State.cat
-  gfx.spr_ex(cat:spr(), State.x, State.y, State.face_left, false, 0, gfx.COLOR_TRUE_WHITE, 1)
+  local spr = cat:spr()
+  if spr then
+    gfx.spr_ex(spr, State.x, State.y, State.face_left, false, 0, gfx.COLOR_TRUE_WHITE, 1)
+  end
   gfx.text(cat.name .. " x" .. cat.speed, 4, 4, gfx.COLOR_WHITE)
 end

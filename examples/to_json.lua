@@ -29,7 +29,7 @@ end
 
 function _update(dt)
   if input.pressed(input.BTN1) then
-    local file = io.open("foo.json", "w")
+    local file = assert(io.open("foo.json", "w"))
     file:write(neko.to_json(State))
     file:close()
 

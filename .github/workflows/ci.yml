@@ -97,6 +97,37 @@ jobs:
       - name: Check CHANGELOG.md is up to date
         run: just changelog-check
 
+  lint:
+    # `just check-cfg` (no raw `target_os` gates) and `just lint-lua`
+    # (lua-language-server against .luarc.json). Seconds, so it runs on
+    # every change.
+    name: lint
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      LUALS_VERSION: 3.19.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install lua-language-server
+        run: |
+          mkdir -p "$RUNNER_TEMP/luals"
+          curl -fsSL "https://github.com/LuaLS/lua-language-server/releases/download/$LUALS_VERSION/lua-language-server-$LUALS_VERSION-linux-x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/luals"
+          # Fails the job here, so `just lint-lua` can't skip for a missing binary.
+          "$RUNNER_TEMP/luals/bin/lua-language-server" --version
+          echo "$RUNNER_TEMP/luals/bin" >> "$GITHUB_PATH"
+
+      - name: No raw target_os gates
+        run: just check-cfg
+
+      - name: Lua lint
+        run: just lint-lua
+
   check:
     # fmt, clippy, tests and a release build on Linux x86_64. The native
     # macOS, Windows and Linux arm64 runs live in platforms.yml: macOS
@@ -326,7 +357,7 @@ jobs:
     # when every job it needs either succeeded or was skipped.
     name: ci ok
     if: always()
-    needs: [changes, changelog, check, check-jit, examples, web, web-smoke, android]
+    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:

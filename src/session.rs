@@ -5391,6 +5391,34 @@ mod tests {
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
+    /// The band example loads its pattern and patch files and plays the
+    /// verse, then switches to the chorus.
+    #[test]
+    fn the_band_example_plays_its_pattern_files() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/band/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let (verse, chorus): (bool, bool) = game
+            .lua
+            .load(
+                "_update()
+                 local verse = Song ~= nil and not SongStale
+                 State.part = 2
+                 SongStale = true
+                 _update()
+                 return verse, Song ~= nil and not SongStale",
+            )
+            .eval()
+            .unwrap();
+        assert!(verse && chorus);
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     #[test]
     fn build_game_records_script_errors_instead_of_failing() {
         let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);

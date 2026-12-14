@@ -1447,6 +1447,21 @@ fn set_option(pattern: &mut Pattern, option: Command) {
 mod tests {
     use super::*;
 
+    /// The band example's pattern files are written as the editor writes
+    /// them, so opening one and saving it changes nothing.
+    #[test]
+    fn the_band_example_patterns_open_for_editing_unchanged() {
+        let mut seen = 0;
+        for entry in std::fs::read_dir("examples/band/patterns").unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let doc = load(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+            assert_eq!(save(&doc), text, "{}", path.display());
+            seen += 1;
+        }
+        assert!(seen > 0, "the band example has pattern files");
+    }
+
     /// A pattern of step strings, as the editor writes it.
     const STRINGS_FILE: &str = r#"-- Pattern file written by the nekomata pattern editor.
 -- Hand edits that aren't plain data are lost when the editor saves.

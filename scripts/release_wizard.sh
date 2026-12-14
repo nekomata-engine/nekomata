@@ -499,8 +499,11 @@ pause "Recovery works? Press Enter"
 
 # ── 4 ─────────────────────────────────────────────────────────────────────
 stage "Tools window and gamepads"
-step "Step 4: run 'just tools' and click through tilepicker, jukebox,"
-step "save inspector and palette."
+step "Step 4: run 'just tools examples/band' and click through all seven tabs:"
+step "Jukebox, Patches, Patterns, Palette, Tiles, Anim and Saves."
+step "In Patches, play a patch and turn a knob. In Patterns, play the verse,"
+step "switch to edit mode and write a note, then undo it (Ctrl+Z)."
+step "Then 'just tools examples/animation': scrub the cat in the Anim tab."
 step "Step 6: plug in a gamepad, run 'just example notetris', play a round,"
 step "then open the pause menu and remap a button."
 pause "Tools and gamepad OK? Press Enter"
@@ -536,14 +539,14 @@ pause "Android build OK on the phone? Press Enter"
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Manual screenshots"
-say "The manual embeds docs/images/demo.gif and docs/images/menu.png from main."
+say "The manual embeds docs/images/demo.gif, menu.png and tools.png from main."
 say "They must match the current build (for v1.2.0 this is issue #19)."
 open_url "https://github.com/$REPO/tree/main/docs/images"
-if ! confirm "Are both images current?"; then
-  warn "Re-record them (just example demoscene, then the pause menu), commit,"
+if ! confirm "Are all the images current?"; then
+  warn "Re-record them (just example demoscene, the pause menu, just tools), commit,"
   warn "and re-run the wizard. Or carry on and fix them after the release."
   confirm "Carry on without new screenshots?" || exit 1
-  SKIPPED+=("re-record docs/images/demo.gif and menu.png")
+  SKIPPED+=("re-record docs/images/demo.gif, menu.png and tools.png")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────

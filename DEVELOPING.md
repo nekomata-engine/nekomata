@@ -337,7 +337,10 @@ finished stages skip themselves.
    [Platforms](#platforms-githubworkflowsplatformsyml))
 2. Run `just examples` to verify everything is working as expected
 3. Test syntax error recovery in a `require` to ensure it works
-4. Test `nekomata tools`
+4. Test `nekomata tools`: open `examples/band` and click through every tab
+   (Jukebox, Patches, Patterns, Palette, Tiles, Anim, Saves); play a patch and
+   the verse pattern, and edit a step and undo it. Open `examples/animation`
+   for the Anim tab
 5. Verify web builds work with `just push-web-test notetris` and test at
    [https://github.com/nekomata-engine/nekomata](https://github.com/nekomata-engine/nekomata)
 6. Verify gamepads work

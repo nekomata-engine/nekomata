@@ -325,10 +325,12 @@ details, no specs.
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
   holds the previous note). Steps fire at BPM-derived intervals. There
   is no empty step: a rest is what a cleared or new step holds.
-- **Step volume** — a **step**'s own volume. On a pitch step it replaces
-  its track's **patch** volume for that step only; on a **tie** it changes
-  the held voice's volume from that step on (ramped over ~5 ms). The only
-  per-step patch value.
+- **Step volume** — a **step**'s own level, from 0 to 1, that scales its
+  track's **patch** volume: the step plays at patch volume × step volume,
+  so 1 (and a step without one) plays at the patch's level and turning the
+  patch down turns every step down with it. On a pitch step it holds for
+  that note; on a **tie** it changes the held voice's level from that step
+  on (ramped over ~5 ms). The only per-step patch value.
   _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step slide** — the per-step `slide = true` flag that makes a
   **glide**. On a pitch **step** it retriggers: a new voice starts at the

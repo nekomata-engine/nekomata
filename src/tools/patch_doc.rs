@@ -690,6 +690,21 @@ fn mutate(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
 mod tests {
     use super::*;
 
+    /// The band example's patch files are written as the editor writes
+    /// them, so opening one and saving it changes nothing.
+    #[test]
+    fn the_band_example_patches_open_for_editing_unchanged() {
+        let mut seen = 0;
+        for entry in std::fs::read_dir("examples/band/patches").unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let doc = load(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+            assert_eq!(save(&doc), text, "{}", path.display());
+            seen += 1;
+        }
+        assert!(seen > 0, "the band example has patch files");
+    }
+
     /// An AHD patch exactly as the editor writes it.
     const AHD_FILE: &str = "\
 -- Patch file written by the nekomata patch editor.

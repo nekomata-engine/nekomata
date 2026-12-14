@@ -2250,6 +2250,10 @@ local Theme = require("patterns.theme")
 pattern.play(pattern.compile(Theme.tracks, Theme.opts))
 ```
 
+`examples/band` is a small game built this way: two pattern files (a verse
+and a chorus) linking six patch files, one of them also played as a sound
+effect. Open it with `nekomata tools examples/band` to try both tabs.
+
 Each track's patch is always a patch file: the editor never edits a patch
 itself, so to change how a track sounds, open its patch in the
 [Patches](#patches) tab. A patch saved there (or edited by hand) reloads into

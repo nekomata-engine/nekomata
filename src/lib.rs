@@ -46,6 +46,7 @@ mod api;
 mod assets;
 mod audio_engine;
 mod bundle;
+mod camera;
 #[cfg(not(android))]
 mod cli;
 mod config;

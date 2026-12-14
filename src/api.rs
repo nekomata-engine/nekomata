@@ -45,6 +45,46 @@ pub fn fallible(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
     helper.call(raw)
 }
 
+/// Lua source of the builder for `gfx.camera`'s pairing check: both of
+/// `x, y` or neither. `wrap` checks the types first and tail-calls this
+/// wrapper, so level 2 is the game's calling line.
+const GFX_CAMERA_PAIR_LUA: &str = r##"
+local error = error
+return function(raw)
+  return function(x, y)
+    if (x == nil) ~= (y == nil) then
+      error("gfx.camera: pass both x and y, or no arguments to reset", 2)
+    end
+    return raw(x, y)
+  end
+end
+"##;
+
+/// Wraps the Rust side of `gfx.camera` (`raw(x?, y?) -> (prev_x, prev_y)`)
+/// in its argument checks: two numbers or none. A non-number, or one
+/// argument without the other, raises at the game's calling line, so a
+/// typo never silently resets the Camera. `_draw` re-registers
+/// `gfx.camera` every frame, so the builder is cached per Lua state.
+pub fn gfx_camera_binding(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
+    const CACHE: &str = "nekomata.gfx_camera_pair";
+    let builder = match lua.named_registry_value::<Option<LuaFunction>>(CACHE)? {
+        Some(f) => f,
+        None => {
+            let f: LuaFunction = lua
+                .load(GFX_CAMERA_PAIR_LUA)
+                .set_name("=nekomata/camera.lua")
+                .eval()?;
+            lua.set_named_registry_value(CACHE, &f)?;
+            f
+        }
+    };
+    let paired: LuaFunction = builder.call(raw)?;
+    wrap(lua, paired, "gfx.camera", GFX_CAMERA_ARGS)
+}
+
+/// `wrap` argument types for `gfx.camera(x?, y?)`.
+const GFX_CAMERA_ARGS: &[&str] = &["number?", "number?"];
+
 /// Wraps `raw` with Lua-side argument validation. `types` lists the expected
 /// `type()` of each positional arg (`"number"`, `"string"`, `"boolean"`,
 /// `"function"`, `"table"`, `"nil"`, or `"any"` to skip the check). A
@@ -1940,6 +1980,246 @@ mod tests {
         assert_eq!(stubs.len(), 7, "{stubs:?}");
     }
 
+    /// Runs a Lua chunk against the util harness with `feq` / `eq`
+    /// helpers in scope; panics with the chunk's assertion message.
+    fn run_util_lua(label: &str, src: &str) {
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
+        let prelude = r#"
+            local function feq(a, b, label)
+              assert(math.abs(a - b) < 1e-9,
+                label .. ": expected ~" .. tostring(b) .. ", got " .. tostring(a))
+            end
+        "#;
+        lua.load(format!("{prelude}\n{src}"))
+            .exec()
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+    }
+
+    /// A 160x120 screen on a 1000x1000 level, so clamping stays out of
+    /// the way unless a test moves near an edge.
+    const BIG_LEVEL: &str = "bounds = { x = 0, y = 0, w = 1000, h = 1000 }, w = 160, h = 120";
+
+    #[test]
+    fn camera_follow_holds_still_while_the_target_is_inside_the_deadzone() {
+        run_util_lua(
+            "deadzone",
+            &format!(
+                r#"
+                local cf = util.camera_follow{{ deadzone_w = 40, deadzone_h = 20, {BIG_LEVEL} }}
+                cf:snap(500, 500)
+                feq(cf.x, 420, "snap centres x"); feq(cf.y, 440, "snap centres y")
+                -- The deadzone spans 480..520 by 490..510 on screen centre.
+                cf:update(519, 491, 1 / 60)
+                feq(cf.x, 420, "inside: x holds"); feq(cf.y, 440, "inside: y holds")
+                -- Past the right/top edge, the view moves just enough to
+                -- put the target back on the deadzone's edge.
+                cf:update(530, 480, 1 / 60)
+                feq(cf.x, 430, "past right edge"); feq(cf.y, 430, "past top edge")
+                "#
+            ),
+        );
+    }
+
+    /// With a half-life of 0.5 s, one second covers three quarters of
+    /// the way to the goal, whether it arrives as one step or sixty.
+    #[test]
+    fn camera_follow_smoothing_converges_the_same_however_dt_is_sliced() {
+        run_util_lua(
+            "smoothing",
+            &format!(
+                r#"
+                local one = util.camera_follow{{ half_life = 0.5, {BIG_LEVEL} }}
+                local many = util.camera_follow{{ half_life = 0.5, {BIG_LEVEL} }}
+                one:snap(80, 60); many:snap(80, 60)
+                -- The goal is 100 px right of the start.
+                one:update(180, 60, 1)
+                for _ = 1, 60 do many:update(180, 60, 1 / 60) end
+                feq(one.x, 75, "one step: 3/4 of the way")
+                feq(many.x, 75, "sixty steps: 3/4 of the way")
+                feq(one.y, 0, "y already on target")
+                -- `half_life = 0` (or nil) jumps straight to the goal.
+                one.half_life = 0
+                one:update(180, 60, 1 / 60)
+                feq(one.x, 100, "no smoothing")
+                "#
+            ),
+        );
+    }
+
+    #[test]
+    fn camera_follow_stays_inside_the_level_bounds() {
+        run_util_lua(
+            "bounds",
+            &format!(
+                r#"
+                local cf = util.camera_follow{{ {BIG_LEVEL} }}
+                cf:update(10, 10, 1 / 60)
+                feq(cf.x, 0, "left edge"); feq(cf.y, 0, "top edge")
+                cf:update(990, 995, 1 / 60)
+                feq(cf.x, 840, "right edge"); feq(cf.y, 880, "bottom edge")
+                -- Snap ignores the deadzone and smoothing, not the bounds.
+                cf.deadzone_w, cf.half_life = 100, 10
+                cf:snap(-50, 2000)
+                feq(cf.x, 0, "snap clamps x"); feq(cf.y, 880, "snap clamps y")
+                -- A room change: new bounds apply on the next call.
+                cf.bounds = {{ x = 2000, y = -300, w = 400, h = 200 }}
+                cf:snap(0, 0)
+                feq(cf.x, 2000, "new room left edge"); feq(cf.y, -220, "new room bottom edge")
+                -- No bounds: free to go anywhere.
+                cf.bounds = nil
+                cf:snap(-500, -500)
+                feq(cf.x, -580, "unbounded x"); feq(cf.y, -560, "unbounded y")
+                "#
+            ),
+        );
+    }
+
+    /// A level narrower or shorter than the screen sits centred on that
+    /// axis and never moves, while the other axis still follows.
+    #[test]
+    fn camera_follow_centres_a_level_smaller_than_the_screen() {
+        run_util_lua(
+            "small level",
+            r#"
+            local cf = util.camera_follow{
+              bounds = { x = 0, y = 0, w = 100, h = 1000 }, w = 160, h = 120,
+            }
+            cf:snap(90, 500)
+            feq(cf.x, -30, "centred x"); feq(cf.y, 440, "y follows")
+            cf:update(10, 600, 1 / 60)
+            feq(cf.x, -30, "x stays centred"); feq(cf.y, 540, "y still follows")
+            cf.bounds = { x = 40, y = 0, w = 100, h = 1000 }
+            cf:update(10, 600, 1 / 60)
+            feq(cf.x, 10, "an offset level stays centred")
+            "#,
+        );
+    }
+
+    /// The position stays a float (`gfx.camera` does the pixel
+    /// snapping), and the screen size defaults to the game resolution
+    /// read at construction.
+    #[test]
+    fn camera_follow_keeps_a_float_position_and_defaults_to_the_game_size() {
+        run_util_lua(
+            "float",
+            r#"
+            neko.GAME_W, neko.GAME_H = 200, 100
+            local cf = util.camera_follow()
+            assert(cf.w == 200 and cf.h == 100, "w, h default to GAME_W, GAME_H")
+            assert(cf.deadzone_w == 0 and cf.deadzone_h == 0, "no deadzone by default")
+            cf:snap(100.25, 50.75)
+            feq(cf.x, 0.25, "fractional x kept"); feq(cf.y, 0.75, "fractional y kept")
+            cf:update(110.5, 50.75, 1 / 60)
+            feq(cf.x, 10.5, "fractional x after update")
+            "#,
+        );
+    }
+
+    /// Bad arguments name the call and the field, and point at the
+    /// game's own line, not inside `util.lua`.
+    #[test]
+    fn camera_follow_rejects_bad_arguments_at_the_calling_line() {
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
+        let cases: &[(&str, &str)] = &[
+            (
+                "util.camera_follow('wide')",
+                "util.camera_follow: arg 1 must be a table",
+            ),
+            (
+                "util.camera_follow{ half_life = 'slow' }",
+                "util.camera_follow: half_life must be a number, got string",
+            ),
+            (
+                "util.camera_follow{ deadzone_w = true }",
+                "util.camera_follow: deadzone_w must be a number, got boolean",
+            ),
+            (
+                "util.camera_follow{ bounds = { x = 0, y = 0, w = 10 } }",
+                "util.camera_follow: bounds table missing or non-numeric field 'h'",
+            ),
+            (
+                "util.camera_follow():update(1, 2)",
+                "util.camera_follow:update: dt must be a number, got nil",
+            ),
+            (
+                "util.camera_follow():update('a', 2, 0.1)",
+                "util.camera_follow:update: tx must be a number, got string",
+            ),
+            (
+                "util.camera_follow():snap(1)",
+                "util.camera_follow:snap: ty must be a number, got nil",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.bounds = 5; cf:snap(1, 2)",
+                "util.camera_follow:snap: bounds must be a table, got number",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.w = nil; cf:update(1, 2, 0.1)",
+                "util.camera_follow:update: w must be a number, got nil",
+            ),
+            (
+                "util.camera_follow():update(1, 2, -0.1)",
+                "util.camera_follow:update: dt must be 0 or more, got -0.1",
+            ),
+            (
+                "util.camera_follow{ half_life = -1 }",
+                "util.camera_follow: half_life must be 0 or more, got -1",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.half_life = -0.5; cf:update(1, 2, 0.1)",
+                "util.camera_follow:update: half_life must be 0 or more, got -0.5",
+            ),
+            (
+                "util.camera_follow{ w = 0 }",
+                "util.camera_follow: w must be above 0, got 0",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.h = -120; cf:snap(1, 2)",
+                "util.camera_follow:snap: h must be above 0, got -120",
+            ),
+        ];
+        for (snippet, expected) in cases {
+            let err = lua
+                .load(*snippet)
+                .set_name("=game.lua")
+                .exec()
+                .expect_err(&format!("expected {snippet} to error"));
+            // The message's own position prefix must be the game's line:
+            // mlua's traceback mentions `game.lua:1:` anyway, so a bare
+            // `contains("game.lua:1:")` would pass for an error raised
+            // inside util.lua.
+            let msg = err.to_string();
+            let want = format!("game.lua:1: {expected}");
+            assert!(msg.contains(&want), "{snippet}: want '{want}', got: {msg}");
+        }
+    }
+
+    /// Every camera follow method has a stub in `meta/nekomata.lua`.
+    #[test]
+    fn every_camera_follow_method_is_declared_in_meta_nekomata_lua() {
+        let meta = meta_nekomata_lua();
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
+        let cf: LuaTable = lua.load("return util.camera_follow()").eval().unwrap();
+        let methods: LuaTable = cf.metatable().unwrap().get("__index").unwrap();
+        let mut stubs = Vec::new();
+        for pair in methods.pairs::<String, LuaValue>() {
+            let (name, value) = pair.unwrap();
+            if value.is_function() {
+                stubs.push(format!("function CameraFollow:{name}("));
+            }
+        }
+        for stub in &stubs {
+            assert!(
+                meta.contains(stub.as_str()),
+                "meta/nekomata.lua is missing `{stub}...)`"
+            );
+        }
+        assert_eq!(stubs.len(), 2, "{stubs:?}");
+    }
+
     #[test]
     fn util_remap_maps_between_ranges() {
         let lua = Lua::new();
@@ -2037,6 +2317,56 @@ mod tests {
             ModShape::LUA_CONSTS.len(),
             "extra shapes in meta/nekomata.lua not in ModShape::LUA_CONSTS"
         );
+    }
+
+    /// `gfx.camera` takes two numbers or none. One argument or a
+    /// non-number fails at the game's calling line instead of quietly
+    /// resetting the Camera, and a good call returns what the engine side
+    /// returns (the previous offset).
+    #[test]
+    fn gfx_camera_takes_x_and_y_or_nothing_and_rejects_the_rest() {
+        let lua = Lua::new();
+        install_wrap_helper(&lua).unwrap();
+        let raw = lua
+            .create_function(|lua, (x, y): (Option<f64>, Option<f64>)| {
+                lua.globals().set("Got", format!("{x:?} {y:?}"))?;
+                Ok((7, -3))
+            })
+            .unwrap();
+        let camera = gfx_camera_binding(&lua, raw).unwrap();
+        lua.globals().set("camera", camera).unwrap();
+
+        let (px, py, got): (i32, i32, String) = lua
+            .load("local x, y = camera(1.5, 2); return x, y, Got")
+            .eval()
+            .unwrap();
+        assert_eq!((px, py, got.as_str()), (7, -3, "Some(1.5) Some(2.0)"));
+        let got: String = lua.load("camera(); return Got").eval().unwrap();
+        assert_eq!(got, "None None", "no arguments resets");
+
+        for (call, expect) in [
+            ("camera(5)", "main.lua:2: gfx.camera: pass both x and y"),
+            (
+                "camera(nil, 5)",
+                "main.lua:2: gfx.camera: pass both x and y",
+            ),
+            (
+                "camera('a', 5)",
+                "main.lua:2: bad argument #1 to 'gfx.camera'",
+            ),
+            (
+                "camera(5, {})",
+                "main.lua:2: bad argument #2 to 'gfx.camera'",
+            ),
+        ] {
+            let err = lua
+                .load(format!("local _ = 0\n{call}"))
+                .set_name("=main.lua")
+                .exec()
+                .expect_err(call)
+                .to_string();
+            assert!(err.contains(expect), "{call}: {err}");
+        }
     }
 }
 

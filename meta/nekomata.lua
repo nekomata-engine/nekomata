@@ -27,9 +27,41 @@
 ---@field COLOR_PEACH        integer  16
 gfx = {}
 
----Clears the screen to the given color.
+---Clears the screen to the given color. Fills the whole screen whatever
+---the Camera (`gfx.camera`).
 ---@param color integer  a gfx.COLOR_* constant
 function gfx.clear(color) end
+
+---Sets the Camera: the world position drawn at the screen's top-left.
+---Every drawing call after it in this `_draw` is shifted by it, so a
+---world wider than the screen scrolls without changing any draw call.
+---
+---The Camera is back at `0, 0` at the start of every `_draw`, so call it
+---each frame. Call `gfx.camera()` with no arguments to return to the
+---origin mid-frame and draw a HUD over the scrolled world. Fractional
+---positions are rounded to whole pixels, so keep sub-pixel smoothing in
+---your own state; negative positions work.
+---
+---Only drawing moves: `gfx.clear` fills the whole screen, `gfx.get_px`
+---reads unshifted screen pixels, and `input.mouse` and touch points stay
+---unshifted. Add the Camera to the mouse position to find the world point
+---under the cursor. Screen shake still works on top.
+---
+---Pass both `x` and `y`, or neither; anything else raises an error.
+---```lua
+---function _draw()
+---  gfx.clear(gfx.COLOR_BLACK)
+---  gfx.camera(State.cam.x, State.cam.y)
+---  draw_world()
+---  gfx.camera() -- HUD from here on
+---  gfx.text("score " .. State.score, 2, 2, gfx.COLOR_WHITE)
+---end
+---```
+---@param x? number  world x drawn at the left edge, in game-space pixels
+---@param y? number  world y drawn at the top edge, in game-space pixels
+---@return integer prev_x  the previous whole-pixel Camera x
+---@return integer prev_y  the previous whole-pixel Camera y
+function gfx.camera(x, y) end
 
 ---Draws text at (x, y) in the given color. Uses the bundled monogram
 ---font at its 16px design size (a 5×7 pixel font with 16px line height).
@@ -175,6 +207,9 @@ function gfx.px(x, y, color, alpha) end
 ---draws inside the current `_draw` aren't visible. Common uses:
 ---collision-by-color, fog-of-war reveals, water reflections, palette
 ---swap effects.
+---
+---`x, y` are unshifted screen pixels, like `input.mouse()`: the Camera
+---(`gfx.camera`) doesn't move them.
 ---
 ---PERFORMANCE: expensive, especially on web. Once a game calls this,
 ---the engine copies every frame back from the GPU. If you only need
@@ -1352,6 +1387,71 @@ function util.circ_overlap(a, b) end
 ---@param r Nekomata.Rect
 ---@return boolean
 function util.circ_rect_overlap(c, r) end
+
+---A camera follow: moves a camera position toward a target through a
+---deadzone, with optional smoothing, kept inside level bounds. Keep it in
+---`State` and advance it in `_update`, not `_draw`: `_update` gets the
+---slow-mo-scaled `dt` and is skipped during hitstop and the pause menu,
+---so the camera slows and stops with the game. It holds only plain
+---fields, so it survives live reload; reassign any config field (say,
+---`bounds` on a room change) and the next `update` or `snap` uses it.
+---
+---`x, y` stay floats: pass them to `gfx.camera`, which rounds them to
+---whole pixels. With smoothing, draw the followed object at
+---`util.round(cf.x) + util.round(p.x - cf.x)` (and likewise for `y`), not
+---at its own rounded position, or it flickers by a pixel as the camera
+---trails it.
+---```lua
+---function _init()
+---  State = { cam = util.camera_follow{ deadzone_w = 32, deadzone_h = 24,
+---    half_life = 0.1, bounds = { x = 0, y = 0, w = 640, h = 480 } } }
+---  State.cam:snap(player.x, player.y)
+---end
+---function _update(dt) State.cam:update(player.x, player.y, dt) end
+---function _draw() gfx.camera(State.cam.x, State.cam.y) ... end
+---```
+---@class Nekomata.CameraFollow
+---@field x number  world x at the screen's left edge (a float)
+---@field y number  world y at the screen's top edge (a float)
+---@field deadzone_w number  width of the deadzone centred on the screen, in pixels
+---@field deadzone_h number  height of the deadzone centred on the screen, in pixels
+---@field half_life number?  seconds (0 or more) to close half the gap to the goal; 0 or nil snaps
+---@field bounds Nekomata.Rect?  level rect in world pixels; nil means unbounded
+---@field w number  screen width in pixels, above 0
+---@field h number  screen height in pixels, above 0
+local CameraFollow = {}
+
+---@class Nekomata.CameraFollowOpts
+---@field deadzone_w? number  default 0: always centre on the target
+---@field deadzone_h? number  default 0
+---@field half_life? number  seconds, 0 or more; default nil: no smoothing
+---@field bounds? Nekomata.Rect  level rect in world pixels; an axis where the level is smaller than the screen stays centred
+---@field w? number  screen width, above 0; default `neko.GAME_W` at construction
+---@field h? number  screen height, above 0; default `neko.GAME_H` at construction
+
+---Returns a camera follow at `0, 0`; call `snap` to start on the
+---player. Raises an error naming the field when an option has the wrong
+---type or is out of range (a negative `half_life`, `w` or `h` not above
+---0).
+---@param opts? Nekomata.CameraFollowOpts
+---@return Nekomata.CameraFollow
+function util.camera_follow(opts) end
+
+---Moves toward the world point `tx, ty` over `dt` seconds. Holds still
+---while the target is inside the deadzone; otherwise heads for the
+---nearest position that puts it back inside, closing half the gap every
+---`half_life` seconds (the same however `dt` is sliced), then clamps to
+---`bounds`. Advance in `_update`, with its `dt`.
+---@param tx number  target world x to keep on screen
+---@param ty number  target world y to keep on screen
+---@param dt number  seconds, 0 or more
+function CameraFollow:update(tx, ty, dt) end
+
+---Centres on the world point `tx, ty` at once, ignoring the deadzone and
+---smoothing but still clamped to `bounds`. For spawns and teleports.
+---@param tx number
+---@param ty number
+function CameraFollow:snap(tx, ty) end
 
 ---MIDI note number to frequency in Hz, 12-tone equal temperament with
 ---A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps

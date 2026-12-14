@@ -240,6 +240,7 @@ _draw(dt)
 -- Graphics
 
 gfx.clear(color)
+gfx.camera(x?, y?) -- shift drawing by a world position for this _draw; no args = origin
 gfx.text(text, x, y, color, alpha?)
 gfx.text_ex(text, x, y, scale, rotation, color, alpha, spacing)
 gfx.rect(x, y, w, h, color, alpha?)
@@ -396,6 +397,13 @@ util.point_in_circ(p, c)
 util.rect_overlap(a, b)
 util.circ_overlap(a, b)
 util.circ_rect_overlap(c, r)
+
+-- Util -- camera follow
+
+cf = util.camera_follow{deadzone_w=, deadzone_h=, half_life=, bounds=, w=, h=}
+cf:update(tx, ty, dt)   -- follow the target; advance in _update
+cf:snap(tx, ty)         -- centre on the target at once, still clamped
+gfx.camera(cf.x, cf.y)  -- in _draw
 
 -- Animation
 
@@ -686,7 +694,9 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
 `0..1`); omit it or pass `1.0` for a fully opaque draw. This includes `text`,
 `spr`, and `sspr` as well as the shape primitives.
 
-- `gfx.clear(color)` — fill the screen.
+- `gfx.clear(color)` — fill the screen, whatever the Camera.
+- `gfx.camera(x?, y?)` — set the Camera for the rest of this `_draw`; see
+  "Scrolling with the Camera" below.
 - `gfx.rect(x, y, w, h, color, alpha?)` — 1-pixel rectangle outline.
 - `gfx.rect_fill(x, y, w, h, color, alpha?)` — filled rectangle.
 - `gfx.rect_ex(x, y, w, h, thickness, color, alpha?)` — rectangle outline with a
@@ -721,6 +731,8 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
   so they don't see in-progress draws inside the current `_draw`. The classic
   use is collision-by-color: paint walls into the framebuffer with a known
   color, then consult `gfx.get_px` on the proposed destination in `_update`.
+  `x, y` are unshifted screen pixels, like the mouse: the Camera doesn't move
+  them.
   **Performance**: this is expensive, especially on web. Once a game calls it,
   the engine copies every frame back from the GPU (games that never call it
   skip that copy). Use it with care.
@@ -852,6 +864,50 @@ The `_ex` variants pack every power-arg into one fixed signature instead of
 trailing optionals. With a single `_ex` per primitive there's exactly one
 decision per draw ("simple or extended?"). If you want shorter call sites, write
 a thin wrapper.
+
+#### Scrolling with the Camera
+
+A world bigger than the screen is drawn through the **Camera**: the world
+position drawn at the screen's top-left. Call `gfx.camera(x, y)` at the top of
+`_draw` and every drawing call after it is shifted by `-x, -y`, so the world is
+drawn in world coordinates. `gfx.camera()` with no arguments puts it back at
+the origin for the HUD:
+
+```lua
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  gfx.camera(State.cam.x, State.cam.y)
+  draw_world()
+  gfx.camera() -- HUD from here on
+  gfx.text("score " .. State.score, 2, 2, gfx.COLOR_WHITE)
+end
+```
+
+- The Camera starts every `_draw` at the origin (and after Reset or a live
+  reload), so call it every frame. A forgotten reset never leaks into the next
+  frame's HUD.
+- Positions are rounded to whole pixels, so sprites don't shimmer while
+  scrolling. Keep fractional camera positions in your own state if you smooth
+  them; negative positions work.
+- Set `pixel_perfect = true` in `_config` for a scrolling game. At a
+  fractional window scale some game pixels are a screen pixel taller or wider
+  than others, and scrolling makes those rows shimmer.
+- It returns the previous whole-pixel `x, y`, so drawing code can restore it:
+  `local px, py = gfx.camera(); draw_hud(); gfx.camera(px, py)`.
+- Pass both `x` and `y`, or neither; anything else is an error.
+- Only drawing moves. `gfx.clear` fills the whole screen, `gfx.get_px` reads
+  unshifted screen pixels, and `input.mouse` and touch points stay in screen
+  pixels. Add the Camera position to the mouse to find the world point under
+  the cursor. `effect.screen_shake` still shakes on top.
+- Position only: no zoom or rotation.
+
+To follow a player, keep a `util.camera_follow` in `State` (see
+"Camera follow" under `util`), advance it in `_update`, and pass its `x, y` to
+`gfx.camera`.
+
+[`examples/scrolling`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scrolling)
+follows a player across a level wider than the screen with a camera follow,
+draws a HUD, and picks world objects with the mouse.
 
 #### Custom palettes (`palette.png`)
 
@@ -1464,6 +1520,66 @@ instead of a confusing nil-arithmetic explosion deep inside the helper.
 - `util.rect_overlap(a, b)` — AABB overlap. Edge-adjacent rects don't overlap.
 - `util.circ_overlap(a, b)` — circle-vs-circle. Tangent circles don't overlap.
 - `util.circ_rect_overlap(c, r)` — circle-vs-rect via closest-point method.
+
+**Camera follow:**
+
+`util.camera_follow{...}` returns a **Camera follow**: a plain table that moves
+a camera position toward a target, for passing to `gfx.camera`. Keep it in
+`State`, so it survives live reload, and advance it in `_update`, whose `dt`
+slows with `effect.slow_mo` and stops during hitstop and the pause menu:
+
+```lua
+function _init()
+  State = { player = { x = 40, y = 40 } }
+  State.cam = util.camera_follow{
+    deadzone_w = 48, deadzone_h = 32, -- pixels the player moves freely in
+    half_life = 0.15,                 -- seconds to close half the gap
+    bounds = { x = 0, y = 0, w = LEVEL_W, h = LEVEL_H },
+  }
+  State.cam:snap(State.player.x, State.player.y) -- start on the player
+end
+
+function _update(dt)
+  -- ... move the player ...
+  State.cam:update(State.player.x, State.player.y, dt)
+end
+
+function _draw()
+  gfx.camera(State.cam.x, State.cam.y)
+  -- ... world, then gfx.camera() and the HUD ...
+end
+```
+
+- Every option is optional. `deadzone_w, deadzone_h` default to `0` (always
+  centre on the target); `half_life` of `0` or `nil` means no smoothing;
+  without `bounds` the view goes anywhere; `w, h` default to `neko.GAME_W,
+  neko.GAME_H`.
+- `cf:update(tx, ty, dt)` holds still while the target is inside a
+  `deadzone_w × deadzone_h` deadzone centred on the screen, otherwise heads for the nearest position
+  that puts it back inside. With `half_life`, it closes half the gap every
+  `half_life` seconds, the same at any frame rate. The result is clamped to
+  `bounds`.
+- `cf:snap(tx, ty)` centres on the target at once, ignoring the deadzone and
+  smoothing but not the bounds. Use it on spawn and teleport.
+- On an axis where the level is smaller than the screen, the level is centred
+  on screen and the view doesn't move on that axis.
+- `cf.x, cf.y` stay floats; `gfx.camera` rounds them to whole pixels. The
+  options are plain fields too: assign `cf.bounds` on a room change and the
+  next `update` or `snap` uses it.
+- With smoothing, the camera trails its target by a fraction of a pixel that
+  changes every frame, so rounding the target and the camera separately makes
+  the target flicker by a pixel on screen. Draw the followed object at its
+  whole-pixel distance from the camera instead:
+  ```lua
+  local cx, cy = util.round(cf.x), util.round(cf.y)
+  gfx.camera(cx, cy)
+  -- ...the world...
+  gfx.spr(PLAYER, cx + util.round(p.x - cf.x), cy + util.round(p.y - cf.y))
+  ```
+- `half_life` and `dt` must be `0` or more, and `w, h` above `0`.
+- A bad option or argument raises an error at your call site, such as
+  `util.camera_follow: half_life must be a number, got string` or
+  `util.camera_follow:update: dt must be 0 or more, got -0.1`.
 
 ### `anim`
 

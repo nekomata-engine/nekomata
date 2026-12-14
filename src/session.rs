@@ -12,6 +12,7 @@ use crate::assets::{
     MusicLibrary, SfxLibrary, SpriteSheet, clear_user_modules, compile_changed_lua,
     install_require, load_script, set_chunk_dialect,
 };
+use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
 use crate::effect::Effects;
@@ -284,6 +285,50 @@ fn begin_rt_blend() {
             ffi::RL_FUNC_ADD as i32,
         );
         ffi::BeginBlendMode(ffi::BlendMode::BLEND_CUSTOM_SEPARATE as i32);
+    }
+}
+
+/// The **Camera**'s one translation around `_draw` (ADR 0019): pushed
+/// before the call, popped when dropped, so it is popped even when
+/// `_draw` raises and the overlays drawn after it stay unshifted.
+/// rlgl applies it to each vertex as it is submitted, so no drawing
+/// function knows about it, and `gfx.clear` (a plain clear of the
+/// render target) ignores it.
+struct CameraTranslation;
+
+impl CameraTranslation {
+    fn push(offset: (i32, i32)) -> Self {
+        // SAFETY: plain rlgl matrix calls on the main thread, inside an
+        // active texture mode; `drop` pops what this pushes.
+        unsafe {
+            sola_raylib::ffi::rlPushMatrix();
+            Self::translate(offset);
+        }
+        Self
+    }
+
+    /// Replaces the pushed translation with one for `offset`, so a
+    /// mid-frame `gfx.camera` never grows the matrix stack.
+    fn replace(&self, offset: (i32, i32)) {
+        // SAFETY: as in `push`; `self` holds the one pushed matrix.
+        unsafe {
+            sola_raylib::ffi::rlPopMatrix();
+            sola_raylib::ffi::rlPushMatrix();
+            Self::translate(offset);
+        }
+    }
+
+    /// Draws world point `p` at `p - offset`.
+    unsafe fn translate((x, y): (i32, i32)) {
+        // SAFETY: the caller has pushed a matrix for this translation.
+        unsafe { sola_raylib::ffi::rlTranslatef(-(x as f32), -(y as f32), 0.0) }
+    }
+}
+
+impl Drop for CameraTranslation {
+    fn drop(&mut self) {
+        // SAFETY: pops the matrix `push` pushed.
+        unsafe { sola_raylib::ffi::rlPopMatrix() }
     }
 }
 
@@ -1720,6 +1765,10 @@ struct Session {
     /// never calls `gfx.clear` gets the prior behavior.
     last_clear: std::cell::Cell<i32>,
 
+    /// The **Camera** `gfx.camera` sets. `run_draw` puts it back at
+    /// the origin before every `_draw`.
+    camera: std::cell::Cell<Camera>,
+
     /// Engine-level pause overlay. While `pause.open` is true, `_update`
     /// is skipped but `_draw` still runs each frame; the pause overlay
     /// renders on top of whatever `_draw` produced. The current music track
@@ -1944,6 +1993,7 @@ impl Session {
             last_manual_reset_at: None,
             effects,
             last_clear: std::cell::Cell::new(0),
+            camera: std::cell::Cell::new(Camera::default()),
             pause: PauseMenu::new(),
             input_bridge,
             gamepad_probe: input::GamepadProbe::new(),
@@ -3116,9 +3166,11 @@ impl Session {
             debug,
             dev,
             last_clear,
+            camera,
             screen_px_used,
             ..
         } = self;
+        camera.set(Camera::default());
         let mut d_rt = rl.begin_texture_mode(thread, rt);
         // Keep the RT's alpha opaque while drawing into it so alpha
         // values blend the way they do in an art tool.
@@ -3135,6 +3187,9 @@ impl Session {
             // `gfx.spr_batch`'s copy of its positions table, reused by
             // every batch this frame.
             let batch_buf: std::cell::RefCell<Vec<LuaValue>> = Default::default();
+            // Popped when this block ends, however `lua.scope` returns.
+            let translation = CameraTranslation::push(camera.get().offset());
+            let translation = &translation;
             record_err(
                 last_error,
                 "_draw",
@@ -3869,6 +3924,24 @@ impl Session {
                             "gfx.get_spr_px",
                             &["i32", "number", "number"],
                         )?,
+                    )?;
+
+                    let set_camera =
+                        scope.create_function(|_, (x, y): (Option<f64>, Option<f64>)| {
+                            let mut cam = camera.get();
+                            let prev = match (x, y) {
+                                (Some(x), Some(y)) => cam.set(x, y),
+                                // `gfx_camera_binding` lets only both or
+                                // neither through.
+                                _ => cam.reset(),
+                            };
+                            camera.set(cam);
+                            translation.replace(cam.offset());
+                            Ok(prev)
+                        })?;
+                    gfx_tbl.set(
+                        "camera",
+                        crate::api::gfx_camera_binding(lua, set_camera)?,
                     )?;
 
                     draw_fn.call::<()>(dt)?;
@@ -4919,6 +4992,17 @@ mod tests {
         )))
     }
 
+    /// Builds the example at `script` (a repo-relative path) in dev mode
+    /// with a headless link, asserting it loaded without an error.
+    fn load_example(script: &str) -> GameLua {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new(script),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        game
+    }
+
     /// A game measuring "hello" in the engine font (monogram: 6 px
     /// advance per glyph, 12 px line height), from `_init`.
     fn measure_hello(call: &str) -> (i32, i32) {
@@ -5153,10 +5237,51 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == name), "gfx.{name} not registered");
         }
+        names.extend(draw_time_gfx_functions());
         for name in &names {
             assert!(
                 meta.contains(&format!("function gfx.{name}(")),
                 "meta/nekomata.lua is missing `function gfx.{name}(...)`"
+            );
+        }
+    }
+
+    /// The `gfx` functions `run_draw` registers for `_draw` only, read
+    /// from its source text rather than from the `gfx` table `_draw`
+    /// sees: running `_draw` needs a window (there is no headless
+    /// display), and each name is set next to its own scoped closure
+    /// over the frame's draw handle, so there is no list to share. Some
+    /// of these (`gfx.camera`) exist nowhere else, so this is what keeps
+    /// their meta stubs checked. It guards against a draw-time function
+    /// missing from `meta/nekomata.lua`; it can't catch a `gfx_tbl.set`
+    /// with a non-literal name, which `expect` below rejects.
+    fn draw_time_gfx_functions() -> Vec<String> {
+        let src = include_str!("session.rs");
+        let start = src
+            .find("    fn run_draw(")
+            .expect("run_draw in session.rs");
+        let body = &src[start..];
+        let body = &body[..body[1..].find("\n    fn ").map_or(body.len(), |i| i + 1)];
+        let mut names = Vec::new();
+        for (at, _) in body.match_indices("gfx_tbl.set(") {
+            let rest = body[at + "gfx_tbl.set(".len()..].trim_start();
+            let name = rest
+                .strip_prefix('"')
+                .and_then(|r| r.split_once('"'))
+                .map(|(name, _)| name)
+                .expect("gfx_tbl.set takes a string literal name");
+            names.push(name.to_string());
+        }
+        names
+    }
+
+    #[test]
+    fn draw_registers_the_camera_with_the_other_drawing_functions() {
+        let names = draw_time_gfx_functions();
+        for name in ["clear", "px", "spr", "get_px", "camera"] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "_draw doesn't register gfx.{name}: {names:?}"
             );
         }
     }
@@ -5345,11 +5470,7 @@ mod tests {
     /// whichever Lua VM this build links, in dev, where live reload counts.
     #[test]
     fn the_luajit_example_passes_its_checks_on_this_lua_vm() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/luajit/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/luajit/main.lua");
         assert_eq!(game.config.lua_vm, LuaVm::Luajit);
         let failed: Vec<String> = game
             .lua
@@ -5371,11 +5492,7 @@ mod tests {
     /// with no input, and a bonk that reports its event and then ends.
     #[test]
     fn the_animation_example_plays_its_animation_file() {
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/animation/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/animation/main.lua");
         let (name, spr, bonk_events, done): (String, i64, String, bool) = game
             .lua
             .load(
@@ -5391,6 +5508,124 @@ mod tests {
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
+    /// The scrolling example starts its camera follow centred on the
+    /// player, and the follow settles inside the level, so the view never
+    /// shows past an edge.
+    #[test]
+    fn the_scrolling_example_keeps_its_camera_inside_the_level() {
+        let game = load_example("examples/scrolling/main.lua");
+        let cams: Vec<f64> = game
+            .lua
+            .load(
+                "local out = {}
+                 local function record()
+                   out[#out + 1] = util.round(State.cam.x)
+                   out[#out + 1] = util.round(State.cam.y)
+                 end
+                 -- Teleports the player and lets the camera settle.
+                 local function at(x, y)
+                   State.player.x, State.player.y = x, y
+                   for _ = 1, 600 do _update(1 / 60) end
+                   record()
+                 end
+                 record()
+                 at(5, 5)
+                 at(950, 566)
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        // 320x180 view on a 960x576 level, the 8 px player at its centre.
+        assert_eq!(cams, vec![324.0, 202.0, 0.0, 0.0, 640.0, 396.0]);
+    }
+
+    /// The Pico-8 shim's `camera` persists as in Pico-8: every shim
+    /// drawing call re-applies it through `gfx.camera`, frame after
+    /// frame, until `camera()` puts it back at the origin. `camera`
+    /// returns the previous position.
+    #[test]
+    fn the_pico8_shim_camera_persists_across_draw_calls() {
+        let game = load_example("examples/pico8/main.lua");
+        let log: Vec<String> = game
+            .lua
+            .load(
+                "local log = {}
+                 -- Record every gfx call the shim makes, by name and args.
+                 gfx = setmetatable({}, { __index = function(_, k)
+                   return function(...)
+                     log[#log + 1] = k .. '(' .. table.concat({ ... }, ',') .. ')'
+                   end
+                 end })
+                 local function mark(s) log[#log + 1] = s end
+                 mark('ret ' .. table.concat({ camera(10, 20) }, ','))
+                 rectfill(0, 0, 3, 3, 8)
+                 mark('next frame')
+                 pset(1, 2, 7)
+                 mark('ret ' .. table.concat({ camera(5) }, ','))
+                 circ(1, 1, 2, 0)
+                 mark('ret ' .. table.concat({ camera() }, ','))
+                 spr(0, 4, 4)
+                 cls(1)
+                 return log",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            log,
+            vec![
+                "ret 0,0",
+                "camera(10,20)",
+                "rect_fill(0,0,4,4,9)",
+                "next frame",
+                "camera(10,20)",
+                "px(1,2,8)",
+                "ret 10,20",
+                "camera(5,0)",
+                "circ(1,1,2,1)",
+                "ret 5,0",
+                "camera(0,0)",
+                "spr(1,4,4)",
+                "clear(2)",
+            ]
+        );
+    }
+
+    /// The pico8 example scrolls a world wider than the screen: its
+    /// camera centres the ship and stops at the world's edges.
+    #[test]
+    fn the_pico8_example_scrolls_with_the_ship() {
+        let game = load_example("examples/pico8/main.lua");
+        let cams: Vec<f64> = game
+            .lua
+            .load(
+                "local out = {}
+                 for _, x in ipairs({ 312, 0, 10000 }) do
+                   State.p.x = x
+                   _update(0)
+                   out[#out + 1] = State.cam_x
+                 end
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        // 320-wide screen on a 960-wide world; the ship is 16 wide.
+        assert_eq!(cams, vec![160.0, 0.0, 640.0]);
+        // Its _draw scrolls the world, then draws the HUD unshifted.
+        let (first, last): (String, String) = game
+            .lua
+            .load(
+                "local cams = {}
+                 gfx = setmetatable({ camera = function(x, y)
+                   cams[#cams + 1] = string.format('%d,%d', x, y)
+                 end }, { __index = function() return function() end end })
+                 _draw(0)
+                 return cams[1], cams[#cams]",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((first.as_str(), last.as_str()), ("640,0", "0,0"));
+    }
+
     /// The band example loads its pattern and patch files and plays the
     /// verse, then switches to the chorus.
     #[test]
@@ -5398,11 +5633,7 @@ mod tests {
         let _guard = crate::audio_engine::ENGINE_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
-            std::path::Path::new("examples/band/main.lua"),
-        ));
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let game = load_example("examples/band/main.lua");
         let (verse, chorus): (bool, bool) = game
             .lua
             .load(
@@ -6077,6 +6308,30 @@ mod tests {
             assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
             dev.update();
             assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 1);
+        }
+
+        #[test]
+        fn a_camera_follow_in_state_keeps_following_across_a_reload() {
+            let main = r#"
+                function _init()
+                  State = { cam = util.camera_follow{ w = 100, h = 100 }, px = 50 }
+                  State.cam:snap(State.px, 50)
+                end
+                function _update()
+                  State.px = State.px + 10
+                  State.cam:update(State.px, 50, 1 / 60)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            dev.update();
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 10.0);
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 10.0);
+            dev.update();
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 20.0);
         }
 
         #[test]

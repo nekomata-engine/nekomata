@@ -2,6 +2,10 @@
 -- bare globals (cls, spr, btn, btnp, print, ...), then writes the rest
 -- of the game in Pico-8 style. See pico8.lua for what's covered and
 -- what's intentionally missing.
+--
+-- The world is three screens wide. `camera(x, y)` follows the ship and,
+-- as in Pico-8, stays set until changed; `camera()` puts it back at the
+-- origin for the HUD.
 
 require "pico8"
 
@@ -16,6 +20,8 @@ local SPR = {
 -- (0-15) — the shim adds 1 when forwarding to nekomata's gfx layer.
 local EXHAUST_COLORS = { 10, 9, 8, 4 } -- yellow, orange, red, brown
 
+local WORLD_W = neko.GAME_W * 3
+
 function _config()
   return { name = "Pico-8 flavor" }
 end
@@ -26,6 +32,7 @@ function _init()
     count = 0,
     spin = 0,
     sparks = {},
+    cam_x = 0,
   }
 end
 
@@ -63,9 +70,12 @@ function _update(dt)
     State.count += 1
   end
 
-  State.p.x = mid(0, State.p.x, neko.GAME_W - 16)
+  State.p.x = mid(0, State.p.x, WORLD_W - 16)
   State.p.y = mid(0, State.p.y, neko.GAME_H - 16)
   State.spin = State.spin + dt * 0.25
+
+  -- Centre the 16-wide ship, but never show past the world's edges.
+  State.cam_x = mid(0, State.p.x + 8 - neko.GAME_W / 2, WORLD_W - neko.GAME_W)
 
   -- Two sparks per frame, then update positions and drop dead ones.
   emit_spark()
@@ -87,12 +97,14 @@ function _draw(_dt)
   -- would use, which is the whole point of the shim.
   cls(1) -- dark blue
 
-  -- HUD bar with rectfill (inclusive corners, Pico-8 style) and a
-  -- horizontal `line` separator below it.
-  rectfill(0, 0, neko.GAME_W - 1, 13, 0)            -- black
-  line(0, 14, neko.GAME_W - 1, 14, 5)               -- dark gray
-  print("pico-8 flavor", 2, 1, 15)                   -- peach
-  print("count: " .. State.count, 200, 1, 10)        -- yellow
+  -- Everything up to the HUD is drawn in world coordinates.
+  camera(State.cam_x, 0)
+
+  -- Distance posts every 40 pixels, so the scroll is visible.
+  for x = 0, WORLD_W, 40 do
+    line(x, neko.GAME_H - 30, x, neko.GAME_H - 22, 13) -- lavender
+    print(x, x + 2, neko.GAME_H - 30, 13)
+  end
 
   -- Sprite from the spr example. Pico-8 is 0-based; pico8.lua adds 1.
   -- The flip args route through gfx.spr_ex when face_left is true.
@@ -117,5 +129,12 @@ function _draw(_dt)
   local py = cy + sin(State.spin) * 18
   circfill(px, py, 3, 14)                            -- pink
 
+  -- HUD in screen coordinates: rectfill (inclusive corners, Pico-8
+  -- style) and a horizontal `line` separator below it.
+  camera()
+  rectfill(0, 0, neko.GAME_W - 1, 13, 0)            -- black
+  line(0, 14, neko.GAME_W - 1, 14, 5)               -- dark gray
+  print("pico-8 flavor", 2, 1, 15)                   -- peach
+  print("count: " .. State.count, 200, 1, 10)        -- yellow
   print("wasd move, j fires", 2, neko.GAME_H - 12, 6) -- light gray
 end

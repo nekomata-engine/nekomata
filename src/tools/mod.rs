@@ -49,7 +49,7 @@ pub(super) const HINT_Y: f32 = PANEL_Y + PANEL_H - 24.0;
 
 const TOAST_SECS: f32 = 2.5;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Tool {
     Jukebox,
     TilePicker,
@@ -92,6 +92,10 @@ struct State {
     animations: animations::State,
     patterns: patterns::State,
     master_volume: master_volume::MasterVolume,
+    /// The tab the mouse button went down on. A tab opens only on a click
+    /// that starts and ends on it, so a knob drag released over the tab
+    /// bar doesn't switch tabs.
+    pressed_tab: Option<Tool>,
     toast: Option<Toast>,
 }
 
@@ -198,6 +202,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
         master_volume: master_volume::MasterVolume::new(),
+        pressed_tab: None,
         toast: None,
     };
 
@@ -216,6 +221,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         let dst = letterbox_rect(rl.get_screen_width(), rl.get_screen_height());
         rl.set_mouse_offset(Vector2::new(-dst.x, -dst.y));
         rl.set_mouse_scale(CANVAS_W / dst.width, CANVAS_H / dst.height);
+        if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+            let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
+            state.pressed_tab = tab_at(rl.get_mouse_position(), tab_rects(widths));
+        }
 
         if let Some(toast) = &mut state.toast {
             toast.timer -= dt;
@@ -349,7 +358,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
                 let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
                 for ((tool, label), rect) in TABS.iter().zip(tab_rects(widths)) {
-                    if tab_button(&mut d_rt, rect, label, state.active == *tool) {
+                    if tab_button(&mut d_rt, rect, label, state.active == *tool)
+                        && state.pressed_tab == Some(*tool)
+                    {
                         state.active = *tool;
                     }
                 }
@@ -630,6 +641,14 @@ fn tab_label_width(font: &Font, label: &str) -> f32 {
         .x
 }
 
+/// The tab whose button holds `mouse`.
+fn tab_at(mouse: Vector2, rects: [Rectangle; TABS.len()]) -> Option<Tool> {
+    TABS.iter()
+        .zip(rects)
+        .find(|(_, r)| r.check_collision_point_rec(mouse))
+        .map(|((tool, _), _)| *tool)
+}
+
 /// Each tab's button, packed left to right, sized to its label.
 fn tab_rects<const N: usize>(label_widths: [f32; N]) -> [Rectangle; N] {
     let mut x = TAB_X;
@@ -719,6 +738,16 @@ mod tab_bar_tests {
     fn rects() -> [Rectangle; TABS.len()] {
         let font = crate::font::bundled_for_measuring();
         tab_rects(TABS.map(|(_, label)| tab_label_width(font, label)))
+    }
+
+    #[test]
+    fn a_press_is_on_a_tab_only_inside_its_button() {
+        let rects = rects();
+        let inside = |r: Rectangle| Vector2::new(r.x + 4.0, r.y + 4.0);
+        assert_eq!(tab_at(inside(rects[0]), rects), Some(TABS[0].0));
+        assert_eq!(tab_at(inside(rects[2]), rects), Some(TABS[2].0));
+        // Below the tab bar, as a knob drag would start.
+        assert_eq!(tab_at(Vector2::new(rects[0].x + 4.0, 200.0), rects), None);
     }
 
     #[test]

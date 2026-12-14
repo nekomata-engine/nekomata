@@ -1563,8 +1563,10 @@ end
 - `cf.x, cf.y` stay floats; `gfx.camera` rounds them to whole pixels. The
   options are plain fields too: assign `cf.bounds` on a room change and the
   next `update` or `snap` uses it.
+- `half_life` and `dt` must be `0` or more, and `w, h` above `0`.
 - A bad option or argument raises an error at your call site, such as
-  `util.camera_follow: half_life must be a number, got string`.
+  `util.camera_follow: half_life must be a number, got string` or
+  `util.camera_follow:update: dt must be 0 or more, got -0.1`.
 
 ### `anim`
 

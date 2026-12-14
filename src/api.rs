@@ -2159,6 +2159,26 @@ mod tests {
                 "local cf = util.camera_follow(); cf.w = nil; cf:update(1, 2, 0.1)",
                 "util.camera_follow:update: w must be a number, got nil",
             ),
+            (
+                "util.camera_follow():update(1, 2, -0.1)",
+                "util.camera_follow:update: dt must be 0 or more, got -0.1",
+            ),
+            (
+                "util.camera_follow{ half_life = -1 }",
+                "util.camera_follow: half_life must be 0 or more, got -1",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.half_life = -0.5; cf:update(1, 2, 0.1)",
+                "util.camera_follow:update: half_life must be 0 or more, got -0.5",
+            ),
+            (
+                "util.camera_follow{ w = 0 }",
+                "util.camera_follow: w must be above 0, got 0",
+            ),
+            (
+                "local cf = util.camera_follow(); cf.h = -120; cf:snap(1, 2)",
+                "util.camera_follow:snap: h must be above 0, got -120",
+            ),
         ];
         for (snippet, expected) in cases {
             let err = lua
@@ -2166,15 +2186,13 @@ mod tests {
                 .set_name("=game.lua")
                 .exec()
                 .expect_err(&format!("expected {snippet} to error"));
+            // The message's own position prefix must be the game's line:
+            // mlua's traceback mentions `game.lua:1:` anyway, so a bare
+            // `contains("game.lua:1:")` would pass for an error raised
+            // inside util.lua.
             let msg = err.to_string();
-            assert!(
-                msg.contains(expected),
-                "{snippet}: want '{expected}', got: {msg}"
-            );
-            assert!(
-                msg.contains("game.lua:1:"),
-                "{snippet}: error should point at the calling line, got: {msg}"
-            );
+            let want = format!("game.lua:1: {expected}");
+            assert!(msg.contains(&want), "{snippet}: want '{want}', got: {msg}");
         }
     }
 

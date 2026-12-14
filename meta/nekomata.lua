@@ -50,10 +50,11 @@ function gfx.clear(color) end
 ---Pass both `x` and `y`, or neither; anything else raises an error.
 ---```lua
 ---function _draw()
----  gfx.camera(State.cam_x, State.cam_y)
+---  gfx.clear(gfx.COLOR_BLACK)
+---  gfx.camera(State.cam.x, State.cam.y)
 ---  draw_world()
----  local cam_x, cam_y = gfx.camera() -- HUD from here on
----  gfx.text("score", 2, 2, gfx.COLOR_WHITE)
+---  gfx.camera() -- HUD from here on
+---  gfx.text("score " .. State.score, 2, 2, gfx.COLOR_WHITE)
 ---end
 ---```
 ---@param x? number  world x drawn at the left edge, in game-space pixels
@@ -1411,23 +1412,24 @@ function util.circ_rect_overlap(c, r) end
 ---@field y number  world y at the screen's top edge (a float)
 ---@field deadzone_w number  width of the deadzone centred on the screen, in pixels
 ---@field deadzone_h number  height of the deadzone centred on the screen, in pixels
----@field half_life number?  seconds to close half the gap to the goal; 0 or nil snaps
+---@field half_life number?  seconds (0 or more) to close half the gap to the goal; 0 or nil snaps
 ---@field bounds Nekomata.Rect?  level rect in world pixels; nil means unbounded
----@field w number  screen width in pixels
----@field h number  screen height in pixels
+---@field w number  screen width in pixels, above 0
+---@field h number  screen height in pixels, above 0
 local CameraFollow = {}
 
 ---@class Nekomata.CameraFollowOpts
 ---@field deadzone_w? number  default 0: always centre on the target
 ---@field deadzone_h? number  default 0
----@field half_life? number  seconds; default nil: no smoothing
+---@field half_life? number  seconds, 0 or more; default nil: no smoothing
 ---@field bounds? Nekomata.Rect  level rect in world pixels; an axis where the level is smaller than the screen stays centred
----@field w? number  screen width, default `neko.GAME_W` at construction
----@field h? number  screen height, default `neko.GAME_H` at construction
+---@field w? number  screen width, above 0; default `neko.GAME_W` at construction
+---@field h? number  screen height, above 0; default `neko.GAME_H` at construction
 
 ---Returns a camera follow at `0, 0`; call `snap` to start on the
 ---player. Raises an error naming the field when an option has the wrong
----type.
+---type or is out of range (a negative `half_life`, `w` or `h` not above
+---0).
 ---@param opts? Nekomata.CameraFollowOpts
 ---@return Nekomata.CameraFollow
 function util.camera_follow(opts) end
@@ -1439,7 +1441,7 @@ function util.camera_follow(opts) end
 ---`bounds`. Advance in `_update`, with its `dt`.
 ---@param tx number  target world x to keep on screen
 ---@param ty number  target world y to keep on screen
----@param dt number  seconds
+---@param dt number  seconds, 0 or more
 function CameraFollow:update(tx, ty, dt) end
 
 ---Centres on the world point `tx, ty` at once, ignoring the deadzone and

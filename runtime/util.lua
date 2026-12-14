@@ -302,21 +302,35 @@ local function clamp_to_bounds(self, x, y)
   return clamp_axis(x, self.w, b.x, b.w), clamp_axis(y, self.h, b.y, b.h)
 end
 
--- Raises at the game's calling line (level 3: this helper, the util
--- function, the game) unless `v` is a number, or nil when `optional`.
-local function check_number(v, name, fn_name, optional)
+-- Raises at `level` (default 3: this helper, the util function, the
+-- game) unless `v` is a number, or nil when `optional`.
+local function check_number(v, name, fn_name, optional, level)
   if type(v) == "number" or (optional and v == nil) then return end
-  error(string.format("util.%s: %s must be a number, got %s", fn_name, name, type(v)), 3)
+  error(string.format("util.%s: %s must be a number, got %s", fn_name, name, type(v)), level or 3)
+end
+
+-- Raises at `level` unless `v` (already a number) is above 0, or at
+-- least 0 when `zero_ok`.
+local function check_positive(v, name, fn_name, zero_ok, level)
+  if v > 0 or (zero_ok and v >= 0) then return end
+  local want = zero_ok and "0 or more" or "above 0"
+  error(string.format("util.%s: %s must be %s, got %s", fn_name, name, want, v), level)
 end
 
 -- Checks the reassignable config fields, which the game may have
--- changed since the last call. Raises at the game's calling line.
+-- changed since the last call. Raises at the game's calling line
+-- (level 4: the checker, this function, the util function, the game).
 local function check_config(self, fn_name)
-  check_number(self.deadzone_w, "deadzone_w", fn_name)
-  check_number(self.deadzone_h, "deadzone_h", fn_name)
-  check_number(self.half_life, "half_life", fn_name, true)
-  check_number(self.w, "w", fn_name)
-  check_number(self.h, "h", fn_name)
+  check_number(self.deadzone_w, "deadzone_w", fn_name, false, 4)
+  check_number(self.deadzone_h, "deadzone_h", fn_name, false, 4)
+  check_number(self.half_life, "half_life", fn_name, true, 4)
+  if self.half_life ~= nil then
+    check_positive(self.half_life, "half_life", fn_name, true, 4)
+  end
+  check_number(self.w, "w", fn_name, false, 4)
+  check_number(self.h, "h", fn_name, false, 4)
+  check_positive(self.w, "w", fn_name, false, 4)
+  check_positive(self.h, "h", fn_name, false, 4)
   if self.bounds ~= nil then
     assert_shape(self.bounds, { "x", "y", "w", "h" }, fn_name, "bounds", 4)
   end
@@ -329,6 +343,7 @@ function Follow:update(tx, ty, dt)
   check_number(tx, "tx", "camera_follow:update")
   check_number(ty, "ty", "camera_follow:update")
   check_number(dt, "dt", "camera_follow:update")
+  check_positive(dt, "dt", "camera_follow:update", true, 3)
   check_config(self, "camera_follow:update")
   local gx = deadzone_goal(self.x, tx, self.deadzone_w, self.w)
   local gy = deadzone_goal(self.y, ty, self.deadzone_h, self.h)

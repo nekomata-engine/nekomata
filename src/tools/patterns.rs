@@ -224,9 +224,6 @@ fn toolbar_metrics() -> toolbar::Metrics {
     }
 }
 
-/// The piano's lowest and highest octave.
-const OCTAVES: std::ops::RangeInclusive<i32> = 0..=7;
-
 /// How long a first click on delete waits for the second.
 const DELETE_CONFIRM_SECS: f32 = 3.0;
 
@@ -606,6 +603,7 @@ impl State {
     /// pattern.
     fn knob_value(&self, knob: Knob) -> Option<f32> {
         match knob {
+            Knob::Octave => Some(self.piano.octave() as f32),
             Knob::Bpm => self.pattern().map(|p| p.bpm),
             Knob::StepsPerBeat => self.pattern().map(|p| p.steps_per_beat),
             Knob::EditStep => Some(self.edit_step as f32),
@@ -752,6 +750,7 @@ impl State {
     /// command, the editor state just changes.
     fn set_knob(&mut self, knob: Knob, value: f32) {
         match knob {
+            Knob::Octave => self.piano.shift(value as i32 - self.piano.octave()),
             Knob::Bpm => self.run(Command::SetBpm(value)),
             Knob::StepsPerBeat => self.regrid(value),
             Knob::EditStep => self.edit_step = value as usize,
@@ -1073,8 +1072,8 @@ impl State {
     }
 
     /// A click at `mouse` on a toolbar button: `+` (new pattern), `x`
-    /// (delete), the mode (switches play and edit mode, as `Esc`), the
-    /// octave's arrows (as `[` and `]`) or LOOP; whether it hit one.
+    /// (delete), the mode (switches play and edit mode, as `Esc`) or LOOP;
+    /// whether it hit one.
     fn click_header(&mut self, mouse: Vector2) -> bool {
         let bar = toolbar();
         let hit = |r: Rectangle| r.check_collision_point_rec(mouse);
@@ -1084,28 +1083,12 @@ impl State {
             self.press_delete();
         } else if hit(bar.mode) {
             self.press(Key::ToggleEdit);
-        } else if hit(bar.octave_down) {
-            self.piano.shift(-1);
-        } else if hit(bar.octave_up) {
-            self.piano.shift(1);
         } else if hit(bar.looping) {
             self.toggle_loop();
         } else {
             return false;
         }
         true
-    }
-
-    /// The mouse wheel over the octave readout or its buttons steps the
-    /// octave.
-    fn wheel_header(&mut self, mouse: Vector2, wheel: f32) {
-        let bar = toolbar();
-        let over = [bar.octave_down, bar.octave, bar.octave_up]
-            .iter()
-            .any(|r| r.check_collision_point_rec(mouse));
-        if over && wheel != 0.0 {
-            self.piano.shift(wheel.signum() as i32);
-        }
     }
 
     /// Why the open file isn't being saved: it's read-only, or the last
@@ -1405,7 +1388,6 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
         state.click_header(mouse);
     }
-    state.wheel_header(mouse, rl.get_mouse_wheel_move());
 
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
@@ -2012,10 +1994,6 @@ enum Look {
     On,
     /// Edit mode, or a delete waiting for its second click.
     Danger,
-    /// Can't go further (an octave arrow at the end of the range).
-    Disabled,
-    /// A value shown inside a group (the octave), not a button.
-    Readout,
 }
 
 /// A toolbar button in the tools window's raygui style: a surface fill,
@@ -2032,8 +2010,6 @@ fn draw_button(
         Look::Plain => (theme::SURFACE, theme::BORDER, theme::TEXT),
         Look::On => (theme::ACCENT, theme::ACCENT, theme::ON_ACCENT),
         Look::Danger => (theme::DANGER, theme::DANGER, theme::ON_ACCENT),
-        Look::Disabled => (theme::SURFACE, theme::BORDER, theme::TEXT_MUTED),
-        Look::Readout => (theme::BG, theme::BORDER, theme::TEXT_DIM),
     };
     let border = match (hovered, look) {
         (true, Look::Plain) => theme::ACCENT,
@@ -2125,7 +2101,7 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
 }
 
 /// The toolbar: `+` and `x` beside the picker (drawn last, over the
-/// grid), the mode button, the octave stepper, the pattern's options and
+/// grid), the mode button, the octave knob, the pattern's options and
 /// the editor's settings, split by dividers.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if state.opened.is_none() {
@@ -2169,24 +2145,6 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         ("PLAY", Look::Plain)
     };
     draw_button(d, font, bar.mode, mode, look, over(d, bar.mode));
-
-    // The piano's octave between its arrows.
-    let octave = state.piano.octave();
-    for (r, label, can) in [
-        (bar.octave_down, "<", octave > *OCTAVES.start()),
-        (bar.octave_up, ">", octave < *OCTAVES.end()),
-    ] {
-        let look = if can { Look::Plain } else { Look::Disabled };
-        draw_button(d, font, r, label, look, can && over(d, r));
-    }
-    draw_button(
-        d,
-        font,
-        bar.octave,
-        &format!("oct {octave}"),
-        Look::Readout,
-        false,
-    );
 
     let Some(pattern_looping) = state.pattern().map(|p| p.looping) else {
         return;
@@ -2535,20 +2493,16 @@ mod tests {
     }
 
     #[test]
-    fn the_octave_buttons_and_the_wheel_step_the_piano_octave() {
-        let (_dir, mut state) = opened("octave", PATTERN);
-        let start = state.piano.octave();
-        let bar = toolbar();
-        state.click_header(centre(bar.octave_up));
-        assert_eq!(state.piano.octave(), start + 1);
-        state.click_header(centre(bar.octave_down));
-        state.click_header(centre(bar.octave_down));
-        assert_eq!(state.piano.octave(), start - 1);
-        state.wheel_header(centre(bar.octave), 1.0);
-        assert_eq!(state.piano.octave(), start);
-        // Elsewhere the wheel leaves it.
-        state.wheel_header(Vector2::new(0.0, 0.0), 1.0);
-        assert_eq!(state.piano.octave(), start);
+    fn the_octave_knob_sets_the_piano_octave_and_never_the_file() {
+        let (dir, mut state) = opened("octave", PATTERN);
+        assert_eq!(state.knob_value(Knob::Octave), Some(4.0));
+        state.knob(Knob::Octave, wheel(5.0, false));
+        assert_eq!(state.piano.octave(), 5);
+        state.type_knob(Knob::Octave, "2");
+        assert_eq!(state.piano.octave(), 2);
+        state.knob(Knob::Octave, Action::Reset);
+        assert_eq!(state.piano.octave(), 4);
+        assert_eq!(on_disk(&dir), PATTERN);
         assert!(!state.click_header(Vector2::new(0.0, 0.0)));
     }
 

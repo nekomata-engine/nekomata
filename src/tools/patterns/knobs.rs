@@ -9,12 +9,17 @@ use crate::tools::encoder::geometry::{Curve, Scale, Snap};
 /// The edit step and the default step volume a pattern opens with.
 pub(super) const EDIT_STEP: usize = 1;
 pub(super) const DEFAULT_STEP_VOLUME: f32 = 1.0;
+/// The octave the piano opens on (`Z` plays C4).
+pub(super) const PIANO_OCTAVE: i32 = 4;
 /// The largest edit step.
 pub(super) const MAX_EDIT_STEP: usize = 16;
 
 /// An encoder of the pattern editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Knob {
+    /// The piano's octave: editor state, never saved. `[` and `]` step it
+    /// too.
+    Octave,
     /// `opts.bpm`.
     Bpm,
     /// `opts.steps_per_beat`: a whole number of grid rows a beat, 1 or more
@@ -31,7 +36,8 @@ pub(super) enum Knob {
 
 impl Knob {
     /// The header's encoders, left to right.
-    pub(super) const HEADER: [Knob; 4] = [
+    pub(super) const HEADER: [Knob; 5] = [
+        Knob::Octave,
         Knob::Bpm,
         Knob::StepsPerBeat,
         Knob::EditStep,
@@ -54,6 +60,17 @@ impl Knob {
         // for the options, and what a pattern opens with for the editor
         // state.
         let (label, scale, default) = match self {
+            Knob::Octave => (
+                "octave",
+                Scale {
+                    // 4, the octave the piano opens on, sits in the middle;
+                    // `[` and typing reach octave 0 as well.
+                    curve: Curve::Linear { min: 1.0, max: 7.0 },
+                    snap: Snap::Step(1.0),
+                    per_unit: 1.0,
+                },
+                PIANO_OCTAVE as f32,
+            ),
             Knob::Bpm => (
                 "bpm",
                 Scale {
@@ -125,6 +142,7 @@ impl Knob {
         let v = match self {
             Knob::Bpm => value,
             Knob::StepsPerBeat => value.max(1.0),
+            Knob::Octave => value.clamp(0.0, 7.0),
             Knob::EditStep => value.clamp(0.0, MAX_EDIT_STEP as f32),
             Knob::DefaultVolume | Knob::StepVolume => value.clamp(0.0, 1.0),
         };
@@ -177,9 +195,19 @@ mod tests {
 
     #[test]
     fn the_options_defaults_sit_in_the_middle_of_their_sweep() {
-        for knob in [Knob::Bpm, Knob::StepsPerBeat] {
+        for knob in [Knob::Octave, Knob::Bpm, Knob::StepsPerBeat] {
             assert_eq!(knob.scale().to_n(knob.default_value()), 0.5, "{knob:?}");
         }
+    }
+
+    #[test]
+    fn the_octave_is_a_whole_number_from_0_to_7() {
+        assert_eq!(turn(Knob::Octave, 4.0, 4.0, false), 4.0);
+        assert_eq!(turn(Knob::Octave, 4.0, 5.0, false), 5.0);
+        assert_eq!(Knob::Octave.parse("0"), Some(0.0));
+        assert_eq!(Knob::Octave.parse("9"), Some(7.0));
+        assert_eq!(Knob::Octave.parse("2.6"), Some(3.0));
+        assert!(!Knob::Octave.saved());
     }
 
     #[test]

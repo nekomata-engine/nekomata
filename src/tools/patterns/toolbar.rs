@@ -3,19 +3,19 @@
 //! dividers.
 //!
 //! ```text
-//! picker + x  ┃  PLAY  < oct 4 >  ┃  bpm  steps/beat  LOOP  ┃  edit step  note vol
-//!    file         mode and piano     pattern (saved)          editor (never saved)
+//! picker + x  ┃  PLAY  ◔ octave  ┃  ◔ bpm  ◔ steps/beat  LOOP  ┃  ◔ edit step  ◔ note vol
+//!    file        mode and piano      pattern (saved)               editor (never saved)
 //! ```
 
 use sola_raylib::prelude::{Rectangle, Vector2};
 
-/// Every control's height.
+/// Every button's height.
 pub(super) const HEIGHT: f32 = 32.0;
-/// Room between two controls of one group.
+/// Room between two buttons of one group.
 const GAP: f32 = 6.0;
 /// Room between two groups; a divider sits in its middle.
 const GROUP_GAP: f32 = 20.0;
-/// Room between two knobs of one group.
+/// Room between a knob's label and the next control of its group.
 const KNOB_GAP: f32 = 12.0;
 
 /// Where each toolbar control sits.
@@ -27,13 +27,9 @@ pub(super) struct Toolbar {
     pub delete: Rectangle,
     /// The PLAY/EDIT button.
     pub mode: Rectangle,
-    /// The piano octave's stepper: `<`, the readout and `>`, joined.
-    pub octave_down: Rectangle,
-    pub octave: Rectangle,
-    pub octave_up: Rectangle,
-    /// The header knobs' centres, in `Knob::HEADER` order: bpm,
+    /// The header knobs' centres, in `Knob::HEADER` order: octave, bpm,
     /// steps/beat, edit step, note vol.
-    pub knobs: [Vector2; 4],
+    pub knobs: [Vector2; 5],
     pub looping: Rectangle,
     /// The dividers' x, between the four groups.
     pub dividers: [f32; 3],
@@ -52,7 +48,7 @@ pub(super) struct Metrics {
     pub label_dx: f32,
     /// The widest label or value of each header knob, in `Knob::HEADER`
     /// order.
-    pub knob_text: [f32; 4],
+    pub knob_text: [f32; 5],
 }
 
 /// The toolbar for `m`.
@@ -61,6 +57,8 @@ pub(super) fn layout(m: Metrics) -> Toolbar {
     let rect = |x: f32, w: f32| Rectangle::new(x, top, w, HEIGHT);
     // A button fits its label with a glyph of room each side.
     let fit = |chars: usize| (chars + 2) as f32 * m.glyph_w;
+    // Where knob `i`, centred at `x`, ends: its label or value.
+    let knob_end = |i: usize, x: f32| x + m.label_dx + m.knob_text[i];
 
     let picker = rect(m.left, 140.0);
     let new = rect(picker.x + picker.width + GAP, HEIGHT);
@@ -68,24 +66,16 @@ pub(super) fn layout(m: Metrics) -> Toolbar {
     let file_end = delete.x + delete.width;
 
     let mode = rect(file_end + GROUP_GAP, fit("EDIT".len()));
-    let octave_down = rect(mode.x + mode.width + GAP, HEIGHT);
-    // The readout sits between its arrows: half a glyph of room a side.
-    let octave = rect(
-        octave_down.x + octave_down.width,
-        ("oct 7".len() + 1) as f32 * m.glyph_w,
-    );
-    let octave_up = rect(octave.x + octave.width, HEIGHT);
-    let mode_end = octave_up.x + octave_up.width;
+    let octave = mode.x + mode.width + KNOB_GAP + m.knob_radius;
+    let mode_end = knob_end(0, octave);
 
-    // A knob's slot: the knob, then its label and value.
-    let slot = |i: usize| m.label_dx + m.knob_text[i] + m.knob_radius;
     let bpm = mode_end + GROUP_GAP + m.knob_radius;
-    let steps = bpm + slot(0) + KNOB_GAP + m.knob_radius;
-    let looping = rect(steps + slot(1) + KNOB_GAP, fit("LOOP".len()));
+    let steps = knob_end(1, bpm) + KNOB_GAP + m.knob_radius;
+    let looping = rect(knob_end(2, steps) + KNOB_GAP, fit("LOOP".len()));
     let pattern_end = looping.x + looping.width;
 
     let edit_step = pattern_end + GROUP_GAP + m.knob_radius;
-    let note_vol = edit_step + slot(2) + KNOB_GAP + m.knob_radius;
+    let note_vol = knob_end(3, edit_step) + KNOB_GAP + m.knob_radius;
 
     let centre = |x: f32| Vector2::new(x, m.centre_y);
     Toolbar {
@@ -93,10 +83,8 @@ pub(super) fn layout(m: Metrics) -> Toolbar {
         new,
         delete,
         mode,
-        octave_down,
-        octave,
-        octave_up,
         knobs: [
+            centre(octave),
             centre(bpm),
             centre(steps),
             centre(edit_step),
@@ -115,7 +103,7 @@ pub(super) fn layout(m: Metrics) -> Toolbar {
 impl Toolbar {
     /// Where the last knob's label or value ends.
     pub(super) fn right_edge(&self, m: &Metrics) -> f32 {
-        self.knobs[3].x + m.label_dx + m.knob_text[3]
+        self.knobs[4].x + m.label_dx + m.knob_text[4]
     }
 
     /// Every control's span on the row, left to right: each button, and
@@ -131,29 +119,18 @@ impl Toolbar {
             button(self.new),
             button(self.delete),
             button(self.mode),
-            button(self.octave_down),
-            button(self.octave),
-            button(self.octave_up),
             knob(0),
             knob(1),
-            button(self.looping),
             knob(2),
+            button(self.looping),
             knob(3),
+            knob(4),
         ]
     }
 
     /// Every button on the row.
-    pub(super) fn buttons(&self) -> [Rectangle; 8] {
-        [
-            self.picker,
-            self.new,
-            self.delete,
-            self.mode,
-            self.octave_down,
-            self.octave,
-            self.octave_up,
-            self.looping,
-        ]
+    pub(super) fn buttons(&self) -> [Rectangle; 5] {
+        [self.picker, self.new, self.delete, self.mode, self.looping]
     }
 }
 
@@ -170,7 +147,7 @@ mod tests {
             glyph_w: 12.0,
             knob_radius: 18.0,
             label_dx: 26.0,
-            knob_text: [w(5), w(10), w(9), w(8)],
+            knob_text: [w(6), w(5), w(10), w(9), w(8)],
         }
     }
 
@@ -202,19 +179,15 @@ mod tests {
     }
 
     #[test]
-    fn the_octave_stepper_is_one_joined_unit() {
-        let bar = layout(metrics());
-        assert_eq!(bar.octave_down.x + bar.octave_down.width, bar.octave.x);
-        assert_eq!(bar.octave.x + bar.octave.width, bar.octave_up.x);
-    }
-
-    #[test]
     fn a_divider_sits_between_each_pair_of_groups() {
-        let bar = layout(metrics());
+        let m = metrics();
+        let bar = layout(m);
+        let spans = bar.spans(&m);
         let [file, mode, pattern] = bar.dividers;
-        assert!(bar.delete.x + bar.delete.width < file && file < bar.mode.x);
-        assert!(bar.octave_up.x + bar.octave_up.width < mode && mode < bar.knobs[0].x);
-        assert!(bar.looping.x + bar.looping.width < pattern && pattern < bar.knobs[2].x);
+        // After x, after the octave knob, after LOOP.
+        for (divider, before, after) in [(file, 2, 3), (mode, 4, 5), (pattern, 7, 8)] {
+            assert!(spans[before].1 < divider && divider < spans[after].0);
+        }
     }
 
     #[test]

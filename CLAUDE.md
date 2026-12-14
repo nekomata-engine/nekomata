@@ -24,7 +24,7 @@ Tasks run through `just` (see `justfile`):
 - `just fmt` — `cargo fmt` plus `deno fmt` on markdown/html.
 - `just example <name>` — run an example in dev mode (live-reload). Flat file (`hello_nekomata`) or directory with `main.lua` (`spr`). `just examples` runs them all.
 - `just run` — runs `examples/hello_nekomata.lua` in dev mode.
-- `just tools [path]` — open the in-engine tools window (tilepicker, jukebox, save inspector, palette, etc.).
+- `just tools [path]` — open the in-engine tools window: seven tabs (jukebox, patch editor, pattern editor, palette, tilepicker, animation editor, save inspector).
 - `just cat-art` — regenerate the cat pixel art (`assets/icon.png`, `docs/images/card-logo.png`, example sprite tiles) from `scripts/gen_cat_art.py` (needs Pillow).
 - `just licenses` — regenerate `THIRD_PARTY_LICENSES.md` (needs `cargo-about`). Done at release prep; CI does not check it.
 - `just changelog` — regenerate `CHANGELOG.md` from Conventional Commits since the fork point (needs `git-cliff`, full history + tags); `just ok` and CI fail if it drifts.
@@ -64,7 +64,7 @@ subdirs. Key modules:
 - `input.rs` / `keymap.rs` / `pad_map.rs` — input, plus Pico-8-style per-game key/gamepad remapping (override replaces defaults).
 - `pause/` + `menu_items.rs` — built-in pause menu (settings, input config) and Lua-registered custom menu items (`neko.menu_item`).
 - `save.rs` / `settings.rs` / `game_id.rs` — per-game persistence. `game_id` namespaces save data across every target (native data dir, web localStorage, the Android app's data folder, macOS CFBundleIdentifier, and the Android package name).
-- `tools/` — in-engine dev tools (tilepicker, jukebox, save_inspector, color_palette). Desktop-only (`#[cfg(desktop)]`).
+- `tools/` — the tools window (`mod.rs` holds the run loop and the `TABS` / `TAB_KEYS` tab table) and its tabs: `jukebox`, `patches` (patch editor), `patterns` (pattern editor), `color_palette`, `tilepicker`, `animations` (animation editor), `save_inspector`. The editors' document models (`patch_doc`, `pattern_doc`, `anim_doc`) do no drawing, so they are tested without a window. Desktop-only (`#[cfg(desktop)]`).
 - `capture.rs`, `font_bake.rs`, `macos_app.rs`, `icon.rs` — desktop-only utilities (`icon.rs` is a no-op on web).
 
 `runtime/nekomata.lua` + `runtime/util.lua` are Lua shipped into every game.

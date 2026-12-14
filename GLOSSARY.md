@@ -229,9 +229,10 @@ details, no specs.
 
 ## Tools
 
-- **Tools window** — the in-engine developer workbench (tilepicker,
-  jukebox, save inspector, color palette), separate from any running
-  **session**. **Desktop-only**.
+- **Tools window** — the in-engine developer workbench, separate from any
+  running **session**. Its tabs: jukebox, **patch editor**, **pattern
+  editor**, color palette, tilepicker, **animation editor** and save
+  inspector. **Desktop-only**.
 - **Pattern editor** — the **tools window** tab for authoring a
   **pattern** on a step grid while hearing it exactly as the game will.
   It reads and writes **pattern files**. It never edits a **patch**: it

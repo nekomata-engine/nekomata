@@ -4,10 +4,13 @@
 //! a read-only or unsaved mark, the PLAY badge and the pattern's options as encoders),
 //! one column per track (notes and step volumes) under a header naming the
 //! track and its linked patch, and the Step panel for the cursor's step.
-//! Arrows and clicks move the cursor. Space plays the pattern from the top
+//! Arrows and clicks move the cursor, which is on one of a track's two
+//! parts, the note or the volume ([`CursorPart`]): Left/Right step through
+//! them, a click picks the one under the pointer. Space plays the pattern from the top
 //! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
 //! the selected rows, through the pattern player on the music bus.
-//! Shift+arrows, Shift-click and a drag select a block of steps, and
+//! Shift+arrows (Shift+Left/Right a whole track at a time), Shift-click and
+//! a drag select a block of steps, and
 //! `Ctrl+A` the cursor's track, then every track; `Ctrl+C` / `Ctrl+V` copy
 //! and paste it (or the cursor's step). The Step panel's step volume
 //! encoder sets the cursor's note or tie. Over a selection of two or more
@@ -15,7 +18,9 @@
 //! change to each, kept in 0..=1 (a selection of bare ties alone moves
 //! those ties). The piano auditions
 //! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
-//! (`Backspace` a rest, the backtick a tie), `Enter` inserts and `Delete`
+//! on the note part (`Backspace` a rest, the backtick a tie) and three
+//! digits on the volume part type the step's volume (`080` is 0.8; `Enter`
+//! writes fewer, `Backspace` takes one back, `Esc` cancels), `Enter` inserts and `Delete`
 //! deletes a step, `/` toggles the step slide (the selection's notes and
 //! ties, or the cursor's; the Step panel's slide toggle too, in play mode
 //! as well), Ctrl+arrows transpose (the selection, or the cursor
@@ -130,6 +135,8 @@ enum Key {
     Interpolate,
     /// `Ctrl+A`: selects the cursor's track, then every track.
     SelectAll,
+    /// A digit typed on the volume part: one of a step volume's three.
+    Digit(u8),
 }
 
 /// The picked pattern file as last read from disk.
@@ -152,6 +159,11 @@ pub(super) struct State {
     opened: Option<Opened>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
+    /// The part of the cursor's cell it's on: the note or the volume.
+    part: CursorPart,
+    /// The digits of a step volume typed on the volume part so far,
+    /// written on the third (or `Enter`).
+    typing: Option<String>,
     /// Where a selection started (Shift+arrows, Shift-click or a drag):
     /// the selection runs from here to the cursor.
     anchor: Option<(usize, usize)>,
@@ -251,6 +263,42 @@ struct SelectionDrag {
     shown: f32,
 }
 
+/// The parts of a grid cell the cursor can be on: each track has two,
+/// the note and the volume (`C-4 │ 80`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CursorPart {
+    Note,
+    Volume,
+}
+
+/// Where a cell's volume part starts, right of the note and its slide
+/// mark.
+const VOLUME_PART_X: f32 = 56.0;
+/// Where a cell's volume is written, inside its volume part.
+const VOLUME_X: f32 = 60.0;
+
+/// The part of `cell` at `x`.
+fn part_at(cell: Rectangle, x: f32) -> CursorPart {
+    if x - cell.x < VOLUME_PART_X {
+        CursorPart::Note
+    } else {
+        CursorPart::Volume
+    }
+}
+
+/// Where `part` of `cell` sits: the cursor draws around it.
+fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
+    match part {
+        CursorPart::Note => Rectangle::new(cell.x, cell.y, VOLUME_PART_X, cell.height),
+        CursorPart::Volume => Rectangle::new(
+            cell.x + VOLUME_PART_X,
+            cell.y,
+            cell.width - VOLUME_PART_X,
+            cell.height,
+        ),
+    }
+}
+
 /// What a typed name renames.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Naming {
@@ -292,6 +340,8 @@ impl State {
             active: 0,
             opened: None,
             cursor: (0, 0),
+            part: CursorPart::Note,
+            typing: None,
             anchor: None,
             dragging: false,
             clip: None,
@@ -369,11 +419,32 @@ impl State {
         }
     }
 
-    /// Applies an editing key. Outside edit mode only `Esc`, copy, undo
+    /// Applies an editing key. While a volume is being typed, `Enter`
+    /// writes it, `Backspace` takes a digit back and `Esc` cancels it (any
+    /// other key drops it first). Outside edit mode only `Esc`, copy, undo
     /// and redo do anything: the piano and the editing keys never write in
     /// play mode, but the encoders and track management do, so undo and
     /// redo work there too.
     fn press(&mut self, key: Key) {
+        // A volume being typed takes `Enter`, `Backspace` and `Esc`; any
+        // other key drops it.
+        if let Some(typed) = self.typing.as_mut() {
+            match key {
+                Key::Digit(_) => {}
+                Key::Insert => return self.write_typed_volume(),
+                // An emptied entry stays open, so another Backspace never
+                // writes a rest over the step.
+                Key::Rest => {
+                    typed.pop();
+                    return;
+                }
+                Key::ToggleEdit => {
+                    self.typing = None;
+                    return;
+                }
+                _ => self.typing = None,
+            }
+        }
         let step = match key {
             Key::ToggleEdit => {
                 self.editing = !self.editing && self.doc().is_some();
@@ -392,6 +463,7 @@ impl State {
                 }
                 return;
             }
+            Key::Digit(digit) => return self.type_digit(digit),
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Slide => return self.toggle_slide(),
@@ -422,6 +494,54 @@ impl State {
         self.run(Command::Set { track, row, step });
         self.cursor.1 = (row + self.edit_step).min(len - 1);
         self.clamp_cursor();
+    }
+
+    /// A digit typed on the volume part (edit mode): the third writes the
+    /// volume. A rest, and a row past the track's end, take none.
+    fn type_digit(&mut self, digit: u8) {
+        let (track, row) = self.cursor;
+        let step = self
+            .pattern()
+            .and_then(|p| p.tracks.get(track))
+            .and_then(|t| t.steps.get(row));
+        match step {
+            None => self.toast = Some("past the track end: Ctrl+E sets the end".into()),
+            Some(Step::Rest) => self.toast = Some("a rest has no volume: write a note".into()),
+            Some(_) => {
+                let typed = self.typing.get_or_insert_default();
+                typed.push(char::from(b'0' + digit));
+                if typed.len() == 3 {
+                    self.write_typed_volume();
+                }
+            }
+        }
+    }
+
+    /// Writes the volume typed so far to the cursor's step, as one undo
+    /// (above 100 is 100), and moves the cursor down by the edit step.
+    fn write_typed_volume(&mut self) {
+        let Some(typed) = self.typing.take() else {
+            return;
+        };
+        // Nothing typed (every digit taken back) writes nothing.
+        let Ok(hundredths) = typed.parse::<u16>() else {
+            return;
+        };
+        if !self.editing {
+            return;
+        }
+        let volume = f32::from(hundredths.min(100)) / 100.0;
+        let (track, row) = self.cursor;
+        self.run(Command::SetVolume { track, row, volume });
+        let len = self.track_len(track);
+        self.cursor.1 = (row + self.edit_step).min(len.saturating_sub(1));
+        self.clamp_cursor();
+    }
+
+    /// The volume being typed as the grid shows it, the digits still to
+    /// come as `_`: `08_`.
+    fn typed_volume(&self) -> Option<String> {
+        self.typing.as_ref().map(|t| format!("{t:_<3}"))
     }
 
     /// An editing key that leaves the cursor where it is. Transpose and
@@ -506,15 +626,29 @@ impl State {
             .map_or(0, |t| t.steps.len())
     }
 
-    /// Moves the cursor `tracks` tracks right and `rows` rows down;
-    /// `extend` (Shift) as in [`State::move_cursor`].
-    fn step_cursor(&mut self, tracks: isize, rows: isize, extend: bool) {
+    /// Moves the cursor `parts` parts right (a track's note, then its
+    /// volume, then the next track's note) and `rows` rows down. `extend`
+    /// (Shift) grows the selection as in [`State::move_cursor`] and, since
+    /// a selection is whole cells, moves `parts` whole tracks instead,
+    /// keeping the part.
+    fn step_cursor(&mut self, parts: isize, rows: isize, extend: bool) {
         let (track, row) = self.cursor;
-        let cell = (
-            track.saturating_add_signed(tracks),
-            row.saturating_add_signed(rows),
-        );
+        let parts = if extend { parts * 2 } else { parts };
+        let last = (self.track_count() * 2).saturating_sub(1);
+        let at = track * 2 + usize::from(self.part == CursorPart::Volume);
+        let at = match at.checked_add_signed(parts) {
+            // Shift moves whole tracks: past either end, the cursor stays.
+            Some(to) if extend && to > last => at,
+            None if extend => at,
+            to => to.unwrap_or(0).min(last),
+        };
+        let cell = (at / 2, row.saturating_add_signed(rows));
         self.move_cursor(cell, extend);
+        self.part = if at % 2 == 0 {
+            CursorPart::Note
+        } else {
+            CursorPart::Volume
+        };
     }
 
     /// The selected cells: from the anchor to the cursor. `None` without
@@ -528,6 +662,7 @@ impl State {
     /// grows the selection from where the cursor was; a plain move drops
     /// it.
     fn move_cursor(&mut self, cell: (usize, usize), extend: bool) {
+        self.typing = None;
         if extend {
             self.anchor.get_or_insert(self.cursor);
         } else {
@@ -537,12 +672,14 @@ impl State {
         self.clamp_cursor();
     }
 
-    /// A mouse press on grid cell `cell`: moves the cursor there (Shift
-    /// extends the selection) and starts a drag.
-    fn press_cell(&mut self, cell: (usize, usize), extend: bool) {
+    /// A mouse press on `part` of grid cell `cell`: moves the cursor there
+    /// (Shift extends the selection) and starts a drag.
+    fn press_cell(&mut self, cell: (usize, usize), part: CursorPart, extend: bool) {
         if cell != self.cursor || !extend {
             self.move_cursor(cell, extend);
         }
+        self.part = part;
+        self.typing = None;
         self.dragging = true;
     }
 
@@ -1022,6 +1159,7 @@ impl State {
         });
         if other_file || self.doc().is_none() {
             self.editing = false;
+            self.typing = None;
         }
         if other_file {
             self.stop();
@@ -1132,6 +1270,9 @@ impl State {
         } else if hit(bar.delete) {
             self.press_delete();
         } else if hit(bar.mode) {
+            // The button always switches the mode: a volume being typed
+            // is dropped, where `Esc` would only cancel it.
+            self.typing = None;
             self.press(Key::ToggleEdit);
         } else if hit(bar.looping) {
             self.toggle_loop();
@@ -1210,6 +1351,7 @@ impl State {
             patch: patch.to_string(),
         });
         if self.track_count() > before {
+            self.typing = None;
             self.cursor = (before, 0);
             self.clamp_cursor();
         }
@@ -1299,6 +1441,7 @@ impl State {
     /// `F1`–`F8`: the cursor jumps to track `track`, keeping its row.
     fn select_track(&mut self, track: usize) {
         if track < self.track_count() {
+            self.typing = None;
             self.cursor.0 = track;
             self.clamp_cursor();
         }
@@ -1520,9 +1663,35 @@ fn knob_input(rl: &RaylibHandle, state: &mut State) {
     }
 }
 
+/// The digit keys, top row and keypad, by the digit they type.
+const DIGIT_KEYS: [(KeyboardKey, u8); 20] = [
+    (KeyboardKey::KEY_ZERO, 0),
+    (KeyboardKey::KEY_ONE, 1),
+    (KeyboardKey::KEY_TWO, 2),
+    (KeyboardKey::KEY_THREE, 3),
+    (KeyboardKey::KEY_FOUR, 4),
+    (KeyboardKey::KEY_FIVE, 5),
+    (KeyboardKey::KEY_SIX, 6),
+    (KeyboardKey::KEY_SEVEN, 7),
+    (KeyboardKey::KEY_EIGHT, 8),
+    (KeyboardKey::KEY_NINE, 9),
+    (KeyboardKey::KEY_KP_0, 0),
+    (KeyboardKey::KEY_KP_1, 1),
+    (KeyboardKey::KEY_KP_2, 2),
+    (KeyboardKey::KEY_KP_3, 3),
+    (KeyboardKey::KEY_KP_4, 4),
+    (KeyboardKey::KEY_KP_5, 5),
+    (KeyboardKey::KEY_KP_6, 6),
+    (KeyboardKey::KEY_KP_7, 7),
+    (KeyboardKey::KEY_KP_8, 8),
+    (KeyboardKey::KEY_KP_9, 9),
+];
+
 /// The piano (audition, and a note in edit mode), `[` / `]` for its
 /// octave (as in the patch editor), `Backspace` for a rest and the
-/// backtick for a tie. Ctrl leaves the keys to shortcuts (Ctrl+Z).
+/// backtick for a tie. On the volume part the digits type the step's
+/// volume instead, and no key plays the piano. Ctrl leaves the keys to
+/// shortcuts (Ctrl+Z).
 fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
         let held = rl.is_key_down(key);
@@ -1555,6 +1724,14 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     }
     if pressed(KeyboardKey::KEY_DELETE) {
         state.press(Key::Delete);
+    }
+    if state.part == CursorPart::Volume {
+        for (key, digit) in DIGIT_KEYS {
+            if rl.is_key_pressed(key) {
+                state.press(Key::Digit(digit));
+            }
+        }
+        return None;
     }
     let mut toast = None;
     for key in piano::KEYS {
@@ -1706,8 +1883,9 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     problem
 }
 
-/// Arrows move the cursor a step or a track; a click on a cell puts it
-/// there. With Shift, either extends the selection; a drag selects from
+/// Arrows move the cursor a step, or to the next part (a track's note,
+/// its volume, the next track's note); a click on a cell puts it on the
+/// part under the pointer. With Shift, either extends the selection; a drag selects from
 /// the pressed cell to the one under the mouse.
 fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let Some(lens) = state.pattern().map(track_lens) else {
@@ -1718,16 +1896,16 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
     let arrow = |key, delta: isize| if pressed(key) { delta } else { 0 };
-    let tracks = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
+    let across = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
     let rows = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
     if ctrl {
         // Ctrl+Left/Right transpose by a semitone, Ctrl+Up/Down by an octave.
-        let semitones = tracks as i32 - rows as i32 * 12;
+        let semitones = across as i32 - rows as i32 * 12;
         if semitones != 0 {
             state.press(Key::Transpose(semitones));
         }
-    } else if (tracks, rows) != (0, 0) {
-        state.step_cursor(tracks, rows, shift);
+    } else if (across, rows) != (0, 0) {
+        state.step_cursor(across, rows, shift);
     }
     let mouse = rl.get_mouse_position();
     // Every row the grid shows takes a click, past a track's end too.
@@ -1736,7 +1914,8 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
         && let Some(cell) = GRID.cell_at(mouse, state.first_row, &reach)
     {
-        state.press_cell(cell, shift);
+        let rect = GRID.cell_rect(cell.0, cell.1, state.first_row);
+        state.press_cell(cell, part_at(rect, mouse.x), shift);
     } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
         state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
     } else {
@@ -2324,12 +2503,15 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
                 );
             }
             if state.cursor == (t, row) {
-                d.draw_rectangle_lines_ex(r, 2.0, cursor);
+                d.draw_rectangle_lines_ex(part_rect(r, state.part), 2.0, cursor);
             }
             let Some(step) = track.steps.get(row) else {
                 continue;
             };
-            draw_step(d, font, *step, r);
+            let typed = (state.cursor == (t, row))
+                .then(|| state.typed_volume())
+                .flatten();
+            draw_step(d, font, *step, typed.as_deref(), r);
         }
     }
     // The border last, so the dim rows past a track's end don't cover it.
@@ -2345,25 +2527,30 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
 const SLIDE_MARK_X: f32 = 46.0;
 
 /// One cell: the note column (with its slide mark), then the volume
-/// column.
-fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, r: Rectangle) {
+/// column, or the volume being typed there (`typed`).
+fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&str>, r: Rectangle) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
     // A sliding note or tie gets a `/` before the volume column.
     if step.slides() {
         text(d, font, "/", r.x + SLIDE_MARK_X, r.y, theme::ACCENT);
     }
+    let volume_x = r.x + VOLUME_X;
+    let draw_volume = |d: &mut RaylibDrawHandle, volume: Option<f32>| match typed {
+        Some(typed) => text(d, font, typed, volume_x, r.y, theme::ACCENT),
+        None => text(
+            d,
+            font,
+            &grid_volume(volume),
+            volume_x,
+            r.y,
+            theme::TEXT_DIM,
+        ),
+    };
     match step {
         Step::Note { midi, volume, .. } => {
             text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
-            text(
-                d,
-                font,
-                &grid_volume(volume),
-                r.x + 60.0,
-                r.y,
-                theme::TEXT_DIM,
-            );
+            draw_volume(d, volume);
         }
         // A dim `···`.
         Step::Rest => {
@@ -2382,14 +2569,7 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, r: Rectangle) {
                 2.0,
                 theme::TEXT_DIM,
             );
-            text(
-                d,
-                font,
-                &grid_volume(volume),
-                r.x + 60.0,
-                r.y,
-                theme::TEXT_DIM,
-            );
+            draw_volume(d, volume);
         }
     }
 }
@@ -2864,7 +3044,7 @@ mod tests {
     fn the_slide_mark_sits_between_the_note_and_the_volume() {
         // The note column starts 8 in, the volume column 60 in.
         assert!(8.0 + text_width("C#4") <= SLIDE_MARK_X);
-        assert!(SLIDE_MARK_X + text_width("/") <= 60.0);
+        assert!(SLIDE_MARK_X + text_width("/") <= VOLUME_X);
     }
 
     #[test]
@@ -3270,9 +3450,77 @@ mod tests {
     }
 
     #[test]
+    fn left_and_right_step_through_each_tracks_note_and_volume_parts() {
+        let (_dir, mut state) = opened("parts", PATTERN);
+        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Note));
+        state.step_cursor(1, 0, false);
+        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
+        state.step_cursor(1, 0, false);
+        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Note));
+        state.step_cursor(1, 0, false);
+        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
+        state.step_cursor(1, 0, false);
+        assert_eq!(
+            (state.cursor, state.part),
+            ((1, 0), CursorPart::Volume),
+            "the last track's volume is the end"
+        );
+        state.step_cursor(-1, 0, false);
+        state.step_cursor(-1, 0, false);
+        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
+        state.step_cursor(0, 1, false);
+        assert_eq!(
+            (state.cursor, state.part),
+            ((0, 1), CursorPart::Volume),
+            "up and down keep the part"
+        );
+        state.step_cursor(-1, 0, false);
+        state.step_cursor(-1, 0, false);
+        assert_eq!((state.cursor, state.part), ((0, 1), CursorPart::Note));
+    }
+
+    #[test]
+    fn shift_left_and_right_extend_the_selection_a_whole_track_keeping_the_part() {
+        let (_dir, mut state) = opened("parts-shift", PATTERN);
+        state.step_cursor(1, 0, false);
+        state.step_cursor(1, 0, true);
+        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((0, 0), (1, 0)))
+        );
+        state.step_cursor(1, 0, true);
+        assert_eq!(state.cursor, (1, 0), "the last track is the end");
+        state.step_cursor(-1, 0, true);
+        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
+    }
+
+    #[test]
+    fn a_click_picks_the_part_under_the_pointer() {
+        let cell = Rectangle::new(100.0, 50.0, GRID.col_w, GRID.row_h);
+        assert_eq!(part_at(cell, 108.0), CursorPart::Note, "on the note");
+        assert_eq!(
+            part_at(cell, 100.0 + SLIDE_MARK_X),
+            CursorPart::Note,
+            "the slide mark"
+        );
+        assert_eq!(part_at(cell, 162.0), CursorPart::Volume, "on the volume");
+        // The parts tile the cell, and the cursor draws around each.
+        let (note, vol) = (
+            part_rect(cell, CursorPart::Note),
+            part_rect(cell, CursorPart::Volume),
+        );
+        assert_eq!((note.x, note.x + note.width), (cell.x, vol.x));
+        assert_eq!(vol.x + vol.width, cell.x + cell.width);
+        let (_dir, mut state) = opened("click-part", PATTERN);
+        state.press_cell((1, 0), CursorPart::Volume, false);
+        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
+    }
+
+    #[test]
     fn a_mouse_drag_selects_from_the_pressed_cell_to_the_cell_under_the_mouse() {
         let (_dir, mut state) = opened("drag", PATTERN);
-        state.press_cell((1, 0), false);
+        state.press_cell((1, 0), CursorPart::Note, false);
         assert_eq!(state.selection(), None, "a click alone selects nothing");
         state.drag_to((0, 2));
         assert_eq!(state.cursor, (0, 2));
@@ -3284,7 +3532,7 @@ mod tests {
         state.drag_to((0, 3));
         assert_eq!(state.cursor, (0, 2), "the drag ended at the release");
         // A new press drops the selection.
-        state.press_cell((0, 1), false);
+        state.press_cell((0, 1), CursorPart::Note, false);
         assert_eq!(state.selection(), None);
     }
 
@@ -3897,6 +4145,132 @@ mod tests {
         assert_eq!(volume(&state, 3), Some(0.25));
         assert_eq!(state.step_volume_label(), "step vol 0.25");
         assert!(on_disk(&dir).contains(r#"{ note = "&", volume = 0.25 }"#));
+    }
+
+    /// Types `digits` on the volume part.
+    fn type_volume(state: &mut State, digits: &str) {
+        for d in digits.bytes() {
+            state.press(Key::Digit(d - b'0'));
+        }
+    }
+
+    #[test]
+    fn three_digits_on_the_volume_part_write_the_volume_and_move_by_the_edit_step() {
+        let (dir, mut state) = opened("typed-vol", RAMP);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        type_volume(&mut state, "08");
+        assert_eq!(
+            volume(&state, 0),
+            None,
+            "not written before the third digit"
+        );
+        assert_eq!(state.cursor, (0, 0));
+        type_volume(&mut state, "0");
+        assert_eq!(volume(&state, 0), Some(0.8));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.8 }"#));
+        assert_eq!((state.cursor, state.part), ((0, 1), CursorPart::Volume));
+
+        // A tie takes one too, and each write is one undo.
+        state.move_cursor((0, 3), false);
+        type_volume(&mut state, "045");
+        assert!(on_disk(&dir).contains(r#"{ note = "&", volume = 0.45 }"#));
+        state.press(Key::Undo);
+        assert_eq!(volume(&state, 3), None);
+        assert_eq!(volume(&state, 0), Some(0.8));
+    }
+
+    #[test]
+    fn a_typed_volume_sets_only_the_cursors_step_never_the_selection() {
+        let (_dir, mut state) = opened("typed-vol-sel", RAMP);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        state.step_cursor(0, 2, true);
+        type_volume(&mut state, "050");
+        assert_eq!(
+            [volume(&state, 0), volume(&state, 1), volume(&state, 2)],
+            [None, None, Some(0.5)]
+        );
+    }
+
+    #[test]
+    fn a_partial_volume_shows_its_digits_and_enter_backspace_and_esc_act_on_them() {
+        let (_dir, mut state) = opened("typed-vol-partial", RAMP);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        type_volume(&mut state, "08");
+        assert_eq!(state.typed_volume(), Some("08_".into()));
+        // Backspace takes a digit back, not the step.
+        state.press(Key::Rest);
+        assert_eq!(state.typed_volume(), Some("0__".into()));
+        type_volume(&mut state, "8");
+        // Enter writes what's typed, and inserts nothing.
+        state.press(Key::Insert);
+        assert_eq!(volume(&state, 0), Some(0.08));
+        assert_eq!(steps(&state, 0).len(), 4);
+        assert_eq!(state.typed_volume(), None);
+        assert_eq!(state.cursor, (0, 1));
+
+        // Esc cancels, staying in edit mode.
+        type_volume(&mut state, "5");
+        state.press(Key::ToggleEdit);
+        assert!(state.editing);
+        assert_eq!(state.typed_volume(), None);
+        assert_eq!(volume(&state, 1), None);
+
+        // Above 100 is 100.
+        type_volume(&mut state, "250");
+        assert_eq!(volume(&state, 1), Some(1.0));
+    }
+
+    #[test]
+    fn a_half_typed_volume_is_dropped_when_the_cursor_jumps_or_the_mode_button_is_clicked() {
+        let (dir, mut state) = opened("typed-vol-jump", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        type_volume(&mut state, "5");
+        state.select_track(1);
+        assert_eq!(state.typed_volume(), None, "F2 drops it");
+
+        // The mode button switches the mode, typing or not.
+        type_volume(&mut state, "5");
+        assert!(state.click_header(centre(toolbar().mode)));
+        assert!(!state.editing);
+        assert_eq!(state.typed_volume(), None);
+        assert_eq!(on_disk(&dir), PATTERN);
+    }
+
+    #[test]
+    fn backspace_past_the_first_typed_digit_never_writes_a_rest() {
+        let (_dir, mut state) = opened("typed-vol-bksp", RAMP);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        type_volume(&mut state, "5");
+        state.press(Key::Rest);
+        state.press(Key::Rest);
+        assert_eq!(state.typed_volume(), Some("___".into()));
+        assert!(matches!(steps(&state, 0)[0], Step::Note { .. }));
+        // Enter with nothing typed writes nothing; Esc closes the entry.
+        state.press(Key::Insert);
+        assert_eq!(state.typed_volume(), None);
+        assert_eq!(volume(&state, 0), None);
+        assert_eq!(steps(&state, 0).len(), 4);
+    }
+
+    #[test]
+    fn a_volume_typed_on_a_rest_or_in_play_mode_is_refused() {
+        let text = RAMP.replace("G4, &", "G4, -");
+        let (dir, mut state) = opened("typed-vol-rest", &text);
+        state.step_cursor(1, 0, false);
+        state.press(Key::Digit(5));
+        assert!(state.toast.take().is_some_and(|t| t.contains("edit mode")));
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 3), false);
+        type_volume(&mut state, "050");
+        assert!(state.toast.take().is_some_and(|t| t.contains("rest")));
+        assert_eq!(state.typed_volume(), None);
+        assert_eq!(state.cursor, (0, 3));
+        assert_eq!(on_disk(&dir), text);
     }
 
     #[test]

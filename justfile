@@ -294,6 +294,7 @@ examples:
     just example save
     just example mouse
     just example mouse_physics
+    just example scrolling
     just example waypoint
     just example shader
     just example text

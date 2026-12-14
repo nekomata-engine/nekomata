@@ -55,7 +55,9 @@ Latest release: **v2.0.0**.
 - **Constraints to inspire creativity.** 320x180 default resolution, 16x16
   default sprite grid, a single `sprites.png` for textures.
 
-Bring your own sound effects, sprite editor, and music tools.
+Synth sound effects, music patterns and sprite animations are authored in the
+built-in [tools window](#tools); bring your own sprite editor, map editor and
+`.wav` sound tools.
 
 ![Menu preview showing Continue, Settings, Clear Save Data, Reset Game, and Quit options](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/menu.png)
 
@@ -170,8 +172,9 @@ Run with:
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.
   Useful for launchers.
-- `nekomata tools [path]` opens the Nekomata tools window (jukebox, tile picker). See
-  the **Tools** section below.
+- `nekomata tools [path]` opens the Nekomata tools window (jukebox, synth patch
+  and pattern editors, palette, tile picker, animation editor, save inspector).
+  See the **Tools** section below.
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -1239,7 +1242,8 @@ its own `synth` namespace (not `sfx`) because a voice can sustain like music as
 readily as it fires a one-shot effect; `examples/jumper.lua` uses it for both a
 bass riff and a sustained pad chord progression. The synth runs independently of
 the `.wav`-backed `sfx.play` pool. See also `examples/synth.lua` (a 3-voice
-instrument).
+instrument). The tools window's [patch editor](#patches) shapes a voice's opts by
+ear and saves them as a patch file you `require`.
 
 A voice is started on one of two volume buses, matching the two pause-menu
 sliders, so the player's sliders attenuate the sounds they expect:
@@ -1292,7 +1296,8 @@ quietest. The synth is paused and resumed alongside music by the pause menu, and
 Synth sequences: note steps fired as `synth` voices on a shared clock, written as
 data instead of hand-rolled timing code. Patterns always play on the **Music**
 bus (the pause-menu Music slider). Compile once, then play the returned handle.
-`examples/jumper.lua` is the worked example.
+`examples/jumper.lua` is the worked example. The tools window's
+[pattern editor](#patterns) writes patterns as pattern files you `require`.
 
 ```lua
 local SONG = {
@@ -1499,8 +1504,8 @@ keep running through slow-mo, hitstop and the pause menu. A game module named
 
 An **animation file** is a module under the project's `animations/` folder
 holding one character's or object's animations by name. It is plain data
-(the animation editor writes it), and `nekomata export` bundles it like any
-other module:
+(the [animation editor](#animation-editor) writes it), and `nekomata export`
+bundles it like any other module:
 
 ```lua
 -- animations/hero.lua
@@ -2111,14 +2116,45 @@ browse and adapt.
 
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
-its `sprites.png` and `sfx/` assets. Without a path the tools open with empty
-state.
+its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the patch,
+pattern and animation files under `patches/`, `patterns/` and `animations/`.
+Without a path the tools open with empty state.
 
-Switch tools via the tab buttons or with **1** (Jukebox), **2** (TilePicker),
-**3** (SaveInspector), **4** (ColorPalette).
+Switch tools via the tab buttons or with the number keys, which match the tab
+bar left to right:
 
-Jukebox and TilePicker live-reload their assets: drop a new WAV in `sfx/` or
-save a new `sprites.png` and the tools pick it up on the next frame.
+| Key | Tab      | Section                               |
+| --- | -------- | ------------------------------------- |
+| 1   | Jukebox  | [Jukebox](#jukebox)                   |
+| 2   | Patches  | [Patches](#patches)                   |
+| 3   | Patterns | [Patterns](#patterns)                 |
+| 4   | Palette  | [Palette](#palette)                   |
+| 5   | Tiles    | [Tiles](#tiles)                       |
+| 6   | Anim     | [Animation editor](#animation-editor) |
+| 7   | Saves    | [Saves](#saves)                       |
+
+The number keys don't switch tabs from Patches or Patterns, where they are the
+piano's sharps: click a tab button to leave those two. They also don't switch
+tabs while text is being typed in Patches or Anim (a file or animation name, a
+knob's exact value or an animation event name); there Escape cancels the
+typing. Escape otherwise
+quits the tools window, except in Patterns, which uses it to switch between
+play and edit mode.
+
+The Jukebox, Patches and Patterns tabs, which play sound, show a master volume
+knob in the header. It scales everything the tools window plays and is never
+saved.
+
+The tools live-reload their files: drop a new WAV in `sfx/`, save a new
+`sprites.png` or `palette.png`, or add, edit or remove a patch, pattern or
+animation file, and the tools pick it up within a second.
+
+The editor tabs (Patches, Patterns and Anim) save every finished change to its
+file at once; there is no save button. A game running in `nekomata dev` reloads
+the file like any other module. Each editor writes its files whole, as plain
+data with a header comment, so hand edits that aren't plain data are lost on the
+next save. A file the editor can't read as plain data opens read-only, with the
+reason shown, and is never overwritten.
 
 ### Jukebox
 
@@ -2131,11 +2167,161 @@ can just arrow through the list to hear each one.
 - Click a name to select + play.
 - Click the **Play** button in the right pane to replay.
 
-### TilePicker
+### Patches
 
-Shows `<project>/sprites.png` with a 1-based grid overlay matching `gfx.spr`.
-Click a tile to copy its index, or right-drag to grab a rectangle for `sspr`.
-The current selection is shown in the header and highlighted on the sheet.
+The patch editor (ADR 0013). A **patch** is one `synth` voice's settings, the
+same fields as [`synth.sfx`](#synth) opts, kept in a patch file under
+`<project>/patches/`. The tab lists the `*.lua` files there; pick one (click it,
+or **PgUp** / **PgDn**) to open it. A game uses a patch with
+`synth.sfx(require("patches.jump"))`, and pattern files link patches the same
+way (see [Patterns](#patterns)).
+
+The editor shows the patch on a screen (wave, envelope, pitch curve and the live
+output) above four knobs. Which fields the knobs turn depends on the bank:
+**OSC** (param, freq, volume, slide), **ENV** (attack, hold, decay, volume; for
+an ADSR patch attack, decay, sustain, release, with hold and volume on
+**ENV 2**) and **PITCH** (slide, slide time, freq, volume). The strip under
+the knobs picks the bank, the waveform and the envelope shape (**AHD**,
+**ADSR** or **DRUM**).
+
+- **Tab** cycles the banks; **F1**–**F4** select a knob.
+- **Up** / **Down** turn the selected knob, **Left** / **Right** turn it by fine
+  steps; **Shift** snaps. Holding the arrows is one undo step.
+- With the mouse, drag a knob vertically or use the wheel over it; **Ctrl**
+  gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
+  (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
+- **Space** plays the patch (an ADSR patch sustains while Space is held).
+- The piano plays the patch at any note without changing its `freq`: **Z**–**M**
+  are one octave and **Q**–**U** the next, with the sharps on the row above
+  (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).
+  `[` and `]` shift the octave. An ADSR note sustains while its key is held.
+- **Ctrl+Z** or **Undo** takes back one change; **Revert to saved** puts back
+  the patch as it was when you opened it.
+- Pick a category preset (coin, jump, laser, hit, blip, drum, bass, lead, pad)
+  in the picker left of the knobs to replace the open patch with it, locks or
+  not. **New** saves a new patch file from the picked preset under the next
+  free name (`jump_1`) and opens it.
+- **Randomize**, right of the knobs, rolls new values for the fields, wave and
+  shape; **Mutate** nudges the fields a little and keeps the wave and shape.
+  Both play the result. Each field has a padlock; click it, or press **L** for
+  the selected knob's field, to keep that field out of the roll.
+- **Ctrl+R** renames the patch file (**Enter** renames, **Escape** cancels).
+  Every pattern file that links the patch is rewritten to the new name;
+  `require("patches.<old>")` calls in your game code are not, and the toast
+  reminds you to fix them by hand.
+
+Every change is saved to the file as soon as it's finished. Edits are silent,
+except that Randomize and Mutate play what they rolled. A file changed outside
+the tools window is re-read.
+
+### Patterns
+
+The pattern editor (ADR 0013). A **pattern file** under `<project>/patterns/`
+holds one [`pattern`](#pattern): its tracks' steps and its options, with each
+track's patch linked from `patches/` (ADR 0014):
+
+```lua
+return {
+  tracks = {
+    bass = "A2, -, A2, &, C3, -, E3, -",
+  },
+  opts = {
+    bpm = 120,
+    steps_per_beat = 4,
+    loop = true,
+    patches = {
+      bass = require("patches.bass"),
+    },
+  },
+}
+```
+
+A game plays it like any other pattern:
+
+```lua
+local Theme = require("patterns.theme")
+pattern.play(pattern.compile(Theme.tracks, Theme.opts))
+```
+
+Each track's patch is always a patch file: the editor never edits a patch
+itself, so to change how a track sounds, open its patch in the
+[Patches](#patches) tab. A patch saved there (or edited by hand) reloads into
+the pattern playing in the preview.
+
+The tab shows the pattern as a grid: one column per track (notes and step
+volumes) under a header naming the track and its patch, and a Step panel for the
+cursor's step. A toolbar along the top holds the pattern picker, the PLAY / EDIT
+mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
+and two editor settings: the edit step (rows the cursor moves down after a note,
+rest or tie is entered) and the volume new notes get. Only `bpm`, steps per
+beat and LOOP are saved to the file.
+
+Files:
+
+- The picker lists the pattern files; **PgUp** / **PgDn** also switch.
+- **+** beside the picker (or **Ctrl+N**) saves a new empty pattern as the next
+  free `pattern_<n>` and opens it. **x** deletes the open pattern file after a
+  second click.
+- **Ctrl+R** renames the pattern file (**Enter** renames, **Escape** cancels).
+
+Moving and playing:
+
+- **Arrows** or a click move the cursor. **Shift+arrows**, Shift-click or a drag
+  select a block of steps. **Ctrl+A** selects the cursor's track, then every
+  track.
+- The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
+  take the same mouse input as the patch editor's.
+- **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
+  from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
+  on the music bus, as the game would.
+- **F1**–**F8** jump to a track; **Shift+F1**–**F8** mute it and
+  **Ctrl+F1**–**F8** solo it. Mute and solo only change the preview, never the
+  file.
+- The piano (the same keys as in [Patches](#patches), `[` and `]` for the
+  octave) plays the cursor track's patch.
+- **Ctrl+C** copies the selection (or the cursor's step).
+
+Editing: **Escape** or a click on the mode button switches between play mode
+and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
+
+- A piano key writes its note at the cursor. **Backspace** writes a rest (over
+  a selection, fills it with rests), the backtick (`` ` ``) a tie. The cursor
+  then moves down by the edit step.
+- **Enter** inserts a step at the cursor and **Delete** deletes it.
+- **Ctrl+Left** / **Ctrl+Right** transpose the selection (or the cursor note)
+  by a semitone, **Ctrl+Up** / **Ctrl+Down** by an octave.
+- **Ctrl+E** sets the end of the cursor's track (or each selected track) at the
+  cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
+  come back when the track grows again, until another pattern opens.
+- **Ctrl+V** pastes what was copied at the cursor.
+- **Ctrl+I** interpolates the step volumes of the selected notes (two or more)
+  into a ramp.
+
+In either mode:
+
+- The Step panel's knob sets the cursor note's step volume. Over a selection of
+  two or more notes it adds the same change to every note.
+- **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
+- The track headers: click the name to rename the track, **M** and **S** to mute
+  and solo, the patch name to link another patch, **^** to open the patch in the
+  Patches tab and **x** to remove the track. **+** right of the last track adds
+  one, from the patches in `patches/`. A pattern has at most 8 tracks.
+
+Every change is saved to the file at once, and a pattern file changed outside
+the tools window is re-read. A track whose patch doesn't load (missing, or not
+plain data) shows the error in its header.
+
+### Palette
+
+Shows swatches for each of the 16 default colors or your custom `palette.png`
+with the ability to click to copy the Lua value to your clipboard.
+
+### Tiles
+
+The tile picker. Shows `<project>/sprites.png` with a 1-based grid overlay
+matching `gfx.spr`. Click a tile to copy its index, or right-drag to grab a
+rectangle for `sspr`. The current selection is shown in the header and
+highlighted on the sheet.
 
 - **WASD**, hold **middle mouse** and drag, or hold **space** and drag with the
   left mouse to pan. **Q** / **E** or the **scroll wheel** to zoom out / in
@@ -2151,11 +2337,58 @@ The current selection is shown in the header and highlighted on the sheet.
 - The header shows the current selection and the sheet pixel coords under the
   cursor as you move it over the image.
 
-### SaveInspector
+### Animation editor
 
-Reads the project's `_config().game_id` and shows the current `save.json`
-contents alongside the resolved file path. Useful for debugging save formats and
-inspecting state between runs without leaving the editor.
+The **Anim** tab (ADR 0015). It edits the
+[animation files](#animation-files-and-the-animation-player) under
+`<project>/animations/`, each holding one character's or object's named
+animations, built from cells of `sprites.png`. The list on the left shows the
+files; pick one (click it, or **PgUp** / **PgDn**) to open it. **New file**
+under the list creates the next free `anim_<n>`.
+
+The tab has three parts:
+
+- **The top band** plays every animation in the file side by side from one
+  preview clock, flashing each animation event as it fires. Beside it are the
+  transport (play / pause, **Restart** and the preview speed, 0.25× to 2×) and
+  the whole-animation actions: **Undo**, **Reverse** (flips the order of the
+  selected animation's animation frames) and **Even out**, which gives each of
+  its animation frames the same duration at the picked rate (6, 8, 12 or 24
+  animation frames a second; 8 is 125 ms each).
+- **The rows**, one per animation: its name and mode on the left, its animation
+  frames as blocks on a shared millisecond ruler on the right, animation events
+  as flags above their blocks, and a playhead. **+ Add** under the last row
+  adds an animation.
+- **The drawer** at the bottom: the sprite sheet, with the selected animation's
+  cells numbered in play order, and the file's text.
+
+The preview calls the same `anim` functions as a game, so it plays exactly as
+the game does.
+
+- **Up** / **Down** select a row. **P** plays or pauses the preview, **Home**
+  restarts it.
+- Click a sheet cell to add it as an animation frame to the selected row,
+  after the selected block (or at the end). Drag across cells to add the run in
+  drag order. A new block takes the duration of the row's last one (100 ms in
+  an empty row). The sheet pans and zooms as in [Tiles](#tiles).
+- Drag a block's right edge to retime it (in 10 ms steps; hold **Shift** for
+  1 ms). Drag a block onto another to move it. **Delete** or **Backspace**
+  removes the selected block.
+- Double-click a block or its flag to type its animation event name.
+- Click a row's **loop** / **once** to switch its mode. Its **ren**, **dup** and
+  **del** rename, duplicate and delete the animation.
+- The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
+- **Ctrl+Z** undoes one change.
+
+Every finished change is saved to the file at once. Saving a new `sprites.png`
+updates the drawer without losing its zoom or pan.
+
+### Saves
+
+The save inspector. Reads the project's `_config().game_id` and shows the
+current `save.json` contents alongside the resolved file path. Useful for
+debugging save formats and inspecting state between runs without leaving the
+editor.
 
 - Save JSON is shown raw; the engine already pretty-prints it on write.
 - **R** or the **Refresh** button rereads the file from disk; the inspector
@@ -2164,17 +2397,15 @@ inspecting state between runs without leaving the editor.
 - **Open in File Manager** reveals the containing directory in the OS default
   file manager (`xdg-open` on Linux, `open` on macOS, `explorer` on Windows).
 
-### ColorPalette
-
-Shows swatches for each of the 16 default colors or your custom `palette.png`
-with the ability to click to copy the Lua value to your clipboard.
-
 ### Bring Your Own Tools
 
-Nekomata doesn't include a sprite editor, sound effect generator, or music tracker.
-You can find assets to use on [opengameart.org](https://opengameart.org/) and
-[itch.io](https://itch.io) or make your own. Here are some tools worth checking
-out that work well with Nekomata:
+Nekomata's tools window covers synth sound effects and music
+([Patches](#patches), [Patterns](#patterns)) and sprite animation
+([Animation editor](#animation-editor)), but it has no sprite editor, `.wav`
+sound effect generator or map editor. You can find assets to use on
+[opengameart.org](https://opengameart.org/) and [itch.io](https://itch.io) or
+make your own. Here are some tools worth checking out that work well with
+Nekomata:
 
 - **Sprite Editors**:
   - [Aseprite](https://www.aseprite.org/): an excellent pixel art editor

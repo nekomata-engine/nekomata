@@ -176,6 +176,9 @@ pub(super) struct State {
     turning: Option<(Knob, f32)>,
     /// A drag of the step volume knob over a selection of notes.
     selection_drag: Option<SelectionDrag>,
+    /// The pattern a steps per beat turn started on: the grid it converts
+    /// from, and what it counts lost notes against.
+    regrid_start: Option<Pattern>,
     /// Each track's steps as the editor last saw them at their longest, by
     /// track name: what `Ctrl+E` cut off lies past the track's end, and
     /// lengthening brings it back. Editor state, never saved; forgotten
@@ -298,6 +301,7 @@ impl State {
             knobs: Encoders::new(),
             turning: None,
             selection_drag: None,
+            regrid_start: None,
             shadows: HashMap::new(),
             entry: None,
             toast: None,
@@ -749,7 +753,7 @@ impl State {
     fn set_knob(&mut self, knob: Knob, value: f32) {
         match knob {
             Knob::Bpm => self.run(Command::SetBpm(value)),
-            Knob::StepsPerBeat => self.run(Command::SetStepsPerBeat(value)),
+            Knob::StepsPerBeat => self.regrid(value),
             Knob::EditStep => self.edit_step = value as usize,
             Knob::DefaultVolume => self.step_volume = value,
             Knob::StepVolume => {
@@ -760,6 +764,26 @@ impl State {
                     volume: value,
                 });
             }
+        }
+    }
+
+    /// Moves the pattern onto a grid of `steps_per_beat` steps a beat,
+    /// keeping the tempo and where each note falls in its beat. Counted
+    /// from where a knob turn started, notes merged or pushed off the end
+    /// are reported; undo brings them back.
+    fn regrid(&mut self, steps_per_beat: f32) {
+        let start = self
+            .regrid_start
+            .clone()
+            .or_else(|| self.pattern().cloned());
+        self.run(Command::Regrid(steps_per_beat));
+        if let Some((_, lost)) = start.and_then(|p| pattern_doc::regrid(&p, steps_per_beat))
+            && lost > 0
+        {
+            let notes = if lost == 1 { "note" } else { "notes" };
+            self.toast = Some(format!(
+                "{lost} {notes} merged on the new grid: Ctrl+Z brings them back"
+            ));
         }
     }
 
@@ -816,6 +840,9 @@ impl State {
         match action {
             Action::Begin => {
                 self.turning = Some((knob, scale.to_n(current)));
+                if knob == Knob::StepsPerBeat {
+                    self.regrid_start = self.pattern().cloned();
+                }
                 if knob.saved() {
                     self.run(Command::Begin);
                 }
@@ -837,6 +864,7 @@ impl State {
             }
             Action::End => {
                 self.turning = None;
+                self.regrid_start = None;
                 if knob.saved() {
                     self.run(Command::End);
                 }
@@ -2955,6 +2983,31 @@ mod tests {
         state.press(Key::ToggleEdit);
         state.press(Key::Undo);
         assert_eq!(pattern_doc::load(&on_disk(&dir)).unwrap().bpm, 100.0);
+    }
+
+    #[test]
+    fn changing_steps_per_beat_moves_the_notes_onto_the_new_grid() {
+        let text = r#"return {
+  tracks = { kick = "C2, -, -, -, C2, -, -, -", hat = "C4, D4, E4, F4" },
+  opts = { patches = { kick = require("patches.kick"), hat = require("patches.hat") } },
+}"#;
+        let (_dir, mut state) = opened("regrid", text);
+        state.type_knob(Knob::StepsPerBeat, "3");
+        let kick: Vec<bool> = steps(&state, 0)
+            .iter()
+            .map(|s| matches!(s, Step::Note { .. }))
+            .collect();
+        assert_eq!(kick, [true, false, false, true, false, false]);
+        assert_eq!(state.pattern().unwrap().bpm, 120.0, "the tempo stays");
+        // hat's E4 and F4 met on one row.
+        assert!(
+            state
+                .toast
+                .take()
+                .is_some_and(|t| t.starts_with("1 note merged"))
+        );
+        state.press(Key::Undo);
+        assert_eq!(steps(&state, 1).len(), 4);
     }
 
     #[test]

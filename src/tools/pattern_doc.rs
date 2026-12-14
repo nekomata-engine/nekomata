@@ -550,9 +550,12 @@ pub(crate) enum Command {
     },
     /// Sets `opts.bpm`. A value that isn't positive changes nothing.
     SetBpm(f32),
-    /// Sets `opts.steps_per_beat` (any positive number). A value that isn't
-    /// positive changes nothing.
-    SetStepsPerBeat(f32),
+    /// Changes `opts.steps_per_beat` and moves every track onto the new
+    /// grid ([`regrid`]): the tempo, each track's length in beats and
+    /// where each note falls in its beat stay. Inside a gesture it works
+    /// from the pattern the gesture started on, so a knob drag through
+    /// several values loses nothing on the way.
+    Regrid(f32),
     /// Sets `opts.loop`.
     SetLoop(bool),
     /// Appends a track of [`NEW_TRACK_STEPS`] rests linking `patch`, named
@@ -703,6 +706,20 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 rewrite_patch_link(p, &old, &new);
             }
         }
+        Command::Regrid(to) => {
+            let own_gesture = doc.gesture.is_none();
+            if own_gesture {
+                doc = apply(doc, Command::Begin);
+            }
+            if let Some(start) = &doc.gesture
+                && let Some((regridded, _)) = regrid(start, to)
+            {
+                doc.pattern = regridded;
+            }
+            if own_gesture {
+                doc.end_gesture();
+            }
+        }
         edit => {
             let own_gesture = doc.gesture.is_none();
             if own_gesture {
@@ -720,7 +737,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 /// Applies an edit inside the open gesture.
 fn change(pattern: &mut Pattern, edit: Command) {
     match edit {
-        Command::SetBpm(_) | Command::SetStepsPerBeat(_) | Command::SetLoop(_) => {
+        Command::SetBpm(_) | Command::SetLoop(_) => {
             // Options sit in `opts`, so the tracks keep their form.
             return set_option(pattern, edit);
         }
@@ -771,7 +788,11 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
             t.patch = patch;
         }
-        Command::Begin | Command::End | Command::Undo | Command::RewritePatchLink { .. } => {
+        Command::Begin
+        | Command::End
+        | Command::Undo
+        | Command::RewritePatchLink { .. }
+        | Command::Regrid(_) => {
             unreachable!("not an edit")
         }
         Command::Insert { track, row } => {
@@ -1098,12 +1119,89 @@ pub(crate) fn volume_changes(
         .collect()
 }
 
+/// `pattern` moved onto a grid of `to` steps a beat, and how many notes
+/// the move lost. Each note keeps its place in its beat and how many beats
+/// it lasts, rounded to the new grid; see [`regrid_steps`]. `None` when
+/// `to` isn't a positive number.
+pub(crate) fn regrid(pattern: &Pattern, to: f32) -> Option<(Pattern, usize)> {
+    if !(to > 0.0 && to.is_finite()) {
+        return None;
+    }
+    let from = pattern.steps_per_beat;
+    let mut lost = 0;
+    let mut regridded = pattern.clone();
+    regridded.steps_per_beat = to;
+    if to != from {
+        for track in &mut regridded.tracks {
+            let (steps, dropped) = regrid_steps(&track.steps, from, to);
+            track.steps = steps;
+            lost += dropped;
+        }
+    }
+    Some((regridded, lost))
+}
+
+/// One track's steps moved from a grid of `from` steps a beat to one of
+/// `to`, and how many notes were lost. A note at row `r` lands at
+/// `r × to / from` rounded, and lasts (with ties) until its old end does,
+/// at least one row. When two notes land on one row the one whose exact
+/// place is nearer stays (the earlier on a tie); a note landing past
+/// [`MAX_ROWS`] is lost too. The track's length scales the same way, and
+/// ties before the first note (holding the loop's last note) stretch with
+/// it.
+pub(crate) fn regrid_steps(steps: &[Step], from: f32, to: f32) -> (Vec<Step>, usize) {
+    let scale = to / from;
+    let at = |row: usize| (row as f32 * scale).round() as usize;
+    let len = at(steps.len()).clamp(1, MAX_ROWS);
+    let mut out = vec![Step::Rest; len];
+    // Each note: where it lands, how far that is from its exact place,
+    // where it ends, and the note.
+    let mut placed: Vec<(usize, f32, usize, Step)> = Vec::new();
+    let mut lost = 0;
+    for (row, step) in steps.iter().enumerate() {
+        let Step::Note { .. } = step else { continue };
+        let end = (row + 1..steps.len())
+            .find(|&r| steps[r] != Step::Tie)
+            .unwrap_or(steps.len());
+        let exact = row as f32 * scale;
+        let start = at(row);
+        let new_end = at(end).max(start + 1);
+        if start >= len {
+            lost += 1;
+            continue;
+        }
+        match placed.last_mut() {
+            Some(last) if last.0 == start => {
+                lost += 1;
+                let distance = (exact - start as f32).abs();
+                if distance < last.1 {
+                    *last = (start, distance, new_end, *step);
+                }
+            }
+            _ => placed.push((start, (exact - start as f32).abs(), new_end, *step)),
+        }
+    }
+    let leading = steps.iter().take_while(|s| **s == Step::Tie).count();
+    if leading > 0 && leading < steps.len() {
+        for cell in out.iter_mut().take(at(leading)) {
+            *cell = Step::Tie;
+        }
+    }
+    for (i, &(start, _, end, note)) in placed.iter().enumerate() {
+        let next = placed.get(i + 1).map_or(len, |p| p.0);
+        out[start] = note;
+        for cell in out.iter_mut().take(end.min(next)).skip(start + 1) {
+            *cell = Step::Tie;
+        }
+    }
+    (out, lost)
+}
+
 /// Applies an option command. Options never touch the tracks.
 fn set_option(pattern: &mut Pattern, option: Command) {
     let positive = |v: f32| v > 0.0 && v.is_finite();
     match option {
         Command::SetBpm(bpm) if positive(bpm) => pattern.bpm = bpm,
-        Command::SetStepsPerBeat(spb) if positive(spb) => pattern.steps_per_beat = spb,
         Command::SetLoop(looping) => pattern.looping = looping,
         _ => {}
     }
@@ -1727,13 +1825,8 @@ return {{
     fn setting_the_options_writes_them_and_keeps_step_strings() {
         let expected = STRINGS_FILE
             .replace("bpm = 132", "bpm = 90.5")
-            .replace("steps_per_beat = 4", "steps_per_beat = 2.5")
             .replace("loop = true", "loop = false");
-        let commands = [
-            Command::SetBpm(90.5),
-            Command::SetStepsPerBeat(2.5),
-            Command::SetLoop(false),
-        ];
+        let commands = [Command::SetBpm(90.5), Command::SetLoop(false)];
         assert_eq!(edit(STRINGS_FILE, &commands), expected);
     }
 
@@ -1743,7 +1836,8 @@ return {{
             Command::SetBpm(0.0),
             Command::SetBpm(-3.0),
             Command::SetBpm(f32::NAN),
-            Command::SetStepsPerBeat(0.0),
+            Command::Regrid(0.0),
+            Command::Regrid(4.0),
             Command::SetBpm(132.0),
             Command::SetLoop(true),
         ] {
@@ -1781,13 +1875,13 @@ return {{
             STRINGS_FILE,
             &[
                 Command::SetBpm(97.25),
-                Command::SetStepsPerBeat(3.5),
+                Command::Regrid(3.0),
                 Command::SetLoop(false),
             ],
         );
         let engine = compile_in_engine(&text, &stubs);
         assert_eq!(engine.bpm, 97.25);
-        assert_eq!(engine.steps_per_beat, 3.5);
+        assert_eq!(engine.steps_per_beat, 3.0);
         assert!(!engine.looping);
     }
 
@@ -2362,5 +2456,137 @@ return {{
             })
             .collect();
         assert_eq!(volumes, [Some(0.6), Some(0.3), Some(0.05)]);
+    }
+
+    /// One track's steps from a step string, for regrid tests.
+    fn track_steps(text: &str) -> Vec<Step> {
+        text.split(',')
+            .map(|t| match t.trim() {
+                "-" => Step::Rest,
+                "&" => Step::Tie,
+                n => Step::Note {
+                    midi: crate::tools::pitch::hz_to_midi(
+                        crate::tools::pitch::parse_note(n).expect("a note"),
+                    )
+                    .round() as i32,
+                    volume: None,
+                },
+            })
+            .collect()
+    }
+
+    fn regridded(text: &str, from: f32, to: f32) -> (Vec<Step>, usize) {
+        regrid_steps(&track_steps(text), from, to)
+    }
+
+    #[test]
+    fn a_beat_on_every_beat_stays_on_the_beat_in_triplets() {
+        // Four beats of 16ths, a kick on each beat: in triplets the kicks
+        // fall every 3 rows and the track is still four beats long.
+        let (steps, lost) = regridded(
+            "C2, -, -, -, C2, -, -, -, C2, -, -, -, C2, -, -, -",
+            4.0,
+            3.0,
+        );
+        assert_eq!(steps, track_steps("C2, -, -, C2, -, -, C2, -, -, C2, -, -"));
+        assert_eq!(lost, 0);
+    }
+
+    #[test]
+    fn two_notes_landing_on_one_row_keep_the_nearer_and_count_the_other() {
+        // 16ths 0-3 of a beat land at 0, 0.75, 1.5 and 2.25 triplets: the
+        // last two both round to row 2, and 2.25 is the nearer.
+        let (steps, lost) = regridded("C4, D4, E4, F4", 4.0, 3.0);
+        assert_eq!(steps, track_steps("C4, D4, F4"));
+        assert_eq!(lost, 1);
+    }
+
+    #[test]
+    fn going_finer_keeps_every_note_and_how_long_it_lasts() {
+        // Triplets at 0, 1, 2 land at 0, 1.33 and 2.67 16ths: D4 lasted a
+        // triplet, so it holds over row 2 until E4.
+        let (steps, lost) = regridded("C4, D4, E4", 3.0, 4.0);
+        assert_eq!(steps, track_steps("C4, D4, &, E4"));
+        assert_eq!(lost, 0);
+    }
+
+    #[test]
+    fn a_held_note_holds_for_as_many_beats() {
+        // Held for a whole beat of 16ths: in 8ths, a beat is two rows, the
+        // note and one tie.
+        let (steps, _) = regridded("C4, &, &, &, D4, -, -, -", 4.0, 2.0);
+        assert_eq!(steps, track_steps("C4, &, D4, -"));
+    }
+
+    #[test]
+    fn ties_before_the_first_note_still_hold_the_loops_last_note() {
+        // C4 lasted an 8th, so in 16ths it holds one row more.
+        let (steps, _) = regridded("&, &, C4, -", 2.0, 4.0);
+        assert_eq!(steps, track_steps("&, &, &, &, C4, &, -, -"));
+    }
+
+    #[test]
+    fn notes_pushed_past_the_last_row_are_counted_lost() {
+        let mut text = vec!["-"; MAX_ROWS];
+        text[MAX_ROWS - 1] = "C4";
+        let (steps, lost) = regridded(&text.join(", "), 4.0, 8.0);
+        assert_eq!(steps.len(), MAX_ROWS);
+        assert_eq!(lost, 1);
+    }
+
+    #[test]
+    fn regridding_keeps_step_volumes_and_sets_steps_per_beat() {
+        let doc = apply(
+            Document::new(load(TOKENS_FILE).unwrap()),
+            Command::Regrid(4.0),
+        );
+        let p = doc.pattern();
+        assert_eq!(p.steps_per_beat, 4.0);
+        // drums was 6 rows at 2 a beat: 12 rows at 4, notes on even rows.
+        assert_eq!(p.tracks[0].steps.len(), 12);
+        assert_eq!(
+            p.tracks[0].steps[0],
+            Step::Note {
+                midi: 48,
+                volume: Some(0.8)
+            }
+        );
+        assert_eq!(
+            p.tracks[0].steps[8],
+            Step::Note {
+                midi: 51,
+                volume: Some(0.25)
+            }
+        );
+    }
+
+    #[test]
+    fn a_drag_regrids_from_where_it_started_as_one_undo() {
+        // 2 -> 3 -> 4 in one drag is 2 -> 4, with nothing lost on the way.
+        let drag = [
+            Command::Begin,
+            Command::Regrid(3.0),
+            Command::Regrid(4.0),
+            Command::End,
+        ];
+        assert_eq!(
+            edit(TOKENS_FILE, &drag),
+            edit(TOKENS_FILE, &[Command::Regrid(4.0)])
+        );
+        let mut undone = drag.to_vec();
+        undone.push(Command::Undo);
+        assert_eq!(edit(TOKENS_FILE, &undone), TOKENS_FILE);
+    }
+
+    #[test]
+    fn regridded_text_compiles_through_pattern_compile() {
+        let text = edit(TOKENS_FILE, &[Command::Regrid(3.0)]);
+        let engine = compile_in_engine(&text, &[("kit", "return { volume = 0.5 }")]);
+        assert_eq!(engine.steps_per_beat, 3.0);
+        let doc = load(&text).unwrap();
+        for track in &doc.tracks {
+            let compiled = engine.tracks.iter().find(|t| t.name == track.name).unwrap();
+            assert_eq!(compiled.steps, track.engine_steps(), "{}", track.name);
+        }
     }
 }

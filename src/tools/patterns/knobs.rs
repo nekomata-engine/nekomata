@@ -18,7 +18,8 @@ pub(super) enum Knob {
     /// `opts.bpm`.
     Bpm,
     /// `opts.steps_per_beat`: a whole number of grid rows a beat, 1 or more
-    /// (the engine takes fractions; the editor never writes one).
+    /// (the engine takes fractions; the editor never writes one). Changing
+    /// it moves the notes onto the new grid, keeping the tempo.
     StepsPerBeat,
     /// Rows the cursor moves down after a write (0 writes in place).
     EditStep,

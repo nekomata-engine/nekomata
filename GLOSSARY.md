@@ -250,8 +250,12 @@ details, no specs.
   plays each track's **patch file** as last saved by the **patch
   editor**.
   _Avoid_: tracker, sequencer.
+- **Cursor part** — in the **pattern editor**, the part of a grid cell
+  the cursor is on: a track's note or its **step volume**. Left/Right step
+  through them; digits typed on the volume part write the step volume.
 - **Edit step** — in the **pattern editor**, how many **steps** the
-  cursor moves down after a note, rest or tie is entered. Adjustable;
+  cursor moves down after a note, rest, tie or typed **step volume** is
+  entered. Adjustable;
   `0` keeps the cursor in place.
 - **Pattern file** — a **module** under the **project**'s `patterns/`
   folder holding one **pattern**'s data, named after the file. Owned by

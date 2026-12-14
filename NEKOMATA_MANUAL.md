@@ -2279,8 +2279,11 @@ Files:
 
 Moving and playing:
 
-- **Arrows** or a click move the cursor. **Shift+arrows**, Shift-click or a drag
-  select a block of steps. **Ctrl+A** selects the cursor's track, then every
+- **Arrows** or a click move the cursor. Each track has two cursor parts, the
+  note and the volume (`C-4 │ 80`): **Left** / **Right** step through them, from
+  a track's volume on to the next track's note, and a click picks the part
+  under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
+  steps. **Ctrl+A** selects the cursor's track, then every
   track.
 - The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
   take the same mouse input as the patch editor's.
@@ -2297,9 +2300,16 @@ Moving and playing:
 Editing: **Escape** or a click on the mode button switches between play mode
 and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 
-- A piano key writes its note at the cursor. **Backspace** writes a rest (over
-  a selection, fills it with rests), the backtick (`` ` ``) a tie. The cursor
-  then moves down by the edit step.
+- On the note part, a piano key writes its note at the cursor. **Backspace**
+  writes a rest (over a selection, fills it with rests), the backtick
+  (`` ` ``) a tie. The cursor then moves down by the edit step.
+- On the volume part, three digits type the step volume of the cursor's note or
+  tie: `0` `8` `0` writes 80 (0.8), and above 100 is 100. Until the third digit
+  the cell shows what's typed (`08_`); **Enter** writes it (`8` **Enter** is 8),
+  **Backspace** takes a digit back (never past the first, so it can't write a
+  rest) and **Escape** cancels. The cursor then moves
+  down by the edit step. A typed volume sets only the cursor's step, never the
+  selection, and a rest takes none. On the volume part no key plays the piano.
 - **Enter** inserts a step at the cursor and **Delete** deletes it.
 - **Ctrl+Left** / **Ctrl+Right** transpose the selection (or the cursor note)
   by a semitone, **Ctrl+Up** / **Ctrl+Down** by an octave.

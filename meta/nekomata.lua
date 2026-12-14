@@ -1387,6 +1387,67 @@ function util.circ_overlap(a, b) end
 ---@return boolean
 function util.circ_rect_overlap(c, r) end
 
+---A camera follow: moves a camera position toward a target through a
+---deadzone, with optional smoothing, kept inside level bounds. Keep it in
+---`State` and advance it in `_update`, not `_draw`: `_update` gets the
+---slow-mo-scaled `dt` and is skipped during hitstop and the pause menu,
+---so the camera slows and stops with the game. It holds only plain
+---fields, so it survives live reload; reassign any config field (say,
+---`bounds` on a room change) and the next `update` or `snap` uses it.
+---
+---`x, y` stay floats: pass them to `gfx.camera`, which rounds them to
+---whole pixels.
+---```lua
+---function _init()
+---  State = { cam = util.camera_follow{ deadzone_w = 32, deadzone_h = 24,
+---    half_life = 0.1, bounds = { x = 0, y = 0, w = 640, h = 480 } } }
+---  State.cam:snap(player.x, player.y)
+---end
+---function _update(dt) State.cam:update(player.x, player.y, dt) end
+---function _draw() gfx.camera(State.cam.x, State.cam.y) ... end
+---```
+---@class Nekomata.CameraFollow
+---@field x number  world x at the screen's left edge (a float)
+---@field y number  world y at the screen's top edge (a float)
+---@field deadzone_w number  width of the deadzone centred on the screen, in pixels
+---@field deadzone_h number  height of the deadzone centred on the screen, in pixels
+---@field half_life number?  seconds to close half the gap to the goal; 0 or nil snaps
+---@field bounds Nekomata.Rect?  level rect in world pixels; nil means unbounded
+---@field w number  screen width in pixels
+---@field h number  screen height in pixels
+local CameraFollow = {}
+
+---@class Nekomata.CameraFollowOpts
+---@field deadzone_w? number  default 0: always centre on the target
+---@field deadzone_h? number  default 0
+---@field half_life? number  seconds; default nil: no smoothing
+---@field bounds? Nekomata.Rect  level rect in world pixels; an axis where the level is smaller than the screen stays centred
+---@field w? number  screen width, default `neko.GAME_W` at construction
+---@field h? number  screen height, default `neko.GAME_H` at construction
+
+---Returns a camera follow at `0, 0`; call `snap` to start on the
+---player. Raises an error naming the field when an option has the wrong
+---type.
+---@param opts? Nekomata.CameraFollowOpts
+---@return Nekomata.CameraFollow
+function util.camera_follow(opts) end
+
+---Moves toward the world point `tx, ty` over `dt` seconds. Holds still
+---while the target is inside the deadzone; otherwise heads for the
+---nearest position that puts it back inside, closing half the gap every
+---`half_life` seconds (the same however `dt` is sliced), then clamps to
+---`bounds`. Advance in `_update`, with its `dt`.
+---@param tx number  target world x to keep on screen
+---@param ty number  target world y to keep on screen
+---@param dt number  seconds
+function CameraFollow:update(tx, ty, dt) end
+
+---Centres on the world point `tx, ty` at once, ignoring the deadzone and
+---smoothing but still clamped to `bounds`. For spawns and teleports.
+---@param tx number
+---@param ty number
+function CameraFollow:snap(tx, ty) end
+
 ---MIDI note number to frequency in Hz, 12-tone equal temperament with
 ---A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps
 ---to 0. The pitch math behind `pattern` step strings, exposed for hand-

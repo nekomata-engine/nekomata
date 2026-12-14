@@ -398,6 +398,13 @@ util.rect_overlap(a, b)
 util.circ_overlap(a, b)
 util.circ_rect_overlap(c, r)
 
+-- Util -- camera follow
+
+cf = util.camera_follow{deadzone_w=, deadzone_h=, half_life=, bounds=, w=, h=}
+cf:update(tx, ty, dt)   -- follow the target; advance in _update
+cf:snap(tx, ty)         -- centre on the target at once, still clamped
+gfx.camera(cf.x, cf.y)  -- in _draw
+
 -- Animation
 
 anim.frame(a, t)        -- sprite index showing at t seconds
@@ -869,7 +876,7 @@ the origin for the HUD:
 ```lua
 function _draw()
   gfx.clear(gfx.COLOR_BLACK)
-  gfx.camera(State.cam_x, State.cam_y)
+  gfx.camera(State.cam.x, State.cam.y)
   draw_world()
   gfx.camera() -- HUD from here on
   gfx.text("score " .. State.score, 2, 2, gfx.COLOR_WHITE)
@@ -891,9 +898,13 @@ end
   the cursor. `effect.screen_shake` still shakes on top.
 - Position only: no zoom or rotation.
 
+To follow a player, keep a `util.camera_follow` in `State` (see
+"Camera follow" under `util`), advance it in `_update`, and pass its `x, y` to
+`gfx.camera`.
+
 [`examples/scrolling`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scrolling)
-tracks a player across a level wider than the screen, clamps the Camera to the
-level, draws a HUD, and picks world objects with the mouse.
+follows a player across a level wider than the screen with a camera follow,
+draws a HUD, and picks world objects with the mouse.
 
 #### Custom palettes (`palette.png`)
 
@@ -1506,6 +1517,54 @@ instead of a confusing nil-arithmetic explosion deep inside the helper.
 - `util.rect_overlap(a, b)` — AABB overlap. Edge-adjacent rects don't overlap.
 - `util.circ_overlap(a, b)` — circle-vs-circle. Tangent circles don't overlap.
 - `util.circ_rect_overlap(c, r)` — circle-vs-rect via closest-point method.
+
+**Camera follow:**
+
+`util.camera_follow{...}` returns a **Camera follow**: a plain table that moves
+a camera position toward a target, for passing to `gfx.camera`. Keep it in
+`State`, so it survives live reload, and advance it in `_update`, whose `dt`
+slows with `effect.slow_mo` and stops during hitstop and the pause menu:
+
+```lua
+function _init()
+  State = { player = { x = 40, y = 40 } }
+  State.cam = util.camera_follow{
+    deadzone_w = 48, deadzone_h = 32, -- pixels the player moves freely in
+    half_life = 0.15,                 -- seconds to close half the gap
+    bounds = { x = 0, y = 0, w = LEVEL_W, h = LEVEL_H },
+  }
+  State.cam:snap(State.player.x, State.player.y) -- start on the player
+end
+
+function _update(dt)
+  -- ... move the player ...
+  State.cam:update(State.player.x, State.player.y, dt)
+end
+
+function _draw()
+  gfx.camera(State.cam.x, State.cam.y)
+  -- ... world, then gfx.camera() and the HUD ...
+end
+```
+
+- Every option is optional. `deadzone_w, deadzone_h` default to `0` (always
+  centre on the target); `half_life` of `0` or `nil` means no smoothing;
+  without `bounds` the view goes anywhere; `w, h` default to `neko.GAME_W,
+  neko.GAME_H`.
+- `cf:update(tx, ty, dt)` holds still while the target is inside a
+  `deadzone_w × deadzone_h` deadzone centred on the screen, otherwise heads for the nearest position
+  that puts it back inside. With `half_life`, it closes half the gap every
+  `half_life` seconds, the same at any frame rate. The result is clamped to
+  `bounds`.
+- `cf:snap(tx, ty)` centres on the target at once, ignoring the deadzone and
+  smoothing but not the bounds. Use it on spawn and teleport.
+- On an axis where the level is smaller than the screen, the level is centred
+  on screen and the view doesn't move on that axis.
+- `cf.x, cf.y` stay floats; `gfx.camera` rounds them to whole pixels. The
+  options are plain fields too: assign `cf.bounds` on a room change and the
+  next `update` or `snap` uses it.
+- A bad option or argument raises an error at your call site, such as
+  `util.camera_follow: half_life must be a number, got string`.
 
 ### `anim`
 

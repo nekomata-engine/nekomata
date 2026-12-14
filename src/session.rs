@@ -5499,8 +5499,9 @@ mod tests {
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
-    /// The scrolling example centres its Camera on the player and keeps
-    /// it inside the level, so the view never shows past an edge.
+    /// The scrolling example starts its camera follow centred on the
+    /// player, and the follow settles inside the level, so the view never
+    /// shows past an edge.
     #[test]
     fn the_scrolling_example_keeps_its_camera_inside_the_level() {
         let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
@@ -5512,21 +5513,25 @@ mod tests {
             .lua
             .load(
                 "local out = {}
+                 local function record()
+                   out[#out + 1] = util.round(State.cam.x)
+                   out[#out + 1] = util.round(State.cam.y)
+                 end
+                 -- Teleports the player and lets the camera settle.
                  local function at(x, y)
                    State.player.x, State.player.y = x, y
-                   _update(1 / 60)
-                   out[#out + 1] = State.cam_x
-                   out[#out + 1] = State.cam_y
+                   for _ = 1, 600 do _update(1 / 60) end
+                   record()
                  end
-                 at(480, 288)
+                 record()
                  at(5, 5)
-                 at(955, 570)
+                 at(950, 566)
                  return out",
             )
             .eval()
             .unwrap();
-        // 320x180 view on a 960x576 level.
-        assert_eq!(cams, vec![320.0, 198.0, 0.0, 0.0, 640.0, 396.0]);
+        // 320x180 view on a 960x576 level, the 8 px player at its centre.
+        assert_eq!(cams, vec![324.0, 202.0, 0.0, 0.0, 640.0, 396.0]);
     }
 
     /// The band example loads its pattern and patch files and plays the
@@ -6215,6 +6220,30 @@ mod tests {
             assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 2);
             dev.update();
             assert_eq!(dev.eval::<i32>("return State.anim:spr()"), 1);
+        }
+
+        #[test]
+        fn a_camera_follow_in_state_keeps_following_across_a_reload() {
+            let main = r#"
+                function _init()
+                  State = { cam = util.camera_follow{ w = 100, h = 100 }, px = 50 }
+                  State.cam:snap(State.px, 50)
+                end
+                function _update()
+                  State.px = State.px + 10
+                  State.cam:update(State.px, 50, 1 / 60)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            dev.update();
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 10.0);
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 10.0);
+            dev.update();
+            assert_eq!(dev.eval::<f64>("return State.cam.x"), 20.0);
         }
 
         #[test]

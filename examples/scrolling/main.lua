@@ -4,6 +4,11 @@
 --   mouse          : hover a gem to highlight it, click to collect it
 --   BTN1 (J / A)   : screen shake, which still works on top of the Camera
 --
+-- A `util.camera_follow` kept in `State` tracks the player: it holds
+-- still while the player walks inside a deadzone in the middle of the
+-- screen, eases after them, and never shows past the level's edges. It
+-- advances in `_update`, so it slows and stops with the game.
+--
 -- `gfx.camera(x, y)` at the top of `_draw` shifts every draw call after it,
 -- so the world is drawn in world coordinates. `gfx.camera()` puts the
 -- Camera back at the origin for the HUD. The mouse stays in screen
@@ -34,27 +39,27 @@ function _init()
       }
     end
   end
+  local player = { x = LEVEL_W / 2, y = LEVEL_H / 2 }
+  local cam = util.camera_follow{
+    deadzone_w = 48,
+    deadzone_h = 32,
+    half_life = 0.15,
+    bounds = { x = 0, y = 0, w = LEVEL_W, h = LEVEL_H },
+  }
+  -- Start on the player instead of sweeping in from the origin.
+  cam:snap(player.x + PLAYER_SIZE / 2, player.y + PLAYER_SIZE / 2)
   State = {
-    player = { x = LEVEL_W / 2, y = LEVEL_H / 2 },
-    cam_x = 0,
-    cam_y = 0,
+    player = player,
+    cam = cam,
     gems = gems,
     taken = 0,
   }
 end
 
--- The Camera position that centres the player, kept inside the level so
--- the view never shows past its edges.
-local function camera_for(player)
-  local x = util.clamp(player.x - neko.GAME_W / 2, 0, LEVEL_W - neko.GAME_W)
-  local y = util.clamp(player.y - neko.GAME_H / 2, 0, LEVEL_H - neko.GAME_H)
-  return x, y
-end
-
 -- The gem under the screen point (mx, my), or nil. The world point is the
 -- screen point plus the Camera position.
 local function gem_under(mx, my)
-  local wx, wy = mx + State.cam_x, my + State.cam_y
+  local wx, wy = mx + State.cam.x, my + State.cam.y
   for _, gem in ipairs(State.gems) do
     if not gem.taken
         and util.point_in_rect(
@@ -75,7 +80,7 @@ function _update(dt)
   if input.held(input.DOWN) then dy = dy + 1 end
   p.x = util.clamp(p.x + dx * SPEED * dt, 0, LEVEL_W - PLAYER_SIZE)
   p.y = util.clamp(p.y + dy * SPEED * dt, 0, LEVEL_H - PLAYER_SIZE)
-  State.cam_x, State.cam_y = camera_for(p)
+  State.cam:update(p.x + PLAYER_SIZE / 2, p.y + PLAYER_SIZE / 2, dt)
 
   if input.mouse_pressed(input.MOUSE_LEFT) then
     local gem = gem_under(input.mouse())
@@ -116,13 +121,13 @@ end
 function _draw(_dt)
   gfx.clear(gfx.COLOR_BLACK)
 
-  gfx.camera(State.cam_x, State.cam_y)
+  gfx.camera(State.cam.x, State.cam.y)
   draw_world()
 
   -- The HUD, back at the origin: it stays put while the world scrolls.
   gfx.camera()
   gfx.rect_fill(0, 0, neko.GAME_W, 14, gfx.COLOR_BLACK)
   gfx.text(string.format("gems %d/%d", State.taken, #State.gems), 2, 0, gfx.COLOR_WHITE)
-  local cam = string.format("camera %d,%d", math.floor(State.cam_x), math.floor(State.cam_y))
+  local cam = string.format("camera %d,%d", util.round(State.cam.x), util.round(State.cam.y))
   gfx.text(cam, neko.GAME_W - neko.measure_text(cam) - 2, 0, gfx.COLOR_LIGHT_GRAY)
 end

@@ -14,27 +14,31 @@
 local util = {}
 
 -- Helpers that take tables call this with the expected field list.
--- Errors at level 3 so the reported source line is the user's call
--- site (level 1 = inside this helper, level 2 = inside the util
--- function that called it, level 3 = the user).
-local function assert_shape(value, fields, fn_name, arg_idx)
+-- `arg` is the argument's index, or a name such as "bounds" for a
+-- table held in a field. Errors at `level` (default 3) so the reported
+-- source line is the user's call site (level 1 = inside this helper,
+-- level 2 = inside the util function that called it, level 3 = the
+-- user).
+local function assert_shape(value, fields, fn_name, arg, level)
+  level = level or 3
+  local what = type(arg) == "number" and ("arg " .. arg) or arg
   if type(value) ~= "table" then
     error(
       string.format(
-        "util.%s: arg %d must be a table, got %s",
-        fn_name, arg_idx, type(value)
+        "util.%s: %s must be a table, got %s",
+        fn_name, what, type(value)
       ),
-      3
+      level
     )
   end
   for _, f in ipairs(fields) do
     if type(value[f]) ~= "number" then
       error(
         string.format(
-          "util.%s: arg %d table missing or non-numeric field '%s'",
-          fn_name, arg_idx, f
+          "util.%s: %s table missing or non-numeric field '%s'",
+          fn_name, what, f
         ),
-        3
+        level
       )
     end
   end
@@ -262,6 +266,117 @@ function util.ease.expo_in_out(t)
     return 0.5 * 2 ^ (20 * t - 10)
   end
   return 1 - 0.5 * 2 ^ (-20 * t + 10)
+end
+
+-- Camera follow: a game-owned table that moves a camera position
+-- toward a target. Shaped like `anim.player` (ADR 0015): a metatable
+-- class holding only plain fields, kept in `State` and advanced in
+-- `_update` with the game's `dt`, so it survives live reload and slows
+-- with slow-mo. `x, y` is the world position at the screen's top-left,
+-- a float handed straight to `gfx.camera`, which snaps it to whole
+-- pixels.
+local Follow = {}
+Follow.__index = Follow
+
+-- The position on one axis that keeps `t` inside a deadzone of size
+-- `dz` centred on a screen of size `size` at `pos`.
+local function deadzone_goal(pos, t, dz, size)
+  local centre = pos + size / 2
+  local half = dz / 2
+  if t < centre - half then return t + half - size / 2 end
+  if t > centre + half then return t - half - size / 2 end
+  return pos
+end
+
+-- Clamps `pos` on one axis so a screen of size `size` stays inside the
+-- level span [lo, lo + len). A level smaller than the screen is centred.
+local function clamp_axis(pos, size, lo, len)
+  if len < size then return lo - (size - len) / 2 end
+  return util.clamp(pos, lo, lo + len - size)
+end
+
+-- `x, y` clamped to `self.bounds`, if it has any.
+local function clamp_to_bounds(self, x, y)
+  local b = self.bounds
+  if b == nil then return x, y end
+  return clamp_axis(x, self.w, b.x, b.w), clamp_axis(y, self.h, b.y, b.h)
+end
+
+-- Raises at the game's calling line (level 3: this helper, the util
+-- function, the game) unless `v` is a number, or nil when `optional`.
+local function check_number(v, name, fn_name, optional)
+  if type(v) == "number" or (optional and v == nil) then return end
+  error(string.format("util.%s: %s must be a number, got %s", fn_name, name, type(v)), 3)
+end
+
+-- Checks the reassignable config fields, which the game may have
+-- changed since the last call. Raises at the game's calling line.
+local function check_config(self, fn_name)
+  check_number(self.deadzone_w, "deadzone_w", fn_name)
+  check_number(self.deadzone_h, "deadzone_h", fn_name)
+  check_number(self.half_life, "half_life", fn_name, true)
+  check_number(self.w, "w", fn_name)
+  check_number(self.h, "h", fn_name)
+  if self.bounds ~= nil then
+    assert_shape(self.bounds, { "x", "y", "w", "h" }, fn_name, "bounds", 4)
+  end
+end
+
+--- Moves toward target `tx, ty` (the world point to centre on) by `dt`
+--- seconds: holds while it's inside the deadzone, eases toward it
+--- with `half_life`, then clamps to `bounds`.
+function Follow:update(tx, ty, dt)
+  check_number(tx, "tx", "camera_follow:update")
+  check_number(ty, "ty", "camera_follow:update")
+  check_number(dt, "dt", "camera_follow:update")
+  check_config(self, "camera_follow:update")
+  local gx = deadzone_goal(self.x, tx, self.deadzone_w, self.w)
+  local gy = deadzone_goal(self.y, ty, self.deadzone_h, self.h)
+  -- Clamping the goal (not only the result) keeps smoothing near an
+  -- edge as `dt`-independent as anywhere else.
+  gx, gy = clamp_to_bounds(self, gx, gy)
+  local hl = self.half_life
+  if hl ~= nil and hl > 0 then
+    -- Exponential decay: the gap halves every `half_life` seconds,
+    -- so the result doesn't depend on how `dt` is sliced.
+    local k = 1 - 2 ^ (-dt / hl)
+    gx = self.x + (gx - self.x) * k
+    gy = self.y + (gy - self.y) * k
+  end
+  self.x, self.y = clamp_to_bounds(self, gx, gy)
+end
+
+--- Centres on target `tx, ty` at once, ignoring the deadzone and
+--- smoothing, still clamped to `bounds`. For spawns and teleports.
+function Follow:snap(tx, ty)
+  check_number(tx, "tx", "camera_follow:snap")
+  check_number(ty, "ty", "camera_follow:snap")
+  check_config(self, "camera_follow:snap")
+  self.x, self.y = clamp_to_bounds(self, tx - self.w / 2, ty - self.h / 2)
+end
+
+--- Returns a camera follow. Every field of `opts` is optional:
+--- `deadzone_w, deadzone_h` (default 0: always centre on the target),
+--- `half_life` in seconds (0 or nil: no smoothing), `bounds` as a
+--- `{x, y, w, h}` level rect in world pixels (nil: unbounded), and the
+--- screen size `w, h` (default `neko.GAME_W, neko.GAME_H`).
+function util.camera_follow(opts)
+  if opts == nil then opts = {} end
+  if type(opts) ~= "table" then
+    error("util.camera_follow: arg 1 must be a table, got " .. type(opts), 2)
+  end
+  local cf = setmetatable({
+    x = 0,
+    y = 0,
+    deadzone_w = opts.deadzone_w or 0,
+    deadzone_h = opts.deadzone_h or 0,
+    half_life = opts.half_life,
+    bounds = opts.bounds,
+    w = opts.w or neko.GAME_W,
+    h = opts.h or neko.GAME_H,
+  }, Follow)
+  check_config(cf, "camera_follow")
+  return cf
 end
 
 -- MIDI note to frequency (Hz). A4 = 440 Hz, 12-tone equal temperament.

@@ -208,8 +208,8 @@ finish() {
 # published) and skips itself if so.
 #
 # `main` only takes pull requests, so nothing is pushed to it directly: the
-# release commits go out on `release/vX.Y.Z` with the tag, and the next -dev
-# bump goes out on its own branch. Both become PRs.
+# release commit, its tag and the next -dev bump on top go out together on
+# `release/vX.Y.Z`, one PR merged with a merge commit.
 
 REPO="nekomata-engine/nekomata"
 
@@ -246,6 +246,19 @@ run() {
   fi
 }
 
+# stop_wizard WHY: stop with a reason. Finished stages skip themselves, so a
+# re-run carries on from here.
+stop_wizard() {
+  warn "stopped: $1."
+  warn "re-run to carry on from here: scripts/release_wizard.sh $VERSION"
+  exit 1
+}
+
+# confirm_or_stop "question" WHY: a y/N gate that says why it stopped on no.
+confirm_or_stop() {
+  confirm "$1" || stop_wizard "$2"
+}
+
 # need TOOL "why": abort early if a required tool is missing.
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -280,39 +293,75 @@ tag_exists_remote() { git ls-remote --exit-code --tags origin "refs/tags/$TAG" >
 # tag_commit: the commit the local $TAG points at; empty if there's no such tag.
 tag_commit() { git rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null || true; }
 
-# make_tag: an annotated $TAG on HEAD, the release commit, with this version's
-# changelog section as its message.
+# make_tag COMMIT: an annotated $TAG on the release commit, with this
+# version's changelog section (as committed there) as its message.
 make_tag() {
-  changelog_section > "$NOTES_FILE"
+  git show "$1:CHANGELOG.md" > "$NOTES_FILE.changelog"
+  awk -v h="## [$VERSION]" 'index($0, h) == 1 { f = 1; next } /^## \[/ { f = 0 } f' \
+    "$NOTES_FILE.changelog" > "$NOTES_FILE"
   { printf '%s\n\n' "$TAG"; cat "$NOTES_FILE"; } > "$NOTES_FILE.tag"
-  run git tag -a "$TAG" --cleanup=verbatim -F "$NOTES_FILE.tag"
-  rm -f "$NOTES_FILE.tag"
+  run git tag -a "$TAG" --cleanup=verbatim -F "$NOTES_FILE.tag" "$1"
+  rm -f "$NOTES_FILE.tag" "$NOTES_FILE.changelog"
 }
 
-# open_issue_refs: the still-open issues that the commits and merged PRs since
-# the previous release refer to, one "NUMBER<tab>KIND<tab>TITLE" line each.
-# KIND is "fixes" when a closing keyword (fixes/closes/resolves #N) points at
-# it and "refs" otherwise. A plain mention doesn't mean the release resolves
-# the issue, so these are suggestions for the human, never closed unasked.
+# release_commit: the local "chore(release): $TAG" commit not yet on
+# origin/main; empty if there's none.
+release_commit() {
+  git log --format='%H%x09%s' origin/main..HEAD 2>/dev/null |
+    awk -F'\t' -v s="chore(release): $TAG" '$2 == s { print $1; exit }'
+}
+
+# bump_on_release: HEAD is the -dev bump made right on top of the release commit.
+bump_on_release() {
+  local rc; rc=$(tag_commit)
+  [[ -n "$rc" && "$(git rev-parse -q --verify HEAD^ 2>/dev/null)" == "$rc" ]] &&
+    [[ "$(git log -1 --format=%s)" == "chore: start "*-dev ]]
+}
+
+# RELEASE_FILES: what stage 9 edits before the release commit.
+RELEASE_FILES=(Cargo.toml Cargo.lock NEKOMATA_MANUAL.md CHANGELOG.md)
+
+# leftover_release_edits: the working tree holds only stage 9's uncommitted
+# edits for this version, from a run that stopped before the release commit.
+leftover_release_edits() {
+  local f changed
+  changed=$(git status --porcelain | cut -c4-)
+  [[ -n "$changed" && "$(cargo_version)" == "$VERSION" ]] || return 1
+  while read -r f; do
+    [[ " ${RELEASE_FILES[*]} " == *" $f "* ]] || return 1
+  done <<<"$changed"
+}
+
+# open_issue_refs: the still-open issues that a closing keyword (fixes,
+# closes, resolves #N) points at in the commits or merged PRs since the
+# previous release, one "NUMBER<tab>TITLE" line each. A merged PR's own
+# keywords close its issues already; these are the ones it missed, such as a
+# keyword in a commit that reached main through another branch. Two API calls,
+# however big the release.
 open_issue_refs() {
-  local prev range text prs pr nums n kind title
+  local prev range text prs nums n title
+  local -A open_titles=()
   prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null) || return 0
   range="$prev..$TAG"
-  prs=$(git log --merges --format=%s "$range" | grep -oE 'pull request #[0-9]+' | grep -oE '[0-9]+' || true)
   text=$(git log --format=%B "$range")
-  for pr in $prs; do
-    text+=$'\n'$(gh pr view "$pr" --repo "$REPO" --json title,body --jq '.title + "\n" + .body' 2>/dev/null || true)
-  done
-  nums=$(grep -oE '#[0-9]+' <<<"$text" | tr -d '#' | sort -un || true)
+  prs=$(git log --merges --format=%s "$range" | grep -oE 'pull request #[0-9]+' |
+    grep -oE '[0-9]+' | paste -sd, - || true)
+  if [[ -n "$prs" ]]; then
+    text+=$'\n'$(gh pr list --repo "$REPO" --state merged --limit 500 --json number,title,body \
+      --jq ".[] | select(.number as \$n | [$prs] | index(\$n)) | .title + \"\\n\" + .body" \
+      2>/dev/null || true)
+  fi
+  nums=$(grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?):? #[0-9]+' <<<"$text" |
+    grep -oE '[0-9]+$' | sort -un || true)
+  [[ -n "$nums" ]] || return 0
+  while IFS=$'\t' read -r n title; do
+    [[ -n "$n" ]] && open_titles[$n]="$title"
+  done < <(gh issue list --repo "$REPO" --state open --limit 1000 --json number,title \
+    --jq '.[] | "\(.number)\t\(.title)"' 2>/dev/null || true)
   for n in $nums; do
-    # The issues endpoint also returns PRs; keep open issues only.
-    title=$(gh api "repos/$REPO/issues/$n" \
-      --jq 'select(.pull_request == null and .state == "open") | .title' 2>/dev/null) || continue
-    [[ -n "$title" ]] || continue
-    kind=refs
-    if grep -qiE "(close[sd]?|fix(e[sd])?|resolve[sd]?):? #$n([^0-9]|$)" <<<"$text"; then kind=fixes; fi
-    printf '%s\t%s\t%s\n' "$n" "$kind" "$title"
+    [[ -n "${open_titles[$n]:-}" ]] && printf '%s\t%s\n' "$n" "${open_titles[$n]}"
   done
+  return 0
 }
 
 # pr_state BRANCH: OPEN, MERGED or CLOSED for the newest PR from BRANCH; empty
@@ -337,67 +386,17 @@ release_state() {
 # Archive names the release workflow (.github/workflows/release.yml) uploads.
 expected_assets() {
   local a
-  for a in linux-x86_64.tar.gz linux-aarch64.tar.gz macos.tar.gz macos-aarch64.tar.gz windows-x86_64.zip wasm.tar.gz; do
+  for a in linux-x86_64.tar.gz linux-aarch64.tar.gz macos.tar.gz macos-aarch64.tar.gz \
+    windows-x86_64.zip linux-x86_64-luajit.tar.gz windows-x86_64-luajit.zip \
+    wasm.tar.gz android.tar.gz; do
     echo "nekomata-$VERSION-$a"
     echo "nekomata-$VERSION-$a.sha256"
   done
 }
 
-# platforms_run: "ID STATUS CONCLUSION" of the newest platforms.yml run on
-# origin/main's commit; empty if there's none.
-platforms_run() {
-  gh run list --repo "$REPO" --workflow platforms.yml --commit "$(git rev-parse origin/main)" \
-    --limit 1 --json databaseId,status,conclusion \
-    --jq '.[0] | select(.) | "\(.databaseId) \(.status) \(.conclusion)"' 2>/dev/null || true
-}
-
-# start_platforms: dispatch platforms.yml on main, unless a run on origin/main's
-# commit is already going or has passed.
-start_platforms() {
-  local id status conclusion
-  read -r id status conclusion <<<"$(platforms_run)"
-  if [[ -n "$id" && ( "$status" != "completed" || "$conclusion" == "success" ) ]]; then
-    note "platforms run $id on this commit: $status${conclusion:+ ($conclusion)}."
-    return
-  fi
-  run gh workflow run platforms.yml --repo "$REPO" --ref main
-}
-
-# wait_platforms: wait for the platforms.yml run on origin/main's commit. On a
-# failure, stop unless the human chooses to carry on.
-wait_platforms() {
-  local id="" status conclusion tries
-  for tries in 1 2 3 4 5 6 7 8 9 10 11 12; do
-    read -r id status conclusion <<<"$(platforms_run)"
-    [[ -n "$id" ]] && break
-    (( tries == 1 )) && start_platforms
-    sleep 5
-  done
-  if [[ -z "$id" ]]; then
-    warn "no platforms.yml run showed up for origin/main."
-    confirm "Carry on without the macOS, Windows and Linux arm64 checks?" || exit 1
-    SKIPPED+=("platforms.yml on main")
-    return
-  fi
-  if [[ "$conclusion" == "success" ]]; then note "platforms run $id passed."; return; fi
-  say "Waiting for platforms run $id (macOS, Windows, Linux arm64):"
-  note "https://github.com/$REPO/actions/runs/$id"
-  check_fresh
-  if gh run watch "$id" --repo "$REPO" --exit-status --interval 30; then
-    note "platforms run $id passed."
-    return
-  fi
-  warn "platforms run $id didn't pass."
-  note "A job GitHub couldn't place on a runner shows as cancelled: re-run it with"
-  note "  gh run rerun $id --repo $REPO --failed"
-  note "then re-run this wizard. A real failure needs a fix on main first."
-  confirm "Carry on anyway?" || exit 1
-  SKIPPED+=("platforms run $id didn't pass")
-}
-
 run_wizard() {
 
-TOTAL_STAGES=15
+TOTAL_STAGES=14
 
 VERSION="${1:-}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
@@ -426,10 +425,20 @@ have butler || note "butler not found: the itch.io stages will be skipped"
 
 branch=$(git rev-parse --abbrev-ref HEAD)
 if [[ "$branch" != "main" ]]; then warn "you're on '$branch'; switch to main first"; exit 1; fi
-if [[ -n "$(git status --porcelain)" ]]; then
+# Stages 2-8 only check and regenerate: once a run has reached stage 9 (its
+# edits are here, or the release commit is made), a re-run goes straight there.
+RESUME_AT_COMMIT=""
+if leftover_release_edits; then
+  warn "a previous run stopped in stage 9 before the release commit; its edits are here:"
+  git status --short
+  note "Stage 9 makes them again from scratch."
+  confirm_or_stop "Discard them and go straight to stage 9?" "the working tree has stage 9's uncommitted edits"
+  run git checkout -- "${RELEASE_FILES[@]}"
+  RESUME_AT_COMMIT=1
+elif [[ -n "$(git status --porcelain)" ]]; then
   warn "the working tree has uncommitted changes:"
   git status --short
-  confirm "Carry on anyway? (they may end up in release commits)" || exit 1
+  confirm_or_stop "Carry on anyway? (they may end up in release commits)" "the working tree has uncommitted changes"
 fi
 run git fetch --tags origin main
 if ! git merge-base --is-ancestor origin/main HEAD; then
@@ -460,10 +469,11 @@ if [[ -n "$(tag_commit)" ]]; then
 fi
 # Stopped between the release commit and its tag: tag it now, or 'just ok'
 # fails the drift check on a changelog section that has no tag yet.
-if [[ "$(git log -1 --format=%s)" == "chore(release): $TAG" && -z "$(tag_commit)" ]]; then
-  note "HEAD is the release commit but $TAG is missing: tagging it now."
-  make_tag
+if [[ -n "$(release_commit)" && -z "$(tag_commit)" ]]; then
+  note "the release commit is made but $TAG is missing: tagging it now."
+  make_tag "$(release_commit)"
 fi
+if [[ -n "$(release_commit)" ]]; then RESUME_AT_COMMIT=1; fi
 say "Releasing ${BOLD}$TAG${RESET} (Cargo.toml currently says $(cargo_version))."
 pause
 
@@ -474,13 +484,17 @@ if tag_exists_remote; then
   pause
 else
 
+if [[ -n "$RESUME_AT_COMMIT" ]]; then
+  _STAGE_INDEX=8
+  note "Stages 2-8 were done by an earlier run: going straight to stage 9."
+  pause
+else
+
 # ── 2 ─────────────────────────────────────────────────────────────────────
 stage "Gate: just ok"
 say "Changelog drift, fmt, clippy and the test suite (DEVELOPING.md step 1)."
-say "CI only checks Linux on each PR, so this also starts platforms.yml on main"
-say "for macOS, Windows and Linux arm64. It runs while you do the manual stages;"
-say "the release commit waits for it."
-start_platforms
+note "macOS, Windows and Linux arm64 are tested by the release workflow itself,"
+note "before it drafts the release."
 run just ok
 pause
 
@@ -545,7 +559,7 @@ open_url "https://github.com/$REPO/tree/main/docs/images"
 if ! confirm "Are all the images current?"; then
   warn "Re-record them (just example demoscene, the pause menu, just tools), commit,"
   warn "and re-run the wizard. Or carry on and fix them after the release."
-  confirm "Carry on without new screenshots?" || exit 1
+  confirm_or_stop "Carry on without new screenshots?" "the screenshots need re-recording first"
   SKIPPED+=("re-record docs/images/demo.gif, menu.png and tools.png")
 fi
 
@@ -572,12 +586,13 @@ else
 fi
 pause
 
+fi  # end of stages 2-8
+
 # ── 9 ─────────────────────────────────────────────────────────────────────
-stage "Release commit and $TAG"
-if [[ "$(git log -1 --format=%s)" == "chore(release): $TAG" ]]; then
-  note "HEAD is already the release commit: skipping."
+stage "Release commit, $TAG and the next -dev version"
+if [[ -n "$(release_commit)" ]]; then
+  note "The release commit is already made: skipping."
 else
-  wait_platforms
   say "Steps 8, 10 and 11: bump Cargo.toml, the manual's \"Latest release\" line"
   say "and generate the $TAG section of CHANGELOG.md."
   [[ "$(cargo_version)" == "$VERSION" ]] || set_cargo_version "$VERSION"
@@ -596,8 +611,9 @@ else
   if ! grep -q "Latest release: \*\*$TAG\*\*" NEKOMATA_MANUAL.md; then
     warn "NEKOMATA_MANUAL.md's \"Latest release\" line wasn't updated: edit it by hand before committing."
   fi
-  confirm "Commit these as 'chore(release): $TAG'?" || exit 1
-  run git add Cargo.toml Cargo.lock NEKOMATA_MANUAL.md CHANGELOG.md
+  note "Answer y to commit; anything else stops here, and a re-run comes back to this stage."
+  confirm_or_stop "Commit these as 'chore(release): $TAG'?" "nothing was committed; the edits are still in the working tree"
+  run git add "${RELEASE_FILES[@]}"
   run git commit -m "chore(release): $TAG"
 fi
 # Tag in the same stage as the commit: the drift check in 'just ok' fails on
@@ -606,7 +622,26 @@ if [[ -n "$(tag_commit)" ]]; then
   note "$TAG already exists locally: skipping."
 else
   say "An annotated tag on the release commit, with the changelog section as its message."
-  make_tag
+  make_tag "$(release_commit)"
+fi
+# The -dev bump rides on top of the release commit in the same PR, so main
+# never claims to be the published release and there's no second PR.
+if bump_on_release; then
+  note "The next -dev version is already committed: $(git log -1 --format=%s)."
+elif [[ "$(git rev-parse HEAD)" != "$(tag_commit)" ]]; then
+  warn "HEAD isn't $TAG's release commit, so the -dev bump can't go on top of it:"
+  git --no-pager log --oneline "$(tag_commit)"..HEAD
+  stop_wizard "unexpected commits after the release commit"
+else
+  IFS=. read -r major minor _ <<<"${VERSION%%-*}"
+  next_dev="$major.$((minor + 1)).0-dev"
+  say "Bump Cargo.toml to the next version with a -dev suffix, on top of the"
+  say "release commit, so main never claims to be the published release."
+  ask NEXT_DEV "Next dev version [$next_dev]:" || true
+  NEXT_DEV="${NEXT_DEV:-$next_dev}"
+  set_cargo_version "$NEXT_DEV"
+  run git add Cargo.toml Cargo.lock
+  run git commit -m "chore: start $NEXT_DEV"
 fi
 say "With the tag in place the drift check must pass:"
 run just changelog-check
@@ -616,17 +651,18 @@ fi  # end of the pre-tag stages
 
 # ── 10 ────────────────────────────────────────────────────────────────────
 stage "Push $TAG and open the release PR"
-say "main only takes pull requests, so the release commits go out on $RELEASE_BRANCH."
-say "$TAG goes out with them. The release workflow builds from the tag, so it"
-say "starts right away instead of waiting on the PR's CI."
-release_commit=$(tag_commit)
+say "main only takes pull requests, so the release commit and the -dev bump on top"
+say "go out on $RELEASE_BRANCH, with $TAG. The release workflow builds from the"
+say "tag, so it starts right away instead of waiting on the PR's CI."
+release_tip=$(tag_commit)
+bump_on_release && release_tip=$(git rev-parse HEAD)
 if tag_exists_remote; then
   note "$TAG is already on origin."
 else
-  git --no-pager log --oneline origin/main.."$release_commit"
+  git --no-pager log --oneline origin/main.."$release_tip"
   note "The pre-push hook runs 'just ok'."
-  confirm "Push $RELEASE_BRANCH and $TAG to origin?" || exit 1
-  run git push --atomic origin "$release_commit:refs/heads/$RELEASE_BRANCH" "$TAG"
+  confirm_or_stop "Push $RELEASE_BRANCH and $TAG to origin?" "nothing was pushed"
+  run git push --atomic origin "$release_tip:refs/heads/$RELEASE_BRANCH" "$TAG"
 fi
 release_pr=$(pr_state "$RELEASE_BRANCH")
 if [[ "$release_pr" == "MERGED" ]]; then
@@ -635,16 +671,17 @@ elif [[ "$release_pr" == "OPEN" ]]; then
   note "The release PR is open: $(gh pr view "$RELEASE_BRANCH" --repo "$REPO" --json url --jq .url)"
 else
   if ! git ls-remote --exit-code --heads origin "$RELEASE_BRANCH" >/dev/null 2>&1; then
-    run git push origin "$release_commit:refs/heads/$RELEASE_BRANCH"
+    run git push origin "$release_tip:refs/heads/$RELEASE_BRANCH"
   fi
   run gh pr create --repo "$REPO" --base main --head "$RELEASE_BRANCH" \
     --title "chore(release): $TAG" \
-    --body "Release commits for $TAG from \`scripts/release_wizard.sh\`. Merge with a merge commit, not squash or rebase: $TAG points at the release commit, which has to stay in main's history."
+    --body "The $TAG release commit and the next -dev version on top, from \`scripts/release_wizard.sh\`. Merge with a merge commit, not squash or rebase: $TAG points at the release commit, which has to stay in main's history."
 fi
 if [[ "$release_pr" != "MERGED" ]]; then
   warn "Merge the PR with \"Create a merge commit\" once CI passes, not squash or rebase:"
   warn "$TAG points at the release commit, which has to stay in main's history."
-  note "No need to wait for it: carry on with the release workflow meanwhile."
+  note "Merging it also moves main to the next -dev version. No need to wait for"
+  note "it: carry on with the release workflow meanwhile."
 fi
 pause
 
@@ -653,7 +690,8 @@ stage "Release workflow"
 if [[ "$(release_state)" != "none" ]]; then
   note "The $TAG release already exists: skipping the wait."
 else
-  say "Waiting for the release run for $TAG to appear..."
+  say "Waiting for the release run for $TAG to appear. Besides the builds, it runs"
+  say "the macOS, Windows and Linux arm64 checks; the draft needs all of them."
   run_id=""
   for _ in $(seq 1 24); do
     run_id=$(gh run list --repo "$REPO" --workflow release.yml --limit 20 \
@@ -668,9 +706,11 @@ else
   else
     open_url "https://github.com/$REPO/actions/runs/$run_id"
     if ! gh run watch "$run_id" --repo "$REPO" --exit-status; then
-      warn "the release run failed. Fix it, then re-run failed jobs from the run page"
-      warn "(or delete and re-push the tag), then re-run this wizard."
-      exit 1
+      warn "the release run failed. A job GitHub couldn't place on a runner shows as"
+      warn "cancelled: re-run it with 'gh run rerun $run_id --repo $REPO --failed'."
+      warn "A real failure needs a fix: delete the tag (git push origin :refs/tags/$TAG"
+      warn "and git tag -d $TAG), fix main, and release again."
+      stop_wizard "the release run didn't pass"
     fi
   fi
 fi
@@ -690,12 +730,12 @@ else
     printf '%s\n' "$missing" | sed 's/^/      /'
     exit 1
   fi
-  note "all 10 archives and .sha256 sidecars are attached."
+  note "all $(expected_assets | grep -vc '\.sha256$') archives and their .sha256 sidecars are attached."
   changelog_section > "$NOTES_FILE"
   run gh release edit "$TAG" --repo "$REPO" --title "$TAG" --notes-file "$NOTES_FILE"
   open_url "https://github.com/$REPO/releases"
   step "Review the draft's notes and assets on the Releases page."
-  confirm "Publish $TAG now?" || exit 1
+  confirm_or_stop "Publish $TAG now?" "$TAG is still a draft"
   run gh release edit "$TAG" --repo "$REPO" --draft=false --latest
 fi
 say "Checking that 'nekomata export' can fetch the templates..."
@@ -713,106 +753,45 @@ pause
 
 # ── 13 ────────────────────────────────────────────────────────────────────
 stage "itch.io"
-if have butler && have ruby; then
-  if confirm "Push the $TAG archives to itch.io (just push-itch $TAG)?"; then
-    run just push-itch "$TAG"
-  else
-    SKIPPED+=("just push-itch $TAG")
-  fi
+if ! have butler || ! have ruby; then
+  note "butler or ruby isn't installed: no itch.io push."
+elif confirm "Push the $TAG archives to itch.io (just push-itch $TAG)?"; then
+  run just push-itch "$TAG"
   if [[ -x examples/notetris/push.rb ]] && confirm "Push a new notetris build to itch.io?"; then
     run ./examples/notetris/push.rb
   fi
+  step "Write a devlog post on the itch.io page with the changelog section."
+  open_url "https://itch.io/dashboard"
+  pause "Devlog posted (or skipped)? Press Enter"
 else
-  warn "butler or ruby missing: push to itch.io later (just push-itch $TAG)."
-  SKIPPED+=("just push-itch $TAG")
+  note "No itch.io push this time."
 fi
-step "Write a devlog post on the itch.io page with the changelog section."
-open_url "https://itch.io/dashboard"
-pause "Devlog posted (or skipped)? Press Enter"
 
 # ── 14 ────────────────────────────────────────────────────────────────────
-stage "Back to development"
-IFS=. read -r major minor _ <<<"${VERSION%%-*}"
-next_dev="$major.$((minor + 1)).0-dev"
-say "Bump Cargo.toml to the next version with a -dev suffix, so main never"
-say "claims to be the published release. It goes to main as its own PR."
-if [[ "$(pr_state "$RELEASE_BRANCH")" != "MERGED" ]]; then
-  # The bump changes the version line the release PR also changes: cut it
-  # from main after the release PR is in, or the two PRs conflict.
-  warn "The release PR ($RELEASE_BRANCH) isn't merged yet, and the bump would"
-  warn "conflict with it. Merge it once CI passes, then re-run this wizard."
-  SKIPPED+=("bump main to $next_dev once the release PR is merged (re-run the wizard)")
-else
-  # Everything here reads origin/main, not local main: a stray local commit
-  # (like a -dev bump that never got pushed) must neither skip this stage nor
-  # ride along in the bump PR.
-  run git fetch origin main
-  # The bump branch is cut from origin/main, so switching to it swaps in
-  # origin/main's wizard. Stop now if that differs from the one running.
-  [[ "$(git show origin/main:scripts/release_wizard.sh | cksum)" == "$WIZARD_SUM" ]] ||
-    stale_stop "origin/main has a newer scripts/release_wizard.sh (pull main first)"
-  main_version=$(git show origin/main:Cargo.toml | version_of)
-  ahead=$(git rev-list --count origin/main..main)
-  if (( ahead )); then
-    warn "local main has $ahead commit(s) that aren't on origin/main; they stay out of the bump."
-  fi
-  if [[ "$main_version" == *-dev ]]; then
-    note "origin/main is already at $main_version: skipping."
-  elif git ls-remote --exit-code --heads origin "chore/start-$next_dev" >/dev/null 2>&1; then
-    note "chore/start-$next_dev is already on origin: skipping."
-  else
-    ask NEXT_DEV "Next dev version [$next_dev]:" || true
-    NEXT_DEV="${NEXT_DEV:-$next_dev}"
-    dev_branch="chore/start-$NEXT_DEV"
-    if git show-ref --verify --quiet "refs/heads/$dev_branch"; then
-      run git switch "$dev_branch"   # left by an earlier run that stopped before pushing
-    else
-      run git switch --no-track -c "$dev_branch" origin/main
-    fi
-    if [[ "$(cargo_version)" != "$NEXT_DEV" ]]; then
-      set_cargo_version "$NEXT_DEV"
-      run git add Cargo.toml Cargo.lock
-      run git commit -m "chore: start $NEXT_DEV"
-    fi
-    run git push -u origin "$dev_branch"
-    run gh pr create --repo "$REPO" --base main --head "$dev_branch" \
-      --title "chore: start $NEXT_DEV" \
-      --body "Bumps Cargo.toml to $NEXT_DEV after the $TAG release."
-    run git switch main
-    note "Merge that PR once CI passes."
-  fi
-fi
-pause
-
-# ── 15 ────────────────────────────────────────────────────────────────────
 stage "Close issues and announce"
 say "Issues this release resolves get a comment and are closed."
-say "Looking for open issues the commits and PRs since the last release mention..."
-suggested=""
+say "Looking for open issues a closing keyword points at since the last release..."
 refs=$(open_issue_refs)
 if [[ -z "$refs" ]]; then
-  note "None found. Issues a PR closed with 'Closes #N' are already closed."
+  note "None: the PRs that said 'Closes #N' closed their issues when they merged."
 else
-  while IFS=$'\t' read -r n kind title; do
-    if [[ "$kind" == fixes ]]; then
-      step "#$n $title ${GREEN}(a closing keyword points at it)${RESET}"
-      suggested+="$n "
-    else
-      step "#$n $title ${DIM}(only mentioned: check it's resolved)${RESET}"
-    fi
+  suggested=""
+  while IFS=$'\t' read -r n title; do
+    step "#$n $title"
+    suggested+="$n "
   done <<<"$refs"
+  note "The prompt is pre-filled with them. Edit it freely."
+  CLOSE_ISSUES=""
+  read -e -r -i "$suggested" -p "  Issue numbers to close (blank to skip): " CLOSE_ISSUES || true
+  CLOSE_ISSUES="${CLOSE_ISSUES//[,#]/ }"   # accept "15, 19", "#15 #19", ...
+  for n in $CLOSE_ISSUES; do
+    if [[ ! "$n" =~ ^[0-9]+$ ]]; then warn "skipping '$n': not an issue number"; continue; fi
+    if confirm "Close #$n with a 'Released in $TAG' comment?"; then
+      run gh issue comment "$n" --repo "$REPO" --body "Released in [$TAG](https://github.com/$REPO/releases/tag/$TAG)."
+      run gh issue close "$n" --repo "$REPO"
+    fi
+  done
 fi
-note "The prompt is pre-filled with the ones a closing keyword points at. Edit it freely."
-CLOSE_ISSUES=""
-read -e -r -i "$suggested" -p "  Issue numbers to close (blank to skip): " CLOSE_ISSUES || true
-CLOSE_ISSUES="${CLOSE_ISSUES//[,#]/ }"   # accept "15, 19", "#15 #19", ...
-for n in $CLOSE_ISSUES; do
-  if [[ ! "$n" =~ ^[0-9]+$ ]]; then warn "skipping '$n': not an issue number"; continue; fi
-  if confirm "Close #$n with a 'Released in $TAG' comment?"; then
-    run gh issue comment "$n" --repo "$REPO" --body "Released in [$TAG](https://github.com/$REPO/releases/tag/$TAG)."
-    run gh issue close "$n" --repo "$REPO"
-  fi
-done
 say ""
 say "Share the release: Bluesky, Mastodon, a YouTube post, Discord."
 open_url "https://github.com/$REPO/releases/tag/$TAG"

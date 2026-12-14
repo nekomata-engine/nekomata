@@ -5,6 +5,7 @@
 //! headers.
 
 use crate::audio_engine::PatchOpts;
+use crate::modulator::ModShape;
 use crate::tools::patch_doc;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -69,6 +70,13 @@ impl PatchWatch {
             .as_ref()
             .err()
             .map(String::as_str)
+    }
+
+    /// Whether the patch `name` sustains (its shape is ADSR), so a tie
+    /// can hold it; `None` when it isn't loaded.
+    pub fn sustains(&self, name: &str) -> Option<bool> {
+        let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
+        Some(ModShape::from_i32(opts.shape.unwrap_or(0)) == ModShape::Adsr)
     }
 
     /// The volume the patch `name` plays at (1 when it sets none), or

@@ -129,7 +129,7 @@ jobs:
         run: just lint-lua
 
   check:
-    # fmt, clippy, tests and a release build on Linux x86_64. The native
+    # fmt, clippy, docs, tests and a release build on Linux x86_64. The native
     # macOS, Windows and Linux arm64 runs live in platforms.yml: macOS
     # runners are often short, and a job GitHub can't place is cancelled,
     # which failed `ci ok` on unrelated PRs.

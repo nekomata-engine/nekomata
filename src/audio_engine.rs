@@ -554,11 +554,13 @@ pub struct AudioEngine {
     applied: AtomicUsize,
     /// SFX bus volume (pause-menu sfx level) as f32 bits. Read on the
     /// audio thread, written on the game thread — an atomic so the two don't
-    /// tear. Applied on top of each sfx-bus voice's own volume in [`render`].
+    /// tear. Applied on top of each sfx-bus voice's own volume in
+    /// [`render`](AudioEngine::render).
     sfx_vol_bits: AtomicU32,
     /// Music bus volume (pause-menu music level) as f32 bits. Read on the
     /// audio thread, written on the game thread — an atomic so the two don't
-    /// tear. Applied on top of each music-bus voice's own volume in [`render`].
+    /// tear. Applied on top of each music-bus voice's own volume in
+    /// [`render`](AudioEngine::render).
     music_vol_bits: AtomicU32,
     /// Source of unique voice ids handed to the game thread by
     /// [`next_id`](AudioEngine::next_id), so a one-shot can still be stopped
@@ -566,8 +568,9 @@ pub struct AudioEngine {
     next_id: AtomicU32,
     /// Set once the processor is attached, to avoid double-attach.
     attached: AtomicBool,
-    /// While true, [`render`] emits silence and freezes voice state, so a
-    /// sustained voice resumes where it left off. Written game, read audio.
+    /// While true, [`render`](AudioEngine::render) emits silence and
+    /// freezes voice state, so a sustained voice resumes where it left
+    /// off. Written game, read audio.
     paused: AtomicBool,
 }
 

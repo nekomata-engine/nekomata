@@ -415,7 +415,10 @@ fn split_trailing_newline(line: &str) -> (&str, &str) {
 /// otherwise (in which case the caller emits the line unchanged).
 ///
 /// The match shape is:
-///   <indent> <LHS> <ws>* <op>= <ws>* <rhs> [trailing_short_comment]?
+///
+/// ```text
+/// <indent> <LHS> <ws>* <op>= <ws>* <rhs> [trailing_short_comment]?
+/// ```
 ///
 /// where LHS is `name (.name | [bracket_balanced])*` and `rhs` is the
 /// remainder of the line up to a trailing `--` short comment (or end).

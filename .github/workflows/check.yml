@@ -1,6 +1,6 @@
 name: check
 
-# Reusable: fmt, clippy, tests and a release build on each runner in `os`.
+# Reusable: fmt, clippy, docs, tests and a release build on each runner in `os`.
 # ci.yml runs it on ubuntu-22.04 for every change; platforms.yml runs it on
 # the native macOS, Windows and Linux arm64 runners on demand and weekly.
 
@@ -113,6 +113,13 @@ jobs:
 
       - name: Clippy
         run: cargo clippy ${{ env.VM_FLAGS }} --all-targets -- -D warnings
+
+      - name: Docs
+        # Mirrors `just doc-check`: a doc comment with a link to nothing,
+        # or a `<T>` rustdoc reads as an HTML tag, fails the job.
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --document-private-items ${{ env.VM_FLAGS }}
 
       - name: Tests
         run: cargo test ${{ env.VM_FLAGS }}

@@ -1,5 +1,5 @@
 //! Android (ADR 0009). Android loads the engine as `libnekomata.so` from
-//! a NativeActivity; [`entry`] holds its C `main` and the Android-only
+//! a NativeActivity; `entry` holds its C `main` and the Android-only
 //! FFI (asset manager, data path, logcat), with the crash report and
 //! immersive mode beside it.
 //!

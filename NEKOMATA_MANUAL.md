@@ -2301,8 +2301,9 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
   come back when the track grows again, until another pattern opens.
 - **Ctrl+V** pastes what was copied at the cursor.
-- **Ctrl+I** interpolates the step volumes of the selected notes (two or more)
-  into a ramp.
+- **Ctrl+I** interpolates the step volumes of the selected notes and ties, from
+  the first note to the last note or tie, into a ramp. A note followed by ties
+  fades: set the last tie's volume, select them, and press **Ctrl+I**.
 - **/** toggles the step slide of the cursor's note or tie, or of every note
   and tie in the selection (rests are skipped): on, unless they all slide
   already. A sliding note glides from the track's last note over its patch's
@@ -2311,8 +2312,11 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 
 In either mode:
 
-- The Step panel's knob sets the cursor note's step volume. Over a selection of
-  two or more notes it adds the same change to every note.
+- The Step panel's knob sets the step volume of the cursor's note or tie (a tie
+  with a step volume changes the held note's volume; the grid shows `--` for a
+  step without one). Over a selection of two or more notes and ties with a step
+  volume it adds the same change to each; a tie without one follows the note it
+  holds (a selection of bare ties alone moves those ties).
 - The Step panel's **slide** box toggles the step slide, as **/** does. Under
   the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.

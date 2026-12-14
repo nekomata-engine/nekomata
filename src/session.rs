@@ -12,6 +12,7 @@ use crate::assets::{
     MusicLibrary, SfxLibrary, SpriteSheet, clear_user_modules, compile_changed_lua,
     install_require, load_script, set_chunk_dialect,
 };
+use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
 use crate::effect::Effects;
@@ -284,6 +285,50 @@ fn begin_rt_blend() {
             ffi::RL_FUNC_ADD as i32,
         );
         ffi::BeginBlendMode(ffi::BlendMode::BLEND_CUSTOM_SEPARATE as i32);
+    }
+}
+
+/// The **Camera**'s one translation around `_draw` (ADR 0019): pushed
+/// before the call, popped when dropped, so it is popped even when
+/// `_draw` raises and the overlays drawn after it stay unshifted.
+/// rlgl applies it to each vertex as it is submitted, so no drawing
+/// function knows about it, and `gfx.clear` (a plain clear of the
+/// render target) ignores it.
+struct CameraTranslation;
+
+impl CameraTranslation {
+    fn push(offset: (i32, i32)) -> Self {
+        // SAFETY: plain rlgl matrix calls on the main thread, inside an
+        // active texture mode; `drop` pops what this pushes.
+        unsafe {
+            sola_raylib::ffi::rlPushMatrix();
+            Self::translate(offset);
+        }
+        Self
+    }
+
+    /// Replaces the pushed translation with one for `offset`, so a
+    /// mid-frame `gfx.camera` never grows the matrix stack.
+    fn replace(&self, offset: (i32, i32)) {
+        // SAFETY: as in `push`; `self` holds the one pushed matrix.
+        unsafe {
+            sola_raylib::ffi::rlPopMatrix();
+            sola_raylib::ffi::rlPushMatrix();
+            Self::translate(offset);
+        }
+    }
+
+    /// Draws world point `p` at `p - offset`.
+    unsafe fn translate((x, y): (i32, i32)) {
+        // SAFETY: the caller has pushed a matrix for this translation.
+        unsafe { sola_raylib::ffi::rlTranslatef(-(x as f32), -(y as f32), 0.0) }
+    }
+}
+
+impl Drop for CameraTranslation {
+    fn drop(&mut self) {
+        // SAFETY: pops the matrix `push` pushed.
+        unsafe { sola_raylib::ffi::rlPopMatrix() }
     }
 }
 
@@ -1720,6 +1765,10 @@ struct Session {
     /// never calls `gfx.clear` gets the prior behavior.
     last_clear: std::cell::Cell<i32>,
 
+    /// The **Camera** `gfx.camera` sets. `run_draw` puts it back at
+    /// the origin before every `_draw`.
+    camera: std::cell::Cell<Camera>,
+
     /// Engine-level pause overlay. While `pause.open` is true, `_update`
     /// is skipped but `_draw` still runs each frame; the pause overlay
     /// renders on top of whatever `_draw` produced. The current music track
@@ -1944,6 +1993,7 @@ impl Session {
             last_manual_reset_at: None,
             effects,
             last_clear: std::cell::Cell::new(0),
+            camera: std::cell::Cell::new(Camera::default()),
             pause: PauseMenu::new(),
             input_bridge,
             gamepad_probe: input::GamepadProbe::new(),
@@ -3116,9 +3166,11 @@ impl Session {
             debug,
             dev,
             last_clear,
+            camera,
             screen_px_used,
             ..
         } = self;
+        camera.set(Camera::default());
         let mut d_rt = rl.begin_texture_mode(thread, rt);
         // Keep the RT's alpha opaque while drawing into it so alpha
         // values blend the way they do in an art tool.
@@ -3135,6 +3187,9 @@ impl Session {
             // `gfx.spr_batch`'s copy of its positions table, reused by
             // every batch this frame.
             let batch_buf: std::cell::RefCell<Vec<LuaValue>> = Default::default();
+            // Popped when this block ends, however `lua.scope` returns.
+            let translation = CameraTranslation::push(camera.get().offset());
+            let translation = &translation;
             record_err(
                 last_error,
                 "_draw",
@@ -3869,6 +3924,24 @@ impl Session {
                             "gfx.get_spr_px",
                             &["i32", "number", "number"],
                         )?,
+                    )?;
+
+                    let set_camera =
+                        scope.create_function(|_, (x, y): (Option<f64>, Option<f64>)| {
+                            let mut cam = camera.get();
+                            let prev = match (x, y) {
+                                (Some(x), Some(y)) => cam.set(x, y),
+                                // `gfx_camera_binding` lets only both or
+                                // neither through.
+                                _ => cam.reset(),
+                            };
+                            camera.set(cam);
+                            translation.replace(cam.offset());
+                            Ok(prev)
+                        })?;
+                    gfx_tbl.set(
+                        "camera",
+                        crate::api::gfx_camera_binding(lua, set_camera)?,
                     )?;
 
                     draw_fn.call::<()>(dt)?;
@@ -5153,10 +5226,45 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == name), "gfx.{name} not registered");
         }
+        names.extend(draw_time_gfx_functions());
         for name in &names {
             assert!(
                 meta.contains(&format!("function gfx.{name}(")),
                 "meta/nekomata.lua is missing `function gfx.{name}(...)`"
+            );
+        }
+    }
+
+    /// The `gfx` functions `run_draw` registers for `_draw` only, read
+    /// from its source: running `_draw` needs a window, and some of these
+    /// (`gfx.camera`) exist nowhere else.
+    fn draw_time_gfx_functions() -> Vec<String> {
+        let src = include_str!("session.rs");
+        let start = src
+            .find("    fn run_draw(")
+            .expect("run_draw in session.rs");
+        let body = &src[start..];
+        let body = &body[..body[1..].find("\n    fn ").map_or(body.len(), |i| i + 1)];
+        let mut names = Vec::new();
+        for (at, _) in body.match_indices("gfx_tbl.set(") {
+            let rest = body[at + "gfx_tbl.set(".len()..].trim_start();
+            let name = rest
+                .strip_prefix('"')
+                .and_then(|r| r.split_once('"'))
+                .map(|(name, _)| name)
+                .expect("gfx_tbl.set takes a string literal name");
+            names.push(name.to_string());
+        }
+        names
+    }
+
+    #[test]
+    fn draw_registers_the_camera_with_the_other_drawing_functions() {
+        let names = draw_time_gfx_functions();
+        for name in ["clear", "px", "spr", "get_px", "camera"] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "_draw doesn't register gfx.{name}: {names:?}"
             );
         }
     }
@@ -5389,6 +5497,36 @@ mod tests {
             .unwrap();
         assert_eq!((name.as_str(), spr), ("idle", 1));
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
+    }
+
+    /// The scrolling example centres its Camera on the player and keeps
+    /// it inside the level, so the view never shows past an edge.
+    #[test]
+    fn the_scrolling_example_keeps_its_camera_inside_the_level() {
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/scrolling/main.lua"),
+        ));
+        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        assert!(game.last_error.is_none(), "{:?}", game.last_error);
+        let cams: Vec<f64> = game
+            .lua
+            .load(
+                "local out = {}
+                 local function at(x, y)
+                   State.player.x, State.player.y = x, y
+                   _update(1 / 60)
+                   out[#out + 1] = State.cam_x
+                   out[#out + 1] = State.cam_y
+                 end
+                 at(480, 288)
+                 at(5, 5)
+                 at(955, 570)
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        // 320x180 view on a 960x576 level.
+        assert_eq!(cams, vec![320.0, 198.0, 0.0, 0.0, 640.0, 396.0]);
     }
 
     /// The band example loads its pattern and patch files and plays the

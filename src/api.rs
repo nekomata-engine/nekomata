@@ -45,6 +45,46 @@ pub fn fallible(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
     helper.call(raw)
 }
 
+/// Lua source of the builder for `gfx.camera`'s pairing check: both of
+/// `x, y` or neither. `wrap` checks the types first and tail-calls this
+/// wrapper, so level 2 is the game's calling line.
+const GFX_CAMERA_PAIR_LUA: &str = r##"
+local error = error
+return function(raw)
+  return function(x, y)
+    if (x == nil) ~= (y == nil) then
+      error("gfx.camera: pass both x and y, or no arguments to reset", 2)
+    end
+    return raw(x, y)
+  end
+end
+"##;
+
+/// Wraps the Rust side of `gfx.camera` (`raw(x?, y?) -> (prev_x, prev_y)`)
+/// in its argument checks: two numbers or none. A non-number, or one
+/// argument without the other, raises at the game's calling line, so a
+/// typo never silently resets the Camera. `_draw` re-registers
+/// `gfx.camera` every frame, so the builder is cached per Lua state.
+pub fn gfx_camera_binding(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
+    const CACHE: &str = "nekomata.gfx_camera_pair";
+    let builder = match lua.named_registry_value::<Option<LuaFunction>>(CACHE)? {
+        Some(f) => f,
+        None => {
+            let f: LuaFunction = lua
+                .load(GFX_CAMERA_PAIR_LUA)
+                .set_name("=nekomata/camera.lua")
+                .eval()?;
+            lua.set_named_registry_value(CACHE, &f)?;
+            f
+        }
+    };
+    let paired: LuaFunction = builder.call(raw)?;
+    wrap(lua, paired, "gfx.camera", GFX_CAMERA_ARGS)
+}
+
+/// `wrap` argument types for `gfx.camera(x?, y?)`.
+const GFX_CAMERA_ARGS: &[&str] = &["number?", "number?"];
+
 /// Wraps `raw` with Lua-side argument validation. `types` lists the expected
 /// `type()` of each positional arg (`"number"`, `"string"`, `"boolean"`,
 /// `"function"`, `"table"`, `"nil"`, or `"any"` to skip the check). A
@@ -2037,6 +2077,56 @@ mod tests {
             ModShape::LUA_CONSTS.len(),
             "extra shapes in meta/nekomata.lua not in ModShape::LUA_CONSTS"
         );
+    }
+
+    /// `gfx.camera` takes two numbers or none. One argument or a
+    /// non-number fails at the game's calling line instead of quietly
+    /// resetting the Camera, and a good call returns what the engine side
+    /// returns (the previous offset).
+    #[test]
+    fn gfx_camera_takes_x_and_y_or_nothing_and_rejects_the_rest() {
+        let lua = Lua::new();
+        install_wrap_helper(&lua).unwrap();
+        let raw = lua
+            .create_function(|lua, (x, y): (Option<f64>, Option<f64>)| {
+                lua.globals().set("Got", format!("{x:?} {y:?}"))?;
+                Ok((7, -3))
+            })
+            .unwrap();
+        let camera = gfx_camera_binding(&lua, raw).unwrap();
+        lua.globals().set("camera", camera).unwrap();
+
+        let (px, py, got): (i32, i32, String) = lua
+            .load("local x, y = camera(1.5, 2); return x, y, Got")
+            .eval()
+            .unwrap();
+        assert_eq!((px, py, got.as_str()), (7, -3, "Some(1.5) Some(2.0)"));
+        let got: String = lua.load("camera(); return Got").eval().unwrap();
+        assert_eq!(got, "None None", "no arguments resets");
+
+        for (call, expect) in [
+            ("camera(5)", "main.lua:2: gfx.camera: pass both x and y"),
+            (
+                "camera(nil, 5)",
+                "main.lua:2: gfx.camera: pass both x and y",
+            ),
+            (
+                "camera('a', 5)",
+                "main.lua:2: bad argument #1 to 'gfx.camera'",
+            ),
+            (
+                "camera(5, {})",
+                "main.lua:2: bad argument #2 to 'gfx.camera'",
+            ),
+        ] {
+            let err = lua
+                .load(format!("local _ = 0\n{call}"))
+                .set_name("=main.lua")
+                .exec()
+                .expect_err(call)
+                .to_string();
+            assert!(err.contains(expect), "{call}: {err}");
+        }
     }
 }
 

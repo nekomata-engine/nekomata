@@ -240,6 +240,7 @@ _draw(dt)
 -- Graphics
 
 gfx.clear(color)
+gfx.camera(x?, y?) -- shift drawing by a world position for this _draw; no args = origin
 gfx.text(text, x, y, color, alpha?)
 gfx.text_ex(text, x, y, scale, rotation, color, alpha, spacing)
 gfx.rect(x, y, w, h, color, alpha?)
@@ -686,7 +687,9 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
 `0..1`); omit it or pass `1.0` for a fully opaque draw. This includes `text`,
 `spr`, and `sspr` as well as the shape primitives.
 
-- `gfx.clear(color)` — fill the screen.
+- `gfx.clear(color)` — fill the screen, whatever the Camera.
+- `gfx.camera(x?, y?)` — set the Camera for the rest of this `_draw`; see
+  "Scrolling with the Camera" below.
 - `gfx.rect(x, y, w, h, color, alpha?)` — 1-pixel rectangle outline.
 - `gfx.rect_fill(x, y, w, h, color, alpha?)` — filled rectangle.
 - `gfx.rect_ex(x, y, w, h, thickness, color, alpha?)` — rectangle outline with a
@@ -721,6 +724,8 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
   so they don't see in-progress draws inside the current `_draw`. The classic
   use is collision-by-color: paint walls into the framebuffer with a known
   color, then consult `gfx.get_px` on the proposed destination in `_update`.
+  `x, y` are unshifted screen pixels, like the mouse: the Camera doesn't move
+  them.
   **Performance**: this is expensive, especially on web. Once a game calls it,
   the engine copies every frame back from the GPU (games that never call it
   skip that copy). Use it with care.
@@ -852,6 +857,43 @@ The `_ex` variants pack every power-arg into one fixed signature instead of
 trailing optionals. With a single `_ex` per primitive there's exactly one
 decision per draw ("simple or extended?"). If you want shorter call sites, write
 a thin wrapper.
+
+#### Scrolling with the Camera
+
+A world bigger than the screen is drawn through the **Camera**: the world
+position drawn at the screen's top-left. Call `gfx.camera(x, y)` at the top of
+`_draw` and every drawing call after it is shifted by `-x, -y`, so the world is
+drawn in world coordinates. `gfx.camera()` with no arguments puts it back at
+the origin for the HUD:
+
+```lua
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  gfx.camera(State.cam_x, State.cam_y)
+  draw_world()
+  gfx.camera() -- HUD from here on
+  gfx.text("score " .. State.score, 2, 2, gfx.COLOR_WHITE)
+end
+```
+
+- The Camera starts every `_draw` at the origin (and after Reset or a live
+  reload), so call it every frame. A forgotten reset never leaks into the next
+  frame's HUD.
+- Positions are rounded to whole pixels, so sprites don't shimmer while
+  scrolling. Keep fractional camera positions in your own state if you smooth
+  them; negative positions work.
+- It returns the previous whole-pixel `x, y`, so drawing code can restore it:
+  `local px, py = gfx.camera(); draw_hud(); gfx.camera(px, py)`.
+- Pass both `x` and `y`, or neither; anything else is an error.
+- Only drawing moves. `gfx.clear` fills the whole screen, `gfx.get_px` reads
+  unshifted screen pixels, and `input.mouse` and touch points stay in screen
+  pixels. Add the Camera position to the mouse to find the world point under
+  the cursor. `effect.screen_shake` still shakes on top.
+- Position only: no zoom or rotation.
+
+[`examples/scrolling`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scrolling)
+tracks a player across a level wider than the screen, clamps the Camera to the
+level, draws a HUD, and picks world objects with the mouse.
 
 #### Custom palettes (`palette.png`)
 

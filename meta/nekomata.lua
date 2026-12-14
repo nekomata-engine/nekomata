@@ -27,9 +27,40 @@
 ---@field COLOR_PEACH        integer  16
 gfx = {}
 
----Clears the screen to the given color.
+---Clears the screen to the given color. Fills the whole screen whatever
+---the Camera (`gfx.camera`).
 ---@param color integer  a gfx.COLOR_* constant
 function gfx.clear(color) end
+
+---Sets the Camera: the world position drawn at the screen's top-left.
+---Every drawing call after it in this `_draw` is shifted by it, so a
+---world wider than the screen scrolls without changing any draw call.
+---
+---The Camera is back at `0, 0` at the start of every `_draw`, so call it
+---each frame. Call `gfx.camera()` with no arguments to return to the
+---origin mid-frame and draw a HUD over the scrolled world. Fractional
+---positions are rounded to whole pixels, so keep sub-pixel smoothing in
+---your own state; negative positions work.
+---
+---Only drawing moves: `gfx.clear` fills the whole screen, `gfx.get_px`
+---reads unshifted screen pixels, and `input.mouse` and touch points stay
+---unshifted. Add the Camera to the mouse position to find the world point
+---under the cursor. Screen shake still works on top.
+---
+---Pass both `x` and `y`, or neither; anything else raises an error.
+---```lua
+---function _draw()
+---  gfx.camera(State.cam_x, State.cam_y)
+---  draw_world()
+---  local cam_x, cam_y = gfx.camera() -- HUD from here on
+---  gfx.text("score", 2, 2, gfx.COLOR_WHITE)
+---end
+---```
+---@param x? number  world x drawn at the left edge, in game-space pixels
+---@param y? number  world y drawn at the top edge, in game-space pixels
+---@return integer prev_x  the previous whole-pixel Camera x
+---@return integer prev_y  the previous whole-pixel Camera y
+function gfx.camera(x, y) end
 
 ---Draws text at (x, y) in the given color. Uses the bundled monogram
 ---font at its 16px design size (a 5×7 pixel font with 16px line height).
@@ -175,6 +206,9 @@ function gfx.px(x, y, color, alpha) end
 ---draws inside the current `_draw` aren't visible. Common uses:
 ---collision-by-color, fog-of-war reveals, water reflections, palette
 ---swap effects.
+---
+---`x, y` are unshifted screen pixels, like `input.mouse()`: the Camera
+---(`gfx.camera`) doesn't move them.
 ---
 ---PERFORMANCE: expensive, especially on web. Once a game calls this,
 ---the engine copies every frame back from the GPU. If you only need

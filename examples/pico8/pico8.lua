@@ -6,13 +6,13 @@
 -- This is NOT a Pico-8 compatibility layer. It covers the subset that
 -- maps cleanly onto nekomata's current API:
 --
---   covered: cls, rect, rectfill, circ, circfill, line, print, pset,
---            spr (with flip args), sspr (with stretch + flip args), btn,
+--   covered: cls, camera, rect, rectfill, circ, circfill, line, print,
+--            pset, spr (with flip args), sspr (with stretch + flip args), btn,
 --            btnp, flr, ceil, abs, min, max, mid, sqrt, sgn, cos, sin,
 --            atan2, rnd, srand, time, t, add, del, foreach, count, all,
 --            sub, chr, ord, tostr, tonum
 --
---   missing: music, palette swap (pal/palt), camera, clip, fillp,
+--   missing: music, palette swap (pal/palt), clip, fillp,
 --            peek/poke, map, mget/mset, sfx (index-keyed; nekomata sfx are
 --            name-keyed).
 --
@@ -26,6 +26,10 @@
 --     match Pico-8's screen-Y-down convention.
 --   * `rect`/`rectfill` use inclusive corner coordinates (x0,y0,x1,y1)
 --     while nekomata uses (x,y,w,h).
+--   * `camera(x, y)` persists until changed, while nekomata's Camera
+--     resets every frame. The shim stores it and each drawing wrapper
+--     re-applies it through `gfx.camera`, so a cart that calls
+--     `camera()` before its HUD works unchanged.
 --   * `print` shadows Lua's stdout `print`. If you need stdout from a
 --     pico8 example, use `io.write`.
 
@@ -43,29 +47,50 @@ local function pc(c)
   return c + 1
 end
 
+-- The stored Pico-8 camera. Every drawing wrapper but `cls` (which fills
+-- the whole screen anyway) calls `cam()` first.
+local cam_x, cam_y = 0, 0
+
+local function cam()
+  gfx.camera(cam_x, cam_y)
+end
+
+-- Pico-8 `camera([x, [y]])`: a missing argument is 0. Returns the
+-- previous position.
+camera = function(x, y)
+  local px, py = cam_x, cam_y
+  cam_x, cam_y = x or 0, y or 0
+  return px, py
+end
+
 cls = function(c)
   gfx.clear(c and pc(c) or gfx.COLOR_BLACK)
 end
 
 rect = function(x0, y0, x1, y1, c)
+  cam()
   local x, y, w, h = rect_args(x0, y0, x1, y1)
   gfx.rect(x, y, w, h, pc(c))
 end
 
 rectfill = function(x0, y0, x1, y1, c)
+  cam()
   local x, y, w, h = rect_args(x0, y0, x1, y1)
   gfx.rect_fill(x, y, w, h, pc(c))
 end
 
 circ = function(x, y, r, c)
+  cam()
   gfx.circ(x, y, r, pc(c))
 end
 
 circfill = function(x, y, r, c)
+  cam()
   gfx.circ_fill(x, y, r, pc(c))
 end
 
 line = function(x0, y0, x1, y1, c)
+  cam()
   -- Pico-8 treats `line(x,y,x,y)` as a single-pixel draw because its
   -- endpoints are inclusive; raylib's DrawLine on a zero-length line
   -- draws nothing. Bridge that with gfx.px to keep `for star in
@@ -78,6 +103,7 @@ line = function(x0, y0, x1, y1, c)
 end
 
 print = function(s, x, y, c)
+  cam()
   gfx.text(tostring(s), x or 0, y or 0, c and pc(c) or gfx.COLOR_WHITE)
 end
 
@@ -87,6 +113,7 @@ end
 -- args are ignored — nekomata doesn't have multi-tile sprite draws yet;
 -- pass single-tile indices.
 spr = function(n, x, y, _w, _h, flip_x, flip_y)
+  cam()
   if flip_x or flip_y then
     -- nekomata's spr_ex has more knobs than Pico-8 ever exposed; pass the
     -- identity values for rotation / tint / alpha so this wrapper
@@ -101,6 +128,7 @@ end
 -- Forwards to `gfx.sspr` for plain 1:1 draws and `gfx.sspr_ex` when any
 -- power arg (dest size or flip) is given.
 sspr = function(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y)
+  cam()
   local plain = dw == nil and dh == nil and not flip_x and not flip_y
   if plain then
     gfx.sspr(sx, sy, sw, sh, dx, dy)
@@ -115,6 +143,7 @@ sspr = function(sx, sy, sw, sh, dx, dy, dw, dh, flip_x, flip_y)
 end
 
 pset = function(x, y, c)
+  cam()
   gfx.px(x, y, pc(c))
 end
 

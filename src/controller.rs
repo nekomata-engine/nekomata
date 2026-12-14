@@ -568,9 +568,10 @@ pub fn resolve_analog(
 
 /// The keyboard and touch fallback, read from the held actions: stick 1
 /// is [`direction_stick`], stick 2 is `arrows` (the keyboard's
-/// [`arrow_stick`]; touch has no arrows, so it rests), and each trigger
-/// reads 1 while its `L2`/`R2` action is held. `None` when `source` is
-/// a pad, whose axes are read instead. Touch-overlay presses join
+/// [`arrow_stick`]; it rests on touch until the overlay's virtual
+/// stick overrides it), and each trigger reads 1 while its `L2`/`R2`
+/// action is held. `None` when `source` is a pad, whose axes are read
+/// instead. Touch-overlay presses join
 /// `actions_down` after sampling, so the session re-applies this then.
 pub fn action_analog(source: InputSource, actions_down: u32, arrows: Stick) -> Option<Analog> {
     (source != InputSource::Gamepad).then(|| Analog {

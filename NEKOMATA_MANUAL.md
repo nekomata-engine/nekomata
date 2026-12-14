@@ -537,6 +537,22 @@ Supported fields:
   `images/touch_BTN1.png`) replaces that button's default look, stretched to its
   rectangle. A bad entry is reported and skipped; duplicates are ignored.
   Optional.
+- `touch_stick` (default `false`): `true` adds the touch stick to the touch
+  overlay, for twin-stick and free-aim games. It feeds `input.stick(2)`: a
+  finger that lands in the right half of the screen, off every button, becomes
+  the stick's centre, and dragging it reads as `x, y` in
+  `-1..1`, through the same radial deadzone as a pad, at full tilt about an
+  eighth of the window's short side away. A ring and knob show under the finger
+  while it holds the stick, skinnable with images named `touch_STICK` and
+  `touch_KNOB`. One finger holds the stick at a time; it's absent from
+  `input.touch` and the mouse, presses no button as it slides, and lets the
+  stick rest at `0, 0` when it lifts. Buttons listed in `touch_buttons` keep
+  their places and win where they sit in that half. While it's held, stick 2
+  reads it whatever `input.last_source()` says, and the source doesn't change.
+  While the pause menu is open the stick doesn't start and rests, and a finger
+  that held it when the menu opened stays out of `input.touch` until it lifts.
+  With the stick, the overlay (and its pause button) appears even with no
+  `touch_buttons`. Optional.
 - `android_version_code` (default `1`) and `android_version_name` (default
   `"1.0"`): the version an Android export carries. The code is a whole number
   from 1 to 2100000000 that must go up with every release, so Android installs
@@ -1099,8 +1115,10 @@ gfx.text("Press " .. btn .. " to jump", 10, 10, gfx.COLOR_WHITE)
   reads the most recently active pad, the one that drives the glyphs. When the
   last source isn't a pad, stick 1 reads the held direction actions (WASD or the
   touch d-pad) and stick 2 the held arrow keys, each as ±1 per axis with
-  diagonals normalised to length 1. Touch has no arrows, so there stick 2 reads
-  `0, 0`. An arrow key the player binds to an action in the pause menu stops
+  diagonals normalised to length 1. On touch, stick 2 reads the overlay's
+  touch stick when the game sets `touch_stick = true` in `_config()`, and
+  `0, 0` otherwise; a finger on that stick drives stick 2 whatever the last
+  source. An arrow key the player binds to an action in the pause menu stops
   feeding stick 2. Check `input.last_source() == input.SOURCE_GAMEPAD` to tell a
   real pad apart.
   Any `n` other than 1 or 2 is an argument error.

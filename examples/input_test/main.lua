@@ -9,7 +9,9 @@
 -- reads 0.00, full tilt about 1.00), and both triggers as bars (L2/R2
 -- fire from 0.50).
 --
--- On keyboard, stick 1 reads WASD and stick 2 the arrow keys.
+-- On keyboard, stick 1 reads WASD and stick 2 the arrow keys. On a
+-- touch screen the touch stick is on: a finger landing in the right
+-- half drives stick 2.
 --
 -- Start opens the pause menu (remap screens, input tester).
 
@@ -36,7 +38,7 @@ local STICK_SIZE = 36
 local BAR_W = 90
 
 function _config()
-  return { name = "Input Test" }
+  return { name = "Input Test", touch_stick = true }
 end
 
 function _init()

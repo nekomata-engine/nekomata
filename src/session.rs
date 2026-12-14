@@ -1748,9 +1748,10 @@ struct Session {
     /// Follows fingers across frames so each touch point keeps its
     /// index until it lifts. Fed raylib's touch points once per frame.
     finger_tracker: crate::touch::FingerTracker,
-    /// The **touch overlay** from `_config().touch_buttons`: hit-tested
-    /// every frame between the touch points and the swallow, drawn over
-    /// the window once a touch has revealed it. Lives on the session, so
+    /// The **touch overlay** from `_config().touch_buttons` and
+    /// `_config().touch_stick`: hit-tested every frame between the touch
+    /// points and the swallow, drawn over the window once a touch has
+    /// revealed it. Lives on the session, so
     /// it stays visible across live reloads and resets.
     touch_overlay: crate::touch_overlay::TouchOverlay,
     /// In-game rolling GIF recorder: always holding the last ~5s of
@@ -1926,6 +1927,11 @@ impl Session {
                     config.touch_buttons,
                     config.pause_menu,
                 );
+                let overlay = if config.touch_stick {
+                    overlay.with_stick()
+                } else {
+                    overlay
+                };
                 if cfg!(android) {
                     overlay.shown_from_first_frame()
                 } else {
@@ -2337,7 +2343,9 @@ impl Session {
             self.rl.get_screen_width() as f32,
             self.rl.get_screen_height() as f32,
         );
-        let overlay_presses = self.touch_overlay.update(&overlay_layout, &touches);
+        let overlay_presses = self
+            .touch_overlay
+            .update(&overlay_layout, &touches, self.pause.open);
         // Read the keys and pads from raylib once; the pause menu, the
         // Lua snapshot and the analog history all derive from this.
         let controls = crate::controller::ControllerFrame::sample(&self.rl);

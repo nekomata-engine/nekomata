@@ -3,9 +3,12 @@
 //!
 //! Pure core: [`layout`] places the buttons in window pixels and
 //! [`TouchOverlay::update`] hit-tests the finger tracker's touch points
-//! against them. [`TouchOverlay::draw`] is a thin raylib layer over the
-//! layout; the session folds the presses into the input snapshot.
+//! against them, and against the **touch stick**'s zone when the game
+//! asks for it (`_config().touch_stick`). [`TouchOverlay::draw`] is a
+//! thin raylib layer over the layout; the session folds the presses
+//! into the input snapshot.
 
+use crate::controller::{Stick, radial_deadzone};
 use crate::images::ImageTextures;
 use crate::input::{
     ACTION_BTN1, ACTION_BTN2, ACTION_BTN3, ACTION_BTN4, ACTION_DOWN, ACTION_L1, ACTION_L2,
@@ -13,6 +16,16 @@ use crate::input::{
 };
 use crate::touch::TouchFrame;
 use sola_raylib::prelude::*;
+
+/// The margin around the overlay, as a fraction of the window's short
+/// side.
+const MARGIN: f32 = 0.05;
+/// The top row's height (shoulders, SELECT, pause), as a fraction of
+/// the short side.
+const TOP_ROW_H: f32 = 0.08;
+/// The gap between neighbouring top-row buttons, and below the row, as
+/// a fraction of the short side.
+const GAP: f32 = 0.02;
 
 /// A rectangle in window pixels.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -42,11 +55,21 @@ pub enum OverlayButton {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     buttons: Vec<(OverlayButton, Rect)>,
+    /// Where a finger landing off every button grabs the touch stick;
+    /// `None` without one.
+    stick_zone: Option<Rect>,
+    /// How far, in window pixels, a stick finger drags for full tilt.
+    stick_radius: f32,
 }
 
 impl Layout {
     pub fn buttons(&self) -> &[(OverlayButton, Rect)] {
         &self.buttons
+    }
+
+    #[cfg(test)]
+    fn stick_zone(&self) -> Option<Rect> {
+        self.stick_zone
     }
 
     /// The button under window position `pos`, if any.
@@ -66,8 +89,9 @@ impl Layout {
 /// the pause menu on) and SELECT just left of it. Sizes come from the
 /// window's short side, so the buttons stay thumb-sized in either
 /// orientation. Only the listed actions get a button; the others leave a
-/// gap in the fixed layout. No actions means no overlay, so no pause
-/// button either.
+/// gap in the fixed layout. No actions means no buttons, so no pause
+/// button either; [`TouchOverlay::layout`] adds the touch stick's
+/// zone, and the pause button for a stick without buttons.
 pub fn layout(window_w: f32, window_h: f32, actions: u32, pause: bool) -> Layout {
     let short = window_w.min(window_h);
     // Proportions of the short side. Bottom row: the d-pad (3 cells),
@@ -76,12 +100,11 @@ pub fn layout(window_w: f32, window_h: f32, actions: u32, pause: bool) -> Layout
     // SELECT (0.10 + 0.02), the pause button (0.12) and both margins
     // take 0.98 of it. So no two buttons meet, even in a window as
     // narrow as it is short.
-    let margin = short * 0.05;
+    let margin = short * MARGIN;
     let cell = short * 0.12;
     let face = short * 0.13;
     let step = short * 0.14;
-    let (sw, sh, sgap) = (short * 0.12, short * 0.08, short * 0.02);
-    let pw = short * 0.12;
+    let (sw, sh, sgap) = (short * 0.12, short * TOP_ROW_H, short * GAP);
     let select_w = short * 0.10;
 
     let pad_x = margin;
@@ -109,7 +132,7 @@ pub fn layout(window_w: f32, window_h: f32, actions: u32, pause: bool) -> Layout
         w,
         h: sh,
     };
-    let pause_rect = top((window_w - pw) / 2.0, pw);
+    let pause_rect = pause_button(window_w, window_h);
     let placed = [
         (ACTION_LEFT, pad(0.0, 1.0)),
         (ACTION_RIGHT, pad(2.0, 1.0)),
@@ -133,11 +156,39 @@ pub fn layout(window_w: f32, window_h: f32, actions: u32, pause: bool) -> Layout
     if pause && !buttons.is_empty() {
         buttons.push((OverlayButton::Pause, pause_rect));
     }
-    Layout { buttons }
+    Layout {
+        buttons,
+        stick_zone: None,
+        stick_radius: short * 0.12,
+    }
+}
+
+/// The pause button, top-centre on the shoulder row.
+fn pause_button(window_w: f32, window_h: f32) -> Rect {
+    let short = window_w.min(window_h);
+    let pw = short * 0.12;
+    Rect {
+        x: (window_w - pw) / 2.0,
+        y: short * MARGIN,
+        w: pw,
+        h: short * TOP_ROW_H,
+    }
+}
+
+/// The touch stick's zone: the right half of the window, in either
+/// orientation. The buttons there (the face diamond, the right
+/// shoulders) win their own hit-test.
+fn stick_zone_rect(window_w: f32, window_h: f32) -> Rect {
+    Rect {
+        x: window_w / 2.0,
+        y: 0.0,
+        w: window_w / 2.0,
+        h: window_h,
+    }
 }
 
 /// What the overlay did with this frame's touch points.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct OverlayPresses {
     /// Action bits (bit `i` = action `i + 1`) held, pressed and released
     /// through the overlay this frame, ready to OR into the snapshot.
@@ -155,6 +206,18 @@ pub struct OverlayPresses {
     /// it doesn't count). The session counts it as the pause menu's
     /// toggle, like Esc; it sets no action bit, so the game can't read it.
     pub pause_pressed: bool,
+    /// The touch stick as `x, y` in `-1..1`, while a finger holds it;
+    /// `None` when it rests. Feeds `input.stick(2)`.
+    pub stick: Option<Stick>,
+}
+
+/// The finger holding the touch stick: its touch index, where it
+/// landed (the stick's centre) and where it is now, in window pixels.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct StickFinger {
+    index: usize,
+    origin: (f32, f32),
+    pos: (f32, f32),
 }
 
 /// The overlay's state across frames: which actions it shows, whether
@@ -162,6 +225,12 @@ pub struct OverlayPresses {
 pub struct TouchOverlay {
     buttons: u32,
     pause: bool,
+    stick: bool,
+    stick_finger: Option<StickFinger>,
+    /// Owned fingers (bit `i` = index `i + 1`) that press nothing: a
+    /// stick finger the pause menu took the stick from. Hidden from the
+    /// game until they lift, like a held button swallowed at close.
+    inert: u8,
     visible: bool,
     owned: u8,
     primary: Option<usize>,
@@ -177,6 +246,9 @@ impl TouchOverlay {
         Self {
             buttons,
             pause,
+            stick: false,
+            stick_finger: None,
+            inert: 0,
             visible: false,
             owned: 0,
             primary: None,
@@ -185,12 +257,25 @@ impl TouchOverlay {
         }
     }
 
+    /// Adds the **touch stick**: a finger landing in the right half
+    /// of the screen, off every button, drives `input.stick(2)`. With
+    /// the stick, an overlay without buttons still appears.
+    pub fn with_stick(mut self) -> Self {
+        self.stick = true;
+        self
+    }
+
+    /// Whether the overlay has anything to show: buttons or the stick.
+    fn is_empty(&self) -> bool {
+        self.buttons == 0 && !self.stick
+    }
+
     /// Shows the overlay from the first frame instead of waiting for a
     /// touch: on a platform that always has a touch screen, waiting only
-    /// hides the controls the player needs. No buttons still means no
-    /// overlay.
+    /// hides the controls the player needs. No buttons and no stick
+    /// still means no overlay.
     pub fn shown_from_first_frame(mut self) -> Self {
-        self.visible = self.buttons != 0;
+        self.visible = !self.is_empty();
         self
     }
 
@@ -212,9 +297,18 @@ impl TouchOverlay {
         self.buttons & action_bit(action) != 0
     }
 
-    /// The buttons for a `window_w` x `window_h` window.
+    /// The buttons, and the stick's zone, for a `window_w` x `window_h`
+    /// window.
     pub fn layout(&self, window_w: f32, window_h: f32) -> Layout {
-        layout(window_w, window_h, self.buttons, self.pause)
+        let mut l = layout(window_w, window_h, self.buttons, self.pause);
+        if self.stick {
+            l.stick_zone = Some(stick_zone_rect(window_w, window_h));
+            if self.pause && self.buttons == 0 {
+                l.buttons
+                    .push((OverlayButton::Pause, pause_button(window_w, window_h)));
+            }
+        }
+        l
     }
 
     /// Draws the overlay over a `window_w` x `window_h` window, once a
@@ -232,16 +326,32 @@ impl TouchOverlay {
         }
         let layout = self.layout(window_w, window_h);
         draw_layout(d, &layout, self.held, self.pause_held, images);
+        if let Some(f) = self.stick_finger {
+            draw_stick(d, f.origin, f.pos, layout.stick_radius, images);
+        }
     }
 
     /// Hit-tests one frame of tracked touch points (window pixels)
     /// against `layout`. A finger that lands on a button is owned until
     /// it lifts, and presses whichever button it is over as it slides.
-    /// A finger that lands anywhere else is never owned. The touch that
+    /// A finger that lands in the stick zone, off every button, while no
+    /// other finger holds the stick, is owned too and drives the stick:
+    /// its drag from where it landed, over the layout's stick radius,
+    /// through the pad's radial deadzone. It presses no button. A finger
+    /// that lands anywhere else is never owned. The touch that
     /// first reveals the overlay is an ordinary touch point, since the
     /// player couldn't see the buttons yet.
-    pub fn update(&mut self, layout: &Layout, touches: &TouchFrame) -> OverlayPresses {
-        if self.buttons == 0 {
+    ///
+    /// While `menu_open` (the pause menu is up), the stick doesn't start
+    /// and rests; a finger holding it as the menu opens stays owned but
+    /// presses nothing until it lifts.
+    pub fn update(
+        &mut self,
+        layout: &Layout,
+        touches: &TouchFrame,
+        menu_open: bool,
+    ) -> OverlayPresses {
+        if self.is_empty() {
             return OverlayPresses::default();
         }
         if !self.visible {
@@ -270,6 +380,18 @@ impl TouchOverlay {
                 .position(|(i, p)| p.is_some_and(|p| p.pressed) && !others_down(i));
         }
 
+        // The stick finger lets go once it lifts (the index may come
+        // back on a new finger the very next frame).
+        if self
+            .stick_finger
+            .is_some_and(|f| touches[f.index].is_none_or(|p| p.pressed || !p.held))
+        {
+            self.stick_finger = None;
+        }
+        if menu_open && let Some(f) = self.stick_finger.take() {
+            self.inert |= 1 << f.index;
+        }
+
         let mut held = 0;
         let mut pause_held = false;
         let mut pause_landed = false;
@@ -277,14 +399,34 @@ impl TouchOverlay {
             let bit = 1u8 << i;
             let Some(p) = p else {
                 self.owned &= !bit;
+                self.inert &= !bit;
                 continue;
             };
             if p.pressed {
-                // A new finger: owned only if it landed on a button.
+                // A new finger: owned only if it landed on a button, or
+                // on a free stick.
                 self.owned &= !bit;
+                self.inert &= !bit;
                 if layout.button_at(p.pos).is_some() {
                     self.owned |= bit;
+                } else if !menu_open
+                    && self.stick_finger.is_none()
+                    && layout.stick_zone.is_some_and(|z| z.contains(p.pos))
+                {
+                    self.owned |= bit;
+                    self.stick_finger = Some(StickFinger {
+                        index: i,
+                        origin: p.pos,
+                        pos: p.pos,
+                    });
                 }
+            }
+            if let Some(f) = self.stick_finger.as_mut().filter(|f| f.index == i) {
+                f.pos = p.pos;
+                continue;
+            }
+            if self.inert & bit != 0 {
+                continue;
             }
             if self.owned & bit != 0 && p.held {
                 match layout.button_at(p.pos) {
@@ -305,6 +447,10 @@ impl TouchOverlay {
             owned: self.owned,
             owns_mouse: self.primary.is_some_and(|i| self.owned & (1 << i) != 0),
             pause_pressed: pause_landed && !self.pause_held,
+            stick: self.stick_finger.map(|f| {
+                let r = layout.stick_radius;
+                radial_deadzone((f.pos.0 - f.origin.0) / r, (f.pos.1 - f.origin.1) / r)
+            }),
         };
         self.held = held;
         self.pause_held = pause_held;
@@ -370,6 +516,35 @@ fn draw_layout(
                 d.draw_rectangle_rounded(dest, 0.5, 6, fill);
                 draw_label(d, label, (cx, cy), (r.h * 0.5) as i32, mark);
             }
+        }
+    }
+}
+
+/// Draws the touch stick: a ring of `radius` around `origin`, where
+/// the finger landed, and a knob under the finger, kept inside the ring.
+/// An image named `touch_STICK` replaces the ring and one named
+/// `touch_KNOB` the knob, each stretched to its square.
+fn draw_stick(
+    d: &mut impl RaylibDraw,
+    origin: (f32, f32),
+    pos: (f32, f32),
+    radius: f32,
+    images: &ImageTextures,
+) {
+    let (dx, dy) = (pos.0 - origin.0, pos.1 - origin.1);
+    let scale = (radius / dx.hypot(dy)).min(1.0);
+    let knob = (origin.0 + dx * scale, origin.1 + dy * scale);
+    let knob_r = radius * 0.45;
+    for (name, c, r, alpha) in [
+        ("touch_STICK", origin, radius, 70),
+        ("touch_KNOB", knob, knob_r, 150),
+    ] {
+        if let Some(tex) = images.find(name) {
+            let src = Rectangle::new(0.0, 0.0, tex.width as f32, tex.height as f32);
+            let dest = Rectangle::new(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r);
+            d.draw_texture_pro(tex, src, dest, Vector2::zero(), 0.0, Color::WHITE);
+        } else {
+            d.draw_circle_v(Vector2::new(c.0, c.1), r, Color::new(255, 255, 255, alpha));
         }
     }
 }
@@ -716,6 +891,8 @@ mod tests {
         tracker: FingerTracker,
         overlay: TouchOverlay,
         layout: Layout,
+        /// Whether the pause menu is open, passed to every update.
+        menu_open: bool,
     }
 
     impl Rig {
@@ -726,6 +903,7 @@ mod tests {
                 tracker: FingerTracker::new(),
                 overlay,
                 layout,
+                menu_open: false,
             }
         }
 
@@ -749,7 +927,7 @@ mod tests {
                 .map(|&(id, (x, y))| RawTouch { id, x, y })
                 .collect();
             let touches = self.tracker.update(&raw);
-            self.overlay.update(&self.layout, &touches)
+            self.overlay.update(&self.layout, &touches, self.menu_open)
         }
     }
 
@@ -939,6 +1117,183 @@ mod tests {
         assert_eq!((p.held, p.released), (action_bit(ACTION_BTN1), 0));
         let p = rig.frame(&[]);
         assert_eq!(p.released, action_bit(ACTION_BTN1));
+    }
+
+    fn stick_rig(buttons: u32) -> Rig {
+        let mut rig = Rig {
+            overlay: TouchOverlay::new(buttons, true).with_stick(),
+            ..Rig::new(buttons)
+        };
+        rig.layout = rig.overlay.layout(1280.0, 720.0);
+        rig.frame(&[(99, NOWHERE)]);
+        rig.frame(&[]);
+        rig.frame(&[]);
+        assert!(rig.overlay.visible());
+        rig
+    }
+
+    /// The stick's radius in the 1280x720 rig: 0.12 of the short side.
+    const RADIUS: f32 = 720.0 * 0.12;
+
+    /// Inside the stick zone, clear of every button.
+    const IN_ZONE: (f32, f32) = (900.0, 300.0);
+
+    fn approx_eq(a: Option<(f32, f32)>, b: (f32, f32)) -> bool {
+        a.is_some_and(|a| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4)
+    }
+
+    /// The stick zone is the right half of the window, and only an
+    /// overlay with the stick has one.
+    #[test]
+    fn the_stick_zone_is_the_right_half() {
+        for (w, h) in WINDOWS {
+            let l = TouchOverlay::new(ALL, true).with_stick().layout(w, h);
+            let zone = l
+                .stick_zone()
+                .unwrap_or_else(|| panic!("no zone in {w}x{h}"));
+            let want = Rect {
+                x: w / 2.0,
+                y: 0.0,
+                w: w / 2.0,
+                h,
+            };
+            assert_eq!(zone, want, "zone in {w}x{h}");
+            assert_eq!(TouchOverlay::new(ALL, true).layout(w, h).stick_zone(), None);
+        }
+    }
+
+    /// A finger landing in the zone becomes the stick's centre; the
+    /// drag from there reads through the pad's radial deadzone, capped
+    /// at length 1 one radius out.
+    #[test]
+    fn a_finger_in_the_stick_zone_drives_the_stick_from_where_it_landed() {
+        let mut rig = stick_rig(0);
+        let (x, y) = IN_ZONE;
+        let p = rig.frame(&[(1, IN_ZONE)]);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+        assert_eq!(p.owned, 0b1);
+        // Inside the deadzone (0.3 of the radius).
+        let p = rig.frame(&[(1, (x + RADIUS * 0.2, y))]);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+        // Half a radius right: (0.5 - 0.3) / 0.7 of full tilt.
+        let p = rig.frame(&[(1, (x + RADIUS * 0.5, y))]);
+        assert!(approx_eq(p.stick, (0.2 / 0.7, 0.0)), "{:?}", p.stick);
+        // One radius up, and twice that: full tilt either way.
+        let p = rig.frame(&[(1, (x, y - RADIUS))]);
+        assert!(approx_eq(p.stick, (0.0, -1.0)), "{:?}", p.stick);
+        let p = rig.frame(&[(1, (x, y - 2.0 * RADIUS))]);
+        assert!(approx_eq(p.stick, (0.0, -1.0)), "{:?}", p.stick);
+        assert_eq!((p.held, p.owned), (0, 0b1));
+        // The lift frame: the stick rests and the finger stays hidden.
+        let p = rig.frame(&[]);
+        assert_eq!((p.stick, p.owned), (None, 0b1));
+        assert_eq!(rig.frame(&[]), OverlayPresses::default());
+    }
+
+    /// Dragging past the radius clamps without moving the centre: back
+    /// at one radius it still reads full tilt, and back where it landed
+    /// it rests.
+    #[test]
+    fn dragging_past_the_radius_keeps_the_centre_where_the_finger_landed() {
+        let mut rig = stick_rig(0);
+        let (x, y) = IN_ZONE;
+        rig.frame(&[(1, IN_ZONE)]);
+        let p = rig.frame(&[(1, (x + 2.0 * RADIUS, y))]);
+        assert!(approx_eq(p.stick, (1.0, 0.0)), "{:?}", p.stick);
+        let p = rig.frame(&[(1, (x + RADIUS, y))]);
+        assert!(approx_eq(p.stick, (1.0, 0.0)), "{:?}", p.stick);
+        let p = rig.frame(&[(1, IN_ZONE)]);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+    }
+
+    /// Buttons win over the zone where they sit in it, and a stick
+    /// finger sliding over a button doesn't press it.
+    #[test]
+    fn buttons_in_the_stick_zone_stay_buttons() {
+        let mut rig = stick_rig(ALL);
+        let btn2 = rig.at(ACTION_BTN2);
+        let p = rig.frame(&[(1, btn2)]);
+        assert_eq!((p.pressed, p.stick), (action_bit(ACTION_BTN2), None));
+        rig.frame(&[]);
+        rig.frame(&[]);
+        rig.frame(&[(2, IN_ZONE)]);
+        let p = rig.frame(&[(2, btn2)]);
+        assert_eq!(p.held, 0);
+        assert!(p.stick.is_some());
+    }
+
+    /// One finger drives the stick; another landing in the zone meanwhile
+    /// is an ordinary touch, as is one landing outside it.
+    #[test]
+    fn only_one_finger_drives_the_stick() {
+        let mut rig = stick_rig(0);
+        rig.frame(&[(1, IN_ZONE)]);
+        let p = rig.frame(&[(1, IN_ZONE), (2, (IN_ZONE.0 + 100.0, IN_ZONE.1))]);
+        assert_eq!(p.owned, 0b01);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+        rig.frame(&[]);
+        rig.frame(&[]);
+        let p = rig.frame(&[(3, (200.0, 300.0))]);
+        assert_eq!(p, OverlayPresses::default());
+    }
+
+    /// A new finger taking the lifted stick finger's index on the next
+    /// frame grabs the stick afresh, centred where it lands.
+    #[test]
+    fn a_new_finger_on_a_reused_index_recentres_the_stick() {
+        let mut rig = stick_rig(0);
+        rig.frame(&[(1, IN_ZONE)]);
+        rig.frame(&[(1, (IN_ZONE.0 + RADIUS, IN_ZONE.1))]);
+        rig.frame(&[]);
+        let elsewhere = (IN_ZONE.0 + 150.0, IN_ZONE.1 + 50.0);
+        let p = rig.frame(&[(2, elsewhere)]);
+        assert_eq!(p.owned, 0b1);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+    }
+
+    /// With the pause menu open, a finger landing in the zone doesn't
+    /// start the stick, and the game still sees it.
+    #[test]
+    fn the_stick_does_not_start_while_the_pause_menu_is_open() {
+        let mut rig = stick_rig(0);
+        rig.menu_open = true;
+        let p = rig.frame(&[(1, IN_ZONE)]);
+        assert_eq!(p, OverlayPresses::default());
+        let p = rig.frame(&[(1, (IN_ZONE.0 + RADIUS, IN_ZONE.1))]);
+        assert_eq!(p, OverlayPresses::default());
+    }
+
+    /// A stick held as the menu opens rests while it's open, and its
+    /// finger stays swallowed after it closes, until it lifts.
+    #[test]
+    fn a_stick_finger_held_across_the_pause_menu_stays_swallowed_until_it_lifts() {
+        let mut rig = stick_rig(ALL);
+        let right = (IN_ZONE.0 + RADIUS, IN_ZONE.1);
+        rig.frame(&[(1, IN_ZONE)]);
+        assert!(approx_eq(rig.frame(&[(1, right)]).stick, (1.0, 0.0)));
+        rig.menu_open = true;
+        let p = rig.frame(&[(1, right)]);
+        assert_eq!((p.stick, p.owned), (None, 0b1));
+        rig.menu_open = false;
+        let p = rig.frame(&[(1, right)]);
+        assert_eq!((p.stick, p.owned), (None, 0b1));
+        let p = rig.frame(&[(1, rig.at(ACTION_BTN2))]);
+        assert_eq!((p.stick, p.owned, p.held), (None, 0b1, 0));
+        // Lifted, a fresh landing starts the stick again.
+        rig.frame(&[]);
+        rig.frame(&[]);
+        let p = rig.frame(&[(2, IN_ZONE)]);
+        assert!(approx_eq(p.stick, (0.0, 0.0)), "{:?}", p.stick);
+    }
+
+    /// The stick alone makes an overlay, pause button included.
+    #[test]
+    fn a_stick_without_buttons_still_has_the_pause_button() {
+        let overlay = TouchOverlay::new(0, true).with_stick();
+        assert!(pause_rect(&overlay.layout(844.0, 390.0)).is_some());
+        assert!(overlay.shown_from_first_frame().visible());
+        let no_pause = TouchOverlay::new(0, false).with_stick();
+        assert!(pause_rect(&no_pause.layout(844.0, 390.0)).is_none());
     }
 
     /// The web's synthesised mouse follows the first finger down on an

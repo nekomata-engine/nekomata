@@ -73,3 +73,46 @@ amendment left it, belonging to the engine.
 - **Digital triggers only**: rejected. Reading the trigger's analog
   value costs one function, and it gives throttle and charge mechanics.
   Pads with digital triggers read exactly 0 or 1.
+
+## Amendment, 2026-12-14 (touch stick, #127)
+
+The decision said touch reads stick 2 as `0, 0` and has no on-screen
+virtual stick. Nobody weighed that: the touch spec (#117) never covered
+analog input, so `0, 0` was only a safe default. On a phone, a
+twin-stick or free-aim game had no way to aim except by reading
+`input.touch` itself.
+
+- **The touch stick drives stick 2.** A game opts in with
+  `_config().touch_stick = true`. The overlay exists when
+  `touch_buttons` is non-empty or `touch_stick` is set, so a game with
+  only the stick still gets the pause button.
+- **It floats in the right half.** A finger that lands at
+  `x ≥ window_w / 2` and not on an overlay button becomes the stick's
+  centre, in either orientation. Overlay buttons take priority, so their
+  layout doesn't change. One finger drives the stick; while it's held,
+  other fingers in the zone are ordinary touch points.
+- **Reading:** full deflection is a drag of 0.12 of the window's short
+  side from the centre. The offset over that radius is clamped to
+  length 1, then goes through the same radial deadzone as a pad stick.
+  The centre stays where the finger landed; dragging further clamps.
+- **While held, it wins:** `input.stick(2)` reads the touch stick
+  whatever the input source. `input.last_source()` doesn't change, the
+  same as for overlay buttons.
+- **Its finger is swallowed:** like a finger on an overlay button, it's
+  absent from `input.touch` and the mouse.
+- **Look:** while held it draws a base the size of the radius and a knob
+  under the finger. Images named `touch_STICK` and `touch_KNOB` replace
+  them, stretched to fit. Nothing is drawn while no finger holds it.
+- **Pause menu:** while the menu is open, the stick doesn't start and
+  stick 2 reads `0, 0`. A stick finger still down when the menu closes
+  stays swallowed until it lifts.
+
+Stick 1 stays on the d-pad: touch has no analog stick 1, because the
+d-pad also fires the direction actions and moves through the pause
+menu. A `"touch"` input source is out of scope too: it would change the
+pause menu's hint labels and the `input.SOURCE_*` constants.
+
+Options rejected for placement: a fixed base where the face diamond is,
+which forces the diamond somewhere else in a layout already tight in
+portrait; and dropping the diamond while the stick is on, which takes
+BTN1–4 away from games that need both.

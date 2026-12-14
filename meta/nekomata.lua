@@ -1397,7 +1397,10 @@ function util.circ_rect_overlap(c, r) end
 ---`bounds` on a room change) and the next `update` or `snap` uses it.
 ---
 ---`x, y` stay floats: pass them to `gfx.camera`, which rounds them to
----whole pixels.
+---whole pixels. With smoothing, draw the followed object at
+---`util.round(cf.x) + util.round(p.x - cf.x)` (and likewise for `y`), not
+---at its own rounded position, or it flickers by a pixel as the camera
+---trails it.
 ---```lua
 ---function _init()
 ---  State = { cam = util.camera_follow{ deadzone_w = 32, deadzone_h = 24,

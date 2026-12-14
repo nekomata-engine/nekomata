@@ -1563,6 +1563,16 @@ end
 - `cf.x, cf.y` stay floats; `gfx.camera` rounds them to whole pixels. The
   options are plain fields too: assign `cf.bounds` on a room change and the
   next `update` or `snap` uses it.
+- With smoothing, the camera trails its target by a fraction of a pixel that
+  changes every frame, so rounding the target and the camera separately makes
+  the target flicker by a pixel on screen. Draw the followed object at its
+  whole-pixel distance from the camera instead:
+  ```lua
+  local cx, cy = util.round(cf.x), util.round(cf.y)
+  gfx.camera(cx, cy)
+  -- ...the world...
+  gfx.spr(PLAYER, cx + util.round(p.x - cf.x), cy + util.round(p.y - cf.y))
+  ```
 - `half_life` and `dt` must be `0` or more, and `w, h` above `0`.
 - A bad option or argument raises an error at your call site, such as
   `util.camera_follow: half_life must be a number, got string` or

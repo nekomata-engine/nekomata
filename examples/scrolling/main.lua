@@ -94,7 +94,7 @@ function _update(dt)
   end
 end
 
-local function draw_world()
+local function draw_world(cam_px, cam_py)
   -- A checkerboard floor, so the scrolling is visible.
   for ty = 0, LEVEL_H / TILE - 1 do
     for tx = 0, LEVEL_W / TILE - 1 do
@@ -114,15 +114,21 @@ local function draw_world()
     end
   end
 
-  local p = State.player
-  gfx.rect_fill(p.x, p.y, PLAYER_SIZE, PLAYER_SIZE, gfx.COLOR_PINK)
+  -- The player is drawn at its whole-pixel distance from the camera, not at
+  -- its own rounded position. The smoothed camera trails the player by a
+  -- fraction of a pixel that changes every frame; rounding the two apart
+  -- would make the player flicker by a pixel on screen.
+  local p, cam = State.player, State.cam
+  gfx.rect_fill(cam_px + util.round(p.x - cam.x), cam_py + util.round(p.y - cam.y),
+    PLAYER_SIZE, PLAYER_SIZE, gfx.COLOR_PINK)
 end
 
 function _draw(_dt)
   gfx.clear(gfx.COLOR_BLACK)
 
-  gfx.camera(State.cam.x, State.cam.y)
-  draw_world()
+  local cam_px, cam_py = util.round(State.cam.x), util.round(State.cam.y)
+  gfx.camera(cam_px, cam_py)
+  draw_world(cam_px, cam_py)
 
   -- The HUD, back at the origin: it stays put while the world scrolls.
   gfx.camera()

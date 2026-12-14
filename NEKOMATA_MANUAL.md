@@ -1339,15 +1339,19 @@ pattern is rebuilt from it when needed.
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
     `4`); `opts.loop` repeats forever (default `true`).
 - `pattern.play(handle)` — starts or resumes playback from the current step.
+  At most 8 patterns play at once: playing another while 8 play does nothing
+  and logs a warning, so stop one first.
 - `pattern.stop(handle)` — stops one pattern and releases its voices.
 - `pattern.stop_all()` — stops every pattern. Live reload and reset already
   call it, so a pattern never plays on under its edited copy.
 - `pattern.step(handle)` — the current 0-based step, shared by every track.
   Safe to poll each frame to sync visuals to the beat; `0` when stopped.
 
-All tracks of a pattern share one clock, so they never drift apart. Tracks of
-different lengths wrap on their own length when looping, or fall silent past
-their end when not. `util.note(name)` and `util.midi_to_freq(midi)` expose the
+All tracks of a pattern share one clock, so they never drift apart. The clock
+runs with the audio, not the frame rate: every note starts exactly on its step,
+and a pattern keeps time through a slow frame or a hidden window. The pause
+menu pauses it. Tracks of different lengths wrap on their own length when
+looping, or fall silent past their end when not. `util.note(name)` and `util.midi_to_freq(midi)` expose the
 same pitch math for hand-rolled `synth` scheduling.
 
 ### `music`

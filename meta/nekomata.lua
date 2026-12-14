@@ -586,7 +586,8 @@ pattern = {}
 function pattern.compile(tracks, opts) end
 
 ---Starts (or resumes) playback of a compiled sequence from its current
----step. No-op on an unknown handle.
+---step. No-op on an unknown handle. At most 8 sequences play at once:
+---playing another while 8 play does nothing and logs a warning.
 ---@param handle integer  a handle from `pattern.compile`
 function pattern.play(handle) end
 

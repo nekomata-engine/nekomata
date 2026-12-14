@@ -27,9 +27,8 @@ pub struct Track {
     pub patch: crate::audio_engine::PatchOpts,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoteOn {
-    #[allow(dead_code)]
     pub owner: u64,
     pub patch: crate::audio_engine::PatchOpts,
     pub bus: crate::audio_engine::Bus,
@@ -130,7 +129,10 @@ impl Pattern {
         // that index to its own timeline. In loop mode, each track wraps on its
         // own length. In non-loop mode, a shorter track becomes silent once it
         // reaches the end while longer tracks continue.
-        if self.looping {
+        // A track with no steps (an edit can leave one) plays nothing.
+        if track.steps.is_empty() {
+            None
+        } else if self.looping {
             Some(step_idx % track.steps.len())
         } else if step_idx < track.steps.len() {
             Some(step_idx)
@@ -155,66 +157,51 @@ impl PatternHandle {
     }
 }
 
-#[derive(Debug, Clone)]
+/// A pattern's clock: the shared timing source for all its tracks, counted
+/// in output samples, so each step starts on an exact sample whatever the
+/// frame rate, and the clock keeps time while frames stall (ADR 0017). The
+/// mixer ticks it once per sample.
+#[derive(Debug, Clone, Copy)]
 pub struct PatternClock {
-    pub pattern: Pattern,
-    pub elapsed_seconds: f32,
-    pub current_step: usize,
-    pub paused: bool,
+    /// Samples per step. Fractional, and each step's start is worked out
+    /// from step 0, so rounding never accumulates into drift.
+    step_samples: f64,
+    /// Samples since step 0 started.
+    elapsed: u64,
+    /// The next step to start, counted from 0 without wrapping.
+    next_step: u64,
 }
 
 impl PatternClock {
-    pub fn new(pattern: Pattern) -> Self {
+    pub fn new(pattern: &Pattern) -> Self {
+        let seconds = pattern.step_duration_seconds() as f64;
         Self {
-            pattern,
-            elapsed_seconds: 0.0,
-            current_step: 0,
-            paused: false,
+            // At least a sample a step, so a step can't be skipped.
+            step_samples: (seconds * crate::synth::SAMPLE_RATE as f64).max(1.0),
+            elapsed: 0,
+            next_step: 0,
         }
     }
 
-    pub fn advance(&mut self, dt: f32) {
-        if self.paused {
-            return;
-        }
-
-        self.elapsed_seconds += dt;
-        let step_duration = self.pattern.step_duration_seconds();
-        let new_step = (self.elapsed_seconds / step_duration) as usize;
-        let max_len = self.pattern.max_track_len();
-        if max_len == 0 {
-            self.current_step = 0;
-            return;
-        }
-
-        if self.pattern.looping {
-            self.current_step = new_step % max_len;
-        } else {
-            if new_step >= max_len {
-                self.current_step = max_len;
-            } else {
-                self.current_step = new_step;
-            }
-        }
+    /// Moves the clock to the start of `step`: the next tick starts it.
+    pub fn seek(&mut self, step: u64) {
+        self.next_step = step;
+        self.elapsed = self.step_start(step);
     }
 
-    pub fn is_finished(&self) -> bool {
-        !self.pattern.looping && self.current_step >= self.pattern.max_track_len()
+    /// Advances one sample. Returns the step that starts on this sample.
+    pub fn tick(&mut self) -> Option<u64> {
+        let started = (self.elapsed >= self.step_start(self.next_step)).then(|| {
+            self.next_step += 1;
+            self.next_step - 1
+        });
+        self.elapsed += 1;
+        started
     }
 
-    #[allow(dead_code)]
-    pub fn current_freq(&self) -> Option<f32> {
-        let track = self.pattern.tracks.first()?;
-        let track_step_idx = self.pattern.track_step_index(track, self.current_step)?;
-        match track.steps[track_step_idx] {
-            Step::Pitch(f, _) => Some(f),
-            Step::Rest | Step::Tie { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn current_note_ons(&self, owner: u64) -> Vec<NoteOn> {
-        self.pattern.note_ons_at_step(self.current_step, owner)
+    /// The sample `step` starts on.
+    fn step_start(&self, step: u64) -> u64 {
+        (step as f64 * self.step_samples).round() as u64
     }
 }
 
@@ -725,12 +712,7 @@ mod tests {
 
         let pattern =
             compile_multi_track_pattern(&tracks, 60.0, 1.0, &patches, true, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.advance(1.01);
-        assert_eq!(clock.current_step, 1);
-
-        let note_ons = clock.current_note_ons(0);
+        let note_ons = pattern.note_ons_at_step(1, 0);
         assert_eq!(note_ons.len(), 2);
         let freqs: Vec<f32> = note_ons.iter().filter_map(|n| n.patch.freq_hz).collect();
         assert_eq!(freqs.len(), 2);
@@ -758,12 +740,7 @@ mod tests {
 
         let pattern =
             compile_multi_track_pattern(&tracks, 60.0, 1.0, &patches, true, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.advance(2.01);
-        assert_eq!(clock.current_step, 2);
-
-        let note_ons = clock.current_note_ons(0);
+        let note_ons = pattern.note_ons_at_step(2, 0);
         assert_eq!(note_ons.len(), 2);
         let freqs: Vec<f32> = note_ons.iter().filter_map(|n| n.patch.freq_hz).collect();
         assert_eq!(freqs.len(), 2);
@@ -779,75 +756,57 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pattern_clock_starts_at_step_zero() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, -, C#4", 120.0, 4.0, patch, false, Bus::Music).unwrap();
-        let clock = PatternClock::new(pattern);
-        assert_eq!(clock.current_step, 0);
+    /// Runs `clock` for `samples` samples: each step started, with the
+    /// sample it started on.
+    fn run(clock: &mut PatternClock, samples: u64) -> Vec<(u64, u64)> {
+        (0..samples)
+            .filter_map(|n| clock.tick().map(|step| (n, step)))
+            .collect()
     }
 
     #[test]
-    fn pattern_clock_advances_steps() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, -, C#4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.advance(0.5);
-        assert_eq!(clock.current_step, 0);
-
-        clock.advance(0.6);
-        assert_eq!(clock.current_step, 1);
-
-        clock.advance(1.0);
-        assert_eq!(clock.current_step, 2);
+    fn pattern_clock_starts_step_zero_on_the_first_sample() {
+        let pattern =
+            compile_pattern("A4, -, C#4", 120.0, 4.0, default_patch(), false, Bus::Music).unwrap();
+        assert_eq!(PatternClock::new(&pattern).tick(), Some(0));
     }
 
     #[test]
-    fn pattern_clock_loops() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, -", 60.0, 1.0, patch, true, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.advance(2.5);
-        assert_eq!(clock.current_step, 0);
-
-        clock.advance(1.1);
-        assert_eq!(clock.current_step, 1);
+    fn pattern_clock_starts_each_step_a_step_length_of_samples_later() {
+        // 60 bpm, one step a beat: a step is one second, 44100 samples.
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), false, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        assert_eq!(
+            run(&mut clock, 3 * 44_100 + 1),
+            vec![(0, 0), (44_100, 1), (88_200, 2), (132_300, 3)]
+        );
     }
 
     #[test]
-    fn pattern_clock_stops_at_end() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, C#4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.advance(3.0);
-        assert!(clock.is_finished());
+    fn pattern_clock_rounds_fractional_steps_without_drifting() {
+        // 120 bpm, 4 steps a beat: a step is 5512.5 samples.
+        let pattern =
+            compile_pattern("A4, -, C#4", 120.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let started = run(&mut clock, 5_512_501);
+        assert_eq!(started[1], (5_513, 1));
+        assert_eq!(started[2], (11_025, 2));
+        assert_eq!(
+            started[1000],
+            (5_512_500, 1000),
+            "no drift after 1000 steps"
+        );
     }
 
     #[test]
-    fn pattern_clock_paused() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, -, C#4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        clock.paused = true;
-        clock.advance(2.0);
-        assert_eq!(clock.current_step, 0);
-    }
-
-    #[test]
-    fn pattern_clock_current_freq() {
-        let patch = default_patch();
-        let pattern = compile_pattern("A4, -, C#4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
-        let mut clock = PatternClock::new(pattern);
-
-        assert!(clock.current_freq().is_some());
-        clock.advance(1.1);
-        assert!(clock.current_freq().is_none());
-        clock.advance(1.0);
-        assert!(clock.current_freq().is_some());
+    fn pattern_clock_seek_starts_that_step_on_the_next_sample() {
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), false, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let _ = run(&mut clock, 100);
+        clock.seek(2);
+        assert_eq!(run(&mut clock, 44_101), vec![(0, 2), (44_100, 3)]);
     }
 
     #[test]
@@ -971,10 +930,7 @@ mod tests {
             compile_multi_track_pattern_with_steps(&tracks, 60.0, 1.0, &patches, true, Bus::Music)
                 .unwrap();
 
-        let mut clock = PatternClock::new(pattern);
-        clock.advance(0.5);
-
-        let note_ons = clock.current_note_ons(0);
+        let note_ons = pattern.note_ons_at_step(0, 0);
         assert_eq!(note_ons.len(), 2);
         let a2_freq = note_to_freq('A', 0, 2);
         let e4_freq = note_to_freq('E', 0, 4);
@@ -996,8 +952,7 @@ mod tests {
             "Lead step has no override, should use default 0.3"
         );
 
-        clock.advance(1.1);
-        let note_ons = clock.current_note_ons(0);
+        let note_ons = pattern.note_ons_at_step(1, 0);
         assert_eq!(note_ons.len(), 2);
         let c3_freq = note_to_freq('C', 0, 3);
         let g4_freq = note_to_freq('G', 0, 4);

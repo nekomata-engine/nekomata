@@ -974,7 +974,7 @@ fn parse_token_table(
 pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
     use std::collections::BTreeMap;
 
-    use crate::audio_engine::{Bus, Event, engine};
+    use crate::audio_engine::Bus;
     use crate::pattern::{
         compile_multi_track_pattern, compile_multi_track_pattern_with_steps, compile_pattern,
     };
@@ -1129,16 +1129,14 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
 
     let stop = lua.create_function(|_, id: u64| {
         let handle = crate::pattern::PatternHandle::new(id);
+        // The mixer releases its voices (ADR 0017).
         let _ = crate::pattern_registry::stop(handle);
-        engine().post(Event::StopOwner { owner: id });
         Ok(())
     })?;
     pattern_tbl.set("stop", wrap(lua, stop, "pattern.stop", &["u64"])?)?;
 
     let stop_all = lua.create_function(|_, ()| {
-        for id in crate::pattern_registry::stop_all() {
-            engine().post(Event::StopOwner { owner: id });
-        }
+        let _ = crate::pattern_registry::stop_all();
         Ok(())
     })?;
     pattern_tbl.set("stop_all", wrap(lua, stop_all, "pattern.stop_all", &[])?)?;
@@ -2487,7 +2485,9 @@ impl Session {
         }
         self.music.borrow_mut().update();
 
-        let _ = crate::pattern_registry::advance(dt);
+        // Patterns keep time in the mixer (ADR 0017); this only collects
+        // finished one-shots and frees what the mixer let go of.
+        let _ = crate::pattern_registry::poll();
 
         // Focus pause: silent (no menu overlay), so the game freezes on
         // its last frame while the window is unfocused and picks up

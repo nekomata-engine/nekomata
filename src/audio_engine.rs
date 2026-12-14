@@ -5,6 +5,12 @@
 //! The game thread only posts events (note-on/off, set-param, stop-all) through
 //! a lock-free SPSC ring; the callback drains the ring per buffer, then renders.
 //!
+//! The mixer also plays patterns: it owns each playing pattern's clock and
+//! ticks it once per output sample, so a step's notes start on the exact
+//! sample the step does, and patterns keep time while the game's frames
+//! stall (ADR 0017). The pattern registry drives them with pattern events and
+//! reads back each one's step and end from atomics published here.
+//!
 //! Threading: one producer (game thread, `engine().post`), one consumer (audio
 //! thread, [`mix`]). The voice array is touched only by the consumer, so it
 //! needs no locks. The `unsafe` rests on that invariant.
@@ -13,9 +19,11 @@
 //! array, f32 math, soft-clip. A post to a full ring is dropped, never blocks.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::modulator::{Envelope, ModShape};
+use crate::pattern::Pattern;
+use crate::pattern_player::{Action, PatternPlayer};
 use crate::synth::{LoopOsc, SynthSpec};
 
 /// Bus tag for routing voices to different volume sliders.
@@ -29,6 +37,10 @@ pub enum Bus {
 /// quietest voice. 16 is generous for chiptune-style sfx without making the
 /// per-frame voice sweep costly.
 pub const MAX_VOICES: usize = 16;
+
+/// Patterns the mixer can play at once, each in its own slot. Playing
+/// another fails rather than stopping one (ADR 0017).
+pub const MAX_PATTERNS: usize = 8;
 
 /// Game -> audio event ring capacity. Power of two for the wrap mask; 256
 /// absorbs bursts (e.g. a chord) with margin.
@@ -60,7 +72,7 @@ impl EnvSpec {
 }
 
 /// Synth options from the Lua API, each field optional; resolved into a Patch.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PatchOpts {
     pub wave: Option<i32>,
     pub freq_hz: Option<f32>,
@@ -207,6 +219,29 @@ pub enum Event {
     },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
+    /// Start playing a pattern in mixer slot `slot`. The mixer uses both
+    /// pointers until a stop or the pattern's end lets go of them; the
+    /// pattern registry owns them and frees them once the mixer has.
+    PatternStart {
+        slot: usize,
+        player: *mut PatternPlayer,
+        pattern: *const Pattern,
+    },
+    /// Stop pattern `id` in `slot` and release its voices.
+    PatternStop { slot: usize, id: u64 },
+    /// Pause or resume pattern `id` in `slot`.
+    PatternPause { slot: usize, id: u64, paused: bool },
+    /// Move pattern `id` in `slot` to the start of `step`.
+    #[cfg(desktop)]
+    PatternSeek { slot: usize, id: u64, step: usize },
+    /// Swap the steps and patches pattern `id` in `slot` plays for
+    /// `pattern`, keeping its clock and voices: the next step plays it.
+    #[cfg(desktop)]
+    PatternSwap {
+        slot: usize,
+        id: u64,
+        pattern: *const Pattern,
+    },
 }
 
 /// One audio-thread-owned voice. Inactive voices are free to claim.
@@ -386,17 +421,28 @@ impl EventRing {
     ///
     /// # Safety
     /// Must be called from the single producer thread only.
+    #[cfg(test)]
     unsafe fn push(&self, ev: Event) -> bool {
+        unsafe { self.push_counted(ev) }.is_some()
+    }
+
+    /// Producer side. Returns the event's sequence number (its position in
+    /// the never-wrapping count of events), or `None` (dropping the event)
+    /// if the ring is full.
+    ///
+    /// # Safety
+    /// Must be called from the single producer thread only.
+    unsafe fn push_counted(&self, ev: Event) -> Option<usize> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
         if tail.wrapping_sub(head) >= RING_CAP {
-            return false; // full
+            return None; // full
         }
         // SAFETY: this slot is owned by the producer until the release
         // store below publishes it; the consumer won't read past `tail`.
         unsafe { *self.buf[tail & RING_MASK].get() = ev };
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
-        true
+        Some(tail)
     }
 
     /// Consumer side. Returns the next event, or `None` if empty.
@@ -417,9 +463,39 @@ impl EventRing {
     }
 }
 
-/// The engine: event ring plus voice array. A single `'static` instance
-/// ([`engine`]) backs the master processor, since the callback gets no user
-/// pointer.
+/// A mixer slot for one playing pattern. Both pointers are null when free.
+#[derive(Clone, Copy)]
+struct PatternSlot {
+    player: *mut PatternPlayer,
+    pattern: *const Pattern,
+}
+
+impl PatternSlot {
+    const FREE: Self = Self {
+        player: std::ptr::null_mut(),
+        pattern: std::ptr::null(),
+    };
+
+    /// The player in this slot, if it plays pattern `id`.
+    ///
+    /// # Safety
+    /// Audio thread only; the pointers are live while the slot holds them.
+    unsafe fn player(&mut self, id: u64) -> Option<&mut PatternPlayer> {
+        // SAFETY: a non-null player stays valid until this slot lets go.
+        let player = unsafe { self.player.as_mut()? };
+        (player.id() == id).then_some(player)
+    }
+}
+
+/// Packs a pattern's id and step into one atomic word, so a reader never
+/// pairs one pattern's id with another's step.
+fn pack_step(id: u64, step: usize) -> u64 {
+    (id << 24) | (step.min(0xFF_FFFF) as u64)
+}
+
+/// The engine: event ring, voice array and pattern slots. A single
+/// `'static` instance ([`engine`]) backs the master processor, since the
+/// callback gets no user pointer.
 pub struct AudioEngine {
     ring: EventRing,
     /// Audio-thread-only; `UnsafeCell` since the callback mutates it through a
@@ -427,6 +503,21 @@ pub struct AudioEngine {
     voices: UnsafeCell<[Voice; MAX_VOICES]>,
     /// Voice claim order (audio-thread-only).
     seq: UnsafeCell<u64>,
+    /// The playing patterns (audio-thread-only).
+    patterns: UnsafeCell<[PatternSlot; MAX_PATTERNS]>,
+    /// Per slot, the playing pattern's id and current step, packed by
+    /// [`pack_step`]. Written audio, read game.
+    pattern_steps: [AtomicU64; MAX_PATTERNS],
+    /// Per slot, the id of a one-shot pattern that finished there, until
+    /// the game thread takes it; 0 for none. Written audio, read game.
+    pattern_ended: [AtomicU64; MAX_PATTERNS],
+    /// While true, every pattern's clock stands still (the pause menu, the
+    /// app in the background). Written by any thread, read audio.
+    patterns_paused: AtomicBool,
+    /// How many ring events the mixer has applied, counted like the ring's
+    /// cursors. Once it passes an event's sequence number the mixer is done
+    /// with whatever that event let go of. Written audio, read game.
+    applied: AtomicUsize,
     /// SFX bus volume (pause-menu sfx level) as f32 bits. Read on the
     /// audio thread, written on the game thread — an atomic so the two don't
     /// tear. Applied on top of each sfx-bus voice's own volume in [`render`].
@@ -446,8 +537,11 @@ pub struct AudioEngine {
     paused: AtomicBool,
 }
 
-// SAFETY: the ring is a correct SPSC structure and `voices`/`pattern` are touched
-// only by the audio thread. See the module-level threading model.
+// SAFETY: the ring is a correct SPSC structure; `voices`, `seq` and
+// `patterns` are touched only by the audio thread. The pattern pointers an
+// event carries are owned by the game thread, which frees them only after
+// [`AudioEngine::has_applied`] says the mixer let go. See the module-level
+// threading model.
 unsafe impl Sync for AudioEngine {}
 
 impl AudioEngine {
@@ -456,6 +550,11 @@ impl AudioEngine {
             ring: EventRing::new(),
             voices: UnsafeCell::new([const { Voice::silent() }; MAX_VOICES]),
             seq: UnsafeCell::new(0),
+            patterns: UnsafeCell::new([PatternSlot::FREE; MAX_PATTERNS]),
+            pattern_steps: [const { AtomicU64::new(0) }; MAX_PATTERNS],
+            pattern_ended: [const { AtomicU64::new(0) }; MAX_PATTERNS],
+            patterns_paused: AtomicBool::new(false),
+            applied: AtomicUsize::new(0),
             sfx_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             music_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             next_id: AtomicU32::new(1),
@@ -469,11 +568,41 @@ impl AudioEngine {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
+    /// Stops or restarts every pattern's clock. Safe from any thread.
+    pub fn set_patterns_paused(&self, paused: bool) {
+        self.patterns_paused.store(paused, Ordering::Relaxed);
+    }
+
     /// Posts an event from the game thread. Returns `false` if the ring was
     /// full and the event dropped. Lock-free; safe to call every frame.
     pub fn post(&self, ev: Event) -> bool {
+        self.post_counted(ev).is_some()
+    }
+
+    /// Posts an event and returns its sequence number, for
+    /// [`has_applied`](Self::has_applied); `None` if the ring was full.
+    pub fn post_counted(&self, ev: Event) -> Option<usize> {
         // SAFETY: nekomata posts from a single thread (the game loop).
-        unsafe { self.ring.push(ev) }
+        unsafe { self.ring.push_counted(ev) }
+    }
+
+    /// Whether the mixer has applied the event numbered `seq`.
+    pub fn has_applied(&self, seq: usize) -> bool {
+        let applied = self.applied.load(Ordering::Acquire);
+        (applied.wrapping_sub(seq) as isize) > 0
+    }
+
+    /// The step pattern `id` in `slot` last started, once the mixer has it.
+    pub fn pattern_step(&self, slot: usize, id: u64) -> Option<usize> {
+        let packed = self.pattern_steps.get(slot)?.load(Ordering::Acquire);
+        (packed >> 24 == id).then_some((packed & 0xFF_FFFF) as usize)
+    }
+
+    /// Takes the id of a one-shot pattern that finished in `slot`. The
+    /// mixer has let go of it.
+    pub fn take_pattern_ended(&self, slot: usize) -> Option<u64> {
+        let id = self.pattern_ended.get(slot)?.swap(0, Ordering::AcqRel);
+        (id != 0).then_some(id)
     }
 
     /// Sets the SFX bus synth volume `0.0..=1.0` (pause-menu sfx level).
@@ -501,9 +630,17 @@ impl AudioEngine {
     /// # Safety
     /// Must be called from the single consumer (audio) thread only.
     unsafe fn render(&self, buf: &mut [f32], frames: usize) {
-        // SAFETY: consumer-thread-only access to the ring and voices.
+        // SAFETY: consumer-thread-only access to the ring, voices and slots.
+        let voices = unsafe { &mut *self.voices.get() };
+        let seq = unsafe { &mut *self.seq.get() };
+        let slots = unsafe { &mut *self.patterns.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
-            unsafe { self.apply(ev) };
+            unsafe { self.apply(voices, seq, slots, ev) };
+            // Published after the event is applied: whatever it let go of
+            // is no longer touched.
+            let applied = self.applied.load(Ordering::Relaxed);
+            self.applied
+                .store(applied.wrapping_add(1), Ordering::Release);
         }
 
         // Paused: leave `buf` as-is (additive => silence) and freeze voices.
@@ -513,12 +650,17 @@ impl AudioEngine {
 
         let sfx_vol = f32::from_bits(self.sfx_vol_bits.load(Ordering::Relaxed));
         let music_vol = f32::from_bits(self.music_vol_bits.load(Ordering::Relaxed));
+        let patterns_run = !self.patterns_paused.load(Ordering::Relaxed)
+            && slots.iter().any(|s| !s.player.is_null());
         // Defensive: never index past the buffer. By contract `buf` is
         // `frames * 2` stereo samples, but clamping keeps a mismatched
         // host buffer from panicking the audio thread (RT-safety).
         let frames = frames.min(buf.len() / 2);
-        let voices = unsafe { &mut *self.voices.get() };
         for frame in 0..frames {
+            // Steps that start on this sample sound on it.
+            if patterns_run {
+                unsafe { self.tick_patterns(voices, seq, slots) };
+            }
             let mut acc = 0.0f32;
             for v in voices.iter_mut() {
                 if v.active {
@@ -543,63 +685,185 @@ impl AudioEngine {
         }
     }
 
-    /// Applies one drained event to the voice array. Audio-thread only.
+    /// Advances every playing pattern one sample, sounding the steps that
+    /// start on it. A one-shot that finishes releases its voices and leaves
+    /// its slot. Audio-thread only.
     ///
     /// # Safety
     /// Must be called from the single consumer (audio) thread only.
-    unsafe fn apply(&self, ev: Event) {
-        let voices = unsafe { &mut *self.voices.get() };
+    unsafe fn tick_patterns(
+        &self,
+        voices: &mut [Voice; MAX_VOICES],
+        seq: &mut u64,
+        slots: &mut [PatternSlot; MAX_PATTERNS],
+    ) {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            // SAFETY: a slot's pointers stay valid while it holds them.
+            let Some(player) = (unsafe { slot.player.as_mut() }) else {
+                continue;
+            };
+            let pattern = unsafe { &*slot.pattern };
+            let id = player.id();
+            let before = player.current_step();
+            player.tick(pattern, &mut || self.next_id(), &mut |action| {
+                apply_voice_event(voices, seq, action_event(action));
+            });
+            if player.current_step() != before {
+                self.pattern_steps[i]
+                    .store(pack_step(id, player.current_step()), Ordering::Release);
+            }
+            if player.is_finished() {
+                apply_voice_event(voices, seq, Event::StopOwner { owner: id });
+                *slot = PatternSlot::FREE;
+                self.pattern_ended[i].store(id, Ordering::Release);
+            }
+        }
+    }
+
+    /// Applies one drained event. Audio-thread only.
+    ///
+    /// # Safety
+    /// Must be called from the single consumer (audio) thread only.
+    unsafe fn apply(
+        &self,
+        voices: &mut [Voice; MAX_VOICES],
+        seq: &mut u64,
+        slots: &mut [PatternSlot; MAX_PATTERNS],
+        ev: Event,
+    ) {
         match ev {
-            Event::NoteOn(p) => {
-                let seq = unsafe { &mut *self.seq.get() };
-                *seq = seq.wrapping_add(1);
-                let slot = pick_slot(voices);
-                voices[slot] = Voice::from_patch(&p, *seq);
-            }
-            Event::NoteOff { id } => {
-                for v in voices.iter_mut() {
-                    if v.active && v.id == id {
-                        v.release();
-                    }
-                }
-            }
-            Event::StopOwner { owner } => {
-                for v in voices.iter_mut() {
-                    if v.active && v.owner == owner {
-                        v.gate = false;
-                    }
-                }
-            }
-            Event::SetParam {
-                id,
-                freq_hz,
-                volume,
+            Event::PatternStart {
+                slot,
+                player,
+                pattern,
             } => {
-                for v in voices.iter_mut() {
-                    if v.active && v.id == id {
-                        v.set_param(freq_hz, volume);
-                    }
+                if let Some(s) = slots.get_mut(slot) {
+                    *s = PatternSlot { player, pattern };
+                    // SAFETY: the registry hands over a live player.
+                    let p = unsafe { &*player };
+                    self.pattern_steps[slot]
+                        .store(pack_step(p.id(), p.current_step()), Ordering::Release);
                 }
             }
-            Event::Glide {
-                id,
-                freq_hz,
-                glide_ms,
-            } => {
-                for v in voices.iter_mut() {
-                    if v.active && v.id == id {
-                        v.glide_to(freq_hz, glide_ms);
-                    }
+            Event::PatternStop { slot, id } => {
+                if let Some(s) = slots.get_mut(slot)
+                    && unsafe { s.player(id) }.is_some()
+                {
+                    *s = PatternSlot::FREE;
+                    apply_voice_event(voices, seq, Event::StopOwner { owner: id });
                 }
             }
-            Event::StopAll => {
-                for v in voices.iter_mut() {
-                    if v.active {
-                        v.release();
-                    }
+            Event::PatternPause { slot, id, paused } => {
+                if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
+                    p.set_paused(paused);
+                }
+            }
+            #[cfg(desktop)]
+            Event::PatternSeek { slot, id, step } => {
+                if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
+                    p.seek(step);
+                    self.pattern_steps[slot].store(pack_step(id, step), Ordering::Release);
+                }
+            }
+            #[cfg(desktop)]
+            Event::PatternSwap { slot, id, pattern } => {
+                if let Some(s) = slots.get_mut(slot)
+                    && unsafe { s.player(id) }.is_some()
+                {
+                    s.pattern = pattern;
+                }
+            }
+            ev => apply_voice_event(voices, seq, ev),
+        }
+    }
+}
+
+/// The voice event a pattern's [`Action`] stands for.
+fn action_event(action: Action) -> Event {
+    match action {
+        Action::NoteOn { note, voice } => {
+            let mut patch = note.patch.resolve(voice, note.bus);
+            // Tag the voice with its pattern so a stop or the pattern's end
+            // releases it; resolve() leaves owner at 0.
+            patch.owner = note.owner;
+            if let Some(glide) = note.glide {
+                patch.glide_from_semitones = glide.from_semitones;
+                patch.glide_ms = glide.ms;
+            }
+            Event::NoteOn(patch)
+        }
+        Action::NoteOff { voice } => Event::NoteOff { id: voice },
+        Action::Glide {
+            voice,
+            freq_hz,
+            glide_ms,
+        } => Event::Glide {
+            id: voice,
+            freq_hz,
+            glide_ms,
+        },
+        Action::SetVolume { voice, volume } => Event::SetParam {
+            id: voice,
+            freq_hz: None,
+            volume: Some(volume),
+        },
+    }
+}
+
+/// Applies a voice event (anything but a pattern event) to the voice array.
+/// Audio-thread only.
+fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event) {
+    match ev {
+        Event::NoteOn(p) => {
+            *seq = seq.wrapping_add(1);
+            let slot = pick_slot(voices);
+            voices[slot] = Voice::from_patch(&p, *seq);
+        }
+        Event::NoteOff { id } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.release();
                 }
             }
         }
+        Event::StopOwner { owner } => {
+            for v in voices.iter_mut() {
+                if v.active && v.owner == owner {
+                    v.gate = false;
+                }
+            }
+        }
+        Event::SetParam {
+            id,
+            freq_hz,
+            volume,
+        } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.set_param(freq_hz, volume);
+                }
+            }
+        }
+        Event::Glide {
+            id,
+            freq_hz,
+            glide_ms,
+        } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.glide_to(freq_hz, glide_ms);
+                }
+            }
+        }
+        Event::StopAll => {
+            for v in voices.iter_mut() {
+                if v.active {
+                    v.release();
+                }
+            }
+        }
+        // Pattern events are the engine's, handled in `apply`.
+        _ => {}
     }
 }
 
@@ -651,6 +915,24 @@ impl AudioEngine {
             .iter()
             .filter(|v| v.active)
             .map(|v| v.owner)
+            .collect()
+    }
+
+    /// Test-only: renders `frames` frames as the audio thread would, and
+    /// returns the mix.
+    pub(crate) fn render_for_test(&self, frames: usize) -> Vec<f32> {
+        let mut buf = vec![0.0f32; frames * 2];
+        unsafe { self.render(&mut buf, frames) };
+        buf
+    }
+
+    /// Test-only: each active, still-gated voice's owner and base pitch.
+    pub(crate) fn held_voices(&self) -> Vec<(u64, f32)> {
+        let voices = unsafe { &*self.voices.get() };
+        voices
+            .iter()
+            .filter(|v| v.active && v.gate)
+            .map(|v| (v.owner, v.freq_hz))
             .collect()
     }
 }
@@ -707,6 +989,156 @@ mod tests {
     // Build a fresh engine (not the global) so tests don't share state.
     fn fresh() -> AudioEngine {
         AudioEngine::new()
+    }
+
+    /// Counts this thread's heap allocations and frees, so a test can show
+    /// the mixer makes none.
+    mod alloc_counter {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        thread_local! {
+            static COUNT: Cell<usize> = const { Cell::new(0) };
+        }
+
+        fn count() {
+            let _ = COUNT.try_with(|c| c.set(c.get() + 1));
+        }
+
+        struct Counting;
+
+        // SAFETY: forwards every call to the system allocator.
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                count();
+                unsafe { System.alloc(layout) }
+            }
+            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+                count();
+                unsafe { System.alloc_zeroed(layout) }
+            }
+            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                count();
+                unsafe { System.realloc(ptr, layout, size) }
+            }
+            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+                count();
+                unsafe { System.dealloc(ptr, layout) }
+            }
+        }
+
+        #[global_allocator]
+        static COUNTING: Counting = Counting;
+
+        /// Allocations and frees on this thread so far.
+        pub fn heap_calls() -> usize {
+            COUNT.with(|c| c.get())
+        }
+    }
+
+    #[test]
+    fn mixing_with_patterns_playing_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use std::collections::BTreeMap;
+
+        // Every kind of step: notes, a sliding note, a sliding tie, a rest.
+        let note = |n| parse_note_token(n).unwrap();
+        let slide = |n| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    volume: Some(0.7),
+                    slide: Some(true),
+                },
+            ),
+            _ => unreachable!(),
+        };
+        let steps = vec![
+            note("C4"),
+            slide("E4"),
+            Step::Tie { slide: true },
+            note("G4"),
+            Step::Rest,
+        ];
+        let mut tracks = BTreeMap::new();
+        tracks.insert("lead".to_string(), steps);
+        let mut patches = BTreeMap::new();
+        let held = PatchOpts {
+            wave: Some(0),
+            freq_hz: None,
+            volume: Some(0.5),
+            param: None,
+            shape: Some(1), // ADSR: held until released
+            attack_ms: Some(1.0),
+            hold_ms: None,
+            decay_ms: Some(10.0),
+            sustain: Some(0.8),
+            release_ms: Some(5.0),
+            slide_semitones: None,
+            slide_ms: Some(20.0),
+        };
+        patches.insert("lead".to_string(), held);
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            480.0,
+            4.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+        let one_shot = Pattern {
+            looping: false,
+            ..pattern.clone()
+        };
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let start = |slot: usize, id: u64, pattern: &Pattern| {
+            let pattern = Box::into_raw(Box::new(pattern.clone()));
+            let player = Box::into_raw(Box::new(PatternPlayer::new(id, unsafe { &*pattern }, 0)));
+            e.post(Event::PatternStart {
+                slot,
+                player,
+                pattern,
+            });
+        };
+        start(0, 1, &pattern);
+        start(1, 2, &one_shot);
+
+        let before = alloc_counter::heap_calls();
+        // About twelve steps: loop wraps, the one-shot ends, then a pause,
+        // a seek and a stop.
+        for _ in 0..4 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        e.post(Event::PatternPause {
+            slot: 0,
+            id: 1,
+            paused: true,
+        });
+        unsafe { e.render(&mut buf, 256) };
+        e.post(Event::PatternPause {
+            slot: 0,
+            id: 1,
+            paused: false,
+        });
+        e.post(Event::PatternSeek {
+            slot: 0,
+            id: 1,
+            step: 2,
+        });
+        unsafe { e.render(&mut buf, 4096) };
+        e.post(Event::PatternStop { slot: 0, id: 1 });
+        unsafe { e.render(&mut buf, 256) };
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        assert_eq!(e.take_pattern_ended(1), Some(2), "the one-shot ran out");
+        // The test leaks both patterns: the registry is what frees them.
     }
 
     #[test]

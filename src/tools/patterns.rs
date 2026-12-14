@@ -1319,12 +1319,12 @@ fn grid_volume(volume: Option<f32>) -> String {
     }
 }
 
-/// Advances the preview. Runs every frame, whichever tab shows, so a
-/// pattern keeps time while it plays.
-pub(super) fn tick(state: &mut State, dt: f32) {
+/// Follows the preview. Runs every frame, whichever tab shows; the mixer
+/// keeps the pattern's time (ADR 0017).
+pub(super) fn tick(state: &mut State) {
     reload_patches(state);
     let Some(p) = &state.playing else { return };
-    let ended = crate::pattern_registry::advance(dt).ended;
+    let ended = crate::pattern_registry::poll();
     if ended.contains(&p.id()) {
         state.playing = None;
     }
@@ -3197,11 +3197,11 @@ mod tests {
         let dir = song_project("reload");
         let mut state = State::new(Some(&dir.0), true);
         assert_eq!(state.play(0), None);
-        tick(&mut state, 0.1);
+        tick(&mut state);
         assert_eq!(playing_lead_volume(&state), Some(0.25));
 
         std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.5 }").unwrap();
-        tick(&mut state, 0.1);
+        tick(&mut state);
         assert!(state.playing.is_some(), "playback carries on");
         assert_eq!(playing_lead_volume(&state), Some(0.5));
         assert_eq!(state.patches.error("lead"), None);
@@ -3218,11 +3218,11 @@ mod tests {
         let dir = song_project("broken");
         let mut state = State::new(Some(&dir.0), true);
         assert_eq!(state.play(0), None);
-        tick(&mut state, 0.1);
+        tick(&mut state);
 
         let lead = dir.0.join("patches/lead.lua");
         std::fs::remove_file(&lead).unwrap();
-        tick(&mut state, 0.1);
+        tick(&mut state);
         assert_eq!(state.patches.error("lead"), Some("missing"));
         assert!(state.playing.is_some(), "playback carries on");
         assert_eq!(
@@ -3232,14 +3232,14 @@ mod tests {
         );
 
         std::fs::write(&lead, "return { volume = 2 * 0.5 }").unwrap();
-        tick(&mut state, 0.1);
+        tick(&mut state);
         assert_eq!(
             state.patches.error("lead"),
             Some("read-only: `*` on line 1 isn't plain data")
         );
 
         std::fs::write(&lead, "return { volume = 0.75 }").unwrap();
-        tick(&mut state, 0.1);
+        tick(&mut state);
         assert_eq!(state.patches.error("lead"), None);
         assert_eq!(playing_lead_volume(&state), Some(0.75));
 
@@ -3528,17 +3528,14 @@ mod tests {
         state.press(Key::Rest);
         assert_eq!(state.play(0), None);
         let id = state.playing.unwrap().id();
-        let notes = |dt| {
-            let ons = crate::pattern_registry::advance(dt).note_ons;
-            ons.iter().filter(|(owner, _, _)| *owner == id).count()
-        };
-        // 120 bpm, 4 steps a beat: a step is 0.125s.
-        assert_eq!(notes(0.01), 1, "row 0 plays");
+        // 120 bpm, 4 steps a beat: a step is 5512.5 samples.
+        let held = |frames| crate::pattern_registry::tests::held_after(id, frames);
+        assert_eq!(held(1).len(), 1, "row 0 plays");
         state.move_cursor((0, 1), false);
         state.press(Key::Piano(62));
         assert_eq!(
-            notes(0.125),
-            1,
+            held(5_513),
+            vec![crate::pattern::midi_to_freq(62)],
             "row 1, a rest until now, plays the new note"
         );
 

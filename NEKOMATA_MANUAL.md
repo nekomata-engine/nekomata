@@ -2283,7 +2283,8 @@ Moving and playing:
   note and the volume (`C-4 │ 80`): **Left** / **Right** step through them, from
   a track's volume on to the next track's note, and a click picks the part
   under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
-  steps. **Ctrl+A** selects the cursor's track, then every
+  steps; **Shift+Left** / **Shift+Right** move a whole track at a time,
+  keeping the part. **Ctrl+A** selects the cursor's track, then every
   track.
 - The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
   take the same mouse input as the patch editor's.

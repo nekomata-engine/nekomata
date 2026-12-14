@@ -9,7 +9,8 @@
 //! them, a click picks the one under the pointer. Space plays the pattern from the top
 //! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
 //! the selected rows, through the pattern player on the music bus.
-//! Shift+arrows, Shift-click and a drag select a block of steps, and
+//! Shift+arrows (Shift+Left/Right a whole track at a time), Shift-click and
+//! a drag select a block of steps, and
 //! `Ctrl+A` the cursor's track, then every track; `Ctrl+C` / `Ctrl+V` copy
 //! and paste it (or the cursor's step). The Step panel's step volume
 //! encoder sets the cursor's note or tie. Over a selection of two or more
@@ -626,13 +627,21 @@ impl State {
     }
 
     /// Moves the cursor `parts` parts right (a track's note, then its
-    /// volume, then the next track's note) and `rows` rows down; `extend`
-    /// (Shift) as in [`State::move_cursor`].
+    /// volume, then the next track's note) and `rows` rows down. `extend`
+    /// (Shift) grows the selection as in [`State::move_cursor`] and, since
+    /// a selection is whole cells, moves `parts` whole tracks instead,
+    /// keeping the part.
     fn step_cursor(&mut self, parts: isize, rows: isize, extend: bool) {
         let (track, row) = self.cursor;
+        let parts = if extend { parts * 2 } else { parts };
         let last = (self.track_count() * 2).saturating_sub(1);
         let at = track * 2 + usize::from(self.part == CursorPart::Volume);
-        let at = at.saturating_add_signed(parts).min(last);
+        let at = match at.checked_add_signed(parts) {
+            // Shift moves whole tracks: past either end, the cursor stays.
+            Some(to) if extend && to > last => at,
+            None if extend => at,
+            to => to.unwrap_or(0).min(last),
+        };
         let cell = (at / 2, row.saturating_add_signed(rows));
         self.move_cursor(cell, extend);
         self.part = if at % 2 == 0 {
@@ -3468,6 +3477,22 @@ mod tests {
         state.step_cursor(-1, 0, false);
         state.step_cursor(-1, 0, false);
         assert_eq!((state.cursor, state.part), ((0, 1), CursorPart::Note));
+    }
+
+    #[test]
+    fn shift_left_and_right_extend_the_selection_a_whole_track_keeping_the_part() {
+        let (_dir, mut state) = opened("parts-shift", PATTERN);
+        state.step_cursor(1, 0, false);
+        state.step_cursor(1, 0, true);
+        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
+        assert_eq!(
+            state.selection(),
+            Some(pattern_doc::Selection::between((0, 0), (1, 0)))
+        );
+        state.step_cursor(1, 0, true);
+        assert_eq!(state.cursor, (1, 0), "the last track is the end");
+        state.step_cursor(-1, 0, true);
+        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
     }
 
     #[test]

@@ -51,10 +51,16 @@ details, no specs.
 - **Camera** — the whole-pixel world position drawn at the **render
   target**'s top-left; every drawing coordinate is offset by it. Set
   per frame (it starts each frame at the origin), position only (no
-  zoom or rotation). Mouse and **touch point** coordinates stay in
-  unshifted **game-space pixels**, and **screen shake** stacks on top
-  of it without moving any coordinate.
+  zoom or rotation). Clearing, reading back pixels, and mouse and
+  **touch point** coordinates stay in unshifted **game-space pixels**,
+  and **screen shake** stacks on top of it without moving any
+  coordinate.
   _Avoid_: viewport, scroll, view.
+- **Camera follow** — a game-owned value that moves a position toward a
+  target through a deadzone, with optional smoothing, kept inside level
+  bounds; its position is what the game hands to the **Camera**. It
+  lives in the game's state and advances with the game's own time.
+  _Avoid_: camera controller, follow cam.
 - **Pixel-perfect scaling** — presenting the **render target** at integer
   multiples only, so every **game-space pixel** maps to an equal square
   of window pixels, with **letterbox** bars filling the rest.

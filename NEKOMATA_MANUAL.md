@@ -2119,7 +2119,7 @@ browse and adapt.
 
 ## Tools
 
-![Nekomata tools window showing the TilePicker selected with monster sprites by Hexany Ives](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
+![Nekomata tools window on the Patterns tab, editing the band example's chorus: five tracks of notes and ties, with the Step panel on the right](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
 
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
@@ -2175,6 +2175,8 @@ can just arrow through the list to hear each one.
 - Click the **Play** button in the right pane to replay.
 
 ### Patches
+
+![The Patches tab with the band example's bass patch open: the waveform, envelope and knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/patches.png)
 
 The patch editor (ADR 0013). A **patch** is one `synth` voice's settings, the
 same fields as [`synth.sfx`](#synth) opts, kept in a patch file under
@@ -2360,6 +2362,8 @@ highlighted on the sheet.
   cursor as you move it over the image.
 
 ### Animation editor
+
+![The Anim tab with the animation example's cat: idle, walk and bonk timelines, the preview and the file text](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/anim.png)
 
 The **Anim** tab (ADR 0015). It edits the
 [animation files](#animation-files-and-the-animation-player) under

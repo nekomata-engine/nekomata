@@ -114,6 +114,11 @@ pub struct Config {
     /// action `i + 1`). Set via `_config().touch_buttons = { input.LEFT,
     /// … }`. Zero (the default) means no overlay.
     pub touch_buttons: u32,
+    /// Whether the **touch overlay** shows the **touch stick**, which
+    /// feeds `input.stick(2)`. Off by default. Set via
+    /// `_config().touch_stick = true`. A game with the stick and no
+    /// `touch_buttons` still gets the overlay (and its pause button).
+    pub touch_stick: bool,
     /// The **frame cap**: the most frames per second the session runs.
     /// Defaults to [`DEFAULT_MAX_FPS`]. Set via `_config().max_fps`, a
     /// positive whole number; there is no uncapped value. Desktop and
@@ -184,6 +189,7 @@ impl Default for Config {
             initial_fullscreen: false,
             pause_on_focus_lost: true,
             touch_buttons: 0,
+            touch_stick: false,
             max_fps: DEFAULT_MAX_FPS,
             android_version_code: 1,
             android_version_name: "1.0".into(),
@@ -267,6 +273,9 @@ impl Config {
             config.pause_on_focus_lost = b;
         }
         config.touch_buttons = touch_buttons(&tbl, error_sink.as_deref_mut());
+        if let Some(b) = strict_bool(&tbl, "touch_stick", error_sink.as_deref_mut()) {
+            config.touch_stick = b;
+        }
         if let Some(fps) = max_fps(&tbl, error_sink.as_deref_mut()) {
             config.max_fps = fps;
         }
@@ -873,6 +882,18 @@ mod tests {
             floats.touch_buttons,
             crate::input::action_bit(3) | crate::input::action_bit(8)
         );
+    }
+
+    #[test]
+    fn touch_stick_is_off_unless_set_to_true() {
+        assert!(!read("function _config() return {} end").0.touch_stick);
+        let (config, err) = read("function _config() return { touch_stick = true } end");
+        assert!(config.touch_stick);
+        assert_eq!(err, None);
+        let (config, err) = read("function _config() return { touch_stick = 'yes' } end");
+        assert!(!config.touch_stick);
+        let msg = err.expect("a string should be reported");
+        assert!(msg.contains("touch_stick"), "{msg}");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! soloed tracks applied, and the playhead it shows.
 
 use super::State;
-use crate::audio_engine::{Bus, Event, PatchOpts, engine};
+use crate::audio_engine::{Bus, PatchOpts};
 use crate::tools::patch_doc;
 use crate::tools::pattern_doc::{Pattern, Selection, Step};
 use std::collections::BTreeMap;
@@ -65,8 +65,8 @@ impl State {
     pub(super) fn stop(&mut self) {
         self.loop_rows = None;
         if let Some(p) = self.playing.take() {
+            // The mixer releases its voices.
             crate::pattern_registry::stop(p);
-            engine().post(Event::StopOwner { owner: p.id() });
         }
     }
 

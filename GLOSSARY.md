@@ -297,9 +297,9 @@ details, no specs.
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
   across the pattern's lifetime; invalid after live reload.
 - **Pattern clock** — the shared timing source advancing all tracks
-  within one pattern in lockstep at the authored BPM. Frame-quantized
-  (updated once per frame); reserved to upgrade to sample-accurate
-  (audio-thread) timing without API change.
+  within one pattern in lockstep at the authored BPM. Keeps time in audio
+  samples, so notes start exactly on step boundaries whatever the frame
+  rate, and patterns keep time while frames stall (ADR 0017).
 - **Track** — a single named sequence of note/rest/tie steps within a
   pattern, each assigned a synth patch. All tracks in a pattern share one
   clock; differing-length tracks wrap independently (loop mode) or fall

@@ -344,7 +344,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             cursor = want;
         }
         // The pattern preview keeps time whichever tab shows.
-        patterns::tick(&mut state.patterns, dt);
+        patterns::tick(&mut state.patterns);
 
         {
             let mut d = rl.begin_drawing(&thread);

@@ -68,6 +68,7 @@ mod modulator;
 mod msg;
 mod palette;
 mod pattern;
+mod pattern_player;
 mod pattern_registry;
 mod pause;
 mod pixels;

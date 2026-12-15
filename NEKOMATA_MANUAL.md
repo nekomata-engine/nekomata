@@ -411,6 +411,17 @@ cf:update(tx, ty, dt)   -- follow the target; advance in _update
 cf:snap(tx, ty)         -- centre on the target at once, still clamped
 gfx.camera(cf.x, cf.y)  -- in _draw
 
+-- Util -- timers and cooldowns (advance in _update with its dt)
+
+t = util.timer(duration)        -- countdown, already running
+t:update(dt)                    -- true on the one call it runs out
+t:done()                        -- true once it has run out
+t:reset(duration?)              -- start over
+cd = util.cooldown(duration)    -- starts ready
+cd:update(dt)                   -- true on the one call it expires
+cd:ready()                      -- true when expired (or never reset)
+cd:reset(duration?)             -- start cooling down
+
 -- Animation
 
 anim.frame(a, t)        -- sprite index showing at t seconds
@@ -1625,6 +1636,51 @@ end
 - A bad option or argument raises an error at your call site, such as
   `util.camera_follow: half_life must be a number, got string` or
   `util.camera_follow:update: dt must be 0 or more, got -0.1`.
+
+**Timers and cooldowns:**
+
+`util.timer(duration)` returns a **Timer**: a countdown of `duration` seconds,
+already running, whose `update` returns `true` on the one call where it runs
+out. `util.cooldown(duration)` returns a **Cooldown**: ready until you `reset`
+it, then ready again `duration` seconds later. Both are plain tables: keep them
+in `State`, so they survive live reload, and advance them in `_update` with its
+`dt`, so they slow with `effect.slow_mo` and stop during hitstop and the pause
+menu.
+
+```lua
+function _init()
+  State = {
+    spawn = util.timer(2),      -- next wave in 2 s
+    gun = util.cooldown(0.25),  -- at most 4 shots a second
+  }
+end
+
+function _update(dt)
+  if State.spawn:update(dt) then
+    spawn_wave()
+    State.spawn:reset()         -- and again 2 s later
+  end
+
+  State.gun:update(dt)
+  if input.held(input.BTN1) and State.gun:ready() then
+    shoot()
+    State.gun:reset()
+  end
+end
+```
+
+- Neither stores a callback: a function kept in `State` would keep running
+  its old code after a live reload. `update` reports what happened and your
+  code acts on it, as an animation player's `update` returns its events.
+- A `dt` past the end isn't carried over: a timer fires once and a cooldown's
+  next `reset` is a full one. Steps that add up to the duration (ten steps of
+  `0.1` for `1`) fire on the last one despite float rounding.
+- `t:reset(duration)` and `cd:reset(duration)` set a new duration before
+  starting over; with no argument they reuse the last one.
+- `t.left` and `cd.left` are the seconds left, for drawing a bar or a flash
+  (`util.flash(cd.left, 8)`); `duration` is the full length.
+- `duration` and `dt` must be `0` or more. A bad argument raises an error at
+  your call site, such as `util.timer: duration must be 0 or more, got -1`.
 
 ### `anim`
 

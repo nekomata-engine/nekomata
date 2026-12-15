@@ -5526,6 +5526,28 @@ mod tests {
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
+    /// The util example's enemy lunges each time its 3 s timer runs out,
+    /// and the HUD tally counts every lunge.
+    #[test]
+    fn the_util_example_lunges_every_three_seconds_and_counts_it() {
+        let game = load_example("examples/util.lua");
+        let counts: Vec<i64> = game
+            .lua
+            .load(
+                "local out = {}
+                 for _ = 1, 179 do _update(1 / 60) end
+                 out[#out + 1] = State.lunges
+                 _update(1 / 60)
+                 out[#out + 1] = State.lunges
+                 for _ = 1, 180 do _update(1 / 60) end
+                 out[#out + 1] = State.lunges
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(counts, vec![0, 1, 2]);
+    }
+
     /// The scrolling example starts its camera follow centred on the
     /// player, and the follow settles inside the level, so the view never
     /// shows past an edge.
@@ -6436,6 +6458,38 @@ mod tests {
             assert_eq!(dev.eval::<f64>("return State.cam.x"), 10.0);
             dev.update();
             assert_eq!(dev.eval::<f64>("return State.cam.x"), 20.0);
+        }
+
+        #[test]
+        fn a_timer_and_cooldown_in_state_keep_counting_across_a_reload() {
+            let main = r#"
+                function _init()
+                  State = { t = util.timer(0.3), cd = util.cooldown(0.3), fires = 0 }
+                  State.cd:reset()
+                end
+                function _update()
+                  if State.t:update(0.1) then State.fires = State.fires + 1 end
+                  State.cd:update(0.1)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            dev.update();
+            dev.update();
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(
+                dev.eval::<(i32, bool)>("return State.fires, State.cd:ready()"),
+                (0, false)
+            );
+            dev.update();
+            assert_eq!(
+                dev.eval::<(i32, bool)>("return State.fires, State.cd:ready()"),
+                (1, true)
+            );
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.fires"), 1);
         }
 
         #[test]

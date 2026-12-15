@@ -36,6 +36,14 @@ details, no specs.
   while the app is off screen, and resuming when it returns. Unlike the
   **focus pause**, it silences audio and a game can't opt out. Distinct
   from the **pause menu**.
+- **Timer** — a game-owned countdown that runs once for a duration and
+  reports the one update where it runs out; it starts over only when the
+  game resets it. It lives in the game's state and advances with the
+  game's own time.
+  _Avoid_: alarm, delay, callback timer.
+- **Cooldown** — a game-owned countdown that gates something that
+  repeats (an action, or a hit landing): ready until the game resets it, then ready again once its duration has
+  passed. Lives in the game's state like a **timer**.
 
 ## Graphics
 

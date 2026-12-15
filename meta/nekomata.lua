@@ -1459,6 +1459,90 @@ function CameraFollow:update(tx, ty, dt) end
 ---@param ty number
 function CameraFollow:snap(tx, ty) end
 
+---A countdown timer: runs for `duration` seconds and reports the one
+---`update` where it runs out. Keep it in `State` and advance it in
+---`_update` with its `dt`, so it slows with slow-mo and stops during
+---hitstop and the pause menu. It holds only plain fields and no
+---callback, so it survives live reload: act on what `update` returns.
+---```lua
+---function _init() State = { spawn = util.timer(2) } end
+---function _update(dt)
+---  if State.spawn:update(dt) then
+---    spawn_wave()
+---    State.spawn:reset()
+---  end
+---end
+---```
+---@class Nekomata.Timer
+---@field duration number  seconds the countdown starts from, 0 or more
+---@field left number  seconds left, down to 0
+---@field fired boolean  true once it has run out, until `reset`
+local Timer = {}
+
+---Returns a countdown timer of `duration` seconds, already running.
+---Raises an error when `duration` isn't a number of seconds, 0 or more.
+---@param duration number  seconds, 0 or more
+---@return Nekomata.Timer
+function util.timer(duration) end
+
+---Counts down by `dt` seconds. Returns true on the one call where the
+---timer runs out, false before and after (until `reset`). A `dt` past
+---the end isn't carried over, and steps that add up to `duration` fire on
+---the last one.
+---@param dt number  seconds, 0 or more
+---@return boolean ran_out
+function Timer:update(dt) end
+
+---True once the timer has run out, until `reset`.
+---@return boolean
+function Timer:done() end
+
+---Starts the countdown over from `duration` seconds, which becomes the
+---timer's own, or from its own `duration` when nil.
+---@param duration? number  seconds, 0 or more
+function Timer:reset(duration) end
+
+---A cooldown: ready to use until `reset`, then ready again `duration`
+---seconds later. Keep it in `State` and advance it in `_update` with
+---its `dt`. It holds only plain fields and no callback, so it survives
+---live reload.
+---```lua
+---function _init() State = { shot = util.cooldown(0.25) } end
+---function _update(dt)
+---  State.shot:update(dt)
+---  if input.held(input.BTN1) and State.shot:ready() then
+---    shoot()
+---    State.shot:reset()
+---  end
+---end
+---```
+---@class Nekomata.Cooldown
+---@field duration number  seconds a `reset` cools down for, 0 or more
+---@field left number  seconds until ready; 0 when ready
+local Cooldown = {}
+
+---Returns a cooldown of `duration` seconds that starts ready. Raises an
+---error when `duration` isn't a number of seconds, 0 or more.
+---@param duration number  seconds, 0 or more
+---@return Nekomata.Cooldown
+function util.cooldown(duration) end
+
+---Counts down by `dt` seconds. Returns true on the one call where the
+---cooldown expires; false while it cools and while it's ready. A `dt`
+---past the end isn't carried over, so the next `reset` is a full one.
+---@param dt number  seconds, 0 or more
+---@return boolean expired
+function Cooldown:update(dt) end
+
+---True when the cooldown has expired, or was never reset.
+---@return boolean
+function Cooldown:ready() end
+
+---Starts cooling down for `duration` seconds, which becomes the
+---cooldown's own, or for its own `duration` when nil.
+---@param duration? number  seconds, 0 or more
+function Cooldown:reset(duration) end
+
 ---Placement on one axis: at the start (left or top), centred (rounded
 ---down to a whole pixel), or at the end (right or bottom).
 ---@alias Nekomata.LayoutPlace "start"|"center"|"end"

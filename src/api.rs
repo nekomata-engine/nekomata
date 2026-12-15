@@ -2210,19 +2210,22 @@ mod tests {
         }
     }
 
-    /// Every camera follow method has a stub in `meta/nekomata.lua`.
-    #[test]
-    fn every_camera_follow_method_is_declared_in_meta_nekomata_lua() {
+    /// Asserts every method of each `(constructor, class)` object has a
+    /// `function Class:method(` stub in `meta/nekomata.lua`, and that
+    /// there are `count` of them in all.
+    fn assert_methods_declared_in_meta(objects: &[(&str, &str)], count: usize) {
         let meta = meta_nekomata_lua();
         let lua = Lua::new();
         setup_api_lua55(&lua);
-        let cf: LuaTable = lua.load("return util.camera_follow()").eval().unwrap();
-        let methods: LuaTable = cf.metatable().unwrap().get("__index").unwrap();
         let mut stubs = Vec::new();
-        for pair in methods.pairs::<String, LuaValue>() {
-            let (name, value) = pair.unwrap();
-            if value.is_function() {
-                stubs.push(format!("function CameraFollow:{name}("));
+        for (ctor, class) in objects {
+            let obj: LuaTable = lua.load(format!("return {ctor}")).eval().unwrap();
+            let methods: LuaTable = obj.metatable().unwrap().get("__index").unwrap();
+            for pair in methods.pairs::<String, LuaValue>() {
+                let (name, value) = pair.unwrap();
+                if value.is_function() {
+                    stubs.push(format!("function {class}:{name}("));
+                }
             }
         }
         for stub in &stubs {
@@ -2231,7 +2234,190 @@ mod tests {
                 "meta/nekomata.lua is missing `{stub}...)`"
             );
         }
-        assert_eq!(stubs.len(), 2, "{stubs:?}");
+        assert_eq!(stubs.len(), count, "{stubs:?}");
+    }
+
+    /// Every camera follow method has a stub in `meta/nekomata.lua`.
+    #[test]
+    fn every_camera_follow_method_is_declared_in_meta_nekomata_lua() {
+        assert_methods_declared_in_meta(&[("util.camera_follow()", "CameraFollow")], 2);
+    }
+
+    /// Every timer and cooldown method has a stub in `meta/nekomata.lua`.
+    #[test]
+    fn every_timer_and_cooldown_method_is_declared_in_meta_nekomata_lua() {
+        assert_methods_declared_in_meta(
+            &[("util.timer(1)", "Timer"), ("util.cooldown(1)", "Cooldown")],
+            6,
+        );
+    }
+
+    /// A 1 s timer fires on the one update that reaches 1 s, and never
+    /// again until it is reset.
+    #[test]
+    fn timer_fires_once_when_it_runs_out() {
+        run_util_lua(
+            "timer once",
+            r#"
+            local t = util.timer(1)
+            assert(not t:done(), "fresh timer is running")
+            assert(t:update(0.5) == false, "half way: no fire")
+            feq(t.left, 0.5, "half way left")
+            assert(t:update(0.5) == true, "fires at 1 s")
+            assert(t:done(), "done after firing")
+            assert(t:update(0.5) == false, "no second fire")
+            feq(t.left, 0, "left stays at 0")
+            "#,
+        );
+    }
+
+    /// A `dt` far past the end fires once and leaves nothing owed; a
+    /// reset starts a full countdown again, optionally with a new length.
+    #[test]
+    fn timer_overshoot_fires_once_and_reset_restarts_it() {
+        run_util_lua(
+            "timer overshoot",
+            r#"
+            local t = util.timer(1)
+            assert(t:update(5) == true, "a 5 s step fires a 1 s timer")
+            feq(t.left, 0, "overshoot is not carried")
+            assert(t:update(5) == false, "and fires only once")
+            t:reset()
+            assert(not t:done(), "reset: running again")
+            feq(t.left, 1, "reset: full duration")
+            assert(t:update(0.75) == false, "reset: no early fire")
+            assert(t:update(0.25) == true, "reset: fires again at 1 s")
+            t:reset(2)
+            feq(t.duration, 2, "reset(2) sets the duration")
+            assert(t:update(1.5) == false, "reset(2): running at 1.5 s")
+            assert(t:update(0.5) == true, "reset(2): fires at 2 s")
+            local z = util.timer(0)
+            assert(z:update(0) == true, "a 0 s timer fires on its first update")
+            assert(z:update(0) == false, "and only once")
+            "#,
+        );
+    }
+
+    /// Steps that add up to the duration fire on the last one, though
+    /// subtracting them in floats leaves a residue (1 - 0.1 * 10 > 0).
+    #[test]
+    fn timer_and_cooldown_expire_on_the_step_that_adds_up_to_the_duration() {
+        run_util_lua(
+            "float residue",
+            r#"
+            local t, cd = util.timer(1), util.cooldown(1)
+            cd:reset()
+            for i = 1, 9 do
+              assert(t:update(0.1) == false, "timer step " .. i)
+              assert(cd:update(0.1) == false, "cooldown step " .. i)
+            end
+            assert(t:update(0.1) == true, "timer fires on step 10")
+            assert(cd:update(0.1) == true, "cooldown expires on step 10")
+            local f = util.timer(1)
+            for i = 1, 59 do assert(f:update(1 / 60) == false, "frame " .. i) end
+            assert(f:update(1 / 60) == true, "fires on frame 60")
+            "#,
+        );
+    }
+
+    /// A cooldown starts ready; `reset` starts it, and it reports ready
+    /// again once `duration` has passed, however `dt` overshoots.
+    #[test]
+    fn cooldown_is_ready_until_reset_and_again_once_it_expires() {
+        run_util_lua(
+            "cooldown",
+            r#"
+            local cd = util.cooldown(0.5)
+            assert(cd:ready(), "fresh cooldown is ready")
+            assert(cd:update(1) == false, "a ready cooldown has nothing to expire")
+            cd:reset()
+            assert(not cd:ready(), "reset: cooling down")
+            feq(cd.left, 0.5, "reset: full duration")
+            assert(cd:update(0.25) == false, "half way: not expired")
+            assert(not cd:ready(), "half way: not ready")
+            assert(cd:update(0.25) == true, "expires at 0.5 s")
+            assert(cd:ready(), "ready after expiring")
+            assert(cd:update(0.25) == false, "expires only once")
+            cd:reset()
+            assert(cd:update(10) == true, "a 10 s step expires it")
+            feq(cd.left, 0, "overshoot is not carried")
+            cd:reset()
+            feq(cd.left, 0.5, "the next reset is a full cooldown")
+            cd:reset(2)
+            feq(cd.duration, 2, "reset(2) sets the duration")
+            assert(cd:update(1.5) == false and not cd:ready(), "reset(2): cooling at 1.5 s")
+            assert(cd:update(0.5) == true, "reset(2): expires at 2 s")
+            "#,
+        );
+    }
+
+    /// Bad arguments, and fields the game broke, raise at the game's
+    /// own line, naming the call and the value.
+    #[test]
+    fn timer_and_cooldown_reject_bad_arguments_at_the_calling_line() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "util.timer()",
+                "util.timer: duration must be a number, got nil",
+            ),
+            (
+                "util.timer(-1)",
+                "util.timer: duration must be 0 or more, got -1",
+            ),
+            (
+                "util.timer(1):update()",
+                "util.timer:update: dt must be a number, got nil",
+            ),
+            (
+                "util.timer(1):update(-0.1)",
+                "util.timer:update: dt must be 0 or more, got -0.1",
+            ),
+            (
+                "util.timer(1):reset('long')",
+                "util.timer:reset: duration must be a number, got string",
+            ),
+            (
+                "util.timer(1):reset(-2)",
+                "util.timer:reset: duration must be 0 or more, got -2",
+            ),
+            (
+                "local t = util.timer(1); t.left = nil; t:update(0.1)",
+                "util.timer:update: left must be a number, got nil",
+            ),
+            (
+                "local t = util.timer(1); t.duration = 'x'; t:reset()",
+                "util.timer:reset: duration must be a number, got string",
+            ),
+            (
+                "util.cooldown('x')",
+                "util.cooldown: duration must be a number, got string",
+            ),
+            (
+                "util.cooldown(-0.5)",
+                "util.cooldown: duration must be 0 or more, got -0.5",
+            ),
+            (
+                "util.cooldown(1):update(true)",
+                "util.cooldown:update: dt must be a number, got boolean",
+            ),
+            (
+                "util.cooldown(1):update(-1)",
+                "util.cooldown:update: dt must be 0 or more, got -1",
+            ),
+            (
+                "util.cooldown(1):reset({})",
+                "util.cooldown:reset: duration must be a number, got table",
+            ),
+            (
+                "local cd = util.cooldown(1); cd.left = 'soon'; cd:ready()",
+                "util.cooldown:ready: left must be a number, got string",
+            ),
+            (
+                "local cd = util.cooldown(1); cd.duration = -3; cd:reset()",
+                "util.cooldown:reset: duration must be 0 or more, got -3",
+            ),
+        ];
+        assert_errors_at_game_line(cases);
     }
 
     #[test]

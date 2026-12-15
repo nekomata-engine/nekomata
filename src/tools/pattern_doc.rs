@@ -713,6 +713,48 @@ pub(crate) fn new_pattern() -> Pattern {
     }
 }
 
+/// Pattern files, as [`editor_file`](super::editor_file) handles them.
+pub(crate) struct PatternKind;
+
+impl super::editor_file::Kind for PatternKind {
+    type Data = Pattern;
+    type Doc = Document;
+    type Command = Command;
+    type Moved = ();
+
+    fn noun(&self) -> &'static str {
+        "pattern"
+    }
+    fn load(&self, text: &str) -> Result<Pattern, String> {
+        load(text).map_err(|r| r.0)
+    }
+    fn save(&self, pattern: &Pattern) -> String {
+        save(pattern)
+    }
+    fn new_file(&self) -> Pattern {
+        new_pattern()
+    }
+    fn stem(&self) -> &str {
+        "pattern"
+    }
+    fn open(&self, pattern: Pattern) -> Document {
+        Document::new(pattern)
+    }
+    fn data<'a>(&self, doc: &'a Document) -> &'a Pattern {
+        doc.pattern()
+    }
+    fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
+        *doc = apply(doc.clone(), command);
+        Ok(())
+    }
+    fn in_gesture(&self, doc: &Document) -> bool {
+        doc.in_gesture()
+    }
+    fn move_file(&self, dir: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+        super::editor_file::plain_move(dir, old, new)
+    }
+}
+
 /// Why `name` can't be the name of track `track`, or `None` when it can.
 /// A track name is a lowercase Lua name no other track has.
 pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) -> Option<String> {

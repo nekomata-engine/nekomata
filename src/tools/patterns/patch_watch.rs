@@ -6,17 +6,14 @@
 
 use crate::audio_engine::PatchOpts;
 use crate::modulator::ModShape;
+use crate::tools::editor_file::Fingerprint;
 use crate::tools::patch_doc;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::SystemTime;
-
-/// What a patch file's metadata looked like when it was last read: a
-/// change to either means it was written since.
-type Stamp = Option<(SystemTime, u64)>;
 
 struct Entry {
-    stamp: Stamp,
+    /// The file as last read: a change means it was written since.
+    stamp: Fingerprint,
     /// The patch, or why it doesn't load.
     loaded: Result<PatchOpts, String>,
 }
@@ -42,9 +39,7 @@ impl PatchWatch {
                 continue;
             }
             let path = dir.join(format!("{name}.lua"));
-            let stamp = std::fs::metadata(&path)
-                .and_then(|m| Ok((m.modified()?, m.len())))
-                .ok();
+            let stamp = Fingerprint::of(&path);
             let entry = match self.entries.remove(name) {
                 Some(old) if old.stamp == stamp => old,
                 _ => {

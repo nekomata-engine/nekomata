@@ -49,10 +49,11 @@ mod toolbar;
 mod track_header;
 
 use super::audition;
+use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::patch_doc::{self, ReadOnly};
+use super::patch_doc;
 use super::patch_rename;
-use super::pattern_doc::{self, Command, Document, Pattern, Selection, Step};
+use super::pattern_doc::{self, Command, Document, Pattern, PatternKind, Selection, Step};
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
@@ -63,12 +64,7 @@ use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use toolbar::Toolbar;
-
-/// How often the file list is re-checked, so pattern files added or
-/// removed outside the tools window show up.
-const RESCAN_SECS: f32 = 1.0;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 
@@ -139,24 +135,12 @@ enum Key {
     Digit(u8),
 }
 
-/// The picked pattern file as last read from disk.
-struct Opened {
-    name: String,
-    path: PathBuf,
-    mtime: Option<SystemTime>,
-    doc: Result<Document, ReadOnly>,
-    /// The pattern as last written to the file.
-    on_disk: Option<Pattern>,
-}
-
 pub(super) struct State {
-    /// The project's `patterns/` and `patches/` folders.
-    dir: Option<PathBuf>,
+    /// The pattern files in the project's `patterns/` folder, and the
+    /// open one.
+    files: EditorFiles<PatternKind>,
+    /// The project's `patches/` folder.
     patches_dir: Option<PathBuf>,
-    names: Vec<String>,
-    /// The picked pattern, an index into `names`.
-    active: i32,
-    opened: Option<Opened>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
     /// The part of the cursor's cell it's on: the note or the volume.
@@ -188,7 +172,6 @@ pub(super) struct State {
     /// The pattern playing in the preview.
     playing: Option<PatternHandle>,
     can_play: bool,
-    rescan_timer: f32,
     /// The patches the open pattern links, re-read when their files change.
     patches: PatchWatch,
     /// The header encoders' mouse state.
@@ -312,7 +295,7 @@ impl Naming {
     /// letters, digits and `_`.
     fn takes(self, c: char) -> bool {
         match self {
-            Naming::Pattern => c.is_ascii_alphanumeric() || c == '_' || c == '-',
+            Naming::Pattern => editor_file::takes_char(c),
             Naming::Track(_) => c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_',
         }
     }
@@ -333,12 +316,9 @@ impl State {
         let dir = project_dir.map(|d| d.join("patterns"));
         let patches_dir = project_dir.map(|d| d.join("patches"));
         let mut state = Self {
-            names: dir.as_deref().map(file_names).unwrap_or_default(),
+            files: EditorFiles::new(PatternKind, dir),
             patches: PatchWatch::default(),
-            dir,
             patches_dir,
-            active: 0,
-            opened: None,
             cursor: (0, 0),
             part: CursorPart::Note,
             typing: None,
@@ -354,7 +334,6 @@ impl State {
             first_row: 0,
             playing: None,
             can_play,
-            rescan_timer: RESCAN_SECS,
             knobs: Encoders::new(),
             turning: None,
             selection_drag: None,
@@ -371,12 +350,12 @@ impl State {
             delete_armed: 0.0,
             picker_open: false,
         };
-        state.sync_selection();
+        state.sync(0.0);
         state
     }
 
     fn doc(&self) -> Option<&Document> {
-        self.opened.as_ref().and_then(|o| o.doc.as_ref().ok())
+        self.files.doc()
     }
 
     fn pattern(&self) -> Option<&Pattern> {
@@ -387,35 +366,23 @@ impl State {
     /// gesture is open and the pattern differs from it. A playing preview
     /// hears the change from its next step.
     fn run(&mut self, command: Command) {
-        let Some(before) = self.pattern().cloned() else {
-            return;
-        };
+        let before = self.pattern().cloned();
         self.apply_command(command);
-        if self.playing.is_some() && self.pattern() != Some(&before) {
+        if let Some(before) = before
+            && self.playing.is_some()
+            && self.pattern() != Some(&before)
+        {
             self.edited(&before);
         }
     }
 
+    /// Runs `command` through the open file ([`EditorFiles::run`]); a
+    /// refusal, a failed write or an outside change saved over is the
+    /// toast.
     fn apply_command(&mut self, command: Command) {
-        let Some(opened) = self.opened.as_mut() else {
-            return;
-        };
-        let Ok(doc) = opened.doc.as_mut() else {
-            return;
-        };
-        *doc = pattern_doc::apply(doc.clone(), command);
-        if doc.in_gesture() || opened.on_disk.as_ref() == Some(doc.pattern()) {
-            return;
-        }
-        let pattern = doc.pattern().clone();
-        match std::fs::write(&opened.path, pattern_doc::save(&pattern)) {
-            Ok(()) => {
-                opened.on_disk = Some(pattern);
-                opened.mtime = std::fs::metadata(&opened.path)
-                    .and_then(|m| m.modified())
-                    .ok();
-            }
-            Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
+        let outcome = self.files.run(command);
+        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
+            self.toast = Some(msg);
         }
     }
 
@@ -1097,41 +1064,22 @@ impl State {
         None
     }
 
-    fn selected_name(&self) -> Option<&str> {
-        usize::try_from(self.active)
-            .ok()
-            .and_then(|i| self.names.get(i))
-            .map(String::as_str)
-    }
-
-    /// Opens the picked file when the pick changed, or re-reads it when it
-    /// changed on disk.
-    fn sync_selection(&mut self) {
-        let (Some(dir), Some(name)) = (self.dir.clone(), self.selected_name()) else {
-            if self.opened.take().is_some() {
-                self.stop();
-            }
-            return;
-        };
-        let path = dir.join(format!("{name}.lua"));
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if let Some(o) = &self.opened
-            && o.name == name
-            && o.mtime == mtime
-        {
-            return;
+    /// Advances the folder's rescan clock by `dt` and opens the picked
+    /// file, or re-reads it when it changed outside the editor
+    /// ([`EditorFiles::poll`]). The picker always shows a pattern: when
+    /// none is picked, the first one is.
+    fn sync(&mut self, dt: f32) {
+        let mut event = self.files.poll(dt);
+        if self.files.picked().is_none() && !self.files.names().is_empty() {
+            self.files.pick(Some(0));
+            event = self.files.poll(0.0);
         }
-        let other_file = self.opened.as_ref().is_none_or(|o| o.name != name);
-        let pattern = std::fs::read_to_string(&path)
-            .map_err(|e| ReadOnly(format!("can't read it: {e}")))
-            .and_then(|text| pattern_doc::load(&text));
-        self.opened = Some(Opened {
-            name: name.to_string(),
-            path,
-            mtime,
-            on_disk: pattern.as_ref().ok().cloned(),
-            doc: pattern.map(Document::new),
-        });
+        match event {
+            Event::Nothing => return,
+            Event::Closed => self.stop(),
+            Event::Reread | Event::Opened => {}
+        }
+        let other_file = event != Event::Reread;
         if other_file || self.doc().is_none() {
             self.editing = false;
             self.typing = None;
@@ -1148,13 +1096,9 @@ impl State {
         self.clamp_cursor();
     }
 
+    #[cfg(test)]
     fn rescan(&mut self) {
-        let Some(dir) = &self.dir else { return };
-        let selected = self.selected_name().map(str::to_string);
-        self.names = file_names(dir);
-        self.active = selected
-            .and_then(|s| self.names.iter().position(|n| *n == s))
-            .map_or(0, |i| i as i32);
+        self.files.rescan();
     }
 
     /// Keeps the cursor on a track, on a row a track can have (past its
@@ -1175,62 +1119,40 @@ impl State {
     /// Saves a new, empty pattern at once as the next free `pattern_<n>`,
     /// creating `patterns/` if needed, and opens it. Returns the toast.
     fn create_pattern(&mut self) -> String {
-        let Some(dir) = self.dir.clone() else {
-            return "no project: nowhere to save a pattern".into();
-        };
-        self.rescan();
-        let name = (1..)
-            .map(|n| format!("pattern_{n}"))
-            .find(|n| !self.names.iter().any(|m| m.eq_ignore_ascii_case(n)))
-            .expect("a free name");
-        let path = dir.join(format!("{name}.lua"));
-        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-            use std::io::Write;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?
-                .write_all(pattern_doc::save(&pattern_doc::new_pattern()).as_bytes())
-        });
-        if let Err(e) = written {
-            return format!("can't save {name}: {e}");
+        match self.files.create() {
+            Ok(name) => {
+                self.sync(0.0);
+                format!("created patterns/{name}.lua")
+            }
+            Err(reason) => reason,
         }
-        self.rescan();
-        self.select_pattern(&name);
-        format!("created patterns/{name}.lua")
     }
 
+    #[cfg(test)]
     fn select_pattern(&mut self, name: &str) {
-        self.active = self
-            .names
-            .iter()
-            .position(|n| n == name)
-            .map_or(0, |i| i as i32);
-        self.sync_selection();
+        self.files.pick_name(name);
+        self.sync(0.0);
     }
 
     /// The delete button: the first click asks for a second, which deletes
     /// the open pattern's file within [`DELETE_CONFIRM_SECS`] and opens
     /// the next pattern. There is no undo.
     fn press_delete(&mut self) {
-        let Some(opened) = &self.opened else { return };
-        let name = opened.name.clone();
+        let Some(name) = self.files.open_name().map(str::to_string) else {
+            return;
+        };
         if self.delete_armed <= 0.0 {
             self.delete_armed = DELETE_CONFIRM_SECS;
             self.toast = Some(format!("click x again to delete patterns/{name}.lua"));
             return;
         }
         self.delete_armed = 0.0;
-        let path = opened.path.clone();
         self.stop();
-        if let Err(e) = std::fs::remove_file(&path) {
-            self.toast = Some(format!("can't delete {name}: {e}"));
+        if let Err(reason) = self.files.delete() {
+            self.toast = Some(reason);
             return;
         }
-        let at = self.active;
-        self.rescan();
-        self.active = at.min(self.names.len() as i32 - 1).max(0);
-        self.sync_selection();
+        self.sync(0.0);
         self.toast = Some(format!("deleted patterns/{name}.lua"));
     }
 
@@ -1260,11 +1182,12 @@ impl State {
     /// Why the open file isn't being saved: it's read-only, or the last
     /// write failed. `None` while every change is on disk.
     fn file_mark(&self) -> Option<&'static str> {
-        let opened = self.opened.as_ref()?;
-        match &opened.doc {
-            Err(_) => Some("read-only"),
-            Ok(doc) if opened.on_disk.as_ref() != Some(doc.pattern()) => Some("unsaved"),
-            Ok(_) => None,
+        if self.files.read_only().is_some() {
+            Some("read-only")
+        } else if self.files.is_unsaved() {
+            Some("unsaved")
+        } else {
+            None
         }
     }
 
@@ -1276,35 +1199,10 @@ impl State {
     /// Renames the open pattern's file to `patterns/<new>.lua`, keeping it
     /// open with its undo. Returns why it can't, or `None`.
     fn rename_pattern(&mut self, new: &str) -> Option<String> {
-        let opened = self.opened.as_ref()?;
-        let old = opened.name.clone();
-        if new == old {
+        if self.files.open_name()? == new {
             return None;
         }
-        if !super::restricted_loader::is_patch_name(new) {
-            return Some(format!(
-                "\"{new}\" isn't a pattern name: use letters, digits, _ and -"
-            ));
-        }
-        // Case-insensitive, so the check holds on macOS and Windows too.
-        if self
-            .names
-            .iter()
-            .any(|n| *n != old && n.eq_ignore_ascii_case(new))
-        {
-            return Some(format!("a pattern named {new} already exists"));
-        }
-        let to = opened.path.with_file_name(format!("{new}.lua"));
-        if let Err(e) = std::fs::rename(&opened.path, &to) {
-            return Some(format!("can't rename {old}: {e}"));
-        }
-        let opened = self.opened.as_mut()?;
-        opened.name = new.to_string();
-        opened.mtime = std::fs::metadata(&to).and_then(|m| m.modified()).ok();
-        opened.path = to;
-        self.rescan();
-        self.select_pattern(new);
-        None
+        self.files.rename(new).err()
     }
 
     /// The patches a track can link: the stems of `patches/*.lua`.
@@ -1388,29 +1286,19 @@ impl State {
     }
 
     /// The patch editor renamed patch `old` to `new`, rewriting the links
-    /// in the pattern files. Rewrites the open pattern's links the same
-    /// way, its undo history included, so it stays open with its undo and
-    /// never writes the old link back.
-    pub(super) fn patch_renamed(&mut self, old: &str, new: &str) {
-        let Some(opened) = self.opened.as_mut() else {
-            return;
-        };
-        // A read-only file isn't rewritten here: it reloads from disk.
-        let Ok(doc) = opened.doc.as_mut() else {
-            return;
-        };
-        let rewrite = Command::RewritePatchLink {
-            old: old.to_string(),
-            new: new.to_string(),
-        };
-        *doc = pattern_doc::apply(doc.clone(), rewrite.clone());
-        if let Some(on_disk) = opened.on_disk.take() {
-            let rewritten = pattern_doc::apply(Document::new(on_disk), rewrite);
-            opened.on_disk = Some(rewritten.pattern().clone());
+    /// in pattern files `rewritten`. When the open pattern is one of them,
+    /// its links are rewritten the same way, its undo history included,
+    /// so it stays open with its undo and never writes the old link back.
+    pub(super) fn patch_renamed(&mut self, old: &str, new: &str, rewritten: &[String]) {
+        for name in rewritten {
+            self.files.rewritten_on_disk(
+                name,
+                Command::RewritePatchLink {
+                    old: old.to_string(),
+                    new: new.to_string(),
+                },
+            );
         }
-        opened.mtime = std::fs::metadata(&opened.path)
-            .and_then(|m| m.modified())
-            .ok();
     }
 
     /// `F1`–`F8`: the cursor jumps to track `track`, keeping its row.
@@ -1522,22 +1410,17 @@ fn reload_patches(state: &mut State) {
 }
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
-    state.rescan_timer -= dt;
-    if state.rescan_timer <= 0.0 {
-        state.rescan_timer = RESCAN_SECS;
-        state.rescan();
-    }
-    let n = state.names.len() as i32;
+    let n = state.files.names().len() as i32;
     if n > 0 {
-        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
-            state.active = (state.active - 1).rem_euclid(n);
-        }
-        if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
-            state.active = (state.active + 1).rem_euclid(n);
+        let at = state.files.picked().map_or(0, |i| i as i32);
+        let step = i32::from(rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN))
+            - i32::from(rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP));
+        if step != 0 {
+            state.files.pick(Some((at + step).rem_euclid(n) as usize));
         }
     }
     state.tick_delete(dt);
-    state.sync_selection();
+    state.sync(dt);
     // The picker's open list sits over the grid: clicks there are its.
     if state.picker_open {
         return state.toast.take();
@@ -1747,9 +1630,9 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     }
     if ctrl
         && rl.is_key_pressed(KeyboardKey::KEY_R)
-        && let Some(opened) = &state.opened
+        && let Some(name) = state.files.open_name()
     {
-        state.naming = Some((Naming::Pattern, opened.name.clone()));
+        state.naming = Some((Naming::Pattern, name.to_string()));
     }
     for (i, key) in F_KEYS.into_iter().enumerate() {
         if rl.is_key_pressed(key) {
@@ -1927,12 +1810,12 @@ pub(super) fn after_draw(state: &mut State) {
     if std::mem::take(&mut state.new_pattern_clicked) {
         state.toast = Some(state.create_pattern());
     }
-    state.sync_selection();
+    state.sync(0.0);
 }
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     draw_tab(d, font, state);
-    if state.dir.is_none() || state.names.is_empty() {
+    if state.files.dir().is_none() || state.files.names().is_empty() {
         return;
     }
     // While the pattern is renamed (Ctrl+R), the typed name takes the
@@ -1968,14 +1851,16 @@ fn draw_name_box(d: &mut RaylibDrawHandle, font: &Font, typed: &str) {
 /// red when the open file isn't being saved.
 fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State) {
     let picker = toolbar().picker;
+    let mut active = state.files.picked().map_or(0, |i| i as i32);
     if d.gui_dropdown_box(
         picker,
-        &state.names.join(";"),
-        &mut state.active,
+        &state.files.names().join(";"),
+        &mut active,
         state.picker_open,
     ) {
         state.picker_open = !state.picker_open;
     }
+    state.files.pick(usize::try_from(active).ok());
     // A file the editor isn't saving (read-only, or a failed write).
     if !state.picker_open && state.file_mark().is_some() {
         d.draw_rectangle_lines_ex(picker, 2.0, theme::DANGER);
@@ -1988,7 +1873,7 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         "Patterns",
     );
     let x = PANEL_X + 10.0;
-    if state.dir.is_none() {
+    if state.files.dir().is_none() {
         text(
             d,
             font,
@@ -1999,7 +1884,7 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         );
         return;
     }
-    if state.names.is_empty() {
+    if state.files.names().is_empty() {
         text(
             d,
             font,
@@ -2019,9 +1904,11 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     draw_header(d, font, state);
 
-    let Some(opened) = &state.opened else { return };
-    match &opened.doc {
-        Err(reason) => {
+    if !state.files.is_open() {
+        return;
+    }
+    match state.files.doc().ok_or(state.files.read_only()) {
+        Err(read_only) => {
             let y = TRACK_HEADER_Y;
             text(
                 d,
@@ -2031,7 +1918,8 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 y,
                 theme::DANGER,
             );
-            text(d, font, &reason.0, x, y + 26.0, theme::DANGER);
+            let reason = read_only.map_or("", |r| r.reason.as_str());
+            text(d, font, reason, x, y + 26.0, theme::DANGER);
         }
         Ok(doc) if doc.pattern().tracks.is_empty() => {
             text(
@@ -2321,7 +2209,7 @@ fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: C
 /// grid), the mode button, the octave knob, the pattern's options and
 /// the editor's settings, split by dividers.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
-    if state.opened.is_none() {
+    if !state.files.is_open() {
         return;
     }
     let bar = toolbar();
@@ -2821,7 +2709,7 @@ mod tests {
         assert!(state.click_header(centre(bar.looping)));
         assert_eq!(state.pattern().unwrap().looping, !looping);
         state.click_header(centre(bar.new));
-        assert_eq!(state.selected_name(), Some("pattern_1"));
+        assert_eq!(state.files.picked_name(), Some("pattern_1"));
         state.click_header(centre(bar.delete));
         state.click_header(centre(bar.delete));
         assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
@@ -3209,6 +3097,32 @@ mod tests {
         // One undo per Ctrl+E.
         state.press(Key::Undo);
         assert_eq!(steps(&state, 0), lead[..1]);
+    }
+
+    #[test]
+    fn an_outside_change_keeps_the_cursor_and_preview_but_another_pattern_resets_them() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("reread-keeps");
+        std::fs::write(dir.0.join("patterns/other.lua"), PATTERN).unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        state.select_pattern("song");
+        state.cursor = (0, 2);
+        assert_eq!(state.play(0), None);
+
+        let song = dir.0.join("patterns/song.lua");
+        let text = std::fs::read_to_string(&song).unwrap();
+        std::fs::write(&song, text.replace("bpm = 120", "bpm = 90")).unwrap();
+        state.sync(0.0);
+        assert_eq!(state.pattern().unwrap().bpm, 90.0, "read again");
+        assert_eq!(state.cursor, (0, 2));
+        assert!(state.playing.is_some());
+
+        state.select_pattern("other");
+        assert_eq!(state.cursor, (0, 0));
+        assert!(state.playing.is_none());
+        crate::pattern_registry::stop_all();
     }
 
     #[test]
@@ -3723,17 +3637,17 @@ mod tests {
     fn a_new_pattern_is_saved_at_once_as_the_next_free_pattern_n() {
         let dir = TempDir::new("new-pattern");
         let mut state = State::new(Some(&dir.0), false);
-        assert!(state.names.is_empty(), "the empty state shows");
+        assert!(state.files.names().is_empty(), "the empty state shows");
 
         assert_eq!(state.create_pattern(), "created patterns/pattern_1.lua");
         let empty = pattern_doc::save(&pattern_doc::new_pattern());
         assert_eq!(read(&dir, "patterns/pattern_1.lua"), Some(empty));
-        assert_eq!(state.selected_name(), Some("pattern_1"));
+        assert_eq!(state.files.picked_name(), Some("pattern_1"));
         assert!(state.pattern().unwrap().tracks.is_empty());
 
         assert_eq!(state.create_pattern(), "created patterns/pattern_2.lua");
-        assert_eq!(state.selected_name(), Some("pattern_2"));
-        assert_eq!(state.names, ["pattern_1", "pattern_2"]);
+        assert_eq!(state.files.picked_name(), Some("pattern_2"));
+        assert_eq!(state.files.names(), ["pattern_1", "pattern_2"]);
     }
 
     #[test]
@@ -3751,8 +3665,8 @@ mod tests {
 
         state.press_delete();
         assert_eq!(read(&dir, "patterns/pattern_1.lua"), None);
-        assert_eq!(state.names, ["pattern_2"]);
-        assert_eq!(state.selected_name(), Some("pattern_2"));
+        assert_eq!(state.files.names(), ["pattern_2"]);
+        assert_eq!(state.files.picked_name(), Some("pattern_2"));
     }
 
     #[test]
@@ -3776,45 +3690,8 @@ mod tests {
         state.create_pattern();
         state.press_delete();
         state.press_delete();
-        assert!(state.names.is_empty());
-        assert!(state.opened.is_none());
-    }
-
-    #[test]
-    fn renaming_the_pattern_renames_its_file_and_keeps_it_open() {
-        let (dir, mut state) = opened("rename-pattern", PATTERN);
-        state.press(Key::ToggleEdit);
-        state.press(Key::Rest);
-        assert_eq!(state.rename_pattern("verse"), None);
-        assert_eq!(read(&dir, "patterns/song.lua"), None);
-        assert_eq!(state.selected_name(), Some("verse"));
-        assert_eq!(
-            pattern_doc::load(&read(&dir, "patterns/verse.lua").unwrap()).unwrap(),
-            *state.pattern().unwrap()
-        );
-        // Still the same document: the edit undoes, into the renamed file.
-        state.press(Key::Undo);
-        assert_eq!(
-            read(&dir, "patterns/verse.lua").unwrap(),
-            pattern_doc::save(&pattern_doc::load(PATTERN).unwrap())
-        );
-    }
-
-    #[test]
-    fn a_pattern_name_that_is_taken_or_not_a_file_name_is_refused() {
-        let (dir, mut state) = opened("rename-refused", PATTERN);
-        std::fs::write(dir.0.join("patterns/intro.lua"), PATTERN).unwrap();
-        state.rescan();
-        assert_eq!(
-            state.rename_pattern("Intro").as_deref(),
-            Some("a pattern named Intro already exists")
-        );
-        assert_eq!(
-            state.rename_pattern("my song").as_deref(),
-            Some("\"my song\" isn't a pattern name: use letters, digits, _ and -")
-        );
-        assert_eq!(state.rename_pattern("song"), None, "unchanged is fine");
-        assert_eq!(read(&dir, "patterns/song.lua").as_deref(), Some(PATTERN));
+        assert!(state.files.names().is_empty());
+        assert!(!state.files.is_open());
     }
 
     /// `song_project` plus a `bass` patch.
@@ -4016,9 +3893,9 @@ mod tests {
         let (dir, mut state) = two_patch_project("patch-renamed");
         state.press(Key::ToggleEdit);
         state.press(Key::Rest);
-        patch_rename::rename(&dir.0, "lead", "melody").unwrap();
-        state.patch_renamed("lead", "melody");
-        state.sync_selection();
+        let renamed = patch_rename::rename(&dir.0, "lead", "melody").unwrap();
+        state.patch_renamed("lead", "melody", &renamed.patterns);
+        state.sync(0.0);
         assert_eq!(state.pattern().unwrap().tracks[0].patch, "melody");
         assert_eq!(steps(&state, 0)[0], Step::Rest, "the edit is still there");
         assert_eq!(

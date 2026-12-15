@@ -13,8 +13,8 @@ pub enum Step {
     Rest,
     /// Holds the previous note. A sliding tie glides the held voice to the
     /// track's next note over one step (legato, ADR 0016). A step volume
-    /// changes the held voice's volume on this step, as a note's step
-    /// volume replaces its patch volume.
+    /// sets the held voice to its patch volume × the step volume from this
+    /// step on (ADR 0018, ADR 0020).
     Tie {
         slide: bool,
         volume: Option<f32>,
@@ -28,6 +28,15 @@ pub struct Track {
     pub name: String,
     pub steps: Vec<Step>,
     pub patch: crate::audio_engine::PatchOpts,
+}
+
+impl Track {
+    /// The volume a voice of this track plays at for `step_volume`: the
+    /// patch volume (1 when the patch sets none) × the step volume
+    /// (ADR 0020).
+    pub fn voice_volume(&self, step_volume: f32) -> f32 {
+        self.patch.volume.unwrap_or(1.0) * step_volume
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,8 +125,8 @@ impl Pattern {
         let track = &self.tracks[track];
         let mut patch = track.patch;
         patch.freq_hz = Some(freq);
-        if let Some(vol) = params.volume {
-            patch.volume = Some(vol);
+        if let Some(step_volume) = params.volume {
+            patch.volume = Some(track.voice_volume(step_volume));
         }
         NoteOn {
             owner,
@@ -915,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_track_merge_volume_override() {
+    fn a_step_volume_scales_its_track_patch_volume() {
         let mut tracks = BTreeMap::new();
         tracks.insert(
             "bass".to_string(),
@@ -974,8 +983,8 @@ mod tests {
             .unwrap();
 
         assert!(
-            (bass_note.patch.volume.unwrap_or(0.0) - 0.2).abs() < 0.01,
-            "Bass step override should set volume to 0.2"
+            (bass_note.patch.volume.unwrap_or(0.0) - 0.1).abs() < 0.001,
+            "Bass step volume 0.2 scales its patch volume 0.5 to 0.1"
         );
         assert!(
             (lead_note.patch.volume.unwrap_or(0.0) - 0.3).abs() < 0.01,
@@ -1000,8 +1009,8 @@ mod tests {
             "Bass step 2 has no override, should use default 0.5"
         );
         assert!(
-            (lead_note.patch.volume.unwrap_or(0.0) - 0.9).abs() < 0.01,
-            "Lead step override should set volume to 0.9"
+            (lead_note.patch.volume.unwrap_or(0.0) - 0.27).abs() < 0.001,
+            "Lead step volume 0.9 scales its patch volume 0.3 to 0.27"
         );
     }
 

@@ -474,11 +474,7 @@ impl State {
                     step: Step::Rest,
                 });
             }
-            Key::Piano(midi) => Step::Note {
-                midi,
-                volume: Some(self.step_volume),
-                slide: None,
-            },
+            Key::Piano(midi) => Step::note(midi, self.step_volume),
             Key::Rest => Step::Rest,
             Key::Tie => Step::TIE,
             Key::Insert | Key::Delete | Key::Transpose(_) | Key::SetEnd => {
@@ -804,18 +800,12 @@ impl State {
             .and_then(|p| p.tracks.get(track))
             .and_then(|t| t.steps.get(row));
         match step {
-            Some(
-                Step::Note {
-                    volume: Some(v), ..
-                }
-                | Step::Tie {
-                    volume: Some(v), ..
-                },
-            ) => format!("step vol {}", Knob::StepVolume.format(*v)),
-            Some(Step::Note { volume: None, .. } | Step::Tie { volume: None, .. }) => {
-                "step vol --".into()
-            }
-            _ => "no step volume".into(),
+            None | Some(Step::Rest) => "no step volume".into(),
+            // A bare note plays at 1; a bare tie follows the note it holds.
+            Some(step) => match step.plays_volume() {
+                Some(v) => format!("step vol {}", Knob::StepVolume.format(v)),
+                None => "step vol --".into(),
+            },
         }
     }
 
@@ -825,8 +815,7 @@ impl State {
         let Some(pattern) = self.pattern() else {
             return;
         };
-        let sets =
-            pattern_doc::volume_changes(pattern, selection, |name| self.patch_volume(name), map);
+        let sets = pattern_doc::volume_changes(pattern, selection, map);
         self.run(Command::Begin);
         for command in sets {
             self.run(command);
@@ -865,12 +854,7 @@ impl State {
                 let Some(drag) = self.selection_drag.as_ref() else {
                     return;
                 };
-                let sets = pattern_doc::volume_changes(
-                    &drag.start,
-                    selection,
-                    |name| self.patch_volume(name),
-                    |v| v + shown,
-                );
+                let sets = pattern_doc::volume_changes(&drag.start, selection, |v| v + shown);
                 for command in sets {
                     self.run(command);
                 }
@@ -945,14 +929,9 @@ impl State {
         }
     }
 
-    /// What the patch `name` plays at: its volume once loaded, else 1.
-    fn patch_volume(&self, name: &str) -> f32 {
-        self.patches.volume(name).unwrap_or(1.0)
-    }
-
-    /// What the note or tie the knob sets (a selection's one, else the
-    /// cursor's) plays at: its step volume, or without one its patch's
-    /// volume (a note) or the held note's (a tie). `None` on a read-only
+    /// The step volume the note or tie the knob sets (a selection's one,
+    /// else the cursor's) plays at: its own, or without one 1 (a note) or
+    /// the held note's (a tie). `None` on a read-only
     /// file, on a rest and past the track's end: they have no step volume
     /// to set. Like the header's encoders, it works in play mode too.
     fn knob_step_volume(&self) -> Option<f32> {
@@ -960,9 +939,7 @@ impl State {
         let track = self.pattern()?.tracks.get(track)?;
         match track.steps.get(row)? {
             Step::Rest => None,
-            _ => Some(pattern_doc::plays_at(track, row, |name| {
-                self.patch_volume(name)
-            })),
+            _ => Some(pattern_doc::plays_at(track, row)),
         }
     }
 
@@ -998,9 +975,7 @@ impl State {
             return;
         };
         let commands = match self.selection() {
-            Some(selection) => {
-                pattern_doc::interpolate(pattern, selection, |name| self.patch_volume(name))
-            }
+            Some(selection) => pattern_doc::interpolate(pattern, selection),
             None => Vec::new(),
         };
         if commands.is_empty() {
@@ -1501,9 +1476,11 @@ fn grid_note(midi: i32) -> String {
     }
 }
 
-/// A step volume as the grid's volume column shows it: `80` for 0.8.
-fn grid_volume(volume: Option<f32>) -> String {
-    match volume {
+/// A step's volume as the grid's volume column shows it: `80` for 0.8.
+/// A bare note shows `100`, the patch's level it plays at (ADR 0020); a
+/// bare tie (and a rest) `--`.
+fn grid_volume(step: Step) -> String {
+    match step.plays_volume() {
         Some(v) => format!("{:.0}", (v * 100.0).clamp(0.0, 100.0)),
         None => "--".into(),
     }
@@ -2536,21 +2513,14 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&s
         text(d, font, "/", r.x + SLIDE_MARK_X, r.y, theme::ACCENT);
     }
     let volume_x = r.x + VOLUME_X;
-    let draw_volume = |d: &mut RaylibDrawHandle, volume: Option<f32>| match typed {
+    let draw_volume = |d: &mut RaylibDrawHandle| match typed {
         Some(typed) => text(d, font, typed, volume_x, r.y, theme::ACCENT),
-        None => text(
-            d,
-            font,
-            &grid_volume(volume),
-            volume_x,
-            r.y,
-            theme::TEXT_DIM,
-        ),
+        None => text(d, font, &grid_volume(step), volume_x, r.y, theme::TEXT_DIM),
     };
     match step {
-        Step::Note { midi, volume, .. } => {
+        Step::Note { midi, .. } => {
             text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
-            draw_volume(d, volume);
+            draw_volume(d);
         }
         // A dim `···`.
         Step::Rest => {
@@ -2562,14 +2532,14 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&s
             }
         }
         // A `│` through the cell: the note before holds.
-        Step::Tie { volume, .. } => {
+        Step::Tie { .. } => {
             d.draw_line_ex(
                 Vector2::new(note_x + 16.0, r.y),
                 Vector2::new(note_x + 16.0, r.y + r.height),
                 2.0,
                 theme::TEXT_DIM,
             );
-            draw_volume(d, volume);
+            draw_volume(d);
         }
     }
 }
@@ -2615,8 +2585,8 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         text(d, font, &readout, x + 56.0, y + 12.0, theme::TEXT_DIM);
         return;
     }
-    // The encoder turns over a note, in play mode too; it shows what the note
-    // plays at (its patch's volume until it gets a step volume).
+    // The encoder turns over a note, in play mode too; it shows the step
+    // volume the note plays at (1, its patch's level, until it gets one).
     let turning = state.knob_value(Knob::StepVolume);
     let shown = turning.or(volume).unwrap_or(0.0);
     let selected = state.knobs.dragging() == Some(Knob::StepVolume);
@@ -2875,10 +2845,17 @@ mod tests {
 
     #[test]
     fn the_volume_column_shows_hundredths_or_dashes() {
-        assert_eq!(grid_volume(Some(0.8)), "80");
-        assert_eq!(grid_volume(Some(0.05)), "5");
-        assert_eq!(grid_volume(Some(1.0)), "100");
-        assert_eq!(grid_volume(None), "--");
+        let tie = |volume| Step::Tie {
+            volume,
+            slide: None,
+        };
+        assert_eq!(grid_volume(Step::note(60, 0.8)), "80");
+        assert_eq!(grid_volume(Step::note(60, 0.05)), "5");
+        assert_eq!(grid_volume(tie(Some(1.0))), "100");
+        // A bare note plays at 1, its patch's level; a bare tie follows
+        // the note it holds.
+        assert_eq!(grid_volume(Step::note(60, 1.0)), "100");
+        assert_eq!(grid_volume(Step::TIE), "--");
     }
 
     const PATTERN: &str = r#"return {
@@ -2947,7 +2924,7 @@ mod tests {
             steps(&state, 0)[0],
             Step::Note {
                 midi: 64,
-                volume: Some(1.0),
+                volume: None,
                 slide: None
             }
         );
@@ -2957,6 +2934,8 @@ mod tests {
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
+        // At the default step volume, 1, it is saved bare.
+        assert!(on_disk(&dir).contains(r#""E4""#), "{}", on_disk(&dir));
     }
 
     #[test]
@@ -3091,7 +3070,7 @@ mod tests {
             steps(&state, 0)[0],
             Step::Note {
                 midi: 64,
-                volume: Some(1.0),
+                volume: None,
                 slide: None
             }
         );
@@ -3296,7 +3275,7 @@ mod tests {
             steps(&state, 0)[0],
             Step::Note {
                 midi: 67,
-                volume: Some(1.0),
+                volume: None,
                 slide: None
             }
         );
@@ -4095,7 +4074,7 @@ mod tests {
     fn the_step_volume_encoder_sets_the_cursor_notes_volume() {
         let (dir, mut state) = opened("step-vol", RAMP);
         state.press(Key::ToggleEdit);
-        // A note without one starts from its patch's volume.
+        // A note without one starts from 1, its patch's level.
         assert_eq!(state.knob_value(Knob::StepVolume), Some(1.0));
         state.type_knob(Knob::StepVolume, "0.5");
         assert_eq!(volume(&state, 0), Some(0.5));
@@ -4218,9 +4197,9 @@ mod tests {
         assert_eq!(state.typed_volume(), None);
         assert_eq!(volume(&state, 1), None);
 
-        // Above 100 is 100.
+        // Above 100 is 100: the patch's level, a bare note.
         type_volume(&mut state, "250");
-        assert_eq!(volume(&state, 1), Some(1.0));
+        assert_eq!(volume(&state, 1), None);
     }
 
     #[test]
@@ -4325,12 +4304,12 @@ mod tests {
         state.knob(Knob::StepVolume, Action::Begin);
         state.knob(Knob::StepVolume, wheel(10.0, false));
         assert_eq!(state.knob_value(Knob::StepVolume), Some(0.2));
-        // Each note stops at 1 on its own.
-        assert_eq!(volumes(&state), [Some(0.4), Some(1.0), Some(1.0)]);
+        // Each note stops at 1 (bare) on its own.
+        assert_eq!(volumes(&state), [Some(0.4), None, None]);
         // Turning back works from the drag's start: row 1 isn't stuck at 1.
         state.knob(Knob::StepVolume, wheel(-7.5, false));
         state.knob(Knob::StepVolume, Action::End);
-        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), None]);
         assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.95 }"#));
         assert_eq!(state.knob_value(Knob::StepVolume), Some(0.0));
         // The drag is one undo.
@@ -4364,7 +4343,7 @@ mod tests {
         state.knob(Knob::StepVolume, turn(2.0, false, true));
         assert_eq!(state.knob_value(Knob::StepVolume), Some(0.05));
         state.knob(Knob::StepVolume, Action::End);
-        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), Some(1.0)]);
+        assert_eq!(volumes(&state), [Some(0.25), Some(0.95), None]);
     }
 
     #[test]
@@ -4406,14 +4385,15 @@ mod tests {
     fn the_step_panel_names_the_volume_the_knob_sets() {
         let text = RAMP.replace("G4, &", "G4, &, -");
         let (_dir, mut state) = opened("step-vol-label", &text);
-        assert_eq!(state.step_volume_label(), "step vol --");
+        // A bare note plays at 1, its patch's level.
+        assert_eq!(state.step_volume_label(), "step vol 1.00");
         state.type_knob(Knob::StepVolume, "0.5");
         assert_eq!(state.step_volume_label(), "step vol 0.50");
         // A selection holding one note names that note's volume.
         state.move_cursor((0, 4), false);
         assert_eq!(state.step_volume_label(), "no step volume");
         state.move_cursor((0, 2), true);
-        assert_eq!(state.step_volume_label(), "step vol --");
+        assert_eq!(state.step_volume_label(), "step vol 1.00");
         // A selection holding just a tie names the tie's.
         state.move_cursor((0, 3), false);
         state.move_cursor((0, 3), true);

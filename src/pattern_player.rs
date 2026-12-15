@@ -23,8 +23,9 @@ pub enum Action {
         freq_hz: f32,
         glide_ms: f32,
     },
-    /// Set the held `voice`'s volume: a tie's step volume, or a note's when
-    /// the note continues a voice a sliding tie glided to it.
+    /// Set the held `voice`'s volume: its patch volume × a tie's step
+    /// volume, or a note's when the note continues a voice a sliding tie
+    /// glided to it.
     SetVolume { voice: u32, volume: f32 },
 }
 
@@ -163,7 +164,8 @@ fn play_step(
                 && let Some(voice) = state.voice
             {
                 // A sliding tie already glided the held voice here.
-                if let Some(volume) = params.volume {
+                if let Some(step_volume) = params.volume {
+                    let volume = pattern.tracks[track].voice_volume(step_volume);
                     emit(Action::SetVolume { voice, volume });
                 }
             } else {
@@ -188,7 +190,8 @@ fn play_step(
             state.prev_pitch = Some(freq);
         }
         Some(Step::Tie { slide, volume }) => {
-            if let (Some(voice), Some(volume)) = (state.voice, volume) {
+            if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
+                let volume = pattern.tracks[track].voice_volume(step_volume);
                 emit(Action::SetVolume { voice, volume });
             }
             if slide
@@ -622,8 +625,9 @@ mod tests {
                 p.step(),
                 vec![Action::SetVolume {
                     voice: 1,
-                    volume: 0.9
-                }]
+                    volume: 0.45
+                }],
+                "patch volume 0.5 × step volume 0.9"
             );
         }
 
@@ -710,8 +714,28 @@ mod tests {
                 p.step(),
                 vec![Action::SetVolume {
                     voice: 1,
-                    volume: 0.25
-                }]
+                    volume: 0.125
+                }],
+                "patch volume 0.5 × step volume 0.25"
+            );
+        }
+
+        #[test]
+        fn a_note_plays_at_its_patch_volume_times_its_step_volume() {
+            let quiet_c4 = Step::Pitch(
+                hz("C4"),
+                StepParams {
+                    volume: Some(0.5),
+                    slide: None,
+                },
+            );
+            let mut p = one_track(vec![quiet_c4, note("E4")], default_patch(), false);
+            let volume = |actions: &[Action]| note_ons(actions)[0].patch.volume;
+            assert_eq!(volume(&p.run(1)), Some(0.25), "0.5 × 0.5");
+            assert_eq!(
+                volume(&p.step()),
+                Some(0.5),
+                "a bare note plays at the patch volume"
             );
         }
 
@@ -746,7 +770,7 @@ mod tests {
             assert!(
                 tie_step.contains(&Action::SetVolume {
                     voice: 1,
-                    volume: 0.25
+                    volume: 0.125
                 }),
                 "{tie_step:?}"
             );

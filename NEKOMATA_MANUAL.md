@@ -1414,12 +1414,18 @@ pattern is rebuilt from it when needed.
     before the rest. `slide` must be `true` or `false`, and a rest can't slide.
     It's separate from the patch's `slide`, which bends each note away from its
     own pitch. `examples/glide.lua` plays both kinds.
-  - `volume` in an override table is the step's volume. On a note it replaces
-    the patch volume for that note. On a tie (`{ note = "&", volume = 0.2 }`)
-    it changes the held note's volume from that step on, ramping over about
-    5 ms; the pitch stays put, so a run of ties can fade a long note. A tie
-    with no note to hold (the first step, or after a rest) does nothing. It
-    combines with `slide = true`: the held note both glides and changes volume.
+  - `volume` in an override table is the step's volume, a number from 0 to 1
+    that scales the track's patch volume: the step plays at patch volume ×
+    step volume, so `1` (or no `volume`) plays at the patch's level and
+    turning the patch down turns every step down with it. A step can't be
+    louder than its patch: for accents, set the patch to the loudest level
+    and the other steps below it. On a note it holds for that note. On a tie
+    (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
+    that step on, ramping over about 5 ms; the pitch stays put, so a run of
+    ties can fade a long note. A tie with no note to hold (the first step, or
+    after a rest) does nothing. It combines with `slide = true`: the held note
+    both glides and changes volume. A `volume` that isn't a number from 0 to
+    1 is an error naming the track and step.
   - `opts.patches` maps each track name to a patch: the same fields as
     `synth.sfx` opts. Use `shape = synth.ADSR` to let tied notes ring out.
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
@@ -2382,7 +2388,7 @@ volumes) under a header naming the track and its patch, and a Step panel for the
 cursor's step. A toolbar along the top holds the pattern picker, the PLAY / EDIT
 mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
 and two editor settings: the edit step (rows the cursor moves down after a note,
-rest or tie is entered) and the volume new notes get. Only `bpm`, steps per
+rest or tie is entered) and the step volume new notes get. Only `bpm`, steps per
 beat and LOOP are saved to the file.
 
 Files:
@@ -2421,11 +2427,11 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   writes a rest (over a selection, fills it with rests), the backtick
   (`` ` ``) a tie. The cursor then moves down by the edit step.
 - On the volume part, three digits type the step volume of the cursor's note or
-  tie: `0` `8` `0` writes 80 (0.8), and above 100 is 100. Until the third digit
-  the cell shows what's typed (`08_`); **Enter** writes it (`8` **Enter** is 8),
-  **Backspace** takes a digit back (never past the first, so it can't write a
-  rest) and **Escape** cancels. The cursor then moves
-  down by the edit step. A typed volume sets only the cursor's step, never the
+  tie: `0` `8` `0` writes 80 (0.8, 80% of the patch volume), and above 100 is
+  100. Until the third digit the cell shows what's typed (`08_`); **Enter**
+  writes it (`8` **Enter** is 8), **Backspace** takes a digit back (never past
+  the first, so it can't write a rest) and **Escape** cancels. The cursor then
+  moves down by the edit step. A typed volume sets only the cursor's step, never the
   selection, and a rest takes none. On the volume part no key plays the piano.
 - **Enter** inserts a step at the cursor and **Delete** deletes it.
 - **Ctrl+Left** / **Ctrl+Right** transpose the selection (or the cursor note)
@@ -2446,10 +2452,13 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 In either mode:
 
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
-  with a step volume changes the held note's volume; the grid shows `--` for a
-  step without one). Over a selection of two or more notes and ties with a step
-  volume it adds the same change to each; a tie without one follows the note it
-  holds (a selection of bare ties alone moves those ties).
+  with a step volume changes the held note's volume). A note at 100 plays at
+  its patch's volume and is saved without a `volume`; the grid shows it as
+  `100`. A tie at 100 keeps its `volume`, and the grid shows `--` for a tie
+  without one, which follows the note it holds. Over a selection of two or more
+  notes and ties with a step volume (every note has one, 100 when bare) it adds
+  the same change to each; a tie without one follows the note it holds (a
+  selection of bare ties alone moves those ties).
 - The Step panel's **slide** box toggles the step slide, as **/** does. Under
   the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.

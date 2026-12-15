@@ -4,7 +4,7 @@ return {
   wave = synth.TRIANGLE,
   param = 0,
   freq = 440,
-  volume = 0.3,
+  volume = 0.6,
   shape = synth.ADSR,
   attack = 6,
   decay = 120,

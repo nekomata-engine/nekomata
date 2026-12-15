@@ -4,7 +4,8 @@ Date: 2026-12-14
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0020: a step volume now scales the patch volume,
+so a tie sets the held voice to patch volume × its step volume.
 
 ## Context
 

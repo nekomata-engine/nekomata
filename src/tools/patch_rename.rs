@@ -2,7 +2,7 @@
 //! (ADR 0014): every pattern file under `patterns/` that links the old name
 //! through `require("patches.<old>")` is rewritten to the new name.
 
-use super::restricted_loader::is_patch_name;
+use super::editor_file::is_file_name;
 use std::path::Path;
 
 /// `text` with every `require` link to patch `old` pointed at `new`, or
@@ -80,7 +80,7 @@ impl Renamed {
 /// and rewrites the links in `patterns/*.lua`. Refuses, changing nothing,
 /// when `new` isn't a valid patch name or a patch file already has it.
 pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
-    if !is_patch_name(new) {
+    if !is_file_name(new) {
         return Err(format!(
             "\"{new}\" isn't a patch name: use letters, digits, _ and -"
         ));

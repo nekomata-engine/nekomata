@@ -869,7 +869,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             }
         }
         Command::RewritePatchLink { old, new } => {
-            if !restricted_loader::is_patch_name(&new) {
+            if !super::editor_file::is_file_name(&new) {
                 return doc;
             }
             let Document {
@@ -935,7 +935,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
             *cell = step;
         }
         Command::AddTrack { patch } => {
-            if pattern.tracks.len() >= MAX_TRACKS || !restricted_loader::is_patch_name(&patch) {
+            if pattern.tracks.len() >= MAX_TRACKS || !super::editor_file::is_file_name(&patch) {
                 return;
             }
             pattern.tracks.push(Track {
@@ -963,7 +963,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
             let Some(t) = pattern.tracks.get_mut(track) else {
                 return;
             };
-            if t.patch == patch || !restricted_loader::is_patch_name(&patch) {
+            if t.patch == patch || !super::editor_file::is_file_name(&patch) {
                 return;
             }
             t.patch = patch;

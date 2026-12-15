@@ -415,6 +415,9 @@ impl State {
         let step = match key {
             Key::ToggleEdit => {
                 self.editing = !self.editing && self.doc().is_some();
+                if let Some(read_only) = self.files.read_only() {
+                    self.toast = Some(read_only.refusal());
+                }
                 return;
             }
             Key::Copy => return self.copy(),
@@ -425,9 +428,13 @@ impl State {
             // they did nothing.
             Key::Piano(_) if !self.editing => return,
             _ if !self.editing => {
-                if self.doc().is_some() {
-                    self.toast = Some("play mode: Esc switches to edit mode".into());
-                }
+                self.toast = match self.files.read_only() {
+                    Some(read_only) => Some(read_only.refusal()),
+                    None if self.doc().is_some() => {
+                        Some("play mode: Esc switches to edit mode".into())
+                    }
+                    None => None,
+                };
                 return;
             }
             Key::Digit(digit) => return self.type_digit(digit),
@@ -3008,7 +3015,10 @@ mod tests {
         let (dir, mut state) = opened("read-only", "return { tracks = 1 + 1 }");
         state.press(Key::ToggleEdit);
         assert!(!state.editing);
+        let refusal = state.toast.take().unwrap();
+        assert!(refusal.starts_with("read-only: "), "{refusal}");
         state.press(Key::Rest);
+        assert_eq!(state.toast.take(), Some(refusal), "says why");
         assert_eq!(on_disk(&dir), "return { tracks = 1 + 1 }");
     }
 

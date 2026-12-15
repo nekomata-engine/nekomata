@@ -552,6 +552,59 @@ impl Document {
     }
 }
 
+/// Patch files, as [`editor_file`](super::editor_file) handles them. A new
+/// file starts from `preset` and is named after it (`jump_1`).
+pub(crate) struct PatchKind {
+    pub preset: Preset,
+}
+
+impl super::editor_file::Kind for PatchKind {
+    type Data = PatchDoc;
+    type Doc = Document;
+    type Command = Command;
+    type Moved = super::patch_rename::Renamed;
+
+    fn noun(&self) -> &'static str {
+        "patch"
+    }
+    fn load(&self, text: &str) -> Result<PatchDoc, String> {
+        load(text).map_err(|r| r.0)
+    }
+    fn save(&self, patch: &PatchDoc) -> String {
+        save(patch)
+    }
+    fn new_file(&self) -> PatchDoc {
+        self.preset.patch()
+    }
+    fn stem(&self) -> &str {
+        self.preset.name()
+    }
+    fn open(&self, patch: PatchDoc) -> Document {
+        Document::new(patch)
+    }
+    fn data<'a>(&self, doc: &'a Document) -> &'a PatchDoc {
+        doc.patch()
+    }
+    fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
+        *doc = apply(doc.clone(), command);
+        Ok(())
+    }
+    fn in_gesture(&self, doc: &Document) -> bool {
+        doc.in_gesture()
+    }
+    /// Renames the patch file and rewrites the pattern files that link it
+    /// ([`patch_rename::rename`](super::patch_rename::rename)).
+    fn move_file(
+        &self,
+        dir: &std::path::Path,
+        old: &str,
+        new: &str,
+    ) -> Result<super::patch_rename::Renamed, String> {
+        let project = dir.parent().unwrap_or(dir);
+        super::patch_rename::rename(project, old, new)
+    }
+}
+
 /// The document after `command`.
 pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     match command {

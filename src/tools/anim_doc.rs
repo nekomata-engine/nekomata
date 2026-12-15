@@ -248,7 +248,7 @@ pub(crate) fn new_file() -> AnimFile {
 /// `anim_<n>` no name in `existing` takes, ignoring case as some file
 /// systems do.
 pub(crate) fn new_file_name(existing: &[String]) -> String {
-    super::patch_presets::new_patch_name("anim", existing)
+    super::editor_file::next_free_name("anim", existing)
 }
 
 /// `s` as a double-quoted Lua string the restricted loader reads back.

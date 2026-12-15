@@ -8,13 +8,14 @@
 //! document [`Command`]s; each finished change is saved to the file.
 //! Edits are silent, except that Randomize and Mutate play what they
 //! rolled. Space plays the patch; PageUp / PageDown pick the file.
-//! A file that isn't plain patch data opens read-only with its reason. Ctrl+R
-//! renames the selected patch file and rewrites the pattern files that
-//! link it ([`patch_rename`]). The two-octave [`piano`] plays the patch at
-//! any note without changing its `freq`; an ADSR note sustains while its
-//! key is held.
+//! The files are handled by [`editor_file`]. A file that isn't plain patch
+//! data opens read-only with its reason, and an edit says so. Ctrl+R
+//! renames the open patch file, keeping its undo history, and rewrites
+//! the pattern files that link it ([`patch_rename`](super::patch_rename)).
+//! The two-octave [`piano`] plays the patch at any note without changing
+//! its `freq`; an ADSR note sustains while its key is held.
 //!
-//! Starting points ([`patch_presets`]): the preset picker left of the
+//! Starting points ([`patch_presets`](super::patch_presets)): the preset picker left of the
 //! encoders sets the open patch to a category preset, and New saves a new
 //! patch from it at once under an automatic name (`jump_1`). Randomize and
 //! Mutate, right of the encoders, roll the unlocked fields, wave and
@@ -25,11 +26,11 @@
 mod screen;
 
 use super::audition;
+use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::patch_banks::{self, Bank, Selection};
-use super::patch_doc::{self, Command, Document, Field, Lock, PatchDoc, ReadOnly};
-use super::patch_presets::{self, Preset};
-use super::patch_rename;
+use super::patch_doc::{self, Command, Document, Field, Lock, PatchDoc, PatchKind};
+use super::patch_presets::Preset;
 use super::piano::{self, Piano};
 use super::pitch;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
@@ -37,12 +38,8 @@ use crate::modulator::ModShape;
 use crate::synth::Waveform;
 use crate::tools::theme;
 use sola_raylib::prelude::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
-
-/// How often the file list is re-read, so patches added or removed outside
-/// the tools window show up.
-const RESCAN_SECS: f32 = 1.0;
 
 /// How long a turned field's name and value stay on the screen.
 const VALUE_SECS: f32 = 1.0;
@@ -68,30 +65,18 @@ const SIDE_H: f32 = 32.0;
 const SIDE_TOP: f32 = KNOB_Y - SIDE_H - 4.0;
 const SIDE_BOTTOM: f32 = KNOB_Y + 4.0;
 
-/// The selected patch file as last read from disk.
-struct Opened {
-    name: String,
-    path: PathBuf,
-    mtime: Option<SystemTime>,
-    doc: Result<Document, ReadOnly>,
-    /// The patch as last written to the file.
-    on_disk: PatchDoc,
-}
-
 pub(super) struct State {
-    dir: Option<PathBuf>,
-    names: Vec<String>,
+    /// The patch files in the project's `patches/` folder, and the open
+    /// one.
+    files: EditorFiles<PatchKind>,
     scroll: i32,
-    active: i32,
     focus: i32,
-    opened: Option<Opened>,
     /// The voice Space started, released when Space comes up (ADSR).
     held_voice: Option<u32>,
     /// Counts down to releasing `held_voice` when Randomize or Mutate, not
     /// Space, played it.
     auto_release: Option<f32>,
     can_play: bool,
-    rescan_timer: f32,
     encoders: Encoders<Field>,
     /// The bank showing and the selected encoder (drawn with a ring).
     banks: Selection,
@@ -129,18 +114,16 @@ impl State {
     /// `patches/` folder. `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
         let dir = project_dir.map(|d| d.join("patches"));
-        let names = dir.as_deref().map(patch_names).unwrap_or_default();
+        let kind = PatchKind {
+            preset: Preset::ALL[0],
+        };
         Self {
-            dir,
-            names,
+            files: EditorFiles::new(kind, dir),
             scroll: 0,
-            active: -1,
             focus: -1,
-            opened: None,
             held_voice: None,
             auto_release: None,
             can_play,
-            rescan_timer: RESCAN_SECS,
             encoders: Encoders::new(),
             banks: Selection::new(),
             shown: None,
@@ -166,13 +149,11 @@ impl State {
 
     /// Opens patch `name` ("open in Patch editor" from the Patterns tab).
     pub(super) fn select(&mut self, name: &str) {
-        self.rescan();
-        self.active = self
-            .names
-            .iter()
-            .position(|n| n == name)
-            .map_or(-1, |i| i as i32);
-        self.sync_selection();
+        self.files.rescan();
+        if !self.files.pick_name(name) {
+            self.files.pick(None);
+        }
+        self.sync(0.0);
     }
 
     /// A seed for the next Randomize or Mutate.
@@ -189,34 +170,16 @@ impl State {
     }
 
     /// Saves a new patch from the picked preset under the next free
-    /// `<preset>_<n>` name, selects it and plays it.
+    /// `<preset>_<n>` name and selects it.
     fn create_patch(&mut self) -> String {
-        let Some(dir) = self.dir.clone() else {
-            return "no project: nowhere to save a patch".into();
-        };
-        let preset = self.picked_preset();
-        self.rescan();
-        let name = patch_presets::new_patch_name(preset.name(), &self.names);
-        let path = dir.join(format!("{name}.lua"));
-        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-            use std::io::Write;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?
-                .write_all(patch_doc::save(&preset.patch()).as_bytes())
-        });
-        if let Err(e) = written {
-            return format!("can't save {name}: {e}");
+        self.files.kind_mut().preset = self.picked_preset();
+        match self.files.create() {
+            Ok(name) => {
+                self.sync(0.0);
+                format!("new patch {name}")
+            }
+            Err(reason) => reason,
         }
-        self.rescan();
-        self.active = self
-            .names
-            .iter()
-            .position(|n| *n == name)
-            .map_or(-1, |i| i as i32);
-        self.sync_selection();
-        format!("new patch {name}")
     }
 
     /// True while a rename or an encoder value is being typed: the tools
@@ -226,123 +189,57 @@ impl State {
     }
 
     fn doc(&self) -> Option<&Document> {
-        self.opened.as_ref().and_then(|o| o.doc.as_ref().ok())
+        self.files.doc()
     }
 
-    /// Runs `command` on the open document and writes the file once no
-    /// gesture is open and the patch differs from it. Returns whether the
-    /// patch changed.
+    /// Runs `command` through the open file ([`EditorFiles::run`]): saved
+    /// once no gesture is open. A refusal, a failed write or an outside
+    /// change saved over is the next toast. Returns whether the patch
+    /// changed.
     fn run(&mut self, command: Command) -> bool {
-        let Some(opened) = self.opened.as_mut() else {
-            return false;
-        };
-        let Ok(doc) = opened.doc.as_mut() else {
-            return false;
-        };
-        let before = *doc.patch();
-        *doc = patch_doc::apply(doc.clone(), command);
-        let patch = *doc.patch();
-        if !doc.in_gesture() && patch != opened.on_disk {
-            match std::fs::write(&opened.path, patch_doc::save(&patch)) {
-                Ok(()) => {
-                    opened.on_disk = patch;
-                    opened.mtime = std::fs::metadata(&opened.path)
-                        .and_then(|m| m.modified())
-                        .ok();
-                }
-                Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
-            }
+        let outcome = self.files.run(command);
+        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
+            self.toast = Some(msg);
         }
-        patch != before
+        outcome.changed()
     }
 
-    fn selected_name(&self) -> Option<&str> {
-        usize::try_from(self.active)
-            .ok()
-            .and_then(|i| self.names.get(i))
-            .map(String::as_str)
-    }
-
-    /// Opens the selected file when the selection changed, or re-reads it
-    /// when it changed on disk.
-    fn sync_selection(&mut self) {
-        let (Some(dir), Some(name)) = (self.dir.clone(), self.selected_name()) else {
-            self.opened = None;
-            return;
-        };
-        let path = dir.join(format!("{name}.lua"));
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if let Some(o) = &self.opened
-            && o.name == name
-            && o.mtime == mtime
-        {
-            return;
+    /// Advances the folder's rescan clock by `dt` and opens the picked
+    /// file, or re-reads it when it changed outside the editor. A new
+    /// document: no gesture or text box carries over.
+    fn sync(&mut self, dt: f32) {
+        if matches!(self.files.poll(dt), Event::Opened | Event::Reread) {
+            self.encoders = Encoders::new();
+            self.entry = None;
+            self.arrow_turning = false;
+            self.shown = None;
         }
-        let patch = std::fs::read_to_string(&path)
-            .map_err(|e| ReadOnly(format!("can't read it: {e}")))
-            .and_then(|text| patch_doc::load(&text));
-        self.opened = Some(Opened {
-            name: name.to_string(),
-            mtime,
-            on_disk: patch.clone().unwrap_or_default(),
-            doc: patch.map(Document::new),
-            path,
-        });
-        // A new document: no gesture or text box carries over.
-        self.encoders = Encoders::new();
-        self.entry = None;
-        self.arrow_turning = false;
-        self.shown = None;
     }
-
-    fn rescan(&mut self) {
-        let Some(dir) = &self.dir else { return };
-        let selected = self.selected_name().map(str::to_string);
-        self.names = patch_names(dir);
-        self.active = selected
-            .and_then(|s| self.names.iter().position(|n| *n == s))
-            .map_or(-1, |i| i as i32);
-    }
-}
-
-/// The patch names (file stems) of every `*.lua` file in `dir`, sorted.
-/// A missing folder has none.
-fn patch_names(dir: &Path) -> Vec<String> {
-    patch_rename::lua_files(dir)
-        .into_iter()
-        .map(|(stem, _)| stem)
-        .collect()
 }
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
     if state.renaming.is_some() {
         return type_rename(rl, state);
     }
-    state.rescan_timer -= dt;
-    if state.rescan_timer <= 0.0 {
-        state.rescan_timer = RESCAN_SECS;
-        state.rescan();
-    }
 
     let typing = state.entry.is_some();
-    let n = state.names.len() as i32;
+    let n = state.files.names().len();
     if n > 0 && !typing && state.encoders.dragging().is_none() {
+        let picked = state.files.picked();
         if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
-            state.active = if state.active <= 0 {
-                n - 1
-            } else {
-                state.active - 1
-            };
+            state.files.pick(Some(match picked {
+                Some(i) if i > 0 => i - 1,
+                _ => n - 1,
+            }));
         }
         if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
-            state.active = if state.active < 0 || state.active >= n - 1 {
-                0
-            } else {
-                state.active + 1
-            };
+            state.files.pick(Some(match picked {
+                Some(i) if i + 1 < n => i + 1,
+                _ => 0,
+            }));
         }
     }
-    state.sync_selection();
+    state.sync(dt);
 
     if !typing {
         edit_input(rl, state, dt);
@@ -375,7 +272,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     if !typing && ctrl && rl.is_key_pressed(KeyboardKey::KEY_R) {
-        return match state.selected_name() {
+        return match state.files.open_name() {
             Some(name) => {
                 state.renaming = Some(name.to_string());
                 None
@@ -386,11 +283,13 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     state.toast.take()
 }
 
-/// Edits the new name: Enter renames, Escape cancels.
+/// Edits the new name: Enter renames, Escape cancels. The open patch
+/// keeps its undo history under the new name, and the pattern files that
+/// link it are rewritten.
 fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     let typed = state.renaming.as_mut()?;
     while let Some(c) = rl.get_char_pressed() {
-        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+        if editor_file::takes_char(c) {
             typed.push(c);
         }
     }
@@ -407,10 +306,7 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         return None;
     }
     let new = typed.clone();
-    let (Some(old), Some(project)) = (
-        state.selected_name().map(str::to_string),
-        state.dir.as_deref().and_then(Path::parent),
-    ) else {
+    let Some(old) = state.files.open_name().map(str::to_string) else {
         state.renaming = None;
         return None;
     };
@@ -418,17 +314,10 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         state.renaming = None;
         return None;
     }
-    match patch_rename::rename(project, &old, &new) {
+    match state.files.rename(&new) {
         Ok(renamed) => {
             state.renaming = None;
             state.renamed = Some((old.clone(), new.clone(), renamed.patterns.clone()));
-            state.rescan();
-            state.active = state
-                .names
-                .iter()
-                .position(|n| *n == new)
-                .map_or(-1, |i| i as i32);
-            state.sync_selection();
             Some(renamed.toast(&old, &new))
         }
         // Stay in the rename so the name can be fixed.
@@ -472,12 +361,25 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
 /// Encoders and editing keys: turns the encoder actions and the bank,
 /// F1–F4 and arrow keys into document commands, saves and plays.
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     let Some(patch) = state.doc().map(|d| *d.patch()) else {
+        // A read-only patch takes no edit: an editing key says why.
+        let arrows = [
+            KeyboardKey::KEY_UP,
+            KeyboardKey::KEY_DOWN,
+            KeyboardKey::KEY_LEFT,
+            KeyboardKey::KEY_RIGHT,
+        ];
+        let tried = (ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z))
+            || (!ctrl && rl.is_key_pressed(KeyboardKey::KEY_L))
+            || arrows.into_iter().any(|k| rl.is_key_pressed(k));
+        if tried && let Some(read_only) = state.files.read_only() {
+            state.toast = Some(read_only.refusal());
+        }
         return;
     };
     let shape = patch.shape;
-    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
-        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
@@ -614,10 +516,10 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
     if !state.can_play {
         return Err("no audio device".into());
     }
-    match state.opened.as_ref().map(|o| &o.doc) {
-        Some(Ok(doc)) => Ok(*doc.patch()),
-        Some(Err(_)) => Err("read-only patch: see the reason".into()),
-        None => Err("select a patch first".into()),
+    match (state.files.doc(), state.files.read_only()) {
+        (Some(doc), _) => Ok(*doc.patch()),
+        (None, Some(_)) => Err("read-only patch: see the reason".into()),
+        (None, None) => Err("select a patch first".into()),
     }
 }
 
@@ -675,7 +577,7 @@ pub(super) fn after_draw(state: &mut State) {
     if std::mem::take(&mut state.new_patch) {
         state.toast = Some(state.create_patch());
     }
-    state.sync_selection();
+    state.sync(0.0);
 }
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
@@ -690,7 +592,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     );
 
     let info_y = PANEL_Y + 30.0;
-    let dir_line = match &state.dir {
+    let dir_line = match state.files.dir() {
         Some(dir) => format!("patches: {}", dir.display()),
         None => "no project. Run `nekomata tools path/to/project`.".into(),
     };
@@ -700,14 +602,16 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let list_y = ROW_Y;
     let list_w = 360.0;
     let list_h = HINT_Y - list_y - 20.0;
+    let mut active = state.files.picked().map_or(-1, |i| i as i32);
     d.gui_list_view_ex(
         Rectangle::new(list_x, list_y, list_w, list_h),
-        state.names.iter(),
+        state.files.names().iter(),
         &mut state.scroll,
-        &mut state.active,
+        &mut active,
         &mut state.focus,
     );
-    if state.names.is_empty() {
+    state.files.pick(usize::try_from(active).ok());
+    if state.files.names().is_empty() {
         text(
             d,
             "no .lua files found",
@@ -719,15 +623,15 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let x = EDIT_X;
     let y = ROW_Y;
-    match &state.opened {
+    match state.files.open_name() {
         None => text(d, "select a patch", x, y, theme::TEXT_MUTED),
-        Some(opened) => {
+        Some(name) => {
             match &state.renaming {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
-                None => text(d, &opened.name, x, y, theme::TEXT),
+                None => text(d, name, x, y, theme::TEXT),
             }
-            match &opened.doc {
-                Err(reason) => {
+            match state.files.doc().ok_or(state.files.read_only()) {
+                Err(read_only) => {
                     text(
                         d,
                         "read-only: this file isn't plain patch data.",
@@ -735,7 +639,8 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                         y + 40.0,
                         theme::DANGER,
                     );
-                    text(d, &reason.0, x, y + 66.0, theme::DANGER);
+                    let reason = read_only.map_or("", |r| r.reason.as_str());
+                    text(d, reason, x, y + 66.0, theme::DANGER);
                 }
                 Ok(doc) => {
                     let doc = doc.clone();
@@ -928,35 +833,5 @@ fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
     }
     if d.gui_button(Rectangle::new(EDIT_X, SIDE_BOTTOM, SIDE_W, SIDE_H), "New") {
         state.new_patch = true;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A throwaway folder, removed on drop even when the test fails.
-    struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn lists_the_lua_files_in_the_patches_folder_by_name() {
-        let dir =
-            TempDir(std::env::temp_dir().join(format!("nekomata-patches-{}", std::process::id())));
-        std::fs::create_dir_all(dir.0.join("nested.lua")).unwrap();
-        for file in ["jump.lua", "coin.lua", "notes.txt"] {
-            std::fs::write(dir.0.join(file), "return {}").unwrap();
-        }
-        assert_eq!(patch_names(&dir.0), ["coin", "jump"]);
-    }
-
-    #[test]
-    fn a_missing_patches_folder_lists_nothing() {
-        assert!(patch_names(Path::new("/nonexistent/nekomata/patches")).is_empty());
     }
 }

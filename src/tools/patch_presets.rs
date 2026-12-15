@@ -184,46 +184,10 @@ impl Preset {
     }
 }
 
-/// The name for a new patch made from the preset named `stem`: `stem_1`,
-/// or the lowest-numbered `stem_<n>` no name in `existing` takes. Names
-/// are compared ignoring case, as some file systems do.
-pub(crate) fn new_patch_name(stem: &str, existing: &[String]) -> String {
-    (1..)
-        .map(|n| format!("{stem}_{n}"))
-        .find(|name| !existing.iter().any(|e| e.eq_ignore_ascii_case(name)))
-        .expect("some number is free")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tools::patch_doc;
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn a_new_patch_is_named_after_its_preset() {
-        assert_eq!(new_patch_name("jump", &[]), "jump_1");
-        assert_eq!(
-            new_patch_name("jump", &names(&["coin_1", "jump"])),
-            "jump_1"
-        );
-    }
-
-    #[test]
-    fn a_new_patch_name_never_clashes() {
-        assert_eq!(
-            new_patch_name("jump", &names(&["jump_1", "jump_2"])),
-            "jump_3"
-        );
-        assert_eq!(
-            new_patch_name("jump", &names(&["jump_1", "jump_3"])),
-            "jump_2"
-        );
-        assert_eq!(new_patch_name("jump", &names(&["JUMP_1"])), "jump_2");
-    }
 
     #[test]
     fn the_picker_lists_the_nine_categories() {

@@ -58,8 +58,11 @@ pub(super) trait Kind {
 /// Renames `dir/<old>.lua` to `dir/<new>.lua`: the move of a kind no other
 /// file links.
 pub(super) fn plain_move(dir: &Path, old: &str, new: &str) -> Result<(), String> {
-    std::fs::rename(dir.join(format!("{old}.lua")), dir.join(format!("{new}.lua")))
-        .map_err(|e| format!("can't rename {old}: {e}"))
+    std::fs::rename(
+        dir.join(format!("{old}.lua")),
+        dir.join(format!("{new}.lua")),
+    )
+    .map_err(|e| format!("can't rename {old}: {e}"))
 }
 
 /// Why a file opens read-only, and its text as it is (empty when it can't
@@ -68,6 +71,13 @@ pub(super) fn plain_move(dir: &Path, old: &str, new: &str) -> Result<(), String>
 pub(crate) struct ReadOnly {
     pub reason: String,
     pub text: String,
+}
+
+impl ReadOnly {
+    /// The toast for an edit the file refuses: `read-only: <reason>`.
+    pub fn refusal(&self) -> String {
+        format!("read-only: {}", self.reason)
+    }
 }
 
 /// What a file's metadata looked like when the editor last read or wrote
@@ -121,12 +131,26 @@ pub(super) enum Outcome {
     /// A read-only file refuses every command (`read-only: <reason>`).
     Refused(String),
     /// The document is as wanted but the file couldn't be written: why.
-    SaveFailed { changed: bool, error: String },
+    SaveFailed {
+        changed: bool,
+        error: String,
+    },
     /// Saved, over a change made outside the editor during the gesture.
-    Overwrote { changed: bool },
+    Overwrote {
+        changed: bool,
+    },
 }
 
 impl Outcome {
+    /// Whether the command changed the document.
+    pub fn changed(&self) -> bool {
+        match self {
+            Outcome::Changed => true,
+            Outcome::SaveFailed { changed, .. } | Outcome::Overwrote { changed } => *changed,
+            Outcome::Unchanged | Outcome::Refused(_) => false,
+        }
+    }
+
     /// The toast for it, naming the open file `name`, or `None` when all
     /// went well.
     pub fn message(&self, name: &str) -> Option<String> {
@@ -191,6 +215,10 @@ impl<K: Kind> EditorFiles<K> {
         }
     }
 
+    pub fn kind_mut(&mut self) -> &mut K {
+        &mut self.kind
+    }
+
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
@@ -206,7 +234,9 @@ impl<K: Kind> EditorFiles<K> {
     }
 
     pub fn picked_name(&self) -> Option<&str> {
-        self.picked.and_then(|i| self.names.get(i)).map(String::as_str)
+        self.picked
+            .and_then(|i| self.names.get(i))
+            .map(String::as_str)
     }
 
     /// Picks file `index` (`None` for none; past the end is none). It
@@ -260,8 +290,7 @@ impl<K: Kind> EditorFiles<K> {
     }
 
     fn in_gesture(&self) -> bool {
-        self.editing()
-            .is_some_and(|e| self.kind.in_gesture(&e.doc))
+        self.editing().is_some_and(|e| self.kind.in_gesture(&e.doc))
     }
 
     /// Runs `command` on the open document, then writes the file once no
@@ -276,7 +305,7 @@ impl<K: Kind> EditorFiles<K> {
         };
         let editing = match &mut open.state {
             Ok(editing) => editing,
-            Err(read_only) => return Outcome::Refused(format!("read-only: {}", read_only.reason)),
+            Err(read_only) => return Outcome::Refused(read_only.refusal()),
         };
         let before = self.kind.data(&editing.doc).clone();
         if let Err(reason) = self.kind.apply(&mut editing.doc, command) {
@@ -405,7 +434,10 @@ impl<K: Kind> EditorFiles<K> {
     /// it. Returns its name.
     pub fn create(&mut self) -> Result<String, String> {
         let Some(dir) = self.dir.clone() else {
-            return Err(format!("no project: nowhere to save a {}", self.kind.noun()));
+            return Err(format!(
+                "no project: nowhere to save a {}",
+                self.kind.noun()
+            ));
         };
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
@@ -618,7 +650,12 @@ mod tests {
             matches!(outcome, Outcome::SaveFailed { changed: true, .. }),
             "{outcome:?}"
         );
-        assert!(outcome.message("song").unwrap().starts_with("can't save song: "));
+        assert!(
+            outcome
+                .message("song")
+                .unwrap()
+                .starts_with("can't save song: ")
+        );
         assert_eq!(bpm(&files), 90.0);
         assert!(files.is_unsaved());
     }
@@ -659,7 +696,12 @@ mod tests {
         assert_eq!(bpm(&files), 90.0);
         let outcome = files.run(Command::End);
         assert_eq!(outcome, Outcome::Overwrote { changed: false });
-        assert!(outcome.message("song").unwrap().contains("outside the editor"));
+        assert!(
+            outcome
+                .message("song")
+                .unwrap()
+                .contains("outside the editor")
+        );
         assert_eq!(read(&dir, "song"), Some(at_bpm(90.0)));
         assert_eq!(files.poll(0.0), Event::Nothing, "its own write");
     }
@@ -763,5 +805,103 @@ mod tests {
         files.run(Command::Undo);
         let undone = read(&dir, "song").unwrap();
         assert!(undone.contains("patches.melody") && !undone.contains("patches.lead"));
+    }
+
+    #[test]
+    fn only_lua_files_are_listed_by_name_and_a_missing_folder_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("nested.lua")).unwrap();
+        for file in ["jump.lua", "coin.lua", "notes.txt"] {
+            std::fs::write(dir.path().join(file), "return {}").unwrap();
+        }
+        let files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        assert_eq!(files.names(), ["coin", "jump"]);
+        let missing = EditorFiles::new(PatternKind, Some(dir.path().join("gone")));
+        assert!(missing.names().is_empty());
+    }
+
+    use crate::tools::patch_doc::{self, PatchKind};
+    use crate::tools::patch_presets::Preset;
+
+    /// A project with `patches/bass.lua` open and `patterns/verse.lua`
+    /// linking it.
+    fn bass_project() -> (tempfile::TempDir, EditorFiles<PatchKind>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("patches")).unwrap();
+        std::fs::create_dir_all(dir.path().join("patterns")).unwrap();
+        std::fs::write(
+            dir.path().join("patches/bass.lua"),
+            "return { volume = 0.5 }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("patterns/verse.lua"),
+            "return { patches = { b = require(\"patches.bass\") } }\n",
+        )
+        .unwrap();
+        let kind = PatchKind {
+            preset: Preset::ALL[0],
+        };
+        let mut files = EditorFiles::new(kind, Some(dir.path().join("patches")));
+        files.pick_name("bass");
+        assert_eq!(files.poll(0.0), Event::Opened);
+        (dir, files)
+    }
+
+    fn project_file(dir: &tempfile::TempDir, rel: &str) -> Option<String> {
+        std::fs::read_to_string(dir.path().join(rel)).ok()
+    }
+
+    #[test]
+    fn a_patch_rename_rewrites_the_linking_patterns_and_keeps_undo() {
+        let (dir, mut files) = bass_project();
+        files.run(patch_doc::Command::Set(patch_doc::Field::Volume, 0.25));
+        let renamed = files.rename("sub").unwrap();
+        assert_eq!(renamed.patterns, ["verse"]);
+        assert_eq!(project_file(&dir, "patches/bass.lua"), None);
+        assert!(
+            project_file(&dir, "patterns/verse.lua")
+                .unwrap()
+                .contains("require(\"patches.sub\")")
+        );
+        assert_eq!(files.poll(0.0), Event::Nothing);
+        files.run(patch_doc::Command::Undo);
+        let undone = patch_doc::load(&project_file(&dir, "patches/sub.lua").unwrap()).unwrap();
+        assert_eq!(undone.volume, 0.5, "undo reaches the renamed file");
+    }
+
+    #[test]
+    fn a_patch_rename_stops_before_anything_moves_when_a_pattern_cant_be_read() {
+        let (dir, mut files) = bass_project();
+        std::fs::write(dir.path().join("patterns/broken.lua"), [0xff, 0xfe]).unwrap();
+        let refused = files.rename("sub").unwrap_err();
+        assert!(
+            refused.starts_with("can't read pattern broken"),
+            "{refused}"
+        );
+        assert!(project_file(&dir, "patches/bass.lua").is_some());
+        assert!(
+            project_file(&dir, "patterns/verse.lua")
+                .unwrap()
+                .contains("patches.bass")
+        );
+        assert_eq!(files.open_name(), Some("bass"));
+    }
+
+    #[test]
+    fn a_new_patch_is_named_after_its_preset_and_starts_from_it() {
+        let (dir, mut files) = bass_project();
+        let preset = Preset::ALL[1];
+        std::fs::write(
+            dir.path()
+                .join(format!("patches/{}_1.lua", preset.name().to_uppercase())),
+            "return {}",
+        )
+        .unwrap();
+        files.kind_mut().preset = preset;
+        let name = files.create().unwrap();
+        assert_eq!(name, format!("{}_2", preset.name()));
+        let saved = project_file(&dir, &format!("patches/{name}.lua")).unwrap();
+        assert_eq!(saved, patch_doc::save(&preset.patch()));
     }
 }

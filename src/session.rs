@@ -5508,6 +5508,28 @@ mod tests {
         assert_eq!((bonk_events.as_str(), done), ("bonk", true));
     }
 
+    /// The util example's enemy lunges each time its 3 s timer runs out,
+    /// and the HUD tally counts every lunge.
+    #[test]
+    fn the_util_example_lunges_every_three_seconds_and_counts_it() {
+        let game = load_example("examples/util.lua");
+        let counts: Vec<i64> = game
+            .lua
+            .load(
+                "local out = {}
+                 for _ = 1, 179 do _update(1 / 60) end
+                 out[#out + 1] = State.lunges
+                 _update(1 / 60)
+                 out[#out + 1] = State.lunges
+                 for _ = 1, 180 do _update(1 / 60) end
+                 out[#out + 1] = State.lunges
+                 return out",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(counts, vec![0, 1, 2]);
+    }
+
     /// The scrolling example starts its camera follow centred on the
     /// player, and the follow settles inside the level, so the view never
     /// shows past an edge.

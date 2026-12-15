@@ -1,7 +1,7 @@
 -- Util demo: a tiny shooter scene that exercises every util function.
 -- Move with WASD, hold BTN1 to fire a 3-bullet spread. The red
--- enemy chases you and lunges every few seconds, the wall blocks the
--- player and bullets, the green bar tracks your X position, and a tiny
+-- enemy chases you and lunges when the countdown over its head hits 0,
+-- the wall blocks the player and bullets, the green bar tracks your X position, and a tiny
 -- dot orbits the corner.
 -- Hover the enemy or wall with the mouse to see them outline.
 --
@@ -39,6 +39,7 @@ function _init()
     gun = util.cooldown(FIRE_EVERY),
     hurt = util.cooldown(INVINCIBLE_FOR),
     lunge = util.timer(LUNGE_EVERY),
+    lunges = 0,
   }
 end
 
@@ -104,6 +105,7 @@ function _update(dt)
     local jump = util.vec_from_angle(math.atan(p.y - e.y, p.x - e.x), 16)
     e.x = e.x + jump.x
     e.y = e.y + jump.y
+    State.lunges = State.lunges + 1
     State.lunge:reset()
   end
 
@@ -165,6 +167,15 @@ function _draw(_dt)
     gfx.circ(util.round(e.x), util.round(e.y), e.r + 2, gfx.COLOR_YELLOW)
   end
 
+  -- Lunge countdown: the timer's `left` shown as whole seconds (3, 2,
+  -- 1) over the enemy's head, blinking red in the last second.
+  local left = State.lunge.left
+  local warn = left <= 1
+  if not warn or util.flash(left, 6) then
+    gfx.text(tostring(math.ceil(left)), util.round(e.x) - 2, util.round(e.y) - 14,
+      warn and gfx.COLOR_RED or gfx.COLOR_ORANGE)
+  end
+
   -- Player (round on draw for pixel snap, flash during invincibility).
   local visible = State.hurt:ready() or util.flash(State.hurt.left, 8)
   if visible then
@@ -200,6 +211,7 @@ function _draw(_dt)
   local danger = util.vec_dist_sq(p, e) < DANGER_R * DANGER_R
   local danger_text = danger and "  DANGER" or ""
   gfx.text(string.format("DIST %d%s", util.round(d), danger_text), 4, 14, gfx.COLOR_LIGHT_GRAY)
+  gfx.text(string.format("LUNGES %d", State.lunges), 4, 24, gfx.COLOR_LIGHT_GRAY)
 
   -- Lerp demo: a green bar whose width tracks the player's X position.
   local t = util.clamp(p.x / neko.GAME_W, 0, 1)

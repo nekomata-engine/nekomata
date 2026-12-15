@@ -5626,6 +5626,92 @@ mod tests {
         assert_eq!((first.as_str(), last.as_str()), ("640,0", "0,0"));
     }
 
+    /// The scene_switching example fades to black, swaps the scene at
+    /// full black, then fades back in, and ignores input until the fade
+    /// is over: with the switch button pressed every frame, the fade still
+    /// makes exactly one switch.
+    #[test]
+    fn the_scene_switching_example_fades_between_scenes() {
+        let game = load_example("examples/scene_switching/main.lua");
+        let (launch, fade_out, fade_in, after, back): (
+            Vec<f64>,
+            Vec<f64>,
+            Vec<f64>,
+            String,
+            String,
+        ) = game
+            .lua
+            .load(
+                "Pressing = false
+                     input.pressed = function() return Pressing end
+                     input.mapping_for = function() return 'X' end
+                     -- The alpha of the full-screen black overlay _draw
+                     -- puts on top, 0 when there is none.
+                     local real_gfx = gfx
+                     local function overlay()
+                       local alpha = 0
+                       gfx = setmetatable({ rect_fill = function(x, y, w, h, c, a)
+                         if x == 0 and y == 0 and w == neko.GAME_W and h == neko.GAME_H
+                           and c == real_gfx.COLOR_BLACK then
+                           alpha = a or 1
+                         end
+                       end }, { __index = function(_, k)
+                         local v = real_gfx[k]
+                         if type(v) == 'number' then return v end
+                         return function() end
+                       end })
+                       _draw()
+                       gfx = real_gfx
+                       return alpha
+                     end
+                     -- Steps one frame at a time until the fade ends,
+                     -- recording the overlay per scene shown.
+                     local function run_fade(from)
+                       local outs, ins = {}, {}
+                       for _ = 1, 600 do
+                         _update(1 / 60)
+                         if not State.fade then break end
+                         local a = overlay()
+                         if State.current_scene == from then
+                           outs[#outs + 1] = a
+                         else
+                           ins[#ins + 1] = a
+                         end
+                       end
+                       return outs, ins
+                     end
+                     local _, launch = run_fade(nil)
+                     Pressing = true
+                     local fade_out, fade_in = run_fade('main_menu')
+                     local after = State.current_scene .. ' ' .. overlay()
+                     run_fade('gameplay')
+                     return launch, fade_out, fade_in, after, State.current_scene",
+            )
+            .eval()
+            .unwrap();
+        let rising = |v: &[f64]| v.windows(2).all(|w| w[0] < w[1]);
+        let falling = |v: &[f64]| v.windows(2).all(|w| w[0] > w[1]);
+        assert!(
+            launch.len() > 1 && falling(&launch),
+            "launch fades in: {launch:?}"
+        );
+        assert!(
+            fade_out.len() > 1 && rising(&fade_out),
+            "fades out: {fade_out:?}"
+        );
+        assert_eq!(
+            fade_in.first(),
+            Some(&1.0),
+            "the new scene starts at full black"
+        );
+        assert!(
+            fade_in.len() > 1 && falling(&fade_in),
+            "fades in: {fade_in:?}"
+        );
+        assert_eq!(after, "gameplay 0", "one switch, overlay gone");
+        assert_eq!(back, "main_menu", "the press after the fade switches back");
+    }
+
     /// The band example loads its pattern and patch files and plays the
     /// verse, then switches to the chorus.
     #[test]

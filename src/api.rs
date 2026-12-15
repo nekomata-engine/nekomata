@@ -1980,8 +1980,9 @@ mod tests {
         assert_eq!(stubs.len(), 7, "{stubs:?}");
     }
 
-    /// Runs a Lua chunk against the util harness with `feq` / `eq`
-    /// helpers in scope; panics with the chunk's assertion message.
+    /// Runs a Lua chunk against the util harness with the `feq` and
+    /// `rect_eq` helpers in scope; panics with the chunk's assertion
+    /// message.
     fn run_util_lua(label: &str, src: &str) {
         let lua = Lua::new();
         setup_api_lua55(&lua);
@@ -1989,6 +1990,12 @@ mod tests {
             local function feq(a, b, label)
               assert(math.abs(a - b) < 1e-9,
                 label .. ": expected ~" .. tostring(b) .. ", got " .. tostring(a))
+            end
+            local function rect_eq(r, x, y, w, h, label)
+              local got = string.format("{%s, %s, %s, %s}", r.x, r.y, r.w, r.h)
+              local want = string.format("{%s, %s, %s, %s}", x, y, w, h)
+              assert(r.x == x and r.y == y and r.w == w and r.h == h,
+                label .. ": expected " .. want .. ", got " .. got)
             end
         "#;
         lua.load(format!("{prelude}\n{src}"))
@@ -2120,8 +2127,6 @@ mod tests {
     /// game's own line, not inside `util.lua`.
     #[test]
     fn camera_follow_rejects_bad_arguments_at_the_calling_line() {
-        let lua = Lua::new();
-        setup_api_lua55(&lua);
         let cases: &[(&str, &str)] = &[
             (
                 "util.camera_follow('wide')",
@@ -2180,6 +2185,15 @@ mod tests {
                 "util.camera_follow:snap: h must be above 0, got -120",
             ),
         ];
+        assert_errors_at_game_line(cases);
+    }
+
+    /// Runs each `(snippet, expected)` as line 1 of `game.lua` and asserts
+    /// it raises `expected` positioned at that line, so a util function's
+    /// argument errors point at the game, not inside `util.lua`.
+    fn assert_errors_at_game_line(cases: &[(&str, &str)]) {
+        let lua = Lua::new();
+        setup_api_lua55(&lua);
         for (snippet, expected) in cases {
             let err = lua
                 .load(*snippet)
@@ -2218,6 +2232,216 @@ mod tests {
             );
         }
         assert_eq!(stubs.len(), 2, "{stubs:?}");
+    }
+
+    #[test]
+    fn grid_splits_bounds_into_row_major_cells_with_gaps() {
+        run_util_lua(
+            "grid",
+            r#"
+            local cells = util.grid({ x = 10, y = 20, w = 100, h = 50 }, 3, 2, { gap = 5 })
+            assert(#cells == 6, "6 cells, got " .. #cells)
+            rect_eq(cells[1], 10, 20, 30, 22, "row 1 col 1")
+            rect_eq(cells[2], 45, 20, 30, 22, "row 1 col 2")
+            rect_eq(cells[3], 80, 20, 30, 22, "row 1 col 3")
+            rect_eq(cells[4], 10, 47, 30, 23, "row 2 col 1")
+            rect_eq(cells[6], 80, 47, 30, 23, "row 2 col 3")
+            "#,
+        );
+    }
+
+    /// Space that doesn't divide evenly is spread one pixel at a time,
+    /// so every cell stays whole pixels and the grid fills its bounds.
+    #[test]
+    fn grid_spreads_leftover_pixels_and_fills_its_bounds() {
+        run_util_lua(
+            "grid uneven",
+            r#"
+            local cells = util.grid({ x = 0, y = 0, w = 10, h = 7 }, 3, 1)
+            rect_eq(cells[1], 0, 0, 3, 7, "col 1")
+            rect_eq(cells[2], 3, 0, 3, 7, "col 2")
+            rect_eq(cells[3], 6, 0, 4, 7, "col 3")
+            local last = util.grid({ x = 3, y = 4, w = 101, h = 33 }, 4, 3, { gap = 2 })[12]
+            assert(last.x + last.w == 104 and last.y + last.h == 37,
+              "last cell ends at the bounds' corner")
+            "#,
+        );
+    }
+
+    #[test]
+    fn grid_takes_separate_column_and_row_gaps() {
+        run_util_lua(
+            "grid gap_x gap_y",
+            r#"
+            local cells = util.grid({ x = 0, y = 0, w = 22, h = 22 }, 2, 2,
+              { gap = 9, gap_x = 2, gap_y = 0 })
+            rect_eq(cells[1], 0, 0, 10, 11, "top left")
+            rect_eq(cells[4], 12, 11, 10, 11, "bottom right")
+            "#,
+        );
+    }
+
+    /// Gaps that use up the whole bounds leave zero-size cells; any
+    /// more is an error rather than cells of negative size.
+    #[test]
+    fn grid_allows_gaps_that_exactly_fill_its_bounds() {
+        run_util_lua(
+            "grid full gaps",
+            r#"
+            local cells = util.grid({ x = 0, y = 0, w = 10, h = 4 }, 3, 1, { gap = 5 })
+            rect_eq(cells[1], 0, 0, 0, 4, "first")
+            rect_eq(cells[3], 10, 0, 0, 4, "last")
+            "#,
+        );
+    }
+
+    #[test]
+    fn vstack_stacks_uneven_items_down_with_a_gap() {
+        run_util_lua(
+            "vstack",
+            r#"
+            local r = util.vstack({ x = 10, y = 20, w = 80, h = 200 },
+              { { w = 40, h = 10 }, { w = 60, h = 30 }, 12 }, { gap = 4 })
+            assert(#r == 3, "3 rects, got " .. #r)
+            rect_eq(r[1], 10, 20, 40, 10, "first")
+            rect_eq(r[2], 10, 34, 60, 30, "second")
+            rect_eq(r[3], 10, 68, 80, 12, "a bare number fills the width")
+            "#,
+        );
+    }
+
+    #[test]
+    fn hstack_stacks_uneven_items_across_with_a_gap() {
+        run_util_lua(
+            "hstack",
+            r#"
+            local r = util.hstack({ x = 10, y = 20, w = 200, h = 16 },
+              { { w = 30, h = 8 }, 20 }, { gap = 3 })
+            rect_eq(r[1], 10, 20, 30, 8, "first")
+            rect_eq(r[2], 43, 20, 20, 16, "a bare number fills the height")
+            "#,
+        );
+    }
+
+    /// `align` places items across the stack, `justify` places the whole
+    /// stack along it; both centre by rounding down to whole pixels.
+    #[test]
+    fn stacks_align_items_and_justify_the_stack() {
+        run_util_lua(
+            "stack alignment",
+            r#"
+            local b = { x = 0, y = 0, w = 100, h = 101 }
+            local items = { { w = 20, h = 10 }, { w = 51, h = 20 } }
+            local c = util.vstack(b, items, { gap = 5, align = "center", justify = "center" })
+            rect_eq(c[1], 40, 33, 20, 10, "centred first")
+            rect_eq(c[2], 24, 48, 51, 20, "centred second")
+            local e = util.vstack(b, items, { gap = 5, align = "end", justify = "end" })
+            rect_eq(e[1], 80, 66, 20, 10, "end first")
+            rect_eq(e[2], 49, 81, 51, 20, "end second")
+            local h = util.hstack({ x = 5, y = 5, w = 50, h = 30 },
+              { { w = 10, h = 10 } }, { align = "end", justify = "center" })
+            rect_eq(h[1], 25, 25, 10, 10, "hstack end + center")
+            "#,
+        );
+    }
+
+    /// Layout returns fresh tables: neither the bounds nor the size
+    /// tables come back, so editing a result can't change the input.
+    #[test]
+    fn layout_helpers_return_new_rect_tables() {
+        run_util_lua(
+            "layout fresh tables",
+            r#"
+            local b = { x = 0, y = 0, w = 10, h = 10 }
+            local size = { w = 4, h = 4 }
+            assert(util.grid(b, 1, 1)[1] ~= b, "grid returned its bounds")
+            assert(util.vstack(b, { size })[1] ~= size, "vstack returned its item")
+            assert(#util.hstack(b, {}) == 0, "empty stack")
+            "#,
+        );
+    }
+
+    /// Bad layout arguments raise at the game's line with a message
+    /// naming the argument.
+    #[test]
+    fn layout_helpers_reject_bad_arguments_at_the_calling_line() {
+        let b = "{ x = 0, y = 0, w = 10, h = 10 }";
+        let cases: Vec<(String, &str)> = vec![
+            (
+                "util.grid({ x = 0, y = 0, w = 10 }, 2, 2)".into(),
+                "util.grid: arg 1 table missing or non-numeric field 'h'",
+            ),
+            (
+                format!("util.grid({b}, 0, 2)"),
+                "util.grid: cols must be a whole number above 0, got 0",
+            ),
+            (
+                format!("util.grid({b}, 2, 1.5)"),
+                "util.grid: rows must be a whole number above 0, got 1.5",
+            ),
+            (
+                format!("util.grid({b}, 2, 2, {{ gap = -1 }})"),
+                "util.grid: gap must be 0 or more, got -1",
+            ),
+            (
+                format!("util.grid({b}, 2, 2, {{ gap_y = 'wide' }})"),
+                "util.grid: gap_y must be a number, got string",
+            ),
+            (
+                format!("util.grid({b}, 2, 2, 3)"),
+                "util.grid: arg 4 must be a table, got number",
+            ),
+            (
+                format!("util.grid({b}, 5, 1, {{ gap = 3 }})"),
+                "util.grid: 5 columns with gaps of 3 don't fit in a width of 10",
+            ),
+            (
+                format!("util.grid({b}, 1, 3, {{ gap_y = 6 }})"),
+                "util.grid: 3 rows with gaps of 6 don't fit in a height of 10",
+            ),
+            (
+                format!("util.vstack({b}, 'tall')"),
+                "util.vstack: arg 2 must be a table, got string",
+            ),
+            (
+                format!("util.vstack({b}, {{ 4, 'x' }})"),
+                "util.vstack: sizes[2] must be a table, got string",
+            ),
+            (
+                format!("util.vstack({b}, {{}}, {{ gap = true }})"),
+                "util.vstack: gap must be a number, got boolean",
+            ),
+            (
+                format!("util.vstack({b}, {{}}, 'loose')"),
+                "util.vstack: arg 3 must be a table, got string",
+            ),
+            (
+                format!("util.hstack({b}, {{ {{ w = 4 }} }})"),
+                "util.hstack: sizes[1] table missing or non-numeric field 'h'",
+            ),
+            (
+                format!("util.hstack({b}, {{ -2 }})"),
+                "util.hstack: sizes[1] must be 0 or more, got -2",
+            ),
+            (
+                format!("util.hstack({b}, {{ {{ w = -5, h = 4 }} }})"),
+                "util.hstack: sizes[1].w must be 0 or more, got -5",
+            ),
+            (
+                format!("util.vstack({b}, {{ {{ w = -5, h = 4 }} }})"),
+                "util.vstack: sizes[1].w must be 0 or more, got -5",
+            ),
+            (
+                format!("util.vstack({b}, {{}}, {{ align = 'middle' }})"),
+                "util.vstack: align must be \"start\", \"center\" or \"end\", got middle",
+            ),
+            (
+                format!("util.hstack({b}, {{}}, {{ justify = 1 }})"),
+                "util.hstack: justify must be \"start\", \"center\" or \"end\", got 1",
+            ),
+        ];
+        let cases: Vec<(&str, &str)> = cases.iter().map(|(s, e)| (s.as_str(), *e)).collect();
+        assert_errors_at_game_line(&cases);
     }
 
     #[test]

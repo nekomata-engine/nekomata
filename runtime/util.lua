@@ -394,6 +394,183 @@ function util.camera_follow(opts)
   return cf
 end
 
+-- Layout: pure arithmetic over rects. Each helper returns a list of
+-- new `{x, y, w, h}` tables and draws nothing. Positions stay whole
+-- pixels when the inputs are whole: centring rounds down, and a grid
+-- spreads space that doesn't divide evenly one pixel at a time.
+--
+-- Every check below takes the `level` to raise at, counted from the
+-- checker: `grid` passes 3 to raise at the game's line (checker, grid,
+-- game) and `stack` passes 4 (checker, stack, vstack, game).
+
+-- Raises at `level` unless `v` is a whole number above 0.
+local function check_count(v, name, fn_name, level)
+  if type(v) == "number" and v >= 1 and math.floor(v) == v then return end
+  error(
+    string.format("util.%s: %s must be a whole number above 0, got %s", fn_name, name, tostring(v)),
+    level
+  )
+end
+
+-- Reads the gap `name` from `opts` (falling back to `default`) and
+-- checks it is a number, 0 or more. `level` counts from the caller,
+-- so the checks inside get one more.
+local function read_gap(opts, name, default, fn_name, level)
+  local v = opts[name]
+  if v == nil then return default end
+  check_number(v, name, fn_name, false, level + 1)
+  check_positive(v, name, fn_name, true, level + 1)
+  return v
+end
+
+-- Reads an alignment option, "start" when absent. Raises at `level` on
+-- anything else.
+local function read_place(opts, name, fn_name, level)
+  local v = opts[name]
+  if v == nil or v == "start" or v == "center" or v == "end" then return v or "start" end
+  error(
+    string.format('util.%s: %s must be "start", "center" or "end", got %s', fn_name, name, tostring(v)),
+    level
+  )
+end
+
+-- Checks the optional opts table, argument number `arg_index`, and
+-- returns it, or an empty table. Raises at `level` + 1 (`assert_shape`
+-- is one frame deeper).
+local function read_opts(opts, fn_name, arg_index, level)
+  if opts == nil then return {} end
+  assert_shape(opts, {}, fn_name, arg_index, level + 1)
+  return opts
+end
+
+-- Offset that places `size` inside `space` per `where`.
+local function place(where, space, size)
+  if where == "center" then return math.floor((space - size) / 2) end
+  if where == "end" then return space - size end
+  return 0
+end
+
+-- Start offsets and lengths of `n` cells splitting `len` with `gap`
+-- between them. Each edge is rounded down, so the cells fill `len`
+-- exactly and differ by at most a pixel. Raises at `level` when the
+-- gaps leave a cell no room. `axis` ("width"/"height") and `cells`
+-- ("columns"/"rows") name it in the message.
+local function split(len, n, gap, fn_name, axis, cells, level)
+  if gap * (n - 1) > len then
+    error(
+      string.format(
+        "util.%s: %d %s with gaps of %s don't fit in a %s of %s",
+        fn_name, n, cells, tostring(gap), axis, tostring(len)
+      ),
+      level
+    )
+  end
+  local starts, sizes = {}, {}
+  for i = 0, n - 1 do
+    local a = math.floor(i * (len + gap) / n)
+    local b = math.floor((i + 1) * (len + gap) / n)
+    starts[i + 1] = a
+    sizes[i + 1] = b - a - gap
+  end
+  return starts, sizes
+end
+
+-- Returns the `cols * rows` cell rects of a grid filling `bounds`, in
+-- row-major order: left to right, then top to bottom, so cell
+-- (col, row) is at index `(row - 1) * cols + col`. `opts.gap` spaces
+-- both axes; `gap_x`, `gap_y` override it per axis.
+function util.grid(bounds, cols, rows, opts)
+  assert_shape(bounds, { "x", "y", "w", "h" }, "grid", 1)
+  check_count(cols, "cols", "grid", 3)
+  check_count(rows, "rows", "grid", 3)
+  opts = read_opts(opts, "grid", 4, 3)
+  local gap = read_gap(opts, "gap", 0, "grid", 3)
+  local gap_x = read_gap(opts, "gap_x", gap, "grid", 3)
+  local gap_y = read_gap(opts, "gap_y", gap, "grid", 3)
+  local xs, ws = split(bounds.w, cols, gap_x, "grid", "width", "columns", 3)
+  local ys, hs = split(bounds.h, rows, gap_y, "grid", "height", "rows", 3)
+  local cells = {}
+  for row = 1, rows do
+    for col = 1, cols do
+      cells[#cells + 1] = {
+        x = bounds.x + xs[col],
+        y = bounds.y + ys[row],
+        w = ws[col],
+        h = hs[row],
+      }
+    end
+  end
+  return cells
+end
+
+-- The rect fields along (`pos`, `len`) and across (`cross_pos`,
+-- `cross_len`) each stack direction.
+local DOWN = { pos = "y", len = "h", cross_pos = "x", cross_len = "w" }
+local ACROSS = { pos = "x", len = "w", cross_pos = "y", cross_len = "h" }
+
+-- Shared by `vstack` and `hstack`, which call it as a plain (not tail)
+-- call, so the game is at level 4 from a check made here.
+local function stack(fn_name, axis, bounds, sizes, opts)
+  assert_shape(bounds, { "x", "y", "w", "h" }, fn_name, 1, 4)
+  assert_shape(sizes, {}, fn_name, 2, 4)
+  opts = read_opts(opts, fn_name, 3, 4)
+  local gap = read_gap(opts, "gap", 0, fn_name, 4)
+  local align = read_place(opts, "align", fn_name, 4)
+  local justify = read_place(opts, "justify", fn_name, 4)
+  -- Each item's length along the stack and across it; a bare number
+  -- fills the bounds across.
+  local items = {}
+  local total = 0
+  for i, item in ipairs(sizes) do
+    local what = "sizes[" .. i .. "]"
+    local along, across
+    if type(item) == "number" then
+      along, across = item, bounds[axis.cross_len]
+    else
+      assert_shape(item, { "w", "h" }, fn_name, what, 4)
+      along, across = item[axis.len], item[axis.cross_len]
+      check_positive(across, what .. "." .. axis.cross_len, fn_name, true, 4)
+    end
+    local along_name = type(item) == "number" and what or (what .. "." .. axis.len)
+    check_positive(along, along_name, fn_name, true, 4)
+    items[i] = { along = along, across = across }
+    total = total + along
+  end
+  if #items > 1 then total = total + gap * (#items - 1) end
+  local pos = bounds[axis.pos] + place(justify, bounds[axis.len], total)
+  local rects = {}
+  for i, item in ipairs(items) do
+    rects[i] = {
+      [axis.pos] = pos,
+      [axis.len] = item.along,
+      [axis.cross_pos] = bounds[axis.cross_pos] + place(align, bounds[axis.cross_len], item.across),
+      [axis.cross_len] = item.across,
+    }
+    pos = pos + item.along + gap
+  end
+  return rects
+end
+
+-- Stacks items top to bottom inside `bounds`, `opts.gap` apart. Each
+-- entry of `sizes` is a `{w, h}` table, or a bare height that fills
+-- the bounds' width. `opts.align` places items across ("start" = left,
+-- "center", "end" = right); `opts.justify` places the whole stack
+-- down the bounds ("start" = top, "center", "end" = bottom).
+function util.vstack(bounds, sizes, opts)
+  -- Kept out of tail position: `stack`'s error levels count this frame.
+  local rects = stack("vstack", DOWN, bounds, sizes, opts)
+  return rects
+end
+
+-- Stacks items left to right inside `bounds`: `vstack` turned on its
+-- side. A bare number in `sizes` is a width that fills the bounds'
+-- height; `align` places items down, `justify` places the stack across.
+function util.hstack(bounds, sizes, opts)
+  -- Kept out of tail position, as in `vstack`.
+  local rects = stack("hstack", ACROSS, bounds, sizes, opts)
+  return rects
+end
+
 -- MIDI note to frequency (Hz). A4 = 440 Hz, 12-tone equal temperament.
 -- Pass -1 or nil for MIDI 69 to get 440. Negative MIDI clamps to 0.
 function util.midi_to_freq(midi)

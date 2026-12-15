@@ -1,7 +1,8 @@
 -- Util demo: a tiny shooter scene that exercises every util function.
--- Move with WASD, BTN1 to shoot a 3-bullet spread. The red
--- enemy chases you, the wall blocks the player and bullets, the green
--- bar tracks your X position, and a tiny dot orbits the corner.
+-- Move with WASD, hold BTN1 to fire a 3-bullet spread. The red
+-- enemy chases you and lunges every few seconds, the wall blocks the
+-- player and bullets, the green bar tracks your X position, and a tiny
+-- dot orbits the corner.
 -- Hover the enemy or wall with the mouse to see them outline.
 --
 -- Functions covered:
@@ -9,6 +10,7 @@
 --   vec_normalize, vec_dist, vec_dist_sq, vec_from_angle
 --   point_in_rect, point_in_circ
 --   rect_overlap, circ_overlap, circ_rect_overlap
+--   timer, cooldown
 
 function _config()
   return { name = "Util Demo" }
@@ -20,14 +22,23 @@ local BSPEED = 140
 local BLIFE = 1.5
 local ESPEED = 28
 local DANGER_R = 40
+local FIRE_EVERY = 0.25
+local INVINCIBLE_FOR = 1.5
+local LUNGE_EVERY = 3
 
 function _init()
   State = {
-    p = { x = 160, y = 130, vx = 0, vy = 0, r = 4, fx = 1, fy = 0, hit_t = 0 },
+    p = { x = 160, y = 130, vx = 0, vy = 0, r = 4, fx = 1, fy = 0 },
     e = { x = 40, y = 40, r = 5 },
     wall = { x = 130, y = 60, w = 60, h = 8 },
     bullets = {},
     spinner = 0,
+    -- Timers and cooldowns are plain tables kept in State, so they
+    -- survive a live reload. They store no callback: `update` returns
+    -- what happened and the game acts on it.
+    gun = util.cooldown(FIRE_EVERY),
+    hurt = util.cooldown(INVINCIBLE_FOR),
+    lunge = util.timer(LUNGE_EVERY),
   }
 end
 
@@ -68,8 +79,11 @@ function _update(dt)
     p.fx, p.fy = n.x, n.y
   end
 
-  -- Shoot: 3-bullet spread built with vec_from_angle.
-  if input.pressed(input.BTN1) then
+  -- Shoot: hold to auto-fire, once per gun cooldown. A 3-bullet
+  -- spread built with vec_from_angle.
+  State.gun:update(dt)
+  if input.held(input.BTN1) and State.gun:ready() then
+    State.gun:reset()
     local angle = math.atan(p.fy, p.fx)
     for _, spread in ipairs({ -0.2, 0, 0.2 }) do
       local v = util.vec_from_angle(angle + spread, BSPEED)
@@ -83,6 +97,15 @@ function _update(dt)
   local n = util.vec_normalize({ x = p.x - e.x, y = p.y - e.y })
   e.x = e.x + n.x * ESPEED * dt
   e.y = e.y + n.y * ESPEED * dt
+
+  -- Lunge: the timer's update returns true on the one frame it runs
+  -- out; the enemy jumps toward the player and the countdown restarts.
+  if State.lunge:update(dt) then
+    local jump = util.vec_from_angle(math.atan(p.y - e.y, p.x - e.x), 16)
+    e.x = e.x + jump.x
+    e.y = e.y + jump.y
+    State.lunge:reset()
+  end
 
   -- Bullets: integrate, then test against wall (circ_rect_overlap)
   -- and enemy (circ_overlap). Knock the enemy back via vec_from_angle.
@@ -105,10 +128,11 @@ function _update(dt)
     if kill then table.remove(State.bullets, i) end
   end
 
-  -- Player invincibility timer + collision (circ_overlap).
-  if p.hit_t > 0 then p.hit_t = p.hit_t - dt end
-  if p.hit_t <= 0 and util.circ_overlap(p, e) then
-    p.hit_t = 1.5
+  -- Player invincibility: a cooldown that is ready while the player
+  -- can be hit. Collision via circ_overlap.
+  State.hurt:update(dt)
+  if State.hurt:ready() and util.circ_overlap(p, e) then
+    State.hurt:reset()
   end
 
   -- Spinner uses wrap to keep the angle in [0, 2π).
@@ -142,7 +166,7 @@ function _draw(_dt)
   end
 
   -- Player (round on draw for pixel snap, flash during invincibility).
-  local visible = p.hit_t <= 0 or util.flash(p.hit_t, 8)
+  local visible = State.hurt:ready() or util.flash(State.hurt.left, 8)
   if visible then
     gfx.circ_fill(util.round(p.x), util.round(p.y), p.r, gfx.COLOR_WHITE)
     gfx.line(

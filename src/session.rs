@@ -6421,6 +6421,38 @@ mod tests {
         }
 
         #[test]
+        fn a_timer_and_cooldown_in_state_keep_counting_across_a_reload() {
+            let main = r#"
+                function _init()
+                  State = { t = util.timer(0.3), cd = util.cooldown(0.3), fires = 0 }
+                  State.cd:reset()
+                end
+                function _update()
+                  if State.t:update(0.1) then State.fires = State.fires + 1 end
+                  State.cd:update(0.1)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            dev.update();
+            dev.update();
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(
+                dev.eval::<(i32, bool)>("return State.fires, State.cd:ready()"),
+                (0, false)
+            );
+            dev.update();
+            assert_eq!(
+                dev.eval::<(i32, bool)>("return State.fires, State.cd:ready()"),
+                (1, true)
+            );
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.fires"), 1);
+        }
+
+        #[test]
         fn a_re_saved_animation_file_changes_the_playing_sprite_without_a_reset() {
             let mut dev = Dev::start(&[
                 ("main.lua", ANIM_MAIN),

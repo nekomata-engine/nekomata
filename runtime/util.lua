@@ -394,6 +394,112 @@ function util.camera_follow(opts)
   return cf
 end
 
+-- Timers and cooldowns: game-owned tables shaped like `anim.player`
+-- (ADR 0015). Each holds only plain fields and is advanced with the
+-- caller's `dt`, so one kept in `State` survives live reload and slows
+-- with slow-mo. Neither stores a callback, which would keep running its
+-- old code after a reload: `update` returns what happened instead.
+-- A timer does keep a `fired` flag, which ADR 0015 rejects for the
+-- player: a looping animation crosses an event again and again, but a
+-- timer runs out once until it is reset, and `fired` tells a 0 s timer
+-- that hasn't run out from one that has.
+
+-- Raises at `level` (counted from this helper) unless `v` is a number
+-- of seconds, 0 or more.
+local function check_seconds(v, name, fn_name, level)
+  check_number(v, name, fn_name, false, level + 1)
+  check_positive(v, name, fn_name, true, level + 1)
+end
+
+-- Below this many seconds left counts as none: steps that add up to
+-- the duration leave a float residue (1 - 0.1 * 10 is about 1e-16),
+-- which would otherwise fire a frame late.
+local CLOCK_EPSILON = 1e-9
+
+-- Counts `self.left` down by `dt`, never below 0, after checking both
+-- at the game's line (level 4: the checker, this helper, the method,
+-- the game), and returns the seconds left before. Shared by
+-- `Timer:update` and `Cooldown:update`.
+local function count_down(self, dt, fn_name)
+  check_seconds(dt, "dt", fn_name, 4)
+  check_number(self.left, "left", fn_name, false, 4)
+  local before = self.left
+  local left = before - dt
+  if left < CLOCK_EPSILON then left = 0 end
+  self.left = left
+  return before
+end
+
+-- The new `duration` for a `reset(duration)`: the argument, or the
+-- table's own when nil. Raises at the game's line.
+local function reset_duration(self, duration, fn_name)
+  if duration == nil then duration = self.duration end
+  check_seconds(duration, "duration", fn_name, 4)
+  return duration
+end
+
+local Timer = {}
+Timer.__index = Timer
+
+--- Counts down by `dt` seconds. Returns true on the one call where the
+--- timer runs out; false before and after. A `dt` past the end is not
+--- carried over.
+function Timer:update(dt)
+  count_down(self, dt, "timer:update")
+  if self.fired or self.left > 0 then return false end
+  self.fired = true
+  return true
+end
+
+--- True once the timer has run out (and until it is reset).
+function Timer:done()
+  return self.fired == true
+end
+
+--- Starts the countdown over from `duration` seconds, or from the
+--- timer's own `duration` when nil.
+function Timer:reset(duration)
+  self.duration = reset_duration(self, duration, "timer:reset")
+  self.left = self.duration
+  self.fired = false
+end
+
+--- Returns a countdown timer of `duration` seconds, already running.
+function util.timer(duration)
+  check_seconds(duration, "duration", "timer", 3)
+  return setmetatable({ duration = duration, left = duration, fired = false }, Timer)
+end
+
+local Cooldown = {}
+Cooldown.__index = Cooldown
+
+--- Counts down by `dt` seconds. Returns true on the one call where the
+--- cooldown expires; false while it cools and while it is ready. A
+--- `dt` past the end is not carried over.
+function Cooldown:update(dt)
+  local before = count_down(self, dt, "cooldown:update")
+  return before > 0 and self.left == 0
+end
+
+--- True when the cooldown has expired (or was never reset).
+function Cooldown:ready()
+  check_number(self.left, "left", "cooldown:ready")
+  return self.left <= 0
+end
+
+--- Starts the cooldown: `duration` seconds, or the cooldown's own
+--- `duration` when nil.
+function Cooldown:reset(duration)
+  self.duration = reset_duration(self, duration, "cooldown:reset")
+  self.left = self.duration
+end
+
+--- Returns a cooldown of `duration` seconds that starts ready.
+function util.cooldown(duration)
+  check_seconds(duration, "duration", "cooldown", 3)
+  return setmetatable({ duration = duration, left = 0 }, Cooldown)
+end
+
 -- Layout: pure arithmetic over rects. Each helper returns a list of
 -- new `{x, y, w, h}` tables and draws nothing. Positions stay whole
 -- pixels when the inputs are whole: centring rounds down, and a grid

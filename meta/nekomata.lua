@@ -1155,6 +1155,10 @@ function _draw(dt) end
 ---@field w number
 ---@field h number
 
+---@class Nekomata.Size
+---@field w number
+---@field h number
+
 ---@class Nekomata.Circ
 ---@field x number
 ---@field y number
@@ -1452,6 +1456,66 @@ function CameraFollow:update(tx, ty, dt) end
 ---@param tx number
 ---@param ty number
 function CameraFollow:snap(tx, ty) end
+
+---Placement on one axis: at the start (left or top), centred (rounded
+---down to a whole pixel), or at the end (right or bottom).
+---@alias Nekomata.LayoutPlace "start"|"center"|"end"
+
+---@class Nekomata.GridOpts
+---@field gap? number  pixels between cells on both axes, 0 or more; default 0
+---@field gap_x? number  pixels between columns; default `gap`
+---@field gap_y? number  pixels between rows; default `gap`
+
+---@class Nekomata.StackOpts
+---@field gap? number  pixels between items, 0 or more; default 0
+---@field align? Nekomata.LayoutPlace  where each item sits across the stack; default "start"
+---@field justify? Nekomata.LayoutPlace  where the whole stack sits along `bounds`; default "start"
+
+---Splits `bounds` into `cols * rows` cells with `opts.gap` pixels between
+---them and returns the cell rects in row-major order: cell `(col, row)`
+---is at index `(row - 1) * cols + col`. The cells fill `bounds` exactly;
+---space that doesn't divide evenly goes one pixel at a time, so cells
+---differ by at most a pixel. Gaps that leave the cells no room raise an
+---error. Draws nothing.
+---```lua
+---for i, cell in ipairs(util.grid({ x = 8, y = 8, w = 144, h = 64 }, 4, 2, { gap = 4 })) do
+---  gfx.rect(cell.x, cell.y, cell.w, cell.h, gfx.COLOR_WHITE)
+---end
+---```
+---@param bounds Nekomata.Rect
+---@param cols integer  columns, 1 or more
+---@param rows integer  rows, 1 or more
+---@param opts? Nekomata.GridOpts
+---@return Nekomata.Rect[] cells  new tables, row-major
+function util.grid(bounds, cols, rows, opts) end
+
+---Stacks items top to bottom inside `bounds`, `opts.gap` pixels apart,
+---and returns their rects in order. Each entry of `sizes` is a `{w, h}`
+---table, or a bare number: a height that fills the bounds' width; sizes
+---are 0 or more.
+---`opts.align` places each item across (left, centre, right);
+---`opts.justify` places the whole stack down `bounds` (top, centre,
+---bottom). A stack taller than `bounds` overflows it. Draws nothing.
+---```lua
+---local buttons = util.vstack({ x = 0, y = 0, w = neko.GAME_W, h = neko.GAME_H },
+---  { { w = 80, h = 16 }, { w = 80, h = 16 } }, { gap = 4, align = "center", justify = "center" })
+---```
+---@param bounds Nekomata.Rect
+---@param sizes (Nekomata.Size|number)[]
+---@param opts? Nekomata.StackOpts
+---@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
+function util.vstack(bounds, sizes, opts) end
+
+---Stacks items left to right inside `bounds`: `util.vstack` on its side.
+---A bare number in `sizes` is a width that fills the bounds' height;
+---`opts.align` places each item down (top, centre, bottom) and
+---`opts.justify` places the whole stack across (left, centre, right).
+---Draws nothing.
+---@param bounds Nekomata.Rect
+---@param sizes (Nekomata.Size|number)[]
+---@param opts? Nekomata.StackOpts
+---@return Nekomata.Rect[] rects  new tables, one per entry of `sizes`
+function util.hstack(bounds, sizes, opts) end
 
 ---MIDI note number to frequency in Hz, 12-tone equal temperament with
 ---A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps

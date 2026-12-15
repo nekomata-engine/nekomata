@@ -398,6 +398,12 @@ util.rect_overlap(a, b)
 util.circ_overlap(a, b)
 util.circ_rect_overlap(c, r)
 
+-- Util -- layout (returns new rects, draws nothing)
+
+util.grid(bounds, cols, rows, {gap=, gap_x=, gap_y=})   -- row-major cells
+util.vstack(bounds, sizes, {gap=, align=, justify=})    -- top to bottom
+util.hstack(bounds, sizes, {gap=, align=, justify=})    -- left to right
+
 -- Util -- camera follow
 
 cf = util.camera_follow{deadzone_w=, deadzone_h=, half_life=, bounds=, w=, h=}
@@ -1520,6 +1526,39 @@ instead of a confusing nil-arithmetic explosion deep inside the helper.
 - `util.rect_overlap(a, b)` — AABB overlap. Edge-adjacent rects don't overlap.
 - `util.circ_overlap(a, b)` — circle-vs-circle. Tangent circles don't overlap.
 - `util.circ_rect_overlap(c, r)` — circle-vs-rect via closest-point method.
+
+**Layout:**
+
+Pure arithmetic over rects for menus, panels and HUDs: each helper returns a
+list of new `{x, y, w, h}` tables and draws nothing. Hit-test the results with
+`util.point_in_rect`; `examples/mouse_ui` lays out its widgets this way.
+
+```lua
+local panel = { x = 8, y = 8, w = 120, h = 100 }
+local rows = util.vstack(panel, { 16, 60 }, { gap = 6 })      -- button row, swatches
+local buttons = util.hstack(rows[1], { 57, 57 }, { gap = 6 }) -- two buttons
+local swatches = util.grid(rows[2], 4, 3, { gap = 2 })        -- 12 cells
+```
+
+- `util.grid(bounds, cols, rows, opts?)` splits `bounds` into `cols × rows`
+  cells, returned row-major: cell `(col, row)` is at index
+  `(row - 1) * cols + col`. `opts.gap` spaces both axes; `gap_x` and `gap_y`
+  override it per axis. The cells fill `bounds` exactly: space that doesn't
+  divide evenly goes one pixel at a time, so cells differ by at most a pixel.
+  Gaps that leave the cells no room raise an error.
+- `util.vstack(bounds, sizes, opts?)` stacks items top to bottom,
+  `opts.gap` apart; `util.hstack` stacks them left to right. Each entry of
+  `sizes` is a `{w, h}` table, or a bare number: its length along the stack,
+  filling `bounds` across it (a full-width row in a `vstack`, a full-height
+  column in an `hstack`). Sizes must be `0` or more.
+- `opts.align` places each item across the stack and `opts.justify` places the
+  whole stack along `bounds`, each `"start"` (default), `"center"` or `"end"`.
+  Centring rounds down, so whole-pixel input gives whole-pixel rects. A stack
+  longer than `bounds` overflows it.
+- Full flexbox (growing, shrinking, wrapping) is out of scope: nest stacks
+  and grids instead.
+- A bad argument raises an error at your call site, such as
+  `util.grid: cols must be a whole number above 0, got 0`.
 
 **Camera follow:**
 

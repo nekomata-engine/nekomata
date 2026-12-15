@@ -904,4 +904,22 @@ mod tests {
         let saved = project_file(&dir, &format!("patches/{name}.lua")).unwrap();
         assert_eq!(saved, patch_doc::save(&preset.patch()));
     }
+
+    use crate::tools::anim_doc::{self, AnimationKind};
+
+    #[test]
+    fn a_command_the_kind_refuses_changes_nothing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = EditorFiles::new(AnimationKind, Some(dir.path().to_path_buf()));
+        assert_eq!(files.create().as_deref(), Ok("anim_1"));
+        assert_eq!(files.poll(0.0), Event::Opened);
+        let text = read(&dir, "anim_1").unwrap();
+        assert_eq!(text, anim_doc::save(&anim_doc::new_file()));
+        assert_eq!(
+            files.run(anim_doc::Command::DeleteAnimation { animation: 0 }),
+            Outcome::Refused("a file keeps at least one animation".into())
+        );
+        assert_eq!(read(&dir, "anim_1"), Some(text));
+        assert!(!files.is_unsaved());
+    }
 }

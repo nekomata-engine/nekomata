@@ -3,7 +3,7 @@
 //! the reason the file opens read-only) and [`save`] turns it back into
 //! file text.
 
-use super::patch_doc::{ReadOnly, format_number};
+use super::patch_doc::format_number;
 use super::restricted_loader::{self, Data};
 
 /// The first lines of every file the editor writes.
@@ -167,10 +167,10 @@ pub(crate) enum Form {
 
 /// Reads a pattern file's text into a pattern, or the reason it opens
 /// read-only.
-pub(crate) fn load(text: &str) -> Result<Pattern, ReadOnly> {
-    let data = restricted_loader::read(text).map_err(ReadOnly)?;
+pub(crate) fn load(text: &str) -> Result<Pattern, String> {
+    let data = restricted_loader::read(text)?;
     let Data::Table(entries) = data else {
-        return Err(ReadOnly("it doesn't return a table".into()));
+        return Err("it doesn't return a table".into());
     };
     let mut tracks = None;
     let mut opts = None;
@@ -254,8 +254,8 @@ pub(crate) fn load(text: &str) -> Result<Pattern, ReadOnly> {
     Ok(pattern)
 }
 
-fn reason(text: impl Into<String>) -> ReadOnly {
-    ReadOnly(text.into())
+fn reason(text: impl Into<String>) -> String {
+    text.into()
 }
 
 fn kind(data: &Data) -> &'static str {
@@ -279,7 +279,7 @@ fn number(value: &Data) -> Option<f32> {
 }
 
 /// The positive number at `opts.<name>`, as `pattern.compile` requires.
-fn positive(name: &str, value: &Data) -> Result<f32, ReadOnly> {
+fn positive(name: &str, value: &Data) -> Result<f32, String> {
     let v = number(value)
         .ok_or_else(|| reason(format!("`{name}` is a {}, not a number", kind(value))))?;
     if v <= 0.0 {
@@ -289,7 +289,7 @@ fn positive(name: &str, value: &Data) -> Result<f32, ReadOnly> {
 }
 
 /// `opts.patches`: each track's patch name, in file order.
-fn read_links(value: Data) -> Result<Vec<(String, String)>, ReadOnly> {
+fn read_links(value: Data) -> Result<Vec<(String, String)>, String> {
     let Data::Table(entries) = value else {
         return Err(reason(format!(
             "`opts.patches` is a {}, not a table",
@@ -313,7 +313,7 @@ type NamedSteps = (String, Vec<Step>);
 
 /// The tracks in file order, each with its steps, and the form they're
 /// written in.
-fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), ReadOnly> {
+fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), String> {
     let Data::Table(entries) = value else {
         return Err(reason(format!(
             "`tracks` is a {}, not a table",
@@ -364,7 +364,7 @@ fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), ReadOnly> {
 }
 
 /// A token array's steps, in order.
-fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, ReadOnly> {
+fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, String> {
     if entries.is_empty() {
         return Err(reason(format!("track `{track}` has no steps")));
     }
@@ -390,7 +390,7 @@ fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, Rea
 
 /// One entry of a token array: `"C4"`, `"-"`, `"&"`, or a note table
 /// `{ note = "C4", volume = 0.8 }` (or `{ "C4", volume = 0.8 }`).
-fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, ReadOnly> {
+fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> {
     let note = |text: &str| {
         crate::pattern::parse_note_token(text)
             .map(from_engine)
@@ -726,7 +726,7 @@ impl super::editor_file::Kind for PatternKind {
         "pattern"
     }
     fn load(&self, text: &str) -> Result<Pattern, String> {
-        load(text).map_err(|r| r.0)
+        load(text)
     }
     fn save(&self, pattern: &Pattern) -> String {
         save(pattern)
@@ -1627,7 +1627,7 @@ return {
     }
 
     fn reason(text: &str) -> String {
-        load(text).unwrap_err().0
+        load(text).unwrap_err()
     }
 
     /// A pattern file around the `tracks` and `opts` fields.

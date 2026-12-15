@@ -19,7 +19,6 @@ use crate::effect::Xorshift32;
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
 use sola_raylib::prelude::Color;
-use std::fmt;
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
@@ -322,52 +321,41 @@ fn read_opts(
     })
 }
 
-/// Why a patch file opens read-only: it isn't plain patch data, so saving
-/// over it would lose what the user wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReadOnly(pub String);
-
-impl fmt::Display for ReadOnly {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 /// Reads a patch file's text into a document, or the reason it opens
 /// read-only.
-pub(crate) fn load(text: &str) -> Result<PatchDoc, ReadOnly> {
-    let data = restricted_loader::read(text).map_err(ReadOnly)?;
+pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
+    let data = restricted_loader::read(text)?;
     let Data::Table(entries) = data else {
-        return Err(ReadOnly("it doesn't return a table".into()));
+        return Err("it doesn't return a table".into());
     };
     let mut wave = None;
     let mut shape = None;
     let mut fields = Vec::new();
     for (key, value) in entries {
         let Data::Str(key) = key else {
-            return Err(ReadOnly(format!(
+            return Err(format!(
                 "it has a {} key; a patch only has named fields",
                 kind(&key)
-            )));
+            ));
         };
         match key.as_str() {
             "wave" => {
                 let v = constant(&key, &value)?;
                 wave = Some(
                     Waveform::from_lua_value(v)
-                        .ok_or_else(|| ReadOnly(format!("`wave = {v}` isn't a synth waveform")))?,
+                        .ok_or_else(|| format!("`wave = {v}` isn't a synth waveform"))?,
                 );
             }
             "shape" => {
                 let v = constant(&key, &value)?;
                 shape = Some(
                     ModShape::from_lua_value(v)
-                        .ok_or_else(|| ReadOnly(format!("`shape = {v}` isn't a synth shape")))?,
+                        .ok_or_else(|| format!("`shape = {v}` isn't a synth shape"))?,
                 );
             }
             _ => {
                 let Some(field) = Field::from_key(&key) else {
-                    return Err(ReadOnly(format!("`{key}` isn't a patch field")));
+                    return Err(format!("`{key}` isn't a patch field"));
                 };
                 fields.push((field, number(&key, &value)?));
             }
@@ -415,28 +403,25 @@ fn kind(data: &Data) -> &'static str {
     }
 }
 
-fn number(key: &str, value: &Data) -> Result<f32, ReadOnly> {
+fn number(key: &str, value: &Data) -> Result<f32, String> {
     let v = match value {
         Data::Int(i) => *i as f64,
         Data::Num(n) => *n,
         other => {
-            return Err(ReadOnly(format!(
-                "`{key}` is a {}, not a number",
-                kind(other)
-            )));
+            return Err(format!("`{key}` is a {}, not a number", kind(other)));
         }
     };
     if !v.is_finite() {
-        return Err(ReadOnly(format!("`{key}` isn't a finite number")));
+        return Err(format!("`{key}` isn't a finite number"));
     }
     Ok(v as f32)
 }
 
 /// A `synth.*` constant's integer value.
-fn constant(key: &str, value: &Data) -> Result<i32, ReadOnly> {
+fn constant(key: &str, value: &Data) -> Result<i32, String> {
     let v = number(key, value)?;
     if v.fract() != 0.0 {
-        return Err(ReadOnly(format!("`{key} = {v}` isn't a synth constant")));
+        return Err(format!("`{key} = {v}` isn't a synth constant"));
     }
     Ok(v as i32)
 }
@@ -568,7 +553,7 @@ impl super::editor_file::Kind for PatchKind {
         "patch"
     }
     fn load(&self, text: &str) -> Result<PatchDoc, String> {
-        load(text).map_err(|r| r.0)
+        load(text)
     }
     fn save(&self, patch: &PatchDoc) -> String {
         save(patch)
@@ -863,7 +848,7 @@ return {
     }
 
     fn reason(text: &str) -> String {
-        load(text).unwrap_err().0
+        load(text).unwrap_err()
     }
 
     #[test]

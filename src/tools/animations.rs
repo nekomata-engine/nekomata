@@ -1,6 +1,6 @@
 //! Animations tab (the **animation editor**): lists the project's
 //! animation files (`animations/*.lua`), opens the selected one as an
-//! animation [`Document`] and shows it in the tracks layout
+//! animation [`Document`](anim_doc::Document) and shows it in the tracks layout
 //! (`docs/research/animation-editor-ui.md`):
 //!
 //! - **Top band:** every animation in the file playing side by side from
@@ -31,21 +31,17 @@
 //! isn't plain animation data opens read-only and refuses edits, saying
 //! why.
 
-use super::anim_doc::{self, AnimFile, Command, Document, ReadOnly};
+use super::anim_doc::{self, AnimationKind, Command};
+use super::editor_file::{EditorFiles, Event};
 use super::encoder::{Entry, TextEntry};
-use super::patch_rename;
 use super::sheet_view::{self, Cell, Highlight, SheetEvent, SheetView};
 use super::timeline::{self, Hit, Timeline};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::anim::{Animation, Mode};
 use crate::tools::theme;
 use sola_raylib::prelude::*;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
-/// How often the file list is re-read, so files added or removed outside
-/// the tools window show up.
-const RESCAN_SECS: f32 = 1.0;
 /// How long an animation event's name stays lit after it fires.
 const FLASH_SECS: f32 = 0.4;
 /// Preview speeds, as the transport's toggle group labels them.
@@ -113,19 +109,6 @@ const TEXT_X: f32 = AREA_X + SHEET_W + 10.0;
 const TEXT_W: f32 = AREA_R - TEXT_X;
 const TEXT_LINE_H: f32 = TINY + 2.0;
 
-/// The selected animation file as last read from disk.
-struct Opened {
-    name: String,
-    path: PathBuf,
-    mtime: Option<SystemTime>,
-    doc: Result<Document, ReadOnly>,
-    /// The file as last written or read, so only a change is saved.
-    on_disk: AnimFile,
-    /// The drawer's text: the Lua the editor writes for a document, or the
-    /// file as it is when it opens read-only.
-    lines: Vec<String>,
-}
-
 /// An animation event lit in the top band after it fired.
 struct Flash {
     animation: usize,
@@ -185,13 +168,14 @@ struct Press {
 }
 
 pub(super) struct State {
-    dir: Option<PathBuf>,
-    names: Vec<String>,
+    /// The animation files in the project's `animations/` folder, and the
+    /// open one.
+    files: EditorFiles<AnimationKind>,
     scroll: i32,
-    active: i32,
     focus: i32,
-    opened: Option<Opened>,
-    rescan_timer: f32,
+    /// The drawer's text: the Lua the editor writes for a document, or the
+    /// file as it is when it opens read-only.
+    lines: Vec<String>,
     timeline: Timeline,
     /// The preview clock, in seconds, shared by every animation.
     clock: f64,
@@ -229,15 +213,11 @@ impl State {
     /// `animations/` folder. `sprite_size` is the project's cell size.
     pub fn new(project_dir: Option<&Path>, sprite_size: i32) -> Self {
         let dir = project_dir.map(|d| d.join("animations"));
-        let names = dir.as_deref().map(animation_names).unwrap_or_default();
         Self {
-            dir,
-            names,
+            files: EditorFiles::new(AnimationKind, dir),
             scroll: 0,
-            active: -1,
             focus: -1,
-            opened: None,
-            rescan_timer: RESCAN_SECS,
+            lines: Vec::new(),
             timeline: Timeline::default(),
             clock: 0.0,
             playing: true,
@@ -280,41 +260,18 @@ impl State {
     /// Creates an animation file under the next free `anim_<n>` name, with
     /// one empty animation, and opens it.
     fn create_file(&mut self) {
-        let Some(dir) = self.dir.clone() else {
-            self.toast = Some("no project: nowhere to save an animation file".into());
-            return;
-        };
-        self.rescan();
-        let name = anim_doc::new_file_name(&self.names);
-        let path = dir.join(format!("{name}.lua"));
-        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-            use std::io::Write;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?
-                .write_all(anim_doc::save(&anim_doc::new_file()).as_bytes())
+        self.toast = Some(match self.files.create() {
+            Ok(name) => {
+                self.sync(0.0);
+                format!("new animation file {name}")
+            }
+            Err(reason) => reason,
         });
-        if let Err(e) = written {
-            self.toast = Some(format!("can't save {name}: {e}"));
-            return;
-        }
-        self.rescan();
-        self.active = self
-            .names
-            .iter()
-            .position(|n| *n == name)
-            .map_or(-1, |i| i as i32);
-        self.sync_selection();
-        self.toast = Some(format!("new animation file {name}"));
     }
 
     /// Why the open document refuses `command`, if it does.
     fn refusal(&self, command: &Command) -> Option<String> {
-        match self.opened.as_ref().map(|o| &o.doc) {
-            Some(Ok(doc)) => anim_doc::refusal(doc, command),
-            _ => None,
-        }
+        anim_doc::refusal(self.files.doc()?, command)
     }
 
     /// Runs `command`, then selects the animation it added or copied.
@@ -338,46 +295,30 @@ impl State {
         }
     }
 
-    /// Runs `command` on the open document and writes the file once no
-    /// gesture is open and the file differs from it. A read-only file
-    /// refuses the edit with its reason as a toast. Returns whether the
-    /// document changed.
+    /// Runs `command` through the open file ([`EditorFiles::run`]): saved
+    /// once no gesture is open. A refusal (a read-only file's reason, or
+    /// the document's), a failed write or an outside change saved over is
+    /// the toast. Returns whether the document changed.
     fn run(&mut self, command: Command) -> bool {
-        let Some(opened) = self.opened.as_mut() else {
-            return false;
-        };
-        let doc = match opened.doc.as_mut() {
-            Ok(doc) => doc,
-            Err(reason) => {
-                self.toast = Some(format!("read-only: {reason}"));
-                return false;
-            }
-        };
-        if let Some(reason) = anim_doc::refusal(doc, &command) {
-            self.toast = Some(reason);
-            return false;
+        let outcome = self.files.run(command);
+        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
+            self.toast = Some(msg);
         }
-        let before = doc.file().clone();
-        *doc = anim_doc::apply(doc.clone(), command);
-        let changed = *doc.file() != before;
+        let changed = outcome.changed();
         if changed {
-            opened.lines = lines(&anim_doc::save(doc.file()));
-        }
-        if !doc.in_gesture() && *doc.file() != opened.on_disk {
-            match std::fs::write(&opened.path, anim_doc::save(doc.file())) {
-                Ok(()) => {
-                    opened.on_disk = doc.file().clone();
-                    opened.mtime = std::fs::metadata(&opened.path)
-                        .and_then(|m| m.modified())
-                        .ok();
-                }
-                Err(e) => self.toast = Some(format!("can't save {}: {e}", opened.name)),
-            }
-        }
-        if changed {
+            self.lines = self.file_lines();
             self.clamp_selection();
         }
         changed
+    }
+
+    /// The drawer's text for the open file.
+    fn file_lines(&self) -> Vec<String> {
+        match (self.files.doc(), self.files.read_only()) {
+            (Some(doc), _) => lines(&anim_doc::save(doc.file())),
+            (None, Some(read_only)) => lines(&read_only.text),
+            (None, None) => Vec::new(),
+        }
     }
 
     /// Keeps the selected row and block inside the file after an edit.
@@ -397,9 +338,7 @@ impl State {
     /// the end of the selected row when no block is selected, and selects
     /// the last one so the next pick follows it.
     fn pick(&mut self, sprs: Vec<i64>) {
-        if matches!(self.opened.as_ref().map(|o| &o.doc), Some(Ok(_)))
-            && self.animations().is_empty()
-        {
+        if self.files.doc().is_some() && self.animations().is_empty() {
             self.toast = Some("this file has no animation to add frames to".into());
             return;
         }
@@ -420,56 +359,26 @@ impl State {
     }
 
     fn animations(&self) -> &[anim_doc::NamedAnimation] {
-        match self.opened.as_ref().map(|o| &o.doc) {
-            Some(Ok(doc)) => &doc.file().animations,
-            _ => &[],
-        }
+        self.files
+            .doc()
+            .map_or(&[], |doc| doc.file().animations.as_slice())
     }
 
-    fn selected_name(&self) -> Option<&str> {
-        usize::try_from(self.active)
-            .ok()
-            .and_then(|i| self.names.get(i))
-            .map(String::as_str)
-    }
-
-    /// Opens the selected file when the selection changed, or re-reads it
-    /// when it changed on disk.
-    fn sync_selection(&mut self) {
-        let (Some(dir), Some(name)) = (self.dir.clone(), self.selected_name()) else {
-            self.opened = None;
-            return;
-        };
-        let path = dir.join(format!("{name}.lua"));
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let same_file = self.opened.as_ref().is_some_and(|o| o.name == name);
-        if same_file && self.opened.as_ref().is_some_and(|o| o.mtime == mtime) {
+    /// Advances the folder's rescan clock by `dt` and opens the picked
+    /// file, or re-reads it when it changed outside the editor.
+    fn sync(&mut self, dt: f32) {
+        let event = self.files.poll(dt);
+        if event == Event::Nothing {
             return;
         }
-        let text = std::fs::read_to_string(&path);
-        let doc = match &text {
-            Ok(text) => anim_doc::load(text).map(Document::new),
-            Err(e) => Err(ReadOnly(format!("can't read it: {e}"))),
-        };
-        let lines = lines(&match &doc {
-            Ok(doc) => anim_doc::save(doc.file()),
-            Err(_) => text.unwrap_or_default(),
-        });
-        self.opened = Some(Opened {
-            name: name.to_string(),
-            on_disk: doc.as_ref().map(|d| d.file().clone()).unwrap_or_default(),
-            path,
-            mtime,
-            doc,
-            lines,
-        });
+        self.lines = self.file_lines();
         self.flashes.clear();
         // A new document: no gesture or text box carries over.
         self.drag = None;
         self.entry = None;
         self.naming = None;
         self.last_press = None;
-        if !same_file {
+        if event != Event::Reread {
             // Another file: start its preview and views from the top. A
             // re-read of the same file keeps them.
             self.clock = 0.0;
@@ -479,15 +388,6 @@ impl State {
             self.text_scroll = 0;
         }
         self.clamp_selection();
-    }
-
-    fn rescan(&mut self) {
-        let Some(dir) = &self.dir else { return };
-        let selected = self.selected_name().map(str::to_string);
-        self.names = animation_names(dir);
-        self.active = selected
-            .and_then(|s| self.names.iter().position(|n| *n == s))
-            .map_or(-1, |i| i as i32);
     }
 
     /// Advances the preview clock by `dt` at the chosen speed and lights
@@ -554,15 +454,6 @@ impl State {
     }
 }
 
-/// The animation file names (file stems) of every `*.lua` file in `dir`,
-/// sorted. A missing folder has none.
-fn animation_names(dir: &Path) -> Vec<String> {
-    patch_rename::lua_files(dir)
-        .into_iter()
-        .map(|(stem, _)| stem)
-        .collect()
-}
-
 fn lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
@@ -577,31 +468,24 @@ pub(super) fn handle_input(
     texture: Option<&Texture2D>,
     dt: f32,
 ) -> Option<String> {
-    state.rescan_timer -= dt;
-    if state.rescan_timer <= 0.0 {
-        state.rescan_timer = RESCAN_SECS;
-        state.rescan();
-    }
-
-    let n = state.names.len() as i32;
+    let n = state.files.names().len();
     if n > 0 {
+        let picked = state.files.picked();
         if rl.is_key_pressed(KeyboardKey::KEY_PAGE_UP) {
-            state.active = if state.active <= 0 {
-                n - 1
-            } else {
-                state.active - 1
-            };
+            state.files.pick(Some(match picked {
+                Some(i) if i > 0 => i - 1,
+                _ => n - 1,
+            }));
         }
         if rl.is_key_pressed(KeyboardKey::KEY_PAGE_DOWN) {
-            state.active = if state.active < 0 || state.active >= n - 1 {
-                0
-            } else {
-                state.active + 1
-            };
+            state.files.pick(Some(match picked {
+                Some(i) if i + 1 < n => i + 1,
+                _ => 0,
+            }));
         }
     }
     if state.drag.is_none() {
-        state.sync_selection();
+        state.sync(dt);
     }
     if state.is_typing() {
         // A text box has the keyboard; the preview keeps playing.
@@ -667,7 +551,7 @@ pub(super) fn handle_input(
     }
     let text_rect = Rectangle::new(TEXT_X, DRAWER_Y, TEXT_W, DRAWER_H);
     if wheel != 0.0 && inside(text_rect, mouse) {
-        let lines = state.opened.as_ref().map_or(0, |o| o.lines.len());
+        let lines = state.lines.len();
         let step = (-wheel * 3.0) as isize;
         state.text_scroll = state
             .text_scroll
@@ -909,7 +793,7 @@ pub(super) fn after_draw(state: &mut State) {
         state.perform(command);
     }
     if state.drag.is_none() {
-        state.sync_selection();
+        state.sync(0.0);
     }
 }
 
@@ -927,20 +811,22 @@ pub(super) fn draw(
         Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
         "Animations",
     );
-    let dir_line = match &state.dir {
+    let dir_line = match state.files.dir() {
         Some(dir) => format!("animations: {}", dir.display()),
         None => "no project. Run `nekomata tools path/to/project`.".into(),
     };
     text(d, &dir_line, 30.0, PANEL_Y + 30.0, theme::TEXT_DIM);
 
+    let mut active = state.files.picked().map_or(-1, |i| i as i32);
     d.gui_list_view_ex(
         Rectangle::new(LIST_X, LIST_Y, LIST_W, LIST_H),
-        state.names.iter(),
+        state.files.names().iter(),
         &mut state.scroll,
-        &mut state.active,
+        &mut active,
         &mut state.focus,
     );
-    if state.names.is_empty() {
+    state.files.pick(usize::try_from(active).ok());
+    if state.files.names().is_empty() {
         text(
             d,
             "no .lua files found",
@@ -950,16 +836,16 @@ pub(super) fn draw(
         );
     }
 
-    match state.opened.as_ref().map(|o| &o.doc) {
-        None => text(
+    match (state.files.doc(), state.files.read_only()) {
+        (None, None) => text(
             d,
             "select an animation file",
             AREA_X,
             BAND_Y,
             theme::TEXT_MUTED,
         ),
-        Some(Err(reason)) => {
-            let reason = reason.0.clone();
+        (None, Some(read_only)) => {
+            let reason = read_only.reason.clone();
             text(
                 d,
                 "read-only: this file isn't plain animation data.",
@@ -976,13 +862,13 @@ pub(super) fn draw(
                 theme::TEXT_DIM,
             );
         }
-        Some(Ok(_)) => {
+        (Some(_), _) => {
             draw_band(d, font, state, texture);
             draw_actions(d, font, state);
             draw_rows(d, font, state, texture);
         }
     }
-    if state.dir.is_none() {
+    if state.files.dir().is_none() {
         d.gui_disable();
     }
     if d.gui_button(
@@ -992,7 +878,7 @@ pub(super) fn draw(
         state.create_file();
     }
     d.gui_enable();
-    if state.opened.is_some() {
+    if state.files.is_open() {
         draw_drawer(d, font, state, texture);
     }
     draw_entry(d, state);
@@ -1021,7 +907,7 @@ pub(super) fn draw(
 /// The whole-animation actions beside the transport: undo, reverse the
 /// selected animation, and even out its frames at a preset frame rate.
 fn draw_actions(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
-    let Some(Ok(doc)) = state.opened.as_ref().map(|o| &o.doc) else {
+    let Some(doc) = state.files.doc() else {
         return;
     };
     let can_undo = doc.can_undo();
@@ -1660,10 +1546,12 @@ fn draw_drawer(d: &mut RaylibDrawHandle, font: &Font, state: &State, texture: Op
     let r = Rectangle::new(TEXT_X, DRAWER_Y, TEXT_W, DRAWER_H);
     d.draw_rectangle_rec(r, theme::BG);
     d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
-    let Some(opened) = &state.opened else { return };
+    if !state.files.is_open() {
+        return;
+    }
     let mut clip = d.begin_scissor_mode(r.x as i32, r.y as i32, r.width as i32, r.height as i32);
     let shown = (DRAWER_H / TEXT_LINE_H) as usize;
-    for (i, line) in opened
+    for (i, line) in state
         .lines
         .iter()
         .skip(state.text_scroll)
@@ -1701,11 +1589,6 @@ fn fit(font: &Font, s: &str, width: f32, size: f32) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_missing_animations_folder_lists_nothing() {
-        assert!(animation_names(Path::new("/nonexistent/nekomata/animations")).is_empty());
-    }
-
     const WALK: &str = "return {\n  walk = {\n    mode = \"loop\",\n    frames = {\n      { spr = 1, ms = 100 },\n      { spr = 2, ms = 100 },\n    },\n  },\n}\n";
 
     /// The tab with `walk` open, from a project on disk.
@@ -1713,8 +1596,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("animations")).unwrap();
         std::fs::write(dir.path().join("animations/walk.lua"), WALK).unwrap();
         let mut state = State::new(Some(dir.path()), 16);
-        state.active = 0;
-        state.sync_selection();
+        state.files.pick(Some(0));
+        state.sync(0.0);
         assert_eq!(state.animations().len(), 1);
         state
     }

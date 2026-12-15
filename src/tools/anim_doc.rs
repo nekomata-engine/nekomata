@@ -5,7 +5,6 @@
 
 use super::restricted_loader::{self, Data};
 use crate::anim::{Animation, AnimationFrame, Mode, Number};
-use std::fmt;
 
 /// An animation file's named animations, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -18,16 +17,6 @@ pub(crate) struct AnimFile {
 pub(crate) struct NamedAnimation {
     pub name: String,
     pub animation: Animation,
-}
-
-/// Why an animation file opens read-only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReadOnly(pub String);
-
-impl fmt::Display for ReadOnly {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
 }
 
 /// The first lines of every file the editor writes.
@@ -58,23 +47,23 @@ pub(crate) fn is_animation_name(name: &str) -> bool {
 
 /// Reads an animation file's text, or the reason it opens read-only. The
 /// text is parsed, never run, and may hold nothing but plain data.
-pub(crate) fn load(text: &str) -> Result<AnimFile, ReadOnly> {
-    let data = restricted_loader::read_plain(text).map_err(ReadOnly)?;
+pub(crate) fn load(text: &str) -> Result<AnimFile, String> {
+    let data = restricted_loader::read_plain(text)?;
     let Data::Table(entries) = data else {
-        return Err(ReadOnly("it doesn't return a table".into()));
+        return Err("it doesn't return a table".into());
     };
     let mut animations = Vec::with_capacity(entries.len());
     for (key, value) in entries {
         let Data::Str(name) = key else {
-            return Err(ReadOnly(format!(
+            return Err(format!(
                 "it has a {} key; an animation file only has named animations",
                 kind(&key)
-            )));
+            ));
         };
         if !is_animation_name(&name) {
-            return Err(ReadOnly(format!(
+            return Err(format!(
                 "`{name}` isn't an animation name (a snake_case Lua name)"
-            )));
+            ));
         }
         let animation = animation(&name, value)?;
         animations.push(NamedAnimation { name, animation });
@@ -82,12 +71,12 @@ pub(crate) fn load(text: &str) -> Result<AnimFile, ReadOnly> {
     Ok(AnimFile { animations })
 }
 
-fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
+fn animation(name: &str, value: Data) -> Result<Animation, String> {
     let Data::Table(fields) = value else {
-        return Err(ReadOnly(format!(
+        return Err(format!(
             "`{name}` is a {}, not an animation table",
             kind(&value)
-        )));
+        ));
     };
     let mut mode = None;
     let mut frames = None;
@@ -99,29 +88,29 @@ fn animation(name: &str, value: Data) -> Result<Animation, ReadOnly> {
                         Data::Str(s) => Mode::from_name(s),
                         _ => Err(Mode::RULE),
                     }
-                    .map_err(|rule| ReadOnly(format!("`{name}.mode` {rule}")))?,
+                    .map_err(|rule| format!("`{name}.mode` {rule}"))?,
                 );
             }
             Data::Str(k) if k == "frames" => frames = Some(frame_list(name, value)?),
             Data::Str(k) => {
-                return Err(ReadOnly(format!("`{name}.{k}` isn't an animation field")));
+                return Err(format!("`{name}.{k}` isn't an animation field"));
             }
             other => {
-                return Err(ReadOnly(format!(
+                return Err(format!(
                     "`{name}` has a {} key; an animation only has `mode` and `frames`",
                     kind(other)
-                )));
+                ));
             }
         }
     }
     Ok(Animation {
-        mode: mode.ok_or_else(|| ReadOnly(format!("`{name}` has no mode")))?,
-        frames: frames.ok_or_else(|| ReadOnly(format!("`{name}` has no frames")))?,
+        mode: mode.ok_or_else(|| format!("`{name}` has no mode"))?,
+        frames: frames.ok_or_else(|| format!("`{name}` has no frames"))?,
     })
 }
 
-fn frame_list(name: &str, value: Data) -> Result<Vec<AnimationFrame>, ReadOnly> {
-    let not_a_list = || ReadOnly(format!("`{name}.frames` isn't a list of frames"));
+fn frame_list(name: &str, value: Data) -> Result<Vec<AnimationFrame>, String> {
+    let not_a_list = || format!("`{name}.frames` isn't a list of frames");
     let Data::Table(entries) = value else {
         return Err(not_a_list());
     };
@@ -135,48 +124,45 @@ fn frame_list(name: &str, value: Data) -> Result<Vec<AnimationFrame>, ReadOnly> 
     Ok(frames)
 }
 
-fn frame(at: &str, value: Data) -> Result<AnimationFrame, ReadOnly> {
+fn frame(at: &str, value: Data) -> Result<AnimationFrame, String> {
     let Data::Table(fields) = value else {
-        return Err(ReadOnly(format!(
-            "`{at}` is a {}, not a frame table",
-            kind(&value)
-        )));
+        return Err(format!("`{at}` is a {}, not a frame table", kind(&value)));
     };
     let mut spr = None;
     let mut ms = None;
     let mut event = None;
     for (key, value) in fields {
         let Data::Str(k) = key else {
-            return Err(ReadOnly(format!(
+            return Err(format!(
                 "`{at}` has a {} key; a frame only has `spr`, `ms` and `event`",
                 kind(&key)
-            )));
+            ));
         };
         match k.as_str() {
             "spr" => {
                 spr = Some(
                     AnimationFrame::spr_from(number(&value))
-                        .map_err(|rule| ReadOnly(format!("`{at}.spr` {rule}")))?,
+                        .map_err(|rule| format!("`{at}.spr` {rule}"))?,
                 );
             }
             "ms" => {
                 ms = Some(
                     AnimationFrame::ms_from(number(&value))
-                        .map_err(|rule| ReadOnly(format!("`{at}.ms` {rule}")))?,
+                        .map_err(|rule| format!("`{at}.ms` {rule}"))?,
                 );
             }
             "event" => {
                 let Data::Str(s) = value else {
-                    return Err(ReadOnly(format!("`{at}.event` must be a string")));
+                    return Err(format!("`{at}.event` must be a string"));
                 };
                 event = Some(s);
             }
-            _ => return Err(ReadOnly(format!("`{at}.{k}` isn't a frame field"))),
+            _ => return Err(format!("`{at}.{k}` isn't a frame field")),
         }
     }
     Ok(AnimationFrame {
-        spr: spr.ok_or_else(|| ReadOnly(format!("`{at}` has no spr")))?,
-        ms: ms.ok_or_else(|| ReadOnly(format!("`{at}` has no ms")))?,
+        spr: spr.ok_or_else(|| format!("`{at}` has no spr"))?,
+        ms: ms.ok_or_else(|| format!("`{at}` has no ms"))?,
         event,
     })
 }
@@ -242,13 +228,6 @@ pub(crate) fn new_file() -> AnimFile {
             },
         }],
     }
-}
-
-/// The name (file stem) for a new animation file: the lowest-numbered
-/// `anim_<n>` no name in `existing` takes, ignoring case as some file
-/// systems do.
-pub(crate) fn new_file_name(existing: &[String]) -> String {
-    super::editor_file::next_free_name("anim", existing)
 }
 
 /// `s` as a double-quoted Lua string the restricted loader reads back.
@@ -386,6 +365,52 @@ impl Document {
         {
             self.undo.push(before);
         }
+    }
+}
+
+/// Animation files, as [`editor_file`](super::editor_file) handles them.
+/// A command [`refusal`] refuses is refused there too.
+pub(crate) struct AnimationKind;
+
+impl super::editor_file::Kind for AnimationKind {
+    type Data = AnimFile;
+    type Doc = Document;
+    type Command = Command;
+    type Moved = ();
+
+    fn noun(&self) -> &'static str {
+        "animation file"
+    }
+    fn load(&self, text: &str) -> Result<AnimFile, String> {
+        load(text)
+    }
+    fn save(&self, file: &AnimFile) -> String {
+        save(file)
+    }
+    fn new_file(&self) -> AnimFile {
+        new_file()
+    }
+    fn stem(&self) -> &str {
+        "anim"
+    }
+    fn open(&self, file: AnimFile) -> Document {
+        Document::new(file)
+    }
+    fn data<'a>(&self, doc: &'a Document) -> &'a AnimFile {
+        doc.file()
+    }
+    fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
+        if let Some(reason) = refusal(doc, &command) {
+            return Err(reason);
+        }
+        *doc = apply(doc.clone(), command);
+        Ok(())
+    }
+    fn in_gesture(&self, doc: &Document) -> bool {
+        doc.in_gesture()
+    }
+    fn move_file(&self, dir: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+        super::editor_file::plain_move(dir, old, new)
     }
 }
 
@@ -667,7 +692,7 @@ return {
     }
 
     fn reason(text: &str) -> String {
-        load(text).unwrap_err().0
+        load(text).unwrap_err()
     }
 
     #[test]
@@ -1215,14 +1240,6 @@ return {
 }
 ";
         assert_eq!(save(&new_file()), expected);
-    }
-
-    #[test]
-    fn a_new_animation_file_takes_the_next_free_name() {
-        let names = |ns: &[&str]| ns.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        assert_eq!(new_file_name(&[]), "anim_1");
-        assert_eq!(new_file_name(&names(&["anim_1", "cat"])), "anim_2");
-        assert_eq!(new_file_name(&names(&["Anim_1", "anim_3"])), "anim_2");
     }
 
     #[test]

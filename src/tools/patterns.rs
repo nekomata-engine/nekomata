@@ -33,6 +33,9 @@
 //! error. A linked patch saved in the patch editor, or edited by hand,
 //! reloads into the playing preview.
 //!
+//! The files are handled by [`editor_file`]: a pattern file changed
+//! outside the editor is read again, once any drag has ended.
+//!
 //! The picker lists the pattern files; `+` beside it (or `Ctrl+N`, or the
 //! empty state's button) saves `pattern_<n>` at once, and `x` deletes the
 //! open one after a second click. `Ctrl+R` renames the file.
@@ -1073,14 +1076,9 @@ impl State {
 
     /// Advances the folder's rescan clock by `dt` and opens the picked
     /// file, or re-reads it when it changed outside the editor
-    /// ([`EditorFiles::poll`]). The picker always shows a pattern: when
-    /// none is picked, the first one is.
+    /// ([`EditorFiles::poll`]).
     fn sync(&mut self, dt: f32) {
-        let mut event = self.files.poll(dt);
-        if self.files.picked().is_none() && !self.files.names().is_empty() {
-            self.files.pick(Some(0));
-            event = self.files.poll(0.0);
-        }
+        let event = self.files.poll(dt);
         match event {
             Event::Nothing => return,
             Event::Closed => self.stop(),
@@ -1911,10 +1909,10 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     draw_header(d, font, state);
 
-    if !state.files.is_open() {
+    let Some(opened) = state.files.opened() else {
         return;
-    }
-    match state.files.doc().ok_or(state.files.read_only()) {
+    };
+    match opened {
         Err(read_only) => {
             let y = TRACK_HEADER_Y;
             text(
@@ -1925,8 +1923,7 @@ fn draw_tab(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 y,
                 theme::DANGER,
             );
-            let reason = read_only.map_or("", |r| r.reason.as_str());
-            text(d, font, reason, x, y + 26.0, theme::DANGER);
+            text(d, font, &read_only.reason, x, y + 26.0, theme::DANGER);
         }
         Ok(doc) if doc.pattern().tracks.is_empty() => {
             text(

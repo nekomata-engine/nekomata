@@ -27,9 +27,10 @@
 //! "Reverse" flips the selected animation's frames and "Even out" gives
 //! them one duration at the frame rate picked beside it. Every finished
 //! gesture is written to the file at once, as the patch editor does, so a
-//! game running in dev mode reloads it; Ctrl+Z undoes one gesture. A file that
+//! game running in dev mode reloads it; Ctrl+Z undoes one gesture. The
+//! files are handled by [`editor_file`](super::editor_file): a file that
 //! isn't plain animation data opens read-only and refuses edits, saying
-//! why.
+//! why, and one changed outside the editor is read again.
 
 use super::anim_doc::{self, AnimationKind, Command};
 use super::editor_file::{EditorFiles, Event};
@@ -314,10 +315,10 @@ impl State {
 
     /// The drawer's text for the open file.
     fn file_lines(&self) -> Vec<String> {
-        match (self.files.doc(), self.files.read_only()) {
-            (Some(doc), _) => lines(&anim_doc::save(doc.file())),
-            (None, Some(read_only)) => lines(&read_only.text),
-            (None, None) => Vec::new(),
+        match self.files.opened() {
+            Some(Ok(doc)) => lines(&anim_doc::save(doc.file())),
+            Some(Err(read_only)) => lines(&read_only.text),
+            None => Vec::new(),
         }
     }
 
@@ -836,15 +837,15 @@ pub(super) fn draw(
         );
     }
 
-    match (state.files.doc(), state.files.read_only()) {
-        (None, None) => text(
+    match state.files.opened() {
+        None => text(
             d,
             "select an animation file",
             AREA_X,
             BAND_Y,
             theme::TEXT_MUTED,
         ),
-        (None, Some(read_only)) => {
+        Some(Err(read_only)) => {
             let reason = read_only.reason.clone();
             text(
                 d,
@@ -862,7 +863,7 @@ pub(super) fn draw(
                 theme::TEXT_DIM,
             );
         }
-        (Some(_), _) => {
+        Some(Ok(_)) => {
             draw_band(d, font, state, texture);
             draw_actions(d, font, state);
             draw_rows(d, font, state, texture);

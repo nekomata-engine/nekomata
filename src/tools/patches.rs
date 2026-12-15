@@ -150,9 +150,7 @@ impl State {
     /// Opens patch `name` ("open in Patch editor" from the Patterns tab).
     pub(super) fn select(&mut self, name: &str) {
         self.files.rescan();
-        if !self.files.pick_name(name) {
-            self.files.pick(None);
-        }
+        self.files.pick_name(name);
         self.sync(0.0);
     }
 
@@ -516,10 +514,10 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
     if !state.can_play {
         return Err("no audio device".into());
     }
-    match (state.files.doc(), state.files.read_only()) {
-        (Some(doc), _) => Ok(*doc.patch()),
-        (None, Some(_)) => Err("read-only patch: see the reason".into()),
-        (None, None) => Err("select a patch first".into()),
+    match state.files.opened() {
+        Some(Ok(doc)) => Ok(*doc.patch()),
+        Some(Err(_)) => Err("read-only patch: see the reason".into()),
+        None => Err("select a patch first".into()),
     }
 }
 
@@ -630,8 +628,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
                 None => text(d, name, x, y, theme::TEXT),
             }
-            match state.files.doc().ok_or(state.files.read_only()) {
-                Err(read_only) => {
+            match state.files.opened() {
+                None => {}
+                Some(Err(read_only)) => {
                     text(
                         d,
                         "read-only: this file isn't plain patch data.",
@@ -639,10 +638,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                         y + 40.0,
                         theme::DANGER,
                     );
-                    let reason = read_only.map_or("", |r| r.reason.as_str());
-                    text(d, reason, x, y + 66.0, theme::DANGER);
+                    text(d, &read_only.reason, x, y + 66.0, theme::DANGER);
                 }
-                Ok(doc) => {
+                Some(Ok(doc)) => {
                     let doc = doc.clone();
                     draw_editor(d, font, state, &doc);
                 }

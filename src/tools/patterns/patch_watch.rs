@@ -13,7 +13,7 @@ use std::path::Path;
 
 struct Entry {
     /// The file as last read: a change means it was written since.
-    stamp: Fingerprint,
+    fingerprint: Fingerprint,
     /// The patch, or why it doesn't load.
     loaded: Result<PatchOpts, String>,
 }
@@ -39,15 +39,18 @@ impl PatchWatch {
                 continue;
             }
             let path = dir.join(format!("{name}.lua"));
-            let stamp = Fingerprint::of(&path);
+            let fingerprint = Fingerprint::of(&path);
             let entry = match self.entries.remove(name) {
-                Some(old) if old.stamp == stamp => old,
+                Some(old) if old.fingerprint == fingerprint => old,
                 _ => {
                     let loaded = read(&path);
                     if let Ok(opts) = loaded {
                         reloaded.push((name.to_string(), opts));
                     }
-                    Entry { stamp, loaded }
+                    Entry {
+                        fingerprint,
+                        loaded,
+                    }
                 }
             };
             entries.insert(name.to_string(), entry);

@@ -288,13 +288,9 @@ details, no specs.
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
 - **Editor file** — a **patch file**, **pattern file** or **animation
-  file**: a **module** a **tools window** editor owns. It is plain data,
-  saved whole once an edit's gesture (a drag, held keys) ends, and opened
-  read-only when it isn't plain data. Its name is letters, digits, `_`
-  and `-`. A change made to it outside the editor is read again, starting
-  a fresh undo history; one that arrives during a gesture waits for the
-  gesture to end, and the editor's version is then saved over it, saying
-  so.
+  file**: a **module** a **tools window** editor owns, holding plain data
+  that the editor rewrites whole. Its name is letters, digits, `_` and
+  `-`, so `require` links it.
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.

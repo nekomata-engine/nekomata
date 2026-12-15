@@ -202,7 +202,8 @@ pub(super) struct EditorFiles<K: Kind> {
 }
 
 impl<K: Kind> EditorFiles<K> {
-    /// The files of `dir` (`None` without a project), none picked.
+    /// The files of `dir` (`None` without a project). The first one opens
+    /// at the first [`poll`](Self::poll).
     pub fn new(kind: K, dir: Option<PathBuf>) -> Self {
         let names = dir.as_deref().map(file_names).unwrap_or_default();
         EditorFiles {
@@ -239,10 +240,13 @@ impl<K: Kind> EditorFiles<K> {
             .map(String::as_str)
     }
 
-    /// Picks file `index` (`None` for none; past the end is none). It
-    /// opens at the next [`poll`](Self::poll).
+    /// Picks file `index`, which opens at the next [`poll`](Self::poll).
+    /// `None`, or an index past the end, keeps the pick: nothing is picked
+    /// only when the folder is empty.
     pub fn pick(&mut self, index: Option<usize>) {
-        self.picked = index.filter(|&i| i < self.names.len());
+        if let Some(i) = index.filter(|&i| i < self.names.len()) {
+            self.picked = Some(i);
+        }
     }
 
     /// Picks the file named `name`, if there is one; returns whether.
@@ -264,6 +268,12 @@ impl<K: Kind> EditorFiles<K> {
         self.open.is_some()
     }
 
+    /// The open file: its document, or why it's read-only. `None` when
+    /// nothing is open.
+    pub fn opened(&self) -> Option<Result<&K::Doc, &ReadOnly>> {
+        Some(self.open.as_ref()?.state.as_ref().map(|e| &e.doc))
+    }
+
     /// The open document; `None` when nothing is open or it's read-only.
     pub fn doc(&self) -> Option<&K::Doc> {
         Some(&self.open.as_ref()?.state.as_ref().ok()?.doc)
@@ -283,6 +293,17 @@ impl<K: Kind> EditorFiles<K> {
 
     fn editing(&self) -> Option<&Editing<K>> {
         self.open.as_ref()?.state.as_ref().ok()
+    }
+
+    /// The kind's noun after "a" or "an": "a pattern", "an animation file".
+    fn a_noun(&self) -> String {
+        let noun = self.kind.noun();
+        let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {noun}")
     }
 
     fn path(&self, name: &str) -> Option<PathBuf> {
@@ -351,6 +372,9 @@ impl<K: Kind> EditorFiles<K> {
         self.rescan_timer -= dt;
         if self.rescan_timer <= 0.0 {
             self.rescan();
+        }
+        if self.picked.is_none() && !self.names.is_empty() {
+            self.picked = Some(0);
         }
         let Some(name) = self.picked_name().map(str::to_string) else {
             return match self.open.take() {
@@ -434,10 +458,7 @@ impl<K: Kind> EditorFiles<K> {
     /// it. Returns its name.
     pub fn create(&mut self) -> Result<String, String> {
         let Some(dir) = self.dir.clone() else {
-            return Err(format!(
-                "no project: nowhere to save a {}",
-                self.kind.noun()
-            ));
+            return Err(format!("no project: nowhere to save {}", self.a_noun()));
         };
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
@@ -465,7 +486,7 @@ impl<K: Kind> EditorFiles<K> {
     pub fn rename(&mut self, new: &str) -> Result<K::Moved, String> {
         let (Some(dir), Some(old)) = (self.dir.clone(), self.open_name().map(str::to_string))
         else {
-            return Err(format!("open a {} first", self.kind.noun()));
+            return Err(format!("open {} first", self.a_noun()));
         };
         let noun = self.kind.noun();
         if !is_file_name(new) {
@@ -499,7 +520,7 @@ impl<K: Kind> EditorFiles<K> {
     /// nothing when the folder is left empty. Returns its name.
     pub fn delete(&mut self) -> Result<String, String> {
         let Some(name) = self.open_name().map(str::to_string) else {
-            return Err(format!("open a {} first", self.kind.noun()));
+            return Err(format!("open {} first", self.a_noun()));
         };
         let path = self.path(&name).expect("an open file has a folder");
         std::fs::remove_file(&path).map_err(|e| format!("can't delete {name}: {e}"))?;
@@ -512,8 +533,8 @@ impl<K: Kind> EditorFiles<K> {
     /// knows how to apply (a patch rename rewriting a pattern's links).
     /// When it's the open file, applies `command` to its document (and so
     /// its undo history) and to the on-disk copy, and takes the file's new
-    /// fingerprint without reading it again. A read-only file is left to
-    /// be read again.
+    /// fingerprint without reading it again. A read-only file, or a
+    /// document that refuses `command`, is left to be read again.
     pub fn rewritten_on_disk(&mut self, name: &str, command: K::Command)
     where
         K::Command: Clone,
@@ -523,9 +544,14 @@ impl<K: Kind> EditorFiles<K> {
             return;
         };
         let Ok(editing) = &mut open.state else { return };
-        let _ = self.kind.apply(&mut editing.doc, command.clone());
+        let mut doc = editing.doc.clone();
         let mut on_disk = self.kind.open(editing.on_disk.clone());
-        let _ = self.kind.apply(&mut on_disk, command);
+        if self.kind.apply(&mut doc, command.clone()).is_err()
+            || self.kind.apply(&mut on_disk, command).is_err()
+        {
+            return;
+        }
+        editing.doc = doc;
         editing.on_disk = self.kind.data(&on_disk).clone();
         open.fingerprint = Fingerprint::of(&path);
     }
@@ -721,6 +747,23 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_picked_only_when_the_folder_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        assert_eq!(files.poll(0.0), Event::Nothing);
+        assert_eq!(files.picked(), None);
+        std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
+        std::fs::write(dir.path().join("intro.lua"), empty()).unwrap();
+        files.rescan();
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("intro"), "the first one");
+        files.pick(None);
+        files.pick(Some(7));
+        assert_eq!(files.poll(0.0), Event::Nothing, "a deselect keeps it open");
+        assert_eq!(files.open_name(), Some("intro"));
+    }
+
+    #[test]
     fn a_file_added_outside_shows_up_at_the_next_rescan() {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
@@ -911,6 +954,11 @@ mod tests {
     fn a_command_the_kind_refuses_changes_nothing_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let mut files = EditorFiles::new(AnimationKind, Some(dir.path().to_path_buf()));
+        assert_eq!(
+            files.delete(),
+            Err("open an animation file first".into()),
+            "a noun's article fits it"
+        );
         assert_eq!(files.create().as_deref(), Ok("anim_1"));
         assert_eq!(files.poll(0.0), Event::Opened);
         let text = read(&dir, "anim_1").unwrap();

@@ -2397,8 +2397,8 @@ can just arrow through the list to hear each one.
 
 The patch editor (ADR 0013). A **patch** is one `synth` voice's settings, the
 same fields as [`synth.sfx`](#synth) opts, kept in a patch file under
-`<project>/patches/`. The tab lists the `*.lua` files there; pick one (click it,
-or **PgUp** / **PgDn**) to open it. A game uses a patch with
+`<project>/patches/`. The tab lists the `*.lua` files there and opens the first;
+pick another (click it, or **PgUp** / **PgDn**) to open it. A game uses a patch with
 `synth.sfx(require("patches.jump"))`, and pattern files link patches the same
 way (see [Patterns](#patterns)).
 
@@ -2607,7 +2607,8 @@ The **Anim** tab (ADR 0015). It edits the
 [animation files](#animation-files-and-the-animation-player) under
 `<project>/animations/`, each holding one character's or object's named
 animations, built from cells of `sprites.png`. The list on the left shows the
-files; pick one (click it, or **PgUp** / **PgDn**) to open it. **New file**
+files and opens the first; pick another (click it, or **PgUp** / **PgDn**) to
+open it. **New file**
 under the list creates the next free `anim_<n>`.
 
 The tab has three parts:

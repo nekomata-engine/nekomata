@@ -607,11 +607,13 @@ pattern = {}
 ---and can't go on a rest. This is not the patch's `slide`, which bends
 ---every note away from its own pitch.
 ---
----`volume` is the step's volume. On a note it replaces the patch volume;
----on a tie (`{ note = "&", volume = 0.2 }`) it changes the held note's
----volume from that step on (ramped over ~5 ms, pitch untouched), so ties
----can fade a long note. A tie with nothing to hold does nothing, and it
----combines with `slide = true`.
+---`volume` is the step's volume, from 0 to 1 (anything else is an
+---error): the step plays at its patch volume × the step volume, so `1`
+---or no `volume` plays at the patch's level. On a note it holds for that
+---note; on a tie (`{ note = "&", volume = 0.2 }`) it changes the held
+---note's volume from that step on (ramped over ~5 ms, pitch untouched),
+---so ties can fade a long note. A tie with nothing to hold does nothing,
+---and it combines with `slide = true`.
 ---
 ---Every track needs a matching entry in `opts.patches`; a patch is the
 ---synth voice shape (the same fields as `synth.sfx` opts, including a

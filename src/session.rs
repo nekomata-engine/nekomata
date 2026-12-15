@@ -966,7 +966,25 @@ fn parse_token_table(
                     ))
                 })?;
 
-                let volume: Option<f32> = override_tbl.get("volume")?;
+                // A step volume scales the patch volume, so only 0..=1 is
+                // meaningful (ADR 0020).
+                let step_no = steps.len() + 1;
+                let volume = match override_tbl.get::<LuaValue>("volume")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Integer(n) if (0..=1).contains(&n) => Some(n as f32),
+                    LuaValue::Number(n) if (0.0..=1.0).contains(&n) => Some(n as f32),
+                    other => {
+                        let got = match other {
+                            LuaValue::Integer(n) => n.to_string(),
+                            LuaValue::Number(n) => n.to_string(),
+                            _ => format!("a {}", other.type_name()),
+                        };
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': step {}: volume must be a number from 0 to 1, got {}",
+                            track_name, step_no, got
+                        )));
+                    }
+                };
                 // Strict: mlua reads any non-nil value as `true`, so
                 // `slide = 0` would silently turn the slide on (ADR 0016).
                 let slide = match override_tbl.get::<LuaValue>("slide")? {
@@ -6833,6 +6851,29 @@ mod tests {
                     "slide = {bad}: {err}"
                 );
             }
+        }
+
+        #[test]
+        fn a_step_volume_outside_0_to_1_is_a_compile_error_naming_the_step() {
+            for bad in ["1.5", "-0.1", r#""loud""#, "{}"] {
+                let err = error_of(&format!(
+                    r#"{{ "C4", "-", {{ note = "E4", volume = {bad} }} }}"#
+                ));
+                assert!(
+                    err.contains("track 'lead'")
+                        && err.contains("step 3")
+                        && err.contains("volume"),
+                    "volume = {bad}: {err}"
+                );
+            }
+            let err = error_of(r#"{ "C4", { note = "&", volume = 2 } }"#);
+            assert!(err.contains("step 2") && err.contains("volume"), "{err}");
+        }
+
+        #[test]
+        fn a_step_volume_from_0_to_1_compiles() {
+            compiles(r#"{ { note = "C4", volume = 0 }, { note = "&", volume = 1 } }"#);
+            compiles(r#"{ { note = "C4", volume = 0.5 } }"#);
         }
 
         /// The steps a Lua token table compiles to.

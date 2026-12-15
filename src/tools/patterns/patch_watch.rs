@@ -78,13 +78,6 @@ impl PatchWatch {
         let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
         Some(ModShape::from_i32(opts.shape.unwrap_or(0)) == ModShape::Adsr)
     }
-
-    /// The volume the patch `name` plays at (1 when it sets none), or
-    /// `None` when it isn't loaded.
-    pub fn volume(&self, name: &str) -> Option<f32> {
-        let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
-        Some(opts.volume.unwrap_or(1.0))
-    }
 }
 
 fn read(path: &Path) -> Result<PatchOpts, String> {

@@ -1,0 +1,325 @@
+//! The voice budget check (`just bench-voices`): whether the mixer renders
+//! ADR 0021's budget, 16 voices of two parts, faster than real time with a
+//! safe margin. It renders the engine as the audio callback does, one
+//! buffer at a time, and times each buffer against the buffer's duration.
+//!
+//! Two scenarios:
+//!
+//! - **Busiest**: 16 voices, each two parts of the most expensive model
+//!   (every model is run; the dearest one counts), each part filtered and moved by four
+//!   modulators, with a new note stealing a voice every 60 ms.
+//! - **Decaying**: 16 voices of the self-decaying models (string, modal,
+//!   bass drum, snare, hi-hat), two parts each, struck once and left to
+//!   fade to silence: the denormal guards' test, since wasm has no
+//!   flush-to-zero mode.
+//!
+//! Render cost is the proxy for dropout-free playback: no device is opened.
+//! The run itself is an `#[ignore]` test, meant for release builds. The
+//! `synth-bench` feature builds [`report`] into the `nekomata-synth-bench`
+//! binary too, which runs under node for the web build and on Android
+//! (DEVELOPING.md -> "Measuring the synth on web and Android").
+
+use std::time::Instant;
+
+use super::{AudioEngine, Bus, Event, MAX_VOICES, Patch, PatchOpts};
+use crate::modulator::{LfoShape, ModDest, ModShape};
+use crate::plaits::{FilterType, Model};
+use crate::synth::SAMPLE_RATE;
+
+/// Frames per audio callback: 10 ms at 48 kHz, miniaudio's default
+/// low-latency period, which raylib's device uses.
+const BUFFER_FRAMES: usize = 480;
+
+/// The budget: the mean render time per buffer must stay under this share
+/// of the buffer's duration. Half leaves 2x headroom for raylib's own
+/// mixing, the game, and slower machines; on the web the callback runs on
+/// the page's main thread, beside the game's frame.
+const BUDGET: f64 = 0.5;
+
+/// Seconds of audio the busiest scenario renders, per model.
+const BUSY_SECONDS: usize = 5;
+
+/// Longest the decaying scenario waits for its voices to fall silent.
+const DECAY_MAX_SECONDS: usize = 30;
+
+/// A new note steals a voice every this many buffers in the busiest
+/// scenario (60 ms), as a busy pattern would.
+const RETRIGGER_BUFFERS: usize = 6;
+
+/// The models that shape their own decay and ring out to silence.
+const DECAYING: [Model; 5] = [
+    Model::String,
+    Model::Modal,
+    Model::BassDrum,
+    Model::Snare,
+    Model::HiHat,
+];
+
+/// A fresh engine with its part renderers, boxed: it is large.
+fn engine() -> Box<AudioEngine> {
+    let e = Box::new(AudioEngine::new());
+    // SAFETY: nothing renders this engine yet.
+    unsafe { e.install_part_renderers() };
+    e
+}
+
+/// Evaluates a Lua instrument table with the `synth` constants it names,
+/// and resolves it as `synth.sfx` does.
+fn instrument(id: u32, src: &str) -> Patch {
+    let lua = mlua::Lua::new();
+    let synth = lua.create_table().unwrap();
+    for (name, v, _) in ModShape::LUA_CONSTS {
+        synth.set(*name, *v).unwrap();
+    }
+    for (name, v, _) in ModDest::LUA_CONSTS {
+        synth.set(*name, *v).unwrap();
+    }
+    for (name, v, _) in LfoShape::LUA_CONSTS {
+        synth.set(*name, *v).unwrap();
+    }
+    for (name, v) in FilterType::LUA_CONSTS.iter().chain(Model::LUA_CONSTS) {
+        synth.set(*name, *v).unwrap();
+    }
+    lua.globals().set("synth", synth).unwrap();
+    let tbl: mlua::Table = lua.load(src).eval().unwrap();
+    PatchOpts::from_lua_table(&tbl)
+        .unwrap()
+        .resolve(id, Bus::Sfx)
+}
+
+/// The `n`th note of a two-octave spread from A2.
+fn note_hz(n: u32) -> f32 {
+    110.0 * 2.0f32.powf((n % 24) as f32 / 12.0)
+}
+
+/// The busiest instrument: two parts of `model`, a fifth apart, each
+/// through a resonant filter, with four modulators: envelopes on the level,
+/// timbre and cutoff and an LFO on morph, held until stolen.
+fn busiest(id: u32, model: Model) -> Patch {
+    let part = |extra: &str| {
+        format!(
+            "{{ model = synth.{model}, harmonics = 0.5, timbre = 0.5, morph = 0.5,
+                filter = synth.LOWPASS, cutoff = 0.7, resonance = 0.5, aux = 0.3,
+                mods = {{
+                  {{ shape = synth.ADSR, dest = synth.LEVEL, attack = 5, decay = 80, sustain = 0.8, release = 200 }},
+                  {{ shape = synth.ADSR, dest = synth.TIMBRE, amount = 0.3, attack = 300, decay = 600, sustain = 0.4 }},
+                  {{ shape = synth.ADSR, dest = synth.CUTOFF, amount = -0.3, attack = 2, decay = 400, sustain = 0.5 }},
+                  {{ lfo = synth.LFO_SINE, rate = 5, dest = synth.MORPH, amount = 0.2 }},
+                }}{extra} }}",
+            model = model.lua_name(),
+        )
+    };
+    instrument(
+        id,
+        &format!(
+            "return {{ freq = {}, volume = 0.1, parts = {{ {}, {} }} }}",
+            note_hz(id),
+            part(""),
+            part(", transpose = 7, detune = 8"),
+        ),
+    )
+}
+
+/// The `n`th decaying voice: two parts of one of [`DECAYING`], the second
+/// an octave up, with no envelope, so the model's own decay ends it.
+fn decaying(id: u32) -> Patch {
+    let model = DECAYING[id as usize % DECAYING.len()].lua_name();
+    let part = format!("model = synth.{model}, harmonics = 0.5, timbre = 0.5, morph = 0.6");
+    instrument(
+        id,
+        &format!(
+            "return {{ freq = {}, volume = 0.1, parts = {{ {{ {part} }}, {{ {part}, transpose = 12 }} }} }}",
+            note_hz(id)
+        ),
+    )
+}
+
+/// What rendering cost, per buffer.
+struct Cost {
+    /// Mean render time per buffer, as a share of the buffer's duration.
+    mean: f64,
+    /// The slowest buffer, as a share of the buffer's duration.
+    max: f64,
+    /// Seconds of audio measured.
+    seconds: f64,
+}
+
+impl Cost {
+    fn of(times: &[f64]) -> Self {
+        let buffer_s = BUFFER_FRAMES as f64 / SAMPLE_RATE as f64;
+        let n = times.len().max(1) as f64;
+        Self {
+            mean: times.iter().sum::<f64>() / n / buffer_s,
+            max: times.iter().cloned().fold(0.0, f64::max) / buffer_s,
+            seconds: times.len() as f64 * buffer_s,
+        }
+    }
+
+    fn line(&self, what: &str) -> String {
+        format!(
+            "{what:<44} {:>6.2}% of real time (slowest buffer {:>6.2}%) over {:.1} s",
+            self.mean * 100.0,
+            self.max * 100.0,
+            self.seconds,
+        )
+    }
+}
+
+/// Renders one callback buffer of `e` and returns how long it took, in s.
+fn render_buffer(e: &AudioEngine, buf: &mut [f32]) -> f64 {
+    buf.fill(0.0);
+    let start = Instant::now();
+    // SAFETY: this thread is the engine's only renderer.
+    unsafe { e.render(buf, BUFFER_FRAMES) };
+    std::hint::black_box(&buf);
+    start.elapsed().as_secs_f64()
+}
+
+/// Whether any voice of `e` still sounds.
+fn any_voice_active(e: &AudioEngine) -> bool {
+    // SAFETY: read between renders on the rendering thread.
+    unsafe { &*e.voices.get() }.iter().any(|v| v.active)
+}
+
+/// Starts the busiest scenario: 16 voices of `model`.
+fn start_busiest(e: &AudioEngine, model: Model) {
+    for id in 1..=MAX_VOICES as u32 {
+        e.post(Event::NoteOn(busiest(id, model)));
+    }
+}
+
+/// Starts the decaying scenario: 16 struck voices.
+fn start_decaying(e: &AudioEngine) {
+    for id in 1..=MAX_VOICES as u32 {
+        e.post(Event::NoteOn(decaying(id)));
+    }
+}
+
+/// The busiest scenario's render cost over [`BUSY_SECONDS`].
+fn busiest_cost(model: Model) -> Cost {
+    let e = engine();
+    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    // Built before timing: reading Lua isn't the mixer's work.
+    let notes: Vec<Patch> = (1..=64)
+        .map(|n| busiest(MAX_VOICES as u32 + n, model))
+        .collect();
+    start_busiest(&e, model);
+    let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
+    let times: Vec<f64> = (0..buffers)
+        .map(|b| {
+            if b > 0 && b % RETRIGGER_BUFFERS == 0 {
+                e.post(Event::NoteOn(notes[(b / RETRIGGER_BUFFERS) % notes.len()]));
+            }
+            render_buffer(&e, &mut buf)
+        })
+        .collect();
+    Cost::of(&times)
+}
+
+/// The decaying scenario's render cost from the strike until every voice
+/// has fallen silent, and over the last quarter of that: the quiet tail;
+/// and whether they all did fall silent within [`DECAY_MAX_SECONDS`].
+fn decaying_cost() -> (Cost, Cost, bool) {
+    let e = engine();
+    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    start_decaying(&e);
+    let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
+    let mut times = Vec::with_capacity(max_buffers);
+    for _ in 0..max_buffers {
+        times.push(render_buffer(&e, &mut buf));
+        if !any_voice_active(&e) {
+            break;
+        }
+    }
+    let tail = &times[times.len() * 3 / 4..];
+    (Cost::of(&times), Cost::of(tail), !any_voice_active(&e))
+}
+
+#[cfg(test)]
+#[test]
+fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
+    let e = engine();
+    start_busiest(&e, Model::Fm2);
+    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    render_buffer(&e, &mut buf);
+    let held = e.held_parts();
+    assert_eq!(held.len(), MAX_VOICES, "every voice holds a note");
+    assert!(
+        held.iter().all(|(_, _, parts)| parts.len() == 2),
+        "every voice sounds both parts: {held:?}"
+    );
+    assert!(buf.iter().any(|s| *s != 0.0), "the voices sound");
+}
+
+#[cfg(test)]
+#[test]
+fn the_decaying_scenario_strikes_sixteen_voices_that_fade_to_silence() {
+    let e = engine();
+    start_decaying(&e);
+    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    render_buffer(&e, &mut buf);
+    let voices = unsafe { &*e.voices.get() };
+    assert_eq!(voices.iter().filter(|v| v.active).count(), MAX_VOICES);
+    assert!(buf.iter().any(|s| *s != 0.0), "the voices sound");
+    let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
+    for _ in 0..max_buffers {
+        if !any_voice_active(&e) {
+            break;
+        }
+        render_buffer(&e, &mut buf);
+    }
+    assert!(!any_voice_active(&e), "every voice rang out and ended");
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "benchmark; run with `just bench-voices`"]
+fn bench_voice_budget() {
+    assert!(report(), "the mixer is over its voice budget");
+}
+
+/// Runs both scenarios, prints their cost, and says whether the mixer
+/// stays within [`BUDGET`] in each and the decaying voices fall silent.
+pub(crate) fn report() -> bool {
+    // Every model: which is dearest in the mixer differs from one part
+    // alone (modulated controls cost some models more) and by platform.
+    let busy: Vec<(Model, Cost)> = Model::ALL.iter().map(|&m| (m, busiest_cost(m))).collect();
+    let (decay, tail, silent) = decaying_cost();
+    println!(
+        "Voice budget: render time per {BUFFER_FRAMES}-frame buffer ({:.1} ms) \
+         vs the buffer's duration; budget {:.0}%",
+        BUFFER_FRAMES as f64 * 1000.0 / SAMPLE_RATE as f64,
+        BUDGET * 100.0,
+    );
+    for (model, cost) in &busy {
+        println!(
+            "{}",
+            cost.line(&format!("16 voices x 2 parts of {}", model.lua_name()))
+        );
+    }
+    println!("{}", decay.line("16 decaying voices, strike to silence"));
+    println!("{}", tail.line("  their last quarter (the quiet tail)"));
+    let worst = busy
+        .iter()
+        .map(|(_, c)| c)
+        .max_by(|a, b| a.mean.total_cmp(&b.mean));
+    let checks = worst
+        .map(|c| (c, "busiest"))
+        .into_iter()
+        .chain([(&decay, "decaying"), (&tail, "decay tail")]);
+    let mut within = silent;
+    if !silent {
+        println!("FAILED: the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+    }
+    for (cost, what) in checks {
+        if cost.mean >= BUDGET {
+            println!(
+                "OVER BUDGET: the {what} scenario takes {:.1}% of real time, over {:.0}%",
+                cost.mean * 100.0,
+                BUDGET * 100.0
+            );
+            within = false;
+        }
+    }
+    within
+}

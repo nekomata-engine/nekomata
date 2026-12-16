@@ -5,6 +5,8 @@
 //!
 //! An `#[ignore]` test, run in release builds only:
 //! `cargo test --release --lib bench_plaits_models -- --ignored --nocapture`.
+//! The `synth-bench` feature builds [`report`] into the
+//! `nekomata-synth-bench` binary too, for the web build and Android.
 
 use std::time::Instant;
 
@@ -28,9 +30,15 @@ fn time_ms(part: &mut PartRenderer, controls: &Controls, gate: bool) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
+#[cfg(test)]
 #[test]
 #[ignore = "benchmark; run with `just bench-plaits`"]
 fn bench_plaits_models() {
+    report();
+}
+
+/// Prints each model's cost per second of audio, sounding and decaying.
+pub(crate) fn report() {
     let controls = Controls {
         note: 48.0,
         harmonics: 0.5,

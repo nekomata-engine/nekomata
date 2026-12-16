@@ -1,0 +1,136 @@
+//! Each model against Plaits itself: a [`PartRenderer`] plays the settings
+//! a reference recording was made with, and its output must match the
+//! recording sample for sample within [`TOLERANCE`].
+//!
+//! The recordings in `tests/fixtures/plaits/` are Plaits' own C++ models
+//! rendered at 48 kHz in 12-sample blocks by `scripts/plaits-ref`; `just
+//! plaits-fixtures <eurorack>` re-records them. Each is raw little-endian
+//! `f32`, `[out, aux]` per frame, before Plaits' output gains.
+
+use super::{BLOCK_SIZE, Controls, Model, PartRenderer};
+
+/// Largest difference allowed between the port and Plaits, on samples of
+/// about `-1.0..=1.0`. The port mirrors the C++ operation for operation and
+/// matches bit for bit on x86-64; the margin absorbs a compiler reordering
+/// float math on another target, still far below 16-bit resolution (3e-5).
+const TOLERANCE: f32 = 1e-5;
+
+/// One reference recording and the settings it was made with. Keep in step
+/// with the `plaits-fixtures` recipe in the justfile.
+struct Reference {
+    file: &'static str,
+    model: Model,
+    note: f32,
+    harmonics: f32,
+    timbre: f32,
+    morph: f32,
+    accent: f32,
+    /// How long the note is held, from the first sample (`--gate-off-ms`).
+    gate_ms: f32,
+}
+
+const REFERENCES: &[Reference] = &[
+    Reference {
+        file: "va_a3.f32",
+        model: Model::Va,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "va_a2_sync.f32",
+        model: Model::Va,
+        note: 45.0,
+        harmonics: 0.85,
+        timbre: 0.9,
+        morph: 0.75,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+];
+
+/// The recording's `[out, aux]` frames.
+fn load(file: &str) -> Vec<(f32, f32)> {
+    let path = format!(
+        "{}/tests/fixtures/plaits/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (frames, rest) = bytes.as_chunks::<8>();
+    assert!(rest.is_empty(), "{path}: not whole [out, aux] frames");
+    frames
+        .iter()
+        .map(|f| {
+            let out = f32::from_le_bytes([f[0], f[1], f[2], f[3]]);
+            let aux = f32::from_le_bytes([f[4], f[5], f[6], f[7]]);
+            (out, aux)
+        })
+        .collect()
+}
+
+/// What the port plays for `r`, `frames` long, after the model's output
+/// gains.
+fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
+    let mut part = Box::new(PartRenderer::new());
+    part.start(r.model);
+    let controls = Controls {
+        note: r.note,
+        harmonics: r.harmonics,
+        timbre: r.timbre,
+        morph: r.morph,
+        accent: r.accent,
+    };
+    // Plaits samples the gate once per block, at the block's first sample.
+    let gate_samples = (r.gate_ms * 1e-3 * crate::synth::SAMPLE_RATE as f32) as usize;
+    (0..frames)
+        .map(|i| {
+            let block_start = i - i % BLOCK_SIZE;
+            part.next_sample(block_start < gate_samples, || controls)
+        })
+        .collect()
+}
+
+#[test]
+fn every_model_matches_its_plaits_reference_recording() {
+    for r in REFERENCES {
+        // Scaled by the output gains as the port scales its own.
+        let (out_gain, aux_gain) = PartRenderer::gains(r.model);
+        let expected: Vec<_> = load(r.file)
+            .into_iter()
+            .map(|(out, aux)| (out * out_gain, aux * aux_gain))
+            .collect();
+        assert!(!expected.is_empty(), "{}: empty recording", r.file);
+        let actual = render(r, expected.len());
+        let mut worst = (0.0f32, 0usize);
+        for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+            let err = (a.0 - e.0).abs().max((a.1 - e.1).abs());
+            // A NaN counts as the worst.
+            if err > worst.0 || (err.is_nan() && !worst.0.is_nan()) {
+                worst = (err, i);
+            }
+        }
+        assert!(
+            worst.0 <= TOLERANCE,
+            "{} ({:?}): off by {} at frame {} (port {:?}, Plaits {:?})",
+            r.file,
+            r.model,
+            worst.0,
+            worst.1,
+            actual[worst.1],
+            expected[worst.1],
+        );
+    }
+}
+
+#[test]
+fn every_model_has_a_reference_recording() {
+    for &model in Model::ALL {
+        assert!(
+            REFERENCES.iter().any(|r| r.model == model),
+            "{model:?} has no reference recording"
+        );
+    }
+}

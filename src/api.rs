@@ -417,6 +417,11 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value, _) in ModShape::LUA_CONSTS {
         synth.set(*name, *value)?;
     }
+    // Plaits models (VA, ...), played instead of a waveform; they match
+    // crate::plaits::Model::from_i32.
+    for (name, value) in crate::plaits::Model::LUA_CONSTS {
+        synth.set(*name, *value)?;
+    }
     lua.globals().set("synth", synth)?;
 
     let pattern = lua.create_table()?;
@@ -2672,6 +2677,11 @@ mod tests {
 
         let mut found_waveforms = std::collections::HashMap::new();
         let mut found_shapes = std::collections::HashMap::new();
+        let mut found_models = std::collections::HashMap::new();
+        let model_names: Vec<&str> = crate::plaits::Model::LUA_CONSTS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
 
         for line in content.lines() {
             if let Some((key, val)) = line
@@ -2687,6 +2697,8 @@ mod tests {
                     found_waveforms.insert(key.to_string(), val);
                 } else if shape_names.contains(&key) {
                     found_shapes.insert(key.to_string(), val);
+                } else if model_names.contains(&key) {
+                    found_models.insert(key.to_string(), val);
                 }
             }
         }
@@ -2714,6 +2726,14 @@ mod tests {
                 found_shapes[*name], *value,
                 "synth.{} mismatch: meta/nekomata.lua says {}, Rust says {}",
                 name, found_shapes[*name], value
+            );
+        }
+
+        for (name, value) in crate::plaits::Model::LUA_CONSTS {
+            assert_eq!(
+                found_models.get(*name),
+                Some(value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
             );
         }
 

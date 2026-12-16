@@ -268,6 +268,23 @@ bench-catmark:
     cargo test --release --lib bench_catmark -- --ignored --nocapture --test-threads=1
     cargo test --release --no-default-features --features luajit --lib bench_catmark -- --ignored --nocapture --test-threads=1
 
+# Headless benchmark of each Plaits model: its cost per second of audio while it sounds and while a long decay fades to silence. No window. Release build; the models are Rust only, so one Lua flavor covers them.
+bench-plaits:
+    cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1
+
+[doc("""
+Re-record the Plaits reference recordings in tests/fixtures/plaits/ from
+Plaits' own C++ code, which src/plaits/ is tested against. `eurorack` is a
+pichenettes/eurorack checkout with its stmlib submodule (the fixtures were
+recorded from eurorack f4cfa76, stmlib e3bd7c9). Needs a C++ compiler.
+Each line records one fixture: keep it in step with the `REFERENCES` table
+in src/plaits/reference_tests.rs.
+""")]
+plaits-fixtures eurorack:
+    make -C scripts/plaits-ref EURORACK={{ absolute_path(eurorack) }}
+    scripts/plaits-ref/plaits-ref --model 8 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a3.f32
+    scripts/plaits-ref/plaits-ref --model 8 --note 45 --harmonics 0.85 --timbre 0.9 --morph 0.75 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a2_sync.f32
+
 # Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
 catmark vm="lua55":
     #!/usr/bin/env bash

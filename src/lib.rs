@@ -73,6 +73,7 @@ mod pattern_player;
 mod pattern_registry;
 mod pause;
 mod pixels;
+mod plaits;
 mod portable_stdlib;
 mod preprocess;
 mod project_name;

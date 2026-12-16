@@ -1070,6 +1070,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                     release_ms: Some(10.0),
                     slide_semitones: None,
                     slide_ms: None,
+                    ..Default::default()
                 })
             }
         };
@@ -5779,6 +5780,49 @@ mod tests {
             .unwrap();
         assert!(verse && chorus);
         let _ = crate::pattern_registry::stop_all();
+    }
+
+    /// `synth.sfx` plays a Plaits model from a flat table, as one voice
+    /// that its id stops.
+    #[test]
+    fn synth_sfx_plays_a_model_as_one_voice() {
+        use crate::audio_engine::{Event, engine};
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        engine().install_part_renderers_for_test();
+        // Let voices other tests left finish.
+        engine().post(Event::StopAll);
+        engine().render_for_test(48_000);
+        assert!(engine().active_owners().is_empty());
+
+        let vfs = project(&[("main.lua", "")]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let id: u32 = game
+            .lua
+            .load(
+                "assert(synth.VA, 'synth.VA is defined')
+                 return synth.sfx({ model = synth.VA, harmonics = 0.2, timbre = 0.7,
+                                    morph = 0.3, freq = 220, shape = synth.ADSR })",
+            )
+            .eval()
+            .unwrap();
+        let mix = engine().render_for_test(4_800);
+        let peak = mix.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.1, "the model sounds: peak {peak}");
+        assert_eq!(engine().active_owners().len(), 1, "one voice");
+
+        game.lua.load(format!("synth.stop({id})")).exec().unwrap();
+        engine().render_for_test(4_800);
+        assert!(engine().active_owners().is_empty(), "its id stopped it");
+
+        let err = game
+            .lua
+            .load("synth.sfx({ model = 99 })")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown synth model 99"), "{err}");
     }
 
     #[test]

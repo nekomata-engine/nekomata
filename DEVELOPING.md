@@ -87,6 +87,10 @@ The accepted-licenses list lives in `about.toml`. If a new dep brings in a
 license that's not in the list, cargo-about errors; add the SPDX ID after
 eyeballing the terms, or replace the dep.
 
+Code ported into nekomata's own source from another project (the Plaits port in
+`src/plaits/`) isn't a crate, so cargo-about can't see it: its notice is written
+into the template, `about.md.hbs`, under "Ported code".
+
 ## Docs
 
 Documentation is written in Markdown. It's formatted with `deno fmt`, but it's

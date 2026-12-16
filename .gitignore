@@ -21,3 +21,8 @@ export/
 
 # Web smoke test tooling (scripts/web_smoke_test.sh).
 /tests/web-smoke/node_modules/
+
+# Plaits reference renderer build (scripts/plaits-ref, `just plaits-fixtures`).
+/scripts/plaits-ref/build/
+/scripts/plaits-ref/plaits-ref
+/scripts/plaits-ref/plaits-ref-hw

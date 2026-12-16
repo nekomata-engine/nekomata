@@ -303,9 +303,11 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: wave, freq, volume, param, shape, attack, hold, decay,
---       sustain, release, slide, slide_ms (all optional)
+-- opts: wave, model, harmonics, timbre, morph, freq, volume, param,
+--       shape, attack, hold, decay, sustain, release, slide, slide_ms
+--       (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
+synth.VA                                                         -- model
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1332,6 +1334,10 @@ right slider controls it. All `opts` fields are optional:
 
 - `wave` (integer): waveform constant, one of `synth.SINE` (default),
   `synth.SAW`, `synth.SQUARE`, `synth.NOISE`, `synth.TRIANGLE`.
+- `model` (integer): a model constant to play instead of the waveform (see
+  [Models](#models) below). Any other number is an error.
+- `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
+  each (default `0.5`). Ignored without a `model`.
 - `freq` (number): frequency in Hz (default `440`).
 - `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
 - `param` (number): `0..1` per-waveform shape control (default `0.5`). Pulse
@@ -1364,6 +1370,26 @@ of which bus it plays on):
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
+
+#### Models
+
+A **model** is a richer sound source than a waveform: a synthesis method ported
+from Mutable Instruments Plaits, shaped by three controls that each mean
+something different per model. Set `model` and the voice plays it instead of
+`wave` (`param` is then unused); pitch, the envelope, `slide`, `volume` and the
+id-based controls work as they do for a waveform.
+
+```lua
+synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
+            morph = 0.6, shape = synth.AHD, decay = 300 })
+```
+
+- `synth.VA`, virtual analog: two classic oscillators mixed. `timbre` brings in
+  a square, from a thin pulse to an even square and then hard-synced for a
+  tearing, vocal edge. `morph` shapes the other oscillator from a triangle
+  (`0`) through notched saws, then fades it out toward `1`, leaving the square.
+  `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
+  down) through a fifth, an octave and an octave and a fifth to two octaves.
 
 ### `pattern`
 

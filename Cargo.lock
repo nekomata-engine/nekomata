@@ -210,7 +210,7 @@ dependencies = [
  "bitflags 2.11.1",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -1006,15 +1006,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "itertools"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1635,7 +1626,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e1c39006ee96ffe7c83f656a5d20269366098a3feb35ad4a7c022e3784643cb"
 dependencies = [
- "itertools 0.10.5",
+ "itertools",
  "proc-macro2",
  "quote",
  "syn 1.0.109",
@@ -2022,7 +2013,7 @@ dependencies = [
 [[package]]
 name = "sola-raylib"
 version = "6.4.1"
-source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#c96f3b4a123dd03d3ba89c95402622ccaa316e4c"
+source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#14b611f6581648f3238c616f7678e1d749675745"
 dependencies = [
  "cfg-if",
  "paste",
@@ -2034,7 +2025,7 @@ dependencies = [
 [[package]]
 name = "sola-raylib-sys"
 version = "6.4.1"
-source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#c96f3b4a123dd03d3ba89c95402622ccaa316e4c"
+source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#14b611f6581648f3238c616f7678e1d749675745"
 dependencies = [
  "bindgen",
  "cc",

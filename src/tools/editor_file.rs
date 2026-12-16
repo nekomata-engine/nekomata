@@ -888,6 +888,7 @@ mod tests {
         .unwrap();
         let kind = PatchKind {
             preset: Preset::ALL[0],
+            project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(dir.path().join("patches")));
         files.pick_name("bass");

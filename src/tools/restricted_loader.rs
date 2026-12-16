@@ -2,8 +2,9 @@
 //! without running it. A file is one `return { ... }` table constructor
 //! whose values are literals (numbers, strings, booleans) or nested tables
 //! of the same; comments are allowed. Patch and pattern files ([`read`])
-//! may also use `synth.<CONST>` and `require("patches.<name>")`; animation
-//! files ([`read_plain`]) may not. Anything else (arithmetic, a local, a
+//! may also use `synth.<CONST>`, `require("patches.<name>")` and
+//! `require("words.<name>")`; animation files ([`read_plain`]) may not. A
+//! word file ([`read_word`]) returns one string. Anything else (arithmetic, a local, a
 //! loop, a call) becomes a reason string, never a crash, so an editor opens
 //! the file read-only instead of flattening what the user wrote on save.
 
@@ -18,6 +19,8 @@ pub(crate) enum Data {
     Table(Vec<(Data, Data)>),
     /// `require("patches.<name>")`: a link to a patch file, by name.
     PatchLink(String),
+    /// `require("words.<name>")`: a link to a word file, by name.
+    WordLink(String),
 }
 
 /// Deepest table nesting accepted.
@@ -44,6 +47,34 @@ enum Dialect {
 /// `require("patches.<name>")` are allowed.
 pub(crate) fn read(text: &str) -> Result<Data, String> {
     parse(text, Dialect::Synth)
+}
+
+/// Reads a word file's `text`: the one string it returns, or why it isn't
+/// plain data.
+pub(crate) fn read_word(text: &str) -> Result<String, String> {
+    let mut p = Parser {
+        toks: lex(text)?,
+        at: 0,
+        dialect: Dialect::Plain,
+    };
+    if p.tok() == &Tok::Eof {
+        return Err("it returns nothing; a word file must return a string".into());
+    }
+    if p.tok() != &Tok::Name("return".into()) {
+        return Err(p.unexpected());
+    }
+    p.bump();
+    let value = p.value(0)?;
+    if p.tok() == &Tok::Sym(';') {
+        p.bump();
+    }
+    if p.tok() != &Tok::Eof {
+        return Err(p.unexpected());
+    }
+    match value {
+        Data::Str(word) => Ok(word),
+        _ => Err("it doesn't return a string".into()),
+    }
 }
 
 /// Reads `text` as [`Data`] made of literals and tables only: no synth
@@ -195,12 +226,17 @@ impl Parser {
                 let Tok::Str(module) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                let Some(name) = module
-                    .strip_prefix("patches.")
-                    .filter(|n| super::editor_file::is_file_name(n))
+                let link = if let Some(name) = module.strip_prefix("patches.") {
+                    Some((name, Data::PatchLink as fn(String) -> Data))
+                } else {
+                    module
+                        .strip_prefix("words.")
+                        .map(|name| (name, Data::WordLink as fn(String) -> Data))
+                };
+                let Some((name, link)) = link.filter(|(n, _)| super::editor_file::is_file_name(n))
                 else {
                     return Err(format!(
-                        "it requires \"{module}\"; only require(\"patches.<name>\") is allowed"
+                        "it requires \"{module}\"; only require(\"patches.<name>\") and require(\"words.<name>\") are allowed"
                     ));
                 };
                 if paren {
@@ -209,7 +245,7 @@ impl Parser {
                         return Err(self.unexpected());
                     }
                 }
-                Data::PatchLink(name.to_string())
+                link(name.to_string())
             }
             Tok::Sym('{') => return self.table(depth + 1),
             _ => return Err(self.unexpected()),
@@ -272,16 +308,10 @@ impl Parser {
     }
 }
 
-/// A `synth.<key>` constant's value.
+/// A `synth.<key>` constant's value: any constant the game's `synth`
+/// table has ([`crate::api::synth_constants`]).
 fn synth_constant(key: &str) -> Option<Data> {
-    let waves = crate::synth::Waveform::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    let shapes = crate::modulator::ModShape::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    waves
-        .chain(shapes)
+    crate::api::synth_constants()
         .find(|(n, _)| *n == key)
         .map(|(_, v)| Data::Int(v.into()))
 }
@@ -547,6 +577,37 @@ mod tests {
     }
 
     #[test]
+    fn require_of_a_word_resolves_to_a_link() {
+        let data = read(r#"return { words = { require("words.hello"), "00ff" } }"#).unwrap();
+        assert_eq!(
+            data,
+            Data::Table(vec![(
+                Data::Str("words".into()),
+                Data::Table(vec![
+                    (Data::Int(1), Data::WordLink("hello".into())),
+                    (Data::Int(2), Data::Str("00ff".into())),
+                ])
+            )])
+        );
+    }
+
+    #[test]
+    fn a_word_file_reads_as_its_string() {
+        assert_eq!(
+            read_word("-- Word file\nreturn \"a0ff\"\n"),
+            Ok("a0ff".to_string())
+        );
+        assert_eq!(
+            read_word("return { 1 }"),
+            Err("it doesn't return a string".to_string())
+        );
+        assert_eq!(
+            read_word("return 'a' .. 'b'"),
+            Err("`..` on line 1 isn't plain data".to_string())
+        );
+    }
+
+    #[test]
     fn any_other_global_call_is_refused_with_a_reason() {
         let reason = read(r#"print("hi") return {}"#).unwrap_err();
         assert_eq!(
@@ -560,7 +621,7 @@ mod tests {
         let reason = read(r#"return require("player")"#).unwrap_err();
         assert_eq!(
             reason,
-            "it requires \"player\"; only require(\"patches.<name>\") is allowed"
+            "it requires \"player\"; only require(\"patches.<name>\") and require(\"words.<name>\") are allowed"
         );
     }
 
@@ -582,6 +643,29 @@ mod tests {
         assert!(entries.contains(&(Data::Str("wave".into()), Data::Int(2))));
         assert!(entries.contains(&(Data::Str("shape".into()), Data::Int(1))));
         assert_eq!(entries.len(), 2);
+    }
+
+    /// Every integer constant on the live `synth` table reads as its value,
+    /// so an instrument file can use any constant a game can.
+    #[test]
+    fn every_constant_of_the_synth_table_is_readable() {
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let synth: mlua::Table = lua.globals().get("synth").unwrap();
+        let mut seen = 0;
+        for pair in synth.pairs::<String, mlua::Value>() {
+            let (name, value) = pair.unwrap();
+            let mlua::Value::Integer(v) = value else {
+                continue;
+            };
+            assert_eq!(
+                read(&format!("return {{ synth.{name} }}")),
+                Ok(Data::Table(vec![(Data::Int(1), Data::Int(v))])),
+                "synth.{name}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 40, "only {seen} constants");
     }
 
     #[test]

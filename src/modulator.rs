@@ -645,6 +645,12 @@ impl ModSlots {
         slots
     }
 
+    /// The filled slots, in order.
+    #[cfg(any(desktop, test))]
+    pub fn iter(&self) -> impl Iterator<Item = &ModSpec> {
+        self.0.iter().flatten()
+    }
+
     /// Fills the next free slot; `false` (and no change) when all
     /// [`MOD_SLOTS`] are taken.
     pub fn push(&mut self, m: ModSpec) -> bool {

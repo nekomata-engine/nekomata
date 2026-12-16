@@ -116,6 +116,7 @@ impl State {
         let dir = project_dir.map(|d| d.join("patches"));
         let kind = PatchKind {
             preset: Preset::ALL[0],
+            project: project_dir.map(Path::to_path_buf),
         };
         Self {
             files: EditorFiles::new(kind, dir),
@@ -361,7 +362,7 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
-    let Some(patch) = state.doc().map(|d| *d.patch()) else {
+    let Some(patch) = state.doc().map(|d| d.patch().clone()) else {
         // A read-only patch takes no edit: an editing key says why.
         let arrows = [
             KeyboardKey::KEY_UP,
@@ -377,7 +378,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         }
         return;
     };
-    let shape = patch.shape;
+    let shape = patch.first.shape;
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
@@ -515,7 +516,7 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
         return Err("no audio device".into());
     }
     match state.files.opened() {
-        Some(Ok(doc)) => Ok(*doc.patch()),
+        Some(Ok(doc)) => Ok(doc.patch().clone()),
         Some(Err(_)) => Err("read-only patch: see the reason".into()),
         None => Err("select a patch first".into()),
     }
@@ -531,9 +532,9 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     };
     let id = audition::note_on(&PatchDoc {
         freq: pitch::midi_to_hz(midi as f32),
-        ..doc
+        ..doc.clone()
     });
-    if doc.shape == ModShape::Adsr {
+    if doc.sustains() {
         state.piano_voices.push((key, id));
     }
     None
@@ -551,7 +552,7 @@ fn play(state: &mut State) -> Option<String> {
     }
     state.auto_release = None;
     let id = audition::note_on(&doc);
-    if doc.shape == ModShape::Adsr {
+    if doc.sustains() {
         state.held_voice = Some(id);
     }
     None
@@ -673,8 +674,8 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 /// The screen, the four encoders, the bottom strip (banks, waveforms,
 /// shape), Undo and Revert, and an open text box.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
-    let patch = *doc.patch();
-    let shape = patch.shape;
+    let patch = doc.patch().clone();
+    let shape = patch.first.shape;
     let bank = state.banks.bank(shape);
     let shown = state.shown.map(|(f, _)| f);
     screen::draw(d, font, doc, bank.element(), shown);
@@ -722,12 +723,12 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
         let r = Rectangle::new(wave_x + i as f32 * 56.0, STRIP_Y, 52.0, STRIP_H);
         x = r.x + r.width;
-        let mut on = patch.wave == wave;
+        let mut on = patch.first.wave == wave;
         d.gui_toggle(r, "", &mut on);
-        if on && patch.wave != wave {
+        if on && patch.first.wave != wave {
             state.pending.push(Command::SetWave(wave));
         }
-        let ink = if patch.wave == wave {
+        let ink = if patch.first.wave == wave {
             theme::ON_ACCENT
         } else {
             theme::TEXT

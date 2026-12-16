@@ -183,6 +183,7 @@ fn kind(data: &Data) -> &'static str {
         Data::Str(_) => "string",
         Data::Table(_) => "table",
         Data::PatchLink(_) => "patch link",
+        Data::WordLink(_) => "word link",
     }
 }
 

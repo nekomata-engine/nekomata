@@ -190,7 +190,7 @@ fn wave_points(
 /// Two cycles of the wave at the patch's `param`, in `param`'s colour.
 fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
     let inset = Rectangle::new(r.x, r.y + 4.0, r.width, r.height - 8.0);
-    let points = wave_points(patch.wave, patch.param, 2.0, 160, inset);
+    let points = wave_points(patch.first.wave, patch.first.param, 2.0, 160, inset);
     d.draw_line_strip(&points, Field::Param.color());
 }
 
@@ -200,17 +200,17 @@ fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
 fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
     const SUSTAIN_MS: f32 = 250.0;
     const STEPS: usize = 24;
-    let adsr = patch.shape == ModShape::Adsr;
-    let floor = if adsr { patch.sustain } else { 0.0 };
+    let adsr = patch.first.shape == ModShape::Adsr;
+    let floor = if adsr { patch.first.sustain } else { 0.0 };
     // (field it's coloured by, duration, start level, end level)
     let mut stages = vec![
-        (Field::Attack, patch.attack, 0.0, 1.0),
-        (Field::Hold, patch.hold, 1.0, 1.0),
-        (Field::Decay, patch.decay, 1.0, floor),
+        (Field::Attack, patch.first.attack, 0.0, 1.0),
+        (Field::Hold, patch.first.hold, 1.0, 1.0),
+        (Field::Decay, patch.first.decay, 1.0, floor),
     ];
     if adsr {
         stages.push((Field::Sustain, SUSTAIN_MS, floor, floor));
-        stages.push((Field::Release, patch.release, floor, 0.0));
+        stages.push((Field::Release, patch.first.release, floor, 0.0));
     }
     let total: f32 = stages.iter().map(|s| s.1).sum::<f32>().max(1.0);
     let height = (r.height - 4.0) * patch.volume;
@@ -229,7 +229,7 @@ fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
         let points: Vec<Vector2> = (0..=STEPS)
             .map(|i| {
                 let u = i as f32 / STEPS as f32;
-                let left = if field == Field::Decay && patch.shape == ModShape::Drum {
+                let left = if field == Field::Decay && patch.first.shape == ModShape::Drum {
                     (1.0 - u) * (1.0 - u)
                 } else {
                     1.0 - u
@@ -248,10 +248,10 @@ fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
     let mid = r.y + r.height / 2.0;
     // Two octaves fill half the box.
     let per_semitone = (r.height / 2.0 - 4.0) / 24.0;
-    let total = (patch.slide_ms * 1.5).max(100.0);
+    let total = (patch.first.slide_ms * 1.5).max(100.0);
     let end = Vector2::new(
-        r.x + (patch.slide_ms / total).min(1.0) * r.width,
-        mid - patch.slide.clamp(-24.0, 24.0) * per_semitone,
+        r.x + (patch.first.slide_ms / total).min(1.0) * r.width,
+        mid - patch.first.slide.clamp(-24.0, 24.0) * per_semitone,
     );
     d.draw_line_ex(
         Vector2::new(r.x, mid),

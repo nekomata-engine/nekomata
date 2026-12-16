@@ -5,7 +5,6 @@
 //! headers.
 
 use crate::audio_engine::PatchOpts;
-use crate::modulator::ModShape;
 use crate::tools::editor_file::Fingerprint;
 use crate::tools::patch_doc;
 use std::collections::BTreeMap;
@@ -14,8 +13,8 @@ use std::path::Path;
 struct Entry {
     /// The file as last read: a change means it was written since.
     fingerprint: Fingerprint,
-    /// The patch, or why it doesn't load.
-    loaded: Result<PatchOpts, String>,
+    /// The instrument, or why it doesn't load.
+    loaded: Result<patch_doc::PatchDoc, String>,
 }
 
 #[derive(Default)]
@@ -44,8 +43,8 @@ impl PatchWatch {
                 Some(old) if old.fingerprint == fingerprint => old,
                 _ => {
                     let loaded = read(&path);
-                    if let Ok(opts) = loaded {
-                        reloaded.push((name.to_string(), opts));
+                    if let Ok(doc) = &loaded {
+                        reloaded.push((name.to_string(), doc.to_opts()));
                     }
                     Entry {
                         fingerprint,
@@ -70,22 +69,17 @@ impl PatchWatch {
             .map(String::as_str)
     }
 
-    /// Whether the patch `name` sustains (a part's shape is ADSR), so a tie
+    /// Whether the instrument `name` holds while its note does
+    /// ([`PatchDoc::sustains`](patch_doc::PatchDoc::sustains)), so a tie
     /// can hold it; `None` when it isn't loaded.
     pub fn sustains(&self, name: &str) -> Option<bool> {
-        let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
-        Some(
-            opts.parts
-                .iter()
-                .flatten()
-                .any(|p| ModShape::from_i32(p.shape.unwrap_or(0)) == ModShape::Adsr),
-        )
+        let doc = self.entries.get(name)?.loaded.as_ref().ok()?;
+        Some(doc.sustains())
     }
 }
 
-fn read(path: &Path) -> Result<PatchOpts, String> {
+fn read(path: &Path) -> Result<patch_doc::PatchDoc, String> {
     let text = std::fs::read_to_string(path).map_err(|_| "missing".to_string())?;
-    patch_doc::load(&text)
-        .map(|doc| doc.to_opts())
+    patch_doc::load_in(&text, path.parent().and_then(Path::parent))
         .map_err(|r| format!("read-only: {r}"))
 }

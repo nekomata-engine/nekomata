@@ -5869,6 +5869,83 @@ mod tests {
         assert!(err.contains("at most two parts"), "{err}");
     }
 
+    /// A pattern file links a two-part instrument file, one of whose parts
+    /// links a word file, and `pattern.compile` plays it.
+    #[test]
+    fn pattern_compile_plays_the_instrument_files_a_pattern_file_links() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let vfs = project(&[
+            ("main.lua", ""),
+            ("words/hello.lua", "return \"a7e832cccd6cdffce6378707\"\n"),
+            (
+                "patches/duo.lua",
+                "return {
+  freq = 220,
+  volume = 0.5,
+  parts = {
+    {
+      model = synth.SPEECH,
+      harmonics = 0.5,
+      timbre = 0.5,
+      morph = 0.5,
+      words = { require(\"words.hello\") },
+      amp = 1,
+      aux = 0,
+      shape = synth.AHD,
+      attack = 4,
+      hold = 0,
+      decay = 120,
+    },
+    {
+      model = synth.HI_HAT,
+      harmonics = 0.5,
+      timbre = 0.5,
+      morph = 0.5,
+      pin = 8000,
+      delay = 15,
+      amp = 0.4,
+      aux = 0,
+      mods = {
+        { lfo = synth.LFO_SINE, sync = synth.SYNC_1_8, dest = synth.CUTOFF, amount = 0.5 },
+      },
+    },
+  },
+}
+",
+            ),
+            (
+                "patterns/song.lua",
+                "return {
+  tracks = { duo = { \"C4\", \"E4\" } },
+  opts = { bpm = 120, patches = { duo = require(\"patches.duo\") } },
+}
+",
+            ),
+        ]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let handle: u64 = game
+            .lua
+            .load(
+                "local song = require('patterns.song')
+                 return pattern.compile(song.tracks, song.opts)",
+            )
+            .eval()
+            .unwrap();
+        let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(handle))
+            .expect("compiled");
+        let duo = song.tracks[0].patch;
+        assert_eq!((duo.freq_hz, duo.volume), (Some(220.0), Some(0.5)));
+        let [speech, hat] = duo.parts.map(Option::unwrap);
+        assert!(speech.words.is_some(), "the word file's word");
+        assert_eq!(
+            (hat.pin_hz, hat.delay_ms, hat.amp),
+            (Some(8000.0), Some(15.0), Some(0.4))
+        );
+        assert!(hat.mods.is_some());
+    }
+
     /// `pattern.compile` takes an instrument for each track, and a flat
     /// patch table as an instrument of one part.
     #[test]

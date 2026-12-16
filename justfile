@@ -284,6 +284,23 @@ plaits-fixtures eurorack:
     make -C scripts/plaits-ref EURORACK={{ absolute_path(eurorack) }}
     scripts/plaits-ref/plaits-ref --model 8 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a3.f32
     scripts/plaits-ref/plaits-ref --model 8 --note 45 --harmonics 0.85 --timbre 0.9 --morph 0.75 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a2_sync.f32
+    scripts/plaits-ref/plaits-ref --model 9 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/waveshaping_a3.f32
+    scripts/plaits-ref/plaits-ref --model 9 --note 45 --harmonics 0.8 --timbre 0.9 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/waveshaping_a2_folded.f32
+    scripts/plaits-ref/plaits-ref --model 10 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/fm2_a3.f32
+    scripts/plaits-ref/plaits-ref --model 10 --note 45 --harmonics 0.7 --timbre 0.8 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/fm2_a2_feedback.f32
+    scripts/plaits-ref/plaits-ref --model 11 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/formant_a3.f32
+    scripts/plaits-ref/plaits-ref --model 11 --note 45 --harmonics 0.7 --timbre 0.3 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/formant_a2.f32
+    scripts/plaits-ref/plaits-ref --model 12 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/additive_a3.f32
+    scripts/plaits-ref/plaits-ref --model 12 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/additive_a2_bumps.f32
+    scripts/plaits-ref/plaits-ref --model 13 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wavetable_a3.f32
+    scripts/plaits-ref/plaits-ref --model 13 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wavetable_a2_quantized.f32
+    scripts/plaits-ref/plaits-ref --model 14 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/chords_a3.f32
+    scripts/plaits-ref/plaits-ref --model 14 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/chords_a2_wavetable.f32
+    # Speech: nekomata's harmonics spans Plaits' lower third (naive, SAM, LPC
+    # phonemes), so each line passes a third of the REFERENCES harmonics.
+    scripts/plaits-ref/plaits-ref --model 15 --note 57 --harmonics 0.125 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a3_naive_sam.f32
+    scripts/plaits-ref/plaits-ref --model 15 --note 50 --harmonics 0.25 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_d3_sam_lpc.f32
+    scripts/plaits-ref/plaits-ref --model 15 --note 45 --harmonics 0.33333334 --timbre 0.5 --morph 0.5 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a2_lpc.f32
 
 # Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
 catmark vm="lua55":

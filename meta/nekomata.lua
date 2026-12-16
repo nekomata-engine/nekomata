@@ -472,6 +472,24 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- WAVESHAPING: a triangle bent by a waveshaper, then folded. `harmonics`
+---  picks the waveshaper's curve, `timbre` folds harder, `morph` skews the
+---  triangle toward a ramp
+---- FM2: two-operator FM, a sine bending another sine's phase. `harmonics`
+---  sets the frequency ratio (it settles on musical ones), `timbre` the
+---  depth, `morph` feedback (rougher below `0.5`, noisier above)
+---- FORMANT: short sine bursts restarted every cycle, like a vowel or a
+---  resonant filter. `timbre` sets the formant, `harmonics` a second
+---  formant's ratio, `morph` the bursts' shape
+---- ADDITIVE: 24 sine harmonics around a peak. `timbre` moves the peak up
+---  the series, `morph` narrows it, `harmonics` adds ripples
+---- WAVETABLE: a grid of single-cycle waves. `timbre` and `morph` pick a
+---  column and a row, `harmonics` a bank (its top half snaps between waves)
+---- CHORDS: a four-note chord. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the sound, from organ to strings to wavetables
+---- SPEECH: vowels. `harmonics` moves from filter formants to 8-bit SAM to
+---  LPC (which starts each note on a consonant), `morph` picks the vowel,
+---  `timbre` shifts the formants
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -482,6 +500,13 @@ function sfx.is_playing(name) end
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
 ---@field VA       integer  0
+---@field WAVESHAPING integer  1
+---@field FM2      integer  2
+---@field FORMANT  integer  3
+---@field ADDITIVE integer  4
+---@field WAVETABLE integer  5
+---@field CHORDS   integer  6
+---@field SPEECH   integer  7
 synth = {}
 
 synth.SINE = 0
@@ -493,6 +518,13 @@ synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
 synth.VA = 0
+synth.WAVESHAPING = 1
+synth.FM2 = 2
+synth.FORMANT = 3
+synth.ADDITIVE = 4
+synth.WAVETABLE = 5
+synth.CHORDS = 6
+synth.SPEECH = 7
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the

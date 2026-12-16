@@ -46,10 +46,25 @@
 //! > TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 //! > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+mod additive;
+mod chords;
 mod dsp;
+mod filter;
+mod fm2;
+mod formant;
+mod hysteresis_quantizer;
 mod oscillator;
+mod random;
+mod resources;
+mod sine;
+mod speech;
+mod string_synth_oscillator;
 mod tables;
 mod virtual_analog;
+mod waves;
+mod waveshaping;
+mod wavetable;
+mod wavetable_oscillator;
 
 #[cfg(test)]
 mod bench;
@@ -57,6 +72,7 @@ mod bench;
 mod reference_tests;
 
 pub(crate) use dsp::hz_to_note;
+use filter::Limiter;
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
 /// size changes a model's output (controls are ramped across a block), so
@@ -113,10 +129,6 @@ pub struct Controls {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BlockParams {
     /// [`trigger`] bits.
-    #[expect(
-        dead_code,
-        reason = "no ported model reads it yet; the percussive models (#243) do"
-    )]
     pub trigger: u8,
     pub controls: Controls,
 }
@@ -183,7 +195,8 @@ impl WorkAllocator {
 /// One Plaits model ported: its state, built when a note starts, and its
 /// block renderer. Plaits' `Engine`.
 pub(crate) trait ModelDsp {
-    /// Gain on the main output, from Plaits' engine registry.
+    /// Gain on the main output, from Plaits' engine registry. A negative
+    /// gain runs the output through a limiter driven by its size instead.
     const OUT_GAIN: f32;
     /// Gain on the aux output.
     const AUX_GAIN: f32;
@@ -259,13 +272,16 @@ macro_rules! models {
                 }
             }
 
-            /// Renders one block, scaled by the model's output gains.
+            /// Renders one block after the model's output gains: a
+            /// positive gain scales, a negative one drives `limiters`, as
+            /// Plaits' voice does for its loudest models.
             fn render(
                 &mut self,
                 params: &BlockParams,
                 out: &mut [f32],
                 aux: &mut [f32],
                 work: &mut WorkBuffer,
+                limiters: &mut [Limiter; 2],
             ) {
                 let (out_gain, aux_gain) = match self {
                     ModelState::Silent => {
@@ -278,10 +294,9 @@ macro_rules! models {
                         (<$dsp>::OUT_GAIN, <$dsp>::AUX_GAIN)
                     })*
                 };
-                for (o, a) in out.iter_mut().zip(aux.iter_mut()) {
-                    *o = dsp::flush_denormal(*o * out_gain);
-                    *a = dsp::flush_denormal(*a * aux_gain);
-                }
+                let [out_limiter, aux_limiter] = limiters;
+                apply_gain(out, out_gain, out_limiter);
+                apply_gain(aux, aux_gain, aux_limiter);
             }
         }
     };
@@ -289,6 +304,29 @@ macro_rules! models {
 
 models! {
     Va = 0, "VA", virtual_analog::VirtualAnalog;
+    Waveshaping = 1, "WAVESHAPING", waveshaping::Waveshaping;
+    Fm2 = 2, "FM2", fm2::Fm2;
+    Formant = 3, "FORMANT", formant::Formant;
+    Additive = 4, "ADDITIVE", additive::Additive;
+    Wavetable = 5, "WAVETABLE", wavetable::Wavetable;
+    Chords = 6, "CHORDS", chords::Chords;
+    Speech = 7, "SPEECH", speech::Speech;
+}
+
+/// Scales `channel` by `gain`, or limits it when `gain` is negative, and
+/// flushes what is too small to hear to zero.
+#[inline]
+fn apply_gain(channel: &mut [f32], gain: f32, limiter: &mut Limiter) {
+    if gain < 0.0 {
+        limiter.process(-gain, channel);
+        for s in channel.iter_mut() {
+            *s = dsp::flush_denormal(*s);
+        }
+    } else {
+        for s in channel.iter_mut() {
+            *s = dsp::flush_denormal(*s * gain);
+        }
+    }
 }
 
 /// Plays one part's model: renders it a block ahead and hands the samples
@@ -305,6 +343,8 @@ pub struct PartRenderer {
     /// Whether the last block went out with the gate held, to send the
     /// rising edge once.
     gate_was_high: bool,
+    /// The main and aux outputs' limiters, for models with a negative gain.
+    limiters: [Limiter; 2],
     work: WorkBuffer,
 }
 
@@ -317,6 +357,7 @@ impl PartRenderer {
             aux: [0.0; BLOCK_SIZE],
             pos: BLOCK_SIZE,
             gate_was_high: false,
+            limiters: [Limiter::new(), Limiter::new()],
             work: WorkBuffer::new(),
         }
     }
@@ -326,6 +367,7 @@ impl PartRenderer {
         self.model = ModelState::start(model, &mut WorkAllocator::new());
         self.pos = BLOCK_SIZE;
         self.gate_was_high = false;
+        self.limiters = [Limiter::new(), Limiter::new()];
     }
 
     /// `model`'s output gains (main, aux), which every sample carries.
@@ -350,8 +392,13 @@ impl PartRenderer {
                 trigger,
                 controls: controls(),
             };
-            self.model
-                .render(&params, &mut self.out, &mut self.aux, &mut self.work);
+            self.model.render(
+                &params,
+                &mut self.out,
+                &mut self.aux,
+                &mut self.work,
+                &mut self.limiters,
+            );
             self.pos = 0;
         }
         let i = self.pos;

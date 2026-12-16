@@ -15,7 +15,7 @@ use super::dsp::{
 };
 use super::filter::{Approximation, DcBlocker, Svf};
 use super::random::Random;
-use super::tables::LUT_SVF_SHIFT;
+use super::resources::LUT_SVF_SHIFT;
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer, WorkSlice, trigger};
 
 const NUM_STRINGS: usize = 3;
@@ -91,7 +91,6 @@ impl KarplusString {
                 work,
             );
         }
-        self.iir_damping_filter.flush_denormals();
         self.dc_blocker.flush_denormals();
     }
 
@@ -285,7 +284,6 @@ impl StringVoice {
         for e in excitation.iter_mut() {
             *e = self.excitation_filter.low_pass(*e);
         }
-        self.excitation_filter.flush_denormals();
         for (a, e) in aux.iter_mut().zip(excitation.iter()) {
             *a += *e;
         }

@@ -12,7 +12,7 @@ use super::cosine_oscillator::CosineOscillator;
 use super::dsp::{flush_denormal, interpolate, min, note_to_frequency, semitones_to_ratio};
 use super::filter::{Approximation, tan};
 use super::random::Random;
-use super::tables::LUT_STIFFNESS;
+use super::resources::LUT_STIFFNESS;
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer, trigger};
 
 const MAX_NUM_MODES: usize = 24;

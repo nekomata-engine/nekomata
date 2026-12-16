@@ -416,13 +416,16 @@ details, no specs.
   (`synth.set_freq`, a click-free jump, not a **glide**) and volume
   (`synth.set_volume`, ramped over ~5 ms so it doesn't click, ADR 0018)
   only; the envelope and waveform stay baked from note-on.
-- **Modulator** — a time-varying control applied to a voice, evaluated
-  per sample in the callback. Realized as an **envelope** per target: an
-  amplitude envelope scales gain (multiplicative), a pitch envelope (a
-  ramp-and-hold) scales a semitone **slide** depth (additive). The
-  patch's **slide** bends a note away from its own pitch; it never
-  moves between notes (that is a **glide**). Meant to
-  extend to further targets (shape, filter) and contours (LFO) later.
+- **Modulator** — one of a voice's four slots (a **part**'s, once parts
+  land, ADR 0021), evaluated per sample in the callback: an **envelope**
+  aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
+  amount. Level modulators scale the gain (multiplicative), the others
+  add an offset. A patch's envelope and **slide** are two modulators: the
+  envelope aimed at the level, the slide (a ramp that then holds) at the
+  pitch. The slide bends a note away from its own pitch; it never moves
+  between notes (that is a **glide**). **LFOs** and the filter and aux
+  destinations join later.
+  _Avoid_: mod slot, modulation source.
 - **Envelope shape** — the named contour of a modulator: **AHD**
   (attack–hold–decay, self-terminating one-shot), **ADSR**
   (attack–decay–sustain–release, sustains while held), **DRUM** (a

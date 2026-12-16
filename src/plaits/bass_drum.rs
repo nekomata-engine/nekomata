@@ -175,7 +175,6 @@ impl AnalogBassDrum {
         self.retrig_pulse = flush_denormal(self.retrig_pulse);
         self.lp_out = flush_denormal(self.lp_out);
         self.tone_lp = flush_denormal(self.tone_lp);
-        self.resonator.flush_denormals();
     }
 }
 
@@ -241,7 +240,6 @@ impl SyntheticBassDrumClick {
     fn flush_denormals(&mut self) {
         self.lp = flush_denormal(self.lp);
         self.hp = flush_denormal(self.hp);
-        self.filter.flush_denormals();
     }
 }
 

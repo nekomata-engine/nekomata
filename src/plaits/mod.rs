@@ -47,6 +47,8 @@
 //! > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 mod bass_drum;
+mod chiptune;
+mod chord_bank;
 mod cosine_oscillator;
 mod delay_line;
 mod diffuser;
@@ -57,13 +59,19 @@ mod hi_hat;
 mod modal;
 mod oscillator;
 mod particle;
+mod phase_distortion;
 mod random;
+mod resources;
 mod sine_oscillator;
 mod snare_drum;
 mod string;
+mod string_machine;
+mod string_synth_oscillator;
 mod swarm;
 mod tables;
 mod virtual_analog;
+mod virtual_analog_vcf;
+mod wave_terrain;
 
 #[cfg(test)]
 mod bench;
@@ -324,6 +332,8 @@ fn apply_gain(gain: f32, limiter: &mut Limiter, samples: &mut [f32]) {
     }
 }
 
+// Numbers follow Plaits: its original 16 models first (0-15, VA first),
+// then the 2023 ones (16-21, 6-op FM at 18).
 models! {
     Va = 0, "VA", virtual_analog::VirtualAnalog;
     Swarm = 8, "SWARM", swarm::Swarm;
@@ -334,6 +344,11 @@ models! {
     BassDrum = 13, "BASS_DRUM", bass_drum::BassDrum;
     Snare = 14, "SNARE", snare_drum::SnareDrum;
     HiHat = 15, "HI_HAT", hi_hat::HiHatModel;
+    VaVcf = 16, "VA_VCF", virtual_analog_vcf::VirtualAnalogVcf;
+    PhaseDistortion = 17, "PHASE_DISTORTION", phase_distortion::PhaseDistortion;
+    WaveTerrain = 19, "WAVE_TERRAIN", wave_terrain::WaveTerrain;
+    StringMachine = 20, "STRING_MACHINE", string_machine::StringMachine;
+    Chiptune = 21, "CHIPTUNE", chiptune::Chiptune;
 }
 
 /// Plays one part's model: renders it a block ahead and hands the samples

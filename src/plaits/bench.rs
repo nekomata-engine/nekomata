@@ -40,7 +40,7 @@ fn bench_plaits_models() {
     };
     println!("Plaits models, one part, cost per second of audio (% of one core):");
     println!(
-        "{:<14} {:>12} {:>16}",
+        "{:<16} {:>12} {:>16}",
         "model", "sounding", "decay to silence"
     );
     for &model in Model::ALL {
@@ -52,7 +52,7 @@ fn bench_plaits_models() {
         part.next_sample(true, || controls);
         let decay = time_ms(&mut part, &controls, false) / SECONDS as f64;
         println!(
-            "{:<14} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
+            "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
             model.lua_name(),
             sounding,
             decay,

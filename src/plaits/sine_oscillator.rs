@@ -1,25 +1,36 @@
-//! Sines from Plaits' table, and the two sine oscillators built on it.
+//! Plaits' sine lookups, its table-lookup sine oscillator, and its
+//! recursive ("magic circle") oscillator.
 //!
-//! Ported from `plaits/dsp/oscillator/sine_oscillator.h`. Copyright 2016
-//! Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].
+//! Ported from `plaits/dsp/oscillator/sine_oscillator.h` and
+//! `stmlib/dsp/rsqrt.h`. Copyright 2016 Emilie Gillet. MIT licence; see the
+//! notice in [`crate::plaits`].
 
-use super::dsp::{ParameterInterpolator, fast_rsqrt_carmack, interpolate, interpolate_wrap};
-use super::tables::LUT_SINE;
+use super::dsp::{ParameterInterpolator, interpolate, interpolate_wrap};
+use super::resources::LUT_SINE;
 
-/// Table steps per cycle.
+/// Steps per cycle in [`LUT_SINE`].
 const SINE_LUT_SIZE: f32 = 512.0;
 
-/// `sin(2π phase)` for any `phase >= 0`, which wraps: Plaits' `Sine`.
+/// `sin(2 pi phase)` from the table; `phase` wraps. Safe for `phase >= 0`.
 #[inline]
 pub(super) fn sine(phase: f32) -> f32 {
     interpolate_wrap(&LUT_SINE, phase, SINE_LUT_SIZE)
 }
 
-/// `sin(2π phase)` for `phase` in `0.0..1.25`, without wrapping: Plaits'
+/// `sin(2 pi phase)` for `phase` in `0.0..1.25`, without wrapping: Plaits'
 /// `SineNoWrap`.
 #[inline]
 pub(super) fn sine_no_wrap(phase: f32) -> f32 {
     interpolate(&LUT_SINE, phase, SINE_LUT_SIZE)
+}
+
+/// stmlib's `fast_rsqrt_carmack`: `1 / sqrt(x)` to about 0.2 %.
+#[inline]
+fn fast_rsqrt_carmack(x: f32) -> f32 {
+    let i = 0x5f37_59df_u32.wrapping_sub(x.to_bits() >> 1);
+    let y = f32::from_bits(i);
+    let x2 = x * 0.5;
+    y * (1.5 - (x2 * y * y))
 }
 
 /// A table-lookup sine oscillator (Plaits' `SineOscillator`).
@@ -61,9 +72,8 @@ impl SineOscillator {
     }
 }
 
-/// A sine from a rotating vector, no table: cheap, slightly detuned at high
-/// pitches (Plaits' `FastSineOscillator`).
-#[derive(Debug, Clone, Copy)]
+/// A sine and cosine pair from a two-multiply recursion rather than a
+/// table: Plaits' `FastSineOscillator`.
 pub(super) struct FastSineOscillator {
     x: f32,
     y: f32,
@@ -81,24 +91,28 @@ impl FastSineOscillator {
         }
     }
 
-    /// `2 sin(π f)` from a polynomial, without a call to `sin`.
+    /// `2 sin(pi f)`, approximated by a corrected cubic.
     #[inline]
     fn fast_2_sin(f: f32) -> f32 {
         let f_pi = f * std::f32::consts::PI;
         f_pi * (2.0 - (2.0 * 0.96 / 6.0) * f_pi * f_pi)
     }
 
-    /// Adds a block at `frequency`, ramping to `amplitude`, into `out`.
-    pub(super) fn render_add(&mut self, frequency: f32, amplitude: f32, out: &mut [f32]) {
+    /// The block's ramps and the starting state, renormalised: the set-up
+    /// both render modes share.
+    fn start_block(
+        &self,
+        frequency: f32,
+        amplitude: f32,
+        size: usize,
+    ) -> (ParameterInterpolator, ParameterInterpolator, f32, f32) {
         let (frequency, amplitude) = if frequency >= 0.25 {
             (0.25, 0.0)
         } else {
             (frequency, amplitude * (1.0 - frequency * 4.0))
         };
-        let size = out.len();
-        let mut epsilon =
-            ParameterInterpolator::new(self.epsilon, Self::fast_2_sin(frequency), size);
-        let mut am = ParameterInterpolator::new(self.amplitude, amplitude, size);
+        let epsilon = ParameterInterpolator::new(self.epsilon, Self::fast_2_sin(frequency), size);
+        let am = ParameterInterpolator::new(self.amplitude, amplitude, size);
         let mut x = self.x;
         let mut y = self.y;
         let norm = x * x + y * y;
@@ -107,15 +121,54 @@ impl FastSineOscillator {
             x *= scale;
             y *= scale;
         }
+        (epsilon, am, x, y)
+    }
+
+    fn end_block(
+        &mut self,
+        epsilon: &ParameterInterpolator,
+        am: &ParameterInterpolator,
+        x: f32,
+        y: f32,
+    ) {
+        self.x = x;
+        self.y = y;
+        self.epsilon = epsilon.value();
+        self.amplitude = am.value();
+    }
+
+    /// Renders `x.len()` samples of the cosine into `x` and the sine into
+    /// `y`, at `frequency` (cycles per sample) and `amplitude`.
+    pub(super) fn render_quadrature(
+        &mut self,
+        frequency: f32,
+        amplitude: f32,
+        x_out: &mut [f32],
+        y_out: &mut [f32],
+    ) {
+        let (mut epsilon, mut am, mut x, mut y) =
+            self.start_block(frequency, amplitude, x_out.len());
+        for (xo, yo) in x_out.iter_mut().zip(y_out.iter_mut()) {
+            let e = epsilon.next();
+            x += e * y;
+            y -= e * x;
+            let amplitude = am.next();
+            *xo = x * amplitude;
+            *yo = y * amplitude;
+        }
+        self.end_block(&epsilon, &am, x, y);
+    }
+
+    /// Adds `out.len()` samples of the cosine at `frequency`, ramping to
+    /// `amplitude`, into `out`.
+    pub(super) fn render_add(&mut self, frequency: f32, amplitude: f32, out: &mut [f32]) {
+        let (mut epsilon, mut am, mut x, mut y) = self.start_block(frequency, amplitude, out.len());
         for o in out.iter_mut() {
             let e = epsilon.next();
             x += e * y;
             y -= e * x;
             *o += am.next() * x;
         }
-        self.x = x;
-        self.y = y;
-        self.epsilon = epsilon.value();
-        self.amplitude = am.value();
+        self.end_block(&epsilon, &am, x, y);
     }
 }

@@ -67,7 +67,6 @@ impl Particle {
             *o += self.filter.band_pass(self.pre_gain * s);
             u = random.get_float();
         }
-        self.filter.flush_denormals();
     }
 }
 
@@ -136,7 +135,6 @@ impl ModelDsp for ParticleNoise {
         for o in out.iter_mut() {
             *o = self.post_filter.low_pass(*o);
         }
-        self.post_filter.flush_denormals();
         self.diffuser.process(
             0.8 * diffusion * diffusion,
             0.5 * diffusion + 0.25,

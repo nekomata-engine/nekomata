@@ -27,7 +27,9 @@
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use crate::modulator::{Envelope, ModShape};
+use crate::modulator::{
+    EnvSpec, Envelope, MOD_SLOTS, ModDest, ModShape, ModSlots, ModSpec, Modulators,
+};
 use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{Controls, DEFAULT_ACCENT, Model, ModelSettings, PartRenderer, hz_to_note};
@@ -59,30 +61,6 @@ const RING_MASK: usize = RING_CAP - 1;
 const VOLUME_RAMP_MS: f32 = 5.0;
 const VOLUME_RAMP_SAMPLES: u32 = (VOLUME_RAMP_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
-/// Envelope parameters (attack, hold, decay, sustain, release).
-#[derive(Debug, Clone, Copy)]
-pub struct EnvSpec {
-    pub attack_ms: f32,
-    pub hold_ms: f32,
-    pub decay_ms: f32,
-    pub sustain: f32,
-    pub release_ms: f32,
-}
-
-impl EnvSpec {
-    /// Default AHD shape: attack 4ms, hold 0ms, decay 120ms (percussive blip),
-    /// sustain 1.0, release 30ms.
-    pub fn default_ahd() -> Self {
-        Self {
-            attack_ms: 4.0,
-            hold_ms: 0.0,
-            decay_ms: 120.0,
-            sustain: 1.0,
-            release_ms: 30.0,
-        }
-    }
-}
-
 /// Synth options from the Lua API, each field optional; resolved into a Patch.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PatchOpts {
@@ -104,6 +82,10 @@ pub struct PatchOpts {
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
+    /// Modulator slots set as a list (the `mods` key). They replace the
+    /// envelope and slide the flat fields describe, so the reader refuses
+    /// both at once.
+    pub mods: Option<ModSlots>,
 }
 
 impl PatchOpts {
@@ -138,6 +120,7 @@ impl PatchOpts {
             release_ms: opts.get::<Option<f32>>("release")?,
             slide_semitones: opts.get::<Option<f32>>("slide")?,
             slide_ms: opts.get::<Option<f32>>("slide_ms")?,
+            mods: read_mods(opts)?,
         })
     }
 
@@ -145,24 +128,16 @@ impl PatchOpts {
     /// unspecified fields use engine defaults; shape defaults to 0 (AHD);
     /// a model's controls default to 0.5; out-of-range values are clamped.
     pub fn resolve(self, id: u32, bus: Bus) -> Patch {
-        let env_defaults = EnvSpec::default_ahd();
-        let env = EnvSpec {
-            attack_ms: self.attack_ms.unwrap_or(env_defaults.attack_ms),
-            hold_ms: self.hold_ms.unwrap_or(env_defaults.hold_ms),
-            decay_ms: self.decay_ms.unwrap_or(env_defaults.decay_ms),
-            sustain: self.sustain.unwrap_or(env_defaults.sustain),
-            release_ms: self.release_ms.unwrap_or(env_defaults.release_ms),
-        };
-
-        let slide_semitones = self.slide_semitones.unwrap_or(0.0);
-        let decay_ms_resolved = env.decay_ms;
-        let slide_ms = self.slide_ms.unwrap_or(decay_ms_resolved);
+        let (shape, env) = self.envelope();
+        let slide_ms = self.slide_ms.unwrap_or(env.decay_ms);
+        let mods = self.mods.unwrap_or_else(|| {
+            ModSlots::flat(shape, env, self.slide_semitones.unwrap_or(0.0), slide_ms)
+        });
 
         let wave_resolved = self.wave.unwrap_or(0);
         let freq_hz_resolved = self.freq_hz.unwrap_or(440.0);
         let volume_resolved = self.volume.unwrap_or(1.0);
         let param_resolved = self.param.unwrap_or(0.5);
-        let shape_resolved = ModShape::from_i32(self.shape.unwrap_or(0));
 
         Patch {
             id,
@@ -175,9 +150,7 @@ impl PatchOpts {
             ),
             freq_hz: freq_hz_resolved,
             volume: volume_resolved,
-            shape: shape_resolved,
-            env,
-            slide_semitones,
+            mods,
             slide_ms,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
@@ -193,6 +166,93 @@ impl PatchOpts {
             bus,
         }
     }
+
+    /// The flat fields' envelope: its shape (AHD unless set) and times,
+    /// each defaulting as [`EnvSpec::default_ahd`] has it.
+    pub fn envelope(&self) -> (ModShape, EnvSpec) {
+        let d = EnvSpec::default_ahd();
+        let env = EnvSpec {
+            attack_ms: self.attack_ms.unwrap_or(d.attack_ms),
+            hold_ms: self.hold_ms.unwrap_or(d.hold_ms),
+            decay_ms: self.decay_ms.unwrap_or(d.decay_ms),
+            sustain: self.sustain.unwrap_or(d.sustain),
+            release_ms: self.release_ms.unwrap_or(d.release_ms),
+        };
+        (ModShape::from_i32(self.shape.unwrap_or(0)), env)
+    }
+}
+
+/// The flat keys describing the envelope and slide a `mods` list replaces.
+const FLAT_ENVELOPE_KEYS: [&str; 7] = [
+    "shape", "attack", "hold", "decay", "sustain", "release", "slide",
+];
+
+/// Reads an options table's `mods` list: up to [`MOD_SLOTS`] tables, each
+/// `{ shape, dest, amount, attack, hold, decay, sustain, release }`. A
+/// missing field takes its default: an AHD shape aimed at the level,
+/// amount 1, and [`EnvSpec::default_ahd`]'s times. `None` without the key.
+fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
+    let err = |msg: String| Err(mlua::Error::runtime(msg));
+    let list = match opts.get::<mlua::Value>("mods")? {
+        mlua::Value::Nil => return Ok(None),
+        mlua::Value::Table(t) => t,
+        v => {
+            return err(format!(
+                "mods must be a list of tables, got a {}",
+                v.type_name()
+            ));
+        }
+    };
+    for key in FLAT_ENVELOPE_KEYS {
+        if !opts.get::<mlua::Value>(key)?.is_nil() {
+            return err(format!(
+                "`{key}` sets the envelope `mods` replaces: put it in a modulator"
+            ));
+        }
+    }
+    let count = list.raw_len();
+    if count > MOD_SLOTS {
+        return err(format!(
+            "a part has at most {MOD_SLOTS} modulators, got {count}"
+        ));
+    }
+    let mut slots = ModSlots::default();
+    for (i, m) in list.sequence_values::<mlua::Table>().enumerate() {
+        let m = m?;
+        let n = i + 1;
+        let shape = match m.get::<Option<i32>>("shape")? {
+            None => ModShape::Ahd,
+            Some(v) => match ModShape::from_lua_value(v) {
+                Some(s) => s,
+                None => return err(format!("modulator {n}: unknown shape {v}")),
+            },
+        };
+        let dest = match m.get::<Option<i32>>("dest")? {
+            None => ModDest::Level,
+            Some(v) => match ModDest::from_lua_value(v) {
+                Some(d) => d,
+                None => {
+                    return err(format!(
+                        "modulator {n}: unknown dest {v}: use synth.LEVEL, synth.PITCH, ..."
+                    ));
+                }
+            },
+        };
+        let d = EnvSpec::default_ahd();
+        let ms = |key, default| -> mlua::Result<f32> {
+            Ok(m.get::<Option<f32>>(key)?.unwrap_or(default))
+        };
+        let env = EnvSpec {
+            attack_ms: ms("attack", d.attack_ms)?,
+            hold_ms: ms("hold", d.hold_ms)?,
+            decay_ms: ms("decay", d.decay_ms)?,
+            sustain: ms("sustain", d.sustain)?,
+            release_ms: ms("release", d.release_ms)?,
+        };
+        let amount = m.get::<Option<f32>>("amount")?.unwrap_or(1.0);
+        slots.push(ModSpec::envelope(shape, env, dest, amount));
+    }
+    Ok(Some(slots))
 }
 
 /// A model control as a patch sets it: `0.5` when unset, clamped to
@@ -211,14 +271,13 @@ pub struct Patch {
     pub spec: SynthSpec,
     /// Base frequency in Hz; the slide bends around it, set-param retargets it.
     pub freq_hz: f32,
-    /// Amplitude `0.0..=1.0`, applied on top of the envelope.
+    /// Amplitude `0.0..=1.0`, applied on top of the modulators' level.
     pub volume: f32,
-    pub shape: ModShape,
-    pub env: EnvSpec,
-    /// Pitch bend in semitones, reached over `slide_ms` from note-on then held
-    /// (+up/-down, 0 = none). Evaluated per-sample. The arcade jump/coin knob.
-    pub slide_semitones: f32,
-    /// Slide window in ms; defaults to decay_ms if not specified.
+    /// The modulator slots: the level envelope, the pitch slide and any
+    /// other contour the patch aims at its parameters.
+    pub mods: ModSlots,
+    /// The patch's slide window in ms (the flat `slide_ms`, defaulting to
+    /// the decay): how long a pattern's step slide glides (ADR 0016).
     pub slide_ms: f32,
     /// Glide start, in semitones from `freq_hz`: the voice starts this far
     /// away and ramps to its own pitch over `glide_ms` (a pattern's step
@@ -234,6 +293,10 @@ pub struct Patch {
 }
 
 /// An event from the game thread to the audio thread.
+// A note-on is the big one (its modulator slots); boxing it would allocate
+// per note, and the ring must stay allocation-free, so every slot is sized
+// for it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
     /// Start (or retrigger) the voice identified by `Patch::id`.
@@ -306,16 +369,12 @@ struct Voice {
     /// Whether the slot's renderer still has to start `model`: set by a
     /// note-on, cleared by the first sample.
     model_pending: bool,
-    /// Amplitude envelope; drives the voice's gain and its lifetime.
-    amp: Envelope,
-    /// Pitch envelope: a ramp-and-hold whose `0..1` output scales
-    /// `slide_semitones` into a per-sample bend. `0` depth means no bend.
-    pitch: Envelope,
-    /// Base (un-slid) frequency; the slide bends around it, set-param retargets.
+    /// The modulator slots; their level drives the voice's gain and its
+    /// lifetime, their pitch offset bends it.
+    mods: Modulators,
+    /// Base (un-bent) frequency; modulators bend around it, set-param
+    /// retargets it.
     freq_hz: f32,
-    /// Pitch slide depth in semitones (see [`Patch::slide_semitones`]); `0`
-    /// when the patch requested no slide.
-    slide_semitones: f32,
     /// Glide contour: a ramp-and-hold whose `0..1` output fades
     /// `glide_from_semitones` out to zero.
     glide: Envelope,
@@ -346,10 +405,8 @@ impl Voice {
             osc: LoopOsc::silent(),
             model: None,
             model_pending: false,
-            amp: Envelope::silent(),
-            pitch: Envelope::silent(),
+            mods: Modulators::silent(),
             freq_hz: 0.0,
-            slide_semitones: 0.0,
             glide: Envelope::silent(),
             glide_from_semitones: 0.0,
             volume: 0.0,
@@ -363,12 +420,8 @@ impl Voice {
     }
 
     /// Builds a live voice from a note-on patch. `pattern` is the engine's claim
-    /// counter, for the oldest-voice steal tie-break. Owns the ms→samples
-    /// slide conversion and the volume clamp.
+    /// counter, for the oldest-voice steal tie-break. Owns the volume clamp.
     fn from_patch(p: &Patch, seq: u64) -> Self {
-        // The slide is off unless both a window and a depth were requested;
-        // zero the depth so `next_sample` skips the bend entirely.
-        let has_slide = p.slide_ms > 0.0 && p.slide_semitones != 0.0;
         Self {
             active: true,
             id: p.id,
@@ -376,17 +429,8 @@ impl Voice {
             osc: LoopOsc::new(&p.spec),
             model: p.model,
             model_pending: p.model.is_some(),
-            amp: Envelope::new(
-                p.shape,
-                p.env.attack_ms,
-                p.env.hold_ms,
-                p.env.decay_ms,
-                p.env.sustain,
-                p.env.release_ms,
-            ),
-            pitch: Envelope::ramp_hold(p.slide_ms),
+            mods: Modulators::new(&p.mods),
             freq_hz: p.freq_hz,
-            slide_semitones: if has_slide { p.slide_semitones } else { 0.0 },
             glide: Envelope::ramp_hold(p.glide_ms),
             glide_from_semitones: if p.glide_ms > 0.0 {
                 p.glide_from_semitones
@@ -409,14 +453,11 @@ impl Voice {
     /// finishes, so the mixer never touches voice internals. Audio-thread
     /// only.
     fn next_sample(&mut self, part: Option<&mut PartRenderer>) -> f32 {
-        let g = self.amp.tick(self.gate);
-        // Pitch envelope (ticked ungated: the bend holds through note-off)
-        // ramps `0..1`; scaled by depth it's the live semitone offset. Linear
-        // in semitones = exponential in Hz = a steady glide.
-        let mut semis = 0.0;
-        if self.slide_semitones != 0.0 {
-            semis += self.slide_semitones * self.pitch.tick(true);
-        }
+        let mods = self.mods.tick(self.gate);
+        let g = mods.level;
+        // The bend in semitones: linear in semitones = exponential in Hz =
+        // a steady glide.
+        let mut semis = mods.offset(ModDest::Pitch);
         if self.glide_from_semitones != 0.0 {
             semis += self.glide_from_semitones * (1.0 - self.glide.tick(true));
         }
@@ -436,11 +477,12 @@ impl Voice {
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
                 let freq_hz = self.freq_hz;
+                let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
                 part.next_sample(self.gate, || Controls {
                     note: hz_to_note(freq_hz) + semis,
-                    harmonics: m.harmonics,
-                    timbre: m.timbre,
-                    morph: m.morph,
+                    harmonics: moved(m.harmonics, ModDest::Harmonics),
+                    timbre: moved(m.timbre, ModDest::Timbre),
+                    morph: moved(m.morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 })
                 .0
@@ -456,7 +498,7 @@ impl Voice {
                 self.volume + self.volume_step
             };
         }
-        if self.amp.is_done() {
+        if self.mods.is_done() {
             self.active = false;
         }
         s
@@ -502,11 +544,11 @@ impl Voice {
         self.gate = false;
     }
 
-    /// Steal priority: the current envelope gain (quietest voice is stolen
-    /// first). Volume is excluded so a held-but-turned-down voice isn't
-    /// preferentially evicted.
+    /// Steal priority: the modulators' current level (quietest voice is
+    /// stolen first). Volume is excluded so a held-but-turned-down voice
+    /// isn't preferentially evicted.
     fn steal_score(&self) -> f32 {
-        self.amp.current_gain()
+        self.mods.level()
     }
 }
 
@@ -1113,6 +1155,11 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
 mod tests {
     use super::*;
 
+    /// Slots holding just a level envelope at full amount.
+    fn level(shape: ModShape, env: EnvSpec) -> ModSlots {
+        ModSlots::flat(shape, env, 0.0, 0.0)
+    }
+
     fn patch(id: u32, vol: f32) -> Patch {
         Patch {
             id,
@@ -1120,15 +1167,16 @@ mod tests {
             spec: SynthSpec::new(2, 440, 0, 0.5), // square; duration unused by the mixer
             freq_hz: 440.0,
             volume: vol,
-            shape: ModShape::Adsr,
-            env: EnvSpec {
-                attack_ms: 1.0,
-                hold_ms: 0.0,
-                decay_ms: 1.0,
-                sustain: 0.8,
-                release_ms: 5.0,
-            },
-            slide_semitones: 0.0,
+            mods: level(
+                ModShape::Adsr,
+                EnvSpec {
+                    attack_ms: 1.0,
+                    hold_ms: 0.0,
+                    decay_ms: 1.0,
+                    sustain: 0.8,
+                    release_ms: 5.0,
+                },
+            ),
             slide_ms: 0.0,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
@@ -1383,6 +1431,82 @@ mod tests {
         assert_eq!(PatchOpts::default().resolve(1, Bus::Sfx).model, None);
     }
 
+    /// What `synth.sfx` reads from this Lua table, or its error message.
+    fn read(lua_table: &str) -> Result<PatchOpts, String> {
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let tbl: mlua::Table = lua.load(lua_table).eval().unwrap();
+        PatchOpts::from_lua_table(&tbl).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn patch_opts_reads_modulator_slots_from_a_mods_list() {
+        let opts = read(
+            "return { mods = {
+               { shape = synth.ADSR, dest = synth.PITCH, amount = 12,
+                 attack = 5, hold = 1, decay = 50, sustain = 0.5, release = 20 },
+               { dest = synth.TIMBRE, amount = -0.25 },
+               {},
+             }, slide_ms = 30 }",
+        )
+        .unwrap();
+        let p = opts.resolve(1, Bus::Sfx);
+        let mut want = ModSlots::default();
+        want.push(ModSpec::envelope(
+            ModShape::Adsr,
+            EnvSpec {
+                attack_ms: 5.0,
+                hold_ms: 1.0,
+                decay_ms: 50.0,
+                sustain: 0.5,
+                release_ms: 20.0,
+            },
+            ModDest::Pitch,
+            12.0,
+        ));
+        // Missing fields: the default AHD envelope, at the level, amount 1.
+        let ahd = EnvSpec::default_ahd();
+        want.push(ModSpec::envelope(
+            ModShape::Ahd,
+            ahd,
+            ModDest::Timbre,
+            -0.25,
+        ));
+        want.push(ModSpec::envelope(ModShape::Ahd, ahd, ModDest::Level, 1.0));
+        assert_eq!(p.mods, want);
+        assert_eq!(p.slide_ms, 30.0, "slide_ms still times a step slide");
+    }
+
+    #[test]
+    fn a_mods_list_that_cannot_be_played_is_an_error_naming_the_problem() {
+        for (table, says) in [
+            (
+                "return { mods = { {}, {}, {}, {}, {} } }",
+                "at most 4 modulators, got 5",
+            ),
+            (
+                "return { attack = 3, mods = { {} } }",
+                "`attack` sets the envelope `mods` replaces",
+            ),
+            (
+                "return { slide = 3, mods = { {} } }",
+                "`slide` sets the envelope `mods` replaces",
+            ),
+            (
+                "return { mods = { { dest = 42 } } }",
+                "modulator 1: unknown dest 42",
+            ),
+            (
+                "return { mods = { {}, { shape = 9 } } }",
+                "modulator 2: unknown shape 9",
+            ),
+            ("return { mods = 3 }", "mods"),
+        ] {
+            let err = read(table).unwrap_err();
+            assert!(err.contains(says), "{table}: {err}");
+        }
+    }
+
     #[test]
     fn patch_opts_rejects_an_unknown_model() {
         let lua = mlua::Lua::new();
@@ -1414,13 +1538,20 @@ mod tests {
         assert_eq!(p.bus, Bus::Sfx);
         assert_eq!(p.freq_hz, 440.0);
         assert_eq!(p.volume, 1.0);
-        assert_eq!(p.shape, ModShape::Ahd);
-        assert_eq!(p.env.attack_ms, 4.0);
-        assert_eq!(p.env.hold_ms, 0.0);
-        assert_eq!(p.env.decay_ms, 120.0);
-        assert_eq!(p.env.sustain, 1.0);
-        assert_eq!(p.env.release_ms, 30.0);
-        assert_eq!(p.slide_semitones, 0.0);
+        assert_eq!(
+            p.mods,
+            level(
+                ModShape::Ahd,
+                EnvSpec {
+                    attack_ms: 4.0,
+                    hold_ms: 0.0,
+                    decay_ms: 120.0,
+                    sustain: 1.0,
+                    release_ms: 30.0,
+                }
+            ),
+            "the default envelope, aimed at the level, and no slide"
+        );
         assert_eq!(p.slide_ms, 120.0); // defaults to decay_ms
     }
 
@@ -1444,12 +1575,14 @@ mod tests {
         let p = opts.resolve(2, Bus::Music);
 
         assert_eq!(p.bus, Bus::Music); // bus propagates from the entry point
-        assert_eq!(p.env.attack_ms, 10.0);
-        assert_eq!(p.env.hold_ms, 5.0);
-        assert_eq!(p.env.decay_ms, 200.0);
-        assert_eq!(p.env.sustain, 0.6);
-        assert_eq!(p.env.release_ms, 50.0);
-        assert_eq!(p.slide_semitones, 12.0);
+        let env = EnvSpec {
+            attack_ms: 10.0,
+            hold_ms: 5.0,
+            decay_ms: 200.0,
+            sustain: 0.6,
+            release_ms: 50.0,
+        };
+        assert_eq!(p.mods, ModSlots::flat(ModShape::Adsr, env, 12.0, 150.0));
         assert_eq!(p.slide_ms, 150.0);
     }
 
@@ -1472,7 +1605,11 @@ mod tests {
         };
         let p = opts.resolve(3, Bus::Sfx);
 
-        assert_eq!(p.env.decay_ms, 250.0);
+        let env = EnvSpec {
+            decay_ms: 250.0,
+            ..EnvSpec::default_ahd()
+        };
+        assert_eq!(p.mods, ModSlots::flat(ModShape::Ahd, env, 5.0, 250.0));
         assert_eq!(p.slide_ms, 250.0); // should default to decay
     }
 
@@ -1696,15 +1833,16 @@ mod tests {
                 spec: SynthSpec::new(0, *f as i32, 0, 0.5),
                 freq_hz: *f,
                 volume: 0.5,
-                shape: ModShape::Adsr,
-                env: EnvSpec {
-                    attack_ms: 8.0,
-                    hold_ms: 0.0,
-                    decay_ms: 140.0,
-                    sustain: 0.8,
-                    release_ms: 120.0,
-                },
-                slide_semitones: 0.0,
+                mods: level(
+                    ModShape::Adsr,
+                    EnvSpec {
+                        attack_ms: 8.0,
+                        hold_ms: 0.0,
+                        decay_ms: 140.0,
+                        sustain: 0.8,
+                        release_ms: 120.0,
+                    },
+                ),
                 slide_ms: 0.0,
                 glide_from_semitones: 0.0,
                 glide_ms: 0.0,
@@ -1734,15 +1872,16 @@ mod tests {
             spec: SynthSpec::new(0, 220, 0, 0.5),
             freq_hz: 220.0,
             volume: 0.3,
-            shape: ModShape::Adsr,
-            env: EnvSpec {
-                attack_ms: 1.0,
-                hold_ms: 0.0,
-                decay_ms: 1.0,
-                sustain: 1.0,
-                release_ms: 5.0,
-            },
-            slide_semitones: 0.0,
+            mods: level(
+                ModShape::Adsr,
+                EnvSpec {
+                    attack_ms: 1.0,
+                    hold_ms: 0.0,
+                    decay_ms: 1.0,
+                    sustain: 1.0,
+                    release_ms: 5.0,
+                },
+            ),
             slide_ms: 0.0,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
@@ -1773,15 +1912,18 @@ mod tests {
             spec: SynthSpec::new(0, 220, 0, 0.5), // sine
             freq_hz: 220.0,
             volume: 1.0,
-            shape: ModShape::Adsr,
-            env: EnvSpec {
-                attack_ms: 0.0,
-                hold_ms: 0.0,
-                decay_ms: 0.0,
-                sustain: 1.0,
-                release_ms: 5.0,
-            },
-            slide_semitones: 24.0, // +2 octaves -> ~4x frequency
+            mods: ModSlots::flat(
+                ModShape::Adsr,
+                EnvSpec {
+                    attack_ms: 0.0,
+                    hold_ms: 0.0,
+                    decay_ms: 0.0,
+                    sustain: 1.0,
+                    release_ms: 5.0,
+                },
+                24.0, // +2 octaves -> ~4x frequency
+                100.0,
+            ),
             slide_ms: 100.0,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
@@ -1899,6 +2041,23 @@ mod tests {
         );
     }
 
+    /// A full-sustain ADSR envelope with this attack and a 5 ms release.
+    fn held(attack_ms: f32) -> EnvSpec {
+        EnvSpec {
+            attack_ms,
+            hold_ms: 0.0,
+            decay_ms: 0.0,
+            sustain: 1.0,
+            release_ms: 5.0,
+        }
+    }
+
+    /// `p` with a flat patch's slide of `semitones` over `ms` added.
+    fn slid(mut p: Patch, semitones: f32, ms: f32) -> Patch {
+        p.mods = ModSlots::flat(ModShape::Adsr, held(0.0), semitones, ms);
+        p
+    }
+
     /// A sustaining sine at `freq_hz` with no bend and no glide.
     fn sine(id: u32, freq_hz: f32, attack_ms: f32) -> Patch {
         Patch {
@@ -1907,15 +2066,7 @@ mod tests {
             spec: SynthSpec::new(0, freq_hz.round() as i32, 0, 0.5),
             freq_hz,
             volume: 1.0,
-            shape: ModShape::Adsr,
-            env: EnvSpec {
-                attack_ms,
-                hold_ms: 0.0,
-                decay_ms: 0.0,
-                sustain: 1.0,
-                release_ms: 5.0,
-            },
-            slide_semitones: 0.0,
+            mods: level(ModShape::Adsr, held(attack_ms)),
             slide_ms: 0.0,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
@@ -1971,11 +2122,9 @@ mod tests {
         // Glide up from -12 while the bend goes down to -12 over the same
         // window: the two offsets cancel into a steady 220 Hz.
         let e = fresh();
-        let mut p = sine(1, 440.0, 0.0);
+        let mut p = slid(sine(1, 440.0, 0.0), -12.0, 100.0);
         p.glide_from_semitones = -12.0;
         p.glide_ms = 100.0;
-        p.slide_semitones = -12.0;
-        p.slide_ms = 100.0;
         e.post(Event::NoteOn(p));
         let mono = render_ms(&e, 200);
         assert_near(pitch_hz(&mono[..frames(50)]), 220.0, "first 50 ms");
@@ -2093,10 +2242,7 @@ mod tests {
     #[test]
     fn a_model_patch_slides_its_pitch() {
         let e = fresh();
-        let mut p = va(1, 440.0);
-        p.slide_semitones = -12.0;
-        p.slide_ms = 50.0;
-        e.post(Event::NoteOn(p));
+        e.post(Event::NoteOn(slid(va(1, 440.0), -12.0, 50.0)));
         let mono = render_ms(&e, 200);
         assert_near(pitch_hz(&mono[frames(100)..]), 220.0, "after the slide");
     }
@@ -2106,9 +2252,10 @@ mod tests {
         fn is_copy<T: Copy>() {}
         is_copy::<Event>();
         // The ring holds RING_CAP of them; a note-on growing large would
-        // grow the engine with it.
+        // grow the engine with it. Four modulator slots take about 128
+        // bytes of it, so the ring is about 50 KB.
         assert!(
-            size_of::<Event>() <= 128,
+            size_of::<Event>() <= 224,
             "Event is {} bytes",
             size_of::<Event>()
         );
@@ -2146,8 +2293,13 @@ mod tests {
     fn a_model_voice_decaying_to_silence_renders_no_subnormal_samples() {
         let e = fresh();
         let mut p = va(1, 220.0);
-        p.shape = ModShape::Ahd;
-        p.env.decay_ms = 2000.0;
+        p.mods = level(
+            ModShape::Ahd,
+            EnvSpec {
+                decay_ms: 2000.0,
+                ..held(0.0)
+            },
+        );
         e.post(Event::NoteOn(p));
         let mono = render_ms(&e, 2500);
         assert!(peak(&mono) > 0.3);
@@ -2190,6 +2342,325 @@ mod tests {
                     "{model:?} note {id} rings out while held: {tail} after {hit}"
                 );
                 assert!(e.active_owners().contains(&0), "{model:?} still held");
+            }
+        }
+    }
+
+    /// How a flat patch sounded before modulator slots: one amplitude
+    /// envelope, ticked with the gate, and a pitch slide that ramps over
+    /// `slide_ms` and then holds, note-off or not. Renders `n` samples
+    /// through the soft-clip, dropping the gate at sample `off`.
+    fn flat_patch_reference(opts: PatchOpts, n: usize, off: usize) -> Vec<f32> {
+        let env = EnvSpec::default_ahd();
+        let attack = opts.attack_ms.unwrap_or(env.attack_ms);
+        let hold = opts.hold_ms.unwrap_or(env.hold_ms);
+        let decay = opts.decay_ms.unwrap_or(env.decay_ms);
+        let sustain = opts.sustain.unwrap_or(env.sustain);
+        let release = opts.release_ms.unwrap_or(env.release_ms);
+        let shape = ModShape::from_i32(opts.shape.unwrap_or(0));
+        let freq = opts.freq_hz.unwrap_or(440.0);
+        let volume = opts.volume.unwrap_or(1.0).clamp(0.0, 1.0);
+        let slide_ms = opts.slide_ms.unwrap_or(decay);
+        let slide = opts.slide_semitones.unwrap_or(0.0);
+        let slide = if slide_ms > 0.0 { slide } else { 0.0 };
+        let mut amp = Envelope::new(shape, attack, hold, decay, sustain, release);
+        let mut pitch = Envelope::ramp_hold(slide_ms);
+        let mut osc = LoopOsc::new(&SynthSpec::new(
+            opts.wave.unwrap_or(0),
+            freq.round() as i32,
+            0,
+            opts.param.unwrap_or(0.5),
+        ));
+        let mut part = PartRenderer::new();
+        let model = opts.model.and_then(Model::from_i32);
+        if let Some(m) = model {
+            part.start(m);
+        }
+        let mut out = Vec::with_capacity(n);
+        let mut done = false;
+        for i in 0..n {
+            if done {
+                out.push(0.0);
+                continue;
+            }
+            let gate = i < off;
+            let g = amp.tick(gate);
+            let mut semis = 0.0;
+            if slide != 0.0 {
+                semis += slide * pitch.tick(true);
+            }
+            let raw = match model {
+                None => osc.next_sample(if semis != 0.0 {
+                    freq * 2.0f32.powf(semis / 12.0)
+                } else {
+                    freq
+                }),
+                Some(_) => {
+                    part.next_sample(gate, || Controls {
+                        note: hz_to_note(freq) + semis,
+                        harmonics: control(opts.harmonics),
+                        timbre: control(opts.timbre),
+                        morph: control(opts.morph),
+                        accent: DEFAULT_ACCENT,
+                    })
+                    .0
+                }
+            };
+            out.push((raw * g * volume).tanh());
+            done = amp.is_done();
+        }
+        out
+    }
+
+    /// An AHD envelope that jumps to full, holds `hold_ms`, then drops.
+    fn step(hold_ms: f32) -> EnvSpec {
+        EnvSpec {
+            attack_ms: 0.0,
+            hold_ms,
+            decay_ms: 0.0,
+            sustain: 0.0,
+            release_ms: 0.0,
+        }
+    }
+
+    /// `p` with these modulators added after its own.
+    fn with_mods(mut p: Patch, mods: &[ModSpec]) -> Patch {
+        for m in mods {
+            assert!(p.mods.push(*m), "a free slot");
+        }
+        p
+    }
+
+    #[test]
+    fn an_envelope_aimed_at_the_pitch_moves_it_by_its_amount() {
+        for (semitones, want) in [(12.0, 440.0), (7.0, 329.6), (-12.0, 110.0)] {
+            let e = fresh();
+            let bend = ModSpec::envelope(ModShape::Ahd, step(100.0), ModDest::Pitch, semitones);
+            e.post(Event::NoteOn(with_mods(sine(1, 220.0, 0.0), &[bend])));
+            let mono = render_ms(&e, 200);
+            assert_near(
+                pitch_hz(&mono[..frames(100)]),
+                want,
+                "while the envelope holds",
+            );
+            assert_near(pitch_hz(&mono[frames(110)..]), 220.0, "once it drops");
+        }
+    }
+
+    #[test]
+    fn four_modulators_run_at_once_on_one_part() {
+        let e = fresh();
+        // The sine's own level envelope, two pitch envelopes ending at 100
+        // and 200 ms, and a half-amount level envelope ending at 300 ms.
+        let p = with_mods(
+            sine(1, 220.0, 0.0),
+            &[
+                ModSpec::envelope(ModShape::Ahd, step(100.0), ModDest::Pitch, 12.0),
+                ModSpec::envelope(ModShape::Ahd, step(200.0), ModDest::Pitch, 7.0),
+                ModSpec::envelope(ModShape::Ahd, step(300.0), ModDest::Level, 0.5),
+            ],
+        );
+        let mut full = p.mods;
+        let fifth = ModSpec::envelope(ModShape::Ahd, step(1.0), ModDest::Morph, 1.0);
+        assert!(!full.push(fifth), "a part has four slots");
+        e.post(Event::NoteOn(p));
+        let mono = render_ms(&e, 400);
+        let ms = |a: usize, b: usize| &mono[frames(a)..frames(b)];
+        assert_near(
+            pitch_hz(ms(0, 100)),
+            220.0 * 2f32.powf(19.0 / 12.0),
+            "both bends",
+        );
+        assert_near(pitch_hz(ms(100, 200)), 329.6, "the longer bend");
+        assert_near(pitch_hz(ms(200, 400)), 220.0, "no bend");
+        let (full, half) = (peak(ms(200, 300)), peak(ms(310, 400)));
+        assert!((full - 0.76).abs() < 0.02, "full level (tanh of 1): {full}");
+        assert!(
+            (half - 0.46).abs() < 0.02,
+            "half level (tanh of 0.5): {half}"
+        );
+    }
+
+    #[test]
+    fn an_adsr_modulator_holds_while_the_note_is_held_and_releases_on_note_off() {
+        let e = fresh();
+        let mut p = sine(1, 220.0, 0.0);
+        // A slow level release, so the voice still sounds after note-off.
+        p.mods = level(
+            ModShape::Adsr,
+            EnvSpec {
+                release_ms: 300.0,
+                ..held(0.0)
+            },
+        );
+        let bend = ModSpec::envelope(ModShape::Adsr, held(0.0), ModDest::Pitch, 12.0);
+        let up = ModSpec::envelope(ModShape::Ahd, step(1000.0), ModDest::Morph, 1.0);
+        e.post(Event::NoteOn(with_mods(p, &[bend, up])));
+        let mono = render_ms(&e, 300);
+        assert_near(pitch_hz(&mono[frames(100)..]), 440.0, "held: bent up");
+        e.post(Event::NoteOff { id: 1 });
+        let mono = render_ms(&e, 100);
+        assert_near(pitch_hz(&mono[frames(10)..]), 220.0, "released: back down");
+        assert!(peak(&mono[frames(50)..]) > 0.2, "the level still releasing");
+    }
+
+    #[test]
+    fn an_ahd_modulator_aimed_away_from_the_level_runs_its_course_past_note_off() {
+        let e = fresh();
+        let mut p = sine(1, 220.0, 0.0);
+        p.mods = level(
+            ModShape::Adsr,
+            EnvSpec {
+                release_ms: 300.0,
+                ..held(0.0)
+            },
+        );
+        let bend = ModSpec::envelope(ModShape::Ahd, step(1000.0), ModDest::Pitch, 12.0);
+        e.post(Event::NoteOn(with_mods(p, &[bend])));
+        render_ms(&e, 50);
+        e.post(Event::NoteOff { id: 1 });
+        let mono = render_ms(&e, 100);
+        assert_near(pitch_hz(&mono[frames(10)..]), 440.0, "still bent up");
+    }
+
+    #[test]
+    fn an_envelope_aimed_at_a_model_control_moves_it_by_its_amount() {
+        // A plain triangle: the VA's timbre at 0. An envelope lifting the
+        // timbre changes the sound; one with no amount leaves it alone.
+        let render = |mods: &[ModSpec]| {
+            let e = fresh();
+            e.post(Event::NoteOn(with_mods(va(1, 220.0), mods)));
+            render_ms(&e, 100)
+        };
+        let plain = render(&[]);
+        for dest in [ModDest::Harmonics, ModDest::Timbre, ModDest::Morph] {
+            let none = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, 0.0);
+            assert_eq!(render(&[none]), plain, "{dest:?} at amount 0");
+            let lift = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, 0.8);
+            let moved = render(&[lift]);
+            let diff = moved
+                .iter()
+                .zip(&plain)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(diff > 0.05, "{dest:?} at amount 0.8 changed it by {diff}");
+        }
+    }
+
+    #[test]
+    fn a_level_envelope_scales_the_level_by_its_amount() {
+        // Half amount, sustaining at 0: the level settles at one half.
+        let e = fresh();
+        let mut p = sine(1, 220.0, 0.0);
+        p.mods = ModSlots::default();
+        p.mods.push(ModSpec::envelope(
+            ModShape::Adsr,
+            EnvSpec {
+                sustain: 0.0,
+                decay_ms: 10.0,
+                ..held(0.0)
+            },
+            ModDest::Level,
+            0.5,
+        ));
+        e.post(Event::NoteOn(p));
+        let level = peak(&render_ms(&e, 100)[frames(50)..]);
+        assert!(
+            (level - 0.46).abs() < 0.02,
+            "half level (tanh of 0.5): {level}"
+        );
+        // No level envelope at full amount ends it: note-off fades it out.
+        e.post(Event::NoteOff { id: 1 });
+        render_ms(&e, 10);
+        assert!(e.active_owners().is_empty(), "note-off ended the voice");
+    }
+
+    #[test]
+    fn an_attack_of_a_few_ms_starts_without_a_click() {
+        // A square jumps straight to full: the onset is a step. Over a
+        // 3 ms attack its first samples stay near silence and rise.
+        let onset = |attack_ms: f32| {
+            let e = fresh();
+            let mut p = patch(1, 1.0);
+            p.mods = level(ModShape::Adsr, held(attack_ms));
+            e.post(Event::NoteOn(p));
+            let mono = render_ms(&e, 10);
+            peak(&mono[..frames(1) / 10])
+        };
+        assert!(onset(0.0) > 0.5, "no attack clicks: {}", onset(0.0));
+        assert!(onset(3.0) < 0.05, "3 ms attack: {}", onset(3.0));
+    }
+
+    #[test]
+    fn mixing_with_four_modulators_a_voice_neither_allocates_nor_frees() {
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let four = |id| {
+            with_mods(
+                va(id, 110.0 * id as f32),
+                &[
+                    ModSpec::envelope(ModShape::Drum, step(30.0), ModDest::Pitch, -5.0),
+                    ModSpec::envelope(ModShape::Adsr, held(20.0), ModDest::Timbre, 0.5),
+                    ModSpec::envelope(ModShape::Ahd, step(40.0), ModDest::Level, 0.3),
+                ],
+            )
+        };
+        let before = alloc_counter::heap_calls();
+        for id in 1..=MAX_VOICES as u32 + 2 {
+            e.post(Event::NoteOn(four(id)));
+        }
+        unsafe { e.render(&mut buf, 4096) };
+        e.post(Event::NoteOff { id: 4 });
+        unsafe { e.render(&mut buf, 4096) };
+        e.post(Event::StopAll);
+        unsafe { e.render(&mut buf, 4096) };
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+    }
+
+    #[test]
+    fn a_flat_patch_envelope_and_slide_play_as_they_did_before_modulator_slots() {
+        let flat = |shape: i32, wave: i32, model: Option<i32>, slide: f32| PatchOpts {
+            wave: Some(wave),
+            freq_hz: Some(330.0),
+            volume: Some(0.7),
+            shape: Some(shape),
+            attack_ms: Some(3.0),
+            hold_ms: Some(5.0),
+            decay_ms: Some(80.0),
+            sustain: Some(0.6),
+            release_ms: Some(40.0),
+            slide_semitones: Some(slide),
+            slide_ms: Some(60.0),
+            model,
+            timbre: Some(0.3),
+            ..Default::default()
+        };
+        let cases = [
+            ("AHD square sliding up", flat(0, 2, None, 7.0)),
+            ("ADSR saw sliding down", flat(1, 1, None, -12.0)),
+            ("DRUM noise", flat(2, 3, None, 0.0)),
+            ("ADSR VA sliding up", flat(1, 0, Some(0), 5.0)),
+            ("defaults", PatchOpts::default()),
+        ];
+        let n = frames(300);
+        // Note-off lands mid-slide, while the ADSR sustains.
+        let off = frames(40);
+        for (what, opts) in cases {
+            let e = fresh();
+            e.post(Event::NoteOn(opts.resolve(1, Bus::Sfx)));
+            let mut mono = render_ms(&e, 40);
+            e.post(Event::NoteOff { id: 1 });
+            mono.extend(render_ms(&e, 260));
+            let want = flat_patch_reference(opts, n, off);
+            assert!(
+                want.iter().any(|s| *s != 0.0),
+                "{what}: reference is silent"
+            );
+            for (i, (got, want)) in mono.iter().zip(&want).enumerate() {
+                assert_eq!(got, want, "{what}: sample {i} differs");
             }
         }
     }

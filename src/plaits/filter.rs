@@ -1,33 +1,22 @@
-//! stmlib's filters: the two-pole state-variable filter most models shape
-//! their noise and resonances with, a one-pole, and a DC blocker. Each
-//! filters one sample at a time; a model loops over its block.
+//! stmlib's filters the models use: the state-variable filters, a
+//! one-pole, a DC blocker, and the tangent approximations that tune them.
+//! Each filters one sample at a time; a model loops over its block.
 //!
 //! The filters keep the C++ operation order so the port matches Plaits'
-//! recordings. A model calls [`Svf::flush_denormals`] (and the like) once
-//! per block on filters whose input can fall silent, so a decaying state
-//! never sinks into the slow subnormal range.
+//! recordings. [`Svf`] and [`NaiveSvf`] flush their state to zero once it
+//! is too small to hear; a model calls [`OnePole::flush_denormals`] and
+//! [`DcBlocker::flush_denormals`] once per block, so a decaying state never
+//! sinks into the slow subnormal range.
 //!
 //! Ported from `stmlib/dsp/filter.h`. Copyright 2014 Emilie Gillet. MIT
 //! licence; see the notice in [`crate::plaits`].
 
+use std::f64::consts::PI;
+
 use super::dsp::flush_denormal;
 
-/// `c * π^n`, computed in `f64` as the C++ does when it multiplies a float
-/// literal by stmlib's `M_PI_POW_*` macros, then rounded to `f32`.
-const fn times_pi_pow(c: f32, n: u32) -> f32 {
-    let mut x = c as f64;
-    let mut i = 0;
-    while i < n {
-        x *= std::f64::consts::PI;
-        i += 1;
-    }
-    x as f32
-}
-
-const PI_F: f32 = std::f32::consts::PI;
-
-/// How a cutoff becomes a filter coefficient: stmlib's approximations of
-/// `tan(π f)`, cheapest first.
+/// How a filter turns a cutoff into its coefficient: stmlib's
+/// `FrequencyApproximation`, cheaper polynomials in place of `tan`.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Approximation {
     /// Good below about 8 kHz.
@@ -38,44 +27,61 @@ pub(super) enum Approximation {
     Accurate,
 }
 
-/// `tan(π f)` as `approximation` computes it (`OnePole::tan`).
+// stmlib writes these as `0.326f * M_PI_POW_3` with unparenthesised macros,
+// so the float literal is widened and multiplied by pi left to right in
+// double, then stored as float.
+const fn times_pi(x: f32, powers: u32) -> f32 {
+    let mut v = x as f64;
+    let mut i = 0;
+    while i < powers {
+        v *= PI;
+        i += 1;
+    }
+    v as f32
+}
+
+const PI_F: f32 = PI as f32;
+const DIRTY_A: f32 = times_pi(3.736e-01, 3);
+const FAST_A: f32 = times_pi(3.260e-01, 3);
+const FAST_B: f32 = times_pi(1.823e-01, 5);
 // stmlib's digits, kept so each parses to the same f32 the C++ does.
 #[allow(clippy::excessive_precision)]
+const ACCURATE: [f32; 5] = [
+    times_pi(3.333314036e-01, 3),
+    times_pi(1.333923995e-01, 5),
+    times_pi(5.33740603e-02, 7),
+    times_pi(2.900525e-03, 9),
+    times_pi(9.5168091e-03, 11),
+];
+
+/// `tan(pi * f)`, approximated: a filter coefficient for cutoff `f` in
+/// cycles per sample.
 #[inline]
 pub(super) fn tan(approximation: Approximation, f: f32) -> f32 {
     match approximation {
-        Approximation::Dirty => {
-            const A: f32 = times_pi_pow(3.736e-01, 3);
-            f * (PI_F + A * f * f)
-        }
+        Approximation::Dirty => f * (PI_F + DIRTY_A * f * f),
         Approximation::Fast => {
-            const A: f32 = times_pi_pow(3.260e-01, 3);
-            const B: f32 = times_pi_pow(1.823e-01, 5);
             let f2 = f * f;
-            f * (PI_F + f2 * (A + B * f2))
+            f * (PI_F + f2 * (FAST_A + FAST_B * f2))
         }
         Approximation::Accurate => {
-            const A: f32 = times_pi_pow(3.333314036e-01, 3);
-            const B: f32 = times_pi_pow(1.333923995e-01, 5);
-            const C: f32 = times_pi_pow(5.33740603e-02, 7);
-            const D: f32 = times_pi_pow(2.900525e-03, 9);
-            const E: f32 = times_pi_pow(9.5168091e-03, 11);
+            let [a, b, c, d, e] = ACCURATE;
             let f2 = f * f;
-            f * (PI_F + f2 * (A + f2 * (B + f2 * (C + f2 * (D + f2 * E)))))
+            f * (PI_F + f2 * (a + f2 * (b + f2 * (c + f2 * (d + f2 * e)))))
         }
     }
 }
 
-/// The three outputs of one [`Svf`] step.
+/// The outputs of one [`Svf`] step.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SvfOut {
+pub(super) struct SvfOutputs {
     pub lp: f32,
     pub bp: f32,
     pub hp: f32,
 }
 
-/// A two-pole state-variable filter (stmlib's `Svf`), low-, band- and
-/// high-pass at once.
+/// A two-pole state-variable filter with low-, band- and high-pass outputs.
+/// stmlib's `Svf`.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Svf {
     g: f32,
@@ -99,7 +105,7 @@ impl Svf {
         svf
     }
 
-    /// Sets the cutoff `f` (cycles per sample) and the resonance.
+    /// Sets the cutoff `f` (cycles per sample) and the resonance `q`.
     #[inline]
     pub(super) fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
         self.g = tan(approximation, f);
@@ -109,13 +115,13 @@ impl Svf {
 
     /// Filters one sample.
     #[inline]
-    pub(super) fn process(&mut self, input: f32) -> SvfOut {
+    pub(super) fn process(&mut self, input: f32) -> SvfOutputs {
         let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
         let bp = self.g * hp + self.state_1;
-        self.state_1 = self.g * hp + bp;
+        self.state_1 = flush_denormal(self.g * hp + bp);
         let lp = self.g * bp + self.state_2;
-        self.state_2 = self.g * bp + lp;
-        SvfOut { lp, bp, hp }
+        self.state_2 = flush_denormal(self.g * bp + lp);
+        SvfOutputs { lp, bp, hp }
     }
 
     #[inline]
@@ -141,13 +147,50 @@ impl Svf {
         let hp_gain = super::dsp::min(-mode * 2.0 + 1.0, 0.0);
         let bp_gain = 1.0 - 2.0 * (mode - 0.5).abs();
         let lp_gain = super::dsp::max(1.0 - mode * 2.0, 0.0);
-        let SvfOut { lp, bp, hp } = self.process(input);
+        let SvfOutputs { lp, bp, hp } = self.process(input);
         hp_gain * hp + bp_gain * bp + lp_gain * lp
     }
+}
 
-    pub(super) fn flush_denormals(&mut self) {
-        self.state_1 = flush_denormal(self.state_1);
-        self.state_2 = flush_denormal(self.state_2);
+/// The Chamberlin state-variable filter, cheaper than [`Svf`] and fine at
+/// low cutoffs. stmlib's `NaiveSvf`.
+pub(super) struct NaiveSvf {
+    f: f32,
+    damp: f32,
+    lp: f32,
+    bp: f32,
+}
+
+impl NaiveSvf {
+    pub(super) fn new() -> Self {
+        let mut svf = Self {
+            f: 0.0,
+            damp: 0.0,
+            lp: 0.0,
+            bp: 0.0,
+        };
+        svf.set_f_q(0.01, 100.0);
+        svf
+    }
+
+    /// Sets the cutoff `f` (cycles per sample, held below 0.158) and the
+    /// resonance; stmlib's approximate (non-`EXACT`) tuning.
+    #[inline]
+    pub(super) fn set_f_q(&mut self, f: f32, resonance: f32) {
+        let f = if f < 0.158 { f } else { 0.158 };
+        self.f = 2.0 * PI_F * f;
+        self.damp = 1.0 / resonance;
+    }
+
+    /// Filters one sample; returns the low-pass output.
+    #[inline]
+    pub(super) fn low_pass(&mut self, input: f32) -> f32 {
+        let bp_normalized = self.bp * self.damp;
+        let notch = input - bp_normalized;
+        self.lp = flush_denormal(self.lp + self.f * self.bp);
+        let hp = notch - self.lp;
+        self.bp = flush_denormal(self.bp + self.f * hp);
+        self.lp
     }
 }
 

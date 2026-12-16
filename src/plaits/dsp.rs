@@ -60,6 +60,43 @@ pub(super) fn flush_denormal(x: f32) -> f32 {
     if x.abs() < DENORMAL_THRESHOLD { 0.0 } else { x }
 }
 
+/// stmlib's `SoftLimit`: a cheap saturating curve, linear near zero and
+/// reaching ±1 at ±3.
+#[inline]
+pub(super) fn soft_limit(x: f32) -> f32 {
+    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+}
+
+/// stmlib's `SoftClip`: [`soft_limit`] clamped to ±1 beyond ±3.
+#[inline]
+pub(super) fn soft_clip(x: f32) -> f32 {
+    if x < -3.0 {
+        -1.0
+    } else if x > 3.0 {
+        1.0
+    } else {
+        soft_limit(x)
+    }
+}
+
+/// stmlib's `Interpolate`: `table` read at `index * size`, linearly
+/// interpolated. `index` must keep the read inside the table.
+#[inline]
+pub(super) fn interpolate(table: &[f32], index: f32, size: f32) -> f32 {
+    let (integral, fractional) = integral_fractional(index * size);
+    let a = table[integral as usize];
+    let b = table[integral as usize + 1];
+    a + (b - a) * fractional
+}
+
+/// stmlib's `InterpolateWrap`: [`interpolate`] with `index` wrapped into
+/// `0.0..1.0` first. Safe for `index >= 0`.
+#[inline]
+pub(super) fn interpolate_wrap(table: &[f32], index: f32, size: f32) -> f32 {
+    let index = index - (index as i32) as f32;
+    interpolate(table, index, size)
+}
+
 /// The frequency ratio of an interval in semitones, from stmlib's tables.
 /// Exact to the tables in `-128.0..128.0`; outside it the index clamps.
 #[inline]
@@ -86,52 +123,6 @@ pub(crate) fn hz_to_note(freq_hz: f32) -> f32 {
 
 /// Plaits' sample rate (`kSampleRate`) as its time constants use it.
 pub(super) const SAMPLE_RATE_HZ: f32 = SAMPLE_RATE as f32;
-
-/// `table` read at `index * size` with linear interpolation: stmlib's
-/// `Interpolate`. The caller keeps the index inside the table.
-#[inline]
-pub(super) fn interpolate(table: &[f32], index: f32, size: f32) -> f32 {
-    let (integral, fractional) = integral_fractional(index * size);
-    let a = table[integral as usize];
-    let b = table[integral as usize + 1];
-    a + (b - a) * fractional
-}
-
-/// [`interpolate`] with the index wrapped into `0.0..1.0` first: stmlib's
-/// `InterpolateWrap`, for periodic tables.
-#[inline]
-pub(super) fn interpolate_wrap(table: &[f32], index: f32, size: f32) -> f32 {
-    let index = index - index as i32 as f32;
-    interpolate(table, index, size)
-}
-
-/// A gentle saturating curve, about linear near zero: stmlib's `SoftLimit`.
-#[inline]
-pub(super) fn soft_limit(x: f32) -> f32 {
-    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
-}
-
-/// [`soft_limit`] clipped to `-1.0..=1.0` beyond `±3`: stmlib's `SoftClip`.
-#[inline]
-pub(super) fn soft_clip(x: f32) -> f32 {
-    if x < -3.0 {
-        -1.0
-    } else if x > 3.0 {
-        1.0
-    } else {
-        soft_limit(x)
-    }
-}
-
-/// An approximate `1 / sqrt(x)` (one Newton step), as stmlib's
-/// `fast_rsqrt_carmack` computes it.
-#[inline]
-pub(super) fn fast_rsqrt_carmack(x: f32) -> f32 {
-    let i = 0x5f37_59df - (x.to_bits() >> 1);
-    let y = f32::from_bits(i);
-    let x2 = x * 0.5;
-    y * (1.5 - (x2 * y * y))
-}
 
 /// Keeps a loud model's output in range by following its peak: stmlib's
 /// `Limiter`, which Plaits runs on the models it registers with a negative
@@ -220,6 +211,53 @@ impl ParameterInterpolator {
     #[inline]
     pub(super) fn value(&self) -> f32 {
         self.value
+    }
+}
+
+/// Snaps a `0.0..=1.0` control to one of a few steps, with hysteresis so a
+/// control resting on a boundary doesn't flicker between two. stmlib's
+/// `HysteresisQuantizer2`.
+pub(super) struct HysteresisQuantizer {
+    num_steps: i32,
+    hysteresis: f32,
+    scale: f32,
+    offset: f32,
+    quantized_value: i32,
+}
+
+impl HysteresisQuantizer {
+    /// `symmetric` puts the first and last steps' centres at the ends of
+    /// the range rather than half a step in.
+    pub(super) fn new(num_steps: i32, hysteresis: f32, symmetric: bool) -> Self {
+        Self {
+            num_steps,
+            hysteresis,
+            scale: if symmetric { num_steps - 1 } else { num_steps } as f32,
+            offset: if symmetric { 0.0 } else { -0.5 },
+            quantized_value: 0,
+        }
+    }
+
+    /// The step `value` falls on, `0..num_steps`.
+    #[inline]
+    pub(super) fn process(&mut self, value: f32) -> i32 {
+        let mut value = value * self.scale;
+        value += self.offset;
+        let hysteresis_sign = if value > self.quantized_value as f32 {
+            -1.0
+        } else {
+            1.0
+        };
+        let q =
+            ((value + hysteresis_sign * self.hysteresis + 0.5) as i32).clamp(0, self.num_steps - 1);
+        self.quantized_value = q;
+        q
+    }
+
+    /// The step last returned.
+    #[inline]
+    pub(super) fn quantized_value(&self) -> i32 {
+        self.quantized_value
     }
 }
 

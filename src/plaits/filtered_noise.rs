@@ -145,9 +145,5 @@ impl ModelDsp for FilteredNoise {
         self.previous_f1 = f1_modulation.value();
         self.previous_q = q_modulation.value();
         self.previous_mode = mode_modulation.value();
-        self.lp_hp_filter.flush_denormals();
-        for filter in &mut self.bp_filter {
-            filter.flush_denormals();
-        }
     }
 }

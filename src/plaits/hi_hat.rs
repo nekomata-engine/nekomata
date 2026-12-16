@@ -299,8 +299,6 @@ impl<N: MetallicNoise, V: Vca, const RESONANCE: bool, const TWO_STAGE_ENVELOPE: 
         }
 
         self.envelope = flush_denormal(self.envelope);
-        self.noise_coloration_svf.flush_denormals();
-        self.hpf.flush_denormals();
     }
 }
 

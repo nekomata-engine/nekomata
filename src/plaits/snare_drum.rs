@@ -178,10 +178,6 @@ impl AnalogSnareDrum {
         self.pulse = flush_denormal(self.pulse);
         self.pulse_lp = flush_denormal(self.pulse_lp);
         self.noise_envelope = flush_denormal(self.noise_envelope);
-        for r in &mut self.resonator {
-            r.flush_denormals();
-        }
-        self.noise_filter.flush_denormals();
     }
 }
 
@@ -338,7 +334,6 @@ impl SyntheticSnareDrum {
         self.fm = flush_denormal(self.fm);
         self.drum_lp.flush_denormals();
         self.snare_hp.flush_denormals();
-        self.snare_lp.flush_denormals();
     }
 }
 

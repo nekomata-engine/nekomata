@@ -211,6 +211,7 @@ mod tests {
             timbre: 0.5,
             morph: 0.5,
             dx7: dx7::register(voice).unwrap(),
+            words: None,
         };
         part.start_note(&settings);
         let controls = Controls {

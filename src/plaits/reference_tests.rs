@@ -608,6 +608,7 @@ fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
         timbre: r.timbre,
         morph: r.morph,
         dx7,
+        words: None,
     });
     let controls = Controls {
         note: r.note,

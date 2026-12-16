@@ -47,6 +47,8 @@ pub struct NoteOn {
     /// A retriggered glide from the track's previous note (a sliding pitch
     /// step, ADR 0016); `None` plays the note plain.
     pub glide: Option<PitchGlide>,
+    /// The pattern's tempo, which its synced LFOs keep.
+    pub tempo_bpm: f32,
 }
 
 /// Where a retriggered note's pitch starts, relative to its own, and how
@@ -133,6 +135,7 @@ impl Pattern {
             patch,
             bus: self.bus,
             glide: None,
+            tempo_bpm: self.bpm,
         }
     }
 

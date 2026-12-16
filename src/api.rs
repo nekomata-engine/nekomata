@@ -422,6 +422,15 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
         synth.set(*name, *value)?;
     }
+    // LFO shapes (LFO_SINE, ...) and the beat divisions a synced LFO
+    // cycles in (SYNC_1_4, ...); they match crate::modulator's
+    // LfoShape::from_lua_value and lfo_sync_beats.
+    for (name, value, _) in crate::modulator::LfoShape::LUA_CONSTS {
+        synth.set(*name, *value)?;
+    }
+    for (name, value, _) in crate::modulator::LFO_SYNC_CONSTS {
+        synth.set(*name, *value)?;
+    }
     // Plaits models (VA, ...), played instead of a waveform; they match
     // crate::plaits::Model::from_i32.
     for (name, value) in crate::plaits::Model::LUA_CONSTS {
@@ -2754,6 +2763,20 @@ mod tests {
             })
         };
         for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value, _) in crate::modulator::LfoShape::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value, _) in crate::modulator::LFO_SYNC_CONSTS {
             assert_eq!(
                 declared(name),
                 Some(*value),

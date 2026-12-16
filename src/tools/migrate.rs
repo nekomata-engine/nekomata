@@ -27,9 +27,9 @@
 //! The envelope becomes a modulator aimed at the level and the slide a
 //! modulator aimed at the pitch, as they always played.
 
-use super::patch_doc::{self, PatchDoc};
+use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::PatchOpts;
+use crate::audio_engine::InstrumentOpts;
 use crate::modulator::{EnvSpec, ModShape, ModSlots};
 use crate::plaits::Model;
 use std::path::{Path, PathBuf};
@@ -177,13 +177,13 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
             .raw_set("amp", round3(mapped.level))
             .map_err(lua_err)?;
     }
-    let mut opts = PatchOpts::from_lua_table(&table).map_err(patch_doc::reader_error)?;
+    let mut opts = InstrumentOpts::from_lua_table(&table).map_err(instrument_doc::reader_error)?;
     for (i, _, mods, slide_ms) in migrated {
         let part = opts.parts[i].as_mut().expect("a part the table lists");
         part.mods = Some(mods);
         part.slide_ms = Some(slide_ms);
     }
-    Ok(Some(patch_doc::save(&PatchDoc::from_opts(opts))))
+    Ok(Some(instrument_doc::save(&InstrumentDoc::from_opts(opts))))
 }
 
 /// `data` as a Lua value in `lua`.
@@ -212,11 +212,11 @@ fn to_lua(lua: &mlua::Lua, data: &Data) -> Result<mlua::Value, String> {
 /// What [`migrate_project`] did.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Report {
-    /// Patch files rewritten as instrument files, by name.
+    /// Instrument files rewritten as instrument files, by name.
     pub migrated: Vec<String>,
     /// Files already instrument files, moved as they were.
     pub moved: Vec<String>,
-    /// Patch files left where they are, and why.
+    /// Instrument files left where they are, and why.
     pub skipped: Vec<(String, String)>,
     /// Lua files whose links (or pattern files whose `patches` key) were
     /// rewritten, relative to the project.
@@ -420,7 +420,7 @@ mod tests {
 
     /// `opts` played held for 300 ms: each 20 ms window's RMS level and
     /// pitch.
-    fn profile(opts: PatchOpts) -> Vec<(f32, f32)> {
+    fn profile(opts: InstrumentOpts) -> Vec<(f32, f32)> {
         let n = SAMPLE_RATE as usize * WINDOW_MS / 1000;
         let mono = AudioEngine::render_alone_for_test(opts.resolve(1, Bus::Sfx), n * WINDOWS);
         (0..WINDOWS)
@@ -560,7 +560,7 @@ mod tests {
             let migrated = instrument_text(&old_patch(text))
                 .unwrap()
                 .expect("a patch file to migrate");
-            let doc = patch_doc::load(&migrated)
+            let doc = instrument_doc::load(&migrated)
                 .unwrap_or_else(|e| panic!("{name}: the instrument file opens: {e}\n{migrated}"));
             let new = profile(doc.to_opts());
             let peak = old.iter().map(|(rms, _)| *rms).fold(0.0, f32::max);
@@ -655,7 +655,7 @@ mod tests {
         for (name, text, wave) in LOUD {
             let old = old_levels(text, wave);
             let migrated = instrument_text(text).unwrap().unwrap();
-            let new = profile(patch_doc::load(&migrated).unwrap().to_opts());
+            let new = profile(instrument_doc::load(&migrated).unwrap().to_opts());
             let peak = old.iter().copied().fold(0.0, f32::max);
             for (i, (old, (rms, _))) in old.iter().zip(&new).enumerate() {
                 if *old < peak * 0.15 {
@@ -678,7 +678,7 @@ mod tests {
              attack = 1, decay = 1, sustain = 1 }}"
         );
         let migrated = instrument_text(&text).unwrap().unwrap();
-        let opts = patch_doc::load(&migrated).unwrap().to_opts();
+        let opts = instrument_doc::load(&migrated).unwrap().to_opts();
         let n = SAMPLE_RATE as usize / 1000;
         AudioEngine::render_alone_for_test(opts.resolve(1, Bus::Sfx), 300 * n)[100 * n..].to_vec()
     }
@@ -751,7 +751,7 @@ mod tests {
             );
         }
         let text = "return { wave = synth.NOISE, slide = 12 }";
-        let doc = patch_doc::load(&instrument_text(text).unwrap().unwrap()).unwrap();
+        let doc = instrument_doc::load(&instrument_text(text).unwrap().unwrap()).unwrap();
         let part = doc.to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
         assert!(part.pin_hz.is_some(), "noise never followed the note");
         assert_eq!(part.mods.count(), 1, "nor slid: only the level modulator");
@@ -780,7 +780,7 @@ mod tests {
     fn a_two_part_patch_file_migrates_each_waveform_part_and_balances_their_levels() {
         let text = "return { volume = 0.2, parts = { { wave = synth.SQUARE }, \
                     { wave = synth.SINE, transpose = 12, delay = 30 } } }";
-        let doc = patch_doc::load(&instrument_text(text).unwrap().unwrap()).unwrap();
+        let doc = instrument_doc::load(&instrument_text(text).unwrap().unwrap()).unwrap();
         let p = doc.to_opts().resolve(1, Bus::Sfx);
         let [a, b] = p.parts.map(Option::unwrap);
         assert_eq!(p.volume, 0.2, "the instrument keeps its volume");

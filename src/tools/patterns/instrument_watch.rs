@@ -5,9 +5,9 @@
 //! patch that stopped loading (deleted, or not plain data) on its track
 //! headers.
 
-use crate::audio_engine::PatchOpts;
+use crate::audio_engine::InstrumentOpts;
 use crate::tools::editor_file::{Fingerprint, Links};
-use crate::tools::patch_doc;
+use crate::tools::instrument_doc;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -17,15 +17,15 @@ struct Entry {
     /// The word files it links, as last read: a change re-reads it too.
     links: Links,
     /// The instrument, or why it doesn't load.
-    loaded: Result<patch_doc::PatchDoc, String>,
+    loaded: Result<instrument_doc::InstrumentDoc, String>,
 }
 
 #[derive(Default)]
-pub(super) struct PatchWatch {
+pub(super) struct InstrumentWatch {
     entries: BTreeMap<String, Entry>,
 }
 
-impl PatchWatch {
+impl InstrumentWatch {
     /// Reads each patch in `names` from `dir` that's new to the watch or
     /// whose file changed since, and forgets the rest. Returns the ones
     /// that (re)loaded.
@@ -33,7 +33,7 @@ impl PatchWatch {
         &mut self,
         dir: &Path,
         names: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<(String, PatchOpts)> {
+    ) -> Vec<(String, InstrumentOpts)> {
         let mut reloaded = Vec::new();
         let mut entries = BTreeMap::new();
         for name in names {
@@ -74,7 +74,7 @@ impl PatchWatch {
     }
 
     /// Whether the instrument `name` holds while its note does
-    /// ([`PatchDoc::sustains`](patch_doc::PatchDoc::sustains)), so a tie
+    /// ([`InstrumentDoc::sustains`](instrument_doc::InstrumentDoc::sustains)), so a tie
     /// can hold it; `None` when it isn't loaded.
     pub fn sustains(&self, name: &str) -> Option<bool> {
         let doc = self.entries.get(name)?.loaded.as_ref().ok()?;
@@ -84,13 +84,13 @@ impl PatchWatch {
 
 /// The instrument file at `path`, or why it doesn't load, and the word
 /// files it links in its project.
-fn read(path: &Path) -> (Result<patch_doc::PatchDoc, String>, Links) {
+fn read(path: &Path) -> (Result<instrument_doc::InstrumentDoc, String>, Links) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return (Err("missing".to_string()), Links::default());
     };
     let project = path.parent().and_then(Path::parent);
-    let loaded = patch_doc::load_in(&text, project).map_err(|r| format!("read-only: {r}"));
-    let links = Links::of(patch_doc::linked_word_files(&text, project));
+    let loaded = instrument_doc::load_in(&text, project).map_err(|r| format!("read-only: {r}"));
+    let links = Links::of(instrument_doc::linked_word_files(&text, project));
     (loaded, links)
 }
 
@@ -126,7 +126,7 @@ mod tests {
         .unwrap();
         write_word(project, HELLO, 1_000);
         let instruments = project.join("instruments");
-        let mut watch = PatchWatch::default();
+        let mut watch = InstrumentWatch::default();
         let first = watch.refresh(&instruments, ["talk"]);
         assert_eq!(first.len(), 1);
         assert!(
@@ -137,7 +137,7 @@ mod tests {
         write_word(project, BYE, 2_000);
         let again = watch.refresh(&instruments, ["talk"]);
         assert_eq!(again.len(), 1, "the word file changed");
-        let words = |opts: &PatchOpts| opts.parts[0].unwrap().words;
+        let words = |opts: &InstrumentOpts| opts.parts[0].unwrap().words;
         assert_ne!(
             words(&again[0].1),
             words(&first[0].1),

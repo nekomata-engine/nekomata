@@ -27,7 +27,7 @@ pub struct Track {
     #[allow(dead_code)]
     pub name: String,
     pub steps: Vec<Step>,
-    pub patch: crate::audio_engine::PatchOpts,
+    pub patch: crate::audio_engine::InstrumentOpts,
 }
 
 impl Track {
@@ -42,7 +42,7 @@ impl Track {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoteOn {
     pub owner: u64,
-    pub patch: crate::audio_engine::PatchOpts,
+    pub patch: crate::audio_engine::InstrumentOpts,
     pub bus: crate::audio_engine::Bus,
     /// A retriggered glide from the track's previous note (a sliding pitch
     /// step, ADR 0016); `None` plays the note plain.
@@ -361,7 +361,7 @@ pub fn compile_pattern(
     step_string: &str,
     bpm: f32,
     steps_per_beat: f32,
-    patch: crate::audio_engine::PatchOpts,
+    patch: crate::audio_engine::InstrumentOpts,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -378,7 +378,7 @@ pub fn compile_multi_track_pattern(
     track_steps: &BTreeMap<String, String>,
     bpm: f32,
     steps_per_beat: f32,
-    patches: &BTreeMap<String, crate::audio_engine::PatchOpts>,
+    patches: &BTreeMap<String, crate::audio_engine::InstrumentOpts>,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -407,10 +407,10 @@ pub fn compile_multi_track_pattern(
         }
     }
 
-    for patch_name in patches.keys() {
-        if !track_steps.contains_key(patch_name) {
+    for instrument_name in patches.keys() {
+        if !track_steps.contains_key(instrument_name) {
             return Err(ParseError {
-                message: format!("instrument names unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{instrument_name}'"),
             });
         }
     }
@@ -447,7 +447,7 @@ pub fn compile_multi_track_pattern_with_steps(
     track_steps: &BTreeMap<String, Vec<Step>>,
     bpm: f32,
     steps_per_beat: f32,
-    patches: &BTreeMap<String, crate::audio_engine::PatchOpts>,
+    patches: &BTreeMap<String, crate::audio_engine::InstrumentOpts>,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -476,10 +476,10 @@ pub fn compile_multi_track_pattern_with_steps(
         }
     }
 
-    for patch_name in patches.keys() {
-        if !track_steps.contains_key(patch_name) {
+    for instrument_name in patches.keys() {
+        if !track_steps.contains_key(instrument_name) {
             return Err(ParseError {
-                message: format!("instrument names unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{instrument_name}'"),
             });
         }
     }
@@ -513,11 +513,11 @@ pub fn compile_multi_track_pattern_with_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use std::collections::BTreeMap;
 
-    fn default_patch() -> PatchOpts {
-        PatchOpts {
+    fn default_patch() -> InstrumentOpts {
+        InstrumentOpts {
             volume: Some(0.5),
             ..PartOpts {
                 model: Some(0),

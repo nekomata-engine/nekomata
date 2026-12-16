@@ -3,7 +3,7 @@
 //! raylib. Each is one part, a model set the way `nekomata migrate` maps
 //! the waveform the preset used to play (see `super::migrate`).
 
-use super::patch_doc::{Field, PatchDoc};
+use super::instrument_doc::{Field, InstrumentDoc};
 use crate::modulator::ModShape;
 use crate::plaits::Model;
 
@@ -52,7 +52,7 @@ impl Preset {
 
     /// The preset's instrument. Fields it doesn't name hold the engine's
     /// defaults, as in a file that leaves them out.
-    pub(crate) fn patch(self) -> PatchDoc {
+    pub(crate) fn patch(self) -> InstrumentDoc {
         use Field::*;
         use ModShape::{Adsr, Ahd, Drum};
         use Model::{Fm2, Particle, Va};
@@ -202,14 +202,14 @@ impl Preset {
                 ],
             ),
         };
-        PatchDoc::from_fields(model, shape, fields)
+        InstrumentDoc::from_fields(model, shape, fields)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::patch_doc;
+    use crate::tools::instrument_doc;
 
     #[test]
     fn the_picker_lists_the_nine_categories() {
@@ -227,7 +227,7 @@ mod tests {
         for preset in Preset::ALL {
             let patch = preset.patch();
             assert_eq!(
-                patch_doc::load(&patch_doc::save(&patch)),
+                instrument_doc::load(&instrument_doc::save(&patch)),
                 Ok(patch),
                 "{preset:?}"
             );

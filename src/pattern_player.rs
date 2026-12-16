@@ -225,15 +225,15 @@ fn play_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use crate::pattern::{StepParams, compile_pattern, parse_note_token};
     use std::collections::BTreeMap;
 
     /// Samples in one step at 60 bpm, one step a beat.
     const STEP: u64 = crate::synth::SAMPLE_RATE as u64;
 
-    fn default_patch() -> PatchOpts {
-        PatchOpts {
+    fn default_patch() -> InstrumentOpts {
+        InstrumentOpts {
             volume: Some(0.5),
             ..PartOpts {
                 model: Some(0),
@@ -288,7 +288,7 @@ mod tests {
         }
     }
 
-    fn one_track(steps: Vec<Step>, patch: PatchOpts, looping: bool) -> Playing {
+    fn one_track(steps: Vec<Step>, patch: InstrumentOpts, looping: bool) -> Playing {
         let mut tracks = BTreeMap::new();
         tracks.insert("lead".to_string(), steps);
         let mut patches = BTreeMap::new();
@@ -505,7 +505,7 @@ mod tests {
             }
         }
 
-        fn sustaining() -> PatchOpts {
+        fn sustaining() -> InstrumentOpts {
             let mut patch = default_patch();
             let part = patch.parts[0].as_mut().unwrap();
             part.shape = Some(1); // ADSR
@@ -558,7 +558,7 @@ mod tests {
                 slide_ms: Some(slide_ms),
                 ..default_patch().parts[0].unwrap()
             };
-            let instrument = PatchOpts {
+            let instrument = InstrumentOpts {
                 slide_ms: Some(25.0),
                 parts: [Some(part(40.0)), Some(part(70.0))],
                 ..default_patch()

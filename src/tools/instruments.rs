@@ -7,7 +7,7 @@
 //! `synth.SPEECH` its words: the row lists them, and the words picker
 //! removes one or adds a word file from the project's `words/` folder.
 //! The display-only [`screen`] shows the selected part; four encoders
-//! turn the fields of the current [`Bank`](patch_banks::Bank) ([`patch_banks`]: the
+//! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
 //! instrument, the model controls, the placement, the tone, the gate, the flat
 //! envelope and slide, or the selected modulator). Under them, the bank
 //! buttons; FLAT / MODS with the envelope shape or the modulator slots,
@@ -42,9 +42,10 @@ mod screen;
 use super::audition;
 use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
-use super::patch_banks::{self, Selection, View};
-use super::patch_doc::{
-    self, Command, Document, Field, Lock, ModChoice, PartDoc, PatchDoc, PatchKind, SyxImport,
+use super::instrument_banks::{self, Selection, View};
+use super::instrument_doc::{
+    self, Command, Document, Field, InstrumentDoc, InstrumentKind, Lock, ModChoice, PartDoc,
+    SyxImport,
 };
 use super::patch_presets::Preset;
 use super::piano::{self, Piano};
@@ -92,7 +93,7 @@ enum Pick {
 pub(super) struct State {
     /// The instrument files in the project's `instruments/` folder, and the
     /// open one.
-    files: EditorFiles<PatchKind>,
+    files: EditorFiles<InstrumentKind>,
     scroll: i32,
     focus: i32,
     /// The voice Space started, released when Space comes up (ADSR).
@@ -150,7 +151,7 @@ impl State {
     /// `instruments/` folder. `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
         let dir = project_dir.map(|d| d.join("instruments"));
-        let kind = PatchKind {
+        let kind = InstrumentKind {
             preset: Preset::ALL[0],
             project: project_dir.map(Path::to_path_buf),
         };
@@ -190,7 +191,7 @@ impl State {
         self.renamed.take()
     }
 
-    /// Opens patch `name` ("open in Patch editor" from the Patterns tab).
+    /// Opens patch `name` ("open in Instrument editor" from the Patterns tab).
     pub(super) fn select(&mut self, name: &str) {
         self.files.rescan();
         self.files.pick_name(name);
@@ -276,7 +277,7 @@ impl State {
             Ok(bytes) => bytes,
             Err(e) => return format!("{name}: {e}"),
         };
-        match patch_doc::import_syx(doc, &name, &bytes) {
+        match instrument_doc::import_syx(doc, &name, &bytes) {
             Ok(SyxImport::Voice(command)) => {
                 self.run(command);
                 format!("DX7 voice from {name}")
@@ -528,7 +529,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
             Action::Type => {
                 let Some(doc) = state.doc() else { continue };
                 let value = doc.patch().get_at(doc.at(), field);
-                state.entry = Some(TextEntry::new(field, &patch_doc::format_number(value)));
+                state.entry = Some(TextEntry::new(field, &instrument_doc::format_number(value)));
             }
         }
     }
@@ -592,7 +593,7 @@ fn knob_layout(fields: &[Field]) -> Vec<(Field, Vector2)> {
 }
 
 /// The opened patch, or the toast saying why it can't play.
-fn playable(state: &State) -> Result<PatchDoc, String> {
+fn playable(state: &State) -> Result<InstrumentDoc, String> {
     if !state.can_play {
         return Err("no audio device".into());
     }
@@ -611,7 +612,7 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
         Ok(doc) => doc,
         Err(msg) => return Some(msg),
     };
-    let id = audition::note_on(&PatchDoc {
+    let id = audition::note_on(&InstrumentDoc {
         freq: pitch::midi_to_hz(midi as f32),
         ..doc.clone()
     });
@@ -645,14 +646,17 @@ pub(super) fn after_draw(state: &mut State) {
     if let Some(i) = state.picked_voice.take()
         && let Some(&voice) = state.bank_voices.get(i)
     {
-        match patch_doc::pick_voice(voice) {
+        match instrument_doc::pick_voice(voice) {
             Ok(command) => state.pending.push(command),
             Err(reason) => state.toast = Some(reason),
         }
     }
     if let Some(name) = state.picked_word.take() {
         let project = state.files.kind_mut().project.clone();
-        match project.as_deref().map(|p| patch_doc::word_file(p, &name)) {
+        match project
+            .as_deref()
+            .map(|p| instrument_doc::word_file(p, &name))
+        {
             Some(Ok(word)) => state.pending.push(Command::AddWord(word)),
             Some(Err(reason)) => state.toast = Some(reason),
             None => state.toast = Some("words live in a project's words/ folder".into()),
@@ -809,7 +813,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     }
 
     // The bank row: one button per bank the part has.
-    for (i, b) in patch_banks::banks(&view).into_iter().enumerate() {
+    for (i, b) in instrument_banks::banks(&view).into_iter().enumerate() {
         let mut on = b == bank;
         d.gui_toggle(bank_button(i), b.label(), &mut on);
         if on && b != bank {
@@ -918,7 +922,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         };
         if d.gui_button(dx7_button(), &label) {
             state.project_words =
-                patch_doc::project_words(state.files.kind_mut().project.as_deref());
+                instrument_doc::project_words(state.files.kind_mut().project.as_deref());
             state.picker = Some(Picker::Words);
             state.picker_scroll = 0;
         }
@@ -1189,7 +1193,7 @@ fn picker_entries(
 
 /// How the editor names a word: its word file, or the start of its hex
 /// digits when the instrument holds them inline.
-fn word_label(word: &patch_doc::Word) -> String {
+fn word_label(word: &instrument_doc::Word) -> String {
     match &word.link {
         Some(name) => name.clone(),
         None => format!("{}...", &word.hex[..word.hex.len().min(8)]),
@@ -1251,7 +1255,7 @@ mod tests {
     use super::*;
 
     fn part(text: &str) -> PartDoc {
-        patch_doc::load(text).unwrap().first
+        instrument_doc::load(text).unwrap().first
     }
 
     #[test]
@@ -1299,7 +1303,7 @@ mod tests {
         );
         assert_eq!(entries[0].1, Pick::Run(Command::RemoveWord(0)));
         assert_eq!(entries[2].1, Pick::AddWord("hello".into()));
-        let linked = patch_doc::Word {
+        let linked = instrument_doc::Word {
             link: Some("hi".into()),
             hex: String::new(),
         };

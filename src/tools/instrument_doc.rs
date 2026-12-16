@@ -33,13 +33,13 @@
 //!   beside `mods`).
 //!
 //! A file is read by the restricted loader and then by the game's own
-//! reader ([`PatchOpts::from_lua_table`]), so the editor and the game
+//! reader ([`InstrumentOpts::from_lua_table`]), so the editor and the game
 //! can't disagree about an instrument.
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::patch_presets::Preset;
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::{Bus, Part, PartOpts, PatchOpts};
+use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
@@ -241,7 +241,7 @@ impl Field {
             | Field::ModHold
             | Field::ModDecay
             | Field::ModRelease => MS,
-            // Full either way; see `PatchDoc::scale_at` for other ranges.
+            // Full either way; see `InstrumentDoc::scale_at` for other ranges.
             Field::ModAmount => Scale {
                 curve: Curve::Linear {
                     min: -1.0,
@@ -325,7 +325,7 @@ impl Field {
 
     /// The value an empty options table plays; right-click resets to it.
     pub(crate) fn default_value(self) -> f32 {
-        PatchDoc::default().get(self)
+        InstrumentDoc::default().get(self)
     }
 
     /// A typed value: a number, or for `freq` and `pin` also a note name
@@ -443,7 +443,7 @@ pub(crate) struct At {
 /// One instrument, every field resolved. A field the file left out holds
 /// the engine's default, so the document always describes what plays.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PatchDoc {
+pub(crate) struct InstrumentDoc {
     /// The base pitch in Hz, which a note overrides.
     pub freq: f32,
     /// Amplitude `0.0..=1.0`, on top of every part.
@@ -503,14 +503,14 @@ pub(crate) struct PartDoc {
     pub default_envelope: bool,
 }
 
-impl Default for PatchDoc {
+impl Default for InstrumentDoc {
     /// The instrument an empty options table plays.
     fn default() -> Self {
-        PatchDoc::from_opts(read_opts(None, None, &[]))
+        InstrumentDoc::from_opts(read_opts(None, None, &[]))
     }
 }
 
-impl PatchDoc {
+impl InstrumentDoc {
     /// The value of a field of the instrument (`freq`, `volume`) or of its
     /// first part (the rest).
     pub(crate) fn get(&self, field: Field) -> f32 {
@@ -692,7 +692,7 @@ impl PatchDoc {
     /// The `synth.sfx` options this document saves as: exactly the fields
     /// [`save`] writes, read by the game's reader, so playing these and
     /// playing the saved file sound the same.
-    pub(crate) fn to_opts(&self) -> PatchOpts {
+    pub(crate) fn to_opts(&self) -> InstrumentOpts {
         OPTS_LUA.with(|lua| {
             let table = Value::Table(self.entries(), Layout::Block)
                 .to_lua(lua)
@@ -700,7 +700,7 @@ impl PatchDoc {
             let mlua::Value::Table(table) = table else {
                 unreachable!("a table value makes a table");
             };
-            PatchOpts::from_lua_table(&table).expect("a saved instrument reads as options")
+            InstrumentOpts::from_lua_table(&table).expect("a saved instrument reads as options")
         })
     }
 
@@ -708,10 +708,10 @@ impl PatchDoc {
     /// fields; the rest hold the engine's defaults, as in a file that
     /// leaves them out.
     pub(crate) fn from_fields(model: Model, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        PatchDoc::from_opts(read_opts(Some(model), Some(shape), fields))
+        InstrumentDoc::from_opts(read_opts(Some(model), Some(shape), fields))
     }
 
-    pub(crate) fn from_opts(opts: PatchOpts) -> Self {
+    pub(crate) fn from_opts(opts: InstrumentOpts) -> Self {
         let resolved = opts.resolve(0, Bus::Sfx);
         let part = |i: usize| {
             let o = opts.parts[i]?;
@@ -720,7 +720,7 @@ impl PatchDoc {
         let first = part(0).unwrap_or_else(|| {
             PartDoc::from_opts(PartOpts::default(), resolved.parts[0].expect("a part"))
         });
-        PatchDoc {
+        InstrumentDoc {
             freq: resolved.freq_hz,
             volume: resolved.volume,
             slide_ms: opts
@@ -1244,11 +1244,15 @@ thread_local! {
 }
 
 /// The options a `synth.sfx` table holding `model`, `shape` and `fields`
-/// means, read by the session's own reader ([`PatchOpts::from_lua_table`])
+/// means, read by the session's own reader ([`InstrumentOpts::from_lua_table`])
 /// so the editor and the game can't disagree about an instrument.
-fn read_opts(model: Option<Model>, shape: Option<ModShape>, fields: &[(Field, f32)]) -> PatchOpts {
+fn read_opts(
+    model: Option<Model>,
+    shape: Option<ModShape>,
+    fields: &[(Field, f32)],
+) -> InstrumentOpts {
     OPTS_LUA.with(|lua| {
-        let read = || -> mlua::Result<PatchOpts> {
+        let read = || -> mlua::Result<InstrumentOpts> {
             let t = lua.create_table()?;
             if let Some(model) = model {
                 t.set("model", model as i32)?;
@@ -1259,7 +1263,7 @@ fn read_opts(model: Option<Model>, shape: Option<ModShape>, fields: &[(Field, f3
             for (field, value) in fields {
                 t.set(field.key(), *value)?;
             }
-            PatchOpts::from_lua_table(&t)
+            InstrumentOpts::from_lua_table(&t)
         };
         read().expect("a table of numbers reads as options")
     })
@@ -1326,14 +1330,14 @@ fn mod_key(key: &str) -> Option<Kind> {
 /// opens read-only. A file that links word files can't be read this way:
 /// see [`load_in`].
 #[cfg(test)]
-pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
+pub(crate) fn load(text: &str) -> Result<InstrumentDoc, String> {
     load_in(text, None)
 }
 
 /// Reads an instrument file's text into a document, or the reason it
 /// opens read-only, reading the word files it links from `project`'s
 /// `words/` folder.
-pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, String> {
+pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDoc, String> {
     let data = restricted_loader::read(text)?;
     let Data::Table(entries) = data else {
         return Err("it doesn't return a table".into());
@@ -1368,8 +1372,8 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
                 &|key| format!("`{key}` isn't an instrument field"),
             )?
         };
-        let opts = PatchOpts::from_lua_table(&table).map_err(reader_error)?;
-        let mut doc = PatchDoc::from_opts(opts);
+        let opts = InstrumentOpts::from_lua_table(&table).map_err(reader_error)?;
+        let mut doc = InstrumentDoc::from_opts(opts);
         for (part, words) in cx.words {
             let part = match part {
                 1 => doc.second.as_mut().expect("a second part"),
@@ -1600,7 +1604,7 @@ fn list_of_tables(key: &str, value: Data) -> Result<Vec<Vec<(Data, Data)>>, Stri
 }
 
 /// The file text for a document.
-pub(crate) fn save(doc: &PatchDoc) -> String {
+pub(crate) fn save(doc: &InstrumentDoc) -> String {
     let mut out = String::from(HEADER);
     out.push_str("return ");
     Value::Table(doc.entries(), Layout::Block).write(&mut out, 0);
@@ -1750,13 +1754,13 @@ pub(crate) enum Lock {
     Field(Field),
 }
 
-/// A patch being edited: the [`PatchDoc`] plus its undo history, the
+/// A patch being edited: the [`InstrumentDoc`] plus its undo history, the
 /// state "revert to saved" goes back to, and the locked fields.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
-    patch: PatchDoc,
-    opened: PatchDoc,
-    undo: Vec<PatchDoc>,
+    patch: InstrumentDoc,
+    opened: InstrumentDoc,
+    undo: Vec<InstrumentDoc>,
     gesture: Option<Gesture>,
     locks: Vec<Lock>,
     at: At,
@@ -1767,13 +1771,13 @@ pub(crate) struct Document {
 /// moving.
 #[derive(Debug, Clone, PartialEq)]
 struct Gesture {
-    before: PatchDoc,
+    before: InstrumentDoc,
     turning: Option<(Field, f32)>,
 }
 
 impl Document {
     /// Opens `patch` for editing; "revert to saved" goes back to it.
-    pub(crate) fn new(patch: PatchDoc) -> Self {
+    pub(crate) fn new(patch: InstrumentDoc) -> Self {
         Document {
             patch: patch.clone(),
             opened: patch,
@@ -1789,7 +1793,7 @@ impl Document {
         self.locks.contains(&lock)
     }
 
-    pub(crate) fn patch(&self) -> &PatchDoc {
+    pub(crate) fn patch(&self) -> &InstrumentDoc {
         &self.patch
     }
 
@@ -1827,17 +1831,17 @@ impl Document {
     }
 }
 
-/// Patch files, as [`editor_file`](super::editor_file) handles them. A new
+/// Instrument files, as [`editor_file`](super::editor_file) handles them. A new
 /// file starts from `preset` and is named after it (`jump_1`).
-pub(crate) struct PatchKind {
+pub(crate) struct InstrumentKind {
     pub preset: Preset,
     /// The project root, whose `words/` folder the files' word links
     /// point into.
     pub project: Option<std::path::PathBuf>,
 }
 
-impl super::editor_file::Kind for PatchKind {
-    type Data = PatchDoc;
+impl super::editor_file::Kind for InstrumentKind {
+    type Data = InstrumentDoc;
     type Doc = Document;
     type Command = Command;
     type Moved = super::patch_rename::Renamed;
@@ -1845,25 +1849,25 @@ impl super::editor_file::Kind for PatchKind {
     fn noun(&self) -> &'static str {
         "patch"
     }
-    fn load(&self, text: &str) -> Result<PatchDoc, String> {
+    fn load(&self, text: &str) -> Result<InstrumentDoc, String> {
         load_in(text, self.project.as_deref())
     }
     fn links(&self, text: &str) -> Vec<std::path::PathBuf> {
         linked_word_files(text, self.project.as_deref())
     }
-    fn save(&self, patch: &PatchDoc) -> String {
+    fn save(&self, patch: &InstrumentDoc) -> String {
         save(patch)
     }
-    fn new_file(&self) -> PatchDoc {
+    fn new_file(&self) -> InstrumentDoc {
         self.preset.patch()
     }
     fn stem(&self) -> &str {
         self.preset.name()
     }
-    fn open(&self, patch: PatchDoc) -> Document {
+    fn open(&self, patch: InstrumentDoc) -> Document {
         Document::new(patch)
     }
-    fn data<'a>(&self, doc: &'a Document) -> &'a PatchDoc {
+    fn data<'a>(&self, doc: &'a Document) -> &'a InstrumentDoc {
         doc.patch()
     }
     fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
@@ -2111,7 +2115,7 @@ fn reset_value(field: Field) -> f32 {
 }
 
 /// The modulator `at` points to, if its part has one there.
-fn selected_mod(p: &mut PatchDoc, at: At) -> Option<&mut ModSpec> {
+fn selected_mod(p: &mut InstrumentDoc, at: At) -> Option<&mut ModSpec> {
     p.part_mut(at.part).mods.as_mut()?.get_mut(at.slot)
 }
 
@@ -2139,7 +2143,7 @@ const MUTATE_SWEEP: f32 = 0.06;
 
 /// Randomize: every draw is taken whether or not its field is locked, so
 /// locking one field doesn't change what the others roll.
-fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
+fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     // Half the rolls have no slide.
     let slides = rng.next_f32() < 0.5;
@@ -2170,7 +2174,7 @@ fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
 
 /// Mutate: like [`randomize`], draws for locked fields too. A patch
 /// without a slide keeps none.
-fn mutate(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
+fn mutate(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     for field in Field::ROLLED {
         let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
@@ -2315,11 +2319,11 @@ return {
 
     /// The instrument `text` plays, read by the real `synth.sfx` reader
     /// in a Lua with the real engine API.
-    fn played(text: &str) -> crate::audio_engine::Patch {
+    fn played(text: &str) -> crate::audio_engine::Instrument {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
         let opts: mlua::Table = lua.load(text).eval().unwrap();
-        PatchOpts::from_lua_table(&opts)
+        InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx)
     }
@@ -2510,7 +2514,7 @@ return {
                 .unwrap();
         };
         write_word(WORD_HEX, 1_000);
-        let kind = PatchKind {
+        let kind = InstrumentKind {
             preset: Preset::ALL[0],
             project: Some(dir.path().to_path_buf()),
         };
@@ -2586,11 +2590,11 @@ return {
         .exec()
         .unwrap();
         let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-        let game = PatchOpts::from_lua_table(&opts)
+        let game = InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx);
         let editor = doc.to_opts().resolve(1, Bus::Sfx);
-        let words = |p: &crate::audio_engine::Patch| p.parts[0].unwrap().model.words;
+        let words = |p: &crate::audio_engine::Instrument| p.parts[0].unwrap().model.words;
         let bank = crate::plaits::lpc_words::register(vec![
             crate::plaits::lpc_words::word_from_hex(
                 WORD_HEX
@@ -2833,7 +2837,7 @@ return {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
         let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-        let p = PatchOpts::from_lua_table(&opts)
+        let p = InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx);
 
@@ -2867,7 +2871,7 @@ return {
         for text in texts {
             let doc = load(text).unwrap();
             let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-            let from_text = PatchOpts::from_lua_table(&opts)
+            let from_text = InstrumentOpts::from_lua_table(&opts)
                 .unwrap()
                 .resolve(1, Bus::Sfx);
             let from_doc = doc.to_opts().resolve(1, Bus::Sfx);
@@ -3035,7 +3039,7 @@ return {
     #[test]
     fn randomize_rolls_every_unlocked_field_and_the_model() {
         let before = load(AHD_FILE).unwrap();
-        let rolls: Vec<PatchDoc> = (0..20)
+        let rolls: Vec<InstrumentDoc> = (0..20)
             .map(|seed| {
                 document(AHD_FILE, &[Command::Randomize(seed)])
                     .patch()
@@ -3586,7 +3590,7 @@ return {
 
     #[test]
     fn every_field_resets_to_the_engine_default() {
-        let doc = PatchDoc::default();
+        let doc = InstrumentDoc::default();
         for field in Field::ALL {
             assert_eq!(field.default_value(), doc.get(field), "{field:?}");
         }

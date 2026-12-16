@@ -3,7 +3,7 @@
 //! window.
 //!
 //! A header is two rows: the track's number and name, then M (mute) and S
-//! (solo); below, the linked patch (a picker), `^` (open it in the Patch
+//! (solo); below, the linked patch (a picker), `^` (open it in the Instrument
 //! editor) and `x` (remove the track). Right of the last track, a `+` slot
 //! adds one.
 
@@ -16,7 +16,7 @@ pub(super) enum Part {
     Name,
     Mute,
     Solo,
-    Patch,
+    Instrument,
     Open,
     Remove,
 }
@@ -26,7 +26,7 @@ impl Part {
         Part::Name,
         Part::Mute,
         Part::Solo,
-        Part::Patch,
+        Part::Instrument,
         Part::Open,
         Part::Remove,
     ];
@@ -49,7 +49,7 @@ pub(super) fn rect(track: usize, part: Part) -> Rectangle {
         Part::Name => (0.0, top, WIDE),
         Part::Mute => (WIDE + 2.0, top, NARROW),
         Part::Solo => (WIDE + NARROW + 4.0, top, NARROW),
-        Part::Patch => (0.0, bottom, WIDE),
+        Part::Instrument => (0.0, bottom, WIDE),
         Part::Open => (WIDE + 2.0, bottom, NARROW),
         Part::Remove => (WIDE + NARROW + 4.0, bottom, NARROW),
     };
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn menu_items_stack_below_their_anchor() {
-        let anchor = rect(0, Part::Patch);
+        let anchor = rect(0, Part::Instrument);
         assert_eq!(menu_item_at(anchor, 3, center(anchor)), None);
         assert_eq!(
             menu_item_at(anchor, 3, center(menu_item_rect(anchor, 2))),

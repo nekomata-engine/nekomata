@@ -925,7 +925,7 @@ mod tests {
 
     #[test]
     fn ahd_decays_to_zero_even_with_a_nonzero_sustain_field() {
-        // Regression: AHD/DRUM ignore `sustain`, so a Patch carrying the
+        // Regression: AHD/DRUM ignore `sustain`, so a Instrument carrying the
         // ADSR default (1.0) must not pin them at full amplitude and then
         // hard-cut to silence (an audible click). Decay must reach ~0.
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 0.0, 20.0, 1.0, 0.0);

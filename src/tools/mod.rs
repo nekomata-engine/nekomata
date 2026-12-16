@@ -9,14 +9,14 @@ mod audition;
 mod color_palette;
 mod editor_file;
 mod encoder;
+mod instrument_banks;
+mod instrument_doc;
+mod instruments;
 mod jukebox;
 mod master_volume;
 pub(crate) mod migrate;
-mod patch_banks;
-mod patch_doc;
 mod patch_presets;
 mod patch_rename;
-mod patches;
 mod pattern_doc;
 mod patterns;
 mod piano;
@@ -57,7 +57,7 @@ enum Tool {
     TilePicker,
     SaveInspector,
     ColorPalette,
-    Patches,
+    Instruments,
     Animations,
     Patterns,
 }
@@ -65,7 +65,7 @@ enum Tool {
 impl Tool {
     /// Whether the tab plays sound, so the header shows the master volume.
     fn plays_audio(self) -> bool {
-        matches!(self, Tool::Jukebox | Tool::Patches | Tool::Patterns)
+        matches!(self, Tool::Jukebox | Tool::Instruments | Tool::Patterns)
     }
 }
 
@@ -90,7 +90,7 @@ struct State {
     tilepicker: tilepicker::State,
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
-    patches: patches::State,
+    instruments: instruments::State,
     animations: animations::State,
     patterns: patterns::State,
     master_volume: master_volume::MasterVolume,
@@ -200,7 +200,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         color_palette: color_palette::State::new(
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
         ),
-        patches: patches::State::new(project_dir.as_deref(), audio.is_some()),
+        instruments: instruments::State::new(project_dir.as_deref(), audio.is_some()),
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
         master_volume: master_volume::MasterVolume::new(),
@@ -274,7 +274,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
         // The Patterns tab takes Escape for its edit mode.
-        let typing = (state.active == Tool::Patches && state.patches.is_typing())
+        let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing());
         let quits = !typing && state.active != Tool::Patterns;
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
@@ -282,7 +282,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame. The Instruments tab keeps the number
         // keys: they are its piano's sharps, as they are the Patterns tab's.
-        if !typing && !matches!(state.active, Tool::Patches | Tool::Patterns) {
+        if !typing && !matches!(state.active, Tool::Instruments | Tool::Patterns) {
             // Number key N opens the Nth tab.
             for (key, (tool, _)) in TAB_KEYS.into_iter().zip(TABS) {
                 if rl.is_key_pressed(key) {
@@ -314,13 +314,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
-            Tool::Patches => {
-                if let Some(msg) = patches::handle_input(&mut rl, &mut state.patches, dt) {
+            Tool::Instruments => {
+                if let Some(msg) = instruments::handle_input(&mut rl, &mut state.instruments, dt) {
                     state.toast = Some(Toast::new(msg));
                 }
                 // The rename rewrote the pattern files' links: the open
                 // pattern follows, keeping its undo.
-                if let Some((old, new, rewritten)) = state.patches.take_renamed() {
+                if let Some((old, new, rewritten)) = state.instruments.take_renamed() {
                     state.patterns.patch_renamed(&old, &new, &rewritten);
                 }
             }
@@ -402,7 +402,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     Tool::ColorPalette => {
                         color_palette::draw(&mut d_rt, &font, &state.color_palette);
                     }
-                    Tool::Patches => patches::draw(&mut d_rt, &font, &mut state.patches),
+                    Tool::Instruments => {
+                        instruments::draw(&mut d_rt, &font, &mut state.instruments)
+                    }
                     Tool::Animations => {
                         animations::draw(&mut d_rt, &font, &mut state.animations, tex);
                     }
@@ -432,18 +434,18 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if state.active == Tool::Jukebox {
             jukebox::auto_play(&mut state.jukebox, &sfx);
         }
-        if state.active == Tool::Patches {
-            patches::after_draw(&mut state.patches);
+        if state.active == Tool::Instruments {
+            instruments::after_draw(&mut state.instruments);
         }
         if state.active == Tool::Animations {
             animations::after_draw(&mut state.animations);
         }
         if state.active == Tool::Patterns {
             patterns::after_draw(&mut state.patterns);
-            // "Open in Patch editor" on a track header.
+            // "Open in Instrument editor" on a track header.
             if let Some(patch) = state.patterns.take_open_patch() {
-                state.patches.select(&patch);
-                state.active = Tool::Patches;
+                state.instruments.select(&patch);
+                state.active = Tool::Instruments;
             }
         }
     }
@@ -611,7 +613,7 @@ fn apply_theme(rl: &mut RaylibHandle) {
 /// key that switches to it.
 const TABS: [(Tool, &str); 7] = [
     (Tool::Jukebox, "Jukebox [1]"),
-    (Tool::Patches, "Instruments [2]"),
+    (Tool::Instruments, "Instruments [2]"),
     (Tool::Patterns, "Patterns [3]"),
     (Tool::ColorPalette, "Palette [4]"),
     (Tool::TilePicker, "Tiles [5]"),

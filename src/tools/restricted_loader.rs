@@ -1,7 +1,7 @@
 //! The restricted file loader (ADR 0014): reads a plain-data Lua file
 //! without running it. A file is one `return { ... }` table constructor
 //! whose values are literals (numbers, strings, booleans) or nested tables
-//! of the same; comments are allowed. Patch and pattern files ([`read`])
+//! of the same; comments are allowed. Instrument and pattern files ([`read`])
 //! may also use `synth.<CONST>`, `require("instruments.<name>")` and
 //! `require("words.<name>")`; animation files ([`read_plain`]) may not. A
 //! word file ([`read_word`]) returns one string. Anything else (arithmetic, a local, a
@@ -40,7 +40,7 @@ enum Dialect {
     Synth,
     /// A patch file from before instruments ([`read_patch_file`]): as
     /// [`Dialect::Synth`], and the retired waveform constants too.
-    Patch,
+    Instrument,
     /// Literals and tables only.
     Plain,
 }
@@ -56,7 +56,7 @@ pub(crate) fn read(text: &str) -> Result<Data, String> {
 /// and `synth.SINE`, `synth.SAW` and the other retired waveform constants
 /// read as the numbers they were ([`crate::audio_engine::RETIRED_WAVEFORMS`]).
 pub(crate) fn read_patch_file(text: &str) -> Result<Data, String> {
-    parse(text, Dialect::Patch)
+    parse(text, Dialect::Instrument)
 }
 
 /// Reads a word file's `text`: the one string it returns, or why it isn't
@@ -192,7 +192,7 @@ impl Parser {
         match tok {
             Tok::Eof => "it ends before its table does".into(),
             Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => match self.dialect {
-                Dialect::Synth | Dialect::Patch => format!(
+                Dialect::Synth | Dialect::Instrument => format!(
                     "it uses `{n}`; only synth constants and require(\"instruments.<name>\") are allowed"
                 ),
                 Dialect::Plain => format!("it uses `{n}`; only plain data is allowed"),
@@ -229,7 +229,7 @@ impl Parser {
                         .find(|(name, _)| *name == key)
                         .map(|(_, v)| Data::Int((*v).into()))
                 };
-                let legacy = if self.dialect == Dialect::Patch {
+                let legacy = if self.dialect == Dialect::Instrument {
                     waveform()
                 } else {
                     None

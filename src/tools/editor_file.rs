@@ -911,12 +911,12 @@ mod tests {
         assert!(missing.names().is_empty());
     }
 
-    use crate::tools::patch_doc::{self, PatchKind};
+    use crate::tools::instrument_doc::{self, InstrumentKind};
     use crate::tools::patch_presets::Preset;
 
     /// A project with `instruments/bass.lua` open and `patterns/verse.lua`
     /// linking it.
-    fn bass_project() -> (tempfile::TempDir, EditorFiles<PatchKind>) {
+    fn bass_project() -> (tempfile::TempDir, EditorFiles<InstrumentKind>) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("instruments")).unwrap();
         std::fs::create_dir_all(dir.path().join("patterns")).unwrap();
@@ -930,7 +930,7 @@ mod tests {
             "return { instruments = { b = require(\"instruments.bass\") } }\n",
         )
         .unwrap();
-        let kind = PatchKind {
+        let kind = InstrumentKind {
             preset: Preset::ALL[0],
             project: Some(dir.path().to_path_buf()),
         };
@@ -947,7 +947,10 @@ mod tests {
     #[test]
     fn a_patch_rename_rewrites_the_linking_patterns_and_keeps_undo() {
         let (dir, mut files) = bass_project();
-        files.run(patch_doc::Command::Set(patch_doc::Field::Volume, 0.25));
+        files.run(instrument_doc::Command::Set(
+            instrument_doc::Field::Volume,
+            0.25,
+        ));
         let renamed = files.rename("sub").unwrap();
         assert_eq!(renamed.patterns, ["verse"]);
         assert_eq!(project_file(&dir, "instruments/bass.lua"), None);
@@ -957,8 +960,9 @@ mod tests {
                 .contains("require(\"instruments.sub\")")
         );
         assert_eq!(files.poll(0.0), Event::Nothing);
-        files.run(patch_doc::Command::Undo);
-        let undone = patch_doc::load(&project_file(&dir, "instruments/sub.lua").unwrap()).unwrap();
+        files.run(instrument_doc::Command::Undo);
+        let undone =
+            instrument_doc::load(&project_file(&dir, "instruments/sub.lua").unwrap()).unwrap();
         assert_eq!(undone.volume, 0.5, "undo reaches the renamed file");
     }
 
@@ -996,7 +1000,7 @@ mod tests {
         let name = files.create().unwrap();
         assert_eq!(name, format!("{}_2", preset.name()));
         let saved = project_file(&dir, &format!("instruments/{name}.lua")).unwrap();
-        assert_eq!(saved, patch_doc::save(&preset.patch()));
+        assert_eq!(saved, instrument_doc::save(&preset.patch()));
     }
 
     use crate::tools::anim_doc::{self, AnimationKind};

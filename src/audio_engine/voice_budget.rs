@@ -21,7 +21,7 @@
 
 use std::time::Instant;
 
-use super::{AudioEngine, Bus, Event, MAX_VOICES, Patch, PatchOpts};
+use super::{AudioEngine, Bus, Event, Instrument, InstrumentOpts, MAX_VOICES};
 use crate::modulator::{LfoShape, ModDest, ModShape};
 use crate::plaits::{FilterType, Model};
 use crate::synth::SAMPLE_RATE;
@@ -65,7 +65,7 @@ fn engine() -> Box<AudioEngine> {
 
 /// Evaluates a Lua instrument table with the `synth` constants it names,
 /// and resolves it as `synth.sfx` does.
-fn instrument(id: u32, src: &str) -> Patch {
+fn instrument(id: u32, src: &str) -> Instrument {
     let lua = mlua::Lua::new();
     let synth = lua.create_table().unwrap();
     for (name, v, _) in ModShape::LUA_CONSTS {
@@ -82,7 +82,7 @@ fn instrument(id: u32, src: &str) -> Patch {
     }
     lua.globals().set("synth", synth).unwrap();
     let tbl: mlua::Table = lua.load(src).eval().unwrap();
-    PatchOpts::from_lua_table(&tbl)
+    InstrumentOpts::from_lua_table(&tbl)
         .unwrap()
         .resolve(id, Bus::Sfx)
 }
@@ -95,7 +95,7 @@ fn note_hz(n: u32) -> f32 {
 /// The busiest instrument: two parts of `model`, a fifth apart, each
 /// through a resonant filter, with four modulators: envelopes on the level,
 /// timbre and cutoff and an LFO on morph, held until stolen.
-fn busiest(id: u32, model: Model) -> Patch {
+fn busiest(id: u32, model: Model) -> Instrument {
     let part = |extra: &str| {
         format!(
             "{{ model = synth.{model}, harmonics = 0.5, timbre = 0.5, morph = 0.5,
@@ -122,7 +122,7 @@ fn busiest(id: u32, model: Model) -> Patch {
 
 /// The `n`th decaying voice: two parts of one of [`DECAYING`], the second
 /// an octave up, with no envelope, so the model's own decay ends it.
-fn decaying(id: u32) -> Patch {
+fn decaying(id: u32) -> Instrument {
     let model = DECAYING[id as usize % DECAYING.len()].lua_name();
     let part = format!("model = synth.{model}, harmonics = 0.5, timbre = 0.5, morph = 0.6");
     instrument(
@@ -200,7 +200,7 @@ fn busiest_cost(model: Model) -> Cost {
     let e = engine();
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     // Built before timing: reading Lua isn't the mixer's work.
-    let notes: Vec<Patch> = (1..=64)
+    let notes: Vec<Instrument> = (1..=64)
         .map(|n| busiest(MAX_VOICES as u32 + n, model))
         .collect();
     start_busiest(&e, model);

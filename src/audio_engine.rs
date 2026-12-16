@@ -39,7 +39,7 @@ use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
-    PartTone, ToneOffsets, ToneSettings, dx7, hz_to_note,
+    PartTone, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
 use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
 
@@ -119,6 +119,9 @@ pub struct PartOpts {
     pub morph: Option<f32>,
     /// The DX7 voice `synth.SIX_OP` plays, registered by the reader.
     pub dx7: Option<dx7::Dx7VoiceId>,
+    /// The words `synth.SPEECH` speaks instead of its vowels, registered by
+    /// the reader.
+    pub words: Option<lpc_words::WordBankId>,
     /// The part's filter type (`synth.LOWPASS`, ...); always a known
     /// type's number (the reader rejects others).
     pub filter: Option<i32>,
@@ -246,6 +249,7 @@ impl PartOpts {
             .map(|s| read_dx7(&s))
             .transpose()
             .map_err(mlua::Error::runtime)?;
+        let words = read_words(opts)?;
         let filter = opts.get::<Option<i32>>("filter")?;
         if let Some(f) = filter
             && FilterType::from_i32(f).is_none()
@@ -265,6 +269,7 @@ impl PartOpts {
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             dx7,
+            words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
             timbre: opts.get::<Option<f32>>("timbre")?,
             morph: opts.get::<Option<f32>>("morph")?,
@@ -337,6 +342,7 @@ impl PartOpts {
             timbre: control(self.timbre),
             morph: control(self.morph),
             dx7: self.dx7.unwrap_or_default(),
+            words: self.words,
         }
     }
 
@@ -354,10 +360,19 @@ impl PartOpts {
         self.model.and_then(Model::from_i32)
     }
 
+    /// Whether the part's model shapes its own loudness over a note
+    /// ([`ModelSettings::shapes_own_decay`]): a drum, say, or the speech
+    /// model speaking a word.
+    fn shapes_own_decay(&self) -> bool {
+        self.model().is_some_and(|model| {
+            model.shapes_own_decay() || (model == Model::Speech && self.words.is_some())
+        })
+    }
+
     /// Whether the part runs through a low-pass gate: asked for, and not a
     /// model that shapes its own decay, which Plaits never gates.
     fn gated(&self) -> bool {
-        self.low_pass_gate.unwrap_or(false) && !self.model().is_some_and(Model::shapes_own_decay)
+        self.low_pass_gate.unwrap_or(false) && !self.shapes_own_decay()
     }
 
     /// Whether something other than an envelope shapes the part's level (a
@@ -375,7 +390,7 @@ impl PartOpts {
             .iter()
             .any(Option::is_some)
             || self.shape.is_some();
-        !sets_envelope && (self.gated() || self.model().is_some_and(Model::shapes_own_decay))
+        !sets_envelope && (self.gated() || self.shapes_own_decay())
     }
 
     /// The flat fields' envelope: its shape (AHD unless set) and times,
@@ -531,6 +546,33 @@ fn read_dx7(s: &str) -> Result<dx7::Dx7VoiceId, String> {
         )
     })?;
     dx7::register(voice)
+}
+
+/// Reads a part's `words`: a list of strings, each one word's hex digits
+/// as `nekomata word` writes them, registered for note-ons to carry. `None`
+/// without the key.
+fn read_words(opts: &mlua::Table) -> mlua::Result<Option<lpc_words::WordBankId>> {
+    let err = |msg: String| mlua::Error::runtime(format!("words: {msg}"));
+    let list = match opts.get::<mlua::Value>("words")? {
+        mlua::Value::Nil => return Ok(None),
+        mlua::Value::Table(t) => t,
+        v => {
+            return Err(err(format!(
+                "must be a list of words from `nekomata word`, got a {}",
+                v.type_name()
+            )));
+        }
+    };
+    let mut words = Vec::new();
+    for (i, word) in list.sequence_values::<mlua::Value>().enumerate() {
+        let n = i + 1;
+        let mlua::Value::String(hex) = word? else {
+            return Err(err(format!("word {n} is not a string")));
+        };
+        let hex = hex.to_str()?;
+        words.push(lpc_words::word_from_hex(&hex).map_err(|e| err(format!("word {n}: {e}")))?);
+    }
+    lpc_words::register(words).map(Some).map_err(err)
 }
 
 /// A model control as a patch sets it: `0.5` when unset, clamped to
@@ -776,7 +818,7 @@ impl PartVoice {
             mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
-            ends_on_silence: p.model.is_some_and(|m| m.model.shapes_own_decay())
+            ends_on_silence: p.model.is_some_and(|m| m.shapes_own_decay())
                 || p.tone.low_pass_gate.is_some(),
             sounded: false,
             silent_samples: 0,
@@ -1950,6 +1992,7 @@ mod tests {
                 timbre: 0.7,
                 morph: 0.3,
                 dx7: Default::default(),
+                words: None,
             })
         );
     }
@@ -2887,6 +2930,7 @@ mod tests {
             timbre: 0.0,
             morph: 0.0,
             dx7: Default::default(),
+            words: None,
         });
         p
     }
@@ -3722,6 +3766,7 @@ mod tests {
                     timbre: 0.5,
                     morph: 0.3,
                     dx7: Default::default(),
+                    words: None,
                 });
                 p
             };
@@ -3867,6 +3912,95 @@ mod tests {
         render_ms(&e, 60);
         assert_eq!(peak(&render_ms(&e, 100)), 0.0, "cut short by its decay");
         assert!(e.active_owners().is_empty(), "ended with its envelope");
+    }
+
+    /// The hex digits of a word `nekomata word` would encode from `ms` of a
+    /// sawtooth buzz at `hz`, or of noise when `hz` is 0.
+    fn word_hex(hz: f32, ms: u32) -> String {
+        let rate = 16_000;
+        let mut seed = 7u32;
+        let samples: Vec<f32> = (0..rate * ms / 1000)
+            .map(|i| {
+                if hz > 0.0 {
+                    (i as f32 * hz / rate as f32).fract() - 0.5
+                } else {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 8) as f32 / (1 << 24) as f32 - 0.5
+                }
+            })
+            .collect();
+        crate::plaits::lpc_encoder::encode_word(&samples, rate)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A speech patch read from Lua `fields`, at 110 Hz with no envelope
+    /// of its own.
+    fn speech(id: u32, fields: &str) -> mlua::Result<Patch> {
+        let lua = mlua::Lua::new();
+        let src = format!(
+            "return {{ model = {}, freq = 110, {fields} }}",
+            Model::Speech as i32
+        );
+        let tbl: mlua::Table = lua.load(src).eval().unwrap();
+        Ok(PatchOpts::from_lua_table(&tbl)?.resolve(id, Bus::Sfx))
+    }
+
+    #[test]
+    fn a_speech_part_speaks_the_word_its_harmonics_pick() {
+        // A long word, then a short one.
+        let words = format!(
+            "words = {{ '{}', '{}' }}",
+            word_hex(120.0, 500),
+            word_hex(120.0, 100)
+        );
+        let e = fresh();
+        let speak = |id, harmonics| {
+            e.post(Event::NoteOn(
+                speech(id, &format!("{words}, harmonics = {harmonics}")).unwrap(),
+            ));
+            let start = peak(&render_ms(&e, 80));
+            let later = peak(&render_ms(&e, 300)[SAMPLE_RATE as usize / 5..]);
+            e.post(Event::StopAll);
+            render_ms(&e, 200);
+            (start, later)
+        };
+        let (start, later) = speak(1, 0.2);
+        assert!(start > 0.05, "the long word sounds: {start}");
+        assert!(later > 0.05, "and goes on past 300 ms: {later}");
+        let (start, later) = speak(2, 0.8);
+        assert!(start > 0.05, "the short word sounds: {start}");
+        assert!(later < start * 0.01, "and is over by 300 ms: {later}");
+    }
+
+    #[test]
+    fn a_spoken_word_plays_out_its_own_length_and_ends() {
+        let e = fresh();
+        // A fire-and-forget sfx: nobody stops it.
+        let words = format!("words = {{ '{}' }}", word_hex(120.0, 600));
+        e.post(Event::NoteOn(speech(1, &words).unwrap()));
+        render_ms(&e, 100);
+        // The default AHD would have ended the voice by 130 ms.
+        let late = peak(&render_ms(&e, 400));
+        assert!(late > 0.05, "still speaking at 500 ms: {late}");
+        render_ms(&e, 2000);
+        assert!(e.active_owners().is_empty(), "ends once the word is over");
+    }
+
+    #[test]
+    fn words_that_are_not_lpc_words_are_an_error() {
+        let truncated = word_hex(120.0, 100);
+        let truncated = &truncated[..truncated.len() - 2];
+        for (words, reason) in [
+            ("'x'".to_string(), "must be a list"),
+            ("{}".into(), "lists no words"),
+            ("{ 'xyz' }".into(), "hex digits"),
+            (format!("{{ '{truncated}' }}"), "before its stop code"),
+        ] {
+            let err = speech(1, &format!("words = {words}")).unwrap_err();
+            assert!(err.to_string().contains(reason), "{words}: {err}");
+        }
     }
 
     /// A 6-op FM patch read from Lua `fields`, on top of a sustained note

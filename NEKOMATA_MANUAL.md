@@ -304,7 +304,7 @@ synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
 -- opts: freq, volume, and one part's fields or parts = { part, part }
--- part: wave, model, harmonics, timbre, morph, dx7, filter, cutoff,
+-- part: wave, model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color, param,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
 --       transpose, detune, pin, delay (all optional)
@@ -1349,6 +1349,8 @@ right slider controls it. All `opts` fields are optional:
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
   each (default `0.5`). Ignored without a `model`.
 - `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](#models)).
+- `words` (list of strings): words `synth.SPEECH` speaks, from
+  `nekomata word` (see [Models](#models)).
 - `filter`, `cutoff`, `resonance`, `amp`, `aux`, `low_pass_gate`,
   `gate_decay`, `gate_color`: the model's tone (see [Tone](#tone) below).
   Ignored without a `model`.
@@ -1544,7 +1546,8 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
 - `synth.SPEECH`: sung vowels. `morph` picks the vowel, `timbre` shifts the
   formants (a smaller or larger throat), `harmonics` moves from a filtered
   pulse (`0`) through 8-bit SAM-style sines (`0.5`) to LPC (`1`), the
-  speaking-toy technique, which starts each note on a short consonant.
+  speaking-toy technique, which starts each note on a short consonant. Given
+  `words`, it speaks them instead (see below).
 - `synth.VA_VCF`, virtual analog with a filter: one oscillator, plus a
   sub-oscillator an octave down, through a resonant low-pass filter that
   saturates when pushed. `timbre` opens the filter. `harmonics` sets the
@@ -1611,6 +1614,39 @@ checksum doesn't match, is refused with the reason.
 ```lua
 synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8 })
 ```
+
+`words` (list of strings) gives `synth.SPEECH` words to speak, recorded by you
+and encoded the way 1980s speaking toys stored theirs (LPC-10: 25 ms frames of
+loudness, pitch and ten filter coefficients, about 200 bytes a second). Record
+each word as a WAV file (mono is best; any common sample rate, 8-, 16-, 24- or
+32-bit), then turn it into a **word file**:
+
+```sh
+nekomata word hello.wav -o words/hello.lua
+```
+
+A word file is a Lua module returning the word as hex digits. List up to 32
+of them in a speech part with `require`:
+
+```lua
+local greet = {
+  model = synth.SPEECH, freq = 100,
+  words = { require("words.hello"), require("words.goodbye") },
+}
+synth.sfx(greet)                                       -- "hello"
+synth.sfx({ model = synth.SPEECH, freq = 100, harmonics = 1,
+            words = greet.words })                     -- "goodbye"
+```
+
+With `words`, `harmonics` picks the word: the words share its range equally,
+so with two words `0..0.5` is the first and `0.5..1` the second. Each note
+speaks the word once from its start. `morph` is how much of your recording's
+own intonation plays: at `0` the word is spoken on the note's pitch alone, at
+`1` it rises and falls as you said it, `freq = 100` playing it at the pitch you
+recorded. `timbre` shifts the formants as for the vowels, and speeds the word
+up or slows it down toward either end. A word shapes its own loudness, so left
+without an envelope it plays out in full and the voice ends after it (see the
+struck models below). A string that isn't an encoded word is an error.
 
 Noise models: textures and effects, pitched loosely by `freq`.
 

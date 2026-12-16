@@ -6,7 +6,11 @@ function _init()
   -- A quiet synth pad on the music bus. sfx.stop / sfx.stop_all only touch
   -- sound effects, so this keeps playing when they're called.
   State = {
-    drone = synth.music({ wave = synth.TRIANGLE, freq = 110, volume = 0.15, shape = synth.ADSR }),
+    -- synth.VA as a triangle: its aux output, with timbre and morph at 0.
+    drone = synth.music({
+      model = synth.VA, timbre = 0, morph = 0, aux = 1,
+      freq = 110, volume = 0.26, shape = synth.ADSR,
+    }),
   }
 end
 

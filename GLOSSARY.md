@@ -249,14 +249,14 @@ details, no specs.
 ## Tools
 
 - **Tools window** — the in-engine developer workbench, separate from any
-  running **session**. Its tabs: jukebox, **patch editor**, **pattern
-  editor**, color palette, tilepicker, **animation editor** and save
-  inspector. **Desktop-only**.
+  running **session**. Its tabs: jukebox, **instrument editor**,
+  **pattern editor**, color palette, tilepicker, **animation editor** and
+  save inspector. **Desktop-only**.
 - **Pattern editor** — the **tools window** tab for authoring a
   **pattern** on a step grid while hearing it exactly as the game will.
-  It reads and writes **pattern files**. It never edits a **patch**: it
-  plays each track's **patch file** as last saved by the **patch
-  editor**.
+  It reads and writes **pattern files**. It never edits an
+  **instrument**: it plays each track's **instrument file** as last saved
+  by the **instrument editor**.
   _Avoid_: tracker, sequencer.
 - **Cursor part** — in the **pattern editor**, the part of a grid cell
   the cursor is on: a track's note or its **step volume**. Left/Right step
@@ -268,16 +268,21 @@ details, no specs.
 - **Pattern file** — a **module** under the **project**'s `patterns/`
   folder holding one **pattern**'s data, named after the file. Owned by
   the **pattern editor**: plain data only, rewritten whole on save. A
-  game requires it and compiles it. Its **tracks**' **patches** are
-  links to **patch files**, never copies, so editing a patch file
-  changes every pattern that uses it.
-- **Patch editor** — the **tools window** tab for shaping one **patch**
-  and auditioning it at any pitch. It reads and writes **patch files**.
-- **Patch file** — a **module** under the **project**'s `patches/`
-  folder holding one **patch**, named after the file. Carries no
-  **bus**: the game picks the bus where it plays the patch. Its
-  frequency is the patch's base pitch, which a **pattern**'s notes
-  override.
+  game requires it and compiles it. Its **tracks**' **instruments** are
+  links to **instrument files**, never copies, so editing an instrument
+  file changes every pattern that uses it.
+- **Instrument editor** — the **tools window** tab for shaping one
+  **instrument**, a **part** at a time, and auditioning it at any pitch.
+  It reads and writes **instrument files**.
+  _Avoid_: patch editor (retired with patches, ADR 0021).
+- **Instrument file** (ADR 0021) — a **module** under the **project**'s
+  `instruments/` folder holding one **instrument**, named after the file,
+  linked as `require("instruments.<name>")`. Carries no **bus**: the game
+  picks the bus where it plays the instrument. Its frequency is the
+  instrument's base pitch, which a **pattern**'s notes override.
+  `nekomata migrate` turns the patch files of before instruments into
+  instrument files.
+  _Avoid_: patch file (retired, ADR 0021).
 - **Animation editor** — the **tools window** tab for building
   **animations** from cells of the **sprite sheet** and previewing them
   as the game will play them. It reads and writes **animation files**.
@@ -287,7 +292,7 @@ details, no specs.
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
-- **Editor file** — a **patch file**, **pattern file** or **animation
+- **Editor file** — an **instrument file**, **pattern file** or **animation
   file**: a **module** a **tools window** editor owns, holding plain data
   that the editor rewrites whole. Its name is letters, digits, `_` and
   `-`, so `require` links it.
@@ -329,7 +334,7 @@ details, no specs.
   samples, so notes start exactly on step boundaries whatever the frame
   rate, and patterns keep time while frames stall (ADR 0017).
 - **Track** — a single named sequence of note/rest/tie steps within a
-  pattern, each assigned a synth patch. All tracks in a pattern share one
+  pattern, each assigned an **instrument**. All tracks in a pattern share one
   clock; differing-length tracks wrap independently (loop mode) or fall
   silent past their end (one-shot). Distinct from the "music track"
   (streamed file) concept.
@@ -338,23 +343,24 @@ details, no specs.
   holds the previous note). Steps fire at BPM-derived intervals. There
   is no empty step: a rest is what a cleared or new step holds.
 - **Step volume** — a **step**'s own level, from 0 to 1, that scales its
-  track's **patch** volume: the step plays at patch volume × step volume,
-  so 1 (and a step without one) plays at the patch's level and turning the
-  patch down turns every step down with it. On a pitch step it holds for
-  that note; on a **tie** it changes the held voice's level from that step
-  on (ramped over ~5 ms). The only per-step patch value.
+  track's **instrument** volume: the step plays at instrument volume ×
+  step volume, so 1 (and a step without one) plays at the instrument's
+  level and turning the instrument down turns every step down with it. On
+  a pitch step it holds for that note; on a **tie** it changes the held
+  voice's level from that step on (ramped over ~5 ms). The only per-step
+  instrument value.
   _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step slide** — the per-step `slide = true` flag that makes a
   **glide**. On a pitch **step** it retriggers: a new voice starts at the
-  track's previous note and glides to its own over the patch's (an
-  **instrument**'s) `slide_ms`, moving every unpinned **part** and keeping
-  its offset. On a **tie** it is legato: the held voice glides to the
-  track's next note over one step, and that note continues the same
-  voice. Not allowed on a rest. Not a **patch** value (ADR 0016).
+  track's previous note and glides to its own over the **instrument**'s
+  `slide_ms`, moving every unpinned **part** and keeping its offset. On a
+  **tie** it is legato: the held voice glides to the track's next note
+  over one step, and that note continues the same voice. Not allowed on a
+  rest. Not an **instrument** value (ADR 0016).
   _Avoid_: portamento step, slide lock.
 - **Glide** — a pitch move from the note a **track** last played to a new
-  note, made by a **step slide**. Distinct from the **patch**'s
-  **slide**, which bends one note away from its own pitch.
+  note, made by a **step slide**. Distinct from a **part**'s **slide**,
+  which bends one note away from its own pitch.
   _Avoid_: portamento, porta.
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
@@ -374,8 +380,9 @@ details, no specs.
   `music/`), one track at a time, on the **music bus**. The trigger
   namespace `music` is file-streaming exclusively; synth-composed songs
   live under `pattern`, not `music`.
-- **Synthesized sound (synth sound)** — audio generated at runtime from a
-  waveform + envelope rather than loaded from a file. Synthesized and
+- **Synthesized sound (synth sound)** — audio generated at runtime by an
+  **instrument**'s **models** and **modulators** rather than loaded from a
+  file. Synthesized and
   mixed entirely on the audio thread by the **callback mixer**; has no
   source file and is unaffected by sfx-file live reload. File-based sfx
   (`sfx.play`) and synthesized voices (`synth.*`) use separate voice
@@ -393,16 +400,9 @@ details, no specs.
   carrying note-on / note-off / stop-all events from the game thread to
   the callback mixer. Full ring drops events rather than blocking the
   audio thread.
-- **Waveform** — the shape of a synthesized tone: SINE, SAW, SQUARE, or
-  NOISE.
-- **Shape parameter** — the single per-waveform control (`0..1`) over a
-  synthesized tone's character: pulse width (square), peak skew (saw),
-  softness (noise), phase offset (sine).
-- **Patch** — the full description of a voice posted on note-on: waveform
-  + shape parameter + frequency + volume + an envelope. Built by
-  `synth.sfx(opts)` or `synth.music(opts)`, which return an integer
-  **voice id**.
-- **Voice** — one sounding instance of a patch, owned by the audio thread.
+- **Voice** — one sounding instance of an **instrument**, posted on
+  note-on by `synth.sfx(opts)`, `synth.music(opts)` or a **pattern**, and
+  owned by the audio thread.
   A **one-shot** voice self-terminates (an AHD / DRUM envelope runs to
   zero on its own); a **sustained** voice (ADSR) holds until the game
   calls `synth.stop(id)`. Up to 16 voices play at once; a new note past
@@ -410,18 +410,18 @@ details, no specs.
 - **Voice id** — the integer returned by `synth.sfx` or `synth.music`,
   used to address a later `synth.stop`. Unique per call (never reused).
 - **Note-on / note-off** — the start and end triggers of a voice's
-  envelope. Note-on carries a patch; note-off (gate drop) sends the
+  envelope. Note-on carries an **instrument**; note-off (gate drop) sends the
   envelope into its release. One-shots need no explicit note-off.
 - **Parameter change** — a live update to a sounding voice addressed by
   its id, posted as an event like note-on/off. Frequency
   (`synth.set_freq`, a click-free jump, not a **glide**) and volume
   (`synth.set_volume`, ramped over ~5 ms so it doesn't click, ADR 0018)
-  only; the envelope and waveform stay baked from note-on.
-- **Modulator** — one of a voice's four slots (a **part**'s, once parts
-  land, ADR 0021), evaluated per sample in the callback: an **envelope**
+  only; the **models** and **modulators** stay baked from note-on.
+- **Modulator** — one of a **part**'s four slots (ADR 0021), evaluated
+  per sample in the callback: an **envelope**
   or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
   amount. Level modulators scale the gain (multiplicative), the others
-  add an offset. A patch's envelope and **slide** are two modulators: the
+  add an offset. A part's flat envelope and **slide** are two modulators: the
   envelope aimed at the level, the slide (a ramp that then holds) at the
   pitch. The slide bends a note away from its own pitch; it never moves
   between notes (that is a **glide**).
@@ -430,26 +430,29 @@ details, no specs.
   (attack–hold–decay, self-terminating one-shot), **ADSR**
   (attack–decay–sustain–release, sustains while held), **DRUM** (a
   percussive one-shot: fast attack, curved decay to zero).
-- **Instrument** (planned, ADR 0021) — the sound a **track** or a sound
-  effect plays: up to two **parts** sounding together from one note, at a
-  base pitch the note overrides. Replaces the one-voice **patch**.
-  _Avoid_: multi-patch, layered patch, preset.
-- **Part** (planned, ADR 0021) — one sound source inside an **instrument**:
+- **Instrument** (ADR 0021) — the sound a **track** or a sound effect
+  plays: up to two **parts** sounding together from one note, at a base
+  pitch the note overrides.
+  _Avoid_: patch (the one-voice sound of before instruments, retired),
+  multi-patch, layered patch, preset.
+- **Part** (ADR 0021) — one sound source inside an **instrument**:
   a **model** with its own pitch offset, start delay, filter, level and
   **modulators**. A part can be pinned to a fixed pitch so it ignores the
   note.
   _Avoid_: layer, oscillator, element, partial.
 - **Model** (ADR 0021) — the synthesis method of a **part**, taken
   from Mutable Instruments Plaits (virtual analog, FM, speech, snare, and
-  others), shaped by three controls: harmonics, timbre and morph. Replaces
-  the **waveform** and its **shape parameter**; until parts land, a
-  **patch** can play one in place of its waveform (`synth.VA`).
-  _Avoid_: shape, engine, waveform.
+  others), shaped by three controls: harmonics, timbre and morph. Every
+  part plays one; a part that names none plays virtual analog
+  (`synth.VA`).
+  _Avoid_: waveform and shape parameter (the five oscillators and their
+  one control of before instruments, retired; `nekomata migrate` maps
+  each to its nearest model), shape, engine.
 - **DX7 voice** (ADR 0021) — one DX7 sound's parameters (Yamaha's 155-byte
   single-voice data: six operators, an algorithm, envelopes, an LFO), which
   the 6-op FM **model** plays. An instrument carries one, as a shipped
   voice's name or as hex digits `nekomata dx7` converts from a `.syx` file.
-  _Avoid_: DX7 patch (a **patch** is nekomata's), preset, cartridge.
+  _Avoid_: DX7 patch (Yamaha's word), preset, cartridge.
 - **Word file** — one word for the speech **model** to speak, recorded by
   the game author and LPC-10 encoded by `nekomata word` (25 ms frames of
   energy, pitch and reflection coefficients, the bitstream Plaits' word
@@ -461,9 +464,7 @@ details, no specs.
 - **LFO** (ADR 0021) — a **modulator** that repeats a contour at a
   rate in Hz or at a beat division locked to the **pattern clock**'s
   tempo; played as a sound effect, with no clock, it keeps 120 bpm.
-- **Instrument file** (planned, ADR 0021) — what a **patch file** becomes:
-  one **instrument** under the **project**'s `instruments/` folder, linked
-  from **pattern files** the way patch files are today.
+
 - **Low-pass gate** (ADR 0021) — an optional decay on a **part**
   that closes a filter and the level together after each note, for a
   plucked sound. Off by default: a part's level comes from its

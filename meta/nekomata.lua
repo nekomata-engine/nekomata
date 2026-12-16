@@ -449,13 +449,10 @@ function sfx.is_playing(name) end
 ---player's volume sliders attenuate the right sounds; both take the same
 ---`opts` and return a voice id.
 ---
----Waveform selectors:
----
----- SINE:     pure tone; `param` = phase offset
----- SAW:      bright/buzzy; `param` = peak offset (skew)
----- SQUARE:   hollow/chiptune; `param` = pulse width (`0.5` = even square)
----- NOISE:    hiss/percussion; `param` = softness (low-pass darkening)
----- TRIANGLE: soft/rounded; `param` = phase offset
+---Every part plays a model (below). The waveform constants of before
+---instruments (`synth.SINE`, `SAW`, `SQUARE`, `NOISE`, `TRIANGLE`) are
+---gone: reading one is an error that says how to migrate (`nekomata
+---migrate`, and NEKOMATA_MANUAL.md, "Migrating from patches").
 ---
 ---Envelope (amplitude) shapes:
 ---
@@ -491,9 +488,9 @@ function sfx.is_playing(name) end
 ---- SYNC_1_2, SYNC_1_4, SYNC_1_8, SYNC_1_16, SYNC_1_32
 ---- SYNC_1_4T, SYNC_1_8T, SYNC_1_16T
 ---
----Models, played instead of a waveform when `model` is set: each is a
----synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
----`timbre` and `morph` (each `0..1`):
+---Models, for a part's `model` (default VA): each is a synthesis method
+---from Mutable Instruments Plaits, shaped by `harmonics`, `timbre` and
+---`morph` (each `0..1`):
 ---
 ---- VA: virtual analog, two classic oscillators. `harmonics` detunes the
 ---  second one (unison at `0.5`, up to fifths and octaves either side),
@@ -586,11 +583,6 @@ function sfx.is_playing(name) end
 ---- BANDPASS: keeps a band around `cutoff`, narrower with `resonance`
 ---- NOTCH:    drops a band around `cutoff`, narrower with `resonance`
 ---@class Nekomata.Synth
----@field SINE     integer  0
----@field SAW      integer  1
----@field SQUARE   integer  2
----@field NOISE    integer  3
----@field TRIANGLE integer  4
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
@@ -646,11 +638,6 @@ function sfx.is_playing(name) end
 ---@field NOTCH    integer  3
 synth = {}
 
-synth.SINE = 0
-synth.SAW = 1
-synth.SQUARE = 2
-synth.NOISE = 3
-synth.TRIANGLE = 4
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
@@ -705,11 +692,10 @@ synth.HIGHPASS = 1
 synth.BANDPASS = 2
 synth.NOTCH = 3
 
----One part of an instrument: a waveform or model, its tone, its envelope and
----slide, and where it sits against the note. See `synth.sfx` for the sound fields.
+---One part of an instrument: its model, its tone, its envelope and slide,
+---and where it sits against the note. See `synth.sfx` for the sound fields.
 ---@class Nekomata.SynthPart
----@field wave?      integer  a `synth.*` waveform (default SINE)
----@field model?     integer  a `synth.*` model played instead of `wave`
+---@field model?     integer  a `synth.*` model (default VA)
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
@@ -723,7 +709,6 @@ synth.NOTCH = 3
 ---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
 ---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
 ---@field gate_color? number  low-pass gate colour `0..1` (default 0.5)
----@field param?     number   waveform shape `0..1` (default 0.5)
 ---@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
 ---@field attack?    number   ms
 ---@field hold?      number   ms
@@ -757,10 +742,10 @@ synth.NOTCH = 3
 ---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
 ---cancels a part still waiting out its delay.
 ---@param opts Nekomata.SynthOpts
----  `wave` a `synth.*` waveform (default SINE); `model` a `synth.*` model
----  (such as `synth.VA`) to play instead of the waveform, shaped by
----  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
----  unused); `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
+---  `model` a `synth.*` model (default `synth.VA`), shaped by
+---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5); a part
+---  with the retired `wave` or `param` is an error that says how to
+---  migrate. `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
 ---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
 ---  prints for a voice of yours; `words` the words `synth.SPEECH` speaks,
 ---  each `require("words.<name>")` of a word file `nekomata word file.wav
@@ -774,8 +759,7 @@ synth.NOTCH = 3
 ---  0.5): given no envelope, the gate alone shapes the level and the voice
 ---  ends once it closes; models that shape their own decay skip the gate.
 ---  `freq` Hz (default 440);
----  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
----  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
+---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
 ---  envelope plays at full level and ends once it falls silent); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
@@ -895,36 +879,39 @@ pattern = {}
 ---
 ---`slide = true` makes a **glide**, and where it sits picks the kind:
 ---on a note it retriggers, starting at the pitch the track last played
----and gliding to its own over the patch's `slide_ms`; on a tie
+---and gliding to its own over the instrument's `slide_ms`; on a tie
 ---(`{ note = "&", slide = true }`) it is legato, gliding the held note to
 ---the track's next note over one step, and that note carries on without
----a new attack (needs a sustaining patch, `synth.ADSR`). The first note a
+---a new attack (needs a sustaining instrument, `synth.ADSR`). The first note a
 ---pattern plays has nothing to glide from, so it plays plain; a loop
 ---wrap glides from the previous pass. `slide` must be `true` or `false`
----and can't go on a rest. This is not the patch's `slide`, which bends
+---and can't go on a rest. This is not the instrument's `slide`, which bends
 ---every note away from its own pitch.
 ---
 ---`volume` is the step's volume, from 0 to 1 (anything else is an
----error): the step plays at its patch volume × the step volume, so `1`
----or no `volume` plays at the patch's level. On a note it holds for that
+---error): the step plays at its instrument volume × the step volume, so `1`
+---or no `volume` plays at the instrument's level. On a note it holds for that
 ---note; on a tie (`{ note = "&", volume = 0.2 }`) it changes the held
 ---note's volume from that step on (ramped over ~5 ms, pitch untouched),
 ---so ties can fade a long note. A tie with nothing to hold does nothing,
 ---and it combines with `slide = true`.
 ---
----Every track needs a matching entry in `opts.patches`; a patch is the
+---Every track needs a matching entry in `opts.instruments`: the
 ---**instrument** the track plays (the same fields as `synth.sfx` opts,
 ---`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
 ---`synth.DRUM`, default AHD). Step volume and slide act on the whole
 ---instrument: a glide moves every unpinned part and keeps its
 ---`transpose` and `detune`, over the instrument's `slide_ms`.
----Set `shape = synth.ADSR` to sustain a patch across rest steps so ties
----ring out. Sequences always ride the music bus (the pause-menu Music slider).
+---Set `shape = synth.ADSR` to sustain an instrument across rest steps so
+---ties ring out. Sequences always ride the music bus (the pause-menu Music
+---slider). The `patches` key of before instruments is an error that says
+---how to migrate.
 ---@param tracks table<string, string|table>  track name -> step string or token array
----@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, patches: table<string, table> }
+---@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, instruments: table<string, Nekomata.SynthOpts> }
 ---  `bpm` beats per minute; `steps_per_beat` steps per beat (default 4);
----  `loop` repeat forever (default true); `patches` a synth patch per
----  track name (`synth.sfx` opts fields).
+---  `loop` repeat forever (default true); `instruments` an instrument per
+---  track name (`synth.sfx` opts fields), each often
+---  `require("instruments.<name>")` of an instrument file.
 ---@return integer handle  pass to `pattern.play` / `pattern.stop` / `pattern.step`
 function pattern.compile(tracks, opts) end
 

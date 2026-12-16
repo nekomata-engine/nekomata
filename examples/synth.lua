@@ -7,17 +7,18 @@
 --            (AHD/DRUM). Press several at once for a chord.
 --
 -- Editing the NOTE of a sounding row glides its pitch live (synth.set_freq);
--- waveform/envelope bake at note-on, so they're heard on the next press.
+-- model/envelope bake at note-on, so they're heard on the next press.
 -- synth.sfx returns a voice id; synth.stop releases a held one.
 
 local NOTE_NAMES = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }
-local WAVES = { synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE }
-local WAVE_NAMES = { "SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE" }
+-- A few of the synth models, each at its default controls (0.5).
+local MODELS = { synth.VA, synth.FM2, synth.CHIPTUNE, synth.STRING, synth.SWARM }
+local MODEL_NAMES = { "VA", "FM2", "CHIPTUNE", "STRING", "SWARM" }
 local SHAPES = { synth.AHD, synth.ADSR, synth.DRUM }
 local SHAPE_NAMES = { "AHD", "ADSR", "DRUM" }
 
 local MIDI_MIN, MIDI_MAX = 36, 96 -- C2..C7
-local COLS = 3                    -- 1 = note, 2 = waveform, 3 = envelope
+local COLS = 3                    -- 1 = note, 2 = model, 3 = envelope
 
 -- Equal-temperament frequency for a MIDI note (69 = A4 = 440 Hz).
 local function midi_to_freq(midi)
@@ -48,9 +49,9 @@ function _init()
     cursor_row = 1,
     cursor_col = 1,
     rows = {
-      { midi = 60, wave = 5, shape = 2, action = input.BTN1 }, -- C4, TRIANGLE, ADSR
-      { midi = 64, wave = 5, shape = 2, action = input.BTN2 }, -- E4, TRIANGLE, ADSR
-      { midi = 67, wave = 5, shape = 2, action = input.BTN3 }, -- G4, TRIANGLE, ADSR
+      { midi = 60, model = 1, shape = 2, action = input.BTN1 }, -- C4, VA, ADSR
+      { midi = 64, model = 1, shape = 2, action = input.BTN2 }, -- E4, VA, ADSR
+      { midi = 67, model = 1, shape = 2, action = input.BTN3 }, -- G4, VA, ADSR
     },
   }
 end
@@ -63,7 +64,7 @@ local function alter(delta)
     -- If this row is sounding, glide its pitch live (click-free).
     if row.id then synth.set_freq(row.id, midi_to_freq(row.midi)) end
   elseif State.cursor_col == 2 then
-    row.wave = (row.wave - 1 + delta) % #WAVES + 1
+    row.model = (row.model - 1 + delta) % #MODELS + 1
   else
     row.shape = (row.shape - 1 + delta) % #SHAPES + 1
   end
@@ -86,7 +87,7 @@ function _update()
     if input.pressed(row.action) then
       row.id = synth.sfx({
         -- 0.3 keeps headroom so a 3-note chord won't clip the mix.
-        wave = WAVES[row.wave],
+        model = MODELS[row.model],
         freq = midi_to_freq(row.midi),
         volume = 0.3,
         shape = SHAPES[row.shape],
@@ -108,7 +109,7 @@ function _draw()
 
   -- Column header.
   gfx.text("NOTE", 56, 22, gfx.COLOR_LIGHT_GRAY)
-  gfx.text("WAVE", 104, 22, gfx.COLOR_LIGHT_GRAY)
+  gfx.text("MODEL", 104, 22, gfx.COLOR_LIGHT_GRAY)
   gfx.text("ENV", 184, 22, gfx.COLOR_LIGHT_GRAY)
 
   local xs = { 56, 104, 184 }
@@ -116,7 +117,7 @@ function _draw()
   for ri, row in ipairs(State.rows) do
     local playing = input.held(row.action)
     gfx.text((ri) .. ":", 8, y, playing and gfx.COLOR_GREEN or gfx.COLOR_LIGHT_GRAY)
-    local cells = { note_name(row.midi), WAVE_NAMES[row.wave], SHAPE_NAMES[row.shape] }
+    local cells = { note_name(row.midi), MODEL_NAMES[row.model], SHAPE_NAMES[row.shape] }
     for ci = 1, COLS do
       local selected = (ri == State.cursor_row and ci == State.cursor_col)
       local col = selected and gfx.COLOR_YELLOW or (playing and gfx.COLOR_GREEN or gfx.COLOR_WHITE)
@@ -127,5 +128,5 @@ function _draw()
   end
 
   gfx.text("WASD: move   Q/E: change", 8, y + 6, gfx.COLOR_LIGHT_GRAY)
-  gfx.text("note glides live; wave/env next press", 8, y + 20, gfx.COLOR_DARK_GRAY)
+  gfx.text("note glides live; model/env next press", 8, y + 20, gfx.COLOR_DARK_GRAY)
 end

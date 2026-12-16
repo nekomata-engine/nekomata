@@ -1,6 +1,6 @@
-//! Renaming a patch file. The one cross-file operation of the patch editor
+//! Renaming an instrument file. The one cross-file operation of the instrument editor
 //! (ADR 0014): every pattern file under `patterns/` that links the old name
-//! through `require("patches.<old>")` is rewritten to the new name.
+//! through `require("instruments.<old>")` is rewritten to the new name.
 
 use super::editor_file::is_file_name;
 use std::path::Path;
@@ -33,8 +33,8 @@ pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> 
 }
 
 /// After the word `require`: where the name `old` sits in a
-/// `("patches.<old>")`, `('patches.<old>')`, `"patches.<old>"` or
-/// `'patches.<old>'` argument, as (offset, length). `None` when the
+/// `("instruments.<old>")`, `('instruments.<old>')`, `"instruments.<old>"` or
+/// `'instruments.<old>'` argument, as (offset, length). `None` when the
 /// argument links some other module.
 fn link_name_span(after: &str, old: &str) -> Option<(usize, usize)> {
     let trimmed = after.trim_start();
@@ -46,9 +46,9 @@ fn link_name_span(after: &str, old: &str) -> Option<(usize, usize)> {
         arg = inner_trimmed;
     }
     let quote = arg.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let name = arg[1..].strip_prefix("patches.")?.strip_prefix(old)?;
+    let name = arg[1..].strip_prefix("instruments.")?.strip_prefix(old)?;
     name.starts_with(quote)
-        .then_some((at + 1 + "patches.".len(), old.len()))
+        .then_some((at + 1 + "instruments.".len(), old.len()))
 }
 
 fn is_ident_char(c: char) -> bool {
@@ -71,24 +71,24 @@ impl Renamed {
         format!(
             "renamed {old} to {new}\n\
              {n} {patterns} updated\n\
-             fix require(\"patches.{old}\") in game code by hand"
+             fix require(\"instruments.{old}\") in game code by hand"
         )
     }
 }
 
-/// Renames `patches/<old>.lua` to `patches/<new>.lua` under `project_dir`
+/// Renames `instruments/<old>.lua` to `instruments/<new>.lua` under `project_dir`
 /// and rewrites the links in `patterns/*.lua`. Refuses, changing nothing,
 /// when `new` isn't a valid patch name or a patch file already has it.
 pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
     if !is_file_name(new) {
         return Err(format!(
-            "\"{new}\" isn't a patch name: use letters, digits, _ and -"
+            "\"{new}\" isn't an instrument name: use letters, digits, _ and -"
         ));
     }
     if new == old {
-        return Err(format!("the patch is already named {old}"));
+        return Err(format!("the instrument is already named {old}"));
     }
-    let patches = project_dir.join("patches");
+    let patches = project_dir.join("instruments");
     let from = patches.join(format!("{old}.lua"));
     let to = patches.join(format!("{new}.lua"));
     // Case-insensitive, so the check holds on macOS and Windows file
@@ -97,7 +97,7 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
         .iter()
         .any(|(stem, _)| stem != old && stem.eq_ignore_ascii_case(new))
     {
-        return Err(format!("a patch named {new} already exists"));
+        return Err(format!("an instrument named {new} already exists"));
     }
 
     // Work out every rewrite before touching anything, so an unreadable
@@ -155,7 +155,7 @@ mod tests {
             let dir =
                 std::env::temp_dir().join(format!("nekomata-rename-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(dir.join("patches")).unwrap();
+            std::fs::create_dir_all(dir.join("instruments")).unwrap();
             std::fs::create_dir_all(dir.join("patterns")).unwrap();
             Self(dir)
         }
@@ -173,25 +173,25 @@ mod tests {
         }
     }
 
-    const BASS: &str = "return { wave = synth.SAW }\n";
-    const LINKS_BASS: &str = "return { patches = { b = require(\"patches.bass\") } }\n";
-    const LINKS_LEAD: &str = "return { patches = { l = require(\"patches.lead\") } }\n";
+    const BASS: &str = "return { model = synth.VA }\n";
+    const LINKS_BASS: &str = "return { instruments = { b = require(\"instruments.bass\") } }\n";
+    const LINKS_LEAD: &str = "return { instruments = { l = require(\"instruments.lead\") } }\n";
 
     #[test]
     fn rename_moves_the_patch_file_and_rewrites_the_linking_patterns() {
         let p = Project::new("moves");
-        p.write("patches/bass.lua", BASS);
+        p.write("instruments/bass.lua", BASS);
         p.write("patterns/verse.lua", LINKS_BASS);
         p.write("patterns/intro.lua", LINKS_LEAD);
 
         let renamed = rename(&p.0, "bass", "sub").unwrap();
 
         assert_eq!(renamed.patterns, ["verse"]);
-        assert_eq!(p.read("patches/bass.lua"), None);
-        assert_eq!(p.read("patches/sub.lua").as_deref(), Some(BASS));
+        assert_eq!(p.read("instruments/bass.lua"), None);
+        assert_eq!(p.read("instruments/sub.lua").as_deref(), Some(BASS));
         assert_eq!(
             p.read("patterns/verse.lua").as_deref(),
-            Some("return { patches = { b = require(\"patches.sub\") } }\n")
+            Some("return { instruments = { b = require(\"instruments.sub\") } }\n")
         );
         assert_eq!(p.read("patterns/intro.lua").as_deref(), Some(LINKS_LEAD));
     }
@@ -199,48 +199,51 @@ mod tests {
     #[test]
     fn a_name_another_patch_has_is_refused_and_nothing_changes() {
         let p = Project::new("clash");
-        p.write("patches/bass.lua", BASS);
-        p.write("patches/lead.lua", "return {}\n");
+        p.write("instruments/bass.lua", BASS);
+        p.write("instruments/lead.lua", "return {}\n");
         p.write("patterns/verse.lua", LINKS_BASS);
 
         assert_eq!(
             rename(&p.0, "bass", "lead"),
-            Err("a patch named lead already exists".into())
+            Err("an instrument named lead already exists".into())
         );
-        assert_eq!(p.read("patches/bass.lua").as_deref(), Some(BASS));
-        assert_eq!(p.read("patches/lead.lua").as_deref(), Some("return {}\n"));
+        assert_eq!(p.read("instruments/bass.lua").as_deref(), Some(BASS));
+        assert_eq!(
+            p.read("instruments/lead.lua").as_deref(),
+            Some("return {}\n")
+        );
         assert_eq!(p.read("patterns/verse.lua").as_deref(), Some(LINKS_BASS));
     }
 
     #[test]
     fn a_name_require_cant_link_is_refused() {
         let p = Project::new("invalid");
-        p.write("patches/bass.lua", BASS);
+        p.write("instruments/bass.lua", BASS);
         for bad in ["", "low.bass", "low bass", "low/bass"] {
             assert_eq!(
                 rename(&p.0, "bass", bad),
                 Err(format!(
-                    "\"{bad}\" isn't a patch name: use letters, digits, _ and -"
+                    "\"{bad}\" isn't an instrument name: use letters, digits, _ and -"
                 ))
             );
         }
         assert_eq!(
             rename(&p.0, "bass", "bass"),
-            Err("the patch is already named bass".into())
+            Err("the instrument is already named bass".into())
         );
-        assert_eq!(p.read("patches/bass.lua").as_deref(), Some(BASS));
+        assert_eq!(p.read("instruments/bass.lua").as_deref(), Some(BASS));
     }
 
     #[test]
     fn a_link_to_the_old_name_is_rewritten() {
         assert_eq!(
             rewrite_links(
-                r#"return { patches = { bass = require("patches.bass") } }"#,
+                r#"return { instruments = { bass = require("instruments.bass") } }"#,
                 "bass",
                 "low_bass"
             )
             .as_deref(),
-            Some(r#"return { patches = { bass = require("patches.low_bass") } }"#)
+            Some(r#"return { instruments = { bass = require("instruments.low_bass") } }"#)
         );
     }
 
@@ -251,19 +254,19 @@ mod tests {
             // names that merely start with it.
             concat!(
                 "return {\n",
-                "  patches = {\n",
-                "    a = require(\"patches.bass\"),\n",
-                "    b = require 'patches.bass',\n",
-                "    c = require ( 'patches.bass' ),\n",
-                "    d = require(\"patches.bassline\"),\n",
-                "    e = require(\"patches.bass_2\"),\n",
+                "  instruments = {\n",
+                "    a = require(\"instruments.bass\"),\n",
+                "    b = require 'instruments.bass',\n",
+                "    c = require ( 'instruments.bass' ),\n",
+                "    d = require(\"instruments.bassline\"),\n",
+                "    e = require(\"instruments.bass_2\"),\n",
                 "  },\n",
                 "}\n",
             ),
             // Links only other patches.
-            "return { patches = { lead = require(\"patches.lead\") } }\n",
+            "return { instruments = { lead = require(\"instruments.lead\") } }\n",
             // Mentions the name, but not as a link.
-            "-- uses \"patches.bass\" later\nreturn { name = \"patches.bass\", x = myrequire(\"patches.bass\") }\n",
+            "-- uses \"instruments.bass\" later\nreturn { name = \"instruments.bass\", x = myrequire(\"instruments.bass\") }\n",
         ];
         let rewritten: Vec<Option<String>> = files
             .iter()
@@ -273,12 +276,12 @@ mod tests {
             rewritten[0].as_deref(),
             Some(concat!(
                 "return {\n",
-                "  patches = {\n",
-                "    a = require(\"patches.sub\"),\n",
-                "    b = require 'patches.sub',\n",
-                "    c = require ( 'patches.sub' ),\n",
-                "    d = require(\"patches.bassline\"),\n",
-                "    e = require(\"patches.bass_2\"),\n",
+                "  instruments = {\n",
+                "    a = require(\"instruments.sub\"),\n",
+                "    b = require 'instruments.sub',\n",
+                "    c = require ( 'instruments.sub' ),\n",
+                "    d = require(\"instruments.bassline\"),\n",
+                "    e = require(\"instruments.bass_2\"),\n",
                 "  },\n",
                 "}\n",
             ))
@@ -296,7 +299,7 @@ mod tests {
             two.toast("bass", "sub"),
             "renamed bass to sub\n\
              2 patterns updated\n\
-             fix require(\"patches.bass\") in game code by hand"
+             fix require(\"instruments.bass\") in game code by hand"
         );
         let one = Renamed {
             patterns: vec!["verse".into()],

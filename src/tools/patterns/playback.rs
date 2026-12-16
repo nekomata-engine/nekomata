@@ -165,9 +165,9 @@ pub(super) fn compile_preview(
     for track in &pattern.tracks {
         let path = patches_dir.join(format!("{}.lua", track.patch));
         let text = std::fs::read_to_string(&path)
-            .map_err(|_| format!("can't play: patch `{}` is missing", track.patch))?;
+            .map_err(|_| format!("can't play: instrument `{}` is missing", track.patch))?;
         let patch = patch_doc::load_in(&text, patches_dir.parent())
-            .map_err(|r| format!("can't play: patch `{}` is read-only: {r}", track.patch))?;
+            .map_err(|r| format!("can't play: instrument `{}` is read-only: {r}", track.patch))?;
         patches.insert(track.name.clone(), patch.to_opts());
         steps.insert(track.name.clone(), track.engine_steps());
     }

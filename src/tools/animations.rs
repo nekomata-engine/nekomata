@@ -26,7 +26,7 @@
 //! file" under the list creates an animation file with the next free name.
 //! "Reverse" flips the selected animation's frames and "Even out" gives
 //! them one duration at the frame rate picked beside it. Every finished
-//! gesture is written to the file at once, as the patch editor does, so a
+//! gesture is written to the file at once, as the instrument editor does, so a
 //! game running in dev mode reloads it; Ctrl+Z undoes one gesture. The
 //! files are handled by [`editor_file`](super::editor_file): a file that
 //! isn't plain animation data opens read-only and refuses edits, saying

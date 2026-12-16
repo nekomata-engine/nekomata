@@ -112,9 +112,9 @@ impl Step {
 /// One track: a column of the grid.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Track {
-    /// The track's key in `tracks` and `opts.patches`.
+    /// The track's key in `tracks` and `opts.instruments`.
     pub name: String,
-    /// The linked patch, by name (`require("patches.<patch>")`).
+    /// The linked patch, by name (`require("instruments.<patch>")`).
     pub patch: String,
     pub steps: Vec<Step>,
 }
@@ -223,26 +223,26 @@ pub(crate) fn load(text: &str) -> Result<Pattern, String> {
                 };
                 pattern.looping = looping;
             }
-            "patches" => links = Some(read_links(value)?),
+            "instruments" => links = Some(read_links(value)?),
             _ => return Err(reason(format!("`opts.{key}` isn't a pattern option"))),
         }
     }
     if tracks.is_empty() {
         return Ok(pattern);
     }
-    let links = links.ok_or_else(|| reason("it has no `opts.patches`"))?;
+    let links = links.ok_or_else(|| reason("it has no `opts.instruments`"))?;
     if let Some((track, _)) = links
         .iter()
         .find(|(track, _)| !tracks.iter().any(|(name, _)| name == track))
     {
         return Err(reason(format!(
-            "`opts.patches.{track}` links a patch for a track the pattern doesn't have"
+            "`opts.instruments.{track}` links an instrument for a track the pattern doesn't have"
         )));
     }
     for (name, steps) in tracks {
         let Some((_, patch)) = links.iter().find(|(track, _)| *track == name) else {
             return Err(reason(format!(
-                "track `{name}` has no patch in `opts.patches`"
+                "track `{name}` has no instrument in `opts.instruments`"
             )));
         };
         pattern.tracks.push(Track {
@@ -264,7 +264,7 @@ fn kind(data: &Data) -> &'static str {
         Data::Int(_) | Data::Num(_) => "number",
         Data::Str(_) => "string",
         Data::Table(_) => "table",
-        Data::PatchLink(_) => "patch link",
+        Data::InstrumentLink(_) => "instrument link",
         Data::WordLink(_) => "word link",
     }
 }
@@ -289,22 +289,22 @@ fn positive(name: &str, value: &Data) -> Result<f32, String> {
     Ok(v)
 }
 
-/// `opts.patches`: each track's patch name, in file order.
+/// `opts.instruments`: each track's patch name, in file order.
 fn read_links(value: Data) -> Result<Vec<(String, String)>, String> {
     let Data::Table(entries) = value else {
         return Err(reason(format!(
-            "`opts.patches` is a {}, not a table",
+            "`opts.instruments` is a {}, not a table",
             kind(&value)
         )));
     };
     entries
         .into_iter()
         .map(|(key, value)| match (key, value) {
-            (Data::Str(track), Data::PatchLink(patch)) => Ok((track, patch)),
+            (Data::Str(track), Data::InstrumentLink(patch)) => Ok((track, patch)),
             (Data::Str(track), _) => Err(reason(format!(
-                "`opts.patches.{track}` isn't require(\"patches.<name>\")"
+                "`opts.instruments.{track}` isn't require(\"instruments.<name>\")"
             ))),
-            _ => Err(reason("patch names must be strings")),
+            _ => Err(reason("instrument names must be strings")),
         })
         .collect()
 }
@@ -598,10 +598,10 @@ pub(crate) fn save(pattern: &Pattern) -> String {
         format_number(pattern.steps_per_beat)
     ));
     out.push_str(&format!("    loop = {},\n", pattern.looping));
-    out.push_str("    patches = {\n");
+    out.push_str("    instruments = {\n");
     for track in &pattern.tracks {
         out.push_str(&format!(
-            "      {} = require(\"patches.{}\"),\n",
+            "      {} = require(\"instruments.{}\"),\n",
             key(&track.name),
             track.patch
         ));
@@ -615,7 +615,7 @@ pub(crate) fn save(pattern: &Pattern) -> String {
 /// on its own. Undo takes back one gesture.
 ///
 /// Edits (notes, insert and delete, step volume, tracks, options) are
-/// applied by [`apply`]; [`Command::RewritePatchLink`] follows a patch rename.
+/// applied by [`apply`]; [`Command::RewriteInstrumentLink`] follows a patch rename.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (a key or mouse press).
@@ -686,7 +686,7 @@ pub(crate) enum Command {
     /// after it (`bass`, then `bass_2`). Nothing past [`MAX_TRACKS`], or for
     /// a name `require` can't link.
     AddTrack { patch: String },
-    /// Renames a track (its key in `tracks` and `opts.patches`). A name
+    /// Renames a track (its key in `tracks` and `opts.instruments`). A name
     /// [`track_name_problem`] refuses changes nothing.
     RenameTrack { track: usize, name: String },
     /// Removes a track; the others keep their order.
@@ -697,7 +697,7 @@ pub(crate) enum Command {
     /// renamed (see `patch_rename`). Not an edit: it isn't undone, and it
     /// rewrites the undo history too, so undo never brings back a link to a
     /// patch that's gone. The file keeps its form.
-    RewritePatchLink { old: String, new: String },
+    RewriteInstrumentLink { old: String, new: String },
 }
 
 /// How many rests a new track starts with: a bar at four steps a beat.
@@ -869,7 +869,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 doc.undo.push(before);
             }
         }
-        Command::RewritePatchLink { old, new } => {
+        Command::RewriteInstrumentLink { old, new } => {
             if !super::editor_file::is_file_name(&new) {
                 return doc;
             }
@@ -973,7 +973,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
         | Command::End
         | Command::Undo
         | Command::Redo
-        | Command::RewritePatchLink { .. }
+        | Command::RewriteInstrumentLink { .. }
         | Command::Regrid(_) => {
             unreachable!("not an edit")
         }
@@ -1541,9 +1541,9 @@ return {
     bpm = 132,
     steps_per_beat = 4,
     loop = true,
-    patches = {
-      lead = require("patches.lead"),
-      bass = require("patches.bass"),
+    instruments = {
+      lead = require("instruments.lead"),
+      bass = require("instruments.bass"),
     },
   },
 }
@@ -1573,9 +1573,9 @@ return {
     bpm = 90.5,
     steps_per_beat = 2,
     loop = false,
-    patches = {
-      drums = require("patches.kit"),
-      bass = require("patches.kit"),
+    instruments = {
+      drums = require("instruments.kit"),
+      bass = require("instruments.kit"),
     },
   },
 }
@@ -1636,7 +1636,7 @@ return {
         format!("return {{ tracks = {{ {tracks} }}, opts = {{ {opts} }} }}")
     }
 
-    const LINK: &str = r#"patches = { a = require("patches.a") }"#;
+    const LINK: &str = r#"instruments = { a = require("instruments.a") }"#;
 
     #[test]
     fn files_that_are_not_plain_pattern_data_load_read_only_with_a_reason() {
@@ -1704,18 +1704,18 @@ return {
         assert_eq!(
             reason(&file(
                 r#"a = "C4", b = { "C4" }"#,
-                r#"patches = { a = require("patches.a"), b = require("patches.a") }"#
+                r#"instruments = { a = require("instruments.a"), b = require("instruments.a") }"#
             )),
             "it mixes step strings and token arrays, which pattern.compile refuses"
         );
         let nine: Vec<String> = (1..=9).map(|i| format!(r#"t{i} = "C4""#)).collect();
         let links: Vec<String> = (1..=9)
-            .map(|i| format!(r#"t{i} = require("patches.a")"#))
+            .map(|i| format!(r#"t{i} = require("instruments.a")"#))
             .collect();
         assert_eq!(
             reason(&file(
                 &nine.join(", "),
-                &format!("patches = {{ {} }}", links.join(", "))
+                &format!("instruments = {{ {} }}", links.join(", "))
             )),
             "it has 9 tracks; the editor shows up to 8"
         );
@@ -1744,21 +1744,21 @@ return {
             reason(&file(one, &format!("{LINK}, loop = 1"))),
             "`opts.loop` is a number, not a boolean"
         );
-        assert_eq!(reason(&file(one, "")), "it has no `opts.patches`");
+        assert_eq!(reason(&file(one, "")), "it has no `opts.instruments`");
         assert_eq!(
-            reason(&file(one, "patches = { a = {} }")),
-            "`opts.patches.a` isn't require(\"patches.<name>\")"
+            reason(&file(one, "instruments = { a = {} }")),
+            "`opts.instruments.a` isn't require(\"instruments.<name>\")"
         );
         assert_eq!(
             reason(&file(
                 one,
-                r#"patches = { a = require("patches.a"), b = require("patches.b") }"#
+                r#"instruments = { a = require("instruments.a"), b = require("instruments.b") }"#
             )),
-            "`opts.patches.b` links a patch for a track the pattern doesn't have"
+            "`opts.instruments.b` links an instrument for a track the pattern doesn't have"
         );
         assert_eq!(
             reason(&file(r#"a = "C4", b = "C4""#, LINK)),
-            "track `b` has no patch in `opts.patches`"
+            "track `b` has no instrument in `opts.instruments`"
         );
     }
 
@@ -1807,7 +1807,7 @@ return {
         let preload: mlua::Table = package.get("preload").unwrap();
         for (name, source) in patches {
             let chunk = lua.load(*source).into_function().unwrap();
-            preload.set(format!("patches.{name}"), chunk).unwrap();
+            preload.set(format!("instruments.{name}"), chunk).unwrap();
         }
         let file: mlua::Table = lua.load(text).eval().unwrap();
         let pattern: mlua::Table = lua.globals().get("pattern").unwrap();
@@ -1827,9 +1827,9 @@ return {
     #[test]
     fn saved_text_compiles_through_pattern_compile_to_the_document() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
-            ("kit", "return { wave = synth.NOISE, volume = 0.5 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
+            ("kit", "return { model = synth.HI_HAT, volume = 0.5 }"),
         ];
         for text in [STRINGS_FILE, TOKENS_FILE] {
             let doc = load(text).unwrap();
@@ -1918,9 +1918,9 @@ return {{
     bpm = 132,
     steps_per_beat = 4,
     loop = true,
-    patches = {{
-      lead = require("patches.lead"),
-      bass = require("patches.bass"),
+    instruments = {{
+      lead = require("instruments.lead"),
+      bass = require("instruments.bass"),
     }},
   }},
 }}
@@ -1991,7 +1991,7 @@ return {{
         let doc = apply(doc, Command::Undo);
         let doc = apply(
             doc,
-            Command::RewritePatchLink {
+            Command::RewriteInstrumentLink {
                 old: "kit".into(),
                 new: "drums".into(),
             },
@@ -2040,8 +2040,8 @@ return {{
     #[test]
     fn edited_text_still_compiles_through_pattern_compile() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
         ];
         let mut doc = Document::new(load(STRINGS_FILE).unwrap());
         for c in [
@@ -2190,8 +2190,8 @@ return {{
     #[test]
     fn tracks_of_different_lengths_compile_and_loop_on_their_own() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE }"),
-            ("bass", "return { wave = synth.TRIANGLE }"),
+            ("lead", "return { model = synth.CHIPTUNE }"),
+            ("bass", "return { model = synth.VA }"),
         ];
         let mut doc = Document::new(load(STRINGS_FILE).unwrap());
         for c in [set_end(0, 5), set_end(1, 11)] {
@@ -2252,8 +2252,8 @@ return {{
     #[test]
     fn set_options_compile_through_pattern_compile() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
         ];
         let text = edit(
             STRINGS_FILE,
@@ -2276,14 +2276,14 @@ return {{
             "-- Pattern file written by the nekomata pattern editor.\n\
              -- Hand edits that aren't plain data are lost when the editor saves.\n\
              return {{\n  tracks = {{\n{tracks}  }},\n  opts = {{\n    bpm = 132,\n    \
-             steps_per_beat = 4,\n    loop = true,\n    patches = {{\n{links}    }},\n  }},\n}}\n"
+             steps_per_beat = 4,\n    loop = true,\n    instruments = {{\n{links}    }},\n  }},\n}}\n"
         )
     }
 
     const LEAD_TOKENS: &str = "    lead = {\n      \"C4\", \"-\", \"E4\", \"&\",\n      \"G#4\", \"-\", \"-\", \"-\",\n    },\n";
     const BASS_TOKENS: &str = "    bass = {\n      \"C2\", \"&\", \"-\", \"C2\",\n    },\n";
-    const LEAD_LINK: &str = "      lead = require(\"patches.lead\"),\n";
-    const BASS_LINK: &str = "      bass = require(\"patches.bass\"),\n";
+    const LEAD_LINK: &str = "      lead = require(\"instruments.lead\"),\n";
+    const BASS_LINK: &str = "      bass = require(\"instruments.bass\"),\n";
     const RESTS_16: &str = "      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n      \"-\", \"-\", \"-\", \"-\",\n";
 
     fn add_track(patch: &str) -> Command {
@@ -2298,7 +2298,7 @@ return {{
             edit(STRINGS_FILE, &[add_track("pad")]),
             tokens_file(
                 &format!("{LEAD_TOKENS}{BASS_TOKENS}    pad = {{\n{RESTS_16}    }},\n"),
-                &format!("{LEAD_LINK}{BASS_LINK}      pad = require(\"patches.pad\"),\n"),
+                &format!("{LEAD_LINK}{BASS_LINK}      pad = require(\"instruments.pad\"),\n"),
             )
         );
     }
@@ -2370,7 +2370,7 @@ return {{
             edit(STRINGS_FILE, &[rename_track(0, "melody")]),
             tokens_file(
                 &format!("{}{BASS_TOKENS}", LEAD_TOKENS.replace("lead", "melody")),
-                &format!("      melody = require(\"patches.lead\"),\n{BASS_LINK}"),
+                &format!("      melody = require(\"instruments.lead\"),\n{BASS_LINK}"),
             )
         );
     }
@@ -2403,7 +2403,7 @@ return {{
             edit(&three, &[Command::RemoveTrack { track: 1 }]),
             tokens_file(
                 &format!("{LEAD_TOKENS}    pad = {{\n{RESTS_16}    }},\n"),
-                &format!("{LEAD_LINK}      pad = require(\"patches.pad\"),\n"),
+                &format!("{LEAD_LINK}      pad = require(\"instruments.pad\"),\n"),
             )
         );
         assert_eq!(
@@ -2437,7 +2437,7 @@ return {{
             edit(STRINGS_FILE, &[set_patch(0, "bass")]),
             tokens_file(
                 &format!("{LEAD_TOKENS}{BASS_TOKENS}"),
-                &format!("      lead = require(\"patches.bass\"),\n{BASS_LINK}"),
+                &format!("      lead = require(\"instruments.bass\"),\n{BASS_LINK}"),
             )
         );
         assert_eq!(edit(STRINGS_FILE, &[set_patch(0, "lead")]), STRINGS_FILE);
@@ -2469,7 +2469,7 @@ return {{
     }
 
     fn rewrite(old: &str, new: &str) -> Command {
-        Command::RewritePatchLink {
+        Command::RewriteInstrumentLink {
             old: old.into(),
             new: new.into(),
         }
@@ -2481,7 +2481,7 @@ return {{
         let rewritten = edit(TOKENS_FILE, &[rewrite("kit", "drum_kit")]);
         assert_eq!(
             rewritten,
-            TOKENS_FILE.replace("patches.kit", "patches.drum_kit")
+            TOKENS_FILE.replace("instruments.kit", "instruments.drum_kit")
         );
         assert_eq!(
             Some(rewritten),
@@ -2491,7 +2491,7 @@ return {{
         // keeps its form.
         assert_eq!(
             edit(STRINGS_FILE, &[rewrite("lea", "x"), rewrite("bass", "sub")]),
-            STRINGS_FILE.replace("patches.bass", "patches.sub")
+            STRINGS_FILE.replace("instruments.bass", "instruments.sub")
         );
     }
 
@@ -2508,7 +2508,10 @@ return {{
                 Command::Undo,
             ],
         );
-        assert_eq!(text, TOKENS_FILE.replace("patches.kit", "patches.drum_kit"));
+        assert_eq!(
+            text,
+            TOKENS_FILE.replace("instruments.kit", "instruments.drum_kit")
+        );
     }
 
     #[test]
@@ -2522,7 +2525,7 @@ return {{
         doc = apply(doc, add_track("lead"));
         let engine = compile_in_engine(
             &save(doc.pattern()),
-            &[("lead", "return { wave = synth.SQUARE }")],
+            &[("lead", "return { model = synth.CHIPTUNE }")],
         );
         assert_eq!(engine.bpm, 120.0);
         assert_eq!(engine.steps_per_beat, 4.0);
@@ -2979,7 +2982,7 @@ return {{
         let text = changed(Selection::between((0, 0), (1, 5)), |v| v - 0.2);
         let engine = compile_in_engine(
             &text,
-            &[("kit", "return { wave = synth.SQUARE, volume = 0.5 }")],
+            &[("kit", "return { model = synth.CHIPTUNE, volume = 0.5 }")],
         );
         let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
         let volumes: Vec<Option<f32>> = drums
@@ -3155,8 +3158,8 @@ return {
     bpm = 120,
     steps_per_beat = 4,
     loop = true,
-    patches = {
-      lead = require("patches.lead"),
+    instruments = {
+      lead = require("instruments.lead"),
     },
   },
 }
@@ -3346,7 +3349,7 @@ return {
     /// and a sliding tie.
     #[test]
     fn slid_text_compiles_through_pattern_compile() {
-        let stubs = [("lead", "return { wave = synth.SQUARE, volume = 0.3 }")];
+        let stubs = [("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }")];
         let text = edit(
             SLIDES_FILE,
             &[slide(0, 3, true), slide(0, 6, true), slide(0, 1, false)],

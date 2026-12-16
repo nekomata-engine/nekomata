@@ -11,6 +11,7 @@ mod editor_file;
 mod encoder;
 mod jukebox;
 mod master_volume;
+pub(crate) mod migrate;
 mod patch_banks;
 mod patch_doc;
 mod patch_presets;
@@ -279,7 +280,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame. The Patches tab keeps the number
+        // takes effect on the same frame. The Instruments tab keeps the number
         // keys: they are its piano's sharps, as they are the Patterns tab's.
         if !typing && !matches!(state.active, Tool::Patches | Tool::Patterns) {
             // Number key N opens the Nth tab.
@@ -610,7 +611,7 @@ fn apply_theme(rl: &mut RaylibHandle) {
 /// key that switches to it.
 const TABS: [(Tool, &str); 7] = [
     (Tool::Jukebox, "Jukebox [1]"),
-    (Tool::Patches, "Patches [2]"),
+    (Tool::Patches, "Instruments [2]"),
     (Tool::Patterns, "Patterns [3]"),
     (Tool::ColorPalette, "Palette [4]"),
     (Tool::TilePicker, "Tiles [5]"),
@@ -632,7 +633,7 @@ const TAB_KEYS: [KeyboardKey; 7] = [
 const TAB_X: f32 = 20.0;
 const TAB_Y: f32 = 20.0;
 const TAB_H: f32 = 36.0;
-const TAB_GAP: f32 = 8.0;
+const TAB_GAP: f32 = 6.0;
 /// Room around a label inside its button, so raygui never clips it.
 const TAB_PADDING: f32 = 28.0;
 

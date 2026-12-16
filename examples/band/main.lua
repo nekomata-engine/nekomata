@@ -1,20 +1,20 @@
--- Band example: a song kept in pattern files that link patch files, the
--- files the tools window's Patches and Patterns tabs make and edit.
+-- Band example: a song kept in pattern files that link instrument files,
+-- the files the tools window's Instruments and Patterns tabs make and edit.
 --
---   patches/   one synth voice per file: bass, lead, pad, kick, hat, coin
---   patterns/  verse and chorus, each linking its tracks' patches
+--   instruments/  one sound per file: bass, lead, pad, kick, hat, coin
+--   patterns/     verse and chorus, each linking its tracks' instruments
 --
 -- Open them with `nekomata tools examples/band` and edit while this game
--- runs: a saved pattern or patch plays here at the next live reload.
+-- runs: a saved pattern or instrument plays here at the next live reload.
 --
 --   BTN1 (J / A) : switch between the verse and the chorus
---   BTN2 (K / B) : play the coin patch as a sound effect
+--   BTN2 (K / B) : play the coin instrument as a sound effect
 
 local PARTS = {
   { name = "verse", song = require("patterns.verse") },
   { name = "chorus", song = require("patterns.chorus") },
 }
-local Coin = require("patches.coin")
+local Coin = require("instruments.coin")
 
 -- Tracks in the order they're drawn. A part leaves out the ones it lacks.
 local TRACK_ORDER = { "bass", "lead", "pad", "kick", "hat" }
@@ -41,7 +41,7 @@ end
 
 function _config()
   return {
-    name = "Band -- patch and pattern files",
+    name = "Band -- instrument and pattern files",
     touch_buttons = { input.BTN1, input.BTN2 },
   }
 end

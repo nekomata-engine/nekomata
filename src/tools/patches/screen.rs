@@ -1,10 +1,8 @@
 //! The instrument screen: the display at the top of the editing area,
-//! showing the selected part. Its source (a waveform's cycle, or a
-//! model's name and controls), its envelope or selected modulator, its
-//! pitch curve and placement, and the live output trace, each in its
-//! field's colour, with each rolled field's padlock on its own drawing.
-//! Also the waveform icons of the part row, which draw a cycle the way
-//! the wave drawing does.
+//! showing the selected part. Its source (its model's name and controls),
+//! its envelope or selected modulator, its pitch curve and placement, and
+//! the live output trace, each in its field's colour, with each rolled
+//! field's padlock on its own drawing.
 
 use super::super::patch_banks::Element;
 use super::super::patch_doc::{Document, Field, Lock, PartDoc};
@@ -13,29 +11,29 @@ use super::super::theme;
 use super::layout::SCREEN;
 use crate::modulator::{LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
 use crate::plaits::{FilterType, Model, dx7};
-use crate::synth::Waveform;
 use sola_raylib::prelude::*;
 
-const WAVE_BOX: Rectangle = Rectangle {
+const SOURCE_BOX: Rectangle = Rectangle {
     x: SCREEN.x + 16.0,
     y: SCREEN.y + 36.0,
-    width: 240.0,
+    // Room for the longest model name beside the source's four padlocks.
+    width: 340.0,
     height: 64.0,
 };
 const PITCH_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x,
-    y: WAVE_BOX.y + WAVE_BOX.height + 10.0,
-    width: WAVE_BOX.width,
+    x: SOURCE_BOX.x,
+    y: SOURCE_BOX.y + SOURCE_BOX.height + 10.0,
+    width: SOURCE_BOX.width,
     height: 44.0,
 };
 const ENV_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x + WAVE_BOX.width + 24.0,
-    y: WAVE_BOX.y,
-    width: SCREEN.x + SCREEN.width - 16.0 - (WAVE_BOX.x + WAVE_BOX.width + 24.0),
-    height: PITCH_BOX.y + PITCH_BOX.height - WAVE_BOX.y,
+    x: SOURCE_BOX.x + SOURCE_BOX.width + 24.0,
+    y: SOURCE_BOX.y,
+    width: SCREEN.x + SCREEN.width - 16.0 - (SOURCE_BOX.x + SOURCE_BOX.width + 24.0),
+    height: PITCH_BOX.y + PITCH_BOX.height - SOURCE_BOX.y,
 };
 const TRACE_BOX: Rectangle = Rectangle {
-    x: WAVE_BOX.x,
+    x: SOURCE_BOX.x,
     y: PITCH_BOX.y + PITCH_BOX.height + 10.0,
     width: SCREEN.width - 32.0,
     height: SCREEN.y + SCREEN.height - 8.0 - (PITCH_BOX.y + PITCH_BOX.height + 10.0),
@@ -48,11 +46,19 @@ const SMALL: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
 const LOCK_SIZE: f32 = 22.0;
 const LOCK_STEP: f32 = LOCK_SIZE + 4.0;
 
-/// The locks on each drawing, left to right: the wave and `param` on the
-/// wave; the shape, the envelope times and `volume` (its height) on the
+/// The locks on each drawing, left to right: the model and its controls
+/// on the source; the shape, the envelope times and `volume` (its height) on the
 /// envelope; `freq` and the slide on the pitch curve.
 const LOCK_ROWS: [(Rectangle, &[Lock]); 3] = [
-    (WAVE_BOX, &[Lock::Wave, Lock::Field(Field::Param)]),
+    (
+        SOURCE_BOX,
+        &[
+            Lock::Model,
+            Lock::Field(Field::Harmonics),
+            Lock::Field(Field::Timbre),
+            Lock::Field(Field::Morph),
+        ],
+    ),
     (
         ENV_BOX,
         &[
@@ -98,12 +104,12 @@ pub(super) fn lock_at(point: Vector2) -> Option<Lock> {
         .map(|(lock, _)| lock)
 }
 
-/// A padlock's colour: its field's, or the text colour for the wave and
+/// A padlock's colour: its field's, or the text colour for the model and
 /// the shape, which aren't fields.
 fn lock_color(lock: Lock) -> Color {
     match lock {
         Lock::Field(field) => field.color(),
-        Lock::Wave | Lock::Shape => theme::TEXT,
+        Lock::Model | Lock::Shape => theme::TEXT,
     }
 }
 
@@ -125,10 +131,7 @@ pub(super) fn draw(
     d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
     d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
 
-    match part.model {
-        None => draw_wave(d, part, WAVE_BOX),
-        Some(model) => draw_model(d, font, part, model, WAVE_BOX),
-    }
+    draw_model(d, font, part, SOURCE_BOX);
     match part.mods {
         None => draw_envelope(d, patch.volume, part, ENV_BOX),
         Some(_) => draw_modulator(d, font, part, at.slot, ENV_BOX),
@@ -137,7 +140,7 @@ pub(super) fn draw(
     draw_trace(d, TRACE_BOX);
 
     let r = match outlined {
-        Element::Wave => WAVE_BOX,
+        Element::Source => SOURCE_BOX,
         Element::Envelope => ENV_BOX,
         Element::PitchCurve => PITCH_BOX,
     };
@@ -163,10 +166,11 @@ pub(super) fn draw(
     }
 }
 
-/// A model part's source: the model's name, a bar for each control in its
+/// The part's source: the model's name, a bar for each control in its
 /// field's colour, and what else shapes its sound (the DX7 voice, the
 /// filter, the gate).
-fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, model: Model, r: Rectangle) {
+fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangle) {
+    let model = part.model;
     let text = |d: &mut RaylibDrawHandle, s: &str, y: f32, color: Color| {
         d.draw_text_ex(font, s, Vector2::new(r.x, y), SMALL, 0.0, color);
     };
@@ -300,45 +304,6 @@ fn rate_text(rate: LfoRate) -> String {
             .find(|(_, _, b)| *b == beats)
             .map_or_else(|| format!("{beats} beats"), |(name, _, _)| name.to_string()),
     }
-}
-
-/// One cycle of `wave` drawn across `r`, inset: a waveform button's icon.
-pub(super) fn draw_wave_icon(d: &mut RaylibDrawHandle, wave: Waveform, r: Rectangle, color: Color) {
-    let param = if wave == Waveform::Square { 0.5 } else { 0.0 };
-    let inset = Rectangle::new(r.x + 10.0, r.y + 10.0, r.width - 20.0, r.height - 20.0);
-    for pair in wave_points(wave, param, 1.0, 24, inset).windows(2) {
-        d.draw_line_ex(pair[0], pair[1], 2.0, color);
-    }
-}
-
-/// `cycles` cycles of `wave` at `param` filling `r`, as `segments` line
-/// segments. Each cycle is sampled just short of its end, so its last
-/// point isn't the next cycle's first and a square's edge lands inside.
-fn wave_points(
-    wave: Waveform,
-    param: f32,
-    cycles: f32,
-    segments: usize,
-    r: Rectangle,
-) -> Vec<Vector2> {
-    let (mid, amp) = (r.y + r.height / 2.0, r.height / 2.0);
-    // A fixed seed keeps the noise drawing still.
-    let mut rng = 0x2545_f491_u32;
-    (0..=segments)
-        .map(|i| {
-            let u = i as f32 / segments as f32;
-            let t = (u * cycles).min(cycles - 0.001).fract();
-            let s = crate::synth::sample(wave, t, param, &mut rng);
-            Vector2::new(r.x + u * r.width, mid - s.clamp(-1.0, 1.0) * amp)
-        })
-        .collect()
-}
-
-/// Two cycles of the part's wave at its `param`, in `param`'s colour.
-fn draw_wave(d: &mut RaylibDrawHandle, part: &PartDoc, r: Rectangle) {
-    let inset = Rectangle::new(r.x, r.y + 4.0, r.width, r.height - 8.0);
-    let points = wave_points(part.wave, part.param, 2.0, 160, inset);
-    d.draw_line_strip(&points, Field::Param.color());
 }
 
 /// The part's flat envelope's outline over time, each stage in its
@@ -513,7 +478,9 @@ mod tests {
     /// `LOCK_ROWS`.
     fn drawing_of(lock: Lock) -> Rectangle {
         match lock {
-            Lock::Wave | Lock::Field(Field::Param) => WAVE_BOX,
+            Lock::Model | Lock::Field(Field::Harmonics | Field::Timbre | Field::Morph) => {
+                SOURCE_BOX
+            }
             Lock::Field(Field::Freq | Field::Slide | Field::SlideMs) => PITCH_BOX,
             Lock::Shape
             | Lock::Field(
@@ -536,7 +503,7 @@ mod tests {
     }
 
     fn every_lock() -> Vec<Lock> {
-        let mut locks = vec![Lock::Wave, Lock::Shape];
+        let mut locks = vec![Lock::Model, Lock::Shape];
         locks.extend(Field::ROLLED.map(Lock::Field));
         locks
     }
@@ -575,13 +542,14 @@ mod tests {
             let centre = Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
             assert_eq!(lock_at(centre), Some(lock));
         }
-        let wave_bottom_left = Vector2::new(WAVE_BOX.x + 4.0, WAVE_BOX.y + WAVE_BOX.height - 4.0);
-        assert_eq!(lock_at(wave_bottom_left), None);
+        let source_bottom_left =
+            Vector2::new(SOURCE_BOX.x + 4.0, SOURCE_BOX.y + SOURCE_BOX.height - 4.0);
+        assert_eq!(lock_at(source_bottom_left), None);
     }
 
     #[test]
     fn the_screen_s_drawings_fit_inside_it() {
-        for r in [WAVE_BOX, PITCH_BOX, ENV_BOX, TRACE_BOX] {
+        for r in [SOURCE_BOX, PITCH_BOX, ENV_BOX, TRACE_BOX] {
             assert!(inside(r, SCREEN), "{r:?}");
             assert!(r.height >= 20.0, "{r:?} is too short to read");
         }
@@ -609,17 +577,5 @@ mod tests {
             0.5,
         );
         assert_eq!(dest_name(m.dest), "CUTOFF");
-    }
-
-    #[test]
-    fn a_wave_icon_is_one_cycle_across_its_box() {
-        let r = Rectangle::new(0.0, 0.0, 100.0, 40.0);
-        let points = wave_points(Waveform::Square, 0.5, 1.0, 24, r);
-        assert_eq!(points.len(), 25);
-        assert_eq!(points[0].x, 0.0);
-        assert_eq!(points[24].x, 100.0);
-        // A square at half width: high for the first half, low for the second.
-        assert!(points[..12].iter().all(|p| p.y == 0.0), "{points:?}");
-        assert!(points[13..].iter().all(|p| p.y == 40.0), "{points:?}");
     }
 }

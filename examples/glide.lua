@@ -1,10 +1,11 @@
 -- Per-step slide in patterns: a step's `slide = true` makes a glide.
 --
 --   On a note it retriggers: the note starts at the pitch the track last
---   played and glides to its own over the patch's `slide_ms`.
+--   played and glides to its own over the instrument's `slide_ms`.
 --   On a tie it is legato: the held note glides to the track's next note
 --   over one step, and that note carries on without a new attack. The
---   patch has to sustain (synth.ADSR) for the held note to still sound.
+--   instrument has to sustain (synth.ADSR) for the held note to still
+--   sound.
 --
 --   BTN1 (J / A) : switch between the two lines
 
@@ -18,14 +19,18 @@ local LINES = {
   {
     name = "sliding notes (retrigger)",
     steps = { "A3", slide("C4"), "-", "E4", slide("A4"), "-", slide("G4"), "E4" },
-    patch = { wave = synth.SQUARE, volume = 0.25, decay = 180, slide_ms = 70 },
+    -- synth.VA as a square.
+    instrument = { model = synth.VA, morph = 1, decay = 180, slide_ms = 70 },
   },
   {
     name = "sliding ties (legato)",
     steps = { "A2", SLIDE_TIE, "A3", "&", "C3", SLIDE_TIE, "G2", "-" },
-    patch = {
-      wave = synth.SAW,
-      volume = 0.25,
+    -- synth.VA as a saw.
+    instrument = {
+      model = synth.VA,
+      timbre = 0,
+      morph = 0.48,
+      volume = 0.75,
       shape = synth.ADSR,
       attack = 4,
       decay = 80,
@@ -52,7 +57,7 @@ local function start_song()
   Song = pattern.compile({ lead = line.steps }, {
     bpm = 100,
     steps_per_beat = 2,
-    patches = { lead = line.patch },
+    instruments = { lead = line.instrument },
   })
   pattern.play(Song)
   SongStale = false

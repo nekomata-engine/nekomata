@@ -77,7 +77,7 @@ mod tests {
         let doc = patch_doc::load(
             "return { parts = { \
              { model = synth.VA, mods = { { shape = synth.ADSR, sustain = 0.8 } } }, \
-             { wave = synth.SAW, transpose = 12, shape = synth.ADSR, sustain = 0.8 } } }",
+             { model = synth.WAVESHAPING, transpose = 12, shape = synth.ADSR, sustain = 0.8 } } }",
         )
         .unwrap();
         assert!(doc.sustains(), "every part's level holds while gated");

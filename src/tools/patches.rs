@@ -1,12 +1,12 @@
-//! Patches tab, the instrument editor: lists the project's instrument
-//! files (`patches/*.lua`), opens the selected one as a [`Document`] and
+//! Instruments tab, the instrument editor: lists the project's instrument
+//! files (`instruments/*.lua`), opens the selected one as a [`Document`] and
 //! edits it one part at a time ([`layout`] places the controls). The
 //! part row picks PART 1 or PART 2, adds or removes the second part, and
-//! picks the part's source, a waveform or one of the Plaits models (the
-//! picker opens over the screen), and for `synth.SIX_OP` its DX7 voice.
+//! picks the part's model, one of the Plaits models (the picker opens
+//! over the screen), and for `synth.SIX_OP` its DX7 voice.
 //! The display-only [`screen`] shows the selected part; four encoders
 //! turn the fields of the current [`Bank`](patch_banks::Bank) ([`patch_banks`]: the
-//! instrument, the source, the placement, the tone, the gate, the flat
+//! instrument, the model controls, the placement, the tone, the gate, the flat
 //! envelope and slide, or the selected modulator). Under them, the bank
 //! buttons; FLAT / MODS with the envelope shape or the modulator slots,
 //! add and remove, and the modulator's kind; and the filter, gate and pin
@@ -29,7 +29,7 @@
 //! picker left of the encoders sets the open instrument to a category
 //! preset, and New saves a new file from it at once under an automatic
 //! name (`jump_1`). Randomize and Mutate, right of the encoders, roll the
-//! unlocked fields, wave and shape of the instrument and selected part.
+//! unlocked fields, model and shape of the instrument and selected part.
 //! Each has a padlock on its own drawing of the [`screen`], in its
 //! colour; a click (or L for the selected encoder's field) locks it
 //! against them.
@@ -52,7 +52,6 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape,
 };
 use crate::plaits::{FilterType, Model, dx7};
-use crate::synth::Waveform;
 use crate::tools::theme;
 use layout::*;
 use sola_raylib::prelude::*;
@@ -69,7 +68,7 @@ const AUTO_RELEASE_SECS: f32 = 0.4;
 /// A list that opens over the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Picker {
-    /// The selected part's source: WAVE or a model.
+    /// The selected part's model.
     Source,
     /// The selected 6-op FM part's DX7 voice.
     Dx7,
@@ -84,7 +83,7 @@ enum Pick {
 }
 
 pub(super) struct State {
-    /// The instrument files in the project's `patches/` folder, and the
+    /// The instrument files in the project's `instruments/` folder, and the
     /// open one.
     files: EditorFiles<PatchKind>,
     scroll: i32,
@@ -137,9 +136,9 @@ pub(super) struct State {
 
 impl State {
     /// `project_dir` is the project root; instrument files live in its
-    /// `patches/` folder. `can_play` is false without an audio device.
+    /// `instruments/` folder. `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
-        let dir = project_dir.map(|d| d.join("patches"));
+        let dir = project_dir.map(|d| d.join("instruments"));
         let kind = PatchKind {
             preset: Preset::ALL[0],
             project: project_dir.map(Path::to_path_buf),
@@ -205,7 +204,7 @@ impl State {
         match self.files.create() {
             Ok(name) => {
                 self.sync(0.0);
-                format!("new patch {name}")
+                format!("new instrument {name}")
             }
             Err(reason) => reason,
         }
@@ -257,7 +256,7 @@ impl State {
         let Some(doc) = self.doc() else {
             return match self.files.read_only() {
                 Some(read_only) => read_only.refusal(),
-                None => "select a patch first".into(),
+                None => "select an instrument first".into(),
             };
         };
         let bytes = match std::fs::read(path) {
@@ -351,7 +350,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
                 state.renaming = Some(name.to_string());
                 None
             }
-            None => Some("select a patch first".into()),
+            None => Some("select an instrument first".into()),
         };
     }
     state.toast.take()
@@ -586,8 +585,8 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
     }
     match state.files.opened() {
         Some(Ok(doc)) => Ok(doc.patch().clone()),
-        Some(Err(_)) => Err("read-only patch: see the reason".into()),
-        None => Err("select a patch first".into()),
+        Some(Err(_)) => Err("read-only instrument: see the reason".into()),
+        None => Err("select an instrument first".into()),
     }
 }
 
@@ -664,12 +663,12 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     d.gui_panel(
         Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, PANEL_H),
-        "Patches",
+        "Instruments",
     );
 
     let info_y = PANEL_Y + 30.0;
     let dir_line = match state.files.dir() {
-        Some(dir) => format!("patches: {}", dir.display()),
+        Some(dir) => format!("instruments: {}", dir.display()),
         None => "no project. Run `nekomata tools path/to/project`.".into(),
     };
     text(d, &dir_line, 30.0, info_y, theme::TEXT_DIM);
@@ -700,7 +699,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let x = EDIT_X;
     let y = ROW_Y;
     match state.files.open_name() {
-        None => text(d, "select a patch", x, y, theme::TEXT_MUTED),
+        None => text(d, "select an instrument", x, y, theme::TEXT_MUTED),
         Some(name) => {
             match &state.renaming {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
@@ -735,9 +734,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
-        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn patch  ^R rename"
+        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn file  ^R rename"
     } else {
-        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn patch  ^R rename  (no audio)"
+        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^R rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
     if state.can_play && !state.is_typing() {
@@ -862,8 +861,8 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     }
 }
 
-/// The part tabs, add and remove a part, the source button, and the
-/// waveform buttons or the DX7 voice button.
+/// The part tabs, add and remove a part, the model button, and for a
+/// 6-op FM part the DX7 voice button.
 fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, part: &PartDoc) {
     let count = doc.patch().part_count();
     let tabs = if count == 2 {
@@ -886,29 +885,12 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
             state.pending.push(Command::RemovePart);
         }
     });
-    let source = part.model.map_or("WAVE", Model::lua_name);
-    if d.gui_button(source_button(), &format!("{source} ...")) {
+    if d.gui_button(source_button(), &format!("{} ...", part.model.lua_name())) {
         state.picker = Some(Picker::Source);
         state.picker_scroll = 0;
     }
-    match part.model {
-        None => {
-            for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
-                let r = wave_button(i);
-                let mut on = part.wave == wave;
-                d.gui_toggle(r, "", &mut on);
-                if on && part.wave != wave {
-                    state.pending.push(Command::SetWave(wave));
-                }
-                let ink = if part.wave == wave {
-                    theme::ON_ACCENT
-                } else {
-                    theme::TEXT
-                };
-                screen::draw_wave_icon(d, wave, r, ink);
-            }
-        }
-        Some(Model::SixOp) => {
+    if part.model == Model::SixOp {
+        {
             let name = dx7::voice(part.dx7).name();
             if d.gui_button(dx7_button(), &format!("DX7 {name} ...")) {
                 state.picker = Some(Picker::Dx7);
@@ -923,7 +905,6 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
                 theme::TEXT_MUTED,
             );
         }
-        Some(_) => {}
     }
 }
 
@@ -993,20 +974,17 @@ fn draw_level_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, s
 /// The filter type, the gate and pin toggles, then the selected
 /// modulator's destination, LFO shape and sync.
 fn draw_detail_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, slot: usize) {
-    let model = part.model.is_some();
-    enabled(d, model, |d| {
-        let mut active = filter_index(part.filter);
-        let before = active;
-        d.gui_combo_box(filter_combo(), &filter_labels(), &mut active);
-        if active != before {
-            state.pending.push(Command::SetFilter(filter_at(active)));
-        }
-        let mut gate = part.low_pass_gate;
-        d.gui_toggle(gate_toggle(), "GATE", &mut gate);
-        if gate != part.low_pass_gate {
-            state.pending.push(Command::SetLowPassGate(gate));
-        }
-    });
+    let mut active = filter_index(part.filter);
+    let before = active;
+    d.gui_combo_box(filter_combo(), &filter_labels(), &mut active);
+    if active != before {
+        state.pending.push(Command::SetFilter(filter_at(active)));
+    }
+    let mut gate = part.low_pass_gate;
+    d.gui_toggle(gate_toggle(), "GATE", &mut gate);
+    if gate != part.low_pass_gate {
+        state.pending.push(Command::SetLowPassGate(gate));
+    }
     let mut pin = part.pin.is_some();
     d.gui_toggle(pin_toggle(), "PIN", &mut pin);
     if pin != part.pin.is_some() {
@@ -1115,17 +1093,12 @@ fn picker_entries(
 ) -> (Vec<(String, Pick)>, Option<usize>) {
     match picker {
         Picker::Source => {
-            let mut entries = vec![("WAVE".to_string(), Pick::Run(Command::SetWave(part.wave)))];
-            entries.extend(
-                Model::ALL
-                    .iter()
-                    .map(|&m| (m.lua_name().to_string(), Pick::Run(Command::SetModel(m)))),
-            );
-            let current = match part.model {
-                None => 0,
-                Some(model) => 1 + Model::ALL.iter().position(|m| *m == model).unwrap_or(0),
-            };
-            (entries, Some(current))
+            let entries = Model::ALL
+                .iter()
+                .map(|&m| (m.lua_name().to_string(), Pick::Run(Command::SetModel(m))))
+                .collect();
+            let current = Model::ALL.iter().position(|m| *m == part.model);
+            (entries, current)
         }
         Picker::Dx7 => {
             let mut entries: Vec<(String, Pick)> = dx7::SHIPPED
@@ -1178,7 +1151,7 @@ fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part
 }
 
 /// The preset picker and New, left of the encoders. Drawn with or
-/// without an open patch: New works on an empty `patches/` folder. Picking
+/// without an open patch: New works on an empty `instruments/` folder. Picking
 /// a preset sets the open patch to it.
 fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {
@@ -1206,14 +1179,13 @@ mod tests {
     }
 
     #[test]
-    fn the_source_picker_lists_wave_then_every_model() {
+    fn the_source_picker_lists_every_model() {
         let (entries, current) = picker_entries(Picker::Source, &part("return {}"), &[]);
-        assert_eq!(entries.len(), 1 + Model::ALL.len());
-        assert_eq!(entries[0].0, "WAVE");
-        assert_eq!(current, Some(0));
+        assert_eq!(entries.len(), Model::ALL.len());
+        assert_eq!(current, Some(0), "a part without a model plays VA");
         for (i, &model) in Model::ALL.iter().enumerate() {
-            assert_eq!(entries[i + 1].0, model.lua_name());
-            assert_eq!(entries[i + 1].1, Pick::Run(Command::SetModel(model)));
+            assert_eq!(entries[i].0, model.lua_name());
+            assert_eq!(entries[i].1, Pick::Run(Command::SetModel(model)));
         }
         let chiptune = part("return { model = synth.CHIPTUNE }");
         let (entries, current) = picker_entries(Picker::Source, &chiptune, &[]);

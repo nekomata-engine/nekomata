@@ -172,9 +172,12 @@ Run with:
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.
   Useful for launchers.
-- `nekomata tools [path]` opens the Nekomata tools window (jukebox, synth patch
+- `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
   and pattern editors, palette, tile picker, animation editor, save inspector).
   See the **Tools** section below.
+- `nekomata migrate [path]` moves a project's patch files from before
+  instruments into `instruments/` as instrument files. See
+  [Migrating from patches](#migrating-from-patches).
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -304,11 +307,10 @@ synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
 -- opts: freq, volume, and one part's fields or parts = { part, part }
--- part: wave, model, harmonics, timbre, morph, dx7, words, filter, cutoff,
---       resonance, amp, aux, low_pass_gate, gate_decay, gate_color, param,
+-- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
+--       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
 --       transpose, detune, pin, delay (all optional)
-synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
 synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
 synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE                -- model
@@ -322,7 +324,7 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
 
-pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, patches
+pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, instruments
 pattern.play(handle)
 pattern.stop(handle)
 pattern.stop_all()
@@ -1327,8 +1329,8 @@ its own `synth` namespace (not `sfx`) because a voice can sustain like music as
 readily as it fires a one-shot effect; `examples/jumper.lua` uses it for both a
 bass riff and a sustained pad chord progression. The synth runs independently of
 the `.wav`-backed `sfx.play` pool. See also `examples/synth.lua` (a 3-voice
-instrument). The tools window's [patch editor](#patches) shapes a voice's opts by
-ear and saves them as a patch file you `require`.
+instrument). The tools window's [instrument editor](#instrument-editor) shapes
+a voice's opts by ear and saves them as an instrument file you `require`.
 
 A voice is started on one of two volume buses, matching the two pause-menu
 sliders, so the player's sliders attenuate the sounds they expect:
@@ -1342,23 +1344,18 @@ Both take the same `opts` and return a voice `id`. The choice of bus is the only
 difference; pick the one that matches how a player thinks of the sound, so the
 right slider controls it. All `opts` fields are optional:
 
-- `wave` (integer): waveform constant, one of `synth.SINE` (default),
-  `synth.SAW`, `synth.SQUARE`, `synth.NOISE`, `synth.TRIANGLE`.
-- `model` (integer): a model constant to play instead of the waveform (see
-  [Models](#models) below). Any other number is an error.
+- `model` (integer): the model constant the voice plays (default `synth.VA`;
+  see [Models](#models) below). Any other number is an error.
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
-  each (default `0.5`). Ignored without a `model`.
+  each (default `0.5`).
 - `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](#models)).
 - `words` (list of strings): words `synth.SPEECH` speaks, from
   `nekomata word` (see [Models](#models)).
 - `filter`, `cutoff`, `resonance`, `amp`, `aux`, `low_pass_gate`,
   `gate_decay`, `gate_color`: the model's tone (see [Tone](#tone) below).
-  Ignored without a `model`.
 - `freq` (number): frequency in Hz (default `440`).
 - `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
-- `param` (number): `0..1` per-waveform shape control (default `0.5`). Pulse
-  width for square, phase offset for sine/saw/triangle, low-pass softness for
-  noise.
+
 - `shape` (integer): envelope constant, one of `synth.AHD` (default),
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
   one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
@@ -1400,16 +1397,20 @@ to the whole instrument. A table without `parts` is an instrument of one part.
 
 ```lua
 -- A land thud: a falling square and a short noise burst, one id.
-synth.sfx({ freq = 110, volume = 0.6, parts = {
-  { wave = synth.SQUARE, decay = 120, slide = -12 },
-  { wave = synth.NOISE, decay = 60, pin = 3000 },
+synth.sfx({ freq = 110, parts = {
+  { model = synth.VA, morph = 1, decay = 120, slide = -12 },
+  { model = synth.PARTICLE, harmonics = 0, timbre = 1, decay = 60, pin = 3000 },
 } })
 -- A coin: two blips, the second a fourth up and 60 ms later.
-synth.sfx({ freq = 988, volume = 0.4, parts = {
-  { wave = synth.SQUARE, decay = 60 },
-  { wave = synth.SQUARE, decay = 200, transpose = 5, delay = 60 },
+synth.sfx({ freq = 988, parts = {
+  { model = synth.VA, morph = 1, decay = 60 },
+  { model = synth.VA, morph = 1, decay = 200, transpose = 5, delay = 60 },
 } })
 ```
+
+`synth.VA` at `morph = 1`, with `harmonics` and `timbre` at their default
+`0.5`, is a plain square; `synth.PARTICLE` at `harmonics = 0`, `timbre = 1`,
+pinned high, is a hiss.
 
 Each part takes every field above but `freq` and `volume`, plus where it sits
 against the note:
@@ -1427,11 +1428,50 @@ delay: it never starts. `synth.set_freq` moves every unpinned part and keeps
 each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
 than two parts is an error.
 
-A pattern track plays an instrument too (`opts.patches` in `pattern.compile`).
+A pattern track plays an instrument too (`opts.instruments` in
+`pattern.compile`).
 Its step volume scales both parts, a rest releases both, and a step slide
 glides every unpinned part, keeping its `transpose` and `detune`. A sliding
 note glides over the instrument's `slide_ms`, set beside `parts`; without one
 it is the first part's `slide_ms`.
+
+#### Migrating from patches
+
+Before instruments, a part played one of five **waveforms** (`wave =
+synth.SINE`, `SAW`, `SQUARE`, `NOISE` or `TRIANGLE`, shaped by `param`), and
+the tools window kept **patch files** under `patches/`. Both are gone (ADR
+0021): every part plays a model, and instrument files live in
+`instruments/`, linked as `require("instruments.<name>")`. Old sounds fail
+loudly rather than play silence: reading `synth.SAW` is an error, as is a
+part with `wave` or `param`, a pattern's `opts.patches` (now
+`opts.instruments`; a one-track pattern's `opts.patch` is now
+`opts.instrument`), or a `require("patches.<name>")` in a pattern file. Each
+error says how to migrate.
+
+Run `nekomata migrate` in the project (or `nekomata migrate path/to/game`).
+It moves every `patches/*.lua` to `instruments/`, turning each waveform part
+into the model below with its envelope aimed at the level and its slide
+aimed at the pitch (as [modulators](#modulators)), and rewrites
+`require("patches.<name>")` to `require("instruments.<name>")` in every
+`.lua` file, and `patches =` to `instruments =` in pattern files. Running it
+again changes nothing. A file it can't read, or whose `instruments/` file
+already exists, is left where it is with the reason.
+
+Sounds written in game code (`synth.sfx` and `pattern.compile` tables) are
+yours to change, by the same table:
+
+| Waveform           | Model                                                                  | `volume` × |
+| ------------------ | ---------------------------------------------------------------------- | ---------- |
+| `SINE`             | `synth.FM2`, `timbre = 0`                                              | 1.67       |
+| `SAW`              | `synth.VA`, `timbre = 0`, `morph = 0.48`                               | 3.0        |
+| `SQUARE`           | `synth.VA`, `morph = 1` (`param` of `d`: `timbre = (min(d, 1-d) + 0.15) / 1.3`) | 4.1 |
+| `NOISE`            | `synth.PARTICLE`, `harmonics = 0`, `timbre = 1`, `pin = 20000 × 2^(-2.4 × param)` | about 3 |
+| `TRIANGLE`         | `synth.VA`, `timbre = 0`, `morph = 0`, `aux = 1`                       | 1.76       |
+
+Other controls stay at `0.5`. A model plays quieter than the waveform it
+replaces, so multiply `volume` by the last column (capped at `1`); in an
+instrument of two parts, turn the quieter part's `amp` down instead. Noise
+never followed the note, so its part is pinned and drops its `slide`.
 
 #### Modulators
 
@@ -1502,11 +1542,9 @@ never ends a part.
 
 #### Models
 
-A **model** is a richer sound source than a waveform: a synthesis method ported
+A **model** is the sound source every part plays: a synthesis method ported
 from Mutable Instruments Plaits, shaped by three controls that each mean
-something different per model. Set `model` and the voice plays it instead of
-`wave` (`param` is then unused); pitch, the envelope, `slide`, `volume` and the
-id-based controls work as they do for a waveform.
+something different per model. A part without `model` plays `synth.VA`.
 
 ```lua
 synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
@@ -1772,9 +1810,9 @@ local SONG = {
 local SONG_OPTS = {
   bpm = 120,
   loop = true,
-  patches = {
-    bass = { wave = synth.SQUARE, volume = 0.3, decay = 120 },
-    lead = { wave = synth.TRIANGLE, shape = synth.ADSR, volume = 0.2 },
+  instruments = {
+    bass = { model = synth.VA, morph = 1, decay = 120 },
+    lead = { model = synth.VA, timbre = 0, morph = 0, aux = 1, shape = synth.ADSR, volume = 0.35 },
   },
 }
 
@@ -1813,20 +1851,21 @@ pattern is rebuilt from it when needed.
     token arrays in one pattern.
   - `slide = true` in an override table makes a glide between notes. On a note
     it retriggers: the note starts at the pitch the track last played and
-    glides to its own over the patch's `slide_ms`. On a tie
+    glides to its own over the instrument's `slide_ms`. On a tie
     (`{ note = "&", slide = true }`) it is legato: the held note glides to the
     track's next note over one step, and that note carries on without a new
-    attack, so the patch needs `shape = synth.ADSR` to still be sounding. The
+    attack, so the instrument needs `shape = synth.ADSR` to still be sounding. The
     first note a pattern plays has nothing to glide from and plays plain; on a
     loop wrap it glides from the previous pass, and after a rest from the note
     before the rest. `slide` must be `true` or `false`, and a rest can't slide.
-    It's separate from the patch's `slide`, which bends each note away from its
+    It's separate from the instrument's `slide`, which bends each note away from its
     own pitch. `examples/glide.lua` plays both kinds.
   - `volume` in an override table is the step's volume, a number from 0 to 1
-    that scales the track's patch volume: the step plays at patch volume ×
-    step volume, so `1` (or no `volume`) plays at the patch's level and
-    turning the patch down turns every step down with it. A step can't be
-    louder than its patch: for accents, set the patch to the loudest level
+    that scales the track's instrument volume: the step plays at instrument
+    volume × step volume, so `1` (or no `volume`) plays at the instrument's
+    level and turning the instrument down turns every step down with it. A
+    step can't be louder than its instrument: for accents, set the instrument
+    to the loudest level
     and the other steps below it. On a note it holds for that note. On a tie
     (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
     that step on, ramping over about 5 ms; the pitch stays put, so a run of
@@ -1834,9 +1873,11 @@ pattern is rebuilt from it when needed.
     after a rest) does nothing. It combines with `slide = true`: the held note
     both glides and changes volume. A `volume` that isn't a number from 0 to
     1 is an error naming the track and step.
-  - `opts.patches` maps each track name to a patch: the same fields as
-    `synth.sfx` opts, so it can be an instrument of two `parts` (see
+  - `opts.instruments` maps each track name to an instrument: the same
+    fields as `synth.sfx` opts, so it can have two `parts` (see
     "Instruments"). Use `shape = synth.ADSR` to let tied notes ring out.
+    (`opts.patches`, from before instruments, is an error that says how to
+    migrate.)
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
     `4`); `opts.loop` repeats forever (default `true`).
 - `pattern.play(handle)` — starts or resumes playback from the current step.
@@ -2732,40 +2773,41 @@ browse and adapt.
 
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
-its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the patch,
-pattern and animation files under `patches/`, `patterns/` and `animations/`.
+its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the
+instrument, pattern and animation files under `instruments/`, `patterns/` and
+`animations/`.
 Without a path the tools open with empty state.
 
 Switch tools via the tab buttons or with the number keys, which match the tab
 bar left to right:
 
-| Key | Tab      | Section                               |
-| --- | -------- | ------------------------------------- |
-| 1   | Jukebox  | [Jukebox](#jukebox)                   |
-| 2   | Patches  | [Patches](#patches)                   |
-| 3   | Patterns | [Patterns](#patterns)                 |
-| 4   | Palette  | [Palette](#palette)                   |
-| 5   | Tiles    | [Tiles](#tiles)                       |
-| 6   | Anim     | [Animation editor](#animation-editor) |
-| 7   | Saves    | [Saves](#saves)                       |
+| Key | Tab         | Section                                 |
+| --- | ----------- | --------------------------------------- |
+| 1   | Jukebox     | [Jukebox](#jukebox)                     |
+| 2   | Instruments | [Instrument editor](#instrument-editor) |
+| 3   | Patterns    | [Patterns](#patterns)                   |
+| 4   | Palette     | [Palette](#palette)                     |
+| 5   | Tiles       | [Tiles](#tiles)                         |
+| 6   | Anim        | [Animation editor](#animation-editor)   |
+| 7   | Saves       | [Saves](#saves)                         |
 
-The number keys don't switch tabs from Patches or Patterns, where they are the
-piano's sharps: click a tab button to leave those two. They also don't switch
-tabs while text is being typed in Patches or Anim (a file or animation name, a
+The number keys don't switch tabs from Instruments or Patterns, where they are
+the piano's sharps: click a tab button to leave those two. They also don't
+switch tabs while text is being typed in Instruments or Anim (a file or animation name, a
 knob's exact value or an animation event name); there Escape cancels the
 typing. Escape otherwise
 quits the tools window, except in Patterns, which uses it to switch between
 play and edit mode.
 
-The Jukebox, Patches and Patterns tabs, which play sound, show a master volume
+The Jukebox, Instruments and Patterns tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png` or `palette.png`, or add, edit or remove a patch, pattern or
+`sprites.png` or `palette.png`, or add, edit or remove an instrument, pattern or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Patches, Patterns and Anim) save every finished change to its
+The editor tabs (Instruments, Patterns and Anim) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -2783,19 +2825,21 @@ can just arrow through the list to hear each one.
 - Click a name to select + play.
 - Click the **Play** button in the right pane to replay.
 
-### Patches
+### Instrument editor
 
-![The Patches tab with the band example's bass patch open: the waveform, envelope and knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/patches.png)
+![The Instruments tab with the band example's bass open: its source, envelope and knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/patches.png)
 
-The patch editor (ADR 0013). A **patch** is one `synth` voice's settings, the
-same fields as [`synth.sfx`](#synth) opts, kept in a patch file under
-`<project>/patches/`. The tab lists the `*.lua` files there and opens the first;
-pick another (click it, or **PgUp** / **PgDn**) to open it. A game uses a patch with
-`synth.sfx(require("patches.jump"))`, and pattern files link patches the same
-way (see [Patterns](#patterns)).
+The Instruments tab (ADR 0013). An **instrument file** under
+`<project>/instruments/` holds one instrument: the same fields as
+[`synth.sfx`](#synth) opts. The tab lists the `*.lua` files there and opens
+the first; pick another (click it, or **PgUp** / **PgDn**) to open it. A game
+plays one with `synth.sfx(require("instruments.jump"))`, and pattern files
+link instruments the same way (see [Patterns](#patterns)). Patch files from
+before instruments are refused: see
+[Migrating from patches](#migrating-from-patches).
 
-A patch file holds a whole **instrument** (ADR 0021): any table `synth.sfx`
-plays, up to two `parts` with their models, placement, tone, low-pass gate,
+An instrument file holds a whole **instrument** (ADR 0021): any table
+`synth.sfx` plays, up to two `parts` with their models, placement, tone, low-pass gate,
 `mods` and DX7 voice, and a speech part's `words` linked as
 `require("words.<name>")`. The editor opens and saves such a file without
 losing a field, writing each field in a fixed order and only when it applies.
@@ -2805,27 +2849,25 @@ The editor shows one part at a time. The row under the file name picks it:
 - **PART 1** / **PART 2** select the part the rest of the editor shows; **+**
   adds a second part, a copy of the first, and **-** removes the selected
   part (an instrument keeps at least one).
-- The source button opens a list over the screen: **WAVE** (a waveform part,
-  with the five waveform buttons beside it) or any of the 22 models. A
-  `SIX_OP` part shows its DX7 voice instead; its button opens a list of the
+- The model button opens a list over the screen of the 22 models. A
+  `SIX_OP` part shows its DX7 voice beside it; its button opens a list of the
   voices nekomata ships. Drop a `.syx` file on the window to import a DX7
   voice into the selected `SIX_OP` part: a single-voice file sets it at once,
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
 
-The screen shows the part: its waveform, or its model's name and controls;
+The screen shows the part: its model's name and controls;
 its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
 
 - **INST**: the instrument's freq, volume and step-slide time (right-click
   that knob to go back to the first part's `slide_ms`);
-- **OSC**: a waveform part's param, freq, volume and slide, or a model's
-  harmonics, timbre and morph;
+- **OSC**: the model's harmonics, timbre and morph;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
-- **TONE** (models): the filter's cutoff and resonance when it has one, amp
-  and aux; **GATE** (models with the gate on): its decay and colour;
-- **ENV**, **ENV 2** and **PITCH** for a flat envelope, as patches always had:
+- **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
+  **GATE** (with the gate on): its decay and colour;
+- **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with
   hold and volume on ENV 2), and the slide and its time;
 - **MOD** (and **MOD 2** for an ADSR modulator's hold and release) for the
@@ -2854,25 +2896,26 @@ destination, LFO shape and rate (**HZ** or a beat division).
   (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).
   `[` and `]` shift the octave. An ADSR note sustains while its key is held.
 - **Ctrl+Z** or **Undo** takes back one change; **Revert to saved** puts back
-  the patch as it was when you opened it.
+  the instrument as it was when you opened it.
 - Pick a category preset (coin, jump, laser, hit, blip, drum, bass, lead, pad)
-  in the picker left of the knobs to replace the open patch with it, locks or
-  not. **New** saves a new patch file from the picked preset under the next
-  free name (`jump_1`) and opens it.
+  in the picker left of the knobs to replace the open instrument with it, locks
+  or not. **New** saves a new instrument file from the picked preset under the
+  next free name (`jump_1`) and opens it.
 - **Randomize**, right of the knobs, rolls new values for the instrument's freq
-  and volume and the selected part's param, flat envelope, slide, wave and
-  shape; **Mutate** nudges those fields a little and keeps the wave and shape.
+  and volume and the selected part's model, controls, flat envelope, slide and
+  shape; **Mutate** nudges those fields a little and keeps the model and shape.
   Both play the result. Each field has a padlock; click it, or press **L** for
   the selected knob's field, to keep that field out of the roll.
-- **Ctrl+R** renames the patch file (**Enter** renames, **Escape** cancels).
-  The patch stays open, and **Ctrl+Z** still undoes what you did before the
-  rename. Every pattern file that links the patch is rewritten to the new name;
-  `require("patches.<old>")` calls in your game code are not, and the toast
+- **Ctrl+R** renames the instrument file (**Enter** renames, **Escape**
+  cancels). The instrument stays open, and **Ctrl+Z** still undoes what you did
+  before the rename. Every pattern file that links the instrument is rewritten
+  to the new name; `require("instruments.<old>")` calls in your game code are
+  not, and the toast
   reminds you to fix them by hand.
 
 Every change is saved to the file as soon as it's finished. Edits are silent,
 except that Randomize and Mutate play what they rolled. A file that isn't plain
-patch data opens read-only, and an edit to it says why in a toast. A file
+instrument data opens read-only, and an edit to it says why in a toast. A file
 changed outside the tools window (in your text editor, say) is re-read, and
 undo starts over from it. A change that lands while you're turning a knob waits
 until you let go; your version is then saved over it, and a toast says so. If
@@ -2884,7 +2927,7 @@ opens. The same rules hold in the [Patterns](#patterns) and
 
 The pattern editor (ADR 0013). A **pattern file** under `<project>/patterns/`
 holds one [`pattern`](#pattern): its tracks' steps and its options, with each
-track's patch linked from `patches/` (ADR 0014):
+track's instrument linked from `instruments/` (ADR 0014):
 
 ```lua
 return {
@@ -2895,8 +2938,8 @@ return {
     bpm = 120,
     steps_per_beat = 4,
     loop = true,
-    patches = {
-      bass = require("patches.bass"),
+    instruments = {
+      bass = require("instruments.bass"),
     },
   },
 }
@@ -2910,16 +2953,17 @@ pattern.play(pattern.compile(Theme.tracks, Theme.opts))
 ```
 
 `examples/band` is a small game built this way: two pattern files (a verse
-and a chorus) linking six patch files, one of them also played as a sound
+and a chorus) linking six instrument files, one of them also played as a sound
 effect. Open it with `nekomata tools examples/band` to try both tabs.
 
-Each track's patch is always a patch file: the editor never edits a patch
-itself, so to change how a track sounds, open its patch in the
-[Patches](#patches) tab. A patch saved there (or edited by hand) reloads into
+Each track's instrument is always an instrument file: the editor never edits
+an instrument itself, so to change how a track sounds, open its instrument in
+the [Instruments](#instrument-editor) tab. An instrument saved there (or edited
+by hand) reloads into
 the pattern playing in the preview.
 
 The tab shows the pattern as a grid: one column per track (notes and step
-volumes) under a header naming the track and its patch, and a Step panel for the
+volumes) under a header naming the track and its instrument, and a Step panel for the
 cursor's step. A toolbar along the top holds the pattern picker, the PLAY / EDIT
 mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
 and two editor settings: the edit step (rows the cursor moves down after a note,
@@ -2944,15 +2988,15 @@ Moving and playing:
   keeping the part. **Ctrl+A** selects the cursor's track, then every
   track.
 - The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
-  take the same mouse input as the patch editor's.
+  take the same mouse input as the instrument editor's.
 - **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
   from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
   on the music bus, as the game would.
 - **F1**–**F8** jump to a track; **Shift+F1**–**F8** mute it and
   **Ctrl+F1**–**F8** solo it. Mute and solo only change the preview, never the
   file.
-- The piano (the same keys as in [Patches](#patches), `[` and `]` for the
-  octave) plays the cursor track's patch.
+- The piano (the same keys as in [Instruments](#instrument-editor), `[` and `]` for the
+  octave) plays the cursor track's instrument.
 - **Ctrl+C** copies the selection (or the cursor's step).
 
 Editing: **Escape** or a click on the mode button switches between play mode
@@ -2962,7 +3006,7 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   writes a rest (over a selection, fills it with rests), the backtick
   (`` ` ``) a tie. The cursor then moves down by the edit step.
 - On the volume part, three digits type the step volume of the cursor's note or
-  tie: `0` `8` `0` writes 80 (0.8, 80% of the patch volume), and above 100 is
+  tie: `0` `8` `0` writes 80 (0.8, 80% of the instrument volume), and above 100 is
   100. Until the third digit the cell shows what's typed (`08_`); **Enter**
   writes it (`8` **Enter** is 8), **Backspace** takes a digit back (never past
   the first, so it can't write a rest) and **Escape** cancels. The cursor then
@@ -2980,7 +3024,7 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   fades: set the last tie's volume, select them, and press **Ctrl+I**.
 - **/** toggles the step slide of the cursor's note or tie, or of every note
   and tie in the selection (rests are skipped): on, unless they all slide
-  already. A sliding note glides from the track's last note over its patch's
+  already. A sliding note glides from the track's last note over its instrument's
   `slide_ms`; a sliding tie glides legato to the next note over one step (see
   `pattern.compile`). The grid marks a sliding step with a `/`.
 
@@ -2988,7 +3032,7 @@ In either mode:
 
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
   with a step volume changes the held note's volume). A note at 100 plays at
-  its patch's volume and is saved without a `volume`; the grid shows it as
+  its instrument's volume and is saved without a `volume`; the grid shows it as
   `100`. A tie at 100 keeps its `volume`, and the grid shows `--` for a tie
   without one, which follows the note it holds. Over a selection of two or more
   notes and ties with a step volume (every note has one, 100 when bare) it adds
@@ -2998,12 +3042,12 @@ In either mode:
   the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
 - The track headers: click the name to rename the track, **M** and **S** to mute
-  and solo, the patch name to link another patch, **^** to open the patch in the
-  Patches tab and **x** to remove the track. **+** right of the last track adds
-  one, from the patches in `patches/`. A pattern has at most 8 tracks.
+  and solo, the instrument name to link another instrument, **^** to open it in the
+  Instruments tab and **x** to remove the track. **+** right of the last track adds
+  one, from the instruments in `instruments/`. A pattern has at most 8 tracks.
 
 Every change is saved to the file at once, and a pattern file changed outside
-the tools window is re-read, as in [Patches](#patches). A track whose patch doesn't load (missing, or not
+the tools window is re-read, as in [Instruments](#instrument-editor). A track whose instrument doesn't load (missing, or not
 plain data) shows the error in its header.
 
 ### Palette
@@ -3079,7 +3123,7 @@ the game does.
 - **Ctrl+Z** undoes one change.
 
 Every finished change is saved to the file at once, and a file changed outside
-the tools window is re-read, as in [Patches](#patches). Saving a new `sprites.png`
+the tools window is re-read, as in [Instruments](#instrument-editor). Saving a new `sprites.png`
 updates the drawer without losing its zoom or pan.
 
 ### Saves
@@ -3099,7 +3143,7 @@ editor.
 ### Bring Your Own Tools
 
 Nekomata's tools window covers synth sound effects and music
-([Patches](#patches), [Patterns](#patterns)) and sprite animation
+([Instruments](#instrument-editor), [Patterns](#patterns)) and sprite animation
 ([Animation editor](#animation-editor)), but it has no sprite editor, `.wav`
 sound effect generator or map editor. You can find assets to use on
 [opengameart.org](https://opengameart.org/) and [itch.io](https://itch.io) or

@@ -16,8 +16,8 @@
 //! needs no locks. The `unsafe` rests on that invariant.
 //!
 //! A voice plays one instrument: up to [`MAX_PARTS`] parts sounding from
-//! one note-on under one voice id (ADR 0021). Each part plays a waveform or
-//! a Plaits model (`crate::plaits`). A model renders through its part's
+//! one note-on under one voice id (ADR 0021). Each part plays a Plaits
+//! model (`crate::plaits`). A model renders through its part's
 //! renderer, whose work buffer is too big for the engine `static`:
 //! [`attach`] allocates them all once, before the mixer starts. Each part
 //! then runs its model's output through its own tone (aux crossfade,
@@ -41,7 +41,7 @@ use crate::plaits::{
     Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
-use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
+use crate::synth::SAMPLE_RATE;
 
 /// Bus tag for routing voices to different volume sliders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,21 @@ const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 /// Most parts an instrument holds (ADR 0021).
 pub const MAX_PARTS: usize = 2;
 
+/// The waveform constants instruments retired (ADR 0021), numbered as they
+/// were, so old files are recognised and told how to move on.
+pub const RETIRED_WAVEFORMS: [(&str, i32); 5] = [
+    ("SINE", 0),
+    ("SAW", 1),
+    ("SQUARE", 2),
+    ("NOISE", 3),
+    ("TRIANGLE", 4),
+];
+
+/// What to do about a sound written before instruments.
+pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn its patch files \
+     into instrument files, and give each part a `model` (see NEKOMATA_MANUAL.md, \"Migrating \
+     from patches\")";
+
 /// An instrument's options from the Lua API, each field optional; resolved
 /// into a [`Patch`]. The base pitch and volume belong to the instrument;
 /// everything else to its parts.
@@ -101,8 +116,6 @@ pub struct PatchOpts {
 /// a [`Part`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PartOpts {
-    pub wave: Option<i32>,
-    pub param: Option<f32>,
     pub shape: Option<i32>,
     pub attack_ms: Option<f32>,
     pub hold_ms: Option<f32>,
@@ -111,7 +124,7 @@ pub struct PartOpts {
     pub release_ms: Option<f32>,
     pub slide_semitones: Option<f32>,
     pub slide_ms: Option<f32>,
-    /// A Plaits model (`synth.VA`), played instead of `wave`; always a
+    /// The Plaits model the part plays (`synth.VA` when unset); always a
     /// known model's number (the reader rejects others).
     pub model: Option<i32>,
     pub harmonics: Option<f32>,
@@ -166,8 +179,8 @@ impl PatchOpts {
     /// list, which holds one or two part tables; without one the table
     /// itself is the only part, and its `slide_ms` is that part's. Missing
     /// keys stay `None`; a value of the wrong type, a `model` or `filter`
-    /// that names no model or filter type, or more than two parts is an
-    /// error.
+    /// that names no model or filter type, more than two parts, or a part
+    /// still naming a waveform (`wave`, `param`) is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
         let mut slide_ms = None;
@@ -212,7 +225,7 @@ impl PatchOpts {
         if parts.iter().all(Option::is_none) {
             parts[0] = Some(PartOpts::default());
         }
-        let parts = parts.map(|p| p.map(|p| p.resolve(freq_hz)));
+        let parts = parts.map(|p| p.map(PartOpts::resolve));
         Patch {
             id,
             owner: 0,
@@ -236,6 +249,14 @@ impl PartOpts {
     /// Reads one part's keys from a `synth.*` options table (see
     /// [`PatchOpts::from_lua_table`]).
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
+        for key in ["wave", "param"] {
+            if !opts.get::<mlua::Value>(key)?.is_nil() {
+                return Err(mlua::Error::runtime(format!(
+                    "`{key}` belongs to the waveforms instruments replaced: a part plays a \
+                     `model` such as synth.VA; {MIGRATE_HINT}"
+                )));
+            }
+        }
         let model = opts.get::<Option<i32>>("model")?;
         if let Some(m) = model
             && Model::from_i32(m).is_none()
@@ -273,8 +294,6 @@ impl PartOpts {
             harmonics: opts.get::<Option<f32>>("harmonics")?,
             timbre: opts.get::<Option<f32>>("timbre")?,
             morph: opts.get::<Option<f32>>("morph")?,
-            wave: opts.get::<Option<i32>>("wave")?,
-            param: opts.get::<Option<f32>>("param")?,
             shape: opts.get::<Option<i32>>("shape")?,
             attack_ms: opts.get::<Option<f32>>("attack")?,
             hold_ms: opts.get::<Option<f32>>("hold")?,
@@ -291,12 +310,12 @@ impl PartOpts {
         })
     }
 
-    /// Resolves one part of an instrument whose base pitch is `freq_hz`.
-    /// Unspecified fields use engine defaults; shape defaults to 0 (AHD);
+    /// Resolves one part of an instrument. The model defaults to virtual
+    /// analog; unspecified fields use engine defaults; shape defaults to 0 (AHD);
     /// a model's controls default to 0.5; its tone defaults to open,
     /// ungated, full level on the main output; out-of-range values are
     /// clamped, and a pin that isn't a positive pitch is no pin.
-    pub fn resolve(self, freq_hz: f32) -> Part {
+    pub fn resolve(self) -> Part {
         let (shape, env) = self.envelope();
         // A slide lasts the decay unless timed; a held level has none.
         let slide_ms = self.slide_ms.unwrap_or(if self.self_shaped() {
@@ -308,15 +327,9 @@ impl PartOpts {
             ModSlots::flat(shape, env, self.slide_semitones.unwrap_or(0.0), slide_ms)
         });
         Part {
-            spec: SynthSpec::new(
-                self.wave.unwrap_or(0),
-                freq_hz.round() as i32,
-                0,
-                self.param.unwrap_or(0.5),
-            ),
             mods,
             slide_ms,
-            model: self.model().map(|model| self.model_settings(model)),
+            model: self.model_settings(self.model()),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -355,18 +368,17 @@ impl PartOpts {
         }
     }
 
-    /// The part's model, if it names one.
-    fn model(&self) -> Option<Model> {
-        self.model.and_then(Model::from_i32)
+    /// The part's model: the one it names, else virtual analog.
+    pub fn model(&self) -> Model {
+        self.model.and_then(Model::from_i32).unwrap_or(Model::Va)
     }
 
     /// Whether the part's model shapes its own loudness over a note
     /// ([`ModelSettings::shapes_own_decay`]): a drum, say, or the speech
     /// model speaking a word.
     fn shapes_own_decay(&self) -> bool {
-        self.model().is_some_and(|model| {
-            model.shapes_own_decay() || (model == Model::Speech && self.words.is_some())
-        })
+        let model = self.model();
+        model.shapes_own_decay() || (model == Model::Speech && self.words.is_some())
     }
 
     /// Whether the part runs through a low-pass gate: asked for, and not a
@@ -628,18 +640,15 @@ pub struct Patch {
 /// where it sits against the note.
 #[derive(Debug, Clone, Copy)]
 pub struct Part {
-    pub spec: SynthSpec,
     /// The modulator slots: the level envelope, the pitch slide and any
     /// other contour the part aims at its parameters.
     pub mods: ModSlots,
     /// The part's slide window in ms (the flat `slide_ms`, defaulting to
     /// the decay).
     pub slide_ms: f32,
-    /// The Plaits model the part plays instead of `spec`'s waveform, if
-    /// any. Pitch, modulators, glide and volume apply to it alike.
-    pub model: Option<ModelSettings>,
-    /// The model's filter, amp, aux crossfade and low-pass gate; a
-    /// waveform part ignores it.
+    /// The Plaits model the part plays, and its controls.
+    pub model: ModelSettings,
+    /// The model's filter, amp, aux crossfade and low-pass gate.
     pub tone: ToneSettings,
     /// Semitones from the note.
     pub transpose: f32,
@@ -670,7 +679,7 @@ pub enum Event {
     /// Live-update fields of the voice with this id; `None` fields are left
     /// unchanged. `freq_hz` glides click-free (phase is continuous);
     /// `volume` ramps over ~5 ms (ADR 0018); a non-finite one is ignored.
-    /// A no-op if no live voice matches. Envelope/waveform are not
+    /// A no-op if no live voice matches. Modulators and models are not
     /// retargetable mid-voice (the envelope is a running state machine),
     /// so they stay baked at note-on. Note: `freq_hz` is the
     /// voice's *base* frequency, the note: every unpinned part keeps its
@@ -751,8 +760,8 @@ struct Voice {
     parts: [PartVoice; MAX_PARTS],
 }
 
-/// One part of a sounding voice: its oscillator or model, modulators and
-/// placement against the voice's note.
+/// One part of a sounding voice: its model, modulators and placement
+/// against the voice's note.
 struct PartVoice {
     /// Waiting out its delay or sounding. Cleared once its level has run
     /// out, when a release cancels it before it starts, and for unused
@@ -760,9 +769,8 @@ struct PartVoice {
     active: bool,
     /// Samples left before the part starts; counts down from note-on.
     delay_left: u32,
-    osc: LoopOsc,
-    /// The model the part plays instead of `osc`, rendered by its
-    /// [`PartRenderer`].
+    /// The model the part plays, rendered by its [`PartRenderer`]; `None`
+    /// in an unused slot.
     model: Option<ModelSettings>,
     /// Whether the renderer still has to start `model`: set by a note-on,
     /// cleared by the part's first sample.
@@ -792,7 +800,6 @@ impl PartVoice {
         Self {
             active: false,
             delay_left: 0,
-            osc: LoopOsc::silent(),
             model: None,
             model_pending: false,
             tone: PartTone::silent(),
@@ -811,24 +818,22 @@ impl PartVoice {
         Self {
             active: true,
             delay_left: (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32,
-            osc: LoopOsc::new(&p.spec),
-            model: p.model,
-            model_pending: p.model.is_some(),
+            model: Some(p.model),
+            model_pending: true,
             tone: PartTone::start(p.tone),
             mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
-            ends_on_silence: p.model.is_some_and(|m| m.shapes_own_decay())
-                || p.tone.low_pass_gate.is_some(),
+            ends_on_silence: p.model.shapes_own_decay() || p.tone.low_pass_gate.is_some(),
             sounded: false,
             silent_samples: 0,
         }
     }
 
     /// Renders the part's next sample, scaled by its level, at the voice's
-    /// note `freq_hz` bent by `glide_semis`, and advances it. A model part
-    /// plays through `renderer` (silent without one), then through its own
-    /// tone, moved by its own modulators. Silent while waiting
+    /// note `freq_hz` bent by `glide_semis`, and advances it. The model
+    /// plays through `renderer` (silent without one), then through the
+    /// part's own tone, moved by its own modulators. Silent while waiting
     /// out its delay; clears `active` once its modulators finish.
     fn next_sample(
         &mut self,
@@ -849,14 +854,6 @@ impl PartVoice {
         let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
         semis += mods.offset(ModDest::Pitch);
         let raw = match (self.model, renderer) {
-            (None, _) => {
-                let eff_freq = if semis != 0.0 {
-                    base_hz * 2.0f32.powf(semis / 12.0)
-                } else {
-                    base_hz
-                };
-                self.osc.next_sample(eff_freq)
-            }
             (Some(m), Some(renderer)) => {
                 if self.model_pending {
                     renderer.start_note(&m);
@@ -879,7 +876,7 @@ impl PartVoice {
                 self.tone
                     .next_sample(out, aux, offsets, || hz_to_note(base_hz) + semis)
             }
-            (Some(_), None) => 0.0,
+            _ => 0.0,
         };
         if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, gate)) {
             self.active = false;
@@ -1632,6 +1629,15 @@ impl AudioEngine {
         buf
     }
 
+    /// Test-only: the first `frames` frames of `patch` played alone, held
+    /// throughout, on an engine of its own: the left channel.
+    pub(crate) fn render_alone_for_test(patch: Patch, frames: usize) -> Vec<f32> {
+        let e = Box::new(AudioEngine::new());
+        e.install_part_renderers_for_test();
+        e.post(Event::NoteOn(patch));
+        e.render_for_test(frames).into_iter().step_by(2).collect()
+    }
+
     /// Test-only: each active, still-gated voice's owner and base pitch.
     pub(crate) fn held_voices(&self) -> Vec<(u64, f32)> {
         let voices = unsafe { &*self.voices.get() };
@@ -1718,19 +1724,45 @@ mod tests {
         }
     }
 
-    /// A part playing `spec`'s waveform with the default envelope, at the
-    /// note, starting at once, without a slide.
-    fn part(spec: SynthSpec) -> Part {
+    /// A part playing `model` with the default envelope, at the note,
+    /// starting at once, without a slide.
+    fn part(model: ModelSettings) -> Part {
         Part {
-            spec,
             mods: level(ModShape::Ahd, EnvSpec::default_ahd()),
             slide_ms: 0.0,
-            model: None,
+            model,
             tone: ToneSettings::default(),
             transpose: 0.0,
             detune_cents: 0.0,
             pin_hz: None,
             delay_ms: 0.0,
+        }
+    }
+
+    /// The peak of [`sine_model`] at full level.
+    const SINE_PEAK: f32 = 0.6;
+
+    /// The 2-op FM model with no modulation: a pure sine.
+    fn sine_model() -> ModelSettings {
+        ModelSettings {
+            model: Model::Fm2,
+            harmonics: 0.5,
+            timbre: 0.0,
+            morph: 0.5,
+            dx7: Default::default(),
+            words: None,
+        }
+    }
+
+    /// Virtual analog set to a square.
+    fn square_model() -> ModelSettings {
+        ModelSettings {
+            model: Model::Va,
+            harmonics: 0.5,
+            timbre: 0.5,
+            morph: 1.0,
+            dx7: Default::default(),
+            words: None,
         }
     }
 
@@ -1755,7 +1787,7 @@ mod tests {
                         release_ms: 5.0,
                     },
                 ),
-                ..part(SynthSpec::new(2, 440, 0, 0.5))
+                ..part(square_model())
             },
         )
     }
@@ -1851,7 +1883,8 @@ mod tests {
         let mut held = PatchOpts {
             volume: Some(0.5),
             ..PartOpts {
-                wave: Some(0),
+                model: Some(2),
+                timbre: Some(0.0),
                 shape: Some(1), // ADSR: held until released
                 attack_ms: Some(1.0),
                 decay_ms: Some(10.0),
@@ -1938,7 +1971,7 @@ mod tests {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua
             .load(
-                "return { wave = 2, freq = 330, volume = 0.25, param = 0.1, shape = 1,
+                "return { model = 0, freq = 330, volume = 0.25, harmonics = 0.1, shape = 1,
                    attack = 5, hold = 6, decay = 7, sustain = 0.4, release = 8,
                    slide = -12, slide_ms = 90 }",
             )
@@ -1949,8 +1982,8 @@ mod tests {
         assert_eq!(opts.volume, Some(0.25));
         assert_eq!(opts.parts[1], None, "a flat table is one part");
         let part = opts.parts[0].unwrap();
-        assert_eq!(part.wave, Some(2));
-        assert_eq!(part.param, Some(0.1));
+        assert_eq!(part.model, Some(0));
+        assert_eq!(part.harmonics, Some(0.1));
         assert_eq!(part.shape, Some(1));
         assert_eq!(part.attack_ms, Some(5.0));
         assert_eq!(part.hold_ms, Some(6.0));
@@ -1959,6 +1992,29 @@ mod tests {
         assert_eq!(part.release_ms, Some(8.0));
         assert_eq!(part.slide_semitones, Some(-12.0));
         assert_eq!(part.slide_ms, Some(90.0));
+    }
+
+    #[test]
+    fn a_part_that_names_a_waveform_is_an_error_that_says_how_to_migrate() {
+        for src in [
+            "return { wave = 2 }",
+            "return { model = 0, param = 0.25 }",
+            "return { parts = { { model = 0 }, { wave = 0 } } }",
+        ] {
+            let err = read(src).unwrap_err();
+            assert!(err.contains("nekomata migrate"), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_part_without_a_model_plays_virtual_analog_at_its_default_controls() {
+        let p = instrument(1, "return { freq = 220 }");
+        let part = p.parts[0].unwrap();
+        assert_eq!(part.model.model, Model::Va);
+        assert_eq!(
+            (part.model.harmonics, part.model.timbre, part.model.morph),
+            (0.5, 0.5, 0.5)
+        );
     }
 
     #[test]
@@ -1989,14 +2045,14 @@ mod tests {
             .resolve(1, Bus::Sfx);
         assert_eq!(
             first(&mut patch).model,
-            Some(ModelSettings {
+            ModelSettings {
                 model: Model::Va,
                 harmonics: 0.2,
                 timbre: 0.7,
                 morph: 0.3,
                 dx7: Default::default(),
                 words: None,
-            })
+            }
         );
     }
 
@@ -2009,9 +2065,8 @@ mod tests {
             morph: None,
             ..Default::default()
         };
-        let m = opts.resolve(440.0).model.unwrap();
+        let m = opts.resolve().model;
         assert_eq!((m.harmonics, m.timbre, m.morph), (0.0, 1.0, 0.5));
-        assert_eq!(PartOpts::default().resolve(440.0).model, None);
     }
 
     /// What `synth.sfx` reads from this Lua table, or its error message.
@@ -2157,7 +2212,7 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(instrument(
             1,
-            "return { freq = 220, wave = 0, mods = {
+            "return { freq = 220, model = 2, timbre = 0, mods = {
                { shape = 1, attack = 0, decay = 0, sustain = 1, release = 5 },
                { lfo = 4, sync = 4, dest = 1, amount = 12 } } }",
         )));
@@ -2215,7 +2270,7 @@ mod tests {
     fn an_instrument_with_more_than_two_parts_is_an_error_that_says_so() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua
-            .load("return { parts = { { wave = 0 }, { wave = 1 }, { wave = 2 } } }")
+            .load("return { parts = { { model = 2, timbre = 0 }, { model = 0 }, { model = 0 } } }")
             .eval()
             .unwrap();
         let err = PatchOpts::from_lua_table(&tbl).unwrap_err().to_string();
@@ -2227,7 +2282,7 @@ mod tests {
     fn a_part_that_is_not_a_table_is_an_error_that_names_it() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua
-            .load("return { parts = { { wave = 0 }, 'saw' } }")
+            .load("return { parts = { { model = 2, timbre = 0 }, 'saw' } }")
             .eval()
             .unwrap();
         let err = PatchOpts::from_lua_table(&tbl).unwrap_err().to_string();
@@ -2240,8 +2295,8 @@ mod tests {
         let tbl: mlua::Table = lua
             .load(
                 "return { freq = 220, volume = 0.5, parts = {
-                   { wave = 1, transpose = 7, detune = -12 },
-                   { wave = 3, pin = 1000, delay = 80 } } }",
+                   { model = 0, transpose = 7, detune = -12 },
+                   { model = 10, pin = 1000, delay = 80 } } }",
             )
             .eval()
             .unwrap();
@@ -2252,9 +2307,9 @@ mod tests {
         let [Some(a), Some(b)] = p.parts else {
             panic!("two parts: {:?}", p.parts)
         };
-        assert_eq!(a.spec.wave, 1);
+        assert_eq!(a.model.model, Model::Va);
         assert_eq!((a.transpose, a.detune_cents, a.pin_hz), (7.0, -12.0, None));
-        assert_eq!(b.spec.wave, 3);
+        assert_eq!(b.model.model, Model::Particle);
         assert_eq!((b.pin_hz, b.delay_ms), (Some(1000.0), 80.0));
     }
 
@@ -2266,7 +2321,7 @@ mod tests {
             transpose: Some(f32::NAN),
             ..Default::default()
         }
-        .resolve(440.0);
+        .resolve();
         assert_eq!((p.pin_hz, p.delay_ms, p.transpose), (None, 0.0, 0.0));
     }
 
@@ -2281,7 +2336,7 @@ mod tests {
         assert_eq!(p.slide_ms, 120.0, "the first part's slide window");
         assert!(p.parts[1].is_none(), "one part");
         let part = first(&mut p);
-        assert_eq!(part.spec.wave, 0);
+        assert_eq!(part.model.model, Model::Va);
         assert_eq!(
             part.mods,
             level(
@@ -2309,8 +2364,8 @@ mod tests {
             freq_hz: Some(880.0),
             volume: Some(0.5),
             ..PartOpts {
-                wave: Some(2), // square
-                param: Some(0.3),
+                model: Some(0),
+                harmonics: Some(0.3),
                 shape: Some(1), // ADSR
                 attack_ms: Some(10.0),
                 hold_ms: Some(5.0),
@@ -2349,7 +2404,7 @@ mod tests {
             slide_ms: None, // not specified
             ..Default::default()
         }
-        .resolve(440.0);
+        .resolve();
 
         let env = EnvSpec {
             decay_ms: 250.0,
@@ -2488,7 +2543,7 @@ mod tests {
         let _ = render_ms(&e, 20); // settle on the sustain level
         let before = levels(&render_ms(&e, 5));
         let full = before.iter().copied().fold(0.0f32, f32::max);
-        assert!(full > 0.05, "a held note sounds: {full}");
+        assert!(full > 0.02, "a held note sounds: {full}");
 
         e.post(Event::SetParam {
             id: 3,
@@ -2588,7 +2643,7 @@ mod tests {
                             release_ms: 120.0,
                         },
                     ),
-                    ..part(SynthSpec::new(0, *f as i32, 0, 0.5))
+                    ..part(sine_model())
                 },
             )));
         }
@@ -2605,13 +2660,14 @@ mod tests {
         // Still strictly bounded (tanh asymptote).
         assert!(buf.iter().all(|s| s.abs() < 1.0));
 
-        // Quiet single voice passes through near-transparently: a lone 0.3
-        // voice peaks near 0.3, not visibly squashed.
+        // Quiet single voice passes through near-transparently: a lone
+        // sine at half volume, 0.3 at its peak, peaks near 0.3, not
+        // visibly squashed.
         let e2 = fresh();
         e2.post(Event::NoteOn(one_part(
             1,
             220.0,
-            0.3,
+            0.5,
             Part {
                 mods: level(
                     ModShape::Adsr,
@@ -2623,7 +2679,7 @@ mod tests {
                         release_ms: 5.0,
                     },
                 ),
-                ..part(SynthSpec::new(0, 220, 0, 0.5))
+                ..part(sine_model())
             },
         )));
         let mut q = vec![0.0f32; frames(100) * 2];
@@ -2662,7 +2718,7 @@ mod tests {
                     100.0,
                 ),
                 slide_ms: 100.0,
-                ..part(SynthSpec::new(0, 220, 0, 0.5))
+                ..part(sine_model())
             },
         )));
         let n = frames(100);
@@ -2801,7 +2857,7 @@ mod tests {
             1.0,
             Part {
                 mods: level(ModShape::Adsr, held(attack_ms)),
-                ..part(SynthSpec::new(0, freq_hz.round() as i32, 0, 0.5))
+                ..part(sine_model())
             },
         )
     }
@@ -2927,14 +2983,14 @@ mod tests {
     /// triangle (no detune, no square) so its zero crossings give its pitch.
     fn va(id: u32, freq_hz: f32) -> Patch {
         let mut p = sine(id, freq_hz, 0.0);
-        first(&mut p).model = Some(ModelSettings {
+        first(&mut p).model = ModelSettings {
             model: Model::Va,
             harmonics: 0.5,
             timbre: 0.0,
             morph: 0.0,
             dx7: Default::default(),
             words: None,
-        });
+        };
         p
     }
 
@@ -3177,7 +3233,7 @@ mod tests {
         let mut p = va(id, 220.0);
         p.volume = 0.1;
         let part = first(&mut p);
-        part.model.as_mut().unwrap().timbre = 0.5;
+        part.model.timbre = 0.5;
         part.tone = tone;
         p
     }
@@ -3463,8 +3519,8 @@ mod tests {
             1,
             &format!(
                 "return {{ freq = 220, volume = 0.2, parts = {{
-                    {{ wave = 0, {HELD} }},
-                    {{ wave = 2, {HELD} }} }} }}"
+                    {{ model = 2, timbre = 0, {HELD} }},
+                    {{ model = 0, {HELD} }} }} }}"
             ),
         )));
         let mono = render_ms(&both, 100);
@@ -3473,11 +3529,11 @@ mod tests {
         let apart = fresh();
         apart.post(Event::NoteOn(instrument(
             1,
-            &format!("return {{ freq = 220, volume = 0.2, wave = 0, {HELD} }}"),
+            &format!("return {{ freq = 220, volume = 0.2, model = 2, timbre = 0, {HELD} }}"),
         )));
         apart.post(Event::NoteOn(instrument(
             2,
-            &format!("return {{ freq = 220, volume = 0.2, wave = 2, {HELD} }}"),
+            &format!("return {{ freq = 220, volume = 0.2, model = 0, {HELD} }}"),
         )));
         let want = render_ms(&apart, 100);
         assert!(
@@ -3499,7 +3555,7 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(instrument(
             1,
-            &format!("return {{ freq = {freq}, wave = 0, {HELD}, {keys} }}"),
+            &format!("return {{ freq = {freq}, model = 2, timbre = 0, {HELD}, {keys} }}"),
         )));
         pitch_hz(&render_ms(&e, 200)[frames(20)..])
     }
@@ -3533,7 +3589,9 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(instrument(
             1,
-            &format!("return {{ freq = 440, volume = 0.5, wave = 0, {HELD}, delay = 50 }}"),
+            &format!(
+                "return {{ freq = 440, volume = 0.5, model = 2, timbre = 0, {HELD}, delay = 50 }}"
+            ),
         )));
         let mono = render_ms(&e, 100);
         assert!(
@@ -3554,8 +3612,8 @@ mod tests {
             id,
             &format!(
                 "return {{ freq = 440, volume = 0.5, parts = {{
-                    {{ wave = 0, {HELD} }},
-                    {{ wave = 0, shape = 0, decay = 200, transpose = 12, delay = 100 }} }} }}"
+                    {{ model = 2, timbre = 0, {HELD} }},
+                    {{ model = 2, timbre = 0, shape = 0, decay = 200, transpose = 12, delay = 100 }} }} }}"
             ),
         )
     }
@@ -3596,7 +3654,7 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(instrument(
             1,
-            &format!("return {{ freq = {freq}, wave = 0, {HELD}, {keys} }}"),
+            &format!("return {{ freq = {freq}, model = 2, timbre = 0, {HELD}, {keys} }}"),
         )));
         render_ms(&e, 20);
         e.post(ev);
@@ -3644,7 +3702,7 @@ mod tests {
         let e = fresh();
         let mut p = instrument(
             1,
-            &format!("return {{ freq = 440, wave = 0, {HELD}, pin = 600 }}"),
+            &format!("return {{ freq = 440, model = 2, timbre = 0, {HELD}, pin = 600 }}"),
         );
         p.glide_from_semitones = -12.0;
         p.glide_ms = 100.0;
@@ -3663,8 +3721,8 @@ mod tests {
                 1,
                 &format!(
                     "return {{ freq = 220, volume = 0.4, parts = {{
-                        {{ wave = 0, {HELD} }},
-                        {{ wave = 2, {HELD}, transpose = 7 }} }} }}"
+                        {{ model = 2, timbre = 0, {HELD} }},
+                        {{ model = 0, {HELD}, transpose = 7 }} }} }}"
                 ),
             )
         };
@@ -3692,22 +3750,22 @@ mod tests {
         e.post(Event::NoteOn(instrument(
             1,
             "return { freq = 220, volume = 0.05, parts = {
-                { wave = 0, decay = 1 },
-                { wave = 0, shape = 1, attack = 1, decay = 1, sustain = 1 } } }",
+                { model = 2, timbre = 0, decay = 1 },
+                { model = 2, timbre = 0, shape = 1, attack = 1, decay = 1, sustain = 1 } } }",
         )));
         // The rest: two parts each, held a little lower.
         for id in 2..=MAX_VOICES as u32 {
             e.post(Event::NoteOn(instrument(
                 id,
                 "return { freq = 220, volume = 0.05, parts = {
-                    { wave = 0, shape = 1, attack = 1, decay = 1, sustain = 0.8 },
-                    { wave = 2, shape = 1, attack = 1, decay = 1, sustain = 0.8 } } }",
+                    { model = 2, timbre = 0, shape = 1, attack = 1, decay = 1, sustain = 0.8 },
+                    { model = 0, shape = 1, attack = 1, decay = 1, sustain = 0.8 } } }",
             )));
         }
         render_ms(&e, 20);
         e.post(Event::NoteOn(instrument(
             99,
-            &format!("return {{ freq = 220, volume = 0.05, wave = 0, {HELD} }}"),
+            &format!("return {{ freq = 220, volume = 0.05, model = 2, timbre = 0, {HELD} }}"),
         )));
         render_ms(&e, 1);
 
@@ -3763,14 +3821,14 @@ mod tests {
             // A plain amp: full level for as long as the note is held.
             let struck = |id| {
                 let mut p = sine(id, 110.0, 0.0);
-                first(&mut p).model = Some(ModelSettings {
+                first(&mut p).model = ModelSettings {
                     model,
                     harmonics: 0.5,
                     timbre: 0.5,
                     morph: 0.3,
                     dx7: Default::default(),
                     words: None,
-                });
+                };
                 p
             };
             for id in 1..=2 {
@@ -4036,7 +4094,7 @@ mod tests {
 
     /// The DX7 voice part `i` of a patch carries.
     fn dx7_of(p: &Patch, i: usize) -> dx7::Dx7VoiceId {
-        p.parts[i].unwrap().model.unwrap().dx7
+        p.parts[i].unwrap().model.dx7
     }
 
     #[test]
@@ -4087,7 +4145,7 @@ mod tests {
         assert!(err.contains("nekomata dx7"), "{err}");
     }
 
-    /// How a flat patch sounded before modulator slots: one amplitude
+    /// How a flat instrument sounded before modulator slots: one amplitude
     /// envelope, ticked with the gate, and a pitch slide that ramps over
     /// `slide_ms` and then holds, note-off or not. Renders `n` samples
     /// through the soft-clip, dropping the gate at sample `off`.
@@ -4107,17 +4165,8 @@ mod tests {
         let slide = if slide_ms > 0.0 { slide } else { 0.0 };
         let mut amp = Envelope::new(shape, attack, hold, decay, sustain, release);
         let mut pitch = Envelope::ramp_hold(slide_ms);
-        let mut osc = LoopOsc::new(&SynthSpec::new(
-            part.wave.unwrap_or(0),
-            freq.round() as i32,
-            0,
-            part.param.unwrap_or(0.5),
-        ));
         let mut renderer = PartRenderer::new();
-        let model = part.model.and_then(Model::from_i32);
-        if let Some(m) = model {
-            renderer.start(m);
-        }
+        renderer.start(Model::from_i32(part.model.unwrap_or(0)).unwrap());
         let mut out = Vec::with_capacity(n);
         let mut done = false;
         for i in 0..n {
@@ -4131,24 +4180,15 @@ mod tests {
             if slide != 0.0 {
                 semis += slide * pitch.tick(true);
             }
-            let raw = match model {
-                None => osc.next_sample(if semis != 0.0 {
-                    freq * 2.0f32.powf(semis / 12.0)
-                } else {
-                    freq
-                }),
-                Some(_) => {
-                    renderer
-                        .next_sample(gate, || Controls {
-                            note: hz_to_note(freq) + semis,
-                            harmonics: control(part.harmonics),
-                            timbre: control(part.timbre),
-                            morph: control(part.morph),
-                            accent: DEFAULT_ACCENT,
-                        })
-                        .0
-                }
-            };
+            let raw = renderer
+                .next_sample(gate, || Controls {
+                    note: hz_to_note(freq) + semis,
+                    harmonics: control(part.harmonics),
+                    timbre: control(part.timbre),
+                    morph: control(part.morph),
+                    accent: DEFAULT_ACCENT,
+                })
+                .0;
             out.push((raw * g * volume).tanh());
             done = amp.is_done();
         }
@@ -4216,7 +4256,8 @@ mod tests {
             12.0,
         ));
         PartOpts {
-            wave: Some(0),
+            model: Some(2),
+            timbre: Some(0.0),
             mods: Some(mods),
             ..Default::default()
         }
@@ -4290,11 +4331,9 @@ mod tests {
         assert_near(pitch_hz(ms(100, 200)), 329.6, "the longer bend");
         assert_near(pitch_hz(ms(200, 400)), 220.0, "no bend");
         let (full, half) = (peak(ms(200, 300)), peak(ms(310, 400)));
-        assert!((full - 0.76).abs() < 0.02, "full level (tanh of 1): {full}");
-        assert!(
-            (half - 0.46).abs() < 0.02,
-            "half level (tanh of 0.5): {half}"
-        );
+        assert!((full - SINE_PEAK.tanh()).abs() < 0.02, "full level: {full}");
+        let want = (0.5 * SINE_PEAK).tanh();
+        assert!((half - want).abs() < 0.02, "half level: {half}");
     }
 
     #[test]
@@ -4452,10 +4491,8 @@ mod tests {
         ));
         e.post(Event::NoteOn(p));
         let level = peak(&render_ms(&e, 100)[frames(50)..]);
-        assert!(
-            (level - 0.46).abs() < 0.02,
-            "half level (tanh of 0.5): {level}"
-        );
+        let want = (0.5 * SINE_PEAK).tanh();
+        assert!((level - want).abs() < 0.02, "half level: {level}");
         // No level envelope at full amount ends it: note-off fades it out.
         e.post(Event::NoteOff { id: 1 });
         render_ms(&e, 10);
@@ -4474,8 +4511,8 @@ mod tests {
             let mono = render_ms(&e, 10);
             peak(&mono[..frames(1) / 10])
         };
-        assert!(onset(0.0) > 0.5, "no attack clicks: {}", onset(0.0));
-        assert!(onset(3.0) < 0.05, "3 ms attack: {}", onset(3.0));
+        assert!(onset(0.0) > 0.05, "no attack clicks: {}", onset(0.0));
+        assert!(onset(3.0) < onset(0.0) / 5.0, "3 ms attack: {}", onset(3.0));
     }
 
     #[test]
@@ -4510,11 +4547,10 @@ mod tests {
 
     #[test]
     fn a_flat_patch_envelope_and_slide_play_as_they_did_before_modulator_slots() {
-        let flat = |shape: i32, wave: i32, model: Option<i32>, slide: f32| PatchOpts {
+        let flat = |shape: i32, model: i32, slide: f32| PatchOpts {
             freq_hz: Some(330.0),
             volume: Some(0.7),
             ..PartOpts {
-                wave: Some(wave),
                 shape: Some(shape),
                 attack_ms: Some(3.0),
                 hold_ms: Some(5.0),
@@ -4523,17 +4559,17 @@ mod tests {
                 release_ms: Some(40.0),
                 slide_semitones: Some(slide),
                 slide_ms: Some(60.0),
-                model,
+                model: Some(model),
                 timbre: Some(0.3),
                 ..Default::default()
             }
             .into()
         };
         let cases = [
-            ("AHD square sliding up", flat(0, 2, None, 7.0)),
-            ("ADSR saw sliding down", flat(1, 1, None, -12.0)),
-            ("DRUM noise", flat(2, 3, None, 0.0)),
-            ("ADSR VA sliding up", flat(1, 0, Some(0), 5.0)),
+            ("AHD FM sliding up", flat(0, 2, 7.0)),
+            ("ADSR waveshaper sliding down", flat(1, 1, -12.0)),
+            ("DRUM particles", flat(2, 10, 0.0)),
+            ("ADSR VA sliding up", flat(1, 0, 5.0)),
             ("defaults", PatchOpts::default()),
         ];
         let n = frames(300);

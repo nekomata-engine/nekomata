@@ -57,12 +57,12 @@ return {
     bpm = 112,
     steps_per_beat = 4,
     loop = true,
-    patches = {
-      bass = require("patches.bass"),
-      lead = require("patches.lead"),
-      pad = require("patches.pad"),
-      kick = require("patches.kick"),
-      hat = require("patches.hat"),
+    instruments = {
+      bass = require("instruments.bass"),
+      lead = require("instruments.lead"),
+      pad = require("instruments.pad"),
+      kick = require("instruments.kick"),
+      hat = require("instruments.hat"),
     },
   },
 }

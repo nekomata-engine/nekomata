@@ -10,6 +10,9 @@
 use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 
 /// What a step asks of the voices.
+// A note-on carries its patch, modulator slots and all; the mixer hands
+// actions over on the audio thread, where boxing one would allocate.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(
     clippy::large_enum_variant,

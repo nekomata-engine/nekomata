@@ -463,6 +463,14 @@ function sfx.is_playing(name) end
 ---- ADSR: Attack→Decay→Sustain (held) →Release; sustains until `synth.stop`
 ---- DRUM: punchy percussive one-shot (fast attack, curved decay)
 ---
+---Modulator destinations, for a `mods` entry's `dest`: the part parameter
+---the modulator moves, by up to its `amount`:
+---
+---- LEVEL:     the level, scaled by `1 - amount + amount * envelope`
+---  (amount `0..1`); several multiply
+---- PITCH:     the pitch, by `amount` semitones
+---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
+---
 ---Models, played instead of a waveform when `model` is set: each is a
 ---synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
 ---`timbre` and `morph` (each `0..1`):
@@ -481,6 +489,11 @@ function sfx.is_playing(name) end
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
+---@field LEVEL     integer  0
+---@field PITCH     integer  1
+---@field HARMONICS integer  2
+---@field TIMBRE    integer  3
+---@field MORPH     integer  4
 ---@field VA       integer  0
 synth = {}
 
@@ -492,6 +505,11 @@ synth.TRIANGLE = 4
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
+synth.LEVEL = 0
+synth.PITCH = 1
+synth.HARMONICS = 2
+synth.TIMBRE = 3
+synth.MORPH = 4
 synth.VA = 0
 
 ---One part of an instrument: a waveform or model, its envelope and slide,
@@ -515,6 +533,7 @@ synth.VA = 0
 ---@field detune?    number   cents from the note (default 0)
 ---@field pin?       number   a fixed pitch in Hz, played whatever the note
 ---@field delay?     number   ms after the note-on before the part starts
+---@field mods?      { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators, replacing the flat envelope and slide
 
 ---An instrument: up to two parts sounding together as one voice. Without
 ---`parts`, the table's own part fields make its one part.
@@ -544,6 +563,15 @@ synth.VA = 0
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
+---  `mods` up to four modulators, each an envelope aimed at a parameter:
+---  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH`
+---  destination (default LEVEL), `amount` (default 1) and the envelope's
+---  times in ms (defaults as above). They replace the envelope and slide
+---  the flat fields describe, so don't mix the two. ADSR modulators, and
+---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
+---  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
+---  The voice ends when a LEVEL envelope at amount 1 runs out; with none,
+---  it plays until `synth.stop`.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 

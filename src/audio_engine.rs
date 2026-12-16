@@ -36,7 +36,7 @@ use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
-    PartTone, ToneSettings, hz_to_note,
+    PartTone, ToneOffsets, ToneSettings, hz_to_note,
 };
 use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
 
@@ -545,8 +545,13 @@ impl Voice {
                     morph: moved(m.morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
+                let offsets = ToneOffsets {
+                    cutoff: mods.offset(ModDest::Cutoff),
+                    resonance: mods.offset(ModDest::Resonance),
+                    aux: mods.offset(ModDest::Aux),
+                };
                 self.tone
-                    .next_sample(out, aux, || hz_to_note(freq_hz) + semis)
+                    .next_sample(out, aux, offsets, || hz_to_note(freq_hz) + semis)
             }
             (Some(_), None) => 0.0,
         };
@@ -2878,6 +2883,48 @@ mod tests {
                 .zip(&plain)
                 .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(diff > 0.05, "{dest:?} at amount 0.8 changed it by {diff}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_aimed_at_a_tone_control_moves_it_by_its_amount() {
+        // Held at full for the whole render, an envelope moves the control
+        // as if it were set there; at amount 0 it leaves it alone.
+        let render = |tone: ToneSettings, mods: &[ModSpec]| {
+            let e = fresh();
+            let mut p = with_mods(va(1, 220.0), mods);
+            p.volume = 0.1;
+            p.model.as_mut().unwrap().timbre = 0.5;
+            p.tone = tone;
+            e.post(Event::NoteOn(p));
+            render_ms(&e, 200)[frames(20)..].to_vec()
+        };
+        let low = |cutoff, resonance| ToneSettings {
+            filter: Some(FilterType::LowPass),
+            cutoff,
+            resonance,
+            ..ToneSettings::default()
+        };
+        let main = ToneSettings::default();
+        let aux = ToneSettings { aux: 0.75, ..main };
+        for (dest, from, amount, to) in [
+            (ModDest::Cutoff, low(0.3, 0.0), 0.4, low(0.7, 0.0)),
+            (ModDest::Cutoff, low(0.7, 0.0), -0.4, low(0.3, 0.0)),
+            (ModDest::Resonance, low(0.6, 0.2), 0.6, low(0.6, 0.8)),
+            (ModDest::Aux, main, 0.75, aux),
+        ] {
+            let none = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, 0.0);
+            assert_eq!(render(from, &[none]), render(from, &[]), "{dest:?} at 0");
+            let lift = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, amount);
+            let (moved, want) = (render(from, &[lift]), render(to, &[]));
+            let off = moved
+                .iter()
+                .zip(&want)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(
+                off < 1e-4,
+                "{dest:?} by {amount}: {off} from the set control"
+            );
         }
     }
 

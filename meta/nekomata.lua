@@ -470,6 +470,7 @@ function sfx.is_playing(name) end
 ---  (amount `0..1`); several multiply
 ---- PITCH:     the pitch, by `amount` semitones
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
+---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
 ---
 ---Models, played instead of a waveform when `model` is set: each is a
 ---synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
@@ -501,6 +502,9 @@ function sfx.is_playing(name) end
 ---@field HARMONICS integer  2
 ---@field TIMBRE    integer  3
 ---@field MORPH     integer  4
+---@field CUTOFF    integer  5
+---@field RESONANCE integer  6
+---@field AUX       integer  7
 ---@field VA       integer  0
 ---@field LOWPASS  integer  0
 ---@field HIGHPASS integer  1
@@ -521,6 +525,9 @@ synth.PITCH = 1
 synth.HARMONICS = 2
 synth.TIMBRE = 3
 synth.MORPH = 4
+synth.CUTOFF = 5
+synth.RESONANCE = 6
+synth.AUX = 7
 synth.VA = 0
 synth.LOWPASS = 0
 synth.HIGHPASS = 1
@@ -552,8 +559,8 @@ synth.NOTCH = 3
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope aimed at a parameter:
----  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH`
----  destination (default LEVEL), `amount` (default 1) and the envelope's
+---  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
+---  `CUTOFF/RESONANCE/AUX` destination (default LEVEL), `amount` (default 1) and the envelope's
 ---  times in ms (defaults as above). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one

@@ -100,14 +100,27 @@ impl Default for ToneSettings {
     }
 }
 
+/// How far a part's modulators move its tone controls this sample, each
+/// added to the setting and clamped to `0.0..=1.0`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToneOffsets {
+    pub cutoff: f32,
+    pub resonance: f32,
+    pub aux: f32,
+}
+
 /// One part's tone state on the audio thread.
 #[derive(Debug, Clone, Copy)]
 pub struct PartTone {
     settings: ToneSettings,
     filter: Svf,
+    /// The cutoff and resonance the filter is set to, so a block whose
+    /// modulated values haven't moved skips resetting it.
+    filter_set: (f32, f32),
     /// The low-pass gate's state; untouched while the gate is off.
     gate: LowPassGate,
-    /// Samples into the current block; the gate steps at `0`.
+    /// Samples into the current block; the gate and the filter's settings
+    /// step at `0`.
     pos: usize,
 }
 
@@ -117,42 +130,67 @@ impl PartTone {
         Self {
             settings: ToneSettings::DEFAULT,
             filter: Svf::new(),
+            filter_set: (f32::NAN, f32::NAN),
             gate: LowPassGate::struck(),
             pos: 0,
         }
     }
 
-    /// A part's tone at a note-on: the filter set, the low-pass gate
+    /// A part's tone at a note-on: the filter at rest, the low-pass gate
     /// struck.
     pub fn start(settings: ToneSettings) -> Self {
-        let mut filter = Svf::new();
-        let hz = CUTOFF_MIN_HZ * semitones_to_ratio(120.0 * settings.cutoff);
-        let q = Q_MIN * semitones_to_ratio(64.0 * settings.resonance);
-        filter.set_f_q(Approximation::Fast, hz / SAMPLE_RATE as f32, q);
         Self {
             settings,
-            filter,
-            gate: LowPassGate::struck(),
-            pos: 0,
+            ..Self::silent()
         }
     }
 
-    /// The part's next sample from its model's main and aux outputs. At
-    /// the start of each block the low-pass gate, if on, reads the note
-    /// (a fractional MIDI note) from `note`.
+    /// Sets the filter to `cutoff` and `resonance` unless it is there
+    /// already.
+    fn set_filter(&mut self, cutoff: f32, resonance: f32) {
+        if self.filter_set == (cutoff, resonance) {
+            return;
+        }
+        self.filter_set = (cutoff, resonance);
+        let hz = CUTOFF_MIN_HZ * semitones_to_ratio(120.0 * cutoff);
+        let q = Q_MIN * semitones_to_ratio(64.0 * resonance);
+        self.filter
+            .set_f_q(Approximation::Fast, hz / SAMPLE_RATE as f32, q);
+    }
+
+    /// The part's next sample from its model's main and aux outputs, with
+    /// its controls moved by `offsets`. The aux crossfade follows them every
+    /// sample; the filter reads them at the start of each block, when the
+    /// low-pass gate, if on, also reads the note (a fractional MIDI note)
+    /// from `note`.
     #[inline]
-    pub fn next_sample(&mut self, out: f32, aux: f32, note: impl FnOnce() -> f32) -> f32 {
-        let s = out + (aux - out) * self.settings.aux;
-        let s = match self.settings.low_pass_gate {
+    pub fn next_sample(
+        &mut self,
+        out: f32,
+        aux: f32,
+        offsets: ToneOffsets,
+        note: impl FnOnce() -> f32,
+    ) -> f32 {
+        let t = self.settings;
+        let block_start = self.pos == 0;
+        self.pos = (self.pos + 1) % BLOCK_SIZE;
+        let fade = moved(t.aux, offsets.aux);
+        let s = out + (aux - out) * fade;
+        let s = match t.low_pass_gate {
             None => s,
             Some(gate) => {
-                if self.pos == 0 {
+                if block_start {
                     self.gate.start_block(gate, note());
                 }
-                self.pos = (self.pos + 1) % BLOCK_SIZE;
                 self.gate.process(s)
             }
         };
+        if block_start && t.filter.is_some() {
+            self.set_filter(
+                moved(t.cutoff, offsets.cutoff),
+                moved(t.resonance, offsets.resonance),
+            );
+        }
         let s = match self.settings.filter {
             None => s,
             Some(mode) => {
@@ -167,4 +205,10 @@ impl PartTone {
         };
         s * self.settings.amp
     }
+}
+
+/// A `0.0..=1.0` control moved by a modulator offset.
+#[inline]
+fn moved(base: f32, offset: f32) -> f32 {
+    (base + offset).clamp(0.0, 1.0)
 }

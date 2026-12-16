@@ -61,7 +61,7 @@ mod reference_tests;
 
 pub(crate) use dsp::hz_to_note;
 pub use low_pass_gate::GateSettings;
-pub use tone::{FilterType, PartTone, ToneSettings};
+pub use tone::{FilterType, PartTone, ToneOffsets, ToneSettings};
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
 /// size changes a model's output (controls are ramped across a block), so

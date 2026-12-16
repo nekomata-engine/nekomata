@@ -1403,12 +1403,15 @@ Each entry's fields are optional:
 
 - `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
-  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`.
+  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
+  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`.
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
-  semitones (`+` up, `-` down). For the model controls, `-1..1`, added to the
-  control and kept within `0..1`.
+  semitones (`+` up, `-` down). For the model and tone controls, `-1..1`,
+  added to the control and kept within `0..1`. The filter follows its
+  modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
+  every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
   the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
 
@@ -1452,9 +1455,10 @@ crossfade, the low-pass gate, the filter, the amp. Every control is `0..1`.
   level together, like a plucked string. `gate_decay` sets how long it takes to
   close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
   much of the top it lets through as it closes (dark at `0`, bright at `1`;
-  default `0.5`). Off (the default), the level comes only from the envelope.
-  On, the gate shapes the level on top of the envelope, so pair it with a
-  `synth.ADSR` envelope (or a long `decay`) to hear the whole pluck.
+  default `0.5`). Off (the default), the level comes only from the envelope
+  (or the `LEVEL` modulators). On, the gate shapes the level on top of it, so
+  pair it with a `synth.ADSR` envelope (or a long `decay`) to hear the whole
+  pluck.
 - `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
   cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
   `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
@@ -1464,6 +1468,10 @@ crossfade, the low-pass gate, the filter, the amp. Every control is `0..1`.
 - `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
   default). It narrows the band of `BANDPASS` and `NOTCH`.
 - `amp`: the model's level (default `1`), to balance it against other sounds.
+
+[Modulators](#modulators) can sweep `cutoff`, `resonance` and `aux` (`dest =
+synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`); a `LEVEL` modulator moves the
+level `amp` sets.
 
 ```lua
 -- A plucked, darkened bass.

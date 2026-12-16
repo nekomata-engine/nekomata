@@ -1412,6 +1412,35 @@ pub(crate) fn word_file(project: &Path, name: &str) -> Result<Word, String> {
     })
 }
 
+/// The word files an instrument file's `text` links
+/// (`require("words.<name>")`) in `project`'s `words/` folder; none
+/// outside a project or when the text isn't plain data.
+pub(crate) fn linked_word_files(text: &str, project: Option<&Path>) -> Vec<std::path::PathBuf> {
+    fn walk(data: &Data, names: &mut Vec<String>) {
+        match data {
+            Data::WordLink(name) => names.push(name.clone()),
+            Data::Table(entries) => {
+                for (k, v) in entries {
+                    walk(k, names);
+                    walk(v, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (Some(project), Ok(data)) = (project, restricted_loader::read(text)) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    walk(&data, &mut names);
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| project.join("words").join(format!("{name}.lua")))
+        .collect()
+}
+
 /// The names of the word files in `project`'s `words/` folder, sorted:
 /// what a speech part can link.
 pub(crate) fn project_words(project: Option<&Path>) -> Vec<String> {
@@ -1809,6 +1838,9 @@ impl super::editor_file::Kind for PatchKind {
     }
     fn load(&self, text: &str) -> Result<PatchDoc, String> {
         load_in(text, self.project.as_deref())
+    }
+    fn links(&self, text: &str) -> Vec<std::path::PathBuf> {
+        linked_word_files(text, self.project.as_deref())
     }
     fn save(&self, patch: &PatchDoc) -> String {
         save(patch)
@@ -2452,6 +2484,37 @@ return {
   decay = 120,
 }
 "#;
+
+    #[test]
+    fn the_open_instrument_is_read_again_when_a_word_file_it_links_changes() {
+        use super::super::editor_file::{EditorFiles, Event};
+        use std::time::{Duration, SystemTime};
+        let dir = word_project();
+        let instruments = dir.path().join("instruments");
+        std::fs::create_dir_all(&instruments).unwrap();
+        std::fs::write(instruments.join("talk.lua"), SPEECH_FILE).unwrap();
+        let word = dir.path().join("words/hello.lua");
+        let write_word = |hex: &str, secs: u64| {
+            std::fs::write(&word, format!("return \"{hex}\"\n")).unwrap();
+            let file = std::fs::File::options().write(true).open(&word).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        write_word(WORD_HEX, 1_000);
+        let kind = PatchKind {
+            preset: Preset::ALL[0],
+            project: Some(dir.path().to_path_buf()),
+        };
+        let mut files = EditorFiles::new(kind, Some(instruments));
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.poll(0.0), Event::Nothing);
+
+        // One hand-packed unvoiced frame: another word.
+        write_word("9a7c", 2_000);
+        assert_eq!(files.poll(0.0), Event::Reread);
+        let words = files.doc().unwrap().patch().first.words.clone().unwrap();
+        assert_eq!(words[0].hex, "9a7c", "plays the new word");
+    }
 
     #[test]
     fn the_editor_adds_a_projects_word_file_and_removes_a_word() {

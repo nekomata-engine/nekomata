@@ -53,6 +53,11 @@ pub(super) trait Kind {
     fn in_gesture(&self, doc: &Self::Doc) -> bool;
     /// Moves `dir/<old>.lua` to `dir/<new>.lua`, the name already checked.
     fn move_file(&self, dir: &Path, old: &str, new: &str) -> Result<Self::Moved, String>;
+    /// The other files a file's `text` reads when it loads (an
+    /// instrument's word files): a change to one re-reads it too.
+    fn links(&self, _text: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 /// Renames `dir/<old>.lua` to `dir/<new>.lua`: the move of a kind no other
@@ -98,6 +103,30 @@ impl Fingerprint {
 
     fn is_missing(self) -> bool {
         self.0.is_none()
+    }
+}
+
+/// The fingerprints of the files a file links ([`Kind::links`]), as last
+/// read: a change to any means the file reads differently now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Links(Vec<(PathBuf, Fingerprint)>);
+
+impl Links {
+    pub fn of(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Links(
+            paths
+                .into_iter()
+                .map(|p| {
+                    let f = Fingerprint::of(&p);
+                    (p, f)
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether any linked file changed since.
+    pub fn changed(&self) -> bool {
+        self.0.iter().any(|(p, f)| Fingerprint::of(p) != *f)
     }
 }
 
@@ -188,6 +217,8 @@ struct Editing<K: Kind> {
 struct Open<K: Kind> {
     name: String,
     fingerprint: Fingerprint,
+    /// The files it links, as last read or written.
+    links: Links,
     state: Result<Editing<K>, ReadOnly>,
 }
 
@@ -342,10 +373,12 @@ impl<K: Kind> EditorFiles<K> {
             };
         }
         let outside = Fingerprint::of(&path) != open.fingerprint;
-        match std::fs::write(&path, self.kind.save(data)) {
+        let text = self.kind.save(data);
+        match std::fs::write(&path, &text) {
             Ok(()) => {
                 editing.on_disk = data.clone();
                 open.fingerprint = Fingerprint::of(&path);
+                open.links = Links::of(self.kind.links(&text));
                 if outside {
                     Outcome::Overwrote { changed }
                 } else if changed {
@@ -399,7 +432,13 @@ impl<K: Kind> EditorFiles<K> {
             };
         }
         match &self.open {
-            Some(open) if open.name == name && open.fingerprint == fingerprint => Event::Nothing,
+            Some(open)
+                if open.name == name
+                    && open.fingerprint == fingerprint
+                    && !open.links.changed() =>
+            {
+                Event::Nothing
+            }
             Some(open) if open.name == name => {
                 self.open_file(&name);
                 Event::Reread
@@ -414,14 +453,18 @@ impl<K: Kind> EditorFiles<K> {
             return Event::Nothing;
         };
         let fingerprint = Fingerprint::of(&path);
+        let mut links = Links::default();
         let state = match std::fs::read_to_string(&path) {
-            Ok(text) => match self.kind.load(&text) {
-                Ok(data) => Ok(Editing {
-                    doc: self.kind.open(data.clone()),
-                    on_disk: data,
-                }),
-                Err(reason) => Err(ReadOnly { reason, text }),
-            },
+            Ok(text) => {
+                links = Links::of(self.kind.links(&text));
+                match self.kind.load(&text) {
+                    Ok(data) => Ok(Editing {
+                        doc: self.kind.open(data.clone()),
+                        on_disk: data,
+                    }),
+                    Err(reason) => Err(ReadOnly { reason, text }),
+                }
+            }
             Err(e) => Err(ReadOnly {
                 reason: format!("can't read it: {e}"),
                 text: String::new(),
@@ -430,6 +473,7 @@ impl<K: Kind> EditorFiles<K> {
         self.open = Some(Open {
             name: name.to_string(),
             fingerprint,
+            links,
             state,
         });
         Event::Opened

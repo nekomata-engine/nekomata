@@ -54,6 +54,7 @@ mod dsp;
 mod filter;
 mod fm2;
 mod formant;
+mod low_pass_gate;
 mod oscillator;
 mod phase_distortion;
 mod random;
@@ -64,6 +65,7 @@ mod speech;
 mod string_machine;
 mod string_synth_oscillator;
 mod tables;
+mod tone;
 mod virtual_analog;
 mod virtual_analog_vcf;
 mod wave_terrain;
@@ -78,7 +80,9 @@ mod reference_tests;
 
 pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
+pub use low_pass_gate::GateSettings;
 pub(crate) use six_op::dx7;
+pub use tone::{FilterType, PartTone, ToneOffsets, ToneSettings};
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
 /// size changes a model's output (controls are ramped across a block), so

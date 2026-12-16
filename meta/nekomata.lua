@@ -470,6 +470,7 @@ function sfx.is_playing(name) end
 ---  (amount `0..1`); several multiply
 ---- PITCH:     the pitch, by `amount` semitones
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
+---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
 ---
 ---Models, played instead of a waveform when `model` is set: each is a
 ---synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
@@ -526,6 +527,13 @@ function sfx.is_playing(name) end
 ---  which the voice turns into operator levels as it was designed to;
 ---  `timbre` brightens (above `0.5`) or darkens it; `morph` lengthens
 ---  (below `0.5`) or shortens its envelopes. It shapes its own decay
+---
+---Filter types, for a model's `filter`:
+---
+---- LOWPASS:  keeps what is below `cutoff` (darker as it falls)
+---- HIGHPASS: keeps what is above `cutoff` (thinner as it rises)
+---- BANDPASS: keeps a band around `cutoff`, narrower with `resonance`
+---- NOTCH:    drops a band around `cutoff`, narrower with `resonance`
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -540,6 +548,9 @@ function sfx.is_playing(name) end
 ---@field HARMONICS integer  2
 ---@field TIMBRE    integer  3
 ---@field MORPH     integer  4
+---@field CUTOFF    integer  5
+---@field RESONANCE integer  6
+---@field AUX       integer  7
 ---@field VA       integer  0
 ---@field WAVESHAPING integer  1
 ---@field FM2      integer  2
@@ -554,6 +565,10 @@ function sfx.is_playing(name) end
 ---@field STRING_MACHINE integer  20
 ---@field CHIPTUNE integer  21
 ---@field SIX_OP   integer  18
+---@field LOWPASS  integer  0
+---@field HIGHPASS integer  1
+---@field BANDPASS integer  2
+---@field NOTCH    integer  3
 synth = {}
 
 synth.SINE = 0
@@ -569,6 +584,9 @@ synth.PITCH = 1
 synth.HARMONICS = 2
 synth.TIMBRE = 3
 synth.MORPH = 4
+synth.CUTOFF = 5
+synth.RESONANCE = 6
+synth.AUX = 7
 synth.VA = 0
 synth.WAVESHAPING = 1
 synth.FM2 = 2
@@ -583,9 +601,13 @@ synth.WAVE_TERRAIN = 19
 synth.STRING_MACHINE = 20
 synth.CHIPTUNE = 21
 synth.SIX_OP = 18
+synth.LOWPASS = 0
+synth.HIGHPASS = 1
+synth.BANDPASS = 2
+synth.NOTCH = 3
 
----One part of an instrument: a waveform or model, its envelope and slide,
----and where it sits against the note. See `synth.sfx` for the sound fields.
+---One part of an instrument: a waveform or model, its tone, its envelope and
+---slide, and where it sits against the note. See `synth.sfx` for the sound fields.
 ---@class Nekomata.SynthPart
 ---@field wave?      integer  a `synth.*` waveform (default SINE)
 ---@field model?     integer  a `synth.*` model played instead of `wave`
@@ -593,6 +615,14 @@ synth.SIX_OP = 18
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
 ---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
+---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
+---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
+---@field resonance? number   filter resonance `0..1` (default 0)
+---@field amp?       number   the part's level `0..1` (default 1)
+---@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
+---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
+---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
+---@field gate_color? number  low-pass gate colour `0..1` (default 0.5)
 ---@field param?     number   waveform shape `0..1` (default 0.5)
 ---@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
 ---@field attack?    number   ms
@@ -631,7 +661,13 @@ synth.SIX_OP = 18
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
 ---  unused); `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
 ---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
----  prints for a voice of yours; `freq` Hz (default 440);
+---  prints for a voice of yours. A model's tone, every control `0..1`:
+---  `filter` a `synth.*` filter type (default none) with `cutoff` (16 Hz at
+---  0 to 16 kHz at 1, default 1) and `resonance` (default 0); `amp` its
+---  level (default 1); `aux` crossfades to the model's aux output (default
+---  0, the main one); `low_pass_gate = true` closes filter and level after
+---  each note over `gate_decay`, brighter with `gate_color` (each default
+---  0.5). `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
 ---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
@@ -639,8 +675,8 @@ synth.SIX_OP = 18
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope aimed at a parameter:
----  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH`
----  destination (default LEVEL), `amount` (default 1) and the envelope's
+---  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
+---  `CUTOFF/RESONANCE/AUX` destination (default LEVEL), `amount` (default 1) and the envelope's
 ---  times in ms (defaults as above). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one

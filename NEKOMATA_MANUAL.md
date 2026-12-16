@@ -1351,7 +1351,9 @@ right slider controls it. All `opts` fields are optional:
   noise.
 - `shape` (integer): envelope constant, one of `synth.AHD` (default),
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
-  one-shots); `ADSR` sustains until `synth.stop(id)`.
+  one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
+  own decay, given no envelope, plays at full level instead (see
+  [Models](#models)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1484,8 +1486,8 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   struck: a voice designed to respond to velocity gets louder and brighter
   toward `1`, one that isn't sounds the same at any setting. `timbre` brightens
   the voice above `0.5` and darkens it below; `morph` lengthens its envelopes
-  below `0.5` and shortens them above. The voice shapes its own decay, so a
-  long `decay` (or `shape = synth.ADSR`) lets it ring as designed.
+  below `0.5` and shortens them above. The voice shapes its own decay, so
+  left without an envelope it plays as designed (see the struck models below).
 
 `dx7` (string) picks the voice `synth.SIX_OP` plays. nekomata ships four of its
 own: `"e_piano"` (the default), `"bell"`, `"bass"` and `"brass"`. To play a
@@ -1502,8 +1504,7 @@ its 310 hex digits are the voice. A file that isn't a DX7 voice dump, or whose
 checksum doesn't match, is refused with the reason.
 
 ```lua
-synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8,
-            shape = synth.AHD, decay = 1500 })
+synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8 })
 ```
 
 Noise models: textures and effects, pitched loosely by `freq`.
@@ -1530,9 +1531,12 @@ Noise models: textures and effects, pitched loosely by `freq`.
   is a tiny bell. The aux output is the bare clicks.
 
 Struck models: each note-on strikes them and they fade out by themselves, like
-the instruments they imitate, so the envelope's job is just to let them ring.
-Give them a long `decay` (say `1000` ms with `synth.AHD`), or a held `ADSR`
-note; a short envelope cuts their tail off.
+the instruments they imitate. Give one no envelope (no `shape`, envelope times
+or `mods`) and it plays at full level, so what you hear is its own decay: a
+`synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
+away, and `synth.stop` fades it out over a second. `synth.SIX_OP` works the
+same way. An envelope you do give still applies, so a short `decay` cuts the
+tail off on purpose.
 
 - `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
   buzzing, sitar-like bridge below `0.25`, a plain string around it, then

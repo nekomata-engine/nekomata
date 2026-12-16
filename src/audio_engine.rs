@@ -63,6 +63,15 @@ const RING_MASK: usize = RING_CAP - 1;
 const VOLUME_RAMP_MS: f32 = 5.0;
 const VOLUME_RAMP_SAMPLES: u32 = (VOLUME_RAMP_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
+/// A model that shapes its own decay has sounded once its output passes
+/// this level (-60 dB)...
+const SOUNDED_LEVEL: f32 = 1e-3;
+/// ...and has decayed to silence once it stays below this one (-80 dB)
+/// for [`SILENCE_MS`]; its voice then ends.
+const SILENCE_LEVEL: f32 = 1e-4;
+const SILENCE_MS: f32 = 100.0;
+const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
+
 /// Synth options from the Lua API, each field optional; resolved into a Patch.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PatchOpts {
@@ -139,7 +148,12 @@ impl PatchOpts {
     /// a model's controls default to 0.5; out-of-range values are clamped.
     pub fn resolve(self, id: u32, bus: Bus) -> Patch {
         let (shape, env) = self.envelope();
-        let slide_ms = self.slide_ms.unwrap_or(env.decay_ms);
+        // A slide lasts the decay unless timed; a held level has none.
+        let slide_ms = self.slide_ms.unwrap_or(if self.self_shaped() {
+            EnvSpec::default_ahd().decay_ms
+        } else {
+            env.decay_ms
+        });
         let mods = self.mods.unwrap_or_else(|| {
             ModSlots::flat(shape, env, self.slide_semitones.unwrap_or(0.0), slide_ms)
         });
@@ -178,9 +192,35 @@ impl PatchOpts {
         }
     }
 
+    /// Whether the patch plays a model that shapes its own decay and sets
+    /// no envelope of its own, so it takes [`EnvSpec::self_shaped`].
+    fn self_shaped(&self) -> bool {
+        let sets_envelope = self.mods.is_some()
+            || [
+                self.attack_ms,
+                self.hold_ms,
+                self.decay_ms,
+                self.sustain,
+                self.release_ms,
+            ]
+            .iter()
+            .any(Option::is_some)
+            || self.shape.is_some();
+        !sets_envelope
+            && self
+                .model
+                .and_then(Model::from_i32)
+                .is_some_and(Model::shapes_own_decay)
+    }
+
     /// The flat fields' envelope: its shape (AHD unless set) and times,
-    /// each defaulting as [`EnvSpec::default_ahd`] has it.
+    /// each defaulting as [`EnvSpec::default_ahd`] has it. A model that
+    /// shapes its own decay, given none of them, takes
+    /// [`EnvSpec::self_shaped`] instead.
     pub fn envelope(&self) -> (ModShape, EnvSpec) {
+        if self.self_shaped() {
+            return (ModShape::Adsr, EnvSpec::self_shaped());
+        }
         let d = EnvSpec::default_ahd();
         let env = EnvSpec {
             attack_ms: self.attack_ms.unwrap_or(d.attack_ms),
@@ -418,6 +458,13 @@ struct Voice {
     bus: Bus,
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
+    /// Whether the voice ends once its model falls silent: a model that
+    /// shapes its own decay, which a held level would otherwise keep alive.
+    ends_on_silence: bool,
+    /// Whether the model has sounded yet, so a slow start isn't silence.
+    sounded: bool,
+    /// Consecutive samples the model has been below [`SILENCE_LEVEL`].
+    silent_samples: u32,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
     seq: u64,
 }
@@ -441,6 +488,9 @@ impl Voice {
             volume_ramp_left: 0,
             bus: Bus::Sfx,
             gate: false,
+            ends_on_silence: false,
+            sounded: false,
+            silent_samples: 0,
             seq: 0,
         }
     }
@@ -469,6 +519,9 @@ impl Voice {
             volume_ramp_left: 0,
             bus: p.bus,
             gate: true,
+            ends_on_silence: p.model.is_some_and(|m| m.model.shapes_own_decay()),
+            sounded: false,
+            silent_samples: 0,
             seq,
         }
     }
@@ -524,10 +577,24 @@ impl Voice {
                 self.volume + self.volume_step
             };
         }
-        if self.mods.is_done() {
+        if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw)) {
             self.active = false;
         }
         s
+    }
+
+    /// Tracks the model's output `raw`: true once it has sounded (or the
+    /// note was released) and then stayed below [`SILENCE_LEVEL`] for
+    /// [`SILENCE_MS`].
+    fn fell_silent(&mut self, raw: f32) -> bool {
+        let level = raw.abs();
+        self.sounded |= level > SOUNDED_LEVEL;
+        self.silent_samples = if level < SILENCE_LEVEL {
+            self.silent_samples.saturating_add(1)
+        } else {
+            0
+        };
+        (self.sounded || !self.gate) && self.silent_samples >= SILENCE_SAMPLES
     }
 
     /// Live-updates a sounding voice; `None` fields stay put. A new volume
@@ -2339,7 +2406,7 @@ mod tests {
     }
 
     #[test]
-    fn self_decaying_models_strike_on_every_note_on_and_ring_out_under_a_held_amp() {
+    fn self_decaying_models_strike_on_every_note_on_and_ring_out_and_end_under_a_held_amp() {
         let percussive = [
             Model::String,
             Model::Modal,
@@ -2370,9 +2437,100 @@ mod tests {
                     tail < hit * 0.01,
                     "{model:?} note {id} rings out while held: {tail} after {hit}"
                 );
-                assert!(e.active_owners().contains(&0), "{model:?} still held");
+                // Rung out, the voice ends though the note is still held.
+                assert!(e.active_owners().is_empty(), "{model:?} ends once silent");
             }
         }
+    }
+
+    /// A patch read from a Lua options table's `fields`, as `synth.sfx`
+    /// reads one.
+    fn lua_patch(id: u32, fields: &str) -> Patch {
+        let lua = mlua::Lua::new();
+        let tbl: mlua::Table = lua.load(format!("return {{ {fields} }}")).eval().unwrap();
+        PatchOpts::from_lua_table(&tbl)
+            .unwrap()
+            .resolve(id, Bus::Sfx)
+    }
+
+    /// The models that shape their own decay, each as an options table
+    /// that gives it no envelope.
+    fn self_enveloping_patches() -> [(Model, String); 6] {
+        let m = |model: Model| model as i32;
+        [
+            (
+                Model::String,
+                format!("model = {}, freq = 110, morph = 0.4", m(Model::String)),
+            ),
+            (
+                Model::Modal,
+                format!("model = {}, freq = 220, morph = 0.4", m(Model::Modal)),
+            ),
+            (
+                Model::BassDrum,
+                format!("model = {}, freq = 55, morph = 0.7", m(Model::BassDrum)),
+            ),
+            (
+                Model::Snare,
+                format!("model = {}, freq = 180, morph = 0.7", m(Model::Snare)),
+            ),
+            (
+                Model::HiHat,
+                format!("model = {}, freq = 440, morph = 0.8", m(Model::HiHat)),
+            ),
+            (
+                Model::SixOp,
+                format!("model = {}, freq = 220, dx7 = 'bell'", m(Model::SixOp)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_self_enveloping_model_without_an_envelope_rings_out_its_own_decay_and_ends() {
+        for (model, fields) in self_enveloping_patches() {
+            let e = fresh();
+            // A fire-and-forget sfx: nobody stops it.
+            e.post(Event::NoteOn(lua_patch(1, &fields)));
+            let hit = peak(&render_ms(&e, 100));
+            assert!(hit > 0.05, "{model:?} strikes: peak {hit}");
+            // The default AHD would have ended the voice by 160 ms.
+            render_ms(&e, 100);
+            let ring = peak(&render_ms(&e, 100));
+            assert!(
+                ring > hit * 0.01,
+                "{model:?} still rings at 200 ms: {ring} after {hit}"
+            );
+            render_ms(&e, 7700);
+            assert!(
+                e.active_owners().is_empty(),
+                "{model:?} ends once its own decay is over"
+            );
+        }
+    }
+
+    #[test]
+    fn note_off_releases_a_self_enveloping_model_that_would_ring_on() {
+        let fields = format!("model = {}, freq = 110, morph = 1", Model::String as i32);
+        let e = fresh();
+        e.post(Event::NoteOn(lua_patch(1, &fields)));
+        render_ms(&e, 100);
+        e.post(Event::NoteOff { id: 1 });
+        render_ms(&e, 1100);
+        assert!(e.active_owners().is_empty(), "released by note-off");
+    }
+
+    #[test]
+    fn an_explicit_envelope_still_shapes_a_self_enveloping_model() {
+        let fields = format!(
+            "model = {}, freq = 55, morph = 0.9, decay = 40",
+            Model::BassDrum as i32
+        );
+        let e = fresh();
+        e.post(Event::NoteOn(lua_patch(1, &fields)));
+        assert!(peak(&render_ms(&e, 40)) > 0.05, "strikes");
+        render_ms(&e, 60);
+        assert_eq!(peak(&render_ms(&e, 100)), 0.0, "cut short by its decay");
+        assert!(e.active_owners().is_empty(), "ended with its envelope");
     }
 
     /// A 6-op FM patch read from Lua `fields`, on top of a sustained note

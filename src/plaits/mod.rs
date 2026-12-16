@@ -360,6 +360,24 @@ models! {
     Chiptune = 21, "CHIPTUNE", chiptune::Chiptune;
 }
 
+impl Model {
+    /// Whether the model shapes its own loudness over a note: a note-on
+    /// strikes it and it decays by itself (the drums, string, modal), or
+    /// it carries its own envelopes (6-op FM). A patch gives these a plain
+    /// full level by default, not the percussive AHD that would cut them.
+    pub fn shapes_own_decay(self) -> bool {
+        matches!(
+            self,
+            Model::String
+                | Model::Modal
+                | Model::BassDrum
+                | Model::Snare
+                | Model::HiHat
+                | Model::SixOp
+        )
+    }
+}
+
 /// Plays one part's model: renders it a block ahead and hands the samples
 /// to the mixer one at a time. Owns the part's [`WorkBuffer`], so it is
 /// about 16 KB: the mixer allocates one per part when it starts and reuses

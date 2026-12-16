@@ -612,7 +612,9 @@ synth.SIX_OP = 18
 ---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
 ---  prints for a voice of yours; `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
----  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
+---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
+---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
+---  envelope plays at full level and ends once it falls silent); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):

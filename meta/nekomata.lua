@@ -597,14 +597,48 @@ synth.STRING_MACHINE = 20
 synth.CHIPTUNE = 21
 synth.SIX_OP = 18
 
+---One part of an instrument: a waveform or model, its envelope and slide,
+---and where it sits against the note. See `synth.sfx` for the sound fields.
+---@class Nekomata.SynthPart
+---@field wave?      integer  a `synth.*` waveform (default SINE)
+---@field model?     integer  a `synth.*` model played instead of `wave`
+---@field harmonics? number   model control `0..1` (default 0.5)
+---@field timbre?    number   model control `0..1` (default 0.5)
+---@field morph?     number   model control `0..1` (default 0.5)
+---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
+---@field param?     number   waveform shape `0..1` (default 0.5)
+---@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
+---@field attack?    number   ms
+---@field hold?      number   ms
+---@field decay?     number   ms
+---@field sustain?   number   ADSR level `0..1` (default 1)
+---@field release?   number   ms
+---@field slide?     number   pitch bend in semitones, reached over `slide_ms`
+---@field slide_ms?  number   slide window in ms (defaults to `decay`)
+---@field transpose? number   semitones from the note (default 0)
+---@field detune?    number   cents from the note (default 0)
+---@field pin?       number   a fixed pitch in Hz, played whatever the note
+---@field delay?     number   ms after the note-on before the part starts
+---@field mods?      { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators, replacing the flat envelope and slide
+
+---An instrument: up to two parts sounding together as one voice. Without
+---`parts`, the table's own part fields make its one part.
+---@class Nekomata.SynthOpts: Nekomata.SynthPart
+---@field freq?   number  the note in Hz (default 440)
+---@field volume? number  `0..1` over every part (default 1)
+---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
+
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
 ---pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
----(shared across both buses); a 17th steals the quietest.
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number, mods?: { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[] }
+---(shared across both buses); a 17th steals the quietest. A voice plays one
+---instrument: up to two parts listed under `parts`, each placed by
+---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
+---cancels a part still waiting out its delay.
+---@param opts Nekomata.SynthOpts
 ---  `wave` a `synth.*` waveform (default SINE); `model` a `synth.*` model
 ---  (such as `synth.VA`) to play instead of the waveform, shaped by
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
@@ -638,7 +672,7 @@ function synth.sfx(opts) end
 ---for sustained tones); see `synth.sfx` for the field reference. Hold the id to
 ---`synth.stop` or `synth.set_freq` the voice (e.g. retune a pad on a chord
 ---change).
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number, mods?: { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[] }
+---@param opts Nekomata.SynthOpts
 ---@return integer id  pass to `synth.stop`
 function synth.music(opts) end
 

@@ -510,24 +510,22 @@ pub fn compile_multi_track_pattern_with_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, PatchOpts};
+    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
     use std::collections::BTreeMap;
 
     fn default_patch() -> PatchOpts {
         PatchOpts {
-            wave: Some(0),
-            freq_hz: None,
             volume: Some(0.5),
-            param: None,
-            shape: None,
-            attack_ms: Some(4.0),
-            hold_ms: Some(0.0),
-            decay_ms: Some(100.0),
-            sustain: Some(0.0),
-            release_ms: Some(10.0),
-            slide_semitones: None,
-            slide_ms: None,
-            ..Default::default()
+            ..PartOpts {
+                wave: Some(0),
+                attack_ms: Some(4.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(100.0),
+                sustain: Some(0.0),
+                release_ms: Some(10.0),
+                ..Default::default()
+            }
+            .into()
         }
     }
 

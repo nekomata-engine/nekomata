@@ -14,6 +14,10 @@ use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 // actions over on the audio thread, where boxing one would allocate.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a note-on carries its whole instrument; actions are made on the audio thread, which can't box"
+)]
 pub enum Action {
     /// Start `voice` playing `note`.
     NoteOn { note: NoteOn, voice: u32 },
@@ -221,7 +225,7 @@ fn play_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, PatchOpts};
+    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
     use crate::pattern::{StepParams, compile_pattern, parse_note_token};
     use std::collections::BTreeMap;
 
@@ -230,19 +234,17 @@ mod tests {
 
     fn default_patch() -> PatchOpts {
         PatchOpts {
-            wave: Some(0),
-            freq_hz: None,
             volume: Some(0.5),
-            param: None,
-            shape: None,
-            attack_ms: Some(4.0),
-            hold_ms: Some(0.0),
-            decay_ms: Some(100.0),
-            sustain: Some(0.0),
-            release_ms: Some(10.0),
-            slide_semitones: None,
-            slide_ms: None,
-            ..Default::default()
+            ..PartOpts {
+                wave: Some(0),
+                attack_ms: Some(4.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(100.0),
+                sustain: Some(0.0),
+                release_ms: Some(10.0),
+                ..Default::default()
+            }
+            .into()
         }
     }
 
@@ -358,7 +360,7 @@ mod tests {
     #[test]
     fn a_one_shot_releases_its_voices_and_finishes_after_its_last_step() {
         let mut patch = default_patch();
-        patch.shape = Some(1); // ADSR: held until released
+        patch.parts[0].as_mut().unwrap().shape = Some(1); // ADSR: held until released
         let p = compile_pattern("A4, C4", 60.0, 1.0, patch, false, Bus::Music).unwrap();
         let mut playing = Playing::new(p);
         let _ = playing.run(2 * STEP);
@@ -505,8 +507,9 @@ mod tests {
 
         fn sustaining() -> PatchOpts {
             let mut patch = default_patch();
-            patch.shape = Some(1); // ADSR
-            patch.sustain = Some(0.8);
+            let part = patch.parts[0].as_mut().unwrap();
+            part.shape = Some(1); // ADSR
+            part.sustain = Some(0.8);
             patch
         }
 
@@ -542,7 +545,7 @@ mod tests {
         #[test]
         fn a_sliding_note_glides_from_the_previous_note_over_the_patch_slide_ms() {
             let mut patch = default_patch();
-            patch.slide_ms = Some(40.0);
+            patch.parts[0].as_mut().unwrap().slide_ms = Some(40.0);
             let mut p = one_track(vec![note("C4"), slide("E4")], patch, false);
             assert_eq!(glide_of(&p.run(1)), None);
             // C4 -> E4 is 4 semitones up, so the glide starts 4 below E4.

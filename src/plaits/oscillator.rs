@@ -37,6 +37,7 @@ pub(super) struct VariableShapeOscillator {
     slave_frequency: f32,
     pw: f32,
     waveshape: f32,
+    phase_modulation: f32,
 }
 
 impl VariableShapeOscillator {
@@ -51,6 +52,7 @@ impl VariableShapeOscillator {
             slave_frequency: 0.01,
             pw: 0.5,
             waveshape: 0.0,
+            phase_modulation: 0.0,
         }
     }
 
@@ -61,14 +63,55 @@ impl VariableShapeOscillator {
     /// Renders `out.len()` samples at `frequency`, its phase reset at every
     /// cycle of `master_frequency` (both in cycles per sample). `waveshape`
     /// goes triangle (0), saw (0.5), square (1); `pw` is the pulse width or
-    /// slope. Plaits' `Render<true, false>`; the unsynced variant isn't
-    /// ported until a model needs it.
+    /// slope. Plaits' `Render<true, false>`.
     pub(super) fn render_synced(
         &mut self,
         master_frequency: f32,
         frequency: f32,
         pw: f32,
         waveshape: f32,
+        out: &mut [f32],
+    ) {
+        self.render_impl::<true, false>(master_frequency, frequency, pw, waveshape, 0.0, out);
+    }
+
+    /// Renders `out.len()` samples at `frequency`, free-running: as
+    /// [`render_synced`](Self::render_synced) without the sync. Plaits'
+    /// `Render<false, false>`.
+    pub(super) fn render(&mut self, frequency: f32, pw: f32, waveshape: f32, out: &mut [f32]) {
+        self.render_impl::<false, false>(0.0, frequency, pw, waveshape, 0.0, out);
+    }
+
+    /// Renders `out.len()` samples of a phase for a phase-distortion
+    /// oscillator to read a sine with: a phasor at `master_frequency` bent
+    /// by `phase_modulation_amount` of this waveshape at `frequency`, its
+    /// phase reset by the master when `SYNC`. Plaits' `Render<SYNC, true>`.
+    pub(super) fn render_phase<const SYNC: bool>(
+        &mut self,
+        master_frequency: f32,
+        frequency: f32,
+        pw: f32,
+        waveshape: f32,
+        phase_modulation_amount: f32,
+        out: &mut [f32],
+    ) {
+        self.render_impl::<SYNC, true>(
+            master_frequency,
+            frequency,
+            pw,
+            waveshape,
+            phase_modulation_amount,
+            out,
+        );
+    }
+
+    fn render_impl<const SYNC: bool, const OUTPUT_PHASE: bool>(
+        &mut self,
+        master_frequency: f32,
+        frequency: f32,
+        pw: f32,
+        waveshape: f32,
+        phase_modulation_amount: f32,
         out: &mut [f32],
     ) {
         let master_frequency = if master_frequency >= MAX_FREQUENCY {
@@ -89,6 +132,8 @@ impl VariableShapeOscillator {
         let mut fm = ParameterInterpolator::new(self.slave_frequency, frequency, size);
         let mut pwm = ParameterInterpolator::new(self.pw, pw, size);
         let mut waveshape_modulation = ParameterInterpolator::new(self.waveshape, waveshape, size);
+        let mut phase_modulation =
+            ParameterInterpolator::new(self.phase_modulation, phase_modulation_amount, size);
 
         let mut next_sample = self.next_sample;
 
@@ -111,31 +156,38 @@ impl VariableShapeOscillator {
             let slope_up = 1.0 / pw;
             let slope_down = 1.0 / (1.0 - pw);
 
-            self.master_phase += master_frequency;
-            if self.master_phase >= 1.0 {
-                self.master_phase -= 1.0;
-                reset_time = self.master_phase / master_frequency;
+            if SYNC {
+                self.master_phase += master_frequency;
+                if self.master_phase >= 1.0 {
+                    self.master_phase -= 1.0;
+                    reset_time = self.master_phase / master_frequency;
 
-                let mut slave_phase_at_reset =
-                    self.slave_phase + (1.0 - reset_time) * slave_frequency;
-                reset = true;
-                if slave_phase_at_reset >= 1.0 {
-                    slave_phase_at_reset -= 1.0;
-                    transition_during_reset = true;
+                    let mut slave_phase_at_reset =
+                        self.slave_phase + (1.0 - reset_time) * slave_frequency;
+                    reset = true;
+                    if slave_phase_at_reset >= 1.0 {
+                        slave_phase_at_reset -= 1.0;
+                        transition_during_reset = true;
+                    }
+                    if !self.high && slave_phase_at_reset >= pw {
+                        transition_during_reset = true;
+                    }
+                    let value = naive_shape_sample(
+                        slave_phase_at_reset,
+                        pw,
+                        slope_up,
+                        slope_down,
+                        triangle_amount,
+                        square_amount,
+                    );
+                    this_sample -= value * this_blep_sample(reset_time);
+                    next_sample -= value * next_blep_sample(reset_time);
                 }
-                if !self.high && slave_phase_at_reset >= pw {
-                    transition_during_reset = true;
+            } else if OUTPUT_PHASE {
+                self.master_phase += master_frequency;
+                if self.master_phase >= 1.0 {
+                    self.master_phase -= 1.0;
                 }
-                let value = naive_shape_sample(
-                    slave_phase_at_reset,
-                    pw,
-                    slope_up,
-                    slope_down,
-                    triangle_amount,
-                    square_amount,
-                );
-                this_sample -= value * this_blep_sample(reset_time);
-                next_sample -= value * next_blep_sample(reset_time);
             }
 
             self.slave_phase += slave_frequency;
@@ -176,7 +228,7 @@ impl VariableShapeOscillator {
                 }
             }
 
-            if reset {
+            if SYNC && reset {
                 self.slave_phase = reset_time * slave_frequency;
                 self.high = false;
             }
@@ -191,7 +243,22 @@ impl VariableShapeOscillator {
             );
             self.previous_pw = pw;
 
-            *o = 2.0 * this_sample - 1.0;
+            if OUTPUT_PHASE {
+                let mut phasor = self.master_phase;
+                if SYNC {
+                    // A trick to prevent discontinuities when the phase
+                    // wraps around.
+                    let w = 4.0 * (1.0 - self.master_phase) * self.master_phase;
+                    this_sample *= w * (2.0 - w);
+
+                    // Some asymmetry on the main phasor too.
+                    let p2 = phasor * phasor;
+                    phasor += (p2 * p2 - phasor) * (pw - 0.5).abs() * 2.0;
+                }
+                *o = phasor + phase_modulation.next() * this_sample;
+            } else {
+                *o = 2.0 * this_sample - 1.0;
+            }
         }
 
         self.next_sample = next_sample;
@@ -199,6 +266,7 @@ impl VariableShapeOscillator {
         self.slave_frequency = fm.value();
         self.pw = pwm.value();
         self.waveshape = waveshape_modulation.value();
+        self.phase_modulation = phase_modulation.value();
     }
 }
 

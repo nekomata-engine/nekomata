@@ -48,6 +48,7 @@
 
 mod dsp;
 mod oscillator;
+mod six_op;
 mod tables;
 mod virtual_analog;
 
@@ -57,6 +58,7 @@ mod bench;
 mod reference_tests;
 
 pub(crate) use dsp::hz_to_note;
+pub(crate) use six_op::dx7;
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
 /// size changes a model's output (controls are ramped across a block), so
@@ -93,6 +95,8 @@ pub struct ModelSettings {
     pub harmonics: f32,
     pub timbre: f32,
     pub morph: f32,
+    /// The DX7 voice the 6-op FM model plays; other models ignore it.
+    pub dx7: dx7::Dx7VoiceId,
 }
 
 /// A part's model controls, read once per block.
@@ -113,10 +117,6 @@ pub struct Controls {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BlockParams {
     /// [`trigger`] bits.
-    #[expect(
-        dead_code,
-        reason = "no ported model reads it yet; the percussive models (#243) do"
-    )]
     pub trigger: u8,
     pub controls: Controls,
 }
@@ -247,6 +247,10 @@ macro_rules! models {
         }
 
         /// The state of the model a part plays, or none.
+        #[allow(
+            clippy::large_enum_variant,
+            reason = "a part holds one model state for good; boxing it would allocate on the audio thread"
+        )]
         enum ModelState {
             Silent,
             $($variant($dsp),)*
@@ -289,6 +293,7 @@ macro_rules! models {
 
 models! {
     Va = 0, "VA", virtual_analog::VirtualAnalog;
+    SixOp = 21, "SIX_OP", six_op::SixOp;
 }
 
 /// Plays one part's model: renders it a block ahead and hands the samples
@@ -326,6 +331,15 @@ impl PartRenderer {
         self.model = ModelState::start(model, &mut WorkAllocator::new());
         self.pos = BLOCK_SIZE;
         self.gate_was_high = false;
+    }
+
+    /// Starts a note-on's model from its initial state, with the DX7
+    /// voice it names if it plays one.
+    pub fn start_note(&mut self, settings: &ModelSettings) {
+        self.start(settings.model);
+        if let ModelState::SixOp(m) = &mut self.model {
+            m.set_voice(dx7::voice(settings.dx7));
+        }
     }
 
     /// `model`'s output gains (main, aux), which every sample carries.

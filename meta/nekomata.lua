@@ -472,6 +472,10 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- SIX_OP: 6-op FM, a DX7 voice (`dx7`). `harmonics` is the note's velocity,
+---  which the voice turns into operator levels as it was designed to;
+---  `timbre` brightens (above `0.5`) or darkens it; `morph` lengthens
+---  (below `0.5`) or shortens its envelopes. It shapes its own decay
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -482,6 +486,7 @@ function sfx.is_playing(name) end
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
 ---@field VA       integer  0
+---@field SIX_OP   integer  21
 synth = {}
 
 synth.SINE = 0
@@ -493,6 +498,7 @@ synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
 synth.VA = 0
+synth.SIX_OP = 21
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -501,11 +507,13 @@ synth.VA = 0
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
 ---(shared across both buses); a 17th steals the quietest.
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
 ---  `wave` a `synth.*` waveform (default SINE); `model` a `synth.*` model
 ---  (such as `synth.VA`) to play instead of the waveform, shaped by
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
----  unused); `freq` Hz (default 440);
+---  unused); `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
+---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
+---  prints for a voice of yours; `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
 ---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
@@ -522,7 +530,7 @@ function synth.sfx(opts) end
 ---for sustained tones); see `synth.sfx` for the field reference. Hold the id to
 ---`synth.stop` or `synth.set_freq` the voice (e.g. retune a pad on a chord
 ---change).
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
 ---@return integer id  pass to `synth.stop`
 function synth.music(opts) end
 

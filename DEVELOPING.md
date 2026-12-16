@@ -276,11 +276,11 @@ and no audio device:
   of audio, sounding and decaying to silence.
 - `just bench-voices`: the voice budget check. It renders the mixer one
   480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
-  with 16 voices of two parts of each model in turn (filtered, four
-  modulators each, a new note stealing a voice every 60 ms), then 16 voices
-  of string, modal and drums struck once and fading to silence. It fails when
-  a scenario's mean render time per buffer reaches half the buffer's
-  duration (2x headroom).
+  with 16 voices of two parts of each model in turn (filtered, three
+  envelopes and an LFO each, a new note stealing a voice every 60 ms), then
+  16 voices of string, modal and drums struck once and fading to silence. It
+  fails when a scenario's mean render time per buffer reaches half the
+  buffer's duration (2x headroom).
 
 Render cost is the proxy for dropout-free playback: nothing here plays a
 sound. The same two run on the other targets through `nekomata-synth-bench`,

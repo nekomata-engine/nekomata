@@ -22,7 +22,7 @@
 use std::time::Instant;
 
 use super::{AudioEngine, Bus, Event, MAX_VOICES, Patch, PatchOpts};
-use crate::modulator::{ModDest, ModShape};
+use crate::modulator::{LfoShape, ModDest, ModShape};
 use crate::plaits::{FilterType, Model};
 use crate::synth::SAMPLE_RATE;
 
@@ -74,6 +74,9 @@ fn instrument(id: u32, src: &str) -> Patch {
     for (name, v, _) in ModDest::LUA_CONSTS {
         synth.set(*name, *v).unwrap();
     }
+    for (name, v, _) in LfoShape::LUA_CONSTS {
+        synth.set(*name, *v).unwrap();
+    }
     for (name, v) in FilterType::LUA_CONSTS.iter().chain(Model::LUA_CONSTS) {
         synth.set(*name, *v).unwrap();
     }
@@ -90,8 +93,8 @@ fn note_hz(n: u32) -> f32 {
 }
 
 /// The busiest instrument: two parts of `model`, a fifth apart, each
-/// through a resonant filter, with four modulators on the level, timbre,
-/// cutoff and morph, held until stolen.
+/// through a resonant filter, with four modulators: envelopes on the level,
+/// timbre and cutoff and an LFO on morph, held until stolen.
 fn busiest(id: u32, model: Model) -> Patch {
     let part = |extra: &str| {
         format!(
@@ -101,7 +104,7 @@ fn busiest(id: u32, model: Model) -> Patch {
                   {{ shape = synth.ADSR, dest = synth.LEVEL, attack = 5, decay = 80, sustain = 0.8, release = 200 }},
                   {{ shape = synth.ADSR, dest = synth.TIMBRE, amount = 0.3, attack = 300, decay = 600, sustain = 0.4 }},
                   {{ shape = synth.ADSR, dest = synth.CUTOFF, amount = -0.3, attack = 2, decay = 400, sustain = 0.5 }},
-                  {{ shape = synth.ADSR, dest = synth.MORPH, amount = 0.2, attack = 100, decay = 900, sustain = 0.6 }},
+                  {{ lfo = synth.LFO_SINE, rate = 5, dest = synth.MORPH, amount = 0.2 }},
                 }}{extra} }}",
             model = model.lua_name(),
         )

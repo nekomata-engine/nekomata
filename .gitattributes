@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Raw f32 audio (Plaits reference recordings).
+*.f32 binary

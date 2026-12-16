@@ -346,8 +346,9 @@ details, no specs.
   _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step slide** — the per-step `slide = true` flag that makes a
   **glide**. On a pitch **step** it retriggers: a new voice starts at the
-  track's previous note and glides to its own over the patch's
-  `slide_ms`. On a **tie** it is legato: the held voice glides to the
+  track's previous note and glides to its own over the patch's (an
+  **instrument**'s) `slide_ms`, moving every unpinned **part** and keeping
+  its offset. On a **tie** it is legato: the held voice glides to the
   track's next note over one step, and that note continues the same
   voice. Not allowed on a rest. Not a **patch** value (ADR 0016).
   _Avoid_: portamento step, slide lock.

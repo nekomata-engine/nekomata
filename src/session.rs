@@ -5867,6 +5867,50 @@ mod tests {
         assert!(err.contains("at most two parts"), "{err}");
     }
 
+    /// `pattern.compile` takes an instrument for each track, and a flat
+    /// patch table as an instrument of one part.
+    #[test]
+    fn pattern_compile_plays_an_instrument_on_each_track() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let vfs = project(&[("main.lua", "")]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let (multi, single): (u64, u64) = game
+            .lua
+            .load(
+                "local lead = { volume = 0.5, slide_ms = 30, parts = {
+                     { wave = synth.SAW, transpose = 12 },
+                     { wave = synth.NOISE, pin = 2000, delay = 10 } } }
+                 local bass = { wave = synth.SQUARE, volume = 0.7 }
+                 local multi = pattern.compile({ lead = 'C4, E4', bass = 'C2' },
+                     { patches = { lead = lead, bass = bass } })
+                 local single = pattern.compile('C4', { patch = lead })
+                 return multi, single",
+            )
+            .eval()
+            .unwrap();
+        let multi = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(multi))
+            .expect("compiled");
+        let single = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(single))
+            .expect("compiled");
+        let track = |p: &crate::pattern::Pattern, name: &str| {
+            p.tracks.iter().find(|t| t.name == name).unwrap().patch
+        };
+        for lead in [track(&multi, "lead"), single.tracks[0].patch] {
+            let [first, second] = lead.parts.map(Option::unwrap);
+            assert_eq!(first.transpose, Some(12.0));
+            assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
+            assert_eq!(lead.volume, Some(0.5));
+            assert_eq!(lead.slide_ms, Some(30.0), "the instrument's slide time");
+        }
+        let bass = track(&multi, "bass");
+        assert_eq!(bass.volume, Some(0.7));
+        assert_eq!(bass.parts[0].unwrap().wave, Some(2), "one part");
+        assert!(bass.parts[1].is_none());
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     #[test]
     fn build_game_records_script_errors_instead_of_failing() {
         let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);

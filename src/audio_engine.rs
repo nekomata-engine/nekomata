@@ -74,6 +74,10 @@ pub const MAX_PARTS: usize = 2;
 pub struct PatchOpts {
     pub freq_hz: Option<f32>,
     pub volume: Option<f32>,
+    /// How long a pattern's step slide glides, in ms (ADR 0016): the
+    /// `slide_ms` key beside `parts`. Unset, it is the first part's
+    /// `slide_ms`, so a flat one-part table leaves it to its part.
+    pub slide_ms: Option<f32>,
     /// Up to [`MAX_PARTS`] parts, in order. With none, the instrument plays
     /// one part of defaults.
     pub parts: [Option<PartOpts>; MAX_PARTS],
@@ -129,15 +133,18 @@ impl PatchOpts {
     /// Reads a `synth.*` options table into a `PatchOpts`. The one reader for
     /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
     /// window, so an instrument means the same thing everywhere. `freq` and
-    /// `volume` are the instrument's; a `parts` list holds one or two part
-    /// tables, and without one the table itself is the only part. Missing
+    /// `volume` are the instrument's, and so is `slide_ms` beside a `parts`
+    /// list, which holds one or two part tables; without one the table
+    /// itself is the only part, and its `slide_ms` is that part's. Missing
     /// keys stay `None`; a value of the wrong type, a `model` that names no
     /// model, or more than two parts is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
+        let mut slide_ms = None;
         match opts.get::<Option<mlua::Table>>("parts")? {
             None => parts[0] = Some(PartOpts::from_lua_table(opts)?),
             Some(list) => {
+                slide_ms = opts.get::<Option<f32>>("slide_ms")?;
                 let n = list.raw_len();
                 if n == 0 {
                     return Err(mlua::Error::runtime(
@@ -160,12 +167,14 @@ impl PatchOpts {
         Ok(Self {
             freq_hz: opts.get::<Option<f32>>("freq")?,
             volume: opts.get::<Option<f32>>("volume")?,
+            slide_ms,
             parts,
         })
     }
 
     /// Resolves a PatchOpts into a fully-defaulted Patch on `bus`: base
-    /// pitch 440 Hz, volume 1, and each part resolved by
+    /// pitch 440 Hz, volume 1, the step slide time its own `slide_ms` or
+    /// else the first part's (never negative), and each part resolved by
     /// [`PartOpts::resolve`].
     pub fn resolve(self, id: u32, bus: Bus) -> Patch {
         let freq_hz = self.freq_hz.unwrap_or(440.0);
@@ -179,7 +188,11 @@ impl PatchOpts {
             owner: 0,
             freq_hz,
             volume: self.volume.unwrap_or(1.0),
-            slide_ms: parts.iter().flatten().next().map_or(0.0, |p| p.slide_ms),
+            slide_ms: self
+                .slide_ms
+                .filter(|ms| ms.is_finite())
+                .unwrap_or_else(|| parts.iter().flatten().next().map_or(0.0, |p| p.slide_ms))
+                .max(0.0),
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
             parts,
@@ -393,7 +406,7 @@ pub struct Patch {
     /// Amplitude `0.0..=1.0`, applied on top of every part.
     pub volume: f32,
     /// The instrument's glide window in ms for a pattern's step slide (ADR
-    /// 0016): its first part's `slide_ms`.
+    /// 0016): its own `slide_ms`, or else its first part's.
     pub slide_ms: f32,
     /// Glide start, in semitones from `freq_hz`: the unpinned parts start
     /// this far away and ramp to their own pitch over `glide_ms` (a
@@ -605,13 +618,7 @@ impl PartVoice {
         }
         let mods = self.mods.tick(gate);
         let g = mods.level;
-        // A pinned part ignores the note and its glide. The bend in
-        // semitones: linear in semitones = exponential in Hz = a steady
-        // glide.
-        let (base_hz, mut semis) = match self.pin_hz {
-            Some(hz) => (hz, 0.0),
-            None => (freq_hz, self.offset_semitones + glide_semis),
-        };
+        let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
         semis += mods.offset(ModDest::Pitch);
         let raw = match (self.model, renderer) {
             (None, _) => {
@@ -645,6 +652,18 @@ impl PartVoice {
             self.active = false;
         }
         raw * g
+    }
+
+    /// Where the part sits for the voice's note `freq_hz` bent by
+    /// `glide_semis`: a base pitch in Hz and semitones from it, before its
+    /// own pitch modulators. A pinned part ignores the note and its glide.
+    /// Bending in semitones (linear in semitones = exponential in Hz)
+    /// makes a steady glide.
+    fn placed(&self, freq_hz: f32, glide_semis: f32) -> (f32, f32) {
+        match self.pin_hz {
+            Some(hz) => (hz, 0.0),
+            None => (freq_hz, self.offset_semitones + glide_semis),
+        }
     }
 
     /// Steal priority: the modulators' current level.
@@ -750,12 +769,7 @@ impl Voice {
     /// Starts a legato glide from wherever the pitch is now (mid-glide
     /// included) to `freq_hz`. The envelope keeps running: no new attack.
     fn glide_to(&mut self, freq_hz: f32, glide_ms: f32) {
-        let now = if self.glide_from_semitones != 0.0 {
-            self.glide_from_semitones * (1.0 - self.glide.current_gain())
-        } else {
-            0.0
-        };
-        let from = now + 12.0 * (self.freq_hz / freq_hz).log2();
+        let from = self.glide_now() + 12.0 * (self.freq_hz / freq_hz).log2();
         self.freq_hz = freq_hz;
         self.glide = Envelope::ramp_hold(glide_ms);
         self.glide_from_semitones = if glide_ms > 0.0 && from.is_finite() {
@@ -763,6 +777,16 @@ impl Voice {
         } else {
             0.0
         };
+    }
+
+    /// How far the glide still holds the pitch from the note, in
+    /// semitones, without advancing it.
+    fn glide_now(&self) -> f32 {
+        if self.glide_from_semitones != 0.0 {
+            self.glide_from_semitones * (1.0 - self.glide.current_gain())
+        } else {
+            0.0
+        }
     }
 
     /// Drops the gate, sending every sounding part into release and
@@ -1365,6 +1389,29 @@ impl AudioEngine {
             .iter()
             .filter(|v| v.active && v.gate)
             .map(|v| (v.owner, v.freq_hz))
+            .collect()
+    }
+
+    /// Test-only: each active, still-gated voice's owner, id, and the
+    /// pitch in Hz each of its sounding parts is at now, glide included
+    /// (its own pitch modulators aside).
+    pub(crate) fn held_parts(&self) -> Vec<(u64, u32, Vec<f32>)> {
+        let voices = unsafe { &*self.voices.get() };
+        voices
+            .iter()
+            .filter(|v| v.active && v.gate)
+            .map(|v| {
+                let pitches = v
+                    .parts
+                    .iter()
+                    .filter(|p| p.active)
+                    .map(|p| {
+                        let (hz, semis) = p.placed(v.freq_hz, v.glide_now());
+                        hz * 2.0f32.powf(semis / 12.0)
+                    })
+                    .collect();
+                (v.owner, v.id, pitches)
+            })
             .collect()
     }
 }

@@ -116,6 +116,7 @@ impl State {
         let dir = project_dir.map(|d| d.join("patches"));
         let kind = PatchKind {
             preset: Preset::ALL[0],
+            project: project_dir.map(Path::to_path_buf),
         };
         Self {
             files: EditorFiles::new(kind, dir),
@@ -361,7 +362,7 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
-    let Some(patch) = state.doc().map(|d| *d.patch()) else {
+    let Some(patch) = state.doc().map(|d| d.patch().clone()) else {
         // A read-only patch takes no edit: an editing key says why.
         let arrows = [
             KeyboardKey::KEY_UP,
@@ -515,7 +516,7 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
         return Err("no audio device".into());
     }
     match state.files.opened() {
-        Some(Ok(doc)) => Ok(*doc.patch()),
+        Some(Ok(doc)) => Ok(doc.patch().clone()),
         Some(Err(_)) => Err("read-only patch: see the reason".into()),
         None => Err("select a patch first".into()),
     }
@@ -531,7 +532,7 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     };
     let id = audition::note_on(&PatchDoc {
         freq: pitch::midi_to_hz(midi as f32),
-        ..doc
+        ..doc.clone()
     });
     if doc.sustains() {
         state.piano_voices.push((key, id));
@@ -673,7 +674,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 /// The screen, the four encoders, the bottom strip (banks, waveforms,
 /// shape), Undo and Revert, and an open text box.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
-    let patch = *doc.patch();
+    let patch = doc.patch().clone();
     let shape = patch.first.shape;
     let bank = state.banks.bank(shape);
     let shown = state.shown.map(|(f, _)| f);

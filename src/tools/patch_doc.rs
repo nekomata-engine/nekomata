@@ -48,6 +48,7 @@ use crate::modulator::{
 use crate::plaits::{FilterType, Model, dx7};
 use crate::synth::Waveform;
 use sola_raylib::prelude::Color;
+use std::path::Path;
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
@@ -205,7 +206,7 @@ impl Field {
 
 /// One instrument, every field resolved. A field the file left out holds
 /// the engine's default, so the document always describes what plays.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PatchDoc {
     /// The base pitch in Hz, which a note overrides.
     pub freq: f32,
@@ -221,7 +222,7 @@ pub(crate) struct PatchDoc {
 /// One part of an instrument, every field resolved. Fields that don't
 /// apply (a waveform part's tone, the flat envelope beside `mods`) are
 /// kept, but not saved.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PartDoc {
     pub wave: Waveform,
     pub param: f32,
@@ -232,6 +233,8 @@ pub(crate) struct PartDoc {
     pub morph: f32,
     /// The DX7 voice `synth.SIX_OP` plays.
     pub dx7: dx7::Dx7VoiceId,
+    /// The words `synth.SPEECH` speaks instead of its vowels.
+    pub words: Option<Vec<Word>>,
     /// Semitones from the note.
     pub transpose: f32,
     /// Cents from the note.
@@ -328,7 +331,7 @@ impl PatchDoc {
     /// The `synth.sfx` options this document saves as: exactly the fields
     /// [`save`] writes, read by the game's reader, so playing these and
     /// playing the saved file sound the same.
-    pub(crate) fn to_opts(self) -> PatchOpts {
+    pub(crate) fn to_opts(&self) -> PatchOpts {
         OPTS_LUA.with(|lua| {
             let table = Value::Table(self.entries(), Layout::Block)
                 .to_lua(lua)
@@ -397,6 +400,14 @@ impl PatchDoc {
     }
 }
 
+/// One word a speech part speaks: its hex digits, and the word file they
+/// came from when the instrument links one (`require("words.<name>")`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Word {
+    pub link: Option<String>,
+    pub hex: String,
+}
+
 /// Whether a resolved part's level holds while the note does: every level
 /// envelope that can end it is ADSR.
 fn holds_while_gated(part: &Part) -> bool {
@@ -423,6 +434,9 @@ impl PartDoc {
             timbre: controls.timbre,
             morph: controls.morph,
             dx7: controls.dx7,
+            // The reader keeps only the registered words; `load` fills in
+            // what the file wrote.
+            words: None,
             transpose: r.transpose,
             detune: r.detune_cents,
             pin: r.pin_hz,
@@ -451,7 +465,10 @@ impl PartDoc {
     fn source(&self) -> Vec<(&'static str, Value)> {
         let Some(model) = self.model else {
             return vec![
-                ("wave", const_value(self.wave.lua_const().0, self.wave.lua_const().1)),
+                (
+                    "wave",
+                    const_value(self.wave.lua_const().0, self.wave.lua_const().1),
+                ),
                 ("param", Value::Num(self.param)),
             ];
         };
@@ -463,6 +480,10 @@ impl PartDoc {
         ];
         if model == Model::SixOp {
             fields.push(("dx7", Value::Str(dx7::option_text(self.dx7))));
+        }
+        if let (Model::Speech, Some(words)) = (model, &self.words) {
+            let words = words.iter().cloned().map(Value::Word).collect();
+            fields.push(("words", Value::List(words, Layout::Inline)));
         }
         fields
     }
@@ -599,6 +620,8 @@ enum Value {
     Const(&'static str, i32),
     Bool(bool),
     Str(String),
+    /// A word: `require("words.<name>")` when linked, else its hex digits.
+    Word(Word),
     List(Vec<Value>, Layout),
     Table(Vec<(&'static str, Value)>, Layout),
 }
@@ -641,6 +664,10 @@ impl Value {
             Value::Const(name, _) => out.push_str(&format!("synth.{name}")),
             Value::Bool(b) => out.push_str(&b.to_string()),
             Value::Str(s) => out.push_str(&format!("{s:?}")),
+            Value::Word(Word {
+                link: Some(name), ..
+            }) => out.push_str(&format!("require(\"words.{name}\")")),
+            Value::Word(Word { hex, .. }) => out.push_str(&format!("{hex:?}")),
             Value::List(items, layout) => {
                 let items: Vec<(Option<&str>, &Value)> = items.iter().map(|v| (None, v)).collect();
                 write_table(out, &items, *layout, indent);
@@ -660,6 +687,7 @@ impl Value {
             Value::Const(_, v) => mlua::Value::Integer((*v).into()),
             Value::Bool(b) => mlua::Value::Boolean(*b),
             Value::Str(s) => mlua::Value::String(lua.create_string(s)?),
+            Value::Word(word) => mlua::Value::String(lua.create_string(&word.hex)?),
             Value::List(items, _) => {
                 let t = lua.create_table()?;
                 for item in items {
@@ -680,7 +708,12 @@ impl Value {
 
 /// A table's entries as Lua source: `key = value` or, without a key, the
 /// value alone.
-fn write_table(out: &mut String, entries: &[(Option<&str>, &Value)], layout: Layout, indent: usize) {
+fn write_table(
+    out: &mut String,
+    entries: &[(Option<&str>, &Value)],
+    layout: Layout,
+    indent: usize,
+) {
     let entry = |out: &mut String, key: Option<&str>, value: &Value, indent| {
         if let Some(key) = key {
             out.push_str(key);
@@ -758,6 +791,8 @@ enum Kind {
     Parts,
     /// `mods`: a list of modulator tables.
     Mods,
+    /// `words`: a list of words, each a word file's link or hex digits.
+    Words,
 }
 
 /// The kind of a part's key.
@@ -771,6 +806,7 @@ fn part_key(key: &str) -> Option<Kind> {
         "low_pass_gate" => Flag,
         "dx7" => Text,
         "mods" => Mods,
+        "words" => Words,
         "param" | "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay"
         | "cutoff" | "resonance" | "amp" | "aux" | "gate_decay" | "gate_color" | "attack"
         | "hold" | "decay" | "sustain" | "release" | "slide" | "slide_ms" => Number,
@@ -801,8 +837,16 @@ fn mod_key(key: &str) -> Option<Kind> {
 }
 
 /// Reads an instrument file's text into a document, or the reason it
-/// opens read-only.
+/// opens read-only. A file that links word files can't be read this way:
+/// see [`load_in`].
 pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
+    load_in(text, None)
+}
+
+/// Reads an instrument file's text into a document, or the reason it
+/// opens read-only, reading the word files it links from `project`'s
+/// `words/` folder.
+pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, String> {
     let data = restricted_loader::read(text)?;
     let Data::Table(entries) = data else {
         return Err("it doesn't return a table".into());
@@ -810,9 +854,13 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
     let parts = entries
         .iter()
         .any(|(k, _)| matches!(k, Data::Str(k) if k == "parts"));
+    let mut cx = LoadCx {
+        project,
+        words: Vec::new(),
+    };
     OPTS_LUA.with(|lua| {
         let table = if parts {
-            lua_table(lua, entries, "", &instrument_key, &|key| {
+            lua_table(lua, &mut cx, entries, "", &instrument_key, &|key| {
                 if part_key(key).is_some() {
                     format!("`{key}` belongs in a part beside `parts`")
                 } else {
@@ -822,6 +870,7 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
         } else {
             lua_table(
                 lua,
+                &mut cx,
                 entries,
                 "",
                 &|key| match key {
@@ -835,8 +884,36 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
             mlua::Error::RuntimeError(reason) => reason,
             other => other.to_string(),
         })?;
-        Ok(PatchDoc::from_opts(opts))
+        let mut doc = PatchDoc::from_opts(opts);
+        for (at, words) in cx.words {
+            let part = match at.as_str() {
+                "part 2: " => doc.second.as_mut().expect("a second part"),
+                _ => &mut doc.first,
+            };
+            part.words = Some(words);
+        }
+        Ok(doc)
     })
+}
+
+/// What [`load_in`] reads beside the file: the project its word links
+/// point into, and the words each part (by its reason prefix) lists.
+struct LoadCx<'a> {
+    project: Option<&'a Path>,
+    words: Vec<(String, Vec<Word>)>,
+}
+
+impl LoadCx<'_> {
+    /// The hex digits of the word file `words/<name>.lua`.
+    fn word_file(&self, name: &str) -> Result<String, String> {
+        let Some(project) = self.project else {
+            return Err(format!("it links word `{name}` outside a project"));
+        };
+        let path = project.join("words").join(format!("{name}.lua"));
+        let text =
+            std::fs::read_to_string(path).map_err(|_| format!("word `{name}` is missing"))?;
+        restricted_loader::read_word(&text).map_err(|e| format!("word `{name}`: {e}"))
+    }
 }
 
 /// The Lua table a file's table means, each key checked against `kind_of`
@@ -844,12 +921,14 @@ pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
 /// (`"part 2: "`).
 fn lua_table(
     lua: &mlua::Lua,
+    cx: &mut LoadCx,
     entries: Vec<(Data, Data)>,
     at: &str,
     kind_of: &dyn Fn(&str) -> Option<Kind>,
     unknown: &dyn Fn(&str) -> String,
 ) -> Result<mlua::Table, String> {
-    let table = lua.create_table().map_err(|e| e.to_string())?;
+    let lua_err = |e: mlua::Error| e.to_string();
+    let table = lua.create_table().map_err(lua_err)?;
     for (key, value) in entries {
         let Data::Str(key) = key else {
             return Err(format!(
@@ -861,7 +940,10 @@ fn lua_table(
             return Err(format!("{at}{}", unknown(&key)));
         };
         let value = match k {
-            Kind::Number => mlua::Value::Number(f64::from(number(&key, &value).map_err(|e| format!("{at}{e}"))?)),
+            Kind::Number => {
+                let v = number(&key, &value).map_err(|e| format!("{at}{e}"))?;
+                mlua::Value::Number(f64::from(v))
+            }
             Kind::Constant(valid, what) => {
                 let v = constant(&key, &value).map_err(|e| format!("{at}{e}"))?;
                 if !valid(v) {
@@ -876,39 +958,68 @@ fn lua_table(
                 }
             },
             Kind::Text => match value {
-                Data::Str(s) => mlua::Value::String(lua.create_string(&s).map_err(|e| e.to_string())?),
+                Data::Str(s) => mlua::Value::String(lua.create_string(&s).map_err(lua_err)?),
                 other => {
                     return Err(format!("{at}`{key}` is a {}, not a string", kind(&other)));
                 }
             },
+            Kind::Words => {
+                let not_a_list = || {
+                    format!("{at}`words` must be a list of require(\"words.<name>\") or hex digits")
+                };
+                let Data::Table(items) = value else {
+                    return Err(not_a_list());
+                };
+                let list = lua.create_table().map_err(lua_err)?;
+                let mut words = Vec::new();
+                for (i, (k, v)) in items.into_iter().enumerate() {
+                    let word = match (k, v) {
+                        (Data::Int(n), Data::Str(hex)) if n == i as i64 + 1 => {
+                            Word { link: None, hex }
+                        }
+                        (Data::Int(n), Data::WordLink(name)) if n == i as i64 + 1 => {
+                            let hex = cx.word_file(&name).map_err(|e| format!("{at}{e}"))?;
+                            Word {
+                                link: Some(name),
+                                hex,
+                            }
+                        }
+                        _ => return Err(not_a_list()),
+                    };
+                    list.raw_push(word.hex.as_str()).map_err(lua_err)?;
+                    words.push(word);
+                }
+                cx.words.push((at.to_string(), words));
+                mlua::Value::Table(list)
+            }
             Kind::Parts => {
-                let list = lua.create_table().map_err(|e| e.to_string())?;
+                let list = lua.create_table().map_err(lua_err)?;
                 for (i, part) in list_of_tables(&key, value)?.into_iter().enumerate() {
                     let at = format!("part {}: ", i + 1);
-                    let part = lua_table(lua, part, &at, &part_key, &|key| {
+                    let part = lua_table(lua, cx, part, &at, &part_key, &|key| {
                         format!("`{key}` isn't a part field")
                     })?;
-                    list.raw_push(part).map_err(|e| e.to_string())?;
+                    list.raw_push(part).map_err(lua_err)?;
                 }
                 mlua::Value::Table(list)
             }
             Kind::Mods => {
-                let list = lua.create_table().map_err(|e| e.to_string())?;
+                let list = lua.create_table().map_err(lua_err)?;
                 for (i, m) in list_of_tables(&key, value)
                     .map_err(|e| format!("{at}{e}"))?
                     .into_iter()
                     .enumerate()
                 {
                     let at = format!("{at}modulator {}: ", i + 1);
-                    let m = lua_table(lua, m, &at, &mod_key, &|key| {
+                    let m = lua_table(lua, cx, m, &at, &mod_key, &|key| {
                         format!("`{key}` isn't a modulator field")
                     })?;
-                    list.raw_push(m).map_err(|e| e.to_string())?;
+                    list.raw_push(m).map_err(lua_err)?;
                 }
                 mlua::Value::Table(list)
             }
         };
-        table.raw_set(key, value).map_err(|e| e.to_string())?;
+        table.raw_set(key, value).map_err(lua_err)?;
     }
     Ok(table)
 }
@@ -952,6 +1063,7 @@ fn kind(data: &Data) -> &'static str {
         Data::Str(_) => "string",
         Data::Table(_) => "table",
         Data::PatchLink(_) => "patch link",
+        Data::WordLink(_) => "word link",
     }
 }
 
@@ -1039,7 +1151,7 @@ pub(crate) struct Document {
 /// The gesture in progress: the patch before it, and the unsnapped
 /// sweep position of the field being turned, so a slow snapped drag keeps
 /// moving.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Gesture {
     before: PatchDoc,
     turning: Option<(Field, f32)>,
@@ -1049,7 +1161,7 @@ impl Document {
     /// Opens `patch` for editing; "revert to saved" goes back to it.
     pub(crate) fn new(patch: PatchDoc) -> Self {
         Document {
-            patch,
+            patch: patch.clone(),
             opened: patch,
             undo: Vec::new(),
             gesture: None,
@@ -1093,6 +1205,9 @@ impl Document {
 /// file starts from `preset` and is named after it (`jump_1`).
 pub(crate) struct PatchKind {
     pub preset: Preset,
+    /// The project root, whose `words/` folder the files' word links
+    /// point into.
+    pub project: Option<std::path::PathBuf>,
 }
 
 impl super::editor_file::Kind for PatchKind {
@@ -1105,7 +1220,7 @@ impl super::editor_file::Kind for PatchKind {
         "patch"
     }
     fn load(&self, text: &str) -> Result<PatchDoc, String> {
-        load(text)
+        load_in(text, self.project.as_deref())
     }
     fn save(&self, patch: &PatchDoc) -> String {
         save(patch)
@@ -1148,7 +1263,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
         Command::Begin => {
             doc.end_gesture();
             doc.gesture = Some(Gesture {
-                before: doc.patch,
+                before: doc.patch.clone(),
                 turning: None,
             });
         }
@@ -1203,7 +1318,7 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::SetWave(wave) => p.first.wave = wave,
         Command::SetShape(shape) => p.first.shape = shape,
-        Command::Revert => *p = doc.opened,
+        Command::Revert => *p = doc.opened.clone(),
         Command::Preset(preset) => *p = preset.patch(),
         Command::Randomize(seed) => randomize(p, &doc.locks, seed),
         Command::Mutate(seed) => mutate(p, &doc.locks, seed),
@@ -1439,9 +1554,15 @@ return {
             (model.model, model.harmonics, model.timbre, model.morph),
             (Model::Va, 0.25, 0.75, 0.5)
         );
-        assert_eq!((a.transpose, a.detune_cents, a.pin_hz, a.delay_ms), (7.0, -12.0, None, 30.0));
+        assert_eq!(
+            (a.transpose, a.detune_cents, a.pin_hz, a.delay_ms),
+            (7.0, -12.0, None, 30.0)
+        );
         assert_eq!(a.tone.filter, Some(FilterType::LowPass));
-        assert_eq!((a.tone.cutoff, a.tone.resonance, a.tone.amp, a.tone.aux), (0.6, 0.3, 0.9, 0.2));
+        assert_eq!(
+            (a.tone.cutoff, a.tone.resonance, a.tone.amp, a.tone.aux),
+            (0.6, 0.3, 0.9, 0.2)
+        );
         assert_eq!(
             a.tone.low_pass_gate,
             Some(GateSettings {
@@ -1458,13 +1579,26 @@ return {
             release_ms: 300.0,
         };
         mods.push(ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0));
-        mods.push(ModSpec::lfo(LfoShape::Sine, LfoRate::Hz(4.0), ModDest::Cutoff, 0.25));
-        mods.push(ModSpec::lfo(LfoShape::Square, LfoRate::Beats(0.5), ModDest::Timbre, -0.5));
+        mods.push(ModSpec::lfo(
+            LfoShape::Sine,
+            LfoRate::Hz(4.0),
+            ModDest::Cutoff,
+            0.25,
+        ));
+        mods.push(ModSpec::lfo(
+            LfoShape::Square,
+            LfoRate::Beats(0.5),
+            ModDest::Timbre,
+            -0.5,
+        ));
         assert_eq!(a.mods, mods);
 
         let model = b.model.unwrap();
         assert_eq!((model.model, model.harmonics), (Model::SixOp, 0.8));
-        assert_eq!(model.dx7, crate::plaits::dx7::shipped_id("e_piano").unwrap());
+        assert_eq!(
+            model.dx7,
+            crate::plaits::dx7::shipped_id("e_piano").unwrap()
+        );
         assert_eq!((b.pin_hz, b.tone.amp, b.tone.aux), (Some(1000.0), 0.5, 0.0));
         assert_eq!(b.tone.filter, None);
         let drum = EnvSpec {
@@ -1516,11 +1650,125 @@ return {
         );
     }
 
+    /// One LPC word, as `nekomata word` encodes a 0.1 s saw.
+    const WORD_HEX: &str = "a7e832cccd6cdffce6378707";
+
+    /// A project whose `words/hello.lua` holds [`WORD_HEX`].
+    fn word_project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("words")).unwrap();
+        std::fs::write(
+            dir.path().join("words/hello.lua"),
+            format!("-- An LPC-10 word.\nreturn \"{WORD_HEX}\"\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    const SPEECH_FILE: &str = r#"-- Patch file written by the nekomata patch editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  model = synth.SPEECH,
+  harmonics = 0.5,
+  timbre = 0.5,
+  morph = 0.5,
+  words = { require("words.hello"), "a7e832cccd6cdffce6378707" },
+  freq = 440,
+  volume = 1,
+  amp = 1,
+  aux = 0,
+  shape = synth.AHD,
+  attack = 4,
+  hold = 0,
+  decay = 120,
+}
+"#;
+
+    #[test]
+    fn a_speech_part_saves_its_words_as_the_links_and_digits_it_read() {
+        let dir = word_project();
+        let doc = load_in(SPEECH_FILE, Some(dir.path())).unwrap();
+        assert_eq!(
+            doc.first.words,
+            Some(vec![
+                Word {
+                    link: Some("hello".into()),
+                    hex: WORD_HEX.into()
+                },
+                Word {
+                    link: None,
+                    hex: WORD_HEX.into()
+                },
+            ])
+        );
+        assert_eq!(save(&doc), SPEECH_FILE);
+        assert_eq!(load_in(&save(&doc), Some(dir.path())).unwrap(), doc);
+    }
+
+    #[test]
+    fn saved_words_resolve_through_the_game_reader_to_the_document() {
+        let dir = word_project();
+        let doc = load_in(SPEECH_FILE, Some(dir.path())).unwrap();
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        // The game's `require` finds the word file's string.
+        lua.load(format!(
+            "package.preload['words.hello'] = function() return '{WORD_HEX}' end"
+        ))
+        .exec()
+        .unwrap();
+        let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
+        let game = PatchOpts::from_lua_table(&opts)
+            .unwrap()
+            .resolve(1, Bus::Sfx);
+        let editor = doc.to_opts().resolve(1, Bus::Sfx);
+        let words = |p: &crate::audio_engine::Patch| p.parts[0].unwrap().model.unwrap().words;
+        let bank = crate::plaits::lpc_words::register(vec![
+            crate::plaits::lpc_words::word_from_hex(
+                WORD_HEX
+            )
+            .unwrap();
+            2
+        ])
+        .unwrap();
+        assert_eq!(words(&game), Some(bank));
+        assert_eq!(format!("{editor:?}"), format!("{game:?}"));
+    }
+
+    #[test]
+    fn a_word_link_that_does_not_load_is_a_reason() {
+        let dir = word_project();
+        let linking = |name: &str| {
+            format!("return {{ model = synth.SPEECH, words = {{ require(\"words.{name}\") }} }}")
+        };
+        assert_eq!(
+            load(&linking("hello")).unwrap_err(),
+            "it links word `hello` outside a project"
+        );
+        assert_eq!(
+            load_in(&linking("bye"), Some(dir.path())).unwrap_err(),
+            "word `bye` is missing"
+        );
+        std::fs::write(dir.path().join("words/bad.lua"), "return 1").unwrap();
+        assert_eq!(
+            load_in(&linking("bad"), Some(dir.path())).unwrap_err(),
+            "word `bad`: it doesn't return a string"
+        );
+        assert!(
+            load("return { model = synth.SPEECH, words = { 'zz' } }")
+                .unwrap_err()
+                .starts_with("words: word 1:"),
+        );
+    }
+
     #[test]
     fn a_waveform_part_saves_no_tone() {
         let doc = load("return { wave = synth.SAW, amp = 0.5, filter = synth.NOTCH }").unwrap();
         let saved = save(&doc);
-        assert!(!saved.contains("amp") && !saved.contains("filter"), "{saved}");
+        assert!(
+            !saved.contains("amp") && !saved.contains("filter"),
+            "{saved}"
+        );
     }
 
     /// An ADSR patch with a hand-written non-zero `hold`.
@@ -1648,10 +1896,7 @@ return {
     #[test]
     fn instrument_fields_out_of_place_load_read_only_with_a_reason() {
         let cases = [
-            (
-                "return { model = 99 }",
-                "`model = 99` isn't a synth model",
-            ),
+            ("return { model = 99 }", "`model = 99` isn't a synth model"),
             (
                 "return { low_pass_gate = 1 }",
                 "`low_pass_gate` is a number, not a boolean",
@@ -1732,7 +1977,12 @@ return {
     fn document_options_play_the_same_patch_as_the_saved_text() {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
-        let mut texts = vec![AHD_FILE, ADSR_HOLD_FILE, TWO_PART_FILE, "return { shape = 1 }"];
+        let mut texts = vec![
+            AHD_FILE,
+            ADSR_HOLD_FILE,
+            TWO_PART_FILE,
+            "return { shape = 1 }",
+        ];
         texts.extend(HAND_WRITTEN);
         for text in texts {
             let doc = load(text).unwrap();
@@ -1903,13 +2153,23 @@ return {
     fn randomize_rolls_every_unlocked_field_and_the_wave() {
         let before = load(AHD_FILE).unwrap();
         let rolls: Vec<PatchDoc> = (0..20)
-            .map(|seed| *document(AHD_FILE, &[Command::Randomize(seed)]).patch())
+            .map(|seed| {
+                document(AHD_FILE, &[Command::Randomize(seed)])
+                    .patch()
+                    .clone()
+            })
             .collect();
         for field in Field::ALL {
             let moved = rolls.iter().filter(|r| r.get(field) != before.get(field));
             assert!(moved.count() >= 10, "{field:?} rarely moves");
         }
-        assert!(rolls.iter().filter(|r| r.first.wave != before.first.wave).count() >= 10);
+        assert!(
+            rolls
+                .iter()
+                .filter(|r| r.first.wave != before.first.wave)
+                .count()
+                >= 10
+        );
     }
 
     #[test]
@@ -1943,7 +2203,7 @@ return {
     fn mutate_only_nudges_each_field_along_its_sweep() {
         let before = load(AHD_FILE).unwrap();
         for seed in 0..50 {
-            let after = *document(AHD_FILE, &[Command::Mutate(seed)]).patch();
+            let after = document(AHD_FILE, &[Command::Mutate(seed)]).patch().clone();
             assert_eq!(after.first.wave, before.first.wave);
             assert_eq!(after.first.shape, before.first.shape);
             for field in Field::ALL {
@@ -1968,7 +2228,7 @@ return {
             for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                 let mut commands = setup.clone();
                 commands.extend([roll, roll, roll]);
-                let after = *document(AHD_FILE, &commands).patch();
+                let after = document(AHD_FILE, &commands).patch().clone();
                 assert_eq!(after.first.wave, before.first.wave, "{roll:?}");
                 assert_eq!(after.first.shape, before.first.shape, "{roll:?}");
                 for field in locked {
@@ -1991,15 +2251,18 @@ return {
 
     #[test]
     fn locking_a_field_leaves_the_others_rolls_alone() {
-        let free = *document(AHD_FILE, &[Command::Randomize(11)]).patch();
-        let locked = *document(
+        let free = document(AHD_FILE, &[Command::Randomize(11)])
+            .patch()
+            .clone();
+        let locked = document(
             AHD_FILE,
             &[
                 Command::ToggleLock(Lock::Field(Field::Param)),
                 Command::Randomize(11),
             ],
         )
-        .patch();
+        .patch()
+        .clone();
         for field in Field::ALL.into_iter().filter(|f| *f != Field::Param) {
             assert_eq!(locked.get(field), free.get(field), "{field:?}");
         }

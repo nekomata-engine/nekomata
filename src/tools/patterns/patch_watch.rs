@@ -43,7 +43,7 @@ impl PatchWatch {
                 Some(old) if old.fingerprint == fingerprint => old,
                 _ => {
                     let loaded = read(&path);
-                    if let Ok(doc) = loaded {
+                    if let Ok(doc) = &loaded {
                         reloaded.push((name.to_string(), doc.to_opts()));
                     }
                     Entry {
@@ -80,5 +80,6 @@ impl PatchWatch {
 
 fn read(path: &Path) -> Result<patch_doc::PatchDoc, String> {
     let text = std::fs::read_to_string(path).map_err(|_| "missing".to_string())?;
-    patch_doc::load(&text).map_err(|r| format!("read-only: {r}"))
+    patch_doc::load_in(&text, path.parent().and_then(Path::parent))
+        .map_err(|r| format!("read-only: {r}"))
 }

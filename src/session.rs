@@ -5838,6 +5838,9 @@ mod tests {
         play(
             "examples/jumper.lua",
             "assert(#LAND.parts == 2 and #COIN.parts == 2)
+             -- The coin's second blip starts late by its part delay.
+             assert(COIN.parts[2].delay and COIN.parts[2].delay > 0)
+             assert((COIN.parts[2].attack or 0) < 20)
              synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
         );
         play(

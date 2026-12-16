@@ -293,6 +293,16 @@ enum Command {
         #[arg(long)]
         voice: Option<usize>,
     },
+    /// Encode a mono WAV recording into an LPC-10 word file, a Lua module
+    /// a `synth.SPEECH` part lists in its `words`. Prints it unless
+    /// `--out` names the file to write.
+    Word {
+        /// The `.wav` file.
+        wav: String,
+        /// Where to write the word file, such as `words/hello.lua`.
+        #[arg(short, long)]
+        out: Option<String>,
+    },
     /// Font asset commands.
     Font {
         #[command(subcommand)]
@@ -414,6 +424,7 @@ pub fn main() -> ExitCode {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
             }
             Some(Command::Dx7 { syx, voice }) => run_dx7_cmd(&syx, voice),
+            Some(Command::Word { wav, out }) => run_word_cmd(&wav, out.as_deref()),
             Some(Command::Font { cmd }) => run_font_cmd(cmd),
         };
         finish(result)
@@ -493,6 +504,23 @@ fn run_dx7_cmd(syx: &str, voice: Option<usize>) -> Result<()> {
     let text =
         plaits::dx7::syx_to_lua(&data, voice).map_err(|e| Error::Cli(format!("{syx}: {e}")))?;
     print!("{text}");
+    Ok(())
+}
+
+#[cfg(desktop)]
+fn run_word_cmd(wav: &str, out: Option<&str>) -> Result<()> {
+    let data = std::fs::read(wav).map_err(|e| Error::Cli(format!("{wav}: {e}")))?;
+    let source = std::path::Path::new(wav)
+        .file_name()
+        .map_or(wav.into(), |n| n.to_string_lossy());
+    let text = plaits::lpc_encoder::wav_to_word_file(&data, &source)
+        .map_err(|e| Error::Cli(format!("{wav}: {e}")))?;
+    match out {
+        None => print!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text).map_err(|e| Error::Cli(format!("{path}: {e}")))?;
+        }
+    }
     Ok(())
 }
 

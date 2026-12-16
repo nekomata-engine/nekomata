@@ -287,6 +287,10 @@ details, no specs.
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
+- **Editor file** — a **patch file**, **pattern file** or **animation
+  file**: a **module** a **tools window** editor owns, holding plain data
+  that the editor rewrites whole. Its name is letters, digits, `_` and
+  `-`, so `require` links it.
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.

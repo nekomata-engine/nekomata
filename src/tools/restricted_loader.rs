@@ -93,14 +93,6 @@ pub(crate) fn is_lua_name(name: &str) -> bool {
         && !KEYWORDS.contains(&name)
 }
 
-/// A patch name as it appears after `patches.`: a plain file stem.
-pub(crate) fn is_patch_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Name(String),
@@ -203,7 +195,9 @@ impl Parser {
                 let Tok::Str(module) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                let Some(name) = module.strip_prefix("patches.").filter(|n| is_patch_name(n))
+                let Some(name) = module
+                    .strip_prefix("patches.")
+                    .filter(|n| super::editor_file::is_file_name(n))
                 else {
                     return Err(format!(
                         "it requires \"{module}\"; only require(\"patches.<name>\") is allowed"

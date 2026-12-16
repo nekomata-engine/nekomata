@@ -1,0 +1,977 @@
+//! The **editor file** rules, once for every editor: a folder of editor
+//! files and the one open from it. [`EditorFiles`] keeps the file list and
+//! which file is picked (rescanning the folder now and then), opens the
+//! picked file as a document or read-only ([`ReadOnly`]) when it isn't
+//! plain data, runs commands on the document and saves it whole once a
+//! gesture ends, notices changes made outside the editor
+//! ([`Fingerprint`]), and creates, renames and deletes files.
+//!
+//! Each editor plugs its file kind in through a [`Kind`] adapter and keeps
+//! only its own concerns: how it shows the list, its cursor and selection,
+//! and its preview. The module never shows a toast: [`EditorFiles::run`]
+//! returns an [`Outcome`] and [`EditorFiles::poll`] an [`Event`], and the
+//! tab turns them into its own.
+//!
+//! An outside change that arrives during a gesture waits for the gesture
+//! to end; the editor's version is then saved over it, and the outcome
+//! says so ([`Outcome::Overwrote`]).
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// How often the folder is re-read, so files added or removed outside the
+/// tools window show up.
+const RESCAN_SECS: f32 = 1.0;
+
+/// An editor file kind: patch, pattern or animation. The adapter between
+/// [`EditorFiles`] and one kind's document model.
+pub(super) trait Kind {
+    /// The file's contents, as saved: what is compared with the on-disk
+    /// copy to decide whether to write.
+    type Data: Clone + PartialEq;
+    /// The data being edited, with its undo history.
+    type Doc: Clone;
+    type Command;
+    /// What a rename reports, for the tab's toast.
+    type Moved;
+
+    /// Names a file of this kind in messages ("pattern").
+    fn noun(&self) -> &'static str;
+    /// The file's text as data, or why it opens read-only.
+    fn load(&self, text: &str) -> Result<Self::Data, String>;
+    fn save(&self, data: &Self::Data) -> String;
+    /// What a new file holds.
+    fn new_file(&self) -> Self::Data;
+    /// New files are named `<stem>_<n>`.
+    fn stem(&self) -> &str;
+    /// A document opened on `data`, with no undo history.
+    fn open(&self, data: Self::Data) -> Self::Doc;
+    fn data<'a>(&self, doc: &'a Self::Doc) -> &'a Self::Data;
+    /// Applies `command`, or refuses it with the reason, changing nothing.
+    fn apply(&self, doc: &mut Self::Doc, command: Self::Command) -> Result<(), String>;
+    /// Whether a gesture (a drag, held keys) is open.
+    fn in_gesture(&self, doc: &Self::Doc) -> bool;
+    /// Moves `dir/<old>.lua` to `dir/<new>.lua`, the name already checked.
+    fn move_file(&self, dir: &Path, old: &str, new: &str) -> Result<Self::Moved, String>;
+}
+
+/// Renames `dir/<old>.lua` to `dir/<new>.lua`: the move of a kind no other
+/// file links.
+pub(super) fn plain_move(dir: &Path, old: &str, new: &str) -> Result<(), String> {
+    std::fs::rename(
+        dir.join(format!("{old}.lua")),
+        dir.join(format!("{new}.lua")),
+    )
+    .map_err(|e| format!("can't rename {old}: {e}"))
+}
+
+/// Why a file opens read-only, and its text as it is (empty when it can't
+/// be read), for an editor to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadOnly {
+    pub reason: String,
+    pub text: String,
+}
+
+impl ReadOnly {
+    /// The toast for an edit the file refuses: `read-only: <reason>`.
+    pub fn refusal(&self) -> String {
+        format!("read-only: {}", self.reason)
+    }
+}
+
+/// What a file's metadata looked like when the editor last read or wrote
+/// it: its modification time and length, `None` when it's missing. A
+/// change to either means someone else wrote it since; the length catches
+/// a write in the same timestamp tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Fingerprint(Option<(SystemTime, u64)>);
+
+impl Fingerprint {
+    pub fn of(path: &Path) -> Self {
+        Fingerprint(
+            std::fs::metadata(path)
+                .and_then(|m| Ok((m.modified()?, m.len())))
+                .ok(),
+        )
+    }
+
+    fn is_missing(self) -> bool {
+        self.0.is_none()
+    }
+}
+
+/// Whether `name` can name an editor file: letters, digits, `_` and `-`,
+/// so `require("<folder>.<name>")` links it.
+pub(crate) fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(takes_char)
+}
+
+/// Whether a name box for an editor file takes typed character `c`.
+pub(super) fn takes_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// The lowest-numbered `<stem>_<n>` no name in `existing` takes, ignoring
+/// case as macOS and Windows file systems do.
+pub(crate) fn next_free_name(stem: &str, existing: &[String]) -> String {
+    (1..)
+        .map(|n| format!("{stem}_{n}"))
+        .find(|name| !existing.iter().any(|e| e.eq_ignore_ascii_case(name)))
+        .expect("some number is free")
+}
+
+/// What running a command did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// Nothing changed, or the change waits for its gesture to end.
+    Unchanged,
+    Changed,
+    /// The command was refused, changing nothing: the reason, as a toast.
+    /// A read-only file refuses every command (`read-only: <reason>`).
+    Refused(String),
+    /// The document is as wanted but the file couldn't be written: why.
+    SaveFailed {
+        changed: bool,
+        error: String,
+    },
+    /// Saved, over a change made outside the editor during the gesture.
+    Overwrote {
+        changed: bool,
+    },
+}
+
+impl Outcome {
+    /// Whether the command changed the document.
+    pub fn changed(&self) -> bool {
+        match self {
+            Outcome::Changed => true,
+            Outcome::SaveFailed { changed, .. } | Outcome::Overwrote { changed } => *changed,
+            Outcome::Unchanged | Outcome::Refused(_) => false,
+        }
+    }
+
+    /// The toast for it, naming the open file `name`, or `None` when all
+    /// went well.
+    pub fn message(&self, name: &str) -> Option<String> {
+        match self {
+            Outcome::Unchanged | Outcome::Changed => None,
+            Outcome::Refused(reason) => Some(reason.clone()),
+            Outcome::SaveFailed { error, .. } => Some(format!("can't save {name}: {error}")),
+            Outcome::Overwrote { .. } => Some(format!(
+                "{name} changed outside the editor: saved your edit over it"
+            )),
+        }
+    }
+}
+
+/// What [`EditorFiles::poll`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Event {
+    Nothing,
+    /// The open file changed outside the editor and was read again: a new
+    /// document, with no undo history.
+    Reread,
+    /// Another file opened.
+    Opened,
+    /// Nothing is picked any more.
+    Closed,
+}
+
+/// A document and the data as last written to (or read from) its file.
+#[derive(Clone)]
+struct Editing<K: Kind> {
+    doc: K::Doc,
+    on_disk: K::Data,
+}
+
+struct Open<K: Kind> {
+    name: String,
+    fingerprint: Fingerprint,
+    state: Result<Editing<K>, ReadOnly>,
+}
+
+/// One editor's folder of editor files and the open one.
+pub(super) struct EditorFiles<K: Kind> {
+    kind: K,
+    dir: Option<PathBuf>,
+    names: Vec<String>,
+    picked: Option<usize>,
+    open: Option<Open<K>>,
+    rescan_timer: f32,
+}
+
+impl<K: Kind> EditorFiles<K> {
+    /// The files of `dir` (`None` without a project). The first one opens
+    /// at the first [`poll`](Self::poll).
+    pub fn new(kind: K, dir: Option<PathBuf>) -> Self {
+        let names = dir.as_deref().map(file_names).unwrap_or_default();
+        EditorFiles {
+            kind,
+            dir,
+            names,
+            picked: None,
+            open: None,
+            rescan_timer: RESCAN_SECS,
+        }
+    }
+
+    pub fn kind_mut(&mut self) -> &mut K {
+        &mut self.kind
+    }
+
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// The file stems in the folder, sorted.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The picked file, an index into [`names`](Self::names).
+    pub fn picked(&self) -> Option<usize> {
+        self.picked
+    }
+
+    pub fn picked_name(&self) -> Option<&str> {
+        self.picked
+            .and_then(|i| self.names.get(i))
+            .map(String::as_str)
+    }
+
+    /// Picks file `index`, which opens at the next [`poll`](Self::poll).
+    /// `None`, or an index past the end, keeps the pick: nothing is picked
+    /// only when the folder is empty.
+    pub fn pick(&mut self, index: Option<usize>) {
+        if let Some(i) = index.filter(|&i| i < self.names.len()) {
+            self.picked = Some(i);
+        }
+    }
+
+    /// Picks the file named `name`, if there is one; returns whether.
+    pub fn pick_name(&mut self, name: &str) -> bool {
+        let found = self.names.iter().position(|n| n == name);
+        if found.is_some() {
+            self.picked = found;
+        }
+        found.is_some()
+    }
+
+    /// The open file's name.
+    pub fn open_name(&self) -> Option<&str> {
+        self.open.as_ref().map(|o| o.name.as_str())
+    }
+
+    /// Whether a file is open, as a document or read-only.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The open file: its document, or why it's read-only. `None` when
+    /// nothing is open.
+    pub fn opened(&self) -> Option<Result<&K::Doc, &ReadOnly>> {
+        Some(self.open.as_ref()?.state.as_ref().map(|e| &e.doc))
+    }
+
+    /// The open document; `None` when nothing is open or it's read-only.
+    pub fn doc(&self) -> Option<&K::Doc> {
+        Some(&self.open.as_ref()?.state.as_ref().ok()?.doc)
+    }
+
+    /// Why the open file is read-only, when it is.
+    pub fn read_only(&self) -> Option<&ReadOnly> {
+        self.open.as_ref()?.state.as_ref().err()
+    }
+
+    /// Whether the open document holds a change its file doesn't: a
+    /// gesture still open, or a failed write.
+    pub fn is_unsaved(&self) -> bool {
+        self.editing()
+            .is_some_and(|e| *self.kind.data(&e.doc) != e.on_disk)
+    }
+
+    fn editing(&self) -> Option<&Editing<K>> {
+        self.open.as_ref()?.state.as_ref().ok()
+    }
+
+    /// The kind's noun after "a" or "an": "a pattern", "an animation file".
+    fn a_noun(&self) -> String {
+        let noun = self.kind.noun();
+        let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {noun}")
+    }
+
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        Some(self.dir.as_ref()?.join(format!("{name}.lua")))
+    }
+
+    fn in_gesture(&self) -> bool {
+        self.editing().is_some_and(|e| self.kind.in_gesture(&e.doc))
+    }
+
+    /// Runs `command` on the open document, then writes the file once no
+    /// gesture is open and the document differs from it.
+    pub fn run(&mut self, command: K::Command) -> Outcome {
+        let path = match self.open_name().and_then(|n| self.path(n)) {
+            Some(path) => path,
+            None => return Outcome::Unchanged,
+        };
+        let Some(open) = self.open.as_mut() else {
+            return Outcome::Unchanged;
+        };
+        let editing = match &mut open.state {
+            Ok(editing) => editing,
+            Err(read_only) => return Outcome::Refused(read_only.refusal()),
+        };
+        let before = self.kind.data(&editing.doc).clone();
+        if let Err(reason) = self.kind.apply(&mut editing.doc, command) {
+            return Outcome::Refused(reason);
+        }
+        let data = self.kind.data(&editing.doc);
+        let changed = *data != before;
+        if self.kind.in_gesture(&editing.doc) || *data == editing.on_disk {
+            return if changed {
+                Outcome::Changed
+            } else {
+                Outcome::Unchanged
+            };
+        }
+        let outside = Fingerprint::of(&path) != open.fingerprint;
+        match std::fs::write(&path, self.kind.save(data)) {
+            Ok(()) => {
+                editing.on_disk = data.clone();
+                open.fingerprint = Fingerprint::of(&path);
+                if outside {
+                    Outcome::Overwrote { changed }
+                } else if changed {
+                    Outcome::Changed
+                } else {
+                    Outcome::Unchanged
+                }
+            }
+            Err(e) => Outcome::SaveFailed {
+                changed,
+                error: e.to_string(),
+            },
+        }
+    }
+
+    /// Advances the rescan clock by `dt` seconds, then opens the picked
+    /// file if another one is open, re-reads it if it changed outside the
+    /// editor, or closes it if nothing is picked. Waits while a gesture is
+    /// open.
+    pub fn poll(&mut self, dt: f32) -> Event {
+        if self.in_gesture() {
+            return Event::Nothing;
+        }
+        self.rescan_timer -= dt;
+        if self.rescan_timer <= 0.0 {
+            self.rescan();
+        }
+        if self.picked.is_none() && !self.names.is_empty() {
+            self.picked = Some(0);
+        }
+        let Some(name) = self.picked_name().map(str::to_string) else {
+            return match self.open.take() {
+                Some(_) => Event::Closed,
+                None => Event::Nothing,
+            };
+        };
+        let Some(path) = self.path(&name) else {
+            return Event::Nothing;
+        };
+        let fingerprint = Fingerprint::of(&path);
+        if fingerprint.is_missing() {
+            // Deleted or moved away: the list catches up at once.
+            self.rescan();
+            return match self.picked_name().map(str::to_string) {
+                Some(next) if next != name => self.open_file(&next),
+                Some(_) => Event::Nothing,
+                None => match self.open.take() {
+                    Some(_) => Event::Closed,
+                    None => Event::Nothing,
+                },
+            };
+        }
+        match &self.open {
+            Some(open) if open.name == name && open.fingerprint == fingerprint => Event::Nothing,
+            Some(open) if open.name == name => {
+                self.open_file(&name);
+                Event::Reread
+            }
+            _ => self.open_file(&name),
+        }
+    }
+
+    /// Reads file `name` and opens it.
+    fn open_file(&mut self, name: &str) -> Event {
+        let Some(path) = self.path(name) else {
+            return Event::Nothing;
+        };
+        let fingerprint = Fingerprint::of(&path);
+        let state = match std::fs::read_to_string(&path) {
+            Ok(text) => match self.kind.load(&text) {
+                Ok(data) => Ok(Editing {
+                    doc: self.kind.open(data.clone()),
+                    on_disk: data,
+                }),
+                Err(reason) => Err(ReadOnly { reason, text }),
+            },
+            Err(e) => Err(ReadOnly {
+                reason: format!("can't read it: {e}"),
+                text: String::new(),
+            }),
+        };
+        self.open = Some(Open {
+            name: name.to_string(),
+            fingerprint,
+            state,
+        });
+        Event::Opened
+    }
+
+    /// Re-reads the folder's file list now. When the picked file is gone,
+    /// the file now at its position is picked (the last one past the end);
+    /// nothing is picked only when the folder is empty.
+    pub fn rescan(&mut self) {
+        self.rescan_timer = RESCAN_SECS;
+        let Some(dir) = &self.dir else { return };
+        let picked = self.picked_name().map(str::to_string);
+        let at = self.picked;
+        self.names = file_names(dir);
+        self.picked = match (picked, at) {
+            (Some(name), Some(at)) => self
+                .names
+                .iter()
+                .position(|n| *n == name)
+                .or_else(|| self.names.len().checked_sub(1).map(|last| at.min(last))),
+            _ => None,
+        };
+    }
+
+    /// Saves a new file under the next free `<stem>_<n>` name and picks
+    /// it. Returns its name.
+    pub fn create(&mut self) -> Result<String, String> {
+        let Some(dir) = self.dir.clone() else {
+            return Err(format!("no project: nowhere to save {}", self.a_noun()));
+        };
+        self.rescan();
+        let name = next_free_name(self.kind.stem(), &self.names);
+        let path = dir.join(format!("{name}.lua"));
+        let text = self.kind.save(&self.kind.new_file());
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?
+                    .write_all(text.as_bytes())
+            })
+            .map_err(|e| format!("can't save {name}: {e}"))?;
+        self.rescan();
+        self.pick_name(&name);
+        Ok(name)
+    }
+
+    /// Renames the open file to `new`, keeping it open with its document
+    /// and undo history. Refuses a name that isn't a file name or that
+    /// another file has in any letter case; changing only the case of the
+    /// file's own name is fine.
+    pub fn rename(&mut self, new: &str) -> Result<K::Moved, String> {
+        let (Some(dir), Some(old)) = (self.dir.clone(), self.open_name().map(str::to_string))
+        else {
+            return Err(format!("open {} first", self.a_noun()));
+        };
+        let noun = self.kind.noun();
+        if !is_file_name(new) {
+            return Err(format!(
+                "\"{new}\" isn't a {noun} name: use letters, digits, _ and -"
+            ));
+        }
+        if new == old {
+            return Err(format!("the {noun} is already named {old}"));
+        }
+        self.rescan();
+        if self
+            .names
+            .iter()
+            .any(|n| *n != old && n.eq_ignore_ascii_case(new))
+        {
+            return Err(format!("a {noun} named {new} already exists"));
+        }
+        let moved = self.kind.move_file(&dir, &old, new)?;
+        let fingerprint = Fingerprint::of(&dir.join(format!("{new}.lua")));
+        if let Some(open) = self.open.as_mut() {
+            open.name = new.to_string();
+            open.fingerprint = fingerprint;
+        }
+        self.rescan();
+        self.pick_name(new);
+        Ok(moved)
+    }
+
+    /// Deletes the open file. The file now at its position is picked, or
+    /// nothing when the folder is left empty. Returns its name.
+    pub fn delete(&mut self) -> Result<String, String> {
+        let Some(name) = self.open_name().map(str::to_string) else {
+            return Err(format!("open {} first", self.a_noun()));
+        };
+        let path = self.path(&name).expect("an open file has a folder");
+        std::fs::remove_file(&path).map_err(|e| format!("can't delete {name}: {e}"))?;
+        self.pick_name(&name);
+        self.rescan();
+        Ok(name)
+    }
+
+    /// File `name` was rewritten on disk by `command`, which this module
+    /// knows how to apply (a patch rename rewriting a pattern's links).
+    /// When it's the open file, applies `command` to its document (and so
+    /// its undo history) and to the on-disk copy, and takes the file's new
+    /// fingerprint without reading it again. A read-only file, or a
+    /// document that refuses `command`, is left to be read again.
+    pub fn rewritten_on_disk(&mut self, name: &str, command: K::Command)
+    where
+        K::Command: Clone,
+    {
+        let Some(path) = self.path(name) else { return };
+        let Some(open) = self.open.as_mut().filter(|o| o.name == name) else {
+            return;
+        };
+        let Ok(editing) = &mut open.state else { return };
+        let mut doc = editing.doc.clone();
+        let mut on_disk = self.kind.open(editing.on_disk.clone());
+        if self.kind.apply(&mut doc, command.clone()).is_err()
+            || self.kind.apply(&mut on_disk, command).is_err()
+        {
+            return;
+        }
+        editing.doc = doc;
+        editing.on_disk = self.kind.data(&on_disk).clone();
+        open.fingerprint = Fingerprint::of(&path);
+    }
+}
+
+/// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
+/// has none.
+fn file_names(dir: &Path) -> Vec<String> {
+    super::patch_rename::lua_files(dir)
+        .into_iter()
+        .map(|(stem, _)| stem)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::pattern_doc::{self, Command, PatternKind};
+    use std::time::{Duration, SystemTime};
+
+    /// A folder of pattern files, opened with `song` picked.
+    fn patterns(files: &[(&str, &str)]) -> (tempfile::TempDir, EditorFiles<PatternKind>) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(format!("{name}.lua")), text).unwrap();
+        }
+        let mut files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        if files.pick_name("song") {
+            assert_eq!(files.poll(0.0), Event::Opened);
+        }
+        (dir, files)
+    }
+
+    fn empty() -> String {
+        pattern_doc::save(&pattern_doc::new_pattern())
+    }
+
+    /// The pattern file text at `bpm`.
+    fn at_bpm(bpm: f32) -> String {
+        pattern_doc::save(&pattern_doc::Pattern {
+            bpm,
+            ..pattern_doc::new_pattern()
+        })
+    }
+
+    fn read(dir: &tempfile::TempDir, name: &str) -> Option<String> {
+        std::fs::read_to_string(dir.path().join(format!("{name}.lua"))).ok()
+    }
+
+    fn bpm(files: &EditorFiles<PatternKind>) -> f32 {
+        files.doc().unwrap().pattern().bpm
+    }
+
+    /// Sets the file's modification time, as a write in another tick would.
+    fn touch(dir: &tempfile::TempDir, name: &str, secs: u64) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(format!("{name}.lua")))
+            .unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn mtime(dir: &tempfile::TempDir, name: &str) -> SystemTime {
+        std::fs::metadata(dir.path().join(format!("{name}.lua")))
+            .unwrap()
+            .modified()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_gesture_is_saved_once_when_it_ends() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        assert_eq!(files.run(Command::Begin), Outcome::Unchanged);
+        assert_eq!(files.run(Command::SetBpm(100.0)), Outcome::Changed);
+        assert_eq!(files.run(Command::SetBpm(90.0)), Outcome::Changed);
+        assert_eq!(read(&dir, "song"), Some(empty()), "nothing half-finished");
+        assert!(files.is_unsaved());
+        assert_eq!(files.run(Command::End), Outcome::Unchanged);
+        assert_eq!(read(&dir, "song"), Some(at_bpm(90.0)));
+        assert!(!files.is_unsaved());
+    }
+
+    #[test]
+    fn an_unchanged_document_is_never_written() {
+        let (dir, mut files) = patterns(&[("song", &at_bpm(90.0))]);
+        touch(&dir, "song", 1_000);
+        assert_eq!(files.poll(0.0), Event::Reread);
+        assert_eq!(files.run(Command::SetBpm(90.0)), Outcome::Unchanged);
+        assert_eq!(files.run(Command::Begin), Outcome::Unchanged);
+        assert_eq!(files.run(Command::SetBpm(80.0)), Outcome::Changed);
+        assert_eq!(files.run(Command::SetBpm(90.0)), Outcome::Changed);
+        assert_eq!(files.run(Command::End), Outcome::Unchanged);
+        assert_eq!(
+            mtime(&dir, "song"),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)
+        );
+    }
+
+    #[test]
+    fn a_read_only_file_refuses_every_command_and_is_never_written() {
+        let text = "return { tracks = {}, opts = { bpm = 2 * 60 } }";
+        let (dir, mut files) = patterns(&[("song", text)]);
+        let read_only = files.read_only().unwrap().clone();
+        assert_eq!(read_only.text, text, "kept for the editor to show");
+        assert_eq!(
+            files.run(Command::SetBpm(90.0)),
+            Outcome::Refused(format!("read-only: {}", read_only.reason))
+        );
+        assert_eq!(read(&dir, "song").as_deref(), Some(text));
+        assert!(files.doc().is_none());
+    }
+
+    #[test]
+    fn a_write_that_fails_says_why_and_the_document_stays_unsaved() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let path = dir.path().join("song.lua");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let outcome = files.run(Command::SetBpm(90.0));
+        assert!(
+            matches!(outcome, Outcome::SaveFailed { changed: true, .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            outcome
+                .message("song")
+                .unwrap()
+                .starts_with("can't save song: ")
+        );
+        assert_eq!(bpm(&files), 90.0);
+        assert!(files.is_unsaved());
+    }
+
+    #[test]
+    fn an_outside_change_is_read_again_with_a_fresh_undo_history() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        files.run(Command::SetBpm(90.0));
+        std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        // Same length as the editor's own save, so only the clock tells the
+        // two apart; it may not have ticked since.
+        touch(&dir, "song", 1);
+        assert_eq!(files.poll(0.0), Event::Reread);
+        assert_eq!(bpm(&files), 75.0);
+        assert_eq!(files.run(Command::Undo), Outcome::Unchanged);
+        assert_eq!(bpm(&files), 75.0, "undo never brings back what's gone");
+        assert_eq!(files.poll(0.0), Event::Nothing);
+    }
+
+    #[test]
+    fn a_write_in_the_same_tick_with_another_length_is_noticed() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let before = mtime(&dir, "song");
+        std::fs::write(dir.path().join("song.lua"), at_bpm(75.5)).unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("song.lua"))
+            .unwrap();
+        file.set_modified(before).unwrap();
+        assert_eq!(files.poll(0.0), Event::Reread);
+        assert_eq!(bpm(&files), 75.5);
+    }
+
+    #[test]
+    fn an_outside_change_during_a_gesture_waits_and_is_saved_over() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        files.run(Command::Begin);
+        files.run(Command::SetBpm(90.0));
+        std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        touch(&dir, "song", 1);
+        assert_eq!(files.poll(1.0), Event::Nothing, "the drag goes on");
+        assert_eq!(bpm(&files), 90.0);
+        let outcome = files.run(Command::End);
+        assert_eq!(outcome, Outcome::Overwrote { changed: false });
+        assert!(
+            outcome
+                .message("song")
+                .unwrap()
+                .contains("outside the editor")
+        );
+        assert_eq!(read(&dir, "song"), Some(at_bpm(90.0)));
+        assert_eq!(files.poll(0.0), Event::Nothing, "its own write");
+    }
+
+    #[test]
+    fn a_vanished_file_gives_way_to_the_one_at_its_position() {
+        let (dir, mut files) = patterns(&[("a", &empty()), ("song", &empty()), ("c", &empty())]);
+        std::fs::remove_file(dir.path().join("song.lua")).unwrap();
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("c"));
+        std::fs::remove_file(dir.path().join("c.lua")).unwrap();
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("a"), "the last one, past the end");
+        std::fs::remove_file(dir.path().join("a.lua")).unwrap();
+        assert_eq!(files.poll(0.0), Event::Closed);
+        assert_eq!((files.picked(), files.is_open()), (None, false));
+    }
+
+    #[test]
+    fn nothing_is_picked_only_when_the_folder_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        assert_eq!(files.poll(0.0), Event::Nothing);
+        assert_eq!(files.picked(), None);
+        std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
+        std::fs::write(dir.path().join("intro.lua"), empty()).unwrap();
+        files.rescan();
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("intro"), "the first one");
+        files.pick(None);
+        files.pick(Some(7));
+        assert_eq!(files.poll(0.0), Event::Nothing, "a deselect keeps it open");
+        assert_eq!(files.open_name(), Some("intro"));
+    }
+
+    #[test]
+    fn a_file_added_outside_shows_up_at_the_next_rescan() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
+        files.poll(0.5);
+        assert_eq!(files.names(), ["song"]);
+        files.poll(0.5);
+        assert_eq!(files.names(), ["song", "verse"]);
+        assert_eq!(files.picked_name(), Some("song"));
+    }
+
+    #[test]
+    fn deleting_the_open_file_picks_the_one_at_its_position() {
+        let (dir, mut files) = patterns(&[("a", &empty()), ("song", &empty()), ("z", &empty())]);
+        assert_eq!(files.delete().as_deref(), Ok("song"));
+        assert_eq!(read(&dir, "song"), None);
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("z"));
+        files.delete().unwrap();
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.open_name(), Some("a"));
+        files.delete().unwrap();
+        assert_eq!(files.poll(0.0), Event::Closed);
+        assert!(files.names().is_empty());
+    }
+
+    #[test]
+    fn a_new_file_takes_the_next_free_name_in_any_case() {
+        let (dir, mut files) = patterns(&[("Pattern_1", &empty()), ("pattern_3", &empty())]);
+        assert_eq!(files.create().as_deref(), Ok("pattern_2"));
+        assert_eq!(read(&dir, "pattern_2"), Some(empty()));
+        assert_eq!(files.picked_name(), Some("pattern_2"));
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.create().as_deref(), Ok("pattern_4"));
+    }
+
+    #[test]
+    fn a_rename_keeps_the_document_and_its_undo() {
+        let (dir, mut files) = patterns(&[("song", &empty())]);
+        files.run(Command::SetBpm(90.0));
+        assert_eq!(files.rename("verse"), Ok(()));
+        assert_eq!(read(&dir, "song"), None);
+        assert_eq!(files.picked_name(), Some("verse"));
+        assert_eq!(files.poll(0.0), Event::Nothing, "never an outside change");
+        files.run(Command::Undo);
+        assert_eq!(read(&dir, "verse"), Some(empty()));
+    }
+
+    #[test]
+    fn a_rename_refuses_a_bad_name_or_one_taken_in_any_case() {
+        let (dir, mut files) = patterns(&[("song", &empty()), ("intro", &empty())]);
+        assert_eq!(
+            files.rename("Intro"),
+            Err("a pattern named Intro already exists".into())
+        );
+        assert_eq!(
+            files.rename("my song"),
+            Err("\"my song\" isn't a pattern name: use letters, digits, _ and -".into())
+        );
+        assert_eq!(read(&dir, "song"), Some(empty()));
+        assert_eq!(files.rename("Song"), Ok(()), "only the case changes");
+        assert_eq!(files.open_name(), Some("Song"));
+    }
+
+    #[test]
+    fn a_rewrite_already_on_disk_reaches_the_document_its_undo_and_the_on_disk_copy() {
+        let linked = r#"return { tracks = { lead = "C4" }, opts = { patches = { lead = require("patches.lead") } } }"#;
+        let (dir, mut files) = patterns(&[("song", linked)]);
+        files.run(Command::SetBpm(90.0));
+        let path = dir.path().join("song.lua");
+        let rewritten = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("patches.lead", "patches.melody");
+        std::fs::write(&path, &rewritten).unwrap();
+        let rewrite = Command::RewritePatchLink {
+            old: "lead".into(),
+            new: "melody".into(),
+        };
+        files.rewritten_on_disk("song", rewrite);
+        assert_eq!(files.poll(0.0), Event::Nothing, "not read again");
+        assert!(!files.is_unsaved());
+        assert_eq!(bpm(&files), 90.0);
+        files.run(Command::Undo);
+        let undone = read(&dir, "song").unwrap();
+        assert!(undone.contains("patches.melody") && !undone.contains("patches.lead"));
+    }
+
+    #[test]
+    fn only_lua_files_are_listed_by_name_and_a_missing_folder_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("nested.lua")).unwrap();
+        for file in ["jump.lua", "coin.lua", "notes.txt"] {
+            std::fs::write(dir.path().join(file), "return {}").unwrap();
+        }
+        let files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        assert_eq!(files.names(), ["coin", "jump"]);
+        let missing = EditorFiles::new(PatternKind, Some(dir.path().join("gone")));
+        assert!(missing.names().is_empty());
+    }
+
+    use crate::tools::patch_doc::{self, PatchKind};
+    use crate::tools::patch_presets::Preset;
+
+    /// A project with `patches/bass.lua` open and `patterns/verse.lua`
+    /// linking it.
+    fn bass_project() -> (tempfile::TempDir, EditorFiles<PatchKind>) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("patches")).unwrap();
+        std::fs::create_dir_all(dir.path().join("patterns")).unwrap();
+        std::fs::write(
+            dir.path().join("patches/bass.lua"),
+            "return { volume = 0.5 }",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("patterns/verse.lua"),
+            "return { patches = { b = require(\"patches.bass\") } }\n",
+        )
+        .unwrap();
+        let kind = PatchKind {
+            preset: Preset::ALL[0],
+        };
+        let mut files = EditorFiles::new(kind, Some(dir.path().join("patches")));
+        files.pick_name("bass");
+        assert_eq!(files.poll(0.0), Event::Opened);
+        (dir, files)
+    }
+
+    fn project_file(dir: &tempfile::TempDir, rel: &str) -> Option<String> {
+        std::fs::read_to_string(dir.path().join(rel)).ok()
+    }
+
+    #[test]
+    fn a_patch_rename_rewrites_the_linking_patterns_and_keeps_undo() {
+        let (dir, mut files) = bass_project();
+        files.run(patch_doc::Command::Set(patch_doc::Field::Volume, 0.25));
+        let renamed = files.rename("sub").unwrap();
+        assert_eq!(renamed.patterns, ["verse"]);
+        assert_eq!(project_file(&dir, "patches/bass.lua"), None);
+        assert!(
+            project_file(&dir, "patterns/verse.lua")
+                .unwrap()
+                .contains("require(\"patches.sub\")")
+        );
+        assert_eq!(files.poll(0.0), Event::Nothing);
+        files.run(patch_doc::Command::Undo);
+        let undone = patch_doc::load(&project_file(&dir, "patches/sub.lua").unwrap()).unwrap();
+        assert_eq!(undone.volume, 0.5, "undo reaches the renamed file");
+    }
+
+    #[test]
+    fn a_patch_rename_stops_before_anything_moves_when_a_pattern_cant_be_read() {
+        let (dir, mut files) = bass_project();
+        std::fs::write(dir.path().join("patterns/broken.lua"), [0xff, 0xfe]).unwrap();
+        let refused = files.rename("sub").unwrap_err();
+        assert!(
+            refused.starts_with("can't read pattern broken"),
+            "{refused}"
+        );
+        assert!(project_file(&dir, "patches/bass.lua").is_some());
+        assert!(
+            project_file(&dir, "patterns/verse.lua")
+                .unwrap()
+                .contains("patches.bass")
+        );
+        assert_eq!(files.open_name(), Some("bass"));
+    }
+
+    #[test]
+    fn a_new_patch_is_named_after_its_preset_and_starts_from_it() {
+        let (dir, mut files) = bass_project();
+        let preset = Preset::ALL[1];
+        std::fs::write(
+            dir.path()
+                .join(format!("patches/{}_1.lua", preset.name().to_uppercase())),
+            "return {}",
+        )
+        .unwrap();
+        files.kind_mut().preset = preset;
+        let name = files.create().unwrap();
+        assert_eq!(name, format!("{}_2", preset.name()));
+        let saved = project_file(&dir, &format!("patches/{name}.lua")).unwrap();
+        assert_eq!(saved, patch_doc::save(&preset.patch()));
+    }
+
+    use crate::tools::anim_doc::{self, AnimationKind};
+
+    #[test]
+    fn a_command_the_kind_refuses_changes_nothing_and_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = EditorFiles::new(AnimationKind, Some(dir.path().to_path_buf()));
+        assert_eq!(
+            files.delete(),
+            Err("open an animation file first".into()),
+            "a noun's article fits it"
+        );
+        assert_eq!(files.create().as_deref(), Ok("anim_1"));
+        assert_eq!(files.poll(0.0), Event::Opened);
+        let text = read(&dir, "anim_1").unwrap();
+        assert_eq!(text, anim_doc::save(&anim_doc::new_file()));
+        assert_eq!(
+            files.run(anim_doc::Command::DeleteAnimation { animation: 0 }),
+            Outcome::Refused("a file keeps at least one animation".into())
+        );
+        assert_eq!(read(&dir, "anim_1"), Some(text));
+        assert!(!files.is_unsaved());
+    }
+}

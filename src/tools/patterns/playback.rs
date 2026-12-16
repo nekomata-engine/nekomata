@@ -12,7 +12,7 @@ use std::path::Path;
 impl State {
     /// Starts the preview from row `from`, replacing one already playing.
     pub(super) fn play(&mut self, from: usize) -> Option<String> {
-        if self.can_play && self.opened.as_ref().is_some_and(|o| o.doc.is_err()) {
+        if self.can_play && self.files.read_only().is_some() {
             self.stop();
             return Some("read-only pattern: see the reason".into());
         }

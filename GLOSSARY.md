@@ -29,7 +29,9 @@ details, no specs.
   the game's Lua state is rebuilt from scratch (globals and loaded
   modules included), registered **menu items** and active **effects** are
   cleared, every sounding **voice** and playing **pattern** stops (no
-  voice id survives to stop them later), and `_init` runs again.
+  voice id survives to stop them later), and `_init` runs again. The
+  settings `_config` gave at startup stay: a reset names each `_config`
+  field that changed, which applies on restart.
 - **Module** — a **project** Lua file other than the main script, loaded
   with `require`. Holds no mutable game state (that lives in `State`). A
   module that returns a table keeps returning the same table across

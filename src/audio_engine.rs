@@ -699,9 +699,14 @@ pub struct Part {
 pub enum Event {
     /// Start (or retrigger) the voice identified by `Patch::id`.
     NoteOn(Patch),
-    /// Drop the gate on this voice (-> release), cancelling any part still
-    /// waiting out its delay. No-op if no live match.
+    /// The note ends (a pattern step's note-off): drop the gate on this
+    /// voice (-> release). A part still waiting out its delay starts on
+    /// time and plays the note as long as it was held, then releases. A
+    /// no-op if no live voice matches.
     NoteOff { id: u32 },
+    /// Stop this voice (`synth.stop`): drop its gate and cancel any part
+    /// still waiting out its delay. A no-op if no live voice matches.
+    Stop { id: u32 },
     /// Drop the gate on every voice owned by this sequence, cancelling its
     /// delayed parts. A no-op if no live voice matches.
     StopOwner { owner: u64 },
@@ -798,6 +803,12 @@ struct PartVoice {
     active: bool,
     /// Samples left before the part starts; counts down from note-on.
     delay_left: u32,
+    /// The whole delay, in samples.
+    delay_total: u32,
+    /// For a part whose note ended while it waited out its delay: how much
+    /// of the note it still plays once started, in samples, before its
+    /// gate drops. `None` follows the voice's gate.
+    note_left: Option<u32>,
     /// The model the part plays, rendered by its [`PartRenderer`]; `None`
     /// in an unused slot.
     model: Option<ModelSettings>,
@@ -832,6 +843,8 @@ impl PartVoice {
         Self {
             active: false,
             delay_left: 0,
+            delay_total: 0,
+            note_left: None,
             model: None,
             model_pending: false,
             tone: PartTone::silent(),
@@ -848,9 +861,12 @@ impl PartVoice {
     /// A part about to play `p`, its synced LFOs at `tempo_bpm`. Owns the
     /// ms→samples delay conversion.
     fn from_part(p: &Part, tempo_bpm: f32) -> Self {
+        let delay = (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32;
         Self {
             active: true,
-            delay_left: (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32,
+            delay_left: delay,
+            delay_total: delay,
+            note_left: None,
             model: Some(p.model),
             model_pending: true,
             tone: PartTone::start(p.tone),
@@ -885,6 +901,15 @@ impl PartVoice {
             self.delay_left -= 1;
             return 0.0;
         }
+        // A note that ended while the part waited: it plays its length.
+        let gate = match &mut self.note_left {
+            Some(left) => {
+                let held = *left > 0;
+                *left = left.saturating_sub(1);
+                held
+            }
+            None => gate,
+        };
         let mods = self.mods.tick(gate);
         let g = mods.level;
         // The model hears the note's gate, closed early once its own runs out.
@@ -1081,13 +1106,28 @@ impl Voice {
         }
     }
 
-    /// Drops the gate, sending every sounding part into release and
-    /// cancelling the parts still waiting out their delay.
+    /// Stops the voice: drops the gate, sending every sounding part into
+    /// release and cancelling the parts still waiting out their delay.
     fn release(&mut self) {
         self.gate = false;
         for part in &mut self.parts {
             if part.delay_left > 0 {
                 part.active = false;
+            }
+        }
+    }
+
+    /// Ends the note: drops the gate, sending every sounding part into
+    /// release; a part still waiting out its delay keeps the note for as
+    /// long as it was held once it starts.
+    fn note_off(&mut self) {
+        if !self.gate {
+            return;
+        }
+        self.gate = false;
+        for part in &mut self.parts {
+            if part.delay_left > 0 {
+                part.note_left = Some(part.delay_total - part.delay_left);
             }
         }
     }
@@ -1559,6 +1599,13 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
             voices[slot] = Voice::from_patch(&p, *seq);
         }
         Event::NoteOff { id } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.note_off();
+                }
+            }
+        }
+        Event::Stop { id } => {
             for v in voices.iter_mut() {
                 if v.active && v.id == id {
                     v.release();
@@ -3705,7 +3752,7 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(with_late_part(1)));
         render_ms(&e, 20);
-        e.post(Event::NoteOff { id: 1 });
+        e.post(Event::Stop { id: 1 });
         // The held part's 5 ms release ends long before the late part's
         // delay would: nothing is left waiting.
         render_ms(&e, 20);
@@ -3713,6 +3760,23 @@ mod tests {
         assert!(
             render_ms(&e, 200).iter().all(|s| *s == 0.0),
             "the late part never starts"
+        );
+    }
+
+    #[test]
+    fn a_note_off_lets_a_delayed_part_play_the_note_as_long_as_it_was_held() {
+        let e = fresh();
+        e.post(Event::NoteOn(with_late_part(1)));
+        render_ms(&e, 20);
+        // A pattern step ends: the note was held 20 ms.
+        e.post(Event::NoteOff { id: 1 });
+        render_ms(&e, 80);
+        let late = peak(&render_ms(&e, 20));
+        assert!(late > 0.05, "the late part starts on time: peak {late}");
+        render_ms(&e, 100);
+        assert!(
+            e.active_owners().is_empty(),
+            "then releases after its 20 ms and ends"
         );
     }
 

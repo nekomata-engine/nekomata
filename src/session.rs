@@ -882,7 +882,7 @@ fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
 
     let stop = lua.create_function(|_, id: u32| {
-        engine().post(Event::NoteOff { id });
+        engine().post(Event::Stop { id });
         Ok(())
     })?;
     synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;

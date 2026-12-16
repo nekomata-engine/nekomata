@@ -1425,7 +1425,9 @@ against the note:
 - `delay` (number): ms after the note-on before the part starts (default `0`).
 
 `synth.stop` releases every part, and cancels a part still waiting out its
-delay: it never starts. `synth.set_freq` moves every unpinned part and keeps
+delay: it never starts. A pattern step's note ending (the next note, a rest)
+doesn't cancel it: the late part starts on time and plays the note for as
+long as it was held, then releases. `synth.set_freq` moves every unpinned part and keeps
 each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
 than two parts is an error.
 

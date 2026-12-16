@@ -1801,7 +1801,7 @@ return {
             .unwrap_or_else(|e| e.into_inner());
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
-        crate::session::register_pattern_api(&lua).unwrap();
+        crate::api::engine::register_pattern_api(&lua).unwrap();
         let package: mlua::Table = lua.globals().get("package").unwrap();
         let preload: mlua::Table = package.get("preload").unwrap();
         for (name, source) in patches {

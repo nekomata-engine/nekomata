@@ -2397,8 +2397,8 @@ can just arrow through the list to hear each one.
 
 The patch editor (ADR 0013). A **patch** is one `synth` voice's settings, the
 same fields as [`synth.sfx`](#synth) opts, kept in a patch file under
-`<project>/patches/`. The tab lists the `*.lua` files there; pick one (click it,
-or **PgUp** / **PgDn**) to open it. A game uses a patch with
+`<project>/patches/`. The tab lists the `*.lua` files there and opens the first;
+pick another (click it, or **PgUp** / **PgDn**) to open it. A game uses a patch with
 `synth.sfx(require("patches.jump"))`, and pattern files link patches the same
 way (see [Patterns](#patterns)).
 
@@ -2432,13 +2432,20 @@ the knobs picks the bank, the waveform and the envelope shape (**AHD**,
   Both play the result. Each field has a padlock; click it, or press **L** for
   the selected knob's field, to keep that field out of the roll.
 - **Ctrl+R** renames the patch file (**Enter** renames, **Escape** cancels).
-  Every pattern file that links the patch is rewritten to the new name;
+  The patch stays open, and **Ctrl+Z** still undoes what you did before the
+  rename. Every pattern file that links the patch is rewritten to the new name;
   `require("patches.<old>")` calls in your game code are not, and the toast
   reminds you to fix them by hand.
 
 Every change is saved to the file as soon as it's finished. Edits are silent,
-except that Randomize and Mutate play what they rolled. A file changed outside
-the tools window is re-read.
+except that Randomize and Mutate play what they rolled. A file that isn't plain
+patch data opens read-only, and an edit to it says why in a toast. A file
+changed outside the tools window (in your text editor, say) is re-read, and
+undo starts over from it. A change that lands while you're turning a knob waits
+until you let go; your version is then saved over it, and a toast says so. If
+the open file is deleted or moved away, the file now at its place in the list
+opens. The same rules hold in the [Patterns](#patterns) and
+[Anim](#animation-editor) tabs.
 
 ### Patterns
 
@@ -2563,7 +2570,7 @@ In either mode:
   one, from the patches in `patches/`. A pattern has at most 8 tracks.
 
 Every change is saved to the file at once, and a pattern file changed outside
-the tools window is re-read. A track whose patch doesn't load (missing, or not
+the tools window is re-read, as in [Patches](#patches). A track whose patch doesn't load (missing, or not
 plain data) shows the error in its header.
 
 ### Palette
@@ -2600,7 +2607,8 @@ The **Anim** tab (ADR 0015). It edits the
 [animation files](#animation-files-and-the-animation-player) under
 `<project>/animations/`, each holding one character's or object's named
 animations, built from cells of `sprites.png`. The list on the left shows the
-files; pick one (click it, or **PgUp** / **PgDn**) to open it. **New file**
+files and opens the first; pick another (click it, or **PgUp** / **PgDn**) to
+open it. **New file**
 under the list creates the next free `anim_<n>`.
 
 The tab has three parts:
@@ -2637,7 +2645,8 @@ the game does.
 - The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
 - **Ctrl+Z** undoes one change.
 
-Every finished change is saved to the file at once. Saving a new `sprites.png`
+Every finished change is saved to the file at once, and a file changed outside
+the tools window is re-read, as in [Patches](#patches). Saving a new `sprites.png`
 updates the drawer without losing its zoom or pan.
 
 ### Saves

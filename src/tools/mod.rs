@@ -7,6 +7,7 @@ mod anim_doc;
 mod animations;
 mod audition;
 mod color_palette;
+mod editor_file;
 mod encoder;
 mod jukebox;
 mod master_volume;
@@ -318,8 +319,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
                 // The rename rewrote the pattern files' links: the open
                 // pattern follows, keeping its undo.
-                if let Some((old, new)) = state.patches.take_renamed() {
-                    state.patterns.patch_renamed(&old, &new);
+                if let Some((old, new, rewritten)) = state.patches.take_renamed() {
+                    state.patterns.patch_renamed(&old, &new, &rewritten);
                 }
             }
             Tool::Patterns => {

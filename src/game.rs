@@ -1,0 +1,746 @@
+//! The **Game**: a **project** running in a **session**. It owns the
+//! game's Lua state, the **lifecycle callbacks** bound from it, the
+//! settings `_config` gave it at start, the engine link its APIs close
+//! over, and its last script error.
+//!
+//! Building a game needs no window and no audio device of its own: the
+//! caller hands in the engine link (the session opens the window behind
+//! it; tests use `EngineLink::headless`), so everything here is tested
+//! without a window.
+
+use crate::api::engine::{
+    InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
+    register_input_api, register_music_api, register_nekomata_measure_text, register_pattern_api,
+    register_quit_api, register_save_api, register_sfx_api, register_sprite_batch_api,
+    register_synth_api,
+};
+use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
+use crate::assets::{MusicLibrary, SfxLibrary, install_require, load_script, set_chunk_dialect};
+use crate::config::Config;
+use crate::effect::Effects;
+use crate::images::ImageIndex;
+use crate::lua_vm::LuaVm;
+use crate::shader::ShaderManager;
+use crate::vfs::VirtualFs;
+
+use mlua::prelude::*;
+use sola_raylib::prelude::Font;
+use std::rc::Rc;
+
+/// Lua 5.5 GC tuning. Lua's own defaults from `lstate.c:375-377`
+/// (`LUAI_GCPAUSE` 250, `LUAI_GCMUL` 200, `LUAI_GCSTEPSIZE` 200 *
+/// sizeof(Table) ~= 11 KB on 64-bit). Pulled out as named constants so
+/// the verbose-mode startup snapshot can echo them back; passing `0`
+/// for any of these in Lua 5.5 collapses the heap-growth threshold
+/// and runs the collector on every allocation. See the call site for
+/// the full history.
+pub(crate) const GC_PAUSE: std::os::raw::c_int = 250;
+pub(crate) const GC_STEPMUL: std::os::raw::c_int = 200;
+pub(crate) const GC_STEPSIZE: std::os::raw::c_int = 11200;
+
+/// Reads project config from the live session Lua VM. Errors flow
+/// into `last_error` for the on-screen overlay; missing fields fall
+/// back to defaults. Thin wrapper over `Config::read_from_lua`,
+/// kept here so the call site reads naturally.
+fn read_config(lua: &Lua, last_error: &mut Option<String>) -> Config {
+    Config::read_from_lua(lua, Some(last_error))
+}
+
+/// Engine-owned handles the Lua API closures share with the **session**.
+/// Built once, from the project's `_config`, by whoever drives
+/// [`Game::build`]: the session opens the window and audio device behind
+/// them; tests use `EngineLink::headless`. They outlive any one game Lua
+/// state, so the same link can be handed to a fresh VM.
+#[derive(Clone)]
+pub(crate) struct EngineLink {
+    /// Font behind `neko.measure_text`. `None` keeps the zero-size stub
+    /// `setup_api` installs (no window means no font to measure with).
+    pub(crate) user_font: Option<&'static Font>,
+    pub(crate) input: InputBridge,
+    pub(crate) game_id: crate::game_id::GameId,
+    pub(crate) sfx: Rc<std::cell::RefCell<SfxLibrary<'static>>>,
+    pub(crate) music: Rc<std::cell::RefCell<MusicLibrary<'static>>>,
+    pub(crate) shader: Rc<std::cell::RefCell<ShaderManager>>,
+    pub(crate) effects: Rc<std::cell::RefCell<Effects>>,
+    pub(crate) menu_items: crate::menu_items::MenuItemStore,
+    /// Rows `neko.debug.set` writes and the **debug overlay** draws.
+    pub(crate) debug: crate::debug::DebugStore,
+    pub(crate) fullscreen: Rc<std::cell::Cell<bool>>,
+    pub(crate) quit_requested: Rc<std::cell::Cell<bool>>,
+    /// Image names and sizes behind `gfx.img_size` / `gfx.has_img`.
+    /// `Game::build` rescans it from the project; [`Game::rescan_images`]
+    /// rescans it when images change.
+    pub(crate) images: Rc<std::cell::RefCell<ImageIndex>>,
+}
+
+impl EngineLink {
+    /// A link with no window, no font and no audio device behind it.
+    /// Every API still registers; calls that need a device are no-ops.
+    #[cfg(test)]
+    pub(crate) fn headless(game_id: crate::game_id::GameId) -> Self {
+        Self {
+            user_font: None,
+            input: InputBridge::new(),
+            game_id,
+            sfx: Rc::new(std::cell::RefCell::new(SfxLibrary::empty())),
+            music: Rc::new(std::cell::RefCell::new(MusicLibrary::empty())),
+            shader: Rc::new(std::cell::RefCell::new(ShaderManager::new())),
+            effects: Rc::new(std::cell::RefCell::new(Effects::new())),
+            menu_items: crate::menu_items::new_store(),
+            debug: crate::debug::DebugStore::default(),
+            fullscreen: Rc::new(std::cell::Cell::new(false)),
+            quit_requested: Rc::new(std::cell::Cell::new(false)),
+            images: Rc::default(),
+        }
+    }
+}
+
+/// A **game**, ready to run: the script is loaded, `_config` read, every
+/// engine API registered, `_init` called and `_update` / `_draw` bound.
+pub(crate) struct Game {
+    lua: Lua,
+    callbacks: Callbacks,
+    /// The settings `_config` gave the game when it was built. The window
+    /// and render target were sized from them, so they stay put until the
+    /// game restarts.
+    config: Config,
+    link: EngineLink,
+    /// The latest script error, for the on-screen overlay. Script errors
+    /// never fail the build.
+    last_error: Option<String>,
+    vfs: Rc<dyn VirtualFs>,
+}
+
+/// What the frame loop borrows from a [`Game`] to run `_update` /
+/// `_draw` and set per-frame globals such as `neko.elapsed`: the Lua
+/// state, its bound callbacks and the error slot they report into,
+/// together with the engine link for its handles.
+pub(crate) struct Running<'a> {
+    pub(crate) lua: &'a Lua,
+    pub(crate) callbacks: &'a mut Callbacks,
+    pub(crate) last_error: &'a mut Option<String>,
+    pub(crate) link: &'a EngineLink,
+}
+
+impl Game {
+    /// Turns a **project** into a ready game, with no window and no audio
+    /// device of its own: creates the Lua VM, installs the runtime Lua,
+    /// `require` and the data readers, loads the main script through the
+    /// VFS, reads `_config`, asks `link` for the engine handles that config
+    /// calls for, registers every remaining engine API against them,
+    /// calls `_init` and binds `_update` / `_draw`.
+    ///
+    /// `neko.menu_item` and the data readers are registered before the
+    /// script loads, so the chunk's top level can call them.
+    ///
+    /// `link` runs between `_config` and `_init`. The session uses it to open
+    /// the window sized from the config; it must also have seeded anything
+    /// `_init` reads (input snapshot, loaded music).
+    ///
+    /// **Live reload** does not come through here: `reload_script`
+    /// re-executes the chunk in the existing VM so game state survives.
+    ///
+    /// `lua_vm` is the **Lua VM** the game declares, decided once per process
+    /// ([`crate::config::declared_lua_vm`]) and passed again on reset, so
+    /// `main.lua` doesn't run extra times to find it. The config this returns
+    /// carries it as `lua_vm`; a changed `lua_vm` applies on restart.
+    pub(crate) fn build(
+        vfs: &Rc<dyn VirtualFs>,
+        dev: bool,
+        lua_vm: LuaVm,
+        link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
+    ) -> crate::Result<Self> {
+        // Unsafe mode opens the full standard library, including `debug`.
+        // User scripts (logging, traceback rendering, third-party debuggers
+        // like debugger.lua) rely on it. mlua's safe mode refuses to load
+        // `debug` because its setupvalue/setlocal/sethook surface lets Lua
+        // corrupt host state; Nekomata treats game scripts as trusted, so the
+        // tradeoff lands on the dev-ergonomics side.
+        let lua = unsafe { Lua::unsafe_new() };
+        // Use incremental garbage collection. Generational let the heap grow
+        // unbounded under per-frame allocation, so lua_close at exit would have
+        // to sweep multi-GiB of dead objects and stalled for minutes.
+        //
+        // Pass Lua 5.5's own defaults explicitly (`LUAI_GCPAUSE` 250 /
+        // `LUAI_GCMUL` 200 / `LUAI_GCSTEPSIZE` ~11 KB). Earlier Lua versions
+        // treated `0` as "skip this param, keep the default", but Lua 5.5
+        // unconditionally writes each value via `LUA_GCPARAM`, so `(0, 0, 0)`
+        // collapses the pause threshold to 0% and makes the collector
+        // re-scan the whole heap on every allocation, visible as a ~3x
+        // framerate drop in allocation-heavy games.
+        lua.gc_inc(GC_PAUSE, GC_STEPMUL, GC_STEPSIZE);
+        // The environment follows the declared Lua VM from the script's first
+        // line, so it was decided before this VM runs any game code.
+        setup_api(&lua, dev, lua_vm)?;
+        install_require(&lua, vfs.clone())
+            .map_err(|e| crate::Error::Cli(format!("installing require: {e}")))?;
+        // Register data readers before `load_script` so the chunk's
+        // top-level code can call `neko.read_json` / `neko.read_text`
+        // (the recommended pattern, since top-level reads re-execute
+        // on live reload). The save API registers later because it needs
+        // the game_id resolved out of `_config()`, which requires the
+        // script to already be loaded.
+        register_data_api(&lua, vfs.clone()).map_err(|e| {
+            crate::Error::Cli(format!("registering neko.read_json / neko.read_text: {e}"))
+        })?;
+        // `neko.menu_item` must work at the chunk's top level too, where a
+        // live reload re-runs it, but the link's store only exists once
+        // `_config` is read. Register against a staging store until then,
+        // and move what it holds into the link's store once the link is up.
+        let staged_menu_items = crate::menu_items::new_store();
+        crate::menu_items::register_api(&lua, &staged_menu_items)
+            .map_err(|e| crate::Error::Cli(format!("registering neko.menu_item: {e}")))?;
+
+        // In dev, a `luajit` game's files get the **dialect check** as they
+        // load (main script, every `require`, live reload). Only files the
+        // game loads are checked: a flat-file game shares its folder with
+        // other scripts. The export gate covers every file before shipping.
+        if dev {
+            set_chunk_dialect(&lua, lua_vm);
+        }
+        let mut last_error: Option<String> = None;
+        record_err(
+            &mut last_error,
+            "initial load",
+            load_script(&lua, vfs.as_ref()),
+        );
+        let parsed = read_config(&lua, &mut last_error);
+        if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
+            crate::msg::warn!("{notice}");
+        }
+        // The VM this session runs on, which may differ from what `_config()`
+        // now names until the game restarts (reported just above).
+        let config = Config { lua_vm, ..parsed };
+        let link = link(&config)?;
+        link.images.borrow_mut().rescan(vfs);
+        link.menu_items
+            .borrow_mut()
+            .append(&mut staged_menu_items.borrow_mut());
+        register_engine_apis(&lua, &link, &config)?;
+
+        if let Ok(init) = lua.globals().get::<LuaFunction>("_init") {
+            record_err(&mut last_error, "_init", init.call::<()>(()));
+        }
+
+        let callbacks = Callbacks::bind(&lua);
+        Ok(Self {
+            lua,
+            callbacks,
+            config,
+            link,
+            last_error,
+            vfs: vfs.clone(),
+        })
+    }
+
+    /// Rescans the image index behind `gfx.img_size` / `gfx.has_img`
+    /// from the project, after images reload. Returns how many images
+    /// the project now has.
+    pub(crate) fn rescan_images(&self) -> usize {
+        let mut images = self.link.images.borrow_mut();
+        images.rescan(&self.vfs);
+        images.len()
+    }
+
+    /// The latest script error, as the error overlay shows it.
+    pub(crate) fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// The settings `_config` gave the game when it was built.
+    pub(crate) fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The game's Lua state.
+    pub(crate) fn lua(&self) -> &Lua {
+        &self.lua
+    }
+
+    /// The engine handles the game's Lua APIs close over.
+    pub(crate) fn link(&self) -> &EngineLink {
+        &self.link
+    }
+
+    /// Lends the Lua state, callbacks, error slot and engine link to the
+    /// frame loop.
+    pub(crate) fn running(&mut self) -> Running<'_> {
+        Running {
+            lua: &self.lua,
+            callbacks: &mut self.callbacks,
+            last_error: &mut self.last_error,
+            link: &self.link,
+        }
+    }
+
+    /// Takes the Lua state, callbacks and last error of `fresh`, a game
+    /// built against this game's link on **reset**, keeping the settings
+    /// this game started with.
+    pub(crate) fn adopt_reset(&mut self, fresh: Game) {
+        self.lua = fresh.lua;
+        self.callbacks = fresh.callbacks;
+        self.last_error = fresh.last_error;
+    }
+}
+
+/// What to tell the developer when `_config()` names `parsed` but the
+/// session started as a `started` game: the Lua VM is decided once per process, so
+/// the change applies on restart.
+fn lua_vm_change_notice(started: LuaVm, parsed: LuaVm) -> Option<String> {
+    (started != parsed).then(|| {
+        format!(
+            "_config names lua_vm = \"{}\" but this session runs as \"{}\"; \
+             restart to switch Lua VM",
+            parsed.name(),
+            started.name()
+        )
+    })
+}
+
+/// The game's `_update` and `_draw`, as bound when the script last
+/// loaded or reloaded cleanly. The session calls these each frame, not
+/// the globals, so a reload that fails partway keeps the previous pair
+/// running even if the script reassigned the globals before failing.
+#[derive(Default)]
+pub(crate) struct Callbacks {
+    pub(crate) update: Option<LuaFunction>,
+    pub(crate) draw: Option<LuaFunction>,
+}
+
+impl Callbacks {
+    /// Reads `_update` and `_draw` from the globals. A missing (or
+    /// non-function) global binds `None`.
+    pub(crate) fn bind(lua: &Lua) -> Self {
+        Self {
+            update: lua.globals().get("_update").ok(),
+            draw: lua.globals().get("_draw").ok(),
+        }
+    }
+}
+
+/// Registers the engine APIs that close over `link`'s handles, and
+/// mirrors the configured game size into `neko.GAME_W` / `GAME_H` /
+/// `SPRITE_SIZE` (the api setup seeded defaults). Per-frame `gfx.*`
+/// closures aren't here; they re-register via `lua.scope`. `sfx.*` and
+/// `music.*` are here so `_init` and every callback can call them.
+fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate::Result<()> {
+    fn ctx(what: &'static str) -> impl FnOnce(LuaError) -> crate::Error {
+        move |e| crate::Error::Cli(format!("registering {what}: {e}"))
+    }
+    if let Some(font) = link.user_font {
+        register_nekomata_measure_text(lua, font).map_err(ctx("neko.measure_text"))?;
+    }
+    register_input_api(lua, &link.input).map_err(ctx("input.* API"))?;
+    register_save_api(lua, link.game_id.clone()).map_err(ctx("neko.save / neko.load"))?;
+    register_sfx_api(lua, &link.sfx).map_err(ctx("sfx.* API"))?;
+    register_music_api(lua, &link.music).map_err(ctx("music.* API"))?;
+    register_synth_api(lua).map_err(ctx("synth.* API"))?;
+    register_pattern_api(lua).map_err(ctx("pattern API"))?;
+    register_shader_api(lua, &link.shader).map_err(ctx("gfx.shader_* API"))?;
+    register_effect_api(lua, &link.effects).map_err(ctx("effect.* API"))?;
+    crate::menu_items::register_api(lua, &link.menu_items).map_err(ctx("neko.menu_item"))?;
+    crate::debug::register_api(lua, &link.debug).map_err(ctx("neko.debug"))?;
+    register_fullscreen_api(lua, &link.fullscreen).map_err(ctx("neko.toggle_fullscreen"))?;
+    register_quit_api(lua, &link.quit_requested).map_err(ctx("neko.quit"))?;
+    register_image_api(lua, &link.images).map_err(ctx("gfx.img* API"))?;
+    register_sprite_batch_api(lua).map_err(ctx("gfx.spr_batch*"))?;
+
+    let neko: LuaTable = lua.globals().get("neko")?;
+    neko.set("GAME_W", config.resolution.w)?;
+    neko.set("GAME_H", config.resolution.h)?;
+    neko.set("SPRITE_SIZE", config.sprite_size)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input;
+
+    /// A link with no window and no audio device behind it.
+    fn headless_link(_config: &Config) -> crate::Result<EngineLink> {
+        Ok(EngineLink::headless(crate::game_id::GameId::resolve(
+            Some("com.nekomata.test"),
+            None,
+            None,
+        )))
+    }
+
+    fn build(vfs: &Rc<dyn VirtualFs>) -> Game {
+        Game::build(
+            vfs,
+            true,
+            crate::config::declared_lua_vm(vfs),
+            headless_link,
+        )
+        .unwrap()
+    }
+
+    fn project(files: &[(&str, &str)]) -> Rc<dyn VirtualFs> {
+        let mut bundle = crate::bundle::Bundle::new();
+        for (path, src) in files {
+            bundle.insert(*path, src.as_bytes().to_vec());
+        }
+        Rc::new(crate::vfs::BundleBacked::new(bundle))
+    }
+
+    #[test]
+    fn config_returns_title_field() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(
+            r#"
+            function _config()
+              return { name = "Hello, Nekomata!" }
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert_eq!(config.name.as_deref(), Some("Hello, Nekomata!"));
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_returns_pixel_perfect_field() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load("function _config() return { pixel_perfect = false } end")
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(!config.pixel_perfect);
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_pause_menu_field_round_trips() {
+        // Default: pause_menu is on. Setting to false flips it. Setting
+        // to true is redundant but should still parse.
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        assert!(read_config(&lua, &mut err).pause_menu);
+
+        lua.load("function _config() return { pause_menu = false } end")
+            .exec()
+            .unwrap();
+        assert!(!read_config(&lua, &mut err).pause_menu);
+    }
+
+    #[test]
+    fn config_initial_fullscreen_defaults_off_and_reads_true() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        assert!(!read_config(&lua, &mut err).initial_fullscreen);
+
+        lua.load("function _config() return { initial_fullscreen = true } end")
+            .exec()
+            .unwrap();
+        assert!(read_config(&lua, &mut err).initial_fullscreen);
+    }
+
+    #[test]
+    fn config_initial_fullscreen_bad_type_is_an_error() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() return { initial_fullscreen = "yes" } end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(!config.initial_fullscreen, "bad type keeps the default");
+        let msg = err.expect("bad type should be recorded");
+        assert!(msg.contains("initial_fullscreen"), "{msg}");
+    }
+
+    #[test]
+    fn config_pause_on_focus_lost_defaults_on_and_round_trips() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        assert!(read_config(&lua, &mut err).pause_on_focus_lost);
+
+        lua.load("function _config() return { pause_on_focus_lost = false } end")
+            .exec()
+            .unwrap();
+        assert!(!read_config(&lua, &mut err).pause_on_focus_lost);
+
+        lua.load("function _config() return { pause_on_focus_lost = true } end")
+            .exec()
+            .unwrap();
+        assert!(read_config(&lua, &mut err).pause_on_focus_lost);
+        assert!(err.is_none());
+    }
+
+    fn touch_buttons_of(src: &str) -> (u32, Option<String>) {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(src).exec().unwrap();
+        let mut err = None;
+        let buttons = read_config(&lua, &mut err).touch_buttons;
+        (buttons, err)
+    }
+
+    #[test]
+    fn config_touch_buttons_reads_a_list_of_actions() {
+        let (buttons, err) = touch_buttons_of(
+            "function _config() return { touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 } } end",
+        );
+        assert_eq!(
+            buttons,
+            input::action_bit(input::ACTION_LEFT)
+                | input::action_bit(input::ACTION_RIGHT)
+                | input::action_bit(input::ACTION_BTN1)
+        );
+        assert!(err.is_none());
+
+        let (all, _) = touch_buttons_of(
+            "function _config() return { touch_buttons = { input.LEFT, input.RIGHT, input.UP, \
+             input.DOWN, input.BTN1, input.BTN2, input.BTN3 } } end",
+        );
+        assert_eq!(all, 0b111_1111);
+    }
+
+    #[test]
+    fn config_touch_buttons_accepts_the_new_actions() {
+        let (buttons, err) = touch_buttons_of(
+            "function _config() return { touch_buttons = { input.BTN4, input.L1, input.L2, \
+             input.R1, input.R2, input.SELECT } } end",
+        );
+        assert_eq!(
+            buttons,
+            input::action_bit(input::ACTION_BTN4)
+                | input::action_bit(input::ACTION_L1)
+                | input::action_bit(input::ACTION_L2)
+                | input::action_bit(input::ACTION_R1)
+                | input::action_bit(input::ACTION_R2)
+                | input::action_bit(input::ACTION_SELECT)
+        );
+        assert!(err.is_none(), "{err:?}");
+    }
+
+    #[test]
+    fn config_touch_buttons_missing_or_empty_means_no_overlay() {
+        let (missing, err) = touch_buttons_of("function _config() return {} end");
+        assert_eq!(missing, 0);
+        assert!(err.is_none());
+        let (empty, err) = touch_buttons_of("function _config() return { touch_buttons = {} } end");
+        assert_eq!(empty, 0);
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_touch_buttons_ignores_duplicates() {
+        let (buttons, err) = touch_buttons_of(
+            "function _config() return { touch_buttons = { input.BTN2, input.BTN2, input.UP } } end",
+        );
+        assert_eq!(
+            buttons,
+            input::action_bit(input::ACTION_BTN2) | input::action_bit(input::ACTION_UP)
+        );
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_touch_buttons_reports_and_skips_a_bad_entry() {
+        for bad in ["0", "14", "1.5", "'BTN1'", "input.MOUSE_LEFT + 100"] {
+            let (buttons, err) = touch_buttons_of(&format!(
+                "function _config() return {{ touch_buttons = {{ input.BTN1, {bad}, input.DOWN }} }} end"
+            ));
+            assert_eq!(
+                buttons,
+                input::action_bit(input::ACTION_BTN1) | input::action_bit(input::ACTION_DOWN),
+                "entry {bad}"
+            );
+            let msg = err.unwrap_or_else(|| panic!("entry {bad} should be reported"));
+            assert!(msg.contains("touch_buttons"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn config_touch_buttons_that_is_not_a_list_is_reported() {
+        let (buttons, err) =
+            touch_buttons_of("function _config() return { touch_buttons = input.BTN1 } end");
+        assert_eq!(buttons, 0);
+        assert!(err.expect("should be reported").contains("touch_buttons"));
+    }
+
+    #[test]
+    fn config_pause_on_focus_lost_bad_type_is_an_error() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() return { pause_on_focus_lost = "no" } end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(config.pause_on_focus_lost, "bad type keeps the default");
+        let msg = err.expect("bad type should be recorded");
+        assert!(msg.contains("pause_on_focus_lost"), "{msg}");
+    }
+
+    #[test]
+    fn missing_config_pixel_perfect_defaults_to_false() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(
+            !config.pixel_perfect,
+            "default should be pixel-perfect off (fill the window)"
+        );
+    }
+
+    /// Regression: `_config()` returning a table without `pixel_perfect`
+    /// must keep the default value. mlua coerces missing/nil to
+    /// `Ok(false)` for `bool` fields, so the read path has to use
+    /// `Option<bool>` to preserve "field absent → keep default".
+    #[test]
+    fn config_without_pixel_perfect_field_keeps_default() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() return { name = "Game" } end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert_eq!(
+            config.pixel_perfect,
+            Config::default().pixel_perfect,
+            "missing pixel_perfect field must not override the default"
+        );
+        assert_eq!(config.name.as_deref(), Some("Game"));
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn missing_config_returns_defaults() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(config.name.is_none());
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_with_no_name_field_leaves_name_unset() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load("function _config() return {} end").exec().unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(config.name.is_none());
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_runtime_error_is_recorded() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() error("bad config") end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let _ = read_config(&lua, &mut err);
+        let stored = err.expect("error should have been recorded");
+        assert!(stored.starts_with("_config: "), "got: {stored}");
+        assert!(stored.contains("bad config"), "got: {stored}");
+    }
+
+    #[test]
+    fn config_returning_non_table_is_recorded() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() return 42 end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let _ = read_config(&lua, &mut err);
+        assert!(err.is_some());
+    }
+
+    /// The session keeps the Lua VM it started with (it can't switch
+    /// mid-process), and says so when `_config()` now names another.
+    #[test]
+    fn a_changed_lua_vm_is_reported_and_applies_on_restart() {
+        let vfs = project(&[(
+            "main.lua",
+            "function _config() return { lua_vm = \"luajit\" } end\n",
+        )]);
+        let game = Game::build(&vfs, false, LuaVm::Lua55, headless_link).unwrap();
+        assert_eq!(game.config().lua_vm, LuaVm::Lua55);
+        assert_eq!(
+            lua_vm_change_notice(LuaVm::Lua55, LuaVm::Luajit).as_deref(),
+            Some(
+                "_config names lua_vm = \"luajit\" but this session runs as \"lua55\"; \
+                 restart to switch Lua VM"
+            )
+        );
+        assert_eq!(lua_vm_change_notice(LuaVm::Luajit, LuaVm::Luajit), None);
+    }
+
+    #[test]
+    fn a_script_error_while_building_is_the_last_error() {
+        let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);
+        let game = build(&vfs);
+        let err = game.last_error().expect("the _init error is recorded");
+        assert!(err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn a_clean_build_has_no_last_error() {
+        let vfs = project(&[("main.lua", "function _init() end")]);
+        assert_eq!(build(&vfs).last_error(), None);
+    }
+
+    /// Adding an image in dev mode: the session reloads the textures and
+    /// rescans, after which the game's image queries see the new image.
+    #[cfg(desktop)]
+    #[test]
+    fn an_image_added_after_the_build_is_seen_after_a_rescan() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            &dir.path().join("main.lua"),
+        ));
+        let game = build(&vfs);
+        let has: bool = game
+            .lua()
+            .load(r#"return gfx.has_img("hero")"#)
+            .eval()
+            .unwrap();
+        assert!(!has, "no images yet");
+
+        std::fs::create_dir(dir.path().join("images")).unwrap();
+        std::fs::write(dir.path().join("images/hero.png"), png(24, 16)).unwrap();
+        assert_eq!(game.rescan_images(), 1);
+
+        let (has, w, h): (bool, i32, i32) = game
+            .lua()
+            .load(r#"return gfx.has_img("hero"), gfx.img_size("hero")"#)
+            .eval()
+            .unwrap();
+        assert_eq!((has, w, h), (true, 24, 16));
+    }
+
+    /// A valid `w`x`h` PNG, all transparent.
+    #[cfg(desktop)]
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_image_data(&vec![0; (w * h * 4) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        out
+    }
+}

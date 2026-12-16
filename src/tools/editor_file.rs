@@ -691,6 +691,7 @@ mod tests {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        touch(&dir, "song", 1);
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(bpm(&files), 75.0);
         assert_eq!(files.run(Command::Undo), Outcome::Unchanged);
@@ -718,6 +719,7 @@ mod tests {
         files.run(Command::Begin);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        touch(&dir, "song", 1);
         assert_eq!(files.poll(1.0), Event::Nothing, "the drag goes on");
         assert_eq!(bpm(&files), 90.0);
         let outcome = files.run(Command::End);

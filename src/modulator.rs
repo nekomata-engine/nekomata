@@ -344,9 +344,8 @@ impl EnvSpec {
 pub const MOD_SLOTS: usize = 4;
 
 /// The part parameter a modulator moves. Integer reprs mirror the Lua
-/// constants. New destinations (filter cutoff and resonance, aux) join
-/// here, with a Lua constant, an amount range, and a reader of
-/// [`ModValues::offset`] where the part renders.
+/// constants. A new destination joins here, with a Lua constant, an amount
+/// range, and a reader of [`ModValues::offset`] where the part renders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModDest {
     /// The part's level: scaled by `1 - amount + amount * contour`, amount
@@ -361,6 +360,12 @@ pub enum ModDest {
     Timbre,
     /// As [`ModDest::Harmonics`].
     Morph,
+    /// A tone control: the filter's cutoff, as [`ModDest::Harmonics`].
+    Cutoff,
+    /// The filter's resonance, as [`ModDest::Harmonics`].
+    Resonance,
+    /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
+    Aux,
 }
 
 impl ModDest {
@@ -371,6 +376,9 @@ impl ModDest {
         ("HARMONICS", 2, ModDest::Harmonics),
         ("TIMBRE", 3, ModDest::Timbre),
         ("MORPH", 4, ModDest::Morph),
+        ("CUTOFF", 5, ModDest::Cutoff),
+        ("RESONANCE", 6, ModDest::Resonance),
+        ("AUX", 7, ModDest::Aux),
     ];
 
     /// How many destinations there are.
@@ -394,7 +402,12 @@ impl ModDest {
         match self {
             ModDest::Level => (0.0, 1.0),
             ModDest::Pitch => (-120.0, 120.0),
-            ModDest::Harmonics | ModDest::Timbre | ModDest::Morph => (-1.0, 1.0),
+            ModDest::Harmonics
+            | ModDest::Timbre
+            | ModDest::Morph
+            | ModDest::Cutoff
+            | ModDest::Resonance
+            | ModDest::Aux => (-1.0, 1.0),
         }
     }
 }

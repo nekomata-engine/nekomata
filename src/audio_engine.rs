@@ -19,7 +19,10 @@
 //! one note-on under one voice id (ADR 0021). Each part plays a waveform or
 //! a Plaits model (`crate::plaits`). A model renders through its part's
 //! renderer, whose work buffer is too big for the engine `static`:
-//! [`attach`] allocates them all once, before the mixer starts.
+//! [`attach`] allocates them all once, before the mixer starts. Each part
+//! then runs its model's output through its own tone (aux crossfade,
+//! low-pass gate, filter, amp), which is small and lives in the part,
+//! before the parts are summed.
 //!
 //! [`mix`] does no alloc, takes no locks, never panics: fixed ring + voice
 //! array + part renderers, f32 math, soft-clip. A post to a full ring is
@@ -34,7 +37,8 @@ use crate::modulator::{
 use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
-    Controls, DEFAULT_ACCENT, Model, ModelSettings, PartRenderer, dx7, hz_to_note,
+    Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
+    PartTone, ToneOffsets, ToneSettings, dx7, hz_to_note,
 };
 use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
 
@@ -110,6 +114,18 @@ pub struct PartOpts {
     pub morph: Option<f32>,
     /// The DX7 voice `synth.SIX_OP` plays, registered by the reader.
     pub dx7: Option<dx7::Dx7VoiceId>,
+    /// The part's filter type (`synth.LOWPASS`, ...); always a known
+    /// type's number (the reader rejects others).
+    pub filter: Option<i32>,
+    pub cutoff: Option<f32>,
+    pub resonance: Option<f32>,
+    pub amp: Option<f32>,
+    pub aux: Option<f32>,
+    /// Whether the part's low-pass gate is on, with its decay and colour
+    /// (`gate_color` in Lua, as the API spells it).
+    pub low_pass_gate: Option<bool>,
+    pub gate_decay: Option<f32>,
+    pub gate_colour: Option<f32>,
     /// Modulator slots set as a list (the `mods` key). They replace the
     /// envelope and slide the flat fields describe, so the reader refuses
     /// both at once.
@@ -140,8 +156,9 @@ impl PatchOpts {
     /// window, so an instrument means the same thing everywhere. `freq` and
     /// `volume` are the instrument's; a `parts` list holds one or two part
     /// tables, and without one the table itself is the only part. Missing
-    /// keys stay `None`; a value of the wrong type, a `model` that names no
-    /// model, or more than two parts is an error.
+    /// keys stay `None`; a value of the wrong type, a `model` or `filter`
+    /// that names no model or filter type, or more than two parts is an
+    /// error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
         match opts.get::<Option<mlua::Table>>("parts")? {
@@ -214,7 +231,23 @@ impl PartOpts {
             .map(|s| read_dx7(&s))
             .transpose()
             .map_err(mlua::Error::runtime)?;
+        let filter = opts.get::<Option<i32>>("filter")?;
+        if let Some(f) = filter
+            && FilterType::from_i32(f).is_none()
+        {
+            return Err(mlua::Error::runtime(format!(
+                "unknown synth filter {f}: use a filter constant such as synth.LOWPASS"
+            )));
+        }
         Ok(Self {
+            filter,
+            cutoff: opts.get::<Option<f32>>("cutoff")?,
+            resonance: opts.get::<Option<f32>>("resonance")?,
+            amp: opts.get::<Option<f32>>("amp")?,
+            aux: opts.get::<Option<f32>>("aux")?,
+            low_pass_gate: opts.get::<Option<bool>>("low_pass_gate")?,
+            gate_decay: opts.get::<Option<f32>>("gate_decay")?,
+            gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             dx7,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -240,8 +273,9 @@ impl PartOpts {
 
     /// Resolves one part of an instrument whose base pitch is `freq_hz`.
     /// Unspecified fields use engine defaults; shape defaults to 0 (AHD);
-    /// a model's controls default to 0.5; out-of-range values are clamped,
-    /// and a pin that isn't a positive pitch is no pin.
+    /// a model's controls default to 0.5; its tone defaults to open,
+    /// ungated, full level on the main output; out-of-range values are
+    /// clamped, and a pin that isn't a positive pitch is no pin.
     pub fn resolve(self, freq_hz: f32) -> Part {
         let (shape, env) = self.envelope();
         // A slide lasts the decay unless timed; a held level has none.
@@ -272,6 +306,17 @@ impl PartOpts {
                     morph: control(self.morph),
                     dx7: self.dx7.unwrap_or_default(),
                 }),
+            tone: ToneSettings {
+                filter: self.filter.and_then(FilterType::from_i32),
+                cutoff: unit(self.cutoff, 1.0),
+                resonance: unit(self.resonance, 0.0),
+                amp: unit(self.amp, 1.0),
+                aux: unit(self.aux, 0.0),
+                low_pass_gate: self.low_pass_gate.unwrap_or(false).then(|| GateSettings {
+                    decay: unit(self.gate_decay, 0.5),
+                    colour: unit(self.gate_colour, 0.5),
+                }),
+            },
             transpose: finite_or_zero(self.transpose),
             detune_cents: finite_or_zero(self.detune),
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
@@ -411,7 +456,13 @@ fn read_dx7(s: &str) -> Result<dx7::Dx7VoiceId, String> {
 /// A model control as a patch sets it: `0.5` when unset, clamped to
 /// `0.0..=1.0` (a NaN reads as unset).
 fn control(v: Option<f32>) -> f32 {
-    v.filter(|v| !v.is_nan()).unwrap_or(0.5).clamp(0.0, 1.0)
+    unit(v, 0.5)
+}
+
+/// A `0.0..=1.0` control: `default` when unset, else clamped (a NaN reads
+/// as unset).
+fn unit(v: Option<f32>, default: f32) -> f32 {
+    v.filter(|v| !v.is_nan()).unwrap_or(default).clamp(0.0, 1.0)
 }
 
 /// `v`, or `0` when unset or not finite.
@@ -462,6 +513,9 @@ pub struct Part {
     /// The Plaits model the part plays instead of `spec`'s waveform, if
     /// any. Pitch, modulators, glide and volume apply to it alike.
     pub model: Option<ModelSettings>,
+    /// The model's filter, amp, aux crossfade and low-pass gate; a
+    /// waveform part ignores it.
+    pub tone: ToneSettings,
     /// Semitones from the note.
     pub transpose: f32,
     /// Cents from the note, on top of `transpose`.
@@ -588,6 +642,9 @@ struct PartVoice {
     /// Whether the renderer still has to start `model`: set by a note-on,
     /// cleared by the part's first sample.
     model_pending: bool,
+    /// What the part does to its model's sound: filter, amp, aux
+    /// crossfade, low-pass gate.
+    tone: PartTone,
     /// The modulator slots; their level drives the part's gain and its
     /// lifetime, their pitch offset bends it.
     mods: Modulators,
@@ -612,6 +669,7 @@ impl PartVoice {
             osc: LoopOsc::silent(),
             model: None,
             model_pending: false,
+            tone: PartTone::silent(),
             mods: Modulators::silent(),
             offset_semitones: 0.0,
             pin_hz: None,
@@ -629,6 +687,7 @@ impl PartVoice {
             osc: LoopOsc::new(&p.spec),
             model: p.model,
             model_pending: p.model.is_some(),
+            tone: PartTone::start(p.tone),
             mods: Modulators::new(&p.mods),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
@@ -640,7 +699,8 @@ impl PartVoice {
 
     /// Renders the part's next sample, scaled by its level, at the voice's
     /// note `freq_hz` bent by `glide_semis`, and advances it. A model part
-    /// plays through `renderer` (silent without one). Silent while waiting
+    /// plays through `renderer` (silent without one), then through its own
+    /// tone, moved by its own modulators. Silent while waiting
     /// out its delay; clears `active` once its modulators finish.
     fn next_sample(
         &mut self,
@@ -682,15 +742,20 @@ impl PartVoice {
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
                 let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
-                renderer
-                    .next_sample(gate, || Controls {
-                        note: hz_to_note(base_hz) + semis,
-                        harmonics: moved(m.harmonics, ModDest::Harmonics),
-                        timbre: moved(m.timbre, ModDest::Timbre),
-                        morph: moved(m.morph, ModDest::Morph),
-                        accent: DEFAULT_ACCENT,
-                    })
-                    .0
+                let (out, aux) = renderer.next_sample(gate, || Controls {
+                    note: hz_to_note(base_hz) + semis,
+                    harmonics: moved(m.harmonics, ModDest::Harmonics),
+                    timbre: moved(m.timbre, ModDest::Timbre),
+                    morph: moved(m.morph, ModDest::Morph),
+                    accent: DEFAULT_ACCENT,
+                });
+                let offsets = ToneOffsets {
+                    cutoff: mods.offset(ModDest::Cutoff),
+                    resonance: mods.offset(ModDest::Resonance),
+                    aux: mods.offset(ModDest::Aux),
+                };
+                self.tone
+                    .next_sample(out, aux, offsets, || hz_to_note(base_hz) + semis)
             }
             (Some(_), None) => 0.0,
         };
@@ -1492,6 +1557,7 @@ mod tests {
             mods: level(ModShape::Ahd, EnvSpec::default_ahd()),
             slide_ms: 0.0,
             model: None,
+            tone: ToneSettings::default(),
             transpose: 0.0,
             detune_cents: 0.0,
             pin_hz: None,
@@ -2664,16 +2730,17 @@ mod tests {
     fn a_note_on_carrying_two_parts_stays_a_fixed_size_copy_value() {
         fn is_copy<T: Copy>() {}
         is_copy::<Event>();
-        // The ring holds RING_CAP of them, so a note-on growing large grows
-        // the engine with it. Each part carries four modulator slots (about
-        // 128 bytes) and its placement, about 180 bytes a part.
+        // The ring holds RING_CAP (256) of them, so a note-on growing large
+        // grows the engine with it. Each part carries four modulator slots
+        // (about 128 bytes), its placement and its tone (about 30), about
+        // 210 bytes a part: 472 bytes an event, a ring of about 118 KB.
         assert!(
-            size_of::<Event>() <= 448,
+            size_of::<Event>() <= 512,
             "Event is {} bytes",
             size_of::<Event>()
         );
         assert!(
-            size_of::<EventRing>() <= 112 * 1024,
+            size_of::<EventRing>() <= 128 * 1024,
             "the event ring is {} KB",
             size_of::<EventRing>() / 1024
         );
@@ -2683,12 +2750,24 @@ mod tests {
     fn mixing_two_part_model_instruments_neither_allocates_nor_frees() {
         let e = fresh();
         let mut buf = vec![0.0f32; 4096 * 2];
-        // Two model parts each: the second a fifth up, 20 ms late.
+        // Two model parts each: the second a fifth up, 20 ms late. Every
+        // part runs its whole tone (filter, aux, gate, amp), each its own.
         let two_parts = |id: u32| {
             let mut p = va(id, 110.0 * id as f32);
+            first(&mut p).tone = ToneSettings {
+                filter: Some(FilterType::BandPass),
+                aux: 0.5,
+                amp: 0.5,
+                ..gate(0.5, 0.5)
+            };
             p.parts[1] = Some(Part {
                 transpose: 7.0,
                 delay_ms: 20.0,
+                tone: ToneSettings {
+                    filter: Some(FilterType::LowPass),
+                    resonance: 0.8,
+                    ..gate(0.3, 0.1)
+                },
                 ..p.parts[0].unwrap()
             });
             p
@@ -2715,6 +2794,399 @@ mod tests {
             "the mixer touched the heap"
         );
         assert!(buf.iter().any(|s| *s != 0.0), "the voices sounded");
+    }
+
+    /// The tone of the first part a Lua options table resolves to.
+    fn tone_of(src: &str) -> mlua::Result<ToneSettings> {
+        let lua = mlua::Lua::new();
+        let tbl: mlua::Table = lua.load(src).eval()?;
+        let mut p = PatchOpts::from_lua_table(&tbl)?.resolve(1, Bus::Sfx);
+        Ok(first(&mut p).tone)
+    }
+
+    #[test]
+    fn patch_opts_reads_a_parts_tone_controls() {
+        let tone = tone_of(
+            "return { model = 0, filter = 1, cutoff = 0.3, resonance = 0.6, amp = 0.5,
+               aux = 0.25, low_pass_gate = true, gate_decay = 0.7, gate_color = 0.2 }",
+        )
+        .unwrap();
+        assert_eq!(
+            tone,
+            ToneSettings {
+                filter: Some(FilterType::HighPass),
+                cutoff: 0.3,
+                resonance: 0.6,
+                amp: 0.5,
+                aux: 0.25,
+                low_pass_gate: Some(GateSettings {
+                    decay: 0.7,
+                    colour: 0.2,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn patch_opts_reads_each_parts_own_tone_from_a_parts_list() {
+        let p = instrument(
+            1,
+            "return { parts = {
+               { model = 0, filter = 0, cutoff = 0.2, amp = 0.5 },
+               { model = 0, filter = 3, resonance = 0.9, low_pass_gate = true } } }",
+        );
+        let [a, b] = p.parts.map(|p| p.unwrap().tone);
+        assert_eq!(
+            (a.filter, a.cutoff, a.amp, a.low_pass_gate),
+            (Some(FilterType::LowPass), 0.2, 0.5, None)
+        );
+        assert_eq!(
+            (b.filter, b.cutoff, b.resonance, b.amp),
+            (Some(FilterType::Notch), 1.0, 0.9, 1.0)
+        );
+        assert!(b.low_pass_gate.is_some(), "only the second part is gated");
+    }
+
+    #[test]
+    fn a_parts_tone_controls_default_to_an_open_ungated_main_output() {
+        let tone = tone_of("return { model = 0 }").unwrap();
+        assert_eq!(tone, ToneSettings::default());
+        assert_eq!(
+            (tone.filter, tone.amp, tone.aux, tone.low_pass_gate),
+            (None, 1.0, 0.0, None)
+        );
+        let gate = tone_of("return { low_pass_gate = true }")
+            .unwrap()
+            .low_pass_gate;
+        assert_eq!(
+            gate,
+            Some(GateSettings {
+                decay: 0.5,
+                colour: 0.5,
+            }),
+            "a gate's decay and colour default to the middle"
+        );
+        let off = tone_of("return { low_pass_gate = false, gate_decay = 0.2 }").unwrap();
+        assert_eq!(off.low_pass_gate, None);
+    }
+
+    #[test]
+    fn a_parts_tone_controls_clamp_to_their_range() {
+        let tone = tone_of(
+            "return { cutoff = 2, resonance = -1, amp = 3, aux = -0.5,
+               low_pass_gate = true, gate_decay = 9, gate_color = -9 }",
+        )
+        .unwrap();
+        assert_eq!(
+            (tone.cutoff, tone.resonance, tone.amp, tone.aux),
+            (1.0, 0.0, 1.0, 0.0)
+        );
+        assert_eq!(
+            tone.low_pass_gate,
+            Some(GateSettings {
+                decay: 1.0,
+                colour: 0.0,
+            })
+        );
+    }
+
+    #[test]
+    fn patch_opts_rejects_an_unknown_filter_type() {
+        let err = tone_of("return { filter = 9 }").unwrap_err().to_string();
+        assert!(err.contains("unknown synth filter 9"), "{err}");
+        let err = tone_of("return { parts = { { model = 0 }, { filter = -1 } } }")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown synth filter -1"), "{err}");
+    }
+
+    /// The power of `mono` at `hz` (Goertzel), to read one harmonic.
+    fn power_at(mono: &[f32], hz: f32) -> f32 {
+        let w = std::f32::consts::TAU * hz / SAMPLE_RATE as f32;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for &x in mono {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (mono.len() as f32).powi(2)
+    }
+
+    /// A held VA part at 220 Hz with `tone`, played quietly so the mixer's
+    /// soft clip stays out of the measurement; its 200 ms after the attack.
+    fn render_tone(tone: ToneSettings) -> Vec<f32> {
+        render_part(tone, 300)[frames(100)..].to_vec()
+    }
+
+    /// A quiet, held VA part at 220 Hz with `tone`.
+    fn toned_va(id: u32, tone: ToneSettings) -> Patch {
+        let mut p = va(id, 220.0);
+        p.volume = 0.1;
+        let part = first(&mut p);
+        part.model.as_mut().unwrap().timbre = 0.5;
+        part.tone = tone;
+        p
+    }
+
+    /// The first `ms` of a held VA part at 220 Hz with `tone`, played
+    /// quietly.
+    fn render_part(tone: ToneSettings, ms: usize) -> Vec<f32> {
+        let e = fresh();
+        e.post(Event::NoteOn(toned_va(1, tone)));
+        render_ms(&e, ms)
+    }
+
+    /// Power at the 9th harmonic over the fundamental: brightness.
+    fn brightness(mono: &[f32]) -> f32 {
+        power_at(mono, 9.0 * 220.0) / power_at(mono, 220.0)
+    }
+
+    #[test]
+    fn a_parts_low_pass_filter_cuts_its_upper_harmonics() {
+        let open = brightness(&render_tone(ToneSettings::default()));
+        let low = brightness(&render_tone(ToneSettings {
+            filter: Some(FilterType::LowPass),
+            cutoff: 0.4,
+            ..ToneSettings::default()
+        }));
+        assert!(low < open / 30.0, "filtered {low}, unfiltered {open}");
+    }
+
+    /// The cutoff that centres the filter on `hz` (16 Hz at 0, an octave
+    /// per tenth).
+    fn cutoff_at(hz: f32) -> f32 {
+        (hz / 16.0).log2() / 10.0
+    }
+
+    #[test]
+    fn each_filter_type_shapes_a_parts_spectrum_its_own_way() {
+        let tone = |filter, cutoff| {
+            render_tone(ToneSettings {
+                filter: Some(filter),
+                cutoff,
+                resonance: 0.5,
+                ..ToneSettings::default()
+            })
+        };
+        let open = render_tone(ToneSettings::default());
+        let (h1, h5, h9) = (220.0, 5.0 * 220.0, 9.0 * 220.0);
+        let ratio = |m: &[f32], a: f32, b: f32| power_at(m, a) / power_at(m, b);
+
+        let high = tone(FilterType::HighPass, cutoff_at(1000.0));
+        assert!(
+            brightness(&high) > brightness(&open) * 30.0,
+            "high-pass keeps the top, drops the fundamental"
+        );
+        let band = tone(FilterType::BandPass, cutoff_at(h5));
+        assert!(
+            ratio(&band, h5, h1) > ratio(&open, h5, h1) * 10.0
+                && ratio(&band, h5, h9) > ratio(&open, h5, h9) * 10.0,
+            "band-pass keeps the harmonic at its cutoff over both sides"
+        );
+        let notch = tone(FilterType::Notch, cutoff_at(h5));
+        assert!(
+            ratio(&notch, h5, h1) < ratio(&open, h5, h1) / 10.0
+                && ratio(&notch, h5, h9) < ratio(&open, h5, h9) / 10.0,
+            "notch drops the harmonic at its cutoff and keeps both sides"
+        );
+    }
+
+    #[test]
+    fn two_parts_each_play_through_their_own_filter_before_they_sum() {
+        // A low-passed part and a high-passed one an octave up, as one
+        // instrument.
+        let low = ToneSettings {
+            filter: Some(FilterType::LowPass),
+            cutoff: 0.4,
+            ..ToneSettings::default()
+        };
+        let high = ToneSettings {
+            filter: Some(FilterType::HighPass),
+            cutoff: cutoff_at(3000.0),
+            ..ToneSettings::default()
+        };
+        let both = fresh();
+        let mut p = toned_va(1, low);
+        p.parts[1] = Some(Part {
+            transpose: 12.0,
+            tone: high,
+            ..p.parts[0].unwrap()
+        });
+        both.post(Event::NoteOn(p));
+        let mono = render_ms(&both, 300);
+
+        // The same two parts as two one-part voices: each filter reached
+        // only its own part.
+        let apart = fresh();
+        apart.post(Event::NoteOn(toned_va(1, low)));
+        let mut up = toned_va(2, high);
+        first(&mut up).transpose = 12.0;
+        apart.post(Event::NoteOn(up));
+        let want = render_ms(&apart, 300);
+        assert!(
+            mono.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6),
+            "the two parts sound as two separately filtered voices would"
+        );
+
+        // The low part keeps its fundamental and loses its top; the high
+        // one, an octave up, the other way round.
+        let tail = &mono[frames(100)..];
+        let (low_alone, high_alone) = (
+            render_tone(low),
+            render_ms(
+                &{
+                    let e = fresh();
+                    let mut up = toned_va(1, high);
+                    first(&mut up).transpose = 12.0;
+                    e.post(Event::NoteOn(up));
+                    e
+                },
+                300,
+            )[frames(100)..]
+                .to_vec(),
+        );
+        assert!(
+            power_at(&low_alone, 220.0) > power_at(&high_alone, 440.0) * 10.0,
+            "the low-pass part carries the fundamental"
+        );
+        assert!(
+            power_at(&high_alone, 9.0 * 440.0) > power_at(&low_alone, 9.0 * 440.0) * 100.0,
+            "the high-pass part carries the top"
+        );
+        assert!(
+            power_at(tail, 220.0) > 0.5 * power_at(&low_alone, 220.0)
+                && power_at(tail, 9.0 * 440.0) > 0.5 * power_at(&high_alone, 9.0 * 440.0),
+            "the instrument has both"
+        );
+    }
+
+    fn rms(mono: &[f32]) -> f32 {
+        (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_parts_amp_level_scales_it() {
+        let full = rms(&render_tone(ToneSettings::default()));
+        let quarter = rms(&render_tone(ToneSettings {
+            amp: 0.25,
+            ..ToneSettings::default()
+        }));
+        assert!(full > 0.01, "sounds: {full}");
+        assert!(
+            (quarter / full - 0.25).abs() < 0.01,
+            "amp 0.25 plays at {} of full",
+            quarter / full
+        );
+    }
+
+    #[test]
+    fn a_parts_aux_control_crossfades_from_main_to_aux_output() {
+        let aux = |aux| {
+            render_tone(ToneSettings {
+                aux,
+                ..ToneSettings::default()
+            })
+        };
+        let (main, half, variant) = (aux(0.0), aux(0.5), aux(1.0));
+        assert_eq!(main, render_tone(ToneSettings::default()), "0 by default");
+        let diff = main.iter().zip(&variant).map(|(a, b)| (a - b).abs());
+        assert!(
+            diff.fold(0.0f32, f32::max) > 0.05,
+            "the aux output is another sound"
+        );
+        // Mid-way is half of each (to within the mixer's soft clip).
+        for ((m, h), v) in main.iter().zip(&half).zip(&variant) {
+            assert!((h - (m + v) / 2.0).abs() < 1e-3, "{h} vs {m} and {v}");
+        }
+    }
+
+    /// RMS level of `mono` between `a` and `b` ms.
+    fn rms_between(mono: &[f32], a: usize, b: usize) -> f32 {
+        rms(&mono[frames(a)..frames(b)])
+    }
+
+    fn gate(decay: f32, colour: f32) -> ToneSettings {
+        ToneSettings {
+            low_pass_gate: Some(GateSettings { decay, colour }),
+            ..ToneSettings::default()
+        }
+    }
+
+    #[test]
+    fn without_the_low_pass_gate_a_held_parts_level_comes_from_its_envelope() {
+        // The held envelope sustains at full: so does the part.
+        let m = render_part(ToneSettings::default(), 1000);
+        let (early, late) = (rms_between(&m, 100, 200), rms_between(&m, 900, 1000));
+        assert!(
+            (late / early - 1.0).abs() < 0.1,
+            "level {early} early, {late} late"
+        );
+    }
+
+    #[test]
+    fn the_low_pass_gate_closes_a_parts_level_and_filter_after_each_note_on() {
+        let m = render_part(gate(0.5, 0.0), 1000);
+        let (early, late) = (rms_between(&m, 5, 50), rms_between(&m, 600, 700));
+        assert!(early > 0.01, "sounds at the note-on: {early}");
+        assert!(late < early / 10.0, "level {early} early, {late} late");
+        let (bright, dull) = (
+            brightness(&m[frames(5)..frames(50)]),
+            brightness(&m[frames(200)..frames(300)]),
+        );
+        assert!(
+            dull < bright / 10.0,
+            "brightness {bright} early, {dull} later"
+        );
+    }
+
+    #[test]
+    fn a_closed_low_pass_gate_renders_no_subnormal_samples() {
+        let tone = ToneSettings {
+            filter: Some(FilterType::LowPass),
+            resonance: 1.0,
+            ..gate(0.2, 0.0)
+        };
+        let m = render_part(tone, 3000);
+        assert!(
+            m.iter().all(|s| *s == 0.0 || s.is_normal()),
+            "a subnormal sample after the gate closed"
+        );
+    }
+
+    #[test]
+    fn a_longer_low_pass_gate_decay_rings_longer() {
+        let short = rms_between(&render_part(gate(0.3, 0.0), 500), 300, 400);
+        let long = rms_between(&render_part(gate(0.7, 0.0), 500), 300, 400);
+        assert!(long > short * 3.0, "decay 0.7 at {long}, 0.3 at {short}");
+    }
+
+    #[test]
+    fn the_low_pass_gate_colour_lets_more_of_the_top_through() {
+        let dark = render_part(gate(0.5, 0.0), 400);
+        let light = render_part(gate(0.5, 1.0), 400);
+        let tail = |m: &[f32]| brightness(&m[frames(200)..frames(300)]);
+        assert!(
+            tail(&light) > tail(&dark) * 10.0,
+            "colour 1 {}, colour 0 {}",
+            tail(&light),
+            tail(&dark)
+        );
+    }
+
+    #[test]
+    fn resonance_rings_a_parts_filter_at_its_cutoff() {
+        let h5 = 5.0 * 220.0;
+        let at = |resonance| {
+            let m = render_tone(ToneSettings {
+                filter: Some(FilterType::LowPass),
+                cutoff: cutoff_at(h5),
+                resonance,
+                ..ToneSettings::default()
+            });
+            power_at(&m, h5) / power_at(&m, 220.0)
+        };
+        assert!(at(1.0) > at(0.0) * 100.0, "{} vs {}", at(1.0), at(0.0));
     }
 
     /// The note-on a `synth.sfx` table (Lua source) resolves to, on the
@@ -3434,6 +3906,78 @@ mod tests {
                 .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(diff > 0.05, "{dest:?} at amount 0.8 changed it by {diff}");
         }
+    }
+
+    #[test]
+    fn an_envelope_aimed_at_a_tone_control_moves_it_by_its_amount() {
+        // Held at full for the whole render, an envelope moves the control
+        // as if it were set there; at amount 0 it leaves it alone.
+        let render = |tone: ToneSettings, mods: &[ModSpec]| {
+            let e = fresh();
+            e.post(Event::NoteOn(with_mods(toned_va(1, tone), mods)));
+            render_ms(&e, 200)[frames(20)..].to_vec()
+        };
+        let low = |cutoff, resonance| ToneSettings {
+            filter: Some(FilterType::LowPass),
+            cutoff,
+            resonance,
+            ..ToneSettings::default()
+        };
+        let main = ToneSettings::default();
+        let aux = ToneSettings { aux: 0.75, ..main };
+        for (dest, from, amount, to) in [
+            (ModDest::Cutoff, low(0.3, 0.0), 0.4, low(0.7, 0.0)),
+            (ModDest::Cutoff, low(0.7, 0.0), -0.4, low(0.3, 0.0)),
+            (ModDest::Resonance, low(0.6, 0.2), 0.6, low(0.6, 0.8)),
+            (ModDest::Aux, main, 0.75, aux),
+        ] {
+            let none = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, 0.0);
+            assert_eq!(render(from, &[none]), render(from, &[]), "{dest:?} at 0");
+            let lift = ModSpec::envelope(ModShape::Ahd, step(500.0), dest, amount);
+            let (moved, want) = (render(from, &[lift]), render(to, &[]));
+            let off = moved
+                .iter()
+                .zip(&want)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(
+                off < 1e-4,
+                "{dest:?} by {amount}: {off} from the set control"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tone_modulator_moves_only_its_own_parts_tone() {
+        // Two identical low-passed parts; a cutoff envelope on the first
+        // opens its filter and leaves the second's alone.
+        let low = ToneSettings {
+            filter: Some(FilterType::LowPass),
+            cutoff: 0.3,
+            ..ToneSettings::default()
+        };
+        let lift = ModSpec::envelope(ModShape::Ahd, step(500.0), ModDest::Cutoff, 0.4);
+        let e = fresh();
+        let mut p = with_mods(toned_va(1, low), &[lift]);
+        p.parts[1] = Some(Part {
+            tone: low,
+            mods: toned_va(1, low).parts[0].unwrap().mods,
+            ..p.parts[0].unwrap()
+        });
+        e.post(Event::NoteOn(p));
+        let mono = render_ms(&e, 200)[frames(20)..].to_vec();
+
+        let want = fresh();
+        want.post(Event::NoteOn(toned_va(
+            1,
+            ToneSettings { cutoff: 0.7, ..low },
+        )));
+        want.post(Event::NoteOn(toned_va(2, low)));
+        let want = render_ms(&want, 200)[frames(20)..].to_vec();
+        let off = mono
+            .iter()
+            .zip(&want)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(off < 1e-4, "{off} from one part opened, one not");
     }
 
     #[test]

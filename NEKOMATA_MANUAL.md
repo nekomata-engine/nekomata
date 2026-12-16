@@ -304,9 +304,10 @@ synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
 -- opts: freq, volume, and one part's fields or parts = { part, part }
--- part: wave, model, harmonics, timbre, morph, dx7, param, shape, attack, hold,
---       decay, sustain, release, slide, slide_ms, transpose, detune, pin,
---       delay (all optional)
+-- part: wave, model, harmonics, timbre, morph, dx7, filter, cutoff,
+--       resonance, amp, aux, low_pass_gate, gate_decay, gate_color, param,
+--       shape, attack, hold, decay, sustain, release, slide, slide_ms,
+--       transpose, detune, pin, delay (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
 synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
@@ -316,6 +317,7 @@ synth.BASS_DRUM, synth.SNARE, synth.HI_HAT                       -- model
 synth.SIX_OP                                                     -- model
 synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
 synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
+synth.LOWPASS, synth.HIGHPASS, synth.BANDPASS, synth.NOTCH       -- filter
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1347,6 +1349,9 @@ right slider controls it. All `opts` fields are optional:
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
   each (default `0.5`). Ignored without a `model`.
 - `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](#models)).
+- `filter`, `cutoff`, `resonance`, `amp`, `aux`, `low_pass_gate`,
+  `gate_decay`, `gate_color`: the model's tone (see [Tone](#tone) below).
+  Ignored without a `model`.
 - `freq` (number): frequency in Hz (default `440`).
 - `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
 - `param` (number): `0..1` per-waveform shape control (default `0.5`). Pulse
@@ -1445,12 +1450,15 @@ Each entry's fields are optional:
 
 - `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
-  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`.
+  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
+  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`.
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
-  semitones (`+` up, `-` down). For the model controls, `-1..1`, added to the
-  control and kept within `0..1`.
+  semitones (`+` up, `-` down). For the model and tone controls, `-1..1`,
+  added to the control and kept within `0..1`. The filter follows its
+  modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
+  every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
   the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
 
@@ -1631,6 +1639,54 @@ tail off on purpose.
   brightens it. `morph` opens it, from a closed tick at `0` to a long open
   hat. The aux output is a harsher hat of ring-modulated oscillators, cut
   short once it falls to half level.
+#### Tone
+
+A model's sound then passes through its tone controls, in this order: the aux
+crossfade, the low-pass gate, the filter, the amp. Every control is `0..1`.
+Each part of an instrument has its own tone, set among its part fields, and
+runs it on its own sound before the parts are summed: two parts can carry two
+different filters.
+
+- `aux`: every model has a second, **aux output** with a variant of its sound.
+  `aux` crossfades from the main output (`0`, the default) to the aux one
+  (`1`).
+- `low_pass_gate` (boolean): `true` turns on the **low-pass gate**, ported
+  from Plaits: each note-on strikes it, and it closes a low-pass filter and the
+  level together, like a plucked string. `gate_decay` sets how long it takes to
+  close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
+  much of the top it lets through as it closes (dark at `0`, bright at `1`;
+  default `0.5`). Off (the default), the level comes only from the envelope
+  (or the `LEVEL` modulators). On, the gate shapes the level on top of it, so
+  pair it with a `synth.ADSR` envelope (or a long `decay`) to hear the whole
+  pluck.
+- `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
+  cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
+  `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
+  number is an error.
+- `cutoff`: where the filter acts, from 16 Hz at `0` to 16 kHz at `1` (the
+  default), an octave per `0.1`.
+- `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
+  default). It narrows the band of `BANDPASS` and `NOTCH`.
+- `amp`: the part's level (default `1`), to balance two parts, or the part
+  against other sounds.
+
+[Modulators](#modulators) can sweep `cutoff`, `resonance` and `aux` (`dest =
+synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`); a `LEVEL` modulator moves the
+level `amp` sets. A part's modulators move only its own tone.
+
+```lua
+-- A plucked, darkened bass.
+synth.sfx({ model = synth.VA, freq = 110, shape = synth.ADSR,
+            low_pass_gate = true, gate_decay = 0.4, gate_color = 0.2,
+            filter = synth.LOWPASS, cutoff = 0.6, resonance = 0.3 })
+
+-- Two parts, two filters: a dark body and a thin, ringing top an octave up.
+synth.sfx({ freq = 220, parts = {
+  { model = synth.VA, filter = synth.LOWPASS, cutoff = 0.5 },
+  { model = synth.VA, transpose = 12, filter = synth.HIGHPASS, cutoff = 0.8,
+    resonance = 0.6, amp = 0.4 },
+} })
+```
 
 ### `pattern`
 

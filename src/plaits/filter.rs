@@ -1,11 +1,10 @@
-//! stmlib's filters the models use: the state-variable filters, a
-//! one-pole, a DC blocker, a limiter, and the tangent approximations that
-//! tune them.
-//! Each filters one sample at a time; a model loops over its block.
+//! stmlib's filters the models and a part's tone use: the state-variable
+//! filters, the Chamberlin one, a one-pole, a DC blocker, a limiter, and
+//! the tangent approximations that tune them.
 //!
 //! The filters keep the C++ operation order so the port matches Plaits'
-//! recordings. [`Svf`], [`NaiveSvf`] and [`OnePole`] flush their state to zero
-//! once it is too small to hear; a model calls
+//! recordings. [`Svf`], [`NaiveSvf`] and [`OnePole`] flush their state to
+//! zero once it is too small to hear; a model calls
 //! [`DcBlocker::flush_denormals`] once per block, so a decaying state never
 //! sinks into the slow subnormal range.
 //!
@@ -58,7 +57,7 @@ const ACCURATE: [f32; 5] = [
 /// `tan(pi * f)`, approximated: a filter coefficient for cutoff `f` in
 /// cycles per sample.
 #[inline]
-pub(super) fn tan(approximation: Approximation, f: f32) -> f32 {
+pub(super) const fn tan(approximation: Approximation, f: f32) -> f32 {
     match approximation {
         Approximation::Dirty => f * (PI_F + DIRTY_A * f * f),
         Approximation::Fast => {
@@ -93,8 +92,8 @@ pub(super) struct Svf {
 }
 
 impl Svf {
-    /// A filter at rest (`Init`).
-    pub(super) fn new() -> Self {
+    /// A filter at rest (`Svf::Init`).
+    pub(super) const fn new() -> Self {
         let mut svf = Self {
             g: 0.0,
             r: 0.0,
@@ -108,13 +107,20 @@ impl Svf {
 
     /// Sets the cutoff `f` (cycles per sample) and the resonance `q`.
     #[inline]
-    pub(super) fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
+    pub(super) const fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
         self.g = tan(approximation, f);
         self.r = 1.0 / resonance;
         self.h = 1.0 / (1.0 + self.r * self.g + self.g * self.g);
     }
 
-    /// Filters one sample.
+    /// The `r` the resonance set (`1 / q`), for a notch: `in - r * bp`.
+    #[inline]
+    pub(super) fn r(&self) -> f32 {
+        self.r
+    }
+
+    /// Filters one sample. The state is flushed to zero once it decays
+    /// below hearing, so a silent tail never goes subnormal.
     #[inline]
     pub(super) fn process(&mut self, input: f32) -> SvfOutputs {
         let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;

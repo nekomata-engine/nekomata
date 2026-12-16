@@ -427,6 +427,10 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value) in crate::plaits::Model::LUA_CONSTS {
         synth.set(*name, *value)?;
     }
+    // A part's filter types; they match crate::plaits::FilterType::from_i32.
+    for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
+        synth.set(*name, *value)?;
+    }
     lua.globals().set("synth", synth)?;
 
     let pattern = lua.create_table()?;
@@ -2750,6 +2754,13 @@ mod tests {
             })
         };
         for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
             assert_eq!(
                 declared(name),
                 Some(*value),

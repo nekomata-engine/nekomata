@@ -5,7 +5,7 @@ Date: 2026-12-16
 ## Status
 
 Proposed. Would supersede the one-voice **patch** of ADR 0005 and turn ADR
-0014's patch files into instrument files. Open questions at the end.
+0014's patch files into instrument files.
 
 ## Context
 
@@ -53,7 +53,7 @@ own placement, filter, amp and modulators.**
 - **Files and migration.** A patch file becomes an **instrument file**,
   still linked from pattern files by `require` (ADR 0014 stands). A script
   rewrites old patch files, mapping each waveform to the nearest model.
-- **The full model set.** All 24 models, the 2023 additions included:
+- **The full model set.** Every Plaits model, the 2023 additions included:
   chiptune suits a pixel-art engine, and the extra pitched models widen
   what one part can do.
 - **Licence.** The Plaits and stmlib code is MIT, compatible with ADR
@@ -79,6 +79,12 @@ own placement, filter, amp and modulators.**
   MIT notice. An instrument file instead carries one DX7 voice, imported
   from a `.syx` file the game author provides; nekomata ships a few
   voices of its own as defaults.
+- **One 6-op FM model, with velocity on harmonics.** Plaits' three 6-op FM
+  slots differ only in their bank, so they become one model: 22 models in
+  all. Its `harmonics` control, no longer picking a patch, sets the DX7
+  voice's velocity, which the voice's own velocity sensitivity turns into
+  operator levels. It is the only way to play a DX7 voice softer: a step
+  volume scales loudness, not velocity.
 - **Denormals in the code, 16 voices of two parts.** The port flushes
   tiny values to zero in its own feedback loops and decay tails, so the
   web build, which has no flush-to-zero mode, stays fast; the audio
@@ -123,9 +129,3 @@ expensive (2-op FM) about 22%. Without flush-to-zero the decaying models
 (string, modal, drums, particle, chord) run 3–7× slower, and 32 string
 parts need more than the whole core. Wasm has no flush-to-zero mode.
 Each part needs about 27 KB of state and work buffer.
-
-## Open questions
-
-- **6-op FM controls.** With one DX7 voice per instrument, Plaits' three
-  6-op FM bank slots play the same thing, and `harmonics` no longer picks
-  a patch.

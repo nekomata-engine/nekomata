@@ -1,5 +1,5 @@
 //! The instrument document: one instrument file's contents as the patch
-//! editor sees them. No drawing: [`load`] turns file text into a document
+//! editor sees them. No drawing: [`load_in`] turns file text into a document
 //! (or the reason the file opens read-only) and [`save`] turns a document
 //! back into file text. The Patches tab only translates input into
 //! document changes and draws the document.
@@ -839,6 +839,7 @@ fn mod_key(key: &str) -> Option<Kind> {
 /// Reads an instrument file's text into a document, or the reason it
 /// opens read-only. A file that links word files can't be read this way:
 /// see [`load_in`].
+#[cfg(test)]
 pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
     load_in(text, None)
 }

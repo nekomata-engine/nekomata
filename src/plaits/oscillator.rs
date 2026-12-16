@@ -425,10 +425,15 @@ pub(super) enum OscillatorShape {
     ImpulseTrain,
     /// A triangle whose rising part takes `pw` of the cycle.
     Slope,
+    /// A pulse, high for the `pw` end of the cycle.
+    Square,
+    /// A rising ramp.
+    Saw,
 }
 
 /// A single band-limited waveform with a pulse width, without external FM.
 /// Plaits' `Oscillator`.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Oscillator {
     phase: f32,
     next_sample: f32,
@@ -513,6 +518,33 @@ impl Oscillator {
                     } else {
                         1.0 - (self.phase - pw) * slope_down
                     };
+                    *o = 2.0 * this_sample - 1.0;
+                }
+                OscillatorShape::Square => {
+                    if self.high ^ (self.phase >= pw) {
+                        let t = (self.phase - pw) / frequency;
+                        this_sample += this_blep_sample(t);
+                        next_sample += next_blep_sample(t);
+                        self.high = self.phase >= pw;
+                    }
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        this_sample -= this_blep_sample(t);
+                        next_sample -= next_blep_sample(t);
+                        self.high = false;
+                    }
+                    next_sample += if self.phase < pw { 0.0 } else { 1.0 };
+                    *o = 2.0 * this_sample - 1.0;
+                }
+                OscillatorShape::Saw => {
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        this_sample -= this_blep_sample(t);
+                        next_sample -= next_blep_sample(t);
+                    }
+                    next_sample += self.phase;
                     *o = 2.0 * this_sample - 1.0;
                 }
             }

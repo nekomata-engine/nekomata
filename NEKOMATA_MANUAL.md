@@ -311,6 +311,9 @@ synth.set_volume(id, vol)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
 synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
+synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE                -- model
+synth.STRING, synth.MODAL                                        -- model
+synth.BASS_DRUM, synth.SNARE, synth.HI_HAT                       -- model
 synth.SIX_OP                                                     -- model
 synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
 synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
@@ -1356,7 +1359,9 @@ right slider controls it. All `opts` fields are optional:
   noise.
 - `shape` (integer): envelope constant, one of `synth.AHD` (default),
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
-  one-shots); `ADSR` sustains until `synth.stop(id)`.
+  one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
+  own decay, or a part behind the low-pass gate, given no envelope, plays at
+  full level instead (see [Models](#models) and [Tone](#tone)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1585,8 +1590,8 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   struck: a voice designed to respond to velocity gets louder and brighter
   toward `1`, one that isn't sounds the same at any setting. `timbre` brightens
   the voice above `0.5` and darkens it below; `morph` lengthens its envelopes
-  below `0.5` and shortens them above. The voice shapes its own decay, so a
-  long `decay` (or `shape = synth.ADSR`) lets it ring as designed.
+  below `0.5` and shortens them above. The voice shapes its own decay, so
+  left without an envelope it plays as designed (see the struck models below).
 
 `dx7` (string) picks the voice `synth.SIX_OP` plays. nekomata ships four of its
 own: `"e_piano"` (the default), `"bell"`, `"bass"` and `"brass"`. To play a
@@ -1604,10 +1609,65 @@ are the voice. A file that isn't a DX7 voice dump, or whose
 checksum doesn't match, is refused with the reason.
 
 ```lua
-synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8,
-            shape = synth.AHD, decay = 1500 })
+synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8 })
 ```
 
+Noise models: textures and effects, pitched loosely by `freq`.
+
+- `synth.SWARM`, eight sawtooth voices scattered around the note in short
+  grains. `harmonics` spreads their pitches apart, from a unison chorus at `0`
+  to a wide cluster. `timbre` sets how often new grains start, from a lazy
+  drift to a busy flutter. `morph` shapes the grains, from short separate blips
+  at `0` to long glides that overlap into one moving tone at `1`. Each note-on
+  starts the grains together, in a burst that slows down. The aux output plays
+  the same grains as sines.
+- `synth.FILTERED_NOISE`, noise through a resonant filter whose cutoff is the
+  note. `timbre` is the noise itself: slow random steps at `0`, a gritty
+  sample-and-hold buzz in between, smooth hiss toward `1`. `harmonics` turns
+  the filter from low-pass (`0`) through band-pass (`0.5`) to high-pass (`1`).
+  `morph` adds resonance until the filter whistles at the note: wind, surf,
+  engines, steam. The aux output runs the noise through two band-passes
+  instead, the second up to two octaves from the note as `harmonics` sets.
+- `synth.PARTICLE`, random clicks, each ringing a filter tuned near the note.
+  `timbre` sets how many: a sparse crackle at `0`, rain toward `1`. `harmonics`
+  scatters each click's pitch around the note, up to four octaves. `morph` is
+  two controls in one: below `0.5` it smears the clicks into a reverb-like wash
+  (most at `0`); above `0.5` it makes the filters ring longer, until each click
+  is a tiny bell. The aux output is the bare clicks.
+
+Struck models: each note-on strikes them and they fade out by themselves, like
+the instruments they imitate. Give one no envelope (no `shape`, envelope times
+or `mods`) and it plays at full level, so what you hear is its own decay: a
+`synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
+away, and `synth.stop` fades it out over a second. `synth.SIX_OP` works the
+same way, and the [low-pass gate](#tone) leaves all of them alone. An envelope
+you do give still applies, so a short `decay` cuts the tail off on purpose.
+
+- `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
+  buzzing, sitar-like bridge below `0.25`, a plain string around it, then
+  stiffer and more bell-like toward `1`, with a little roughness at the top.
+  `timbre` brightens the pluck and the string's tone. `morph` sets how long it
+  rings; near `1` it rings on. Three strings take turns, so a new note lets the
+  last one keep ringing. The aux output is the burst of noise that plucks it.
+- `synth.MODAL`, a struck object, its partials tuned like a bar, a plate or a
+  bell. `harmonics` stretches the partials, from squeezed and wooden at `0`
+  through harmonic (around `0.3`) to wide and bell-like toward `1`. `timbre`
+  brightens the strike. `morph` sets how long it rings, from a dull knock to a
+  long chime. The aux output is the strike alone.
+- `synth.BASS_DRUM`, a kick in the style of the 808. `harmonics` adds a pitch
+  punch to the attack, then past `0.5` drives it into distortion. `timbre`
+  brightens it, from a soft thump to a clicky kick. `morph` sets its decay,
+  from a tight knock to a long boom. Its pitch (`freq`) sits low: try 40 to
+  80 Hz. The aux output is a 909-style kick: a swept sine with a click.
+- `synth.SNARE`, a snare in the style of the 808: a drum body under a burst of
+  noise. `harmonics` mixes from all body at `0` to all noise at `1`. `timbre`
+  tunes the body, from one deep mode to a brighter, ringing set of them.
+  `morph` sets its decay. The aux output is a 909-style snare.
+- `synth.HI_HAT`, a hi-hat in the style of the 808: a metallic cluster of
+  square waves. `harmonics` blends in plain noise for a softer hat. `timbre`
+  brightens it. `morph` opens it, from a closed tick at `0` to a long open
+  hat. The aux output is a harsher hat of ring-modulated oscillators, cut
+  short once it falls to half level.
 #### Tone
 
 A model's sound then passes through its tone controls, in this order: the aux
@@ -1625,9 +1685,12 @@ different filters.
   close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
   much of the top it lets through as it closes (dark at `0`, bright at `1`;
   default `0.5`). Off (the default), the level comes only from the envelope
-  (or the `LEVEL` modulators). On, the gate shapes the level on top of it, so
-  pair it with a `synth.ADSR` envelope (or a long `decay`) to hear the whole
-  pluck.
+  (or the `LEVEL` modulators). On, the gate shapes the level: give the part no
+  envelope (no `shape`, envelope times or `mods`) and its level is full, so
+  the gate alone shapes the pluck and the voice ends once the gate has closed.
+  An envelope you do give shapes the level on top of the gate. The struck
+  models (`synth.STRING` to `synth.HI_HAT`, and `synth.SIX_OP`) shape their
+  own decay, so the gate leaves them alone, as Plaits does.
 - `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
   cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
   `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
@@ -1645,7 +1708,7 @@ level `amp` sets. A part's modulators move only its own tone.
 
 ```lua
 -- A plucked, darkened bass.
-synth.sfx({ model = synth.VA, freq = 110, shape = synth.ADSR,
+synth.sfx({ model = synth.VA, freq = 110,
             low_pass_gate = true, gate_decay = 0.4, gate_color = 0.2,
             filter = synth.LOWPASS, cutoff = 0.6, resonance = 0.3 })
 

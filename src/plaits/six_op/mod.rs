@@ -121,6 +121,7 @@ impl SixOp {
 impl ModelDsp for SixOp {
     const OUT_GAIN: f32 = 1.0;
     const AUX_GAIN: f32 = 1.0;
+    const ALREADY_ENVELOPED: bool = true;
 
     fn new(work: &mut WorkAllocator) -> Self {
         Self {

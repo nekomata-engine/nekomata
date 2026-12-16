@@ -1233,6 +1233,7 @@ name = "nekomata"
 version = "2.2.0-dev"
 dependencies = [
  "apk",
+ "bytemuck",
  "cfg_aliases",
  "clap",
  "directories",

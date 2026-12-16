@@ -6,7 +6,7 @@
 //! rendered at 48 kHz in 12-sample blocks by `scripts/plaits-ref`; `just
 //! plaits-fixtures <eurorack>` re-records them. Each is raw little-endian
 //! `f32`, `[out, aux]` per frame, before Plaits' output gains and
-//! limiter.
+//! limiters, which the test applies as the port does.
 
 use super::dx7::{self, Dx7Voice};
 use super::filter::Limiter;
@@ -52,6 +52,116 @@ const REFERENCES: &[Reference] = &[
         morph: 0.75,
         accent: 0.8,
         gate_ms: 100.0,
+    },
+    Reference {
+        file: "swarm_a3.f32",
+        model: Model::Swarm,
+        note: 57.0,
+        harmonics: 0.6,
+        timbre: 0.5,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "filtered_noise_c4.f32",
+        model: Model::FilteredNoise,
+        note: 60.0,
+        harmonics: 0.3,
+        timbre: 0.7,
+        morph: 0.6,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "particle_diffused.f32",
+        model: Model::Particle,
+        note: 60.0,
+        harmonics: 0.5,
+        timbre: 0.6,
+        morph: 0.3,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "particle_resonant.f32",
+        model: Model::Particle,
+        note: 72.0,
+        harmonics: 0.3,
+        timbre: 0.4,
+        morph: 0.8,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "string_bridge_a2.f32",
+        model: Model::String,
+        note: 45.0,
+        harmonics: 0.1,
+        timbre: 0.5,
+        morph: 0.6,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "string_dispersion_e3.f32",
+        model: Model::String,
+        note: 52.0,
+        harmonics: 0.9,
+        timbre: 0.7,
+        morph: 0.97,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "modal_c3.f32",
+        model: Model::Modal,
+        note: 48.0,
+        harmonics: 0.4,
+        timbre: 0.6,
+        morph: 0.5,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "bass_drum_c2.f32",
+        model: Model::BassDrum,
+        note: 36.0,
+        harmonics: 0.7,
+        timbre: 0.5,
+        morph: 0.6,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "snare_808.f32",
+        model: Model::Snare,
+        note: 50.0,
+        harmonics: 0.5,
+        timbre: 0.4,
+        morph: 0.5,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "snare_extra_modes.f32",
+        model: Model::Snare,
+        note: 55.0,
+        harmonics: 0.3,
+        timbre: 0.85,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 50.0,
+    },
+    Reference {
+        file: "hi_hat_c5.f32",
+        model: Model::HiHat,
+        note: 72.0,
+        harmonics: 0.4,
+        timbre: 0.6,
+        morph: 0.5,
+        accent: 0.8,
+        gate_ms: 50.0,
     },
     Reference {
         file: "va_vcf_a2.f32",
@@ -519,7 +629,7 @@ fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
 #[test]
 fn every_model_matches_its_plaits_reference_recording() {
     for r in REFERENCES {
-        let (out_gain, aux_gain) = PartRenderer::gains(r.model);
+        let (out_gain, aux_gain) = r.model.gains();
         let (out, aux): (Vec<f32>, Vec<f32>) = load(r.file).into_iter().unzip();
         let expected: Vec<_> = post_process(out, out_gain)
             .into_iter()

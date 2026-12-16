@@ -121,6 +121,9 @@ pub(crate) fn hz_to_note(freq_hz: f32) -> f32 {
     69.0 + 12.0 * (freq_hz / 440.0).log2()
 }
 
+/// Plaits' sample rate (`kSampleRate`) as its time constants use it.
+pub(super) const SAMPLE_RATE_HZ: f32 = SAMPLE_RATE as f32;
+
 /// polyBLEP residual on the sample of a step at fractional time `t`.
 #[inline]
 pub(super) fn this_blep_sample(t: f32) -> f32 {

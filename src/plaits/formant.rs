@@ -14,7 +14,7 @@ use super::dsp::{
     ParameterInterpolator, integral_fractional, max, next_blep_sample, note_to_frequency,
     semitones_to_ratio, this_blep_sample,
 };
-use super::filter::OnePole;
+use super::filter::{Approximation, OnePole};
 use super::oscillator::MAX_FREQUENCY;
 use super::sine_oscillator::sine;
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
@@ -337,7 +337,7 @@ impl ModelDsp for Formant {
 
         self.grainlet[0].render(f0, f1, carrier_shape, carrier_bleed_fixed, out);
         self.grainlet[1].render(f0, f1 * ratio, carrier_shape, carrier_bleed_fixed, aux);
-        self.dc_blocker[0].set_f(0.3 * f0);
+        self.dc_blocker[0].set_f(Approximation::Dirty, 0.3 * f0);
         for (o, a) in out.iter_mut().zip(aux.iter()) {
             *o = self.dc_blocker[0].high_pass(*o + *a);
         }
@@ -346,7 +346,7 @@ impl ModelDsp for Formant {
         self.z_oscillator
             .render(f0, cutoff, c.morph, c.harmonics, aux);
 
-        self.dc_blocker[1].set_f(0.3 * f0);
+        self.dc_blocker[1].set_f(Approximation::Dirty, 0.3 * f0);
         for a in aux.iter_mut() {
             *a = self.dc_blocker[1].high_pass(*a);
         }

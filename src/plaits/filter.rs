@@ -1,6 +1,12 @@
 //! stmlib's filters the models and a part's tone use: the state-variable
-//! filters, the Chamberlin one, a one-pole, a limiter, and the tangent
-//! approximations that tune them.
+//! filters, the Chamberlin one, a one-pole, a DC blocker, a limiter, and
+//! the tangent approximations that tune them.
+//!
+//! The filters keep the C++ operation order so the port matches Plaits'
+//! recordings. [`Svf`], [`NaiveSvf`] and [`OnePole`] flush their state to
+//! zero once it is too small to hear; a model calls
+//! [`DcBlocker::flush_denormals`] once per block, so a decaying state never
+//! sinks into the slow subnormal range.
 //!
 //! Ported from `stmlib/dsp/filter.h`. Copyright 2014 Emilie Gillet. MIT
 //! licence; see the notice in [`crate::plaits`].
@@ -17,6 +23,8 @@ pub(super) enum Approximation {
     Dirty,
     /// Tuned for 16 Hz to 16 kHz at 48 kHz.
     Fast,
+    /// Good across the audio range.
+    Accurate,
 }
 
 // stmlib writes these as `0.326f * M_PI_POW_3` with unparenthesised macros,
@@ -36,6 +44,15 @@ const PI_F: f32 = PI as f32;
 const DIRTY_A: f32 = times_pi(3.736e-01, 3);
 const FAST_A: f32 = times_pi(3.260e-01, 3);
 const FAST_B: f32 = times_pi(1.823e-01, 5);
+// stmlib's digits, kept so each parses to the same f32 the C++ does.
+#[allow(clippy::excessive_precision)]
+const ACCURATE: [f32; 5] = [
+    times_pi(3.333314036e-01, 3),
+    times_pi(1.333923995e-01, 5),
+    times_pi(5.33740603e-02, 7),
+    times_pi(2.900525e-03, 9),
+    times_pi(9.5168091e-03, 11),
+];
 
 /// `tan(pi * f)`, approximated: a filter coefficient for cutoff `f` in
 /// cycles per sample.
@@ -47,11 +64,16 @@ pub(super) const fn tan(approximation: Approximation, f: f32) -> f32 {
             let f2 = f * f;
             f * (PI_F + f2 * (FAST_A + FAST_B * f2))
         }
+        Approximation::Accurate => {
+            let [a, b, c, d, e] = ACCURATE;
+            let f2 = f * f;
+            f * (PI_F + f2 * (a + f2 * (b + f2 * (c + f2 * (d + f2 * e)))))
+        }
     }
 }
 
 /// The outputs of one [`Svf`] step.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct SvfOutputs {
     pub lp: f32,
     pub bp: f32,
@@ -108,6 +130,33 @@ impl Svf {
         self.state_2 = flush_denormal(self.g * bp + lp);
         SvfOutputs { lp, bp, hp }
     }
+
+    #[inline]
+    pub(super) fn low_pass(&mut self, input: f32) -> f32 {
+        self.process(input).lp
+    }
+
+    #[inline]
+    pub(super) fn band_pass(&mut self, input: f32) -> f32 {
+        self.process(input).bp
+    }
+
+    #[inline]
+    pub(super) fn high_pass(&mut self, input: f32) -> f32 {
+        self.process(input).hp
+    }
+
+    /// Filters one sample through a blend that sweeps from low-pass (`mode`
+    /// 0) through band-pass (0.5) to high-pass (1): stmlib's
+    /// `ProcessMultimodeLPtoHP`.
+    #[inline]
+    pub(super) fn multimode_lp_to_hp(&mut self, input: f32, mode: f32) -> f32 {
+        let hp_gain = super::dsp::min(-mode * 2.0 + 1.0, 0.0);
+        let bp_gain = 1.0 - 2.0 * (mode - 0.5).abs();
+        let lp_gain = super::dsp::max(1.0 - mode * 2.0, 0.0);
+        let SvfOutputs { lp, bp, hp } = self.process(input);
+        hp_gain * hp + bp_gain * bp + lp_gain * lp
+    }
 }
 
 /// The Chamberlin state-variable filter, cheaper than [`Svf`] and fine at
@@ -152,8 +201,8 @@ impl NaiveSvf {
     }
 }
 
-/// A one-pole filter. stmlib's `OnePole`, with its `FREQUENCY_DIRTY`
-/// tuning.
+/// A one-pole filter (stmlib's `OnePole`), low- or high-pass.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct OnePole {
     g: f32,
     gi: f32,
@@ -161,34 +210,73 @@ pub(super) struct OnePole {
 }
 
 impl OnePole {
+    /// A filter at rest (`Init`).
     pub(super) fn new() -> Self {
         let mut filter = Self {
             g: 0.0,
             gi: 0.0,
             state: 0.0,
         };
-        filter.set_f(0.01);
+        filter.set_f(Approximation::Dirty, 0.01);
         filter
     }
 
-    /// Sets the cutoff, in cycles per sample.
+    /// Sets the cutoff `f` (cycles per sample).
     #[inline]
-    pub(super) fn set_f(&mut self, f: f32) {
-        self.g = tan(Approximation::Dirty, f);
+    pub(super) fn set_f(&mut self, approximation: Approximation, f: f32) {
+        self.g = tan(approximation, f);
         self.gi = 1.0 / (1.0 + self.g);
     }
 
-    /// The high-pass output for `input`.
+    /// Filters one sample, returning the low-pass output.
     #[inline]
-    pub(super) fn high_pass(&mut self, input: f32) -> f32 {
+    pub(super) fn low_pass(&mut self, input: f32) -> f32 {
         let lp = (self.g * input + self.state) * self.gi;
         self.state = flush_denormal(self.g * (input - lp) + lp);
-        input - lp
+        lp
+    }
+
+    /// Filters one sample, returning the high-pass output.
+    #[inline]
+    pub(super) fn high_pass(&mut self, input: f32) -> f32 {
+        input - self.low_pass(input)
+    }
+}
+
+/// Removes a signal's DC offset (stmlib's `DCBlocker`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DcBlocker {
+    pole: f32,
+    x: f32,
+    y: f32,
+}
+
+impl DcBlocker {
+    pub(super) fn new(pole: f32) -> Self {
+        Self {
+            pole,
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn process(&mut self, input: f32) -> f32 {
+        let old_x = self.x;
+        self.x = input;
+        self.y = self.y * self.pole + self.x - old_x;
+        self.y
+    }
+
+    pub(super) fn flush_denormals(&mut self) {
+        self.x = flush_denormal(self.x);
+        self.y = flush_denormal(self.y);
     }
 }
 
 /// A peak limiter with a slow release. stmlib's `Limiter`; Plaits runs it
 /// on the outputs of models with a negative gain.
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Limiter {
     peak: f32,
 }

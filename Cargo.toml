@@ -57,6 +57,9 @@ gles = ["sola-raylib/opengl_es_20"]
 android-crash-test = []
 
 [dependencies]
+# Views a Plaits part's float work buffer as the 16-bit samples of the
+# particle model's diffuser, without unsafe code.
+bytemuck = "1"
 clap = { version = "4", features = ["derive"] }
 lazy_static = "1"
 # The Lua VM (`lua55` or `luajit`) comes from this crate's features above.

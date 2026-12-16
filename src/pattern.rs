@@ -812,28 +812,43 @@ mod tests {
 
     #[test]
     fn pattern_clock_starts_each_step_a_step_length_of_samples_later() {
-        // 60 bpm, one step a beat: a step is one second, 44100 samples.
+        // 60 bpm, one step a beat: a step is one second.
         let pattern =
             compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), false, Bus::Music).unwrap();
         let mut clock = PatternClock::new(&pattern);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
         assert_eq!(
-            run(&mut clock, 3 * 44_100 + 1),
-            vec![(0, 0), (44_100, 1), (88_200, 2), (132_300, 3)]
+            run(&mut clock, 3 * step + 1),
+            vec![(0, 0), (step, 1), (2 * step, 2), (3 * step, 3)]
+        );
+    }
+
+    #[test]
+    fn pattern_clock_keeps_its_tempo_on_a_48_khz_device() {
+        // 120 bpm, one step a beat: a step is half a second, 24 000
+        // frames of 48 kHz output.
+        let pattern =
+            compile_pattern("A4, -, C#4", 120.0, 1.0, default_patch(), false, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        assert_eq!(
+            run(&mut clock, 2 * 24_000 + 1),
+            vec![(0, 0), (24_000, 1), (48_000, 2)]
         );
     }
 
     #[test]
     fn pattern_clock_rounds_fractional_steps_without_drifting() {
-        // 120 bpm, 4 steps a beat: a step is 5512.5 samples.
+        // 256 bpm, 4 steps a beat: a step is 60/1024 s, 2812.5 samples at
+        // 48 kHz.
         let pattern =
-            compile_pattern("A4, -, C#4", 120.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+            compile_pattern("A4, -, C#4", 256.0, 4.0, default_patch(), true, Bus::Music).unwrap();
         let mut clock = PatternClock::new(&pattern);
-        let started = run(&mut clock, 5_512_501);
-        assert_eq!(started[1], (5_513, 1));
-        assert_eq!(started[2], (11_025, 2));
+        let started = run(&mut clock, 2_812_501);
+        assert_eq!(started[1], (2_813, 1));
+        assert_eq!(started[2], (5_625, 2));
         assert_eq!(
             started[1000],
-            (5_512_500, 1000),
+            (2_812_500, 1000),
             "no drift after 1000 steps"
         );
     }
@@ -845,7 +860,8 @@ mod tests {
         let mut clock = PatternClock::new(&pattern);
         let _ = run(&mut clock, 100);
         clock.seek(2);
-        assert_eq!(run(&mut clock, 44_101), vec![(0, 2), (44_100, 3)]);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
+        assert_eq!(run(&mut clock, step + 1), vec![(0, 2), (step, 3)]);
     }
 
     #[test]

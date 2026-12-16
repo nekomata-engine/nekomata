@@ -3,8 +3,10 @@
 //! summed and enveloped by the callback mixer (`audio_engine`). Pure f32 math,
 //! no filesystem or native toolchain, so it works on web unchanged.
 
-/// Output sample rate, Hz. Matches raylib's device rate (no resampling).
-pub const SAMPLE_RATE: u32 = 44_100;
+/// Output sample rate, Hz. raylib opens the audio device at this rate on
+/// every target (`AUDIO_DEVICE_SAMPLE_RATE` in `.cargo/config.toml`), and its
+/// audio library converts where the hardware runs at another (ADR 0021).
+pub const SAMPLE_RATE: u32 = 48_000;
 
 /// Waveform selector. Integer reprs mirror the Lua `sfx.*` constants
 /// (`SINE=0 .. TRIANGLE=4`).
@@ -207,6 +209,20 @@ impl LoopOsc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raylib_opens_the_audio_device_at_the_synth_rate() {
+        // raylib takes its device rate from a C macro set in the cargo
+        // config, not from Rust: this keeps the two in step.
+        let config = include_str!("../.cargo/config.toml");
+        let define = format!("-DAUDIO_DEVICE_SAMPLE_RATE={SAMPLE_RATE}");
+        assert!(
+            config
+                .lines()
+                .any(|l| l.starts_with("CFLAGS = ") && l.contains(&define)),
+            "`.cargo/config.toml` must set CFLAGS to {define}"
+        );
+    }
 
     #[test]
     fn param_quantization_dedupes_near_identical_specs() {

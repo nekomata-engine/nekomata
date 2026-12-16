@@ -1023,6 +1023,11 @@ mod tests {
         }
     }
 
+    /// Output frames in `ms` milliseconds.
+    fn frames(ms: usize) -> usize {
+        ms * SAMPLE_RATE as usize / 1000
+    }
+
     // Build a fresh engine (not the global) so tests don't share state.
     fn fresh() -> AudioEngine {
         AudioEngine::new()
@@ -1542,13 +1547,13 @@ mod tests {
                 bus: Bus::Sfx,
             }));
         }
-        let n = 22_050;
+        let n = frames(500);
         let mut buf = vec![0.0f32; n * 2];
         unsafe { e.render(&mut buf, n) };
         // No sample is pinned to the rail in the sustain region (was ~3%).
         let railed = buf
             .iter()
-            .skip(8820 * 2)
+            .skip(frames(200) * 2)
             .filter(|s| s.abs() >= 0.999_99)
             .count();
         assert_eq!(railed, 0, "soft-clip should not flat-top against the rail");
@@ -1578,9 +1583,12 @@ mod tests {
             glide_ms: 0.0,
             bus: Bus::Sfx,
         }));
-        let mut q = vec![0.0f32; 4410 * 2];
-        unsafe { e2.render(&mut q, 4410) };
-        let peak = q.iter().skip(441 * 2).fold(0.0f32, |m, s| m.max(s.abs()));
+        let mut q = vec![0.0f32; frames(100) * 2];
+        unsafe { e2.render(&mut q, frames(100)) };
+        let peak = q
+            .iter()
+            .skip(frames(10) * 2)
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(
             peak > 0.27 && peak < 0.31,
             "quiet voice peak {peak} should be ~0.3"
@@ -1613,7 +1621,7 @@ mod tests {
             glide_ms: 0.0,
             bus: Bus::Sfx,
         }));
-        let n = 4410; // 100ms at 44.1k
+        let n = frames(100);
         let mut buf = vec![0.0f32; n * 2];
         unsafe { e.render(&mut buf, n) };
         let crossings = |range: std::ops::Range<usize>| {
@@ -1625,8 +1633,8 @@ mod tests {
             }
             c
         };
-        let early = crossings(0..441); // first 10ms (~base 220Hz)
-        let late = crossings(3969..4410); // last 10ms (~880Hz)
+        let early = crossings(0..frames(10)); // first 10ms (~base 220Hz)
+        let late = crossings(frames(90)..n); // last 10ms (~880Hz)
         assert!(
             late > early * 2,
             "slide should raise pitch: early={early} late={late}"
@@ -1639,15 +1647,15 @@ mod tests {
         e.post(Event::NoteOn(patch(1, 0.8))); // sustaining ADSR voice
 
         // Let it reach sustain, and confirm it's actually making sound.
-        let mut warm = vec![0.0f32; 4410 * 2];
-        unsafe { e.render(&mut warm, 4410) };
+        let mut warm = vec![0.0f32; frames(100) * 2];
+        unsafe { e.render(&mut warm, frames(100)) };
         let peak = warm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.1, "voice should be audible before pause: {peak}");
 
         // Paused: render must add nothing (additive mix => exact silence).
         e.set_paused(true);
-        let mut buf = vec![0.0f32; 4410 * 2];
-        unsafe { e.render(&mut buf, 4410) };
+        let mut buf = vec![0.0f32; frames(100) * 2];
+        unsafe { e.render(&mut buf, frames(100)) };
         assert!(
             buf.iter().all(|s| *s == 0.0),
             "paused render must be silent"
@@ -1656,8 +1664,8 @@ mod tests {
         // Resumed: the same sustained voice keeps sounding (state was frozen,
         // not torn down).
         e.set_paused(false);
-        let mut after = vec![0.0f32; 4410 * 2];
-        unsafe { e.render(&mut after, 4410) };
+        let mut after = vec![0.0f32; frames(100) * 2];
+        unsafe { e.render(&mut after, frames(100)) };
         let peak = after.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(
             peak > 0.1,
@@ -1750,7 +1758,7 @@ mod tests {
 
     /// Renders `ms` milliseconds of mono output.
     fn render_ms(e: &AudioEngine, ms: usize) -> Vec<f32> {
-        let n = ms * 441 / 10;
+        let n = frames(ms);
         let mut buf = vec![0.0f32; n * 2];
         unsafe { e.render(&mut buf, n) };
         buf.iter().step_by(2).copied().collect()
@@ -1762,7 +1770,7 @@ mod tests {
             .windows(2)
             .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
             .count();
-        crossings as f32 / 2.0 / (mono.len() as f32 / 44_100.0)
+        crossings as f32 / 2.0 / (mono.len() as f32 / SAMPLE_RATE as f32)
     }
 
     fn assert_near(hz: f32, want: f32, what: &str) {
@@ -1781,7 +1789,7 @@ mod tests {
         p.glide_ms = 100.0;
         e.post(Event::NoteOn(p));
         let mono = render_ms(&e, 200);
-        let ms = |a: usize, b: usize| &mono[a * 441 / 10..b * 441 / 10];
+        let ms = |a: usize, b: usize| &mono[frames(a)..frames(b)];
         assert!(
             pitch_hz(ms(0, 10)) < 520.0,
             "starts near 440 Hz: {}",
@@ -1802,9 +1810,9 @@ mod tests {
         p.slide_ms = 100.0;
         e.post(Event::NoteOn(p));
         let mono = render_ms(&e, 200);
-        assert_near(pitch_hz(&mono[..2205]), 220.0, "first 50 ms");
-        assert_near(pitch_hz(&mono[2205..4410]), 220.0, "50-100 ms");
-        assert_near(pitch_hz(&mono[4410..]), 220.0, "after both windows");
+        assert_near(pitch_hz(&mono[..frames(50)]), 220.0, "first 50 ms");
+        assert_near(pitch_hz(&mono[frames(50)..frames(100)]), 220.0, "50-100 ms");
+        assert_near(pitch_hz(&mono[frames(100)..]), 220.0, "after both windows");
     }
 
     #[test]
@@ -1813,7 +1821,7 @@ mod tests {
         let e = fresh();
         e.post(Event::NoteOn(sine(1, 440.0, 50.0)));
         let held = render_ms(&e, 100);
-        assert_near(pitch_hz(&held[2205..]), 440.0, "before the glide");
+        assert_near(pitch_hz(&held[frames(50)..]), 440.0, "before the glide");
 
         e.post(Event::Glide {
             id: 1,
@@ -1821,14 +1829,16 @@ mod tests {
             glide_ms: 100.0,
         });
         let mono = render_ms(&e, 250);
-        let first = mono[..441].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let first = mono[..frames(10)]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(first > 0.5, "no new attack: first 10 ms peak {first}");
         assert!(
-            pitch_hz(&mono[..441]) < 520.0,
+            pitch_hz(&mono[..frames(10)]) < 520.0,
             "starts at the held pitch: {}",
-            pitch_hz(&mono[..441])
+            pitch_hz(&mono[..frames(10)])
         );
-        assert_near(pitch_hz(&mono[4851..]), 880.0, "after the glide");
+        assert_near(pitch_hz(&mono[frames(110)..]), 880.0, "after the glide");
     }
 
     #[test]
@@ -1841,6 +1851,27 @@ mod tests {
             glide_ms: 10.0,
         });
         let mono = render_ms(&e, 100);
-        assert_near(pitch_hz(&mono[2205..]), 440.0, "untouched voice");
+        assert_near(pitch_hz(&mono[frames(50)..]), 440.0, "untouched voice");
+    }
+
+    #[test]
+    fn a_note_plays_at_its_pitch_on_a_48_khz_device() {
+        // The device opens at 48 kHz: one second of output is 48 000
+        // frames, and a 440 Hz sine crosses zero 880 times in it.
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        let mut buf = vec![0.0f32; 48_000 * 2];
+        unsafe { e.render(&mut buf, 48_000) };
+        let crossings = buf
+            .chunks(2)
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
+            .count();
+        assert!(
+            (878..=882).contains(&crossings),
+            "{crossings} zero crossings in one second, want ~880 (440 Hz)"
+        );
     }
 }

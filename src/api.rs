@@ -328,6 +328,35 @@ pub fn install_print(lua: &Lua, sink: impl Fn(&str) + 'static) -> LuaResult<()> 
     lua.globals().set("print", print)
 }
 
+/// Every `synth.<NAME>` constant, as (name, value): the one list both the
+/// `synth` table and the tools window's restricted loader read, so an
+/// instrument file can use any constant a game can.
+///
+/// - Waveforms (SINE, SAW, ...): `Waveform::from_i32`.
+/// - Envelope shapes (AHD, ADSR, DRUM): `ModShape::from_i32`. AHD/DRUM
+///   self-terminate; ADSR sustains until `synth.stop(id)`.
+/// - Modulator destinations (LEVEL, PITCH, ...): `ModDest::from_lua_value`.
+/// - LFO shapes (LFO_SINE, ...) and the beat divisions a synced LFO cycles
+///   in (SYNC_1_4, ...): `LfoShape::from_lua_value`, `lfo_sync_beats`.
+/// - Plaits models (VA, ...): `plaits::Model::from_i32`.
+/// - Filter types (LOWPASS, ...): `plaits::FilterType::from_i32`.
+pub(crate) fn synth_constants() -> impl Iterator<Item = (&'static str, i32)> {
+    use crate::modulator::{LFO_SYNC_CONSTS, LfoShape, ModDest};
+    use crate::plaits::{FilterType, Model};
+    let waves = Waveform::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let shapes = ModShape::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let dests = ModDest::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let lfos = LfoShape::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let syncs = LFO_SYNC_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    waves
+        .chain(shapes)
+        .chain(dests)
+        .chain(lfos)
+        .chain(syncs)
+        .chain(Model::LUA_CONSTS.iter().copied())
+        .chain(FilterType::LUA_CONSTS.iter().copied())
+}
+
 /// [`setup_api`] for a test of the engine API itself: a `lua55` game,
 /// outside dev mode.
 #[cfg(test)]
@@ -403,42 +432,12 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     let music = lua.create_table()?;
     lua.globals().set("music", music)?;
 
-    // Synthesized sound namespace. Waveform selectors (SINE, SAW, SQUARE,
-    // NOISE, TRIANGLE) mirror the engine's enum idiom and match
-    // crate::synth::Waveform::from_i32. Envelope shapes (AHD, ADSR, DRUM)
-    // match crate::modulator::ModShape::from_i32. AHD/DRUM self-terminate;
-    // ADSR sustains until synth.stop(id). Play/stop closures registered in
-    // the session.
+    // Synthesized sound namespace: its constants, from the one list the
+    // tools window's restricted loader also reads. Play/stop closures are
+    // registered in the session.
     let synth = lua.create_table()?;
-    for (name, value, _) in Waveform::LUA_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    // AHD/DRUM self-terminate; ADSR sustains until synth.stop(id).
-    for (name, value, _) in ModShape::LUA_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    // Modulator destinations (LEVEL, PITCH, ...); they match
-    // crate::modulator::ModDest::from_lua_value.
-    for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    // LFO shapes (LFO_SINE, ...) and the beat divisions a synced LFO
-    // cycles in (SYNC_1_4, ...); they match crate::modulator's
-    // LfoShape::from_lua_value and lfo_sync_beats.
-    for (name, value, _) in crate::modulator::LfoShape::LUA_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    for (name, value, _) in crate::modulator::LFO_SYNC_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    // Plaits models (VA, ...), played instead of a waveform; they match
-    // crate::plaits::Model::from_i32.
-    for (name, value) in crate::plaits::Model::LUA_CONSTS {
-        synth.set(*name, *value)?;
-    }
-    // A part's filter types; they match crate::plaits::FilterType::from_i32.
-    for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
-        synth.set(*name, *value)?;
+    for (name, value) in synth_constants() {
+        synth.set(name, value)?;
     }
     lua.globals().set("synth", synth)?;
 

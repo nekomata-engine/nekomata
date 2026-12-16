@@ -272,16 +272,10 @@ impl Parser {
     }
 }
 
-/// A `synth.<key>` constant's value.
+/// A `synth.<key>` constant's value: any constant the game's `synth`
+/// table has ([`crate::api::synth_constants`]).
 fn synth_constant(key: &str) -> Option<Data> {
-    let waves = crate::synth::Waveform::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    let shapes = crate::modulator::ModShape::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    waves
-        .chain(shapes)
+    crate::api::synth_constants()
         .find(|(n, _)| *n == key)
         .map(|(_, v)| Data::Int(v.into()))
 }
@@ -582,6 +576,29 @@ mod tests {
         assert!(entries.contains(&(Data::Str("wave".into()), Data::Int(2))));
         assert!(entries.contains(&(Data::Str("shape".into()), Data::Int(1))));
         assert_eq!(entries.len(), 2);
+    }
+
+    /// Every integer constant on the live `synth` table reads as its value,
+    /// so an instrument file can use any constant a game can.
+    #[test]
+    fn every_constant_of_the_synth_table_is_readable() {
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let synth: mlua::Table = lua.globals().get("synth").unwrap();
+        let mut seen = 0;
+        for pair in synth.pairs::<String, mlua::Value>() {
+            let (name, value) = pair.unwrap();
+            let mlua::Value::Integer(v) = value else {
+                continue;
+            };
+            assert_eq!(
+                read(&format!("return {{ synth.{name} }}")),
+                Ok(Data::Table(vec![(Data::Int(1), Data::Int(v))])),
+                "synth.{name}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 40, "only {seen} constants");
     }
 
     #[test]

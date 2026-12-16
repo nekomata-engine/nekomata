@@ -2542,15 +2542,20 @@ impl Session {
             let _ = neko.set("elapsed", self.elapsed);
         }
 
-        if self.pause.just_opened() {
-            self.music.borrow_mut().pause();
-            crate::audio_engine::engine().set_paused(true);
-            crate::pattern_registry::set_paused_all(true);
-        }
-        if self.pause.just_closed() {
-            self.music.borrow_mut().resume();
-            crate::audio_engine::engine().set_paused(false);
-            crate::pattern_registry::set_paused_all(false);
+        // Level-based, so a reset (F5 / Ctrl+R) that closes the menu
+        // before its `update` still resumes audio.
+        match self.pause.take_open_change() {
+            Some(true) => {
+                self.music.borrow_mut().pause();
+                crate::audio_engine::engine().set_paused(true);
+                crate::pattern_registry::set_paused_all(true);
+            }
+            Some(false) => {
+                self.music.borrow_mut().resume();
+                crate::audio_engine::engine().set_paused(false);
+                crate::pattern_registry::set_paused_all(false);
+            }
+            None => {}
         }
         // Background pause: the UI thread silenced synth and patterns
         // when the app left the screen. Back on screen, they resume here,

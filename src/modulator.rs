@@ -1,6 +1,14 @@
-//! Amplitude envelopes for the callback mixer. Pure DSP (no heap, no locks, no
-//! panic), ticked per sample on the audio thread. One [`Envelope`] per voice;
-//! [`Envelope::tick`] returns the current gain `0.0..=1.0` to scale the sample.
+//! Modulators for the callback mixer. Pure DSP (no heap, no locks, no
+//! panic), ticked per sample on the audio thread.
+//!
+//! A part has [`MOD_SLOTS`] modulator slots ([`ModSlots`], resolved and
+//! `Copy`, so a note-on carries them). Each slot aims a contour at one part
+//! parameter ([`ModDest`]) with an amount. At note-on the slots become a
+//! running [`Modulators`], whose [`tick`](Modulators::tick) gives the
+//! part's level and its parameter offsets for the sample. Today every slot
+//! is an [`Envelope`]; the LFO is to join it as another [`ModKind`].
+//!
+//! [`Envelope::tick`] returns the current contour `0.0..=1.0`.
 //!
 //! Three shapes:
 //!
@@ -11,8 +19,12 @@
 //! - DRUM: percussive one-shot, fast attack, curved decay to zero. AHD but
 //!   punchier.
 //!
-//! All shapes honor an early gate drop: it cuts to release from the current
-//! level, so a stopped voice fades instead of clicking.
+//! An envelope that follows the gate honours an early gate drop: it cuts to
+//! release from the current level, so a stopped voice fades instead of
+//! clicking. ADSR envelopes, and every envelope aimed at the level, follow
+//! the gate; an AHD or DRUM envelope aimed at anything else runs its course
+//! (a pitch sweep finishes after note-off). A hold of `math.huge` ms holds
+//! forever, so `AHD` with an infinite hold is a ramp that stays up.
 //!
 //! Times are authored in ms and converted to sample counts at construction, so
 //! `tick` does only integer compares and a couple of multiplies.
@@ -49,7 +61,6 @@ impl ModShape {
 
     /// The variant for a Lua constant's value, or `None` when no constant
     /// has it (unlike [`Self::from_i32`], which falls back).
-    #[cfg(desktop)]
     pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
         Self::LUA_CONSTS
             .iter()
@@ -208,7 +219,8 @@ impl Envelope {
     /// Moves to the next stage when the current one's duration elapses.
     /// Called after the gain for the current `t` has been emitted.
     fn advance(&mut self) {
-        self.t += 1;
+        // Saturates: an infinite hold or a long sustain never overflows.
+        self.t = self.t.saturating_add(1);
         match self.stage {
             Stage::Attack => {
                 if self.t >= self.attack {
@@ -286,6 +298,289 @@ fn ramp_down(t: u32, len: u32) -> f32 {
         0.0
     } else {
         (1.0 - t as f32 / len as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Envelope times in ms and a sustain level, as authored.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvSpec {
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub decay_ms: f32,
+    pub sustain: f32,
+    pub release_ms: f32,
+}
+
+impl EnvSpec {
+    /// Default AHD shape: attack 4ms, hold 0ms, decay 120ms (percussive blip),
+    /// sustain 1.0, release 30ms.
+    pub fn default_ahd() -> Self {
+        Self {
+            attack_ms: 4.0,
+            hold_ms: 0.0,
+            decay_ms: 120.0,
+            sustain: 1.0,
+            release_ms: 30.0,
+        }
+    }
+}
+
+/// Modulator slots a part has.
+pub const MOD_SLOTS: usize = 4;
+
+/// The part parameter a modulator moves. Integer reprs mirror the Lua
+/// constants. New destinations (filter cutoff and resonance, aux) join
+/// here, with a Lua constant, an amount range, and a reader of
+/// [`ModValues::offset`] where the part renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModDest {
+    /// The part's level: scaled by `1 - amount + amount * contour`, amount
+    /// `0..=1`. Several level modulators multiply.
+    Level,
+    /// The part's pitch, by `amount * contour` semitones.
+    Pitch,
+    /// A model control, offset by `amount * contour` (amount `-1..=1`) and
+    /// clamped to `0..=1`.
+    Harmonics,
+    /// As [`ModDest::Harmonics`].
+    Timbre,
+    /// As [`ModDest::Harmonics`].
+    Morph,
+}
+
+impl ModDest {
+    /// Every destination: (Lua name, Lua value, variant).
+    pub const LUA_CONSTS: &'static [(&'static str, i32, ModDest)] = &[
+        ("LEVEL", 0, ModDest::Level),
+        ("PITCH", 1, ModDest::Pitch),
+        ("HARMONICS", 2, ModDest::Harmonics),
+        ("TIMBRE", 3, ModDest::Timbre),
+        ("MORPH", 4, ModDest::Morph),
+    ];
+
+    /// How many destinations there are.
+    const COUNT: usize = Self::LUA_CONSTS.len();
+
+    /// The variant for a Lua constant's value, or `None` when no
+    /// destination has it.
+    pub fn from_lua_value(v: i32) -> Option<Self> {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, n, _)| *n == v)
+            .map(|(_, _, d)| *d)
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The range an amount aimed here is clamped to.
+    fn amount_range(self) -> (f32, f32) {
+        match self {
+            ModDest::Level => (0.0, 1.0),
+            ModDest::Pitch => (-120.0, 120.0),
+            ModDest::Harmonics | ModDest::Timbre | ModDest::Morph => (-1.0, 1.0),
+        }
+    }
+}
+
+/// What a modulator slot plays: its contour and how it is timed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModKind {
+    /// An AHD, ADSR or DRUM envelope, timed in ms.
+    Envelope { shape: ModShape, env: EnvSpec },
+}
+
+/// One resolved modulator slot: a contour aimed at a destination.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModSpec {
+    pub kind: ModKind,
+    pub dest: ModDest,
+    /// How far the contour moves the destination.
+    pub amount: f32,
+}
+
+impl ModSpec {
+    /// An envelope aimed at `dest`, moving it by up to `amount`, clamped
+    /// to the destination's range (a NaN reads as `0`).
+    pub fn envelope(shape: ModShape, env: EnvSpec, dest: ModDest, amount: f32) -> Self {
+        let (lo, hi) = dest.amount_range();
+        let amount = if amount.is_nan() { 0.0 } else { amount };
+        Self {
+            kind: ModKind::Envelope { shape, env },
+            dest,
+            amount: amount.clamp(lo, hi),
+        }
+    }
+}
+
+/// A part's modulator slots, filled in order. `Copy`, so it rides a
+/// note-on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ModSlots([Option<ModSpec>; MOD_SLOTS]);
+
+impl ModSlots {
+    /// The slots a flat patch's envelope and slide fill: the envelope aimed
+    /// at the level at full amount, then, if the slide moves (`slide_ms >
+    /// 0`, `slide_semitones != 0`), an AHD ramp of `slide_ms` with an
+    /// infinite hold aimed at the pitch, which holds through note-off.
+    pub fn flat(shape: ModShape, env: EnvSpec, slide_semitones: f32, slide_ms: f32) -> Self {
+        let mut slots = Self::default();
+        slots.push(ModSpec::envelope(shape, env, ModDest::Level, 1.0));
+        if slide_ms > 0.0 && slide_semitones != 0.0 {
+            slots.push(ModSpec::envelope(
+                ModShape::Ahd,
+                EnvSpec {
+                    attack_ms: slide_ms,
+                    hold_ms: f32::INFINITY,
+                    decay_ms: 0.0,
+                    sustain: 0.0,
+                    release_ms: 0.0,
+                },
+                ModDest::Pitch,
+                slide_semitones,
+            ));
+        }
+        slots
+    }
+
+    /// Fills the next free slot; `false` (and no change) when all
+    /// [`MOD_SLOTS`] are taken.
+    pub fn push(&mut self, m: ModSpec) -> bool {
+        match self.0.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => {
+                *slot = Some(m);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// One running modulator slot.
+#[derive(Debug, Clone, Copy)]
+struct Modulator {
+    env: Envelope,
+    /// Whether a gate drop releases it (see the module doc).
+    follows_gate: bool,
+    dest: ModDest,
+    amount: f32,
+}
+
+impl Modulator {
+    /// Whether this slot running out silences the part for good.
+    fn ends_part(&self) -> bool {
+        self.dest == ModDest::Level && self.amount >= 1.0
+    }
+}
+
+/// What a part's modulators say for one sample.
+#[derive(Debug, Clone, Copy)]
+pub struct ModValues {
+    /// The part's level, `0..=1`.
+    pub level: f32,
+    offsets: [f32; ModDest::COUNT],
+}
+
+impl ModValues {
+    /// The summed offset for `dest` (semitones for pitch); `0` for
+    /// [`ModDest::Level`], which [`level`](Self::level) carries.
+    pub fn offset(&self, dest: ModDest) -> f32 {
+        self.offsets[dest.index()]
+    }
+}
+
+/// How long a part with no full-amount level envelope takes to fade out
+/// after note-off.
+const UNSHAPED_RELEASE_MS: f32 = 5.0;
+
+/// A part's running modulators. A part's lifetime follows its level: it
+/// ends once a level envelope at full amount has run out (its level is
+/// then zero for good). A part with no such envelope plays until note-off,
+/// then fades out over [`UNSHAPED_RELEASE_MS`].
+#[derive(Debug, Clone, Copy)]
+pub struct Modulators {
+    slots: [Option<Modulator>; MOD_SLOTS],
+    /// The note-off fade of a part no level envelope ends.
+    fade: Option<Envelope>,
+    /// The level from the most recent tick.
+    level: f32,
+}
+
+impl Modulators {
+    /// Finished modulators for an inactive voice slot.
+    pub const fn silent() -> Self {
+        Self {
+            slots: [None; MOD_SLOTS],
+            fade: Some(Envelope::silent()),
+            level: 0.0,
+        }
+    }
+
+    /// Starts every slot from the top, as a note-on does.
+    pub fn new(slots: &ModSlots) -> Self {
+        let mut running = [None; MOD_SLOTS];
+        for (r, m) in running.iter_mut().zip(slots.0.iter()) {
+            *r = m.map(|m| match m.kind {
+                ModKind::Envelope { shape, env } => Modulator {
+                    env: Envelope::new(
+                        shape,
+                        env.attack_ms,
+                        env.hold_ms,
+                        env.decay_ms,
+                        env.sustain,
+                        env.release_ms,
+                    ),
+                    follows_gate: shape == ModShape::Adsr || m.dest == ModDest::Level,
+                    dest: m.dest,
+                    amount: m.amount,
+                },
+            });
+        }
+        let ends_itself = running.iter().flatten().any(Modulator::ends_part);
+        Self {
+            slots: running,
+            fade: (!ends_itself)
+                .then(|| Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.0, 1.0, UNSHAPED_RELEASE_MS)),
+            level: 0.0,
+        }
+    }
+
+    /// Advances every slot one sample; `gate` is whether the note is held.
+    pub fn tick(&mut self, gate: bool) -> ModValues {
+        let mut level = 1.0;
+        let mut offsets = [0.0; ModDest::COUNT];
+        for m in self.slots.iter_mut().flatten() {
+            let c = m.env.tick(gate || !m.follows_gate);
+            if m.dest == ModDest::Level {
+                level *= 1.0 - m.amount + m.amount * c;
+            } else {
+                offsets[m.dest.index()] += m.amount * c;
+            }
+        }
+        if let Some(fade) = &mut self.fade {
+            level *= fade.tick(gate);
+        }
+        self.level = level;
+        ModValues { level, offsets }
+    }
+
+    /// The level from the most recent tick (`0` before the first); the
+    /// mixer steals the quietest voice.
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
+    /// True once the part is silent for good.
+    pub fn is_done(&self) -> bool {
+        match &self.fade {
+            Some(fade) => fade.is_done(),
+            None => self
+                .slots
+                .iter()
+                .flatten()
+                .any(|m| m.ends_part() && m.env.is_done()),
+        }
     }
 }
 

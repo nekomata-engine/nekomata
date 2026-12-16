@@ -272,18 +272,19 @@ impl PatchDoc {
 
     fn from_opts(opts: PatchOpts) -> Self {
         let p = opts.resolve(0, Bus::Sfx);
+        let (shape, env) = opts.envelope();
         PatchDoc {
             wave: Waveform::from_i32(p.spec.wave),
-            shape: p.shape,
+            shape,
             param: opts.param.unwrap_or(DEFAULT_PARAM),
             freq: p.freq_hz,
             volume: p.volume,
-            attack: p.env.attack_ms,
-            hold: p.env.hold_ms,
-            decay: p.env.decay_ms,
-            sustain: p.env.sustain,
-            release: p.env.release_ms,
-            slide: p.slide_semitones,
+            attack: env.attack_ms,
+            hold: env.hold_ms,
+            decay: env.decay_ms,
+            sustain: env.sustain,
+            release: env.release_ms,
+            slide: opts.slide_semitones.unwrap_or(0.0),
             slide_ms: p.slide_ms,
         }
     }
@@ -903,13 +904,17 @@ return {
         assert_eq!(p.spec.param_milli, 500);
         assert_eq!(p.freq_hz, 220.0);
         assert_eq!(p.volume, 0.6);
-        assert_eq!(p.shape, ModShape::Adsr);
-        assert_eq!(p.env.attack_ms, 12.0);
-        assert_eq!(p.env.hold_ms, 30.0);
-        assert_eq!(p.env.decay_ms, 200.0);
-        assert_eq!(p.env.sustain, 0.7);
-        assert_eq!(p.env.release_ms, 450.0);
-        assert_eq!(p.slide_semitones, -5.0);
+        let env = crate::modulator::EnvSpec {
+            attack_ms: 12.0,
+            hold_ms: 30.0,
+            decay_ms: 200.0,
+            sustain: 0.7,
+            release_ms: 450.0,
+        };
+        assert_eq!(
+            p.mods,
+            crate::modulator::ModSlots::flat(ModShape::Adsr, env, -5.0, 60.0)
+        );
         assert_eq!(p.slide_ms, 60.0);
     }
 

@@ -46,7 +46,10 @@ own placement, filter, amp and modulators.**
   LFO, aimed at one part parameter with an amount. Envelopes time in ms.
   An LFO's rate is in Hz or a beat division synced to the **pattern
   clock**. A synced LFO played as a sound effect, which has no clock, uses
-  a default tempo.
+  a default tempo. A note-off releases ADSR modulators and every one aimed
+  at the level; an AHD or DRUM modulator aimed elsewhere runs its course,
+  so a patch's slide (an AHD ramp with an endless hold aimed at the pitch)
+  plays as it always has (settled in #248).
 - **One voice is one sounding instrument.** It has one voice id: stop
   releases every part and cancels parts whose delay hasn't run out, and
   stealing takes the whole instrument.

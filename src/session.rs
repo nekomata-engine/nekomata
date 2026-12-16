@@ -5802,6 +5802,8 @@ mod tests {
             .lua
             .load(
                 "assert(synth.VA, 'synth.VA is defined')
+                 assert(synth.LOWPASS == 0 and synth.HIGHPASS == 1 and synth.BANDPASS == 2
+                        and synth.NOTCH == 3, 'filter types are defined')
                  return synth.sfx({ model = synth.VA, harmonics = 0.2, timbre = 0.7,
                                     morph = 0.3, freq = 220, shape = synth.ADSR })",
             )

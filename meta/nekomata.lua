@@ -472,6 +472,13 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---
+---Filter types, for a model's `filter`:
+---
+---- LOWPASS:  keeps what is below `cutoff` (darker as it falls)
+---- HIGHPASS: keeps what is above `cutoff` (thinner as it rises)
+---- BANDPASS: keeps a band around `cutoff`, narrower with `resonance`
+---- NOTCH:    drops a band around `cutoff`, narrower with `resonance`
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -482,6 +489,10 @@ function sfx.is_playing(name) end
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
 ---@field VA       integer  0
+---@field LOWPASS  integer  0
+---@field HIGHPASS integer  1
+---@field BANDPASS integer  2
+---@field NOTCH    integer  3
 synth = {}
 
 synth.SINE = 0
@@ -493,6 +504,10 @@ synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
 synth.VA = 0
+synth.LOWPASS = 0
+synth.HIGHPASS = 1
+synth.BANDPASS = 2
+synth.NOTCH = 3
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -501,11 +516,17 @@ synth.VA = 0
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
 ---(shared across both buses); a 17th steals the quietest.
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, filter?: integer, cutoff?: number, resonance?: number, amp?: number, aux?: number, low_pass_gate?: boolean, gate_decay?: number, gate_color?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
 ---  `wave` a `synth.*` waveform (default SINE); `model` a `synth.*` model
 ---  (such as `synth.VA`) to play instead of the waveform, shaped by
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
----  unused); `freq` Hz (default 440);
+---  unused). A model's tone, every control `0..1`: `filter` a `synth.*`
+---  filter type (default none) with `cutoff` (16 Hz at 0 to 16 kHz at 1,
+---  default 1) and `resonance` (default 0); `amp` its level (default 1);
+---  `aux` crossfades to the model's aux output (default 0, the main one);
+---  `low_pass_gate = true` closes filter and level after each note over
+---  `gate_decay`, brighter with `gate_color` (each default 0.5).
+---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
 ---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
@@ -522,7 +543,7 @@ function synth.sfx(opts) end
 ---for sustained tones); see `synth.sfx` for the field reference. Hold the id to
 ---`synth.stop` or `synth.set_freq` the voice (e.g. retune a pad on a chord
 ---change).
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, filter?: integer, cutoff?: number, resonance?: number, amp?: number, aux?: number, low_pass_gate?: boolean, gate_decay?: number, gate_color?: number, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
 ---@return integer id  pass to `synth.stop`
 function synth.music(opts) end
 

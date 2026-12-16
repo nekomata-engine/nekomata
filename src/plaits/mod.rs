@@ -47,8 +47,11 @@
 //! > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 mod dsp;
+mod filter;
+mod low_pass_gate;
 mod oscillator;
 mod tables;
+mod tone;
 mod virtual_analog;
 
 #[cfg(test)]
@@ -57,6 +60,8 @@ mod bench;
 mod reference_tests;
 
 pub(crate) use dsp::hz_to_note;
+pub use low_pass_gate::GateSettings;
+pub use tone::{FilterType, PartTone, ToneSettings};
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
 /// size changes a model's output (controls are ramped across a block), so

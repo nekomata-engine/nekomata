@@ -447,10 +447,11 @@ details, no specs.
 - **Instrument file** (planned, ADR 0021) — what a **patch file** becomes:
   one **instrument** under the **project**'s `instruments/` folder, linked
   from **pattern files** the way patch files are today.
-- **Low-pass gate** (planned, ADR 0021) — an optional decay on a **part**
+- **Low-pass gate** (ADR 0021) — an optional decay on a **part**
   that closes a filter and the level together after each note, for a
   plucked sound. Off by default: a part's level comes from its
-  **modulators**.
+  **modulators**. Until parts land, a **patch** playing a **model** can
+  turn one on (`low_pass_gate = true`).
   _Avoid_: LPG, vactrol.
-- **Aux output** (planned, ADR 0021) — a **model**'s second output, a
-  variant of its main sound. A **part** crossfades between the two.
+- **Aux output** (ADR 0021) — a **model**'s second output, a
+  variant of its main sound. A **part** crossfades between the two (`aux`).

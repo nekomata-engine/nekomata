@@ -11,6 +11,10 @@ use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 
 /// What a step asks of the voices.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the mixer handles actions on the audio thread, where boxing a note-on would allocate"
+)]
 pub enum Action {
     /// Start `voice` playing `note`.
     NoteOn { note: NoteOn, voice: u32 },

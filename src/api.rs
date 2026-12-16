@@ -422,6 +422,10 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value) in crate::plaits::Model::LUA_CONSTS {
         synth.set(*name, *value)?;
     }
+    // A part's filter types; they match crate::plaits::FilterType::from_i32.
+    for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
+        synth.set(*name, *value)?;
+    }
     lua.globals().set("synth", synth)?;
 
     let pattern = lua.create_table()?;
@@ -2682,6 +2686,11 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .collect();
+        let mut found_filters = std::collections::HashMap::new();
+        let filter_names: Vec<&str> = crate::plaits::FilterType::LUA_CONSTS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
 
         for line in content.lines() {
             if let Some((key, val)) = line
@@ -2699,6 +2708,8 @@ mod tests {
                     found_shapes.insert(key.to_string(), val);
                 } else if model_names.contains(&key) {
                     found_models.insert(key.to_string(), val);
+                } else if filter_names.contains(&key) {
+                    found_filters.insert(key.to_string(), val);
                 }
             }
         }
@@ -2732,6 +2743,14 @@ mod tests {
         for (name, value) in crate::plaits::Model::LUA_CONSTS {
             assert_eq!(
                 found_models.get(*name),
+                Some(value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+
+        for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
+            assert_eq!(
+                found_filters.get(*name),
                 Some(value),
                 "meta/nekomata.lua must say synth.{name} = {value}"
             );

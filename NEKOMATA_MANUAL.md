@@ -303,11 +303,13 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: wave, model, harmonics, timbre, morph, freq, volume, param,
---       shape, attack, hold, decay, sustain, release, slide, slide_ms
---       (all optional)
+-- opts: wave, model, harmonics, timbre, morph, filter, cutoff, resonance,
+--       amp, aux, low_pass_gate, gate_decay, gate_color, freq, volume,
+--       param, shape, attack, hold, decay, sustain, release, slide,
+--       slide_ms (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA                                                         -- model
+synth.LOWPASS, synth.HIGHPASS, synth.BANDPASS, synth.NOTCH       -- filter
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1338,6 +1340,9 @@ right slider controls it. All `opts` fields are optional:
   [Models](#models) below). Any other number is an error.
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
   each (default `0.5`). Ignored without a `model`.
+- `filter`, `cutoff`, `resonance`, `amp`, `aux`, `low_pass_gate`,
+  `gate_decay`, `gate_color`: the model's tone (see [Tone](#tone) below).
+  Ignored without a `model`.
 - `freq` (number): frequency in Hz (default `440`).
 - `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
 - `param` (number): `0..1` per-waveform shape control (default `0.5`). Pulse
@@ -1390,6 +1395,39 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   (`0`) through notched saws, then fades it out toward `1`, leaving the square.
   `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
   down) through a fifth, an octave and an octave and a fifth to two octaves.
+
+#### Tone
+
+A model's sound then passes through its tone controls, in this order: the aux
+crossfade, the low-pass gate, the filter, the amp. Every control is `0..1`.
+
+- `aux`: every model has a second, **aux output** with a variant of its sound.
+  `aux` crossfades from the main output (`0`, the default) to the aux one
+  (`1`).
+- `low_pass_gate` (boolean): `true` turns on the **low-pass gate**, ported
+  from Plaits: each note-on strikes it, and it closes a low-pass filter and the
+  level together, like a plucked string. `gate_decay` sets how long it takes to
+  close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
+  much of the top it lets through as it closes (dark at `0`, bright at `1`;
+  default `0.5`). Off (the default), the level comes only from the envelope.
+  On, the gate shapes the level on top of the envelope, so pair it with a
+  `synth.ADSR` envelope (or a long `decay`) to hear the whole pluck.
+- `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
+  cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
+  `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
+  number is an error.
+- `cutoff`: where the filter acts, from 16 Hz at `0` to 16 kHz at `1` (the
+  default), an octave per `0.1`.
+- `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
+  default). It narrows the band of `BANDPASS` and `NOTCH`.
+- `amp`: the model's level (default `1`), to balance it against other sounds.
+
+```lua
+-- A plucked, darkened bass.
+synth.sfx({ model = synth.VA, freq = 110, shape = synth.ADSR,
+            low_pass_gate = true, gate_decay = 0.4, gate_color = 0.2,
+            filter = synth.LOWPASS, cutoff = 0.6, resonance = 0.3 })
+```
 
 ### `pattern`
 

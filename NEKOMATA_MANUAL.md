@@ -1470,6 +1470,29 @@ finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
 runs out; a part with none plays until `synth.stop`, then fades out over 5 ms.
 An attack of a few ms starts a sound without a click.
 
+An entry with an `lfo` field is an **LFO** instead of an envelope: it repeats
+a contour for as long as the part sounds, starting its cycle at the note-on.
+It takes `dest` and `amount` as above, and swings the destination by up to
+`amount` either way (`PITCH` with `amount = 0.3` is a gentle vibrato). Aimed
+at `LEVEL`, it dips the level from full by up to `amount` (a tremolo). An LFO
+never ends a part.
+
+- `lfo`: the shape, one of `synth.LFO_TRIANGLE`, `synth.LFO_SINE`,
+  `synth.LFO_RAMP_UP`, `synth.LFO_RAMP_DOWN`, `synth.LFO_SQUARE` (up for half
+  the cycle, down for the other half).
+- `rate` (number, default `1`): cycles a second.
+- `sync`: instead of `rate`, a beat division the cycle lasts, locked to the
+  tempo: `synth.SYNC_4_1`, `SYNC_2_1`, `SYNC_1_1` (four bars, two, one),
+  `SYNC_1_2`, `SYNC_1_4` (one beat), `SYNC_1_8`, `SYNC_1_16`, `SYNC_1_32`, and
+  the triplets `SYNC_1_4T`, `SYNC_1_8T`, `SYNC_1_16T`. In a pattern the tempo
+  is the pattern's `bpm`; played with `synth.sfx` or `synth.music`, which have
+  no pattern clock, it is 120 bpm.
+
+```lua
+-- A bass whose filter opens and closes once a beat.
+{ dest = synth.CUTOFF, amount = 0.4, lfo = synth.LFO_TRIANGLE, sync = synth.SYNC_1_4 }
+```
+
 #### Models
 
 A **model** is a richer sound source than a waveform: a synthesis method ported

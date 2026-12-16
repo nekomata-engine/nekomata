@@ -472,6 +472,25 @@ function sfx.is_playing(name) end
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
 ---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
 ---
+---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
+---note-on and swings the destination by up to `amount` either way (aimed
+---at LEVEL, it dips the level from full by up to `amount`):
+---
+---- LFO_TRIANGLE:  up, down past the note, back
+---- LFO_SINE:      as the triangle, smooth
+---- LFO_RAMP_UP:   rises over the cycle, then jumps back
+---- LFO_RAMP_DOWN: falls over the cycle, then jumps back
+---- LFO_SQUARE:    up for half the cycle, down for the other half
+---
+---Beat divisions, for an LFO's `sync`: how long its cycle lasts, as a note
+---value in 4/4 at the tempo it plays at (a pattern's `bpm`, or 120 bpm for
+---`synth.sfx` and `synth.music`, which have no pattern clock). `SYNC_1_4`
+---is one beat; a `T` is a triplet:
+---
+---- SYNC_4_1, SYNC_2_1, SYNC_1_1: four bars, two bars, one bar
+---- SYNC_1_2, SYNC_1_4, SYNC_1_8, SYNC_1_16, SYNC_1_32
+---- SYNC_1_4T, SYNC_1_8T, SYNC_1_16T
+---
 ---Models, played instead of a waveform when `model` is set: each is a
 ---synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
 ---`timbre` and `morph` (each `0..1`):
@@ -551,6 +570,22 @@ function sfx.is_playing(name) end
 ---@field CUTOFF    integer  5
 ---@field RESONANCE integer  6
 ---@field AUX       integer  7
+---@field LFO_TRIANGLE  integer  0
+---@field LFO_SINE      integer  1
+---@field LFO_RAMP_UP   integer  2
+---@field LFO_RAMP_DOWN integer  3
+---@field LFO_SQUARE    integer  4
+---@field SYNC_4_1   integer  0
+---@field SYNC_2_1   integer  1
+---@field SYNC_1_1   integer  2
+---@field SYNC_1_2   integer  3
+---@field SYNC_1_4   integer  4
+---@field SYNC_1_8   integer  5
+---@field SYNC_1_16  integer  6
+---@field SYNC_1_32  integer  7
+---@field SYNC_1_4T  integer  8
+---@field SYNC_1_8T  integer  9
+---@field SYNC_1_16T integer  10
 ---@field VA       integer  0
 ---@field WAVESHAPING integer  1
 ---@field FM2      integer  2
@@ -587,6 +622,22 @@ synth.MORPH = 4
 synth.CUTOFF = 5
 synth.RESONANCE = 6
 synth.AUX = 7
+synth.LFO_TRIANGLE = 0
+synth.LFO_SINE = 1
+synth.LFO_RAMP_UP = 2
+synth.LFO_RAMP_DOWN = 3
+synth.LFO_SQUARE = 4
+synth.SYNC_4_1 = 0
+synth.SYNC_2_1 = 1
+synth.SYNC_1_1 = 2
+synth.SYNC_1_2 = 3
+synth.SYNC_1_4 = 4
+synth.SYNC_1_8 = 5
+synth.SYNC_1_16 = 6
+synth.SYNC_1_32 = 7
+synth.SYNC_1_4T = 8
+synth.SYNC_1_8T = 9
+synth.SYNC_1_16T = 10
 synth.VA = 0
 synth.WAVESHAPING = 1
 synth.FM2 = 2
@@ -636,7 +687,7 @@ synth.NOTCH = 3
 ---@field detune?    number   cents from the note (default 0)
 ---@field pin?       number   a fixed pitch in Hz, played whatever the note
 ---@field delay?     number   ms after the note-on before the part starts
----@field mods?      { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators, replacing the flat envelope and slide
+---@field mods?      { shape?: integer, lfo?: integer, rate?: number, sync?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators (envelopes, or LFOs with `lfo` set), replacing the flat envelope and slide
 
 ---An instrument: up to two parts sounding together as one voice. Without
 ---`parts`, the table's own part fields make its one part.
@@ -675,15 +726,18 @@ synth.NOTCH = 3
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
----  `mods` up to four modulators, each an envelope aimed at a parameter:
----  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
----  `CUTOFF/RESONANCE/AUX` destination (default LEVEL), `amount` (default 1) and the envelope's
----  times in ms (defaults as above). They replace the envelope and slide
+---  `mods` up to four modulators, each an envelope or an LFO aimed at a
+---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
+---  `CUTOFF/RESONANCE/AUX` destination (default LEVEL) and `amount`
+---  (default 1). An envelope takes `shape` (default AHD) and its times in
+---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
+---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat
+---  division locked to the pattern's tempo (120 bpm outside a pattern). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
 ---  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
 ---  The voice ends when a LEVEL envelope at amount 1 runs out; with none,
----  it plays until `synth.stop`.
+---  it plays until `synth.stop`. An LFO never ends a voice.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 

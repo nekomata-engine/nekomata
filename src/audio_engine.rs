@@ -189,7 +189,7 @@ impl PatchOpts {
     /// `volume` are the instrument's, and so is `slide_ms` beside a `parts`
     /// list, which holds one or two part tables; without one the table
     /// itself is the only part, and its `slide_ms` is that part's. Missing
-    /// keys stay `None`; a value of the wrong type, a `model` or `filter`
+    /// keys stay `None`; a value of the wrong type, a `freq` that is not finite, a `model` or `filter`
     /// that names no model or filter type, more than two parts, or a part
     /// still naming a waveform (`wave`, `param`) is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
@@ -218,8 +218,14 @@ impl PatchOpts {
                 }
             }
         }
+        let freq_hz = opts.get::<Option<f32>>("freq")?;
+        if let Some(hz) = freq_hz.filter(|hz| !hz.is_finite()) {
+            return Err(mlua::Error::runtime(format!(
+                "freq must be a finite number of Hz, got {hz}"
+            )));
+        }
         Ok(Self {
-            freq_hz: opts.get::<Option<f32>>("freq")?,
+            freq_hz,
             volume: opts.get::<Option<f32>>("volume")?,
             slide_ms,
             parts,
@@ -231,7 +237,9 @@ impl PatchOpts {
     /// else the first part's (never negative), and each part resolved by
     /// [`PartOpts::resolve`].
     pub fn resolve(self, id: u32, bus: Bus) -> Patch {
-        let freq_hz = self.freq_hz.unwrap_or(440.0);
+        // The reader refuses a non-finite pitch; one built elsewhere plays
+        // the default rather than poison the mix.
+        let freq_hz = self.freq_hz.filter(|hz| hz.is_finite()).unwrap_or(440.0);
         let mut parts = self.parts;
         if parts.iter().all(Option::is_none) {
             parts[0] = Some(PartOpts::default());
@@ -1034,7 +1042,8 @@ impl Voice {
     /// is now (mid-ramp included), so the change doesn't click. The ramp
     /// scales the output alongside the envelope, never through it.
     fn set_param(&mut self, freq_hz: Option<f32>, volume: Option<f32>) {
-        if let Some(f) = freq_hz {
+        // A non-finite pitch would poison the mix and its silence detection.
+        if let Some(f) = freq_hz.filter(|f| f.is_finite()) {
             self.freq_hz = f;
         }
         // A NaN volume would poison the mix until the voice ends.
@@ -1049,6 +1058,9 @@ impl Voice {
     /// Starts a legato glide from wherever the pitch is now (mid-glide
     /// included) to `freq_hz`. The envelope keeps running: no new attack.
     fn glide_to(&mut self, freq_hz: f32, glide_ms: f32) {
+        if !freq_hz.is_finite() {
+            return;
+        }
         let from = self.glide_now() + 12.0 * (self.freq_hz / freq_hz).log2();
         self.freq_hz = freq_hz;
         self.glide = Envelope::ramp_hold(glide_ms);
@@ -2560,6 +2572,39 @@ mod tests {
         let voices = unsafe { &*e.voices.get() };
         let v = voices.iter().find(|v| v.active && v.id == 4).unwrap();
         assert_eq!(v.volume, 0.5);
+    }
+
+    #[test]
+    fn a_non_finite_pitch_change_or_glide_is_ignored() {
+        let e = fresh();
+        e.post(Event::NoteOn(va(4, 220.0)));
+        let _ = render_ms(&e, 1);
+        for freq in [f32::NAN, f32::INFINITY] {
+            e.post(Event::SetParam {
+                id: 4,
+                freq_hz: Some(freq),
+                volume: None,
+            });
+            e.post(Event::Glide {
+                id: 4,
+                freq_hz: freq,
+                glide_ms: 10.0,
+            });
+        }
+        let out = render_ms(&e, 100);
+        assert!(out.iter().all(|s| s.is_finite()), "the mix stays finite");
+        assert_near(pitch_hz(&out[out.len() / 2..]), 220.0, "keeps its pitch");
+    }
+
+    #[test]
+    fn an_instrument_whose_freq_is_not_a_number_is_an_error() {
+        for freq in ["0/0", "math.huge", "-math.huge"] {
+            let err = read(&format!("return {{ freq = {freq} }}")).unwrap_err();
+            assert!(
+                err.contains("freq must be a finite number"),
+                "{freq}: {err}"
+            );
+        }
     }
 
     #[test]

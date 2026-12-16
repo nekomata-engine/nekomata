@@ -615,6 +615,17 @@ mod tests {
             .unwrap();
     }
 
+    /// Writes `text` over the file as another program would, a second after
+    /// its last write: a write in the same timestamp tick with the same
+    /// length goes unseen by design, so a test mustn't depend on the clock.
+    fn write_outside(dir: &tempfile::TempDir, name: &str, text: &str) {
+        let before = mtime(dir, name);
+        let path = dir.path().join(format!("{name}.lua"));
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(before + Duration::from_secs(1)).unwrap();
+    }
+
     fn mtime(dir: &tempfile::TempDir, name: &str) -> SystemTime {
         std::fs::metadata(dir.path().join(format!("{name}.lua")))
             .unwrap()
@@ -690,7 +701,7 @@ mod tests {
     fn an_outside_change_is_read_again_with_a_fresh_undo_history() {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
-        std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        write_outside(&dir, "song", &at_bpm(75.0));
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(bpm(&files), 75.0);
         assert_eq!(files.run(Command::Undo), Outcome::Unchanged);
@@ -717,7 +728,7 @@ mod tests {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         files.run(Command::Begin);
         files.run(Command::SetBpm(90.0));
-        std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        write_outside(&dir, "song", &at_bpm(75.0));
         assert_eq!(files.poll(1.0), Event::Nothing, "the drag goes on");
         assert_eq!(bpm(&files), 90.0);
         let outcome = files.run(Command::End);

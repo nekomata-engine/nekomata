@@ -60,6 +60,14 @@ rustflags = [
 # (legacy JS-EH ABI). The matching longjmp ABI is `wasm`, used by Lua's
 # setjmp.
 [env]
+# raylib opens the audio device at 48 kHz on every target, the rate the
+# synth renders at (`SAMPLE_RATE` in `src/synth.rs`, ADR 0021): its audio
+# library then converts where the hardware runs at another rate. Unset,
+# raylib opens the device at the hardware's own rate, and synth pitch and
+# pattern tempo follow the hardware. raudio.c reads the macro under an
+# `#ifndef`; cc-rs adds plain `CFLAGS` to the per-target ones below, so it
+# reaches raylib's CMake build on desktop, web and Android alike.
+CFLAGS = "-DAUDIO_DEVICE_SAMPLE_RATE=48000"
 CFLAGS_wasm32_unknown_emscripten = "-fwasm-exceptions -sSUPPORT_LONGJMP=wasm"
 CXXFLAGS_wasm32_unknown_emscripten = "-fwasm-exceptions -sSUPPORT_LONGJMP=wasm"
 

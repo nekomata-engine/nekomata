@@ -1358,6 +1358,8 @@ right slider controls it. All `opts` fields are optional:
   pattern step's `slide = true` is a different thing: a glide between notes
   (see `pattern.compile`).
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
+- `mods` (list): up to four modulators, in place of the envelope and slide
+  above (see [Modulators](#modulators) below).
 
 The id-based controls are bus-agnostic (they act on a voice by `id` regardless
 of which bus it plays on):
@@ -1375,6 +1377,47 @@ of which bus it plays on):
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
+
+#### Modulators
+
+A voice has four **modulator** slots. Each aims an envelope at one parameter
+and moves it by up to an `amount` as the envelope rises and falls. The flat
+`shape`/`attack`/.../`slide` fields above are shorthand for two of them: the
+envelope aimed at the level, and the slide aimed at the pitch. To use the slots
+yourself, give `mods`, a list of up to four tables (mixing it with the flat
+envelope or slide fields is an error):
+
+```lua
+synth.sfx({
+  model = synth.VA,
+  freq = 220,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, attack = 3, decay = 200, sustain = 0.6, release = 80 },
+    { shape = synth.DRUM, dest = synth.PITCH, amount = 12, decay = 40 },
+    { shape = synth.AHD, dest = synth.TIMBRE, amount = 0.4, attack = 100, decay = 300 },
+  },
+})
+```
+
+Each entry's fields are optional:
+
+- `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
+- `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
+  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`.
+- `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
+  `1 - amount + amount * envelope`, so `1` follows the envelope all the way
+  and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
+  semitones (`+` up, `-` down). For the model controls, `-1..1`, added to the
+  control and kept within `0..1`.
+- `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
+  the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
+
+An `ADSR` modulator holds its sustain while the note is held and releases on
+`synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
+modulator aimed elsewhere runs its course whatever the note does: a pitch drop
+finishes after the stop. The voice ends once a `LEVEL` envelope at amount `1`
+runs out; a voice with none plays until `synth.stop`, then fades out over 5 ms.
+An attack of a few ms starts a sound without a click.
 
 #### Models
 

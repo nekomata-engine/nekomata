@@ -4022,13 +4022,14 @@ mod tests {
         state.press(Key::Rest);
         assert_eq!(state.play(0), None);
         let id = state.playing.unwrap().id();
-        // 120 bpm, 4 steps a beat: a step is 5512.5 samples.
+        // 120 bpm, 4 steps a beat: an eighth of a second a step.
+        let step = crate::synth::SAMPLE_RATE as usize / 8;
         let held = |frames| crate::pattern_registry::tests::held_after(id, frames);
         assert_eq!(held(1).len(), 1, "row 0 plays");
         state.move_cursor((0, 1), false);
         state.press(Key::Piano(62));
         assert_eq!(
-            held(5_513),
+            held(step),
             vec![crate::pattern::midi_to_freq(62)],
             "row 1, a rest until now, plays the new note"
         );

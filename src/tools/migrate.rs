@@ -593,9 +593,12 @@ mod tests {
         }
     }
 
-    /// Loud patch files, beyond the band's quiet ones: (name, text, the
-    /// retired waveform's level as a function of its phase `0..1`).
-    const LOUD: [(&str, &str, fn(f32) -> f32); 5] = [
+    /// A patch file's name, its text, and the retired waveform's level as
+    /// a function of its phase `0..1`.
+    type Loud = (&'static str, &'static str, fn(f32) -> f32);
+
+    /// Loud patch files, beyond the band's quiet ones.
+    const LOUD: [Loud; 5] = [
         (
             "square at full volume",
             "return { wave = synth.SQUARE, freq = 220, volume = 1, shape = synth.ADSR, attack = 1, decay = 1, sustain = 1 }",

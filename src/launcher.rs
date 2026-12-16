@@ -117,7 +117,7 @@ fn draw_centered(
 /// and aborts on anything else, and a drop can carry arbitrary bytes
 /// (Hyprland has been seen answering a drop with the clipboard's PNG).
 /// Bad entries then fail `resolve_project` and show the usual message.
-fn dropped_paths(list: &sola_raylib::ffi::FilePathList) -> Vec<PathBuf> {
+pub(crate) fn dropped_paths(list: &sola_raylib::ffi::FilePathList) -> Vec<PathBuf> {
     if list.paths.is_null() {
         return Vec::new();
     }

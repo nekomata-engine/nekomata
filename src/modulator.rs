@@ -462,7 +462,7 @@ impl LfoShape {
     }
 
     /// The contour at `phase` (`0..1` through the cycle).
-    fn at(self, phase: f32) -> f32 {
+    pub(crate) fn at(self, phase: f32) -> f32 {
         match self {
             LfoShape::Triangle => {
                 if phase < 0.25 {

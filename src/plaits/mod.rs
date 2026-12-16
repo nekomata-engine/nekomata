@@ -281,7 +281,7 @@ macro_rules! models {
 
         impl Model {
             /// Every model, in constant order.
-            #[cfg(any(test, feature = "synth-bench"))]
+            #[cfg(any(desktop, test, feature = "synth-bench"))]
             pub const ALL: &[Model] = &[$(Model::$variant,)*];
 
             /// `synth.<NAME>` constants exposed to Lua.
@@ -312,7 +312,7 @@ macro_rules! models {
             }
 
             /// The Lua constant name (`"VA"`).
-            #[cfg(any(test, feature = "synth-bench"))]
+            #[cfg(any(desktop, test, feature = "synth-bench"))]
             pub fn lua_name(self) -> &'static str {
                 match self {
                     $(Model::$variant => $lua_name,)*

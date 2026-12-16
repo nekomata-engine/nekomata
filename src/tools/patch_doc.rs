@@ -42,8 +42,8 @@ use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, Part, PartOpts, PatchOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::{
-    EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest, ModKind, ModShape, ModSlots,
-    ModSpec, lfo_sync_beats,
+    DEFAULT_LFO_HZ, EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest, ModKind,
+    ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
 use crate::plaits::{FilterType, Model, dx7};
 use crate::synth::Waveform;
@@ -60,8 +60,8 @@ const HEADER: &str = "\
 /// field `resolve` doesn't keep at full precision.
 const DEFAULT_PARAM: f32 = 0.5;
 
-/// A numeric field of the instrument or its first part, named as in the
-/// file and in `synth.sfx`.
+/// A numeric field of the instrument, or of the part (and modulator) the
+/// editor points at, named as in the file and in `synth.sfx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Field {
     Param,
@@ -137,6 +137,7 @@ impl Field {
     ];
 
     /// Every field.
+    #[cfg(test)]
     pub(crate) const ALL: [Field; 31] = [
         Field::Param,
         Field::Freq,
@@ -1584,6 +1585,11 @@ pub(crate) enum Command {
     End,
     /// Sets a field to a value, kept in the field's limits.
     Set(Field, f32),
+    /// Sets a field back to what the reader plays when the file leaves it
+    /// out: the instrument's step slide back to the first part's, a pin
+    /// to the instrument's pitch, a modulator's field to a `mods` entry's
+    /// default.
+    Reset(Field),
     /// Turns a field's encoder by `travel` of its sweep (see
     /// [`geometry`]), finer when `fine`, snapped when `snap`.
     Turn {
@@ -1603,9 +1609,6 @@ pub(crate) enum Command {
     SetFilter(Option<FilterType>),
     /// Turns the selected part's low-pass gate on or off.
     SetLowPassGate(bool),
-    /// Gives the instrument its own step-slide time (the one it slides
-    /// over now) or leaves it to the first part's.
-    SetStepSlide(bool),
     /// Pins the selected part to the instrument's pitch, or unpins it.
     SetPinned(bool),
     /// The shape of the selected part's flat envelope.
@@ -1852,6 +1855,12 @@ fn change(doc: &mut Document, edit: Command) {
     let p = &mut doc.patch;
     match edit {
         Command::Set(field, value) => p.set_at(at, field, value),
+        Command::Reset(Field::StepSlideMs) => p.slide_ms = None,
+        Command::Reset(Field::Pin) => {
+            let freq = p.freq;
+            p.part_mut(at.part).pin = Some(freq);
+        }
+        Command::Reset(field) => p.set_at(at, field, reset_value(field)),
         Command::Turn {
             field,
             travel,
@@ -1930,9 +1939,6 @@ fn change(doc: &mut Document, edit: Command) {
                 *r = rate;
             }
         }
-        Command::SetStepSlide(on) => {
-            p.slide_ms = on.then(|| p.get(Field::StepSlideMs));
-        }
         Command::AddPart => {
             if p.second.is_none() {
                 p.second = Some(p.first.clone());
@@ -1990,6 +1996,21 @@ pub(crate) fn import_syx(doc: &Document, name: &str, bytes: &[u8]) -> Result<Syx
 /// The command that sets the selected part's DX7 voice to `voice`.
 pub(crate) fn pick_voice(voice: dx7::Dx7Voice) -> Result<Command, String> {
     dx7::register(voice).map(Command::SetDx7)
+}
+
+/// The value a field resets to (see [`Command::Reset`]).
+fn reset_value(field: Field) -> f32 {
+    let env = EnvSpec::default_ahd();
+    match field {
+        Field::ModAmount => 1.0,
+        Field::ModRate => DEFAULT_LFO_HZ,
+        Field::ModAttack => env.attack_ms,
+        Field::ModHold => env.hold_ms,
+        Field::ModDecay => env.decay_ms,
+        Field::ModSustain => env.sustain,
+        Field::ModRelease => env.release_ms,
+        other => other.default_value(),
+    }
 }
 
 /// The modulator `at` points to, if its part has one there.
@@ -3172,7 +3193,7 @@ return {
         );
         assert_eq!(load(&own).unwrap().get(Field::StepSlideMs), 200.0);
 
-        let cleared = edit(TWO_PART_FILE, &[Command::SetStepSlide(false)]);
+        let cleared = edit(TWO_PART_FILE, &[Command::Reset(Field::StepSlideMs)]);
         assert_eq!(cleared, TWO_PART_FILE.replace("  slide_ms = 90,\n", ""));
     }
 
@@ -3386,5 +3407,49 @@ return {
             assert_eq!(field.default_value(), doc.get(field), "{field:?}");
         }
         assert_eq!(Field::Freq.default_value(), 440.0);
+    }
+
+    #[test]
+    fn a_reset_goes_back_to_what_the_reader_takes_without_the_field() {
+        // The step slide follows the first part's again; a pin goes to the
+        // instrument's pitch.
+        let saved = edit(
+            TWO_PART_FILE,
+            &[
+                Command::Reset(Field::StepSlideMs),
+                Command::Reset(Field::Detune),
+                Command::SelectPart(1),
+                Command::Reset(Field::Pin),
+            ],
+        );
+        assert_eq!(
+            saved,
+            TWO_PART_FILE
+                .replace("  slide_ms = 90,\n", "")
+                .replace("      detune = -12,\n", "")
+                .replace("pin = 1000", "pin = 220")
+        );
+        // A modulator's fields go back to what a `mods` entry leaving them
+        // out plays.
+        let saved = edit(
+            TWO_PART_FILE,
+            &[
+                Command::Reset(Field::ModAttack),
+                Command::Reset(Field::ModRelease),
+                Command::SelectMod(1),
+                Command::Reset(Field::ModAmount),
+                Command::Reset(Field::ModRate),
+            ],
+        );
+        let expected = TWO_PART_FILE
+            .replace(
+                "attack = 5, decay = 200, sustain = 0.6, release = 300",
+                "attack = 4, decay = 200, sustain = 0.6, release = 30",
+            )
+            .replace(
+                "rate = 4, dest = synth.CUTOFF, amount = 0.25",
+                "rate = 1, dest = synth.CUTOFF, amount = 1",
+            );
+        assert_eq!(saved, expected);
     }
 }

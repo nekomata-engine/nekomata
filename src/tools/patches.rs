@@ -1,42 +1,60 @@
-//! Patches tab: lists the project's patch files (`patches/*.lua`), opens
-//! the selected one as a [`Document`] and edits it in layout B: one
-//! display-only screen (wave, envelope, pitch curve and the live output
-//! trace, each in its field's colour) over four encoders whose fields the
-//! current [`Bank`] picks ([`patch_banks`]), and a bottom strip with the
-//! bank buttons, waveform icons and the AHD / ADSR / DRUM toggle. Tab
-//! cycles banks, F1–F4 select an encoder, the arrows turn it. Input becomes
-//! document [`Command`]s; each finished change is saved to the file.
-//! Edits are silent, except that Randomize and Mutate play what they
-//! rolled. Space plays the patch; PageUp / PageDown pick the file.
-//! The files are handled by [`editor_file`]. A file that isn't plain patch
-//! data opens read-only with its reason, and an edit says so. Ctrl+R
-//! renames the open patch file, keeping its undo history, and rewrites
-//! the pattern files that link it ([`patch_rename`](super::patch_rename)).
-//! The two-octave [`piano`] plays the patch at any note without changing
-//! its `freq`; an ADSR note sustains while its key is held.
+//! Patches tab, the instrument editor: lists the project's instrument
+//! files (`patches/*.lua`), opens the selected one as a [`Document`] and
+//! edits it one part at a time ([`layout`] places the controls). The
+//! part row picks PART 1 or PART 2, adds or removes the second part, and
+//! picks the part's source, a waveform or one of the Plaits models (the
+//! picker opens over the screen), and for `synth.SIX_OP` its DX7 voice.
+//! The display-only [`screen`] shows the selected part; four encoders
+//! turn the fields of the current [`Bank`](patch_banks::Bank) ([`patch_banks`]: the
+//! instrument, the source, the placement, the tone, the gate, the flat
+//! envelope and slide, or the selected modulator). Under them, the bank
+//! buttons; FLAT / MODS with the envelope shape or the modulator slots,
+//! add and remove, and the modulator's kind; and the filter, gate and pin
+//! toggles beside the modulator's destination, LFO shape and sync.
 //!
-//! Starting points ([`patch_presets`](super::patch_presets)): the preset picker left of the
-//! encoders sets the open patch to a category preset, and New saves a new
-//! patch from it at once under an automatic name (`jump_1`). Randomize and
-//! Mutate, right of the encoders, roll the unlocked fields, wave and
-//! shape. Each has a padlock on its own drawing of the [`screen`], in its
+//! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
+//! becomes document [`Command`]s; each finished change is saved to the
+//! file. Edits are silent, except that Randomize and Mutate play what
+//! they rolled. Space plays the instrument; PageUp / PageDown pick the
+//! file. A `.syx` file dropped on the window imports its DX7 voice into a
+//! 6-op FM part, or opens the voice picker on its 32-voice bank.
+//! The files are handled by [`editor_file`]. A file that isn't plain
+//! instrument data opens read-only with its reason, and an edit says so.
+//! Ctrl+R renames the open file, keeping its undo history, and rewrites
+//! the pattern files that link it ([`patch_rename`](super::patch_rename)).
+//! The two-octave [`piano`] plays the instrument at any note without
+//! changing its `freq`; an ADSR note sustains while its key is held.
+//!
+//! Starting points ([`patch_presets`](super::patch_presets)): the preset
+//! picker left of the encoders sets the open instrument to a category
+//! preset, and New saves a new file from it at once under an automatic
+//! name (`jump_1`). Randomize and Mutate, right of the encoders, roll the
+//! unlocked fields, wave and shape of the instrument and selected part.
+//! Each has a padlock on its own drawing of the [`screen`], in its
 //! colour; a click (or L for the selected encoder's field) locks it
 //! against them.
 
+mod layout;
 mod screen;
 
 use super::audition;
 use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
-use super::patch_banks::{self, Bank, Selection};
-use super::patch_doc::{self, Command, Document, Field, Lock, PatchDoc, PatchKind};
+use super::patch_banks::{self, Selection, View};
+use super::patch_doc::{
+    self, Command, Document, Field, Lock, ModChoice, PartDoc, PatchDoc, PatchKind, SyxImport,
+};
 use super::patch_presets::Preset;
 use super::piano::{self, Piano};
 use super::pitch;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
-use crate::modulator::ModShape;
+use crate::modulator::{
+    DEFAULT_LFO_HZ, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape,
+};
+use crate::plaits::{FilterType, Model, dx7};
 use crate::synth::Waveform;
 use crate::tools::theme;
+use layout::*;
 use sola_raylib::prelude::*;
 use std::path::Path;
 use std::time::SystemTime;
@@ -48,26 +66,26 @@ const VALUE_SECS: f32 = 1.0;
 /// before it is released: no key is holding it.
 const AUTO_RELEASE_SECS: f32 = 0.4;
 
-/// The editing area right of the file list: the screen, the encoders
-/// under it and the bottom strip.
-const EDIT_X: f32 = 430.0;
-const EDIT_W: f32 = 810.0;
-const ROW_Y: f32 = PANEL_Y + 70.0;
-const KNOB_RADIUS: f32 = 34.0;
-const KNOB_PITCH: f32 = 160.0;
-const KNOB_Y: f32 = screen::SCREEN.y + screen::SCREEN.height + 58.0;
-const STRIP_Y: f32 = KNOB_Y + KNOB_RADIUS + 42.0;
-const STRIP_H: f32 = 36.0;
-/// The starting-point controls either side of the encoders: the preset
-/// picker and New on the left, Randomize and Mutate on the right.
-const SIDE_W: f32 = 120.0;
-const SIDE_H: f32 = 32.0;
-const SIDE_TOP: f32 = KNOB_Y - SIDE_H - 4.0;
-const SIDE_BOTTOM: f32 = KNOB_Y + 4.0;
+/// A list that opens over the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    /// The selected part's source: WAVE or a model.
+    Source,
+    /// The selected 6-op FM part's DX7 voice.
+    Dx7,
+}
+
+/// What picking a picker's entry does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    Run(Command),
+    /// Voice `i` of the dropped bank: registered when picked.
+    BankVoice(usize),
+}
 
 pub(super) struct State {
-    /// The patch files in the project's `patches/` folder, and the open
-    /// one.
+    /// The instrument files in the project's `patches/` folder, and the
+    /// open one.
     files: EditorFiles<PatchKind>,
     scroll: i32,
     focus: i32,
@@ -87,8 +105,16 @@ pub(super) struct State {
     arrow_turning: bool,
     /// The open text box, if a double-click opened one.
     entry: Option<TextEntry<Field>>,
+    /// The open picker, and its list's scroll.
+    picker: Option<Picker>,
+    picker_scroll: i32,
+    /// The voices of the last `.syx` bank dropped on the window, offered
+    /// in the DX7 picker after the shipped ones.
+    bank_voices: Vec<dx7::Dx7Voice>,
     /// Commands from raygui controls, run after the frame's draw.
     pending: Vec<Command>,
+    /// A bank voice picked during [`draw`], registered after it.
+    picked_voice: Option<usize>,
     /// A message for the next frame's toast.
     toast: Option<String>,
     /// The new name being typed after Ctrl+R, while a rename is in progress.
@@ -110,7 +136,7 @@ pub(super) struct State {
 }
 
 impl State {
-    /// `project_dir` is the project root; patch files live in its
+    /// `project_dir` is the project root; instrument files live in its
     /// `patches/` folder. `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
         let dir = project_dir.map(|d| d.join("patches"));
@@ -130,7 +156,11 @@ impl State {
             shown: None,
             arrow_turning: false,
             entry: None,
+            picker: None,
+            picker_scroll: 0,
+            bank_voices: Vec::new(),
             pending: Vec::new(),
+            picked_voice: None,
             toast: None,
             renaming: None,
             piano: Piano::new(),
@@ -181,10 +211,11 @@ impl State {
         }
     }
 
-    /// True while a rename or an encoder value is being typed: the tools
-    /// window then leaves letter and number keys (and Escape) to this tab.
+    /// True while a rename or an encoder value is being typed, or a
+    /// picker is open: the tools window then leaves letter and number
+    /// keys (and Escape) to this tab.
     pub(super) fn is_typing(&self) -> bool {
-        self.renaming.is_some() || self.entry.is_some()
+        self.renaming.is_some() || self.entry.is_some() || self.picker.is_some()
     }
 
     fn doc(&self) -> Option<&Document> {
@@ -205,20 +236,64 @@ impl State {
 
     /// Advances the folder's rescan clock by `dt` and opens the picked
     /// file, or re-reads it when it changed outside the editor. A new
-    /// document: no gesture or text box carries over.
+    /// document: no gesture, text box or picker carries over.
     fn sync(&mut self, dt: f32) {
         if matches!(self.files.poll(dt), Event::Opened | Event::Reread) {
             self.encoders = Encoders::new();
             self.entry = None;
+            self.picker = None;
             self.arrow_turning = false;
             self.shown = None;
+        }
+    }
+
+    /// Imports the `.syx` file at `path` into the selected part: a single
+    /// voice at once, a bank into the DX7 picker. Returns the toast.
+    fn import_syx(&mut self, path: &Path) -> String {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        let Some(doc) = self.doc() else {
+            return match self.files.read_only() {
+                Some(read_only) => read_only.refusal(),
+                None => "select a patch first".into(),
+            };
+        };
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => return format!("{name}: {e}"),
+        };
+        match patch_doc::import_syx(doc, &name, &bytes) {
+            Ok(SyxImport::Voice(command)) => {
+                self.run(command);
+                format!("DX7 voice from {name}")
+            }
+            Ok(SyxImport::Bank(voices)) => {
+                let n = voices.len();
+                self.bank_voices = voices;
+                self.picker = Some(Picker::Dx7);
+                self.picker_scroll = 0;
+                format!("{name}: pick one of its {n} voices")
+            }
+            Err(reason) => reason,
         }
     }
 }
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    if rl.is_file_dropped() {
+        let dropped = rl.load_dropped_files();
+        if let Some(path) = crate::launcher::dropped_paths(&dropped).first() {
+            let toast = state.import_syx(path);
+            state.toast = Some(toast);
+        }
+    }
     if state.renaming.is_some() {
         return type_rename(rl, state);
+    }
+    if state.picker.is_some() && rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.picker = None;
     }
 
     let typing = state.entry.is_some();
@@ -324,9 +399,9 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     }
 }
 
-/// The piano keys: a press plays the patch at the key's note, a release
-/// ends its sustained voice. `[` and `]` shift the octave. Ctrl leaves the
-/// keys to shortcuts (Ctrl+Z).
+/// The piano keys: a press plays the instrument at the key's note, a
+/// release ends its sustained voice. `[` and `]` shift the octave. Ctrl
+/// leaves the keys to shortcuts (Ctrl+Z).
 fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
         let held = rl.is_key_down(key);
@@ -337,7 +412,7 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
     });
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
-    if typing || ctrl {
+    if typing || ctrl || state.picker.is_some() {
         return None;
     }
     if rl.is_key_pressed(piano::OCTAVE_DOWN) {
@@ -362,7 +437,7 @@ fn piano_input(rl: &RaylibHandle, state: &mut State, typing: bool) -> Option<Str
 fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
-    let Some(patch) = state.doc().map(|d| d.patch().clone()) else {
+    let Some(view) = state.doc().map(View::of) else {
         // A read-only patch takes no edit: an editing key says why.
         let arrows = [
             KeyboardKey::KEY_UP,
@@ -378,22 +453,23 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         }
         return;
     };
-    let shape = patch.first.shape;
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
         state.run(Command::Undo);
     }
     if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
-        state.banks.next_bank(shape);
+        state.banks.next_bank(&view);
     }
     if !ctrl
+        && state.picker.is_none()
         && rl.is_key_pressed(KeyboardKey::KEY_L)
-        && let Some(field) = state.banks.field(shape)
+        && let Some(field) = state.banks.field(&view)
     {
         state.run(Command::ToggleLock(Lock::Field(field)));
     }
-    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
+    if state.picker.is_none()
+        && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
         && let Some(lock) = screen::lock_at(rl.get_mouse_position())
     {
         state.run(Command::ToggleLock(lock));
@@ -406,16 +482,16 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     ];
     for (slot, key) in f_keys.into_iter().enumerate() {
         if rl.is_key_pressed(key) {
-            state.banks.select(slot, shape);
+            state.banks.select(slot, &view);
         }
     }
-    arrow_input(rl, state, shape, shift);
+    arrow_input(rl, state, &view, shift);
 
-    let fields = state.banks.bank(shape).fields(shape);
+    let fields = state.banks.bank(&view).fields(&view);
     let knobs: Vec<(Field, Vector2)> = knob_layout(fields);
     for (field, action) in state.encoders.update(rl, &knobs, KNOB_RADIUS) {
         if let Some(slot) = fields.iter().position(|f| *f == field) {
-            state.banks.select(slot, shape);
+            state.banks.select(slot, &view);
         }
         match action {
             Action::Begin => {
@@ -435,13 +511,12 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
             }
             Action::Reset => {
                 state.shown = Some((field, VALUE_SECS));
-                state.run(Command::Set(field, field.default_value()));
+                state.run(Command::Reset(field));
             }
             Action::Type => {
-                state.entry = Some(TextEntry::new(
-                    field,
-                    &patch_doc::format_number(patch.get(field)),
-                ));
+                let Some(doc) = state.doc() else { continue };
+                let value = doc.patch().get_at(doc.at(), field);
+                state.entry = Some(TextEntry::new(field, &patch_doc::format_number(value)));
             }
         }
     }
@@ -459,17 +534,17 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
 /// The arrows turn the selected encoder: Up / Down by a wheel tick,
 /// Left / Right by a fine one, Shift snapping. Holding arrows is one
 /// gesture (one undo step).
-fn arrow_input(rl: &RaylibHandle, state: &mut State, shape: ModShape, snap: bool) {
+fn arrow_input(rl: &RaylibHandle, state: &mut State, view: &View, snap: bool) {
     const ARROWS: [(KeyboardKey, f32, bool); 4] = [
         (KeyboardKey::KEY_UP, 1.0, false),
         (KeyboardKey::KEY_DOWN, -1.0, false),
         (KeyboardKey::KEY_RIGHT, 1.0, true),
         (KeyboardKey::KEY_LEFT, -1.0, true),
     ];
-    if state.encoders.dragging().is_some() {
+    if state.encoders.dragging().is_some() || state.picker.is_some() {
         return;
     }
-    let Some(field) = state.banks.field(shape) else {
+    let Some(field) = state.banks.field(view) else {
         return;
     };
     for (key, ticks, fine) in ARROWS {
@@ -504,12 +579,6 @@ fn knob_layout(fields: &[Field]) -> Vec<(Field, Vector2)> {
         .collect()
 }
 
-/// The centre of encoder `slot` (0 to 3).
-fn knob_center(slot: usize) -> Vector2 {
-    let mid = EDIT_X + EDIT_W / 2.0;
-    Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
-}
-
 /// The opened patch, or the toast saying why it can't play.
 fn playable(state: &State) -> Result<PatchDoc, String> {
     if !state.can_play {
@@ -522,9 +591,9 @@ fn playable(state: &State) -> Result<PatchDoc, String> {
     }
 }
 
-/// Plays the opened patch at MIDI note `midi` for the piano `key`; a
-/// sustained (ADSR) voice is held until the key comes up. The patch's own
-/// `freq` is unchanged.
+/// Plays the opened instrument at MIDI note `midi` for the piano `key`; a
+/// sustained (ADSR) voice is held until the key comes up. The
+/// instrument's own `freq` is unchanged.
 fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     let doc = match playable(state) {
         Ok(doc) => doc,
@@ -540,8 +609,8 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     None
 }
 
-/// Plays the opened patch; a sustained (ADSR) voice is held until Space
-/// comes up. Returns a toast when there is nothing to play.
+/// Plays the opened instrument; a sustained (ADSR) voice is held until
+/// Space comes up. Returns a toast when there is nothing to play.
 fn play(state: &mut State) -> Option<String> {
     let doc = match playable(state) {
         Ok(doc) => doc,
@@ -561,6 +630,14 @@ fn play(state: &mut State) -> Option<String> {
 /// Runs the commands the raygui controls produced during [`draw`], and
 /// picks up a mouse selection made in the list.
 pub(super) fn after_draw(state: &mut State) {
+    if let Some(i) = state.picked_voice.take()
+        && let Some(&voice) = state.bank_voices.get(i)
+    {
+        match patch_doc::pick_voice(voice) {
+            Ok(command) => state.pending.push(command),
+            Err(reason) => state.toast = Some(reason),
+        }
+    }
     for command in std::mem::take(&mut state.pending) {
         // Randomize and Mutate play what they rolled; other edits are silent.
         let audition = matches!(command, Command::Randomize(_) | Command::Mutate(_));
@@ -634,7 +711,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 Some(Err(read_only)) => {
                     text(
                         d,
-                        "read-only: this file isn't plain patch data.",
+                        "read-only: this file isn't plain instrument data.",
                         x,
                         y + 40.0,
                         theme::DANGER,
@@ -655,115 +732,80 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         "type the new name   enter: rename   esc: cancel"
     } else if state.entry.is_some() {
         "type a value   enter: set   esc: cancel"
+    } else if state.picker.is_some() {
+        "click to pick   esc: close"
     } else if state.can_play {
         "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn patch  ^R rename"
     } else {
         "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn patch  ^R rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
-    if state.can_play && state.renaming.is_none() && state.entry.is_none() {
+    if state.can_play && !state.is_typing() {
         let octave = state.piano.octave();
         let piano_hint = format!(
             "piano: Z-M (C{octave})  Q-U (C{})   [ ]: octave",
             octave + 1
         );
-        text(d, &piano_hint, EDIT_X, HINT_Y - 30.0, theme::TEXT_MUTED);
+        text(d, &piano_hint, EDIT_X, PIANO_HINT_Y, theme::TEXT_MUTED);
     }
 }
 
-/// The screen, the four encoders, the bottom strip (banks, waveforms,
-/// shape), Undo and Revert, and an open text box.
+/// The part row, the screen, the four encoders, the bank, level and
+/// detail rows, Undo and Revert, an open text box and an open picker.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
-    let patch = doc.patch().clone();
-    let shape = patch.first.shape;
-    let bank = state.banks.bank(shape);
+    let view = View::of(doc);
+    let at = doc.at();
+    let part = doc.patch().part(at.part).clone();
+    let bank = state.banks.bank(&view);
     let shown = state.shown.map(|(f, _)| f);
+    // An open picker takes the mouse: everything under it is locked.
+    if state.picker.is_some() {
+        d.gui_lock();
+    }
+    draw_part_row(d, state, doc, &part);
     screen::draw(d, font, doc, bank.element(), shown);
 
-    // Four encoders, coloured, unlabelled; a slot the bank leaves empty
-    // (ENV 2 has two fields) is drawn blank.
-    let fields = bank.fields(shape);
-    let selected = state.banks.slot(shape);
+    // Four encoders, coloured, unlabelled; a slot the bank leaves empty is
+    // drawn blank.
+    let fields = bank.fields(&view);
+    let selected = state.banks.slot(&view);
     for slot in 0..4 {
         let c = knob_center(slot);
         match fields.get(slot) {
-            Some(&field) => encoder::draw(
-                d,
-                c,
-                KNOB_RADIUS,
-                field.scale().to_n(patch.get(field)),
-                field.color(),
-                true,
-                slot == selected,
-            ),
+            Some(&field) => {
+                let scale = doc.patch().scale_at(at, field);
+                encoder::draw(
+                    d,
+                    c,
+                    KNOB_RADIUS,
+                    scale.to_n(doc.patch().get_at(at, field)),
+                    field.color(),
+                    true,
+                    slot == selected,
+                )
+            }
             None => encoder::draw(d, c, KNOB_RADIUS, 0.0, theme::BORDER, false, false),
         }
     }
 
-    // Bottom strip: bank buttons in fixed slots (ENV 2 only for ADSR).
-    let mut x = EDIT_X;
-    for (slot, b) in [Bank::Osc, Bank::Env, Bank::Env2, Bank::Pitch]
-        .into_iter()
-        .enumerate()
-    {
-        let r = Rectangle::new(EDIT_X + slot as f32 * 78.0, STRIP_Y, 74.0, STRIP_H);
-        x = r.x + r.width;
-        if !patch_banks::banks(shape).contains(&b) {
-            continue;
-        }
+    // The bank row: one button per bank the part has.
+    for (i, b) in patch_banks::banks(&view).into_iter().enumerate() {
         let mut on = b == bank;
-        d.gui_toggle(r, b.label(), &mut on);
+        d.gui_toggle(bank_button(i), b.label(), &mut on);
         if on && b != bank {
             state.banks.show(b);
         }
     }
 
-    // Waveforms: one toggle per wave, each showing one cycle.
-    let wave_x = x + 18.0;
-    for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
-        let r = Rectangle::new(wave_x + i as f32 * 56.0, STRIP_Y, 52.0, STRIP_H);
-        x = r.x + r.width;
-        let mut on = patch.first.wave == wave;
-        d.gui_toggle(r, "", &mut on);
-        if on && patch.first.wave != wave {
-            state.pending.push(Command::SetWave(wave));
-        }
-        let ink = if patch.first.wave == wave {
-            theme::ON_ACCENT
-        } else {
-            theme::TEXT
-        };
-        screen::draw_wave_icon(d, wave, r, ink);
-    }
-
-    // Envelope shape, in ModShape::LUA_CONSTS order (AHD, ADSR, DRUM).
-    let shapes: Vec<ModShape> = ModShape::LUA_CONSTS.iter().map(|(_, _, s)| *s).collect();
-    let mut active = shapes.iter().position(|s| *s == shape).unwrap_or(0) as i32;
-    let before = active;
-    d.gui_toggle_group(
-        Rectangle::new(x + 18.0, STRIP_Y, 62.0, STRIP_H),
-        "AHD;ADSR;DRUM",
-        &mut active,
-    );
-    if active != before
-        && let Some(&shape) = shapes.get(active as usize)
-    {
-        state.pending.push(Command::SetShape(shape));
-    }
+    draw_level_row(d, state, &part, at.slot);
+    draw_detail_row(d, state, &part, at.slot);
 
     // Randomize and Mutate, right of the encoders.
-    let side_x = EDIT_X + EDIT_W - SIDE_W;
-    if d.gui_button(
-        Rectangle::new(side_x, SIDE_TOP, SIDE_W, SIDE_H),
-        "Randomize",
-    ) {
+    if d.gui_button(randomize_button(), "Randomize") {
         let seed = state.next_seed();
         state.pending.push(Command::Randomize(seed));
     }
-    if d.gui_button(
-        Rectangle::new(side_x, SIDE_BOTTOM, SIDE_W, SIDE_H),
-        "Mutate",
-    ) {
+    if d.gui_button(mutate_button(), "Mutate") {
         let seed = state.next_seed();
         state.pending.push(Command::Mutate(seed));
     }
@@ -790,6 +832,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         state.pending.push(Command::Revert);
     }
     d.gui_enable();
+    d.gui_unlock();
 
     if let Some(entry) = &mut state.entry {
         let c = fields
@@ -813,24 +856,404 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
             }
         }
     }
+
+    if let Some(picker) = state.picker {
+        draw_picker(d, state, picker, &part);
+    }
+}
+
+/// The part tabs, add and remove a part, the source button, and the
+/// waveform buttons or the DX7 voice button.
+fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, part: &PartDoc) {
+    let count = doc.patch().part_count();
+    let tabs = if count == 2 {
+        "PART 1;PART 2"
+    } else {
+        "PART 1"
+    };
+    let mut active = doc.at().part as i32;
+    d.gui_toggle_group(part_tabs(), tabs, &mut active);
+    if active as usize != doc.at().part {
+        state.pending.push(Command::SelectPart(active as usize));
+    }
+    enabled(d, count == 1, |d| {
+        if d.gui_button(add_part(), "+") {
+            state.pending.push(Command::AddPart);
+        }
+    });
+    enabled(d, count == 2, |d| {
+        if d.gui_button(remove_part(), "-") {
+            state.pending.push(Command::RemovePart);
+        }
+    });
+    let source = part.model.map_or("WAVE", Model::lua_name);
+    if d.gui_button(source_button(), &format!("{source} ...")) {
+        state.picker = Some(Picker::Source);
+        state.picker_scroll = 0;
+    }
+    match part.model {
+        None => {
+            for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
+                let r = wave_button(i);
+                let mut on = part.wave == wave;
+                d.gui_toggle(r, "", &mut on);
+                if on && part.wave != wave {
+                    state.pending.push(Command::SetWave(wave));
+                }
+                let ink = if part.wave == wave {
+                    theme::ON_ACCENT
+                } else {
+                    theme::TEXT
+                };
+                screen::draw_wave_icon(d, wave, r, ink);
+            }
+        }
+        Some(Model::SixOp) => {
+            let name = dx7::voice(part.dx7).name();
+            if d.gui_button(dx7_button(), &format!("DX7 {name} ...")) {
+                state.picker = Some(Picker::Dx7);
+                state.picker_scroll = 0;
+            }
+            let r = dx7_button();
+            d.draw_text(
+                "or drop a .syx",
+                (r.x + r.width + 10.0) as i32,
+                (r.y + 8.0) as i32,
+                14,
+                theme::TEXT_MUTED,
+            );
+        }
+        Some(_) => {}
+    }
+}
+
+/// FLAT / MODS, then the flat envelope's shape, or the modulator slots,
+/// add and remove, and the selected modulator's kind.
+fn draw_level_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, slot: usize) {
+    let mut mode = i32::from(part.mods.is_some());
+    let before = mode;
+    d.gui_toggle_group(level_mode(), "FLAT;MODS", &mut mode);
+    if mode != before {
+        state.pending.push(Command::UseMods(mode == 1));
+    }
+    let Some(mods) = part.mods else {
+        // Envelope shape, in ModShape::LUA_CONSTS order (AHD, ADSR, DRUM).
+        let shapes: Vec<ModShape> = ModShape::LUA_CONSTS.iter().map(|(_, _, s)| *s).collect();
+        let mut active = shapes.iter().position(|s| *s == part.shape).unwrap_or(0) as i32;
+        let before = active;
+        d.gui_toggle_group(shape_group(), "AHD;ADSR;DRUM", &mut active);
+        if active != before
+            && let Some(&shape) = shapes.get(active as usize)
+        {
+            state.pending.push(Command::SetShape(shape));
+        }
+        return;
+    };
+    let count = mods.count();
+    for i in 0..crate::modulator::MOD_SLOTS {
+        enabled(d, i < count, |d| {
+            let mut on = i == slot && i < count;
+            d.gui_toggle(mod_slot(i), &(i + 1).to_string(), &mut on);
+            if on && i != slot {
+                state.pending.push(Command::SelectMod(i));
+            }
+        });
+    }
+    let room = count < crate::modulator::MOD_SLOTS;
+    enabled(d, room, |d| {
+        if d.gui_button(add_envelope(), "+ENV") {
+            state
+                .pending
+                .push(Command::AddMod(ModChoice::Envelope(ModShape::Ahd)));
+        }
+        if d.gui_button(add_lfo(), "+LFO") {
+            state.pending.push(Command::AddMod(ModChoice::Lfo));
+        }
+    });
+    enabled(d, count > 0, |d| {
+        if d.gui_button(remove_mod(), "-") {
+            state.pending.push(Command::RemoveMod);
+        }
+    });
+    if let Some(m) = part.modulator(slot) {
+        let mut active = ModChoice::ALL
+            .iter()
+            .position(|c| *c == ModChoice::of(m))
+            .unwrap_or(0) as i32;
+        let before = active;
+        d.gui_toggle_group(kind_group(), "AHD;ADSR;DRUM;LFO", &mut active);
+        if active != before
+            && let Some(&choice) = ModChoice::ALL.get(active as usize)
+        {
+            state.pending.push(Command::SetModKind(choice));
+        }
+    }
+}
+
+/// The filter type, the gate and pin toggles, then the selected
+/// modulator's destination, LFO shape and sync.
+fn draw_detail_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, slot: usize) {
+    let model = part.model.is_some();
+    enabled(d, model, |d| {
+        let mut active = filter_index(part.filter);
+        let before = active;
+        d.gui_combo_box(filter_combo(), &filter_labels(), &mut active);
+        if active != before {
+            state.pending.push(Command::SetFilter(filter_at(active)));
+        }
+        let mut gate = part.low_pass_gate;
+        d.gui_toggle(gate_toggle(), "GATE", &mut gate);
+        if gate != part.low_pass_gate {
+            state.pending.push(Command::SetLowPassGate(gate));
+        }
+    });
+    let mut pin = part.pin.is_some();
+    d.gui_toggle(pin_toggle(), "PIN", &mut pin);
+    if pin != part.pin.is_some() {
+        state.pending.push(Command::SetPinned(pin));
+    }
+
+    let Some(m) = part.modulator(slot) else {
+        return;
+    };
+    let dests = ModDest::LUA_CONSTS;
+    let mut active = dests.iter().position(|(_, _, d)| *d == m.dest).unwrap_or(0) as i32;
+    let before = active;
+    let labels: Vec<&str> = dests.iter().map(|(name, _, _)| *name).collect();
+    d.gui_combo_box(dest_combo(), &labels.join(";"), &mut active);
+    if active != before
+        && let Some(&(_, _, dest)) = dests.get(active as usize)
+    {
+        state.pending.push(Command::SetModDest(dest));
+    }
+    let ModKind::Lfo { shape, rate } = m.kind else {
+        return;
+    };
+    let shapes = LfoShape::LUA_CONSTS;
+    let mut active = shapes.iter().position(|(_, _, s)| *s == shape).unwrap_or(0) as i32;
+    let before = active;
+    let labels: Vec<&str> = shapes
+        .iter()
+        .map(|(name, _, _)| name.trim_start_matches("LFO_"))
+        .collect();
+    d.gui_combo_box(lfo_shape_combo(), &labels.join(";"), &mut active);
+    if active != before
+        && let Some(&(_, _, shape)) = shapes.get(active as usize)
+    {
+        state.pending.push(Command::SetLfoShape(shape));
+    }
+    let mut active = sync_index(rate);
+    let before = active;
+    d.gui_combo_box(sync_combo(), &sync_labels(), &mut active);
+    if active != before {
+        state.pending.push(Command::SetLfoRate(sync_at(active)));
+    }
+}
+
+/// Runs `draw` with the raygui controls disabled unless `on`.
+fn enabled(d: &mut RaylibDrawHandle, on: bool, draw: impl FnOnce(&mut RaylibDrawHandle)) {
+    if !on {
+        d.gui_disable();
+    }
+    draw(d);
+    d.gui_enable();
+}
+
+/// The filter combo box's labels: OFF, then each filter type.
+fn filter_labels() -> String {
+    let mut labels = vec!["OFF"];
+    labels.extend(FilterType::LUA_CONSTS.iter().map(|(name, _)| *name));
+    labels.join(";")
+}
+
+fn filter_index(filter: Option<FilterType>) -> i32 {
+    filter.map_or(0, |f| f as i32 + 1)
+}
+
+fn filter_at(index: i32) -> Option<FilterType> {
+    FilterType::from_i32(index - 1)
+}
+
+/// The sync combo box's labels: HZ, then each beat division.
+fn sync_labels() -> String {
+    let mut labels = vec!["HZ"];
+    labels.extend(
+        LFO_SYNC_CONSTS
+            .iter()
+            .map(|(name, _, _)| name.trim_start_matches("SYNC_")),
+    );
+    labels.join(";")
+}
+
+fn sync_index(rate: LfoRate) -> i32 {
+    match rate {
+        LfoRate::Hz(_) => 0,
+        LfoRate::Beats(beats) => LFO_SYNC_CONSTS
+            .iter()
+            .position(|(_, _, b)| *b == beats)
+            .map_or(0, |i| i as i32 + 1),
+    }
+}
+
+/// The rate the sync combo box's entry `index` sets; HZ starts at the
+/// reader's default rate.
+fn sync_at(index: i32) -> LfoRate {
+    usize::try_from(index - 1)
+        .ok()
+        .and_then(|i| LFO_SYNC_CONSTS.get(i))
+        .map_or(LfoRate::Hz(DEFAULT_LFO_HZ), |(_, _, beats)| {
+            LfoRate::Beats(*beats)
+        })
+}
+
+/// A picker's entries for `part`: their labels, what picking each does,
+/// and which one the part has now.
+fn picker_entries(
+    picker: Picker,
+    part: &PartDoc,
+    bank: &[dx7::Dx7Voice],
+) -> (Vec<(String, Pick)>, Option<usize>) {
+    match picker {
+        Picker::Source => {
+            let mut entries = vec![("WAVE".to_string(), Pick::Run(Command::SetWave(part.wave)))];
+            entries.extend(
+                Model::ALL
+                    .iter()
+                    .map(|&m| (m.lua_name().to_string(), Pick::Run(Command::SetModel(m)))),
+            );
+            let current = match part.model {
+                None => 0,
+                Some(model) => 1 + Model::ALL.iter().position(|m| *m == model).unwrap_or(0),
+            };
+            (entries, Some(current))
+        }
+        Picker::Dx7 => {
+            let mut entries: Vec<(String, Pick)> = dx7::SHIPPED
+                .iter()
+                .filter_map(|(name, _)| {
+                    let id = dx7::shipped_id(name)?;
+                    Some((name.to_string(), Pick::Run(Command::SetDx7(id))))
+                })
+                .collect();
+            let current = entries
+                .iter()
+                .position(|(_, pick)| *pick == Pick::Run(Command::SetDx7(part.dx7)));
+            entries.extend(
+                bank.iter()
+                    .enumerate()
+                    .map(|(i, v)| (format!("{:2} {}", i + 1, v.name()), Pick::BankVoice(i))),
+            );
+            (entries, current)
+        }
+    }
+}
+
+/// An open picker over the screen: a click on an entry picks it and
+/// closes the picker.
+fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part: &PartDoc) {
+    let (entries, current) = picker_entries(picker, part, &state.bank_voices);
+    let r = layout::picker();
+    d.draw_rectangle_rec(r, theme::SURFACE);
+    let mut active = current.map_or(-1, |i| i as i32);
+    let before = active;
+    let mut focus = -1;
+    d.gui_list_view_ex(
+        r,
+        entries.iter().map(|(label, _)| label.as_str()),
+        &mut state.picker_scroll,
+        &mut active,
+        &mut focus,
+    );
+    if active == before {
+        return;
+    }
+    // A click on the current entry unselects it in raygui: it still picks.
+    let picked = if active < 0 { before } else { active };
+    match usize::try_from(picked).ok().and_then(|i| entries.get(i)) {
+        Some((_, Pick::Run(command))) => state.pending.push(*command),
+        Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
+        None => {}
+    }
+    state.picker = None;
 }
 
 /// The preset picker and New, left of the encoders. Drawn with or
 /// without an open patch: New works on an empty `patches/` folder. Picking
 /// a preset sets the open patch to it.
 fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.picker.is_some() {
+        d.gui_lock();
+    }
     let labels: Vec<&str> = Preset::ALL.iter().map(|p| p.name()).collect();
     let before = state.preset;
-    d.gui_combo_box(
-        Rectangle::new(EDIT_X, SIDE_TOP, SIDE_W, SIDE_H),
-        &labels.join(";"),
-        &mut state.preset,
-    );
+    d.gui_combo_box(preset_picker(), &labels.join(";"), &mut state.preset);
     if state.preset != before && state.doc().is_some() {
         let preset = state.picked_preset();
         state.pending.push(Command::Preset(preset));
     }
-    if d.gui_button(Rectangle::new(EDIT_X, SIDE_BOTTOM, SIDE_W, SIDE_H), "New") {
+    if d.gui_button(new_button(), "New") {
         state.new_patch = true;
+    }
+    d.gui_unlock();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(text: &str) -> PartDoc {
+        patch_doc::load(text).unwrap().first
+    }
+
+    #[test]
+    fn the_source_picker_lists_wave_then_every_model() {
+        let (entries, current) = picker_entries(Picker::Source, &part("return {}"), &[]);
+        assert_eq!(entries.len(), 1 + Model::ALL.len());
+        assert_eq!(entries[0].0, "WAVE");
+        assert_eq!(current, Some(0));
+        for (i, &model) in Model::ALL.iter().enumerate() {
+            assert_eq!(entries[i + 1].0, model.lua_name());
+            assert_eq!(entries[i + 1].1, Pick::Run(Command::SetModel(model)));
+        }
+        let chiptune = part("return { model = synth.CHIPTUNE }");
+        let (entries, current) = picker_entries(Picker::Source, &chiptune, &[]);
+        assert_eq!(entries[current.unwrap()].0, "CHIPTUNE");
+    }
+
+    #[test]
+    fn the_dx7_picker_lists_the_shipped_voices_then_a_dropped_bank() {
+        let six_op = part("return { model = synth.SIX_OP, dx7 = \"bass\" }");
+        let bank = [dx7::SHIPPED[1].1, dx7::SHIPPED[0].1];
+        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank);
+        let shipped = dx7::SHIPPED.len();
+        assert_eq!(entries.len(), shipped + 2);
+        assert_eq!(entries[current.unwrap()].0, "bass");
+        assert_eq!(entries[shipped].1, Pick::BankVoice(0));
+        assert!(
+            entries[shipped].0.starts_with(" 1 "),
+            "{}",
+            entries[shipped].0
+        );
+    }
+
+    #[test]
+    fn the_filter_combo_maps_off_and_every_filter_type() {
+        assert_eq!(filter_labels(), "OFF;LOWPASS;HIGHPASS;BANDPASS;NOTCH");
+        assert_eq!(filter_at(filter_index(None)), None);
+        for (_, v) in FilterType::LUA_CONSTS {
+            let f = FilterType::from_i32(*v);
+            assert_eq!(filter_at(filter_index(f)), f);
+        }
+    }
+
+    #[test]
+    fn the_sync_combo_maps_hz_and_every_division() {
+        assert!(sync_labels().starts_with("HZ;4_1;2_1;1_1;"));
+        assert_eq!(sync_index(LfoRate::Hz(3.0)), 0);
+        assert_eq!(sync_at(0), LfoRate::Hz(DEFAULT_LFO_HZ));
+        for (_, _, beats) in LFO_SYNC_CONSTS {
+            let rate = LfoRate::Beats(*beats);
+            assert_eq!(sync_at(sync_index(rate)), rate);
+        }
     }
 }

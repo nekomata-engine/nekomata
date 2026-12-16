@@ -2794,20 +2794,52 @@ pick another (click it, or **PgUp** / **PgDn**) to open it. A game uses a patch 
 `synth.sfx(require("patches.jump"))`, and pattern files link patches the same
 way (see [Patterns](#patterns)).
 
-A patch file can hold a whole instrument: any table `synth.sfx` plays, up to
-two `parts` with their models, placement, tone, low-pass gate, `mods` and DX7
-voice, and a speech part's `words` linked as `require("words.<name>")`. The
-editor opens and saves such a file without losing a field, writing each field
-in a fixed order and only when it applies; its knobs still edit the first
-part's flat fields.
+A patch file holds a whole **instrument** (ADR 0021): any table `synth.sfx`
+plays, up to two `parts` with their models, placement, tone, low-pass gate,
+`mods` and DX7 voice, and a speech part's `words` linked as
+`require("words.<name>")`. The editor opens and saves such a file without
+losing a field, writing each field in a fixed order and only when it applies.
 
-The editor shows the patch on a screen (wave, envelope, pitch curve and the live
-output) above four knobs. Which fields the knobs turn depends on the bank:
-**OSC** (param, freq, volume, slide), **ENV** (attack, hold, decay, volume; for
-an ADSR patch attack, decay, sustain, release, with hold and volume on
-**ENV 2**) and **PITCH** (slide, slide time, freq, volume). The strip under
-the knobs picks the bank, the waveform and the envelope shape (**AHD**,
-**ADSR** or **DRUM**).
+The editor shows one part at a time. The row under the file name picks it:
+
+- **PART 1** / **PART 2** select the part the rest of the editor shows; **+**
+  adds a second part, a copy of the first, and **-** removes the selected
+  part (an instrument keeps at least one).
+- The source button opens a list over the screen: **WAVE** (a waveform part,
+  with the five waveform buttons beside it) or any of the 22 models. A
+  `SIX_OP` part shows its DX7 voice instead; its button opens a list of the
+  voices nekomata ships. Drop a `.syx` file on the window to import a DX7
+  voice into the selected `SIX_OP` part: a single-voice file sets it at once,
+  a 32-voice bank adds its voices to the list to pick from. A file that isn't
+  a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
+
+The screen shows the part: its waveform, or its model's name and controls;
+its envelope, or the selected modulator's envelope or LFO; its pitch curve
+and placement; and the live output. Four knobs under it turn the fields of the
+selected bank. The banks a part has depend on what it plays:
+
+- **INST**: the instrument's freq, volume and step-slide time (right-click
+  that knob to go back to the first part's `slide_ms`);
+- **OSC**: a waveform part's param, freq, volume and slide, or a model's
+  harmonics, timbre and morph;
+- **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
+- **TONE** (models): the filter's cutoff and resonance when it has one, amp
+  and aux; **GATE** (models with the gate on): its decay and colour;
+- **ENV**, **ENV 2** and **PITCH** for a flat envelope, as patches always had:
+  attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with
+  hold and volume on ENV 2), and the slide and its time;
+- **MOD** (and **MOD 2** for an ADSR modulator's hold and release) for the
+  selected modulator: its amount, then an envelope's times or an LFO's rate in
+  Hz.
+
+The rows under the knobs pick the bank; **FLAT** or **MODS** for the part's
+level and pitch, with the envelope shape (**AHD**, **ADSR** or **DRUM**), or
+the modulator slots **1**–**4**, **+ENV** and **+LFO** to add one, **-** to
+remove the selected one, and its kind (AHD, ADSR, DRUM or LFO). Switching to
+MODS starts the list with the modulators the flat envelope and slide play as.
+The last row holds the part's filter type (OFF or a filter), **GATE** for the
+low-pass gate and **PIN** for a fixed pitch, then the selected modulator's
+destination, LFO shape and rate (**HZ** or a beat division).
 
 - **Tab** cycles the banks; **F1**–**F4** select a knob.
 - **Up** / **Down** turn the selected knob, **Left** / **Right** turn it by fine
@@ -2815,8 +2847,9 @@ the knobs picks the bank, the waveform and the envelope shape (**AHD**,
 - With the mouse, drag a knob vertically or use the wheel over it; **Ctrl**
   gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
   (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
-- **Space** plays the patch (an ADSR patch sustains while Space is held).
-- The piano plays the patch at any note without changing its `freq`: **Z**–**M**
+- **Space** plays the instrument, every part, through the same reader as the
+  game (an ADSR instrument sustains while Space is held).
+- The piano plays the instrument at any note without changing its `freq`: **Z**–**M**
   are one octave and **Q**–**U** the next, with the sharps on the row above
   (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).
   `[` and `]` shift the octave. An ADSR note sustains while its key is held.
@@ -2826,8 +2859,9 @@ the knobs picks the bank, the waveform and the envelope shape (**AHD**,
   in the picker left of the knobs to replace the open patch with it, locks or
   not. **New** saves a new patch file from the picked preset under the next
   free name (`jump_1`) and opens it.
-- **Randomize**, right of the knobs, rolls new values for the fields, wave and
-  shape; **Mutate** nudges the fields a little and keeps the wave and shape.
+- **Randomize**, right of the knobs, rolls new values for the instrument's freq
+  and volume and the selected part's param, flat envelope, slide, wave and
+  shape; **Mutate** nudges those fields a little and keeps the wave and shape.
   Both play the result. Each field has a padlock; click it, or press **L** for
   the selected knob's field, to keep that field out of the roll.
 - **Ctrl+R** renames the patch file (**Enter** renames, **Escape** cancels).

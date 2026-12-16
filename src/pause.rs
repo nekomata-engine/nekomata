@@ -113,6 +113,8 @@ pub(crate) struct PadConfigState {
 pub struct PauseMenu {
     pub open: bool,
     last_open: bool,
+    /// The open state last handed out by [`Self::take_open_change`].
+    reported_open: bool,
     view: View,
     top_selected: usize,
     settings_menu_selected: usize,
@@ -137,6 +139,7 @@ impl PauseMenu {
         Self {
             open: false,
             last_open: false,
+            reported_open: false,
             view: View::Top,
             top_selected: 0,
             settings_menu_selected: 0,
@@ -330,8 +333,15 @@ impl PauseMenu {
         self.pad_config = None;
     }
 
-    pub fn just_opened(&self) -> bool {
-        self.open && !self.last_open
+    /// `Some(open)` when the menu opened or closed since the last call,
+    /// `None` otherwise. Compares levels rather than reading the
+    /// `update` edge, so a [`Self::close`] made before this frame's
+    /// `update` (the F5 / Ctrl+R reset) is still reported.
+    pub fn take_open_change(&mut self) -> Option<bool> {
+        (self.open != self.reported_open).then(|| {
+            self.reported_open = self.open;
+            self.open
+        })
     }
 
     pub fn just_closed(&self) -> bool {
@@ -1698,5 +1708,40 @@ mod tests {
         m.close();
         assert!(!m.open);
         assert_eq!(m.view, View::Top);
+    }
+
+    /// The session pauses audio while the menu is open and resumes it
+    /// when it closes. F5 / Ctrl+R closes the menu before the frame's
+    /// `update`, which used to swallow the close edge and leave music,
+    /// synth voices and patterns paused after the reset.
+    #[test]
+    fn close_before_update_still_reports_the_change() {
+        let mut m = PauseMenu::new();
+        let s = Settings::default();
+        let k = Keymap::default();
+        assert_eq!(m.take_open_change(), None);
+
+        step(&mut m, &s, &k, toggle());
+        assert_eq!(m.take_open_change(), Some(true));
+        step(&mut m, &s, &k, MenuInputs::default());
+        assert_eq!(m.take_open_change(), None);
+
+        // Reset shortcut: close, then the frame's update runs.
+        m.close();
+        step(&mut m, &s, &k, MenuInputs::default());
+        assert_eq!(m.take_open_change(), Some(false));
+        assert_eq!(m.take_open_change(), None);
+    }
+
+    /// Closing via the menu's own Resume reports the change too.
+    #[test]
+    fn toggle_close_reports_the_change() {
+        let mut m = PauseMenu::new();
+        let s = Settings::default();
+        let k = Keymap::default();
+        step(&mut m, &s, &k, toggle());
+        assert_eq!(m.take_open_change(), Some(true));
+        step(&mut m, &s, &k, toggle());
+        assert_eq!(m.take_open_change(), Some(false));
     }
 }

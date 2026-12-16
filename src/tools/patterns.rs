@@ -189,8 +189,8 @@ pub(super) struct State {
     regrid_start: Option<Pattern>,
     /// Each track's steps as the editor last saw them at their longest, by
     /// track name: what `Ctrl+E` cut off lies past the track's end, and
-    /// lengthening brings it back. Editor state, never saved; forgotten
-    /// when another pattern opens.
+    /// lengthening brings it back. Renaming a track moves its shadow.
+    /// Editor state, never saved; forgotten when another pattern opens.
     shadows: HashMap<String, Vec<Step>>,
     /// The text box a double-click opened over a knob.
     entry: Option<TextEntry<Knob>>,
@@ -1244,10 +1244,17 @@ impl State {
         if let Some(problem) = pattern_doc::track_name_problem(pattern, track, name) {
             return Some(problem);
         }
+        let old = pattern.tracks[track].name.clone();
         self.run(Command::RenameTrack {
             track,
             name: name.to_string(),
         });
+        // The cut steps go with the track, and the name holds no others.
+        let shadow = self.shadows.remove(&old);
+        self.shadows.remove(name);
+        if let Some(shadow) = shadow {
+            self.shadows.insert(name.to_string(), shadow);
+        }
         None
     }
 
@@ -3130,6 +3137,25 @@ mod tests {
         assert_eq!(state.cursor, (0, 0));
         assert!(state.playing.is_none());
         crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn the_cut_steps_follow_a_renamed_track() {
+        let (_dir, mut state) = opened("end-renames", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        assert_eq!(state.rename_track(0, "melody"), None);
+        // bass takes the name lead had: lead's cut steps aren't its own.
+        assert_eq!(state.rename_track(1, "lead"), None);
+        state.cursor = (1, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 1)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead, "the cut steps come back");
     }
 
     #[test]

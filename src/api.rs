@@ -417,6 +417,11 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value, _) in ModShape::LUA_CONSTS {
         synth.set(*name, *value)?;
     }
+    // Modulator destinations (LEVEL, PITCH, ...); they match
+    // crate::modulator::ModDest::from_lua_value.
+    for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
+        synth.set(*name, *value)?;
+    }
     // Plaits models (VA, ...), played instead of a waveform; they match
     // crate::plaits::Model::from_i32.
     for (name, value) in crate::plaits::Model::LUA_CONSTS {
@@ -2733,6 +2738,21 @@ mod tests {
             assert_eq!(
                 found_models.get(*name),
                 Some(value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+
+        let declared = |name: &str| {
+            content.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix(&format!("synth.{name} = "))
+                    .and_then(|v| v.parse::<i32>().ok())
+            })
+        };
+        for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
                 "meta/nekomata.lua must say synth.{name} = {value}"
             );
         }

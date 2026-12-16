@@ -344,6 +344,7 @@ mod tests {
                 | Field::Release
                 | Field::Volume,
             ) => ENV_BOX,
+            Lock::Field(other) => panic!("{other:?} has no padlock"),
         }
     }
 
@@ -356,7 +357,7 @@ mod tests {
 
     fn every_lock() -> Vec<Lock> {
         let mut locks = vec![Lock::Wave, Lock::Shape];
-        locks.extend(Field::ALL.map(Lock::Field));
+        locks.extend(Field::ROLLED.map(Lock::Field));
         locks
     }
 

@@ -42,8 +42,8 @@ use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, Part, PartOpts, PatchOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::{
-    EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape, ModSlots, ModSpec,
-    lfo_sync_beats,
+    EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest, ModKind, ModShape, ModSlots,
+    ModSpec, lfo_sync_beats,
 };
 use crate::plaits::{FilterType, Model, dx7};
 use crate::synth::Waveform;
@@ -74,10 +74,56 @@ pub(crate) enum Field {
     Release,
     Slide,
     SlideMs,
+    /// Semitones the selected part plays from the note.
+    Transpose,
+    /// A model control, `0.0..=1.0`.
+    Harmonics,
+    /// A model control.
+    Timbre,
+    /// A model control.
+    Morph,
+    /// Cents the selected part plays from the note.
+    Detune,
+    /// The fixed pitch in Hz the selected part plays; setting it pins the part.
+    Pin,
+    /// How long after the note-on the selected part starts, in ms.
+    Delay,
+    /// The filter's cutoff, `0.0..=1.0`.
+    Cutoff,
+    /// The filter's resonance.
+    Resonance,
+    /// The part's amp level.
+    Amp,
+    /// The crossfade from the model's main output to its aux one.
+    Aux,
+    /// The low-pass gate's decay.
+    GateDecay,
+    /// The low-pass gate's colour.
+    GateColor,
+    /// The instrument's step-slide time in ms (ADR 0016): its own once
+    /// set, else its first part's `slide_ms`.
+    StepSlideMs,
+    /// How far the selected modulator moves its destination.
+    ModAmount,
+    /// The selected LFO's rate in Hz, when it isn't synced.
+    ModRate,
+    /// The selected envelope modulator's attack in ms.
+    ModAttack,
+    /// Its hold.
+    ModHold,
+    /// Its decay.
+    ModDecay,
+    /// Its sustain level (ADSR).
+    ModSustain,
+    /// Its release (ADSR).
+    ModRelease,
 }
 
 impl Field {
-    pub(crate) const ALL: [Field; 10] = [
+    /// The fields Randomize and Mutate roll: the instrument's pitch and
+    /// volume and the selected part's waveform source, flat envelope and
+    /// slide.
+    pub(crate) const ROLLED: [Field; 10] = [
         Field::Param,
         Field::Freq,
         Field::Volume,
@@ -88,6 +134,41 @@ impl Field {
         Field::Release,
         Field::Slide,
         Field::SlideMs,
+    ];
+
+    /// Every field.
+    pub(crate) const ALL: [Field; 31] = [
+        Field::Param,
+        Field::Freq,
+        Field::Volume,
+        Field::Attack,
+        Field::Hold,
+        Field::Decay,
+        Field::Sustain,
+        Field::Release,
+        Field::Slide,
+        Field::SlideMs,
+        Field::Transpose,
+        Field::Harmonics,
+        Field::Timbre,
+        Field::Morph,
+        Field::Detune,
+        Field::Pin,
+        Field::Delay,
+        Field::Cutoff,
+        Field::Resonance,
+        Field::Amp,
+        Field::Aux,
+        Field::GateDecay,
+        Field::GateColor,
+        Field::StepSlideMs,
+        Field::ModAmount,
+        Field::ModRate,
+        Field::ModAttack,
+        Field::ModHold,
+        Field::ModDecay,
+        Field::ModSustain,
+        Field::ModRelease,
     ];
 
     /// The field's key in an instrument file and a `synth.sfx` options
@@ -104,6 +185,27 @@ impl Field {
             Field::Release => "release",
             Field::Slide => "slide",
             Field::SlideMs => "slide_ms",
+            Field::Transpose => "transpose",
+            Field::Harmonics => "harmonics",
+            Field::Timbre => "timbre",
+            Field::Morph => "morph",
+            Field::Detune => "detune",
+            Field::Pin => "pin",
+            Field::Delay => "delay",
+            Field::Cutoff => "cutoff",
+            Field::Resonance => "resonance",
+            Field::Amp => "amp",
+            Field::Aux => "aux",
+            Field::GateDecay => "gate_decay",
+            Field::GateColor => "gate_color",
+            Field::StepSlideMs => "slide_ms",
+            Field::ModAmount => "amount",
+            Field::ModRate => "rate",
+            Field::ModAttack => "attack",
+            Field::ModHold => "hold",
+            Field::ModDecay => "decay",
+            Field::ModSustain => "sustain",
+            Field::ModRelease => "release",
         }
     }
 
@@ -120,10 +222,56 @@ impl Field {
             per_unit: 10.0,
         };
         match self {
-            Field::Param | Field::Volume | Field::Sustain => UNIT,
-            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => MS,
+            Field::Param
+            | Field::Volume
+            | Field::Sustain
+            | Field::Harmonics
+            | Field::Timbre
+            | Field::Morph
+            | Field::Cutoff
+            | Field::Resonance
+            | Field::Amp
+            | Field::Aux
+            | Field::GateDecay
+            | Field::GateColor
+            | Field::ModSustain => UNIT,
+            Field::Attack
+            | Field::Hold
+            | Field::Decay
+            | Field::Release
+            | Field::SlideMs
+            | Field::StepSlideMs
+            | Field::Delay
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModRelease => MS,
+            // Full either way; see `PatchDoc::scale_at` for other ranges.
+            Field::ModAmount => Scale {
+                curve: Curve::Linear {
+                    min: -1.0,
+                    max: 1.0,
+                },
+                snap: Snap::Step(0.05),
+                per_unit: 1000.0,
+            },
+            // Up to 20 Hz, squared so slow rates get most of the sweep.
+            Field::ModRate => Scale {
+                curve: Curve::Time { max: 20.0 },
+                snap: Snap::Step(0.5),
+                per_unit: 100.0,
+            },
+            // A semitone either way.
+            Field::Detune => Scale {
+                curve: Curve::Linear {
+                    min: -100.0,
+                    max: 100.0,
+                },
+                snap: Snap::Step(5.0),
+                per_unit: 10.0,
+            },
             // C1 to C8.
-            Field::Freq => Scale {
+            Field::Freq | Field::Pin => Scale {
                 curve: Curve::Pitch {
                     low: 24.0,
                     high: 108.0,
@@ -132,7 +280,7 @@ impl Field {
                 per_unit: 100.0,
             },
             // Two octaves either way.
-            Field::Slide => Scale {
+            Field::Slide | Field::Transpose => Scale {
                 curve: Curve::Linear {
                     min: -24.0,
                     max: 24.0,
@@ -147,12 +295,37 @@ impl Field {
     /// typed value may go past it.
     pub(crate) fn limits(self) -> (f32, f32) {
         match self {
-            Field::Param | Field::Volume | Field::Sustain => (0.0, 1.0),
-            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => {
-                (0.0, 60_000.0)
-            }
-            Field::Freq => (1.0, 20_000.0),
+            Field::Param
+            | Field::Volume
+            | Field::Sustain
+            | Field::Harmonics
+            | Field::Timbre
+            | Field::Morph
+            | Field::Cutoff
+            | Field::Resonance
+            | Field::Amp
+            | Field::Aux
+            | Field::GateDecay
+            | Field::GateColor
+            | Field::ModSustain => (0.0, 1.0),
+            Field::Attack
+            | Field::Hold
+            | Field::Decay
+            | Field::Release
+            | Field::SlideMs
+            | Field::StepSlideMs
+            | Field::Delay
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModRelease => (0.0, 60_000.0),
+            Field::Freq | Field::Pin => (1.0, 20_000.0),
+            Field::Detune => (-1200.0, 1200.0),
+            // Each destination clamps it further.
+            Field::ModAmount => (-120.0, 120.0),
+            Field::ModRate => (0.0, 1000.0),
             Field::Slide => (-96.0, 96.0),
+            Field::Transpose => (-48.0, 48.0),
         }
     }
 
@@ -161,13 +334,14 @@ impl Field {
         PatchDoc::default().get(self)
     }
 
-    /// A typed value: a number, or for `freq` also a note name (`C#4`).
+    /// A typed value: a number, or for `freq` and `pin` also a note name
+    /// (`C#4`).
     pub(crate) fn parse(self, text: &str) -> Option<f32> {
         let text = text.trim();
         if let Ok(v) = text.parse::<f32>() {
             return v.is_finite().then_some(v);
         }
-        if self == Field::Freq {
+        if matches!(self, Field::Freq | Field::Pin) {
             return super::pitch::parse_note(text).map(|hz| (hz * 100.0).round() / 100.0);
         }
         None
@@ -176,12 +350,37 @@ impl Field {
     /// The value as shown beside its encoder (`A4 440`, `120ms`, `0.50`).
     pub(crate) fn format(self, v: f32) -> String {
         match self {
-            Field::Freq => format!("{} {}", super::pitch::note_name(v), v.round()),
-            Field::Attack | Field::Hold | Field::Decay | Field::Release | Field::SlideMs => {
-                format!("{}ms", v.round())
+            Field::Freq | Field::Pin => {
+                format!("{} {}", super::pitch::note_name(v), v.round())
             }
-            Field::Slide => format!("{v:+.1}st"),
-            Field::Param | Field::Volume | Field::Sustain => format!("{v:.2}"),
+            Field::Attack
+            | Field::Hold
+            | Field::Decay
+            | Field::Release
+            | Field::SlideMs
+            | Field::StepSlideMs
+            | Field::Delay
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModRelease => format!("{}ms", v.round()),
+            Field::Slide | Field::Transpose => format!("{v:+.1}st"),
+            Field::Detune => format!("{v:+.0}c"),
+            Field::ModAmount => format!("{v:+.2}"),
+            Field::ModRate => format!("{v:.2}Hz"),
+            Field::Param
+            | Field::Volume
+            | Field::Sustain
+            | Field::Harmonics
+            | Field::Timbre
+            | Field::Morph
+            | Field::Cutoff
+            | Field::Resonance
+            | Field::Amp
+            | Field::Aux
+            | Field::GateDecay
+            | Field::GateColor
+            | Field::ModSustain => format!("{v:.2}"),
         }
     }
 
@@ -200,8 +399,38 @@ impl Field {
             Field::Release => rgb(0xff, 0x5c, 0x5c),
             Field::Slide => rgb(0xff, 0x6f, 0xb5),
             Field::SlideMs => rgb(0xff, 0xa8, 0xd4),
+            Field::Transpose => rgb(0x7f, 0xe0, 0xc4),
+            Field::Harmonics => rgb(0xff, 0xb3, 0x47),
+            Field::Timbre => rgb(0xe0, 0x6c, 0x75),
+            Field::Morph => rgb(0xc6, 0x78, 0xdd),
+            Field::Detune => rgb(0x98, 0xc3, 0x79),
+            Field::Pin => rgb(0x56, 0xb6, 0xc2),
+            Field::Delay => rgb(0x61, 0xaf, 0xef),
+            Field::Cutoff => rgb(0xe5, 0xc0, 0x7b),
+            Field::Resonance => rgb(0xd1, 0x9a, 0x66),
+            Field::Amp => rgb(0xdc, 0xdc, 0xdc),
+            Field::Aux => rgb(0x9c, 0xdc, 0xfe),
+            Field::GateDecay => rgb(0x4e, 0xc9, 0xb0),
+            Field::GateColor => rgb(0xce, 0x91, 0x78),
+            Field::StepSlideMs => rgb(0xff, 0xd6, 0xe8),
+            Field::ModAmount => rgb(0xf0, 0xf0, 0x90),
+            Field::ModRate => rgb(0x8b, 0xe9, 0xfd),
+            Field::ModAttack => rgb(0x4a, 0x8c, 0xff),
+            Field::ModHold => rgb(0xb3, 0x8c, 0xff),
+            Field::ModDecay => rgb(0x3e, 0xcf, 0x6e),
+            Field::ModSustain => rgb(0xf2, 0xd1, 0x4c),
+            Field::ModRelease => rgb(0xff, 0x5c, 0x5c),
         }
     }
+}
+
+/// Where the editor's part edits go: a part (0 or 1) and one of its
+/// modulator slots (0 to 3). Not part of the instrument: it isn't saved
+/// and undo leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct At {
+    pub part: usize,
+    pub slot: usize,
 }
 
 /// One instrument, every field resolved. A field the file left out holds
@@ -276,7 +505,13 @@ impl PatchDoc {
     /// The value of a field of the instrument (`freq`, `volume`) or of its
     /// first part (the rest).
     pub(crate) fn get(&self, field: Field) -> f32 {
-        let p = &self.first;
+        self.get_at(At::default(), field)
+    }
+
+    /// The value of a field of the instrument or of the part `at` points
+    /// to.
+    pub(crate) fn get_at(&self, at: At, field: Field) -> f32 {
+        let p = self.part(at.part);
         match field {
             Field::Param => p.param,
             Field::Freq => self.freq,
@@ -288,19 +523,89 @@ impl PatchDoc {
             Field::Release => p.release,
             Field::Slide => p.slide,
             Field::SlideMs => p.slide_ms,
+            Field::Transpose => p.transpose,
+            Field::Harmonics => p.harmonics,
+            Field::Timbre => p.timbre,
+            Field::Morph => p.morph,
+            Field::Detune => p.detune,
+            // An unpinned part plays the instrument's pitch.
+            Field::Pin => p.pin.unwrap_or(self.freq),
+            Field::Delay => p.delay,
+            Field::Cutoff => p.cutoff,
+            Field::Resonance => p.resonance,
+            Field::Amp => p.amp,
+            Field::Aux => p.aux,
+            Field::GateDecay => p.gate_decay,
+            Field::GateColor => p.gate_color,
+            Field::StepSlideMs => self.slide_ms.unwrap_or(self.first.slide_ms),
+            Field::ModAmount
+            | Field::ModRate
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModSustain
+            | Field::ModRelease => p
+                .modulator(at.slot)
+                .and_then(|m| mod_value(m, field))
+                .unwrap_or(0.0),
         }
     }
 
-    /// Sets a field, kept in its limits and at its scale's resolution.
-    pub(crate) fn set(&mut self, field: Field, value: f32) {
+    /// How a field's encoder sweeps when `at` points where it is turned:
+    /// [`Field::scale`], but a modulator's amount sweeps its destination's
+    /// range (two octaves either way for the pitch).
+    pub(crate) fn scale_at(&self, at: At, field: Field) -> Scale {
+        let dest = self.part(at.part).modulator(at.slot).map(|m| m.dest);
+        match (field, dest) {
+            (Field::ModAmount, Some(ModDest::Level)) => Scale {
+                curve: Curve::Linear { min: 0.0, max: 1.0 },
+                ..field.scale()
+            },
+            (Field::ModAmount, Some(ModDest::Pitch)) => Scale {
+                curve: Curve::Linear {
+                    min: -24.0,
+                    max: 24.0,
+                },
+                snap: Snap::Step(1.0),
+                per_unit: 100.0,
+            },
+            _ => field.scale(),
+        }
+    }
+
+    /// Sets a field of the instrument or of the part `at` points to, kept
+    /// in its limits and at its scale's resolution.
+    pub(crate) fn set_at(&mut self, at: At, field: Field, value: f32) {
         let (lo, hi) = field.limits();
-        let per_unit = field.scale().per_unit;
+        let per_unit = self.scale_at(at, field).per_unit;
         let v = ((value.clamp(lo, hi) * per_unit).round() / per_unit).max(lo);
-        let p = &mut self.first;
+        if field == Field::Freq {
+            self.freq = v;
+            return;
+        }
+        if field == Field::Volume {
+            self.volume = v;
+            return;
+        }
+        if field == Field::StepSlideMs {
+            self.slide_ms = Some(v);
+            return;
+        }
+        if let Some(m) = self
+            .part_mut(at.part)
+            .mods
+            .as_mut()
+            .and_then(|mods| mods.get_mut(at.slot))
+        {
+            set_mod_value(m, field, v);
+        }
+        let p = self.part_mut(at.part);
+        if field == Field::Pin {
+            p.pin = Some(v);
+            return;
+        }
         let slot = match field {
             Field::Param => &mut p.param,
-            Field::Freq => &mut self.freq,
-            Field::Volume => &mut self.volume,
             Field::Attack => &mut p.attack,
             Field::Hold => &mut p.hold,
             Field::Decay => &mut p.decay,
@@ -308,8 +613,51 @@ impl PatchDoc {
             Field::Release => &mut p.release,
             Field::Slide => &mut p.slide,
             Field::SlideMs => &mut p.slide_ms,
+            Field::Transpose => &mut p.transpose,
+            Field::Harmonics => &mut p.harmonics,
+            Field::Timbre => &mut p.timbre,
+            Field::Morph => &mut p.morph,
+            Field::Detune => &mut p.detune,
+            Field::Delay => &mut p.delay,
+            Field::Cutoff => &mut p.cutoff,
+            Field::Resonance => &mut p.resonance,
+            Field::Amp => &mut p.amp,
+            Field::Aux => &mut p.aux,
+            Field::GateDecay => &mut p.gate_decay,
+            Field::GateColor => &mut p.gate_color,
+            Field::Freq | Field::Volume | Field::Pin | Field::StepSlideMs => {
+                unreachable!("set above")
+            }
+            // Set above, if the selected slot holds a modulator.
+            Field::ModAmount
+            | Field::ModRate
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModSustain
+            | Field::ModRelease => return,
         };
         *slot = v;
+    }
+
+    /// Part `i` (0 or 1); the first part when there is no such part.
+    pub(crate) fn part(&self, i: usize) -> &PartDoc {
+        match (i, &self.second) {
+            (1, Some(second)) => second,
+            _ => &self.first,
+        }
+    }
+
+    fn part_mut(&mut self, i: usize) -> &mut PartDoc {
+        match (i, &mut self.second) {
+            (1, Some(second)) => second,
+            _ => &mut self.first,
+        }
+    }
+
+    /// How many parts the instrument has: 1 or 2.
+    pub(crate) fn part_count(&self) -> usize {
+        1 + usize::from(self.second.is_some())
     }
 
     /// The parts, in order.
@@ -417,6 +765,140 @@ fn holds_while_gated(part: &Part) -> bool {
         }
         ModKind::Lfo { .. } => true,
     })
+}
+
+/// A modulator field's value on `m`, if it has that field: an amount
+/// always, a rate on an LFO in Hz, times on an envelope.
+fn mod_value(m: &ModSpec, field: Field) -> Option<f32> {
+    match (field, m.kind) {
+        (Field::ModAmount, _) => Some(m.amount),
+        (
+            Field::ModRate,
+            ModKind::Lfo {
+                rate: LfoRate::Hz(hz),
+                ..
+            },
+        ) => Some(hz),
+        (Field::ModAttack, ModKind::Envelope { env, .. }) => Some(env.attack_ms),
+        (Field::ModHold, ModKind::Envelope { env, .. }) => Some(env.hold_ms),
+        (Field::ModDecay, ModKind::Envelope { env, .. }) => Some(env.decay_ms),
+        (Field::ModSustain, ModKind::Envelope { env, .. }) => Some(env.sustain),
+        (Field::ModRelease, ModKind::Envelope { env, .. }) => Some(env.release_ms),
+        _ => None,
+    }
+}
+
+/// Sets a modulator field on `m`, if it has that field; an amount is
+/// kept in its destination's range.
+fn set_mod_value(m: &mut ModSpec, field: Field, v: f32) {
+    match (field, &mut m.kind) {
+        (Field::ModAmount, _) => {
+            let (lo, hi) = m.dest.amount_range();
+            m.amount = v.clamp(lo, hi);
+        }
+        (
+            Field::ModRate,
+            ModKind::Lfo {
+                rate: LfoRate::Hz(hz),
+                ..
+            },
+        ) => *hz = v,
+        (Field::ModAttack, ModKind::Envelope { env, .. }) => env.attack_ms = v,
+        (Field::ModHold, ModKind::Envelope { env, .. }) => env.hold_ms = v,
+        (Field::ModDecay, ModKind::Envelope { env, .. }) => env.decay_ms = v,
+        (Field::ModSustain, ModKind::Envelope { env, .. }) => env.sustain = v,
+        (Field::ModRelease, ModKind::Envelope { env, .. }) => env.release_ms = v,
+        _ => {}
+    }
+}
+
+/// A modulator kind the editor offers: an envelope of a shape, or an LFO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModChoice {
+    Envelope(ModShape),
+    Lfo,
+}
+
+impl ModChoice {
+    /// Every choice, in the editor's order.
+    pub(crate) const ALL: [ModChoice; 4] = [
+        ModChoice::Envelope(ModShape::Ahd),
+        ModChoice::Envelope(ModShape::Adsr),
+        ModChoice::Envelope(ModShape::Drum),
+        ModChoice::Lfo,
+    ];
+
+    /// The choice `m` is.
+    pub(crate) fn of(m: &ModSpec) -> Self {
+        match m.kind {
+            ModKind::Envelope { shape, .. } => ModChoice::Envelope(shape),
+            ModKind::Lfo { .. } => ModChoice::Lfo,
+        }
+    }
+
+    /// A new modulator of this kind: an envelope aimed at the timbre, or
+    /// an LFO's vibrato.
+    fn new_modulator(self) -> ModSpec {
+        match self {
+            ModChoice::Envelope(shape) => {
+                ModSpec::envelope(shape, EnvSpec::default_ahd(), ModDest::Timbre, 0.5)
+            }
+            ModChoice::Lfo => ModSpec::lfo(LfoShape::Sine, LfoRate::Hz(4.0), ModDest::Pitch, 0.5),
+        }
+    }
+
+    /// `m` made this kind, keeping its aim, and an envelope's times when
+    /// it stays an envelope.
+    fn reshape(self, m: ModSpec) -> ModSpec {
+        let kind = match (self, m.kind) {
+            (ModChoice::Envelope(shape), ModKind::Envelope { env, .. }) => {
+                ModKind::Envelope { shape, env }
+            }
+            (ModChoice::Envelope(shape), ModKind::Lfo { .. }) => ModKind::Envelope {
+                shape,
+                env: EnvSpec::default_ahd(),
+            },
+            (ModChoice::Lfo, ModKind::Lfo { shape, rate }) => ModKind::Lfo { shape, rate },
+            (ModChoice::Lfo, ModKind::Envelope { .. }) => ModKind::Lfo {
+                shape: LfoShape::Sine,
+                rate: LfoRate::Hz(4.0),
+            },
+        };
+        ModSpec { kind, ..m }
+    }
+}
+
+/// The hold a part's slide takes when it becomes a modulator: the
+/// longest the editor writes, as a file can't hold an endless one.
+const SLIDE_HOLD_MS: f32 = 60_000.0;
+
+impl PartDoc {
+    /// The modulator in slot `slot`, when the part uses a `mods` list.
+    pub(crate) fn modulator(&self, slot: usize) -> Option<&ModSpec> {
+        self.mods.as_ref()?.iter().nth(slot)
+    }
+
+    /// The flat envelope and slide as the modulators they play as: the
+    /// envelope aimed at the level, and the slide, if it moves, as a ramp
+    /// aimed at the pitch.
+    fn flat_mods(&self) -> ModSlots {
+        let env = EnvSpec {
+            attack_ms: self.attack,
+            hold_ms: self.hold,
+            decay_ms: self.decay,
+            sustain: self.sustain,
+            release_ms: self.release,
+        };
+        let mut mods = ModSlots::flat(self.shape, env, self.slide, self.slide_ms);
+        if let Some(ModSpec {
+            kind: ModKind::Envelope { env, .. },
+            ..
+        }) = mods.get_mut(1)
+        {
+            env.hold_ms = SLIDE_HOLD_MS;
+        }
+        mods
+    }
 }
 
 impl PartDoc {
@@ -1110,7 +1592,23 @@ pub(crate) enum Command {
         fine: bool,
         snap: bool,
     },
+    /// Makes the selected part a waveform part playing `wave`.
     SetWave(Waveform),
+    /// Makes the selected part play a Plaits model.
+    SetModel(Model),
+    /// The DX7 voice the selected part plays when its model is
+    /// `synth.SIX_OP`.
+    SetDx7(dx7::Dx7VoiceId),
+    /// The selected part's filter, or none.
+    SetFilter(Option<FilterType>),
+    /// Turns the selected part's low-pass gate on or off.
+    SetLowPassGate(bool),
+    /// Gives the instrument its own step-slide time (the one it slides
+    /// over now) or leaves it to the first part's.
+    SetStepSlide(bool),
+    /// Pins the selected part to the instrument's pitch, or unpins it.
+    SetPinned(bool),
+    /// The shape of the selected part's flat envelope.
     SetShape(ModShape),
     /// Replaces the whole patch with a preset's, locks or not.
     Preset(Preset),
@@ -1123,6 +1621,35 @@ pub(crate) enum Command {
     /// Locks or unlocks a field against Randomize and Mutate. Not a patch
     /// edit: nothing to undo.
     ToggleLock(Lock),
+    /// Adds a second part, a copy of the first, and selects it. An
+    /// instrument has two parts at most.
+    AddPart,
+    /// Removes the selected part; an instrument keeps its last one.
+    RemovePart,
+    /// Switches the selected part between its flat envelope and slide and
+    /// a `mods` list; switching on starts the list with the modulators
+    /// the flat fields play as.
+    UseMods(bool),
+    /// Adds a modulator to the selected part (switching it to a `mods`
+    /// list) and selects it. A part has four at most.
+    AddMod(ModChoice),
+    /// Removes the selected modulator; the ones after it move up.
+    RemoveMod,
+    /// Makes the selected modulator another kind, keeping its aim.
+    SetModKind(ModChoice),
+    /// Aims the selected modulator elsewhere, its amount kept in the new
+    /// destination's range.
+    SetModDest(ModDest),
+    /// The selected LFO's shape.
+    SetLfoShape(LfoShape),
+    /// The selected LFO's rate: Hz, or synced beats.
+    SetLfoRate(LfoRate),
+    /// Points modulator edits at slot `0` to `3` of the selected part.
+    /// Not an instrument edit: nothing to undo.
+    SelectMod(usize),
+    /// Points part edits at part `0` or `1`. Not an instrument edit:
+    /// nothing to undo. A part the instrument lacks is ignored.
+    SelectPart(usize),
     /// Takes back the last gesture.
     Undo,
     /// Back to the patch as the file held it when opened.
@@ -1147,6 +1674,7 @@ pub(crate) struct Document {
     undo: Vec<PatchDoc>,
     gesture: Option<Gesture>,
     locks: Vec<Lock>,
+    at: At,
 }
 
 /// The gesture in progress: the patch before it, and the unsnapped
@@ -1167,6 +1695,7 @@ impl Document {
             undo: Vec::new(),
             gesture: None,
             locks: Vec::new(),
+            at: At::default(),
         }
     }
 
@@ -1177,6 +1706,17 @@ impl Document {
 
     pub(crate) fn patch(&self) -> &PatchDoc {
         &self.patch
+    }
+
+    /// The part (and modulator slot) part edits go to, always one the
+    /// instrument has.
+    pub(crate) fn at(&self) -> At {
+        let part = self.at.part.min(self.patch.part_count() - 1);
+        let mods = self.patch.part(part).mods.map_or(0, |m| m.count());
+        At {
+            part,
+            slot: self.at.slot.min(mods.saturating_sub(1)),
+        }
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -1269,6 +1809,16 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             });
         }
         Command::End => doc.end_gesture(),
+        Command::SelectPart(part) => {
+            if part < doc.patch.part_count() {
+                doc.at = At { part, slot: 0 };
+            }
+        }
+        Command::SelectMod(slot) => {
+            if slot < MOD_SLOTS {
+                doc.at.slot = slot;
+            }
+        }
         Command::ToggleLock(lock) => {
             if let Some(i) = doc.locks.iter().position(|l| *l == lock) {
                 doc.locks.remove(i);
@@ -1298,33 +1848,153 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 
 /// Applies an edit inside the open gesture.
 fn change(doc: &mut Document, edit: Command) {
+    let at = doc.at();
     let p = &mut doc.patch;
     match edit {
-        Command::Set(field, value) => p.set(field, value),
+        Command::Set(field, value) => p.set_at(at, field, value),
         Command::Turn {
             field,
             travel,
             fine,
             snap,
         } => {
-            let scale = field.scale();
+            let scale = p.scale_at(at, field);
             let gesture = doc.gesture.as_mut().expect("edits run in a gesture");
             let n = match gesture.turning {
                 Some((f, n)) if f == field => n,
-                _ => scale.to_n(p.get(field)),
+                _ => scale.to_n(p.get_at(at, field)),
             };
             let n = geometry::turned(n, travel, fine);
             gesture.turning = Some((field, n));
-            p.set(field, scale.value_at(n, snap));
+            p.set_at(at, field, scale.value_at(n, snap));
         }
-        Command::SetWave(wave) => p.first.wave = wave,
-        Command::SetShape(shape) => p.first.shape = shape,
+        Command::SetWave(wave) => {
+            let part = p.part_mut(at.part);
+            part.wave = wave;
+            part.model = None;
+        }
+        Command::SetModel(model) => p.part_mut(at.part).model = Some(model),
+        Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
+        Command::SetFilter(filter) => p.part_mut(at.part).filter = filter,
+        Command::SetLowPassGate(on) => p.part_mut(at.part).low_pass_gate = on,
+        Command::SetPinned(on) => {
+            let freq = p.freq;
+            let part = p.part_mut(at.part);
+            part.pin = on.then(|| part.pin.unwrap_or(freq));
+        }
+        Command::SetShape(shape) => p.part_mut(at.part).shape = shape,
+        Command::UseMods(on) => {
+            let part = p.part_mut(at.part);
+            part.mods = on.then(|| part.mods.unwrap_or_else(|| part.flat_mods()));
+        }
+        Command::AddMod(choice) => {
+            let part = p.part_mut(at.part);
+            let flat = part.flat_mods();
+            let mods = part.mods.get_or_insert(flat);
+            if mods.push(choice.new_modulator()) {
+                doc.at.slot = mods.count() - 1;
+            }
+        }
+        Command::RemoveMod => {
+            if let Some(mods) = &mut p.part_mut(at.part).mods {
+                mods.remove(at.slot);
+            }
+        }
+        Command::SetModKind(choice) => {
+            if let Some(m) = selected_mod(p, at) {
+                *m = choice.reshape(*m);
+            }
+        }
+        Command::SetModDest(dest) => {
+            if let Some(m) = selected_mod(p, at) {
+                let (lo, hi) = dest.amount_range();
+                m.dest = dest;
+                m.amount = m.amount.clamp(lo, hi);
+            }
+        }
+        Command::SetLfoShape(shape) => {
+            if let Some(ModSpec {
+                kind: ModKind::Lfo { shape: s, .. },
+                ..
+            }) = selected_mod(p, at)
+            {
+                *s = shape;
+            }
+        }
+        Command::SetLfoRate(rate) => {
+            if let Some(ModSpec {
+                kind: ModKind::Lfo { rate: r, .. },
+                ..
+            }) = selected_mod(p, at)
+            {
+                *r = rate;
+            }
+        }
+        Command::SetStepSlide(on) => {
+            p.slide_ms = on.then(|| p.get(Field::StepSlideMs));
+        }
+        Command::AddPart => {
+            if p.second.is_none() {
+                p.second = Some(p.first.clone());
+                doc.at = At { part: 1, slot: 0 };
+            }
+        }
+        Command::RemovePart => {
+            if let Some(second) = p.second.take()
+                && at.part == 0
+            {
+                p.first = second;
+            }
+            doc.at = At::default();
+        }
         Command::Revert => *p = doc.opened.clone(),
         Command::Preset(preset) => *p = preset.patch(),
-        Command::Randomize(seed) => randomize(p, &doc.locks, seed),
-        Command::Mutate(seed) => mutate(p, &doc.locks, seed),
-        Command::Begin | Command::End | Command::Undo | Command::ToggleLock(_) => unreachable!(),
+        Command::Randomize(seed) => randomize(p, at, &doc.locks, seed),
+        Command::Mutate(seed) => mutate(p, at, &doc.locks, seed),
+        Command::Begin
+        | Command::End
+        | Command::Undo
+        | Command::ToggleLock(_)
+        | Command::SelectPart(_)
+        | Command::SelectMod(_) => unreachable!(),
     }
+}
+
+/// What a `.syx` file offers the selected part.
+#[derive(Debug)]
+pub(crate) enum SyxImport {
+    /// A single voice: the command that plays it.
+    Voice(Command),
+    /// A 32-voice bank: its voices, one to pick with [`pick_voice`].
+    Bank(Vec<dx7::Dx7Voice>),
+}
+
+/// Reads the `.syx` file `name` (its `bytes`) for the selected part of
+/// `doc`, which must play `synth.SIX_OP`. A file that isn't a DX7 voice
+/// dump, or a part that can't play one, is a message naming the file.
+pub(crate) fn import_syx(doc: &Document, name: &str, bytes: &[u8]) -> Result<SyxImport, String> {
+    let at = doc.at();
+    if doc.patch().part(at.part).model != Some(Model::SixOp) {
+        return Err(format!(
+            "{name}: a DX7 voice plays on the SIX_OP model: pick it for part {} first",
+            at.part + 1
+        ));
+    }
+    let voices = dx7::read_syx(bytes).map_err(|e| format!("{name}: {e}"))?;
+    match voices.as_slice() {
+        [one] => pick_voice(*one).map(SyxImport::Voice),
+        _ => Ok(SyxImport::Bank(voices)),
+    }
+}
+
+/// The command that sets the selected part's DX7 voice to `voice`.
+pub(crate) fn pick_voice(voice: dx7::Dx7Voice) -> Result<Command, String> {
+    dx7::register(voice).map(Command::SetDx7)
+}
+
+/// The modulator `at` points to, if its part has one there.
+fn selected_mod(p: &mut PatchDoc, at: At) -> Option<&mut ModSpec> {
+    p.part_mut(at.part).mods.as_mut()?.get_mut(at.slot)
 }
 
 /// The part of a field's sweep Randomize draws from, so a roll stays
@@ -1339,6 +2009,8 @@ fn random_range(field: Field) -> (f32, f32) {
         Field::Attack | Field::Hold => (0.0, 0.3),
         // 20 to 720 ms.
         Field::Decay | Field::Release | Field::SlideMs => (0.1, 0.6),
+        // Not rolled (see `Field::ROLLED`): the whole sweep.
+        _ => (0.0, 1.0),
     }
 }
 
@@ -1347,16 +2019,16 @@ const MUTATE_SWEEP: f32 = 0.06;
 
 /// Randomize: every draw is taken whether or not its field is locked, so
 /// locking one field doesn't change what the others roll.
-fn randomize(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
+fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     let waves = Waveform::LUA_CONSTS;
     let wave = waves[(rng.next_f32() * waves.len() as f32) as usize % waves.len()].2;
     if !locks.contains(&Lock::Wave) {
-        p.first.wave = wave;
+        p.part_mut(at.part).wave = wave;
     }
     // Half the rolls have no slide.
     let slides = rng.next_f32() < 0.5;
-    for field in Field::ALL {
+    for field in Field::ROLLED {
         let (lo, hi) = random_range(field);
         let n = lo + rng.next_f32() * (hi - lo);
         if locks.contains(&Lock::Field(field)) {
@@ -1366,29 +2038,29 @@ fn randomize(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
             Field::Slide if !slides => 0.0,
             _ => field.scale().value_at(n, true),
         };
-        p.set(field, v);
+        p.set_at(at, field, v);
     }
     let shapes = ModShape::LUA_CONSTS;
     let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
     if !locks.contains(&Lock::Shape) {
-        p.first.shape = shape;
+        p.part_mut(at.part).shape = shape;
     }
 }
 
 /// Mutate: like [`randomize`], draws for locked fields too. A patch
 /// without a slide keeps none.
-fn mutate(p: &mut PatchDoc, locks: &[Lock], seed: u32) {
+fn mutate(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
-    for field in Field::ALL {
+    for field in Field::ROLLED {
         let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
-        if locks.contains(&Lock::Field(field)) || (field == Field::Slide && p.first.slide == 0.0) {
+        if locks.contains(&Lock::Field(field))
+            || (field == Field::Slide && p.part(at.part).slide == 0.0)
+        {
             continue;
         }
         let scale = field.scale();
-        p.set(
-            field,
-            scale.value_at(scale.to_n(p.get(field)) + nudge, false),
-        );
+        let n = scale.to_n(p.get_at(at, field)) + nudge;
+        p.set_at(at, field, scale.value_at(n, false));
     }
 }
 
@@ -2160,7 +2832,7 @@ return {
                     .clone()
             })
             .collect();
-        for field in Field::ALL {
+        for field in Field::ROLLED {
             let moved = rolls.iter().filter(|r| r.get(field) != before.get(field));
             assert!(moved.count() >= 10, "{field:?} rarely moves");
         }
@@ -2207,7 +2879,7 @@ return {
             let after = document(AHD_FILE, &[Command::Mutate(seed)]).patch().clone();
             assert_eq!(after.first.wave, before.first.wave);
             assert_eq!(after.first.shape, before.first.shape);
-            for field in Field::ALL {
+            for field in Field::ROLLED {
                 let scale = field.scale();
                 let moved = (scale.to_n(after.get(field)) - scale.to_n(before.get(field))).abs();
                 assert!(moved <= 0.1, "{field:?} moved {moved} with seed {seed}");
@@ -2264,7 +2936,7 @@ return {
         )
         .patch()
         .clone();
-        for field in Field::ALL.into_iter().filter(|f| *f != Field::Param) {
+        for field in Field::ROLLED.into_iter().filter(|f| *f != Field::Param) {
             assert_eq!(locked.get(field), free.get(field), "{field:?}");
         }
     }
@@ -2300,6 +2972,411 @@ return {
         assert_eq!(Field::Volume.parse("loud"), None);
         assert_eq!(Field::Attack.parse("C4"), None);
         assert_eq!(Field::Attack.parse("inf"), None);
+    }
+
+    #[test]
+    fn a_selected_second_part_takes_the_edits() {
+        let saved = edit(
+            TWO_PART_FILE,
+            &[Command::SelectPart(1), Command::Set(Field::Transpose, 12.0)],
+        );
+        assert_eq!(
+            saved,
+            TWO_PART_FILE.replace(
+                "      dx7 = \"e_piano\",\n",
+                "      dx7 = \"e_piano\",\n      transpose = 12,\n"
+            )
+        );
+    }
+
+    #[test]
+    fn every_model_and_tone_field_of_a_part_is_edited_in_place() {
+        let cases = [
+            (Field::Harmonics, 0.5, "harmonics = 0.25", "harmonics = 0.5"),
+            (Field::Timbre, 0.5, "timbre = 0.75", "timbre = 0.5"),
+            (
+                Field::Morph,
+                0.1,
+                "morph = 0.5,\n      transpose",
+                "morph = 0.1,\n      transpose",
+            ),
+            (Field::Detune, 5.0, "detune = -12", "detune = 5"),
+            (Field::Delay, 250.0, "delay = 30", "delay = 250"),
+            (Field::Cutoff, 0.25, "cutoff = 0.6", "cutoff = 0.25"),
+            (
+                Field::Resonance,
+                0.75,
+                "resonance = 0.3",
+                "resonance = 0.75",
+            ),
+            (Field::Amp, 0.5, "amp = 0.9", "amp = 0.5"),
+            (Field::Aux, 0.85, "aux = 0.2", "aux = 0.85"),
+            (
+                Field::GateDecay,
+                0.1,
+                "gate_decay = 0.4",
+                "gate_decay = 0.1",
+            ),
+            (
+                Field::GateColor,
+                0.15,
+                "gate_color = 0.7",
+                "gate_color = 0.15",
+            ),
+        ];
+        for (field, value, before, after) in cases {
+            let saved = edit(TWO_PART_FILE, &[Command::Set(field, value)]);
+            assert_eq!(saved, TWO_PART_FILE.replace(before, after), "{field:?}");
+        }
+        let saved = edit(
+            TWO_PART_FILE,
+            &[Command::SelectPart(1), Command::Set(Field::Pin, 261.63)],
+        );
+        assert_eq!(saved, TWO_PART_FILE.replace("pin = 1000", "pin = 261.63"));
+    }
+
+    #[test]
+    fn a_waveform_part_becomes_a_model_part_and_back() {
+        let saved = edit(AHD_FILE, &[Command::SetModel(Model::Chiptune)]);
+        assert!(
+            saved.contains("  model = synth.CHIPTUNE,\n  harmonics = 0.5,\n"),
+            "{saved}"
+        );
+        assert!(!saved.contains("wave ="), "{saved}");
+        let back = edit(
+            AHD_FILE,
+            &[
+                Command::SetModel(Model::Chiptune),
+                Command::SetWave(Waveform::Square),
+            ],
+        );
+        assert_eq!(back, AHD_FILE);
+    }
+
+    #[test]
+    fn the_model_picker_offers_every_model() {
+        for &model in Model::ALL {
+            let saved = edit(TWO_PART_FILE, &[Command::SetModel(model)]);
+            let name = format!("model = synth.{},", model.lua_name());
+            assert!(saved.contains(&name), "{model:?}: {saved}");
+            assert_eq!(load(&saved).unwrap().first.model, Some(model));
+        }
+        assert_eq!(Model::ALL.len(), 22);
+    }
+
+    #[test]
+    fn a_part_s_filter_gate_and_pin_switch_on_and_off() {
+        let no_filter = edit(TWO_PART_FILE, &[Command::SetFilter(None)]);
+        assert_eq!(
+            no_filter,
+            TWO_PART_FILE.replace(
+                "      filter = synth.LOWPASS,\n      cutoff = 0.6,\n      resonance = 0.3,\n",
+                ""
+            )
+        );
+        let high = edit(
+            TWO_PART_FILE,
+            &[Command::SetFilter(Some(FilterType::HighPass))],
+        );
+        assert_eq!(
+            high,
+            TWO_PART_FILE.replace("synth.LOWPASS", "synth.HIGHPASS")
+        );
+
+        let ungated = edit(TWO_PART_FILE, &[Command::SetLowPassGate(false)]);
+        assert_eq!(
+            ungated,
+            TWO_PART_FILE.replace(
+                "      low_pass_gate = true,\n      gate_decay = 0.4,\n      gate_color = 0.7,\n",
+                ""
+            )
+        );
+
+        let unpinned = edit(
+            TWO_PART_FILE,
+            &[Command::SelectPart(1), Command::SetPinned(false)],
+        );
+        assert_eq!(unpinned, TWO_PART_FILE.replace("      pin = 1000,\n", ""));
+        // Pinning starts at the instrument's own pitch.
+        let pinned = edit(TWO_PART_FILE, &[Command::SetPinned(true)]);
+        assert_eq!(
+            pinned,
+            TWO_PART_FILE.replace(
+                "      detune = -12,\n",
+                "      detune = -12,\n      pin = 220,\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_six_op_part_plays_a_chosen_shipped_voice() {
+        let brass = dx7::shipped_id("brass").unwrap();
+        let saved = edit(
+            TWO_PART_FILE,
+            &[Command::SelectPart(1), Command::SetDx7(brass)],
+        );
+        assert_eq!(saved, TWO_PART_FILE.replace("\"e_piano\"", "\"brass\""));
+    }
+
+    #[test]
+    fn adding_a_part_copies_the_first_and_selects_it() {
+        let doc = document(AHD_FILE, &[Command::AddPart]);
+        let patch = doc.patch();
+        assert_eq!(patch.second.as_ref(), Some(&patch.first));
+        assert_eq!(doc.at().part, 1);
+        let saved = save(patch);
+        assert!(saved.contains("  parts = {\n"), "{saved}");
+        assert_eq!(load(&saved).unwrap(), *patch);
+
+        // A third part isn't possible.
+        let doc = apply(doc, Command::AddPart);
+        assert_eq!(doc.patch().part_count(), 2);
+    }
+
+    #[test]
+    fn removing_a_part_leaves_the_other() {
+        let first_gone = document(TWO_PART_FILE, &[Command::RemovePart]);
+        let two = load(TWO_PART_FILE).unwrap();
+        assert_eq!(first_gone.patch().first, *two.second.as_ref().unwrap());
+        assert_eq!(first_gone.patch().second, None);
+        assert_eq!(first_gone.at().part, 0);
+
+        let second_gone = document(
+            TWO_PART_FILE,
+            &[Command::SelectPart(1), Command::RemovePart],
+        );
+        assert_eq!(second_gone.patch().first, two.first);
+        assert_eq!(second_gone.patch().second, None);
+        assert_eq!(second_gone.at().part, 0);
+
+        // An instrument keeps its last part.
+        assert_eq!(edit(AHD_FILE, &[Command::RemovePart]), AHD_FILE);
+    }
+
+    #[test]
+    fn undoing_an_added_part_selects_a_part_the_instrument_has() {
+        let doc = document(AHD_FILE, &[Command::AddPart, Command::Undo]);
+        assert_eq!(doc.patch().part_count(), 1);
+        assert_eq!(doc.at().part, 0);
+        assert_eq!(save(doc.patch()), AHD_FILE);
+    }
+
+    #[test]
+    fn the_instrument_s_own_step_slide_time_is_set_and_cleared() {
+        // Without its own, the instrument slides over its first part's time.
+        assert_eq!(load(AHD_FILE).unwrap().get(Field::StepSlideMs), 80.0);
+        let own = edit(AHD_FILE, &[Command::Set(Field::StepSlideMs, 200.0)]);
+        assert!(
+            own.contains("  volume = 0.8,\n  slide_ms = 200,\n  parts = {\n"),
+            "{own}"
+        );
+        assert_eq!(load(&own).unwrap().get(Field::StepSlideMs), 200.0);
+
+        let cleared = edit(TWO_PART_FILE, &[Command::SetStepSlide(false)]);
+        assert_eq!(cleared, TWO_PART_FILE.replace("  slide_ms = 90,\n", ""));
+    }
+
+    #[test]
+    fn switching_a_part_to_modulators_keeps_its_envelope_and_slide() {
+        let mods = edit(AHD_FILE, &[Command::UseMods(true)]);
+        assert_eq!(
+            mods,
+            AHD_FILE.replace(
+                "  shape = synth.AHD,\n  attack = 4,\n  hold = 10,\n  decay = 120,\n  slide = 12,\n",
+                "  mods = {\n    \
+                 { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120 },\n    \
+                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = 60000, decay = 0 },\n  \
+                 },\n"
+            )
+        );
+        let back = edit(AHD_FILE, &[Command::UseMods(true), Command::UseMods(false)]);
+        assert_eq!(back, AHD_FILE);
+    }
+
+    /// `TWO_PART_FILE`'s first part's modulator `line` (from 1) as the
+    /// editor writes it.
+    fn mod_line(n: usize) -> &'static str {
+        TWO_PART_FILE
+            .lines()
+            .filter(|l| l.trim_start().starts_with("{ "))
+            .nth(n - 1)
+            .unwrap()
+    }
+
+    #[test]
+    fn modulator_fields_edit_the_selected_slot() {
+        let saved = edit(
+            TWO_PART_FILE,
+            &[
+                Command::Set(Field::ModAttack, 10.0),
+                Command::Set(Field::ModHold, 20.0),
+                Command::Set(Field::ModDecay, 100.0),
+                Command::Set(Field::ModSustain, 0.4),
+                Command::Set(Field::ModRelease, 500.0),
+                Command::SelectMod(1),
+                Command::Set(Field::ModAmount, 0.5),
+                Command::Set(Field::ModRate, 6.0),
+            ],
+        );
+        let expected = TWO_PART_FILE
+            .replace(
+                mod_line(1),
+                "        { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 10, hold = 20, decay = 100, sustain = 0.4, release = 500 },",
+            )
+            .replace(
+                mod_line(2),
+                "        { lfo = synth.LFO_SINE, rate = 6, dest = synth.CUTOFF, amount = 0.5 },",
+            );
+        assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn a_modulator_is_aimed_and_reshaped() {
+        let saved = edit(
+            TWO_PART_FILE,
+            &[
+                Command::SelectMod(1),
+                Command::SetModDest(ModDest::Pitch),
+                Command::SetLfoShape(LfoShape::Triangle),
+                Command::SetLfoRate(LfoRate::Beats(1.0)),
+                Command::SelectMod(2),
+                Command::SetModKind(ModChoice::Envelope(ModShape::Drum)),
+                // A level modulator's amount is 0 to 1.
+                Command::SetModDest(ModDest::Level),
+            ],
+        );
+        let expected = TWO_PART_FILE
+            .replace(
+                mod_line(2),
+                "        { lfo = synth.LFO_TRIANGLE, sync = synth.SYNC_1_4, dest = synth.PITCH, amount = 0.25 },",
+            )
+            .replace(
+                mod_line(3),
+                "        { shape = synth.DRUM, dest = synth.LEVEL, amount = 0, attack = 4, hold = 0, decay = 120 },",
+            );
+        assert_eq!(saved, expected);
+
+        let to_lfo = edit(TWO_PART_FILE, &[Command::SetModKind(ModChoice::Lfo)]);
+        assert_eq!(
+            to_lfo,
+            TWO_PART_FILE.replace(
+                mod_line(1),
+                "        { lfo = synth.LFO_SINE, rate = 4, dest = synth.LEVEL, amount = 1 },",
+            )
+        );
+    }
+
+    #[test]
+    fn a_modulator_amount_turns_across_its_destination_s_range() {
+        let at = At { part: 0, slot: 1 };
+        let pitch = document(
+            TWO_PART_FILE,
+            &[
+                Command::SelectMod(1),
+                Command::SetModDest(ModDest::Pitch),
+                turn(Field::ModAmount, 0.1, false, false),
+            ],
+        );
+        // Two octaves either way: a tenth of the sweep is 4.8 semitones.
+        assert_eq!(pitch.patch().get_at(at, Field::ModAmount), 5.05);
+
+        let level = document(
+            TWO_PART_FILE,
+            &[
+                Command::SelectMod(1),
+                Command::SetModDest(ModDest::Level),
+                turn(Field::ModAmount, 0.1, false, false),
+            ],
+        );
+        assert_eq!(level.patch().get_at(at, Field::ModAmount), 0.35);
+    }
+
+    #[test]
+    fn modulators_are_added_up_to_four_and_removed() {
+        let doc = document(AHD_FILE, &[Command::AddMod(ModChoice::Lfo)]);
+        assert_eq!(doc.at().slot, 2, "the new modulator is selected");
+        let saved = save(doc.patch());
+        assert!(
+            saved.contains(
+                "    { lfo = synth.LFO_SINE, rate = 4, dest = synth.PITCH, amount = 0.5 },\n"
+            ),
+            "{saved}"
+        );
+        let doc = apply(doc, Command::AddMod(ModChoice::Envelope(ModShape::Adsr)));
+        let doc = apply(doc, Command::AddMod(ModChoice::Lfo));
+        assert_eq!(doc.patch().first.mods.unwrap().iter().count(), 4);
+        assert_eq!(doc.at().slot, 3);
+
+        let doc = apply(doc, Command::SelectMod(0));
+        let doc = apply(doc, Command::RemoveMod);
+        let mods: Vec<ModSpec> = doc.patch().first.mods.unwrap().iter().copied().collect();
+        assert_eq!(mods.len(), 3);
+        assert_eq!(mods[0].dest, ModDest::Pitch, "the rest move up");
+        let doc = apply(doc, Command::SelectMod(2));
+        let doc = apply(doc, Command::RemoveMod);
+        assert_eq!(doc.at().slot, 1, "the selection stays on a modulator");
+    }
+
+    /// A DX7 voice nekomata doesn't ship: the shipped bell renamed.
+    fn imported_voice() -> dx7::Dx7Voice {
+        let mut bytes = *dx7::SHIPPED[1].1.vced();
+        let n = bytes.len();
+        bytes[n - 10..].copy_from_slice(b"IMPORTED  ");
+        dx7::Dx7Voice::from_vced(&bytes)
+    }
+
+    #[test]
+    fn a_single_voice_syx_file_imports_into_a_six_op_part() {
+        let doc = document(TWO_PART_FILE, &[Command::SelectPart(1)]);
+        let syx = dx7::write_syx(&[imported_voice()]);
+        let Ok(SyxImport::Voice(command)) = import_syx(&doc, "mine.syx", &syx) else {
+            panic!("a single voice imports at once");
+        };
+        let doc = apply(doc, command);
+        let saved = save(doc.patch());
+        let hex = imported_voice().hex();
+        assert!(
+            saved.contains(&format!("      dx7 = \"{hex}\",\n")),
+            "{saved}"
+        );
+        assert_eq!(load(&saved).unwrap(), *doc.patch());
+    }
+
+    #[test]
+    fn a_syx_bank_offers_its_voices_to_pick_from() {
+        let doc = document(TWO_PART_FILE, &[Command::SelectPart(1)]);
+        let mut bank = vec![imported_voice()];
+        bank.extend((1..32).map(|i| dx7::SHIPPED[i % dx7::SHIPPED.len()].1));
+        let syx = dx7::write_syx(&bank);
+        let Ok(SyxImport::Bank(voices)) = import_syx(&doc, "bank.syx", &syx) else {
+            panic!("a bank offers its voices");
+        };
+        assert_eq!(voices.len(), 32);
+        assert_eq!(voices[0].name(), "IMPORTED");
+        let doc = apply(doc, pick_voice(voices[0]).unwrap());
+        assert!(save(doc.patch()).contains(&imported_voice().hex()));
+    }
+
+    #[test]
+    fn a_bad_syx_file_or_a_part_without_six_op_is_a_clear_message() {
+        let six_op = document(TWO_PART_FILE, &[Command::SelectPart(1)]);
+        let Err(bad) = import_syx(&six_op, "notes.syx", b"hello") else {
+            panic!("not a DX7 file");
+        };
+        assert_eq!(
+            bad,
+            "notes.syx: not a Yamaha DX7 SysEx file: it must start with F0 43"
+        );
+
+        let va = document(TWO_PART_FILE, &[]);
+        let syx = dx7::write_syx(&[imported_voice()]);
+        let Err(not_six_op) = import_syx(&va, "mine.syx", &syx) else {
+            panic!("part 1 plays VA");
+        };
+        assert_eq!(
+            not_six_op,
+            "mine.syx: a DX7 voice plays on the SIX_OP model: pick it for part 1 first"
+        );
     }
 
     #[test]

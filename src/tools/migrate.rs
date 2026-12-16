@@ -132,14 +132,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         let num = |key: &str| part.raw_get::<Option<f32>>(key).map_err(lua_err);
         let wave = part.raw_get::<Option<i32>>("wave").map_err(lua_err)?;
         let mapped = map_waveform(wave.unwrap_or(0), num("param")?.unwrap_or(0.5));
-        let d = EnvSpec::default_ahd();
-        let env = EnvSpec {
-            attack_ms: num("attack")?.unwrap_or(d.attack_ms),
-            hold_ms: num("hold")?.unwrap_or(d.hold_ms),
-            decay_ms: num("decay")?.unwrap_or(d.decay_ms),
-            sustain: num("sustain")?.unwrap_or(d.sustain),
-            release_ms: num("release")?.unwrap_or(d.release_ms),
-        };
+        let env = EnvSpec::read(num)?;
         let shape = ModShape::from_i32(
             part.raw_get::<Option<i32>>("shape")
                 .map_err(lua_err)?
@@ -184,10 +177,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
             .raw_set("amp", round3(mapped.level))
             .map_err(lua_err)?;
     }
-    let mut opts = PatchOpts::from_lua_table(&table).map_err(|e| match e {
-        mlua::Error::RuntimeError(reason) => reason,
-        other => other.to_string(),
-    })?;
+    let mut opts = PatchOpts::from_lua_table(&table).map_err(patch_doc::reader_error)?;
     for (i, _, mods, slide_ms) in migrated {
         let part = opts.parts[i].as_mut().expect("a part the table lists");
         part.mods = Some(mods);

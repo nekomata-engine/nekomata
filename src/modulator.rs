@@ -58,20 +58,13 @@ impl ModShape {
     /// Maps the Lua integer constant to a variant; out-of-range falls back to
     /// `Ahd` (a safe self-terminating default).
     pub fn from_i32(v: i32) -> Self {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
-            .unwrap_or(ModShape::Ahd)
+        Self::from_lua_value(v).unwrap_or(ModShape::Ahd)
     }
 
     /// The variant for a Lua constant's value, or `None` when no constant
     /// has it (unlike [`Self::from_i32`], which falls back).
     pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     /// The variant's Lua constant: its name under `synth.` and its value.
@@ -338,6 +331,29 @@ impl EnvSpec {
         }
     }
 
+    /// The envelope whose times `get` reads by their Lua key (`attack`,
+    /// `hold`, `decay`, `sustain`, `release`), each it leaves unset as
+    /// [`Self::default_ahd`] has it. The one place a flat envelope, a
+    /// `mods` entry and a migrated patch take their defaults.
+    pub fn read<E>(mut get: impl FnMut(&'static str) -> Result<Option<f32>, E>) -> Result<Self, E> {
+        let d = Self::default_ahd();
+        Ok(Self {
+            attack_ms: get("attack")?.unwrap_or(d.attack_ms),
+            hold_ms: get("hold")?.unwrap_or(d.hold_ms),
+            decay_ms: get("decay")?.unwrap_or(d.decay_ms),
+            sustain: get("sustain")?.unwrap_or(d.sustain),
+            release_ms: get("release")?.unwrap_or(d.release_ms),
+        })
+    }
+
+    /// [`Self::read`] from times that are already at hand.
+    pub fn with_defaults(mut get: impl FnMut(&'static str) -> Option<f32>) -> Self {
+        match Self::read(|key| Ok::<_, std::convert::Infallible>(get(key))) {
+            Ok(env) => env,
+            Err(never) => match never {},
+        }
+    }
+
     /// Default for a model that shapes its own decay (an ADSR): full
     /// level at once, held while the note is, so the model's own decay is
     /// what you hear; a note-off fades it over a second, long enough not
@@ -401,10 +417,7 @@ impl ModDest {
     /// The variant for a Lua constant's value, or `None` when no
     /// destination has it.
     pub fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, d)| *d)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     fn index(self) -> usize {
@@ -464,10 +477,7 @@ impl LfoShape {
     /// The variant for a Lua constant's value, or `None` when no shape
     /// has it.
     pub fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     /// The contour at `phase` (`0..1` through the cycle).
@@ -533,10 +543,13 @@ pub const LFO_SYNC_CONSTS: &[(&str, i32, f32)] = &[
 /// The beats a `synth.SYNC_*` value's cycle lasts, or `None` when no
 /// constant has it.
 pub fn lfo_sync_beats(v: i32) -> Option<f32> {
-    LFO_SYNC_CONSTS
-        .iter()
-        .find(|(_, n, _)| *n == v)
-        .map(|(_, _, beats)| *beats)
+    by_lua_value(LFO_SYNC_CONSTS, v)
+}
+
+/// What a `(Lua name, Lua value, what)` table holds for the Lua value `v`,
+/// or `None` when no entry has it.
+fn by_lua_value<T: Copy>(consts: &[(&str, i32, T)], v: i32) -> Option<T> {
+    consts.iter().find(|(_, n, _)| *n == v).map(|(_, _, t)| *t)
 }
 
 /// Fastest LFO rate, in Hz.

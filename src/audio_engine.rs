@@ -446,14 +446,13 @@ impl PartOpts {
         if self.self_shaped() {
             return (ModShape::Adsr, EnvSpec::self_shaped());
         }
-        let d = EnvSpec::default_ahd();
-        let env = EnvSpec {
-            attack_ms: self.attack_ms.unwrap_or(d.attack_ms),
-            hold_ms: self.hold_ms.unwrap_or(d.hold_ms),
-            decay_ms: self.decay_ms.unwrap_or(d.decay_ms),
-            sustain: self.sustain.unwrap_or(d.sustain),
-            release_ms: self.release_ms.unwrap_or(d.release_ms),
-        };
+        let env = EnvSpec::with_defaults(|key| match key {
+            "attack" => self.attack_ms,
+            "hold" => self.hold_ms,
+            "decay" => self.decay_ms,
+            "sustain" => self.sustain,
+            _ => self.release_ms,
+        });
         (ModShape::from_i32(self.shape.unwrap_or(0)), env)
     }
 }
@@ -562,17 +561,7 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
                 None => return err(format!("modulator {n}: unknown shape {v}")),
             },
         };
-        let d = EnvSpec::default_ahd();
-        let ms = |key, default| -> mlua::Result<f32> {
-            Ok(m.get::<Option<f32>>(key)?.unwrap_or(default))
-        };
-        let env = EnvSpec {
-            attack_ms: ms("attack", d.attack_ms)?,
-            hold_ms: ms("hold", d.hold_ms)?,
-            decay_ms: ms("decay", d.decay_ms)?,
-            sustain: ms("sustain", d.sustain)?,
-            release_ms: ms("release", d.release_ms)?,
-        };
+        let env = EnvSpec::read(|key| m.get::<Option<f32>>(key))?;
         slots.push(ModSpec::envelope(shape, env, dest, amount));
     }
     Ok(Some(slots))

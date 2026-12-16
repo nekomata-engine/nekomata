@@ -1343,6 +1343,7 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
         .any(|(k, _)| matches!(k, Data::Str(k) if k == "parts"));
     let mut cx = LoadCx {
         project,
+        part: 0,
         words: Vec::new(),
     };
     OPTS_LUA.with(|lua| {
@@ -1367,14 +1368,11 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
                 &|key| format!("`{key}` isn't an instrument field"),
             )?
         };
-        let opts = PatchOpts::from_lua_table(&table).map_err(|e| match e {
-            mlua::Error::RuntimeError(reason) => reason,
-            other => other.to_string(),
-        })?;
+        let opts = PatchOpts::from_lua_table(&table).map_err(reader_error)?;
         let mut doc = PatchDoc::from_opts(opts);
-        for (at, words) in cx.words {
-            let part = match at.as_str() {
-                "part 2: " => doc.second.as_mut().expect("a second part"),
+        for (part, words) in cx.words {
+            let part = match part {
+                1 => doc.second.as_mut().expect("a second part"),
                 _ => &mut doc.first,
             };
             part.words = Some(words);
@@ -1383,11 +1381,21 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
     })
 }
 
+/// Why the game's options reader refused a table: its own message, bare.
+pub(crate) fn reader_error(e: mlua::Error) -> String {
+    match e {
+        mlua::Error::RuntimeError(reason) => reason,
+        other => other.to_string(),
+    }
+}
+
 /// What [`load_in`] reads beside the file: the project its word links
-/// point into, and the words each part (by its reason prefix) lists.
+/// point into, the part being read (0 or 1), and the words each part
+/// lists, by part.
 struct LoadCx<'a> {
     project: Option<&'a Path>,
-    words: Vec<(String, Vec<Word>)>,
+    part: usize,
+    words: Vec<(usize, Vec<Word>)>,
 }
 
 impl LoadCx<'_> {
@@ -1539,13 +1547,14 @@ fn lua_table(
                     list.raw_push(word.hex.as_str()).map_err(lua_err)?;
                     words.push(word);
                 }
-                cx.words.push((at.to_string(), words));
+                cx.words.push((cx.part, words));
                 mlua::Value::Table(list)
             }
             Kind::Parts => {
                 let list = lua.create_table().map_err(lua_err)?;
                 for (i, part) in list_of_tables(&key, value)?.into_iter().enumerate() {
                     let at = format!("part {}: ", i + 1);
+                    cx.part = i;
                     let part = lua_table(lua, cx, part, &at, &part_key, &|key| {
                         format!("`{key}` isn't a part field")
                     })?;

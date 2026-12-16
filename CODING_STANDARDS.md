@@ -58,6 +58,10 @@ cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in
   that needs a window is a design smell.
 - A test name states the behaviour (`a_tie_with_a_step_volume_loads_and_saves`),
   not the function under test.
+- A test that writes a file the code under test polls for changes sets
+  the file's modification time with `File::set_modified` (`touch` in
+  `tools/editor_file.rs`), so the change is seen without the clock ticking
+  between writes.
 
 ## Commits
 

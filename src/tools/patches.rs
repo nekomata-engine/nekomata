@@ -3,7 +3,9 @@
 //! edits it one part at a time ([`layout`] places the controls). The
 //! part row picks PART 1 or PART 2, adds or removes the second part, and
 //! picks the part's model, one of the Plaits models (the picker opens
-//! over the screen), and for `synth.SIX_OP` its DX7 voice.
+//! over the screen), for `synth.SIX_OP` its DX7 voice, and for
+//! `synth.SPEECH` its words: the row lists them, and the words picker
+//! removes one or adds a word file from the project's `words/` folder.
 //! The display-only [`screen`] shows the selected part; four encoders
 //! turn the fields of the current [`Bank`](patch_banks::Bank) ([`patch_banks`]: the
 //! instrument, the model controls, the placement, the tone, the gate, the flat
@@ -72,14 +74,19 @@ enum Picker {
     Source,
     /// The selected 6-op FM part's DX7 voice.
     Dx7,
+    /// The selected speech part's words: remove one, or add one of the
+    /// project's word files.
+    Words,
 }
 
 /// What picking a picker's entry does.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Pick {
     Run(Command),
     /// Voice `i` of the dropped bank: registered when picked.
     BankVoice(usize),
+    /// The project's word file `words/<name>.lua`: read when picked.
+    AddWord(String),
 }
 
 pub(super) struct State {
@@ -114,6 +121,10 @@ pub(super) struct State {
     pending: Vec<Command>,
     /// A bank voice picked during [`draw`], registered after it.
     picked_voice: Option<usize>,
+    /// A word file picked during [`draw`], read after it.
+    picked_word: Option<String>,
+    /// The project's word files, read when the words picker opens.
+    project_words: Vec<String>,
     /// A message for the next frame's toast.
     toast: Option<String>,
     /// The new name being typed after Ctrl+R, while a rename is in progress.
@@ -160,6 +171,8 @@ impl State {
             bank_voices: Vec::new(),
             pending: Vec::new(),
             picked_voice: None,
+            picked_word: None,
+            project_words: Vec::new(),
             toast: None,
             renaming: None,
             piano: Piano::new(),
@@ -637,6 +650,14 @@ pub(super) fn after_draw(state: &mut State) {
             Err(reason) => state.toast = Some(reason),
         }
     }
+    if let Some(name) = state.picked_word.take() {
+        let project = state.files.kind_mut().project.clone();
+        match project.as_deref().map(|p| patch_doc::word_file(p, &name)) {
+            Some(Ok(word)) => state.pending.push(Command::AddWord(word)),
+            Some(Err(reason)) => state.toast = Some(reason),
+            None => state.toast = Some("words live in a project's words/ folder".into()),
+        }
+    }
     for command in std::mem::take(&mut state.pending) {
         // Randomize and Mutate play what they rolled; other edits are silent.
         let audition = matches!(command, Command::Randomize(_) | Command::Mutate(_));
@@ -889,6 +910,32 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         state.picker = Some(Picker::Source);
         state.picker_scroll = 0;
     }
+    if part.model == Model::Speech {
+        let words: Vec<String> = part.words.iter().flatten().map(word_label).collect();
+        let label = match words.len() {
+            0 => "WORDS: vowels ...".to_string(),
+            n => format!("WORDS: {n} ..."),
+        };
+        if d.gui_button(dx7_button(), &label) {
+            state.project_words =
+                patch_doc::project_words(state.files.kind_mut().project.as_deref());
+            state.picker = Some(Picker::Words);
+            state.picker_scroll = 0;
+        }
+        let r = dx7_button();
+        let shown = if words.is_empty() {
+            "add words from words/".to_string()
+        } else {
+            words.join(", ")
+        };
+        d.draw_text(
+            &shown,
+            (r.x + r.width + 10.0) as i32,
+            (r.y + 8.0) as i32,
+            14,
+            theme::TEXT_MUTED,
+        );
+    }
     if part.model == Model::SixOp {
         {
             let name = dx7::voice(part.dx7).name();
@@ -1090,8 +1137,27 @@ fn picker_entries(
     picker: Picker,
     part: &PartDoc,
     bank: &[dx7::Dx7Voice],
+    project_words: &[String],
 ) -> (Vec<(String, Pick)>, Option<usize>) {
     match picker {
+        Picker::Words => {
+            let mut entries: Vec<(String, Pick)> = part
+                .words
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, w)| {
+                    let label = format!("remove {}", word_label(w));
+                    (label, Pick::Run(Command::RemoveWord(i)))
+                })
+                .collect();
+            entries.extend(
+                project_words
+                    .iter()
+                    .map(|name| (format!("add {name}"), Pick::AddWord(name.clone()))),
+            );
+            (entries, None)
+        }
         Picker::Source => {
             let entries = Model::ALL
                 .iter()
@@ -1121,10 +1187,19 @@ fn picker_entries(
     }
 }
 
+/// How the editor names a word: its word file, or the start of its hex
+/// digits when the instrument holds them inline.
+fn word_label(word: &patch_doc::Word) -> String {
+    match &word.link {
+        Some(name) => name.clone(),
+        None => format!("{}...", &word.hex[..word.hex.len().min(8)]),
+    }
+}
+
 /// An open picker over the screen: a click on an entry picks it and
 /// closes the picker.
 fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part: &PartDoc) {
-    let (entries, current) = picker_entries(picker, part, &state.bank_voices);
+    let (entries, current) = picker_entries(picker, part, &state.bank_voices, &state.project_words);
     let r = layout::picker();
     d.draw_rectangle_rec(r, theme::SURFACE);
     let mut active = current.map_or(-1, |i| i as i32);
@@ -1143,8 +1218,9 @@ fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part
     // A click on the current entry unselects it in raygui: it still picks.
     let picked = if active < 0 { before } else { active };
     match usize::try_from(picked).ok().and_then(|i| entries.get(i)) {
-        Some((_, Pick::Run(command))) => state.pending.push(*command),
+        Some((_, Pick::Run(command))) => state.pending.push(command.clone()),
         Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
+        Some((_, Pick::AddWord(name))) => state.picked_word = Some(name.clone()),
         None => {}
     }
     state.picker = None;
@@ -1180,7 +1256,7 @@ mod tests {
 
     #[test]
     fn the_source_picker_lists_every_model() {
-        let (entries, current) = picker_entries(Picker::Source, &part("return {}"), &[]);
+        let (entries, current) = picker_entries(Picker::Source, &part("return {}"), &[], &[]);
         assert_eq!(entries.len(), Model::ALL.len());
         assert_eq!(current, Some(0), "a part without a model plays VA");
         for (i, &model) in Model::ALL.iter().enumerate() {
@@ -1188,7 +1264,7 @@ mod tests {
             assert_eq!(entries[i].1, Pick::Run(Command::SetModel(model)));
         }
         let chiptune = part("return { model = synth.CHIPTUNE }");
-        let (entries, current) = picker_entries(Picker::Source, &chiptune, &[]);
+        let (entries, current) = picker_entries(Picker::Source, &chiptune, &[], &[]);
         assert_eq!(entries[current.unwrap()].0, "CHIPTUNE");
     }
 
@@ -1196,7 +1272,7 @@ mod tests {
     fn the_dx7_picker_lists_the_shipped_voices_then_a_dropped_bank() {
         let six_op = part("return { model = synth.SIX_OP, dx7 = \"bass\" }");
         let bank = [dx7::SHIPPED[1].1, dx7::SHIPPED[0].1];
-        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank);
+        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank, &[]);
         let shipped = dx7::SHIPPED.len();
         assert_eq!(entries.len(), shipped + 2);
         assert_eq!(entries[current.unwrap()].0, "bass");
@@ -1206,6 +1282,28 @@ mod tests {
             "{}",
             entries[shipped].0
         );
+    }
+
+    #[test]
+    fn the_words_picker_removes_the_parts_words_and_adds_the_projects() {
+        let speech =
+            part("return { model = synth.SPEECH, words = { 'a7e832cccd6cdffce6378707' } }");
+        let project = ["bye".to_string(), "hello".to_string()];
+        let (entries, current) = picker_entries(Picker::Words, &speech, &[], &project);
+        assert_eq!(current, None);
+        let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["remove a7e832cc...", "add bye", "add hello"],
+            "the part's words, then the project's word files"
+        );
+        assert_eq!(entries[0].1, Pick::Run(Command::RemoveWord(0)));
+        assert_eq!(entries[2].1, Pick::AddWord("hello".into()));
+        let linked = patch_doc::Word {
+            link: Some("hi".into()),
+            hex: String::new(),
+        };
+        assert_eq!(word_label(&linked), "hi");
     }
 
     #[test]

@@ -2870,6 +2870,10 @@ The editor shows one part at a time. The row under the file name picks it:
   voice into the selected `SIX_OP` part: a single-voice file sets it at once,
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
+- A `SPEECH` part lists its words beside its **WORDS** button, which opens a
+  list over the screen: pick one of the part's words to remove it, or one of
+  the project's word files (`words/*.lua`) to add it, linked as
+  `require("words.<name>")`. With no words left, the part speaks its vowels.
 
 The screen shows the part: its model's name and controls;
 its envelope, or the selected modulator's envelope or LFO; its pitch curve

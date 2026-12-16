@@ -45,6 +45,7 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
+use crate::plaits::lpc_words::MAX_WORDS;
 use crate::plaits::{FilterType, Model, dx7};
 use sola_raylib::prelude::Color;
 use std::path::Path;
@@ -1395,11 +1396,39 @@ impl LoadCx<'_> {
         let Some(project) = self.project else {
             return Err(format!("it links word `{name}` outside a project"));
         };
-        let path = project.join("words").join(format!("{name}.lua"));
-        let text =
-            std::fs::read_to_string(path).map_err(|_| format!("word `{name}` is missing"))?;
-        restricted_loader::read_word(&text).map_err(|e| format!("word `{name}`: {e}"))
+        word_file(project, name).map(|word| word.hex)
     }
+}
+
+/// The word file `words/<name>.lua` of `project`, as a speech part links
+/// it, or why it can't be read.
+pub(crate) fn word_file(project: &Path, name: &str) -> Result<Word, String> {
+    let path = project.join("words").join(format!("{name}.lua"));
+    let text = std::fs::read_to_string(path).map_err(|_| format!("word `{name}` is missing"))?;
+    let hex = restricted_loader::read_word(&text).map_err(|e| format!("word `{name}`: {e}"))?;
+    Ok(Word {
+        link: Some(name.to_string()),
+        hex,
+    })
+}
+
+/// The names of the word files in `project`'s `words/` folder, sorted:
+/// what a speech part can link.
+pub(crate) fn project_words(project: Option<&Path>) -> Vec<String> {
+    let Some(entries) = project.and_then(|p| std::fs::read_dir(p.join("words")).ok()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let lua = path.extension().is_some_and(|x| x == "lua");
+            lua.then(|| path.file_stem()?.to_str().map(str::to_string))
+                .flatten()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// The Lua table a file's table means, each key checked against `kind_of`
@@ -1587,7 +1616,7 @@ fn constant(key: &str, value: &Data) -> Result<i32, String> {
 /// One edit to a [`Document`]. A gesture (a mouse press to its release)
 /// is the commands between [`Command::Begin`] and [`Command::End`]; any
 /// other command is a gesture on its own. Undo takes back one gesture.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (mouse press).
     Begin,
@@ -1613,6 +1642,12 @@ pub(crate) enum Command {
     /// The DX7 voice the selected part plays when its model is
     /// `synth.SIX_OP`.
     SetDx7(dx7::Dx7VoiceId),
+    /// Adds a word to the end of the selected part's `words` (a speech
+    /// part speaks them), up to [`MAX_WORDS`].
+    AddWord(Word),
+    /// Removes the selected part's word `i`; with none left, the part
+    /// speaks its vowels again.
+    RemoveWord(usize),
     /// The selected part's filter, or none.
     SetFilter(Option<FilterType>),
     /// Turns the selected part's low-pass gate on or off.
@@ -1888,6 +1923,23 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::SetModel(model) => p.part_mut(at.part).model = model,
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
+        Command::AddWord(word) => {
+            let words = p.part_mut(at.part).words.get_or_insert_with(Vec::new);
+            if words.len() < MAX_WORDS {
+                words.push(word);
+            }
+        }
+        Command::RemoveWord(i) => {
+            let part = p.part_mut(at.part);
+            if let Some(words) = &mut part.words
+                && i < words.len()
+            {
+                words.remove(i);
+                if words.is_empty() {
+                    part.words = None;
+                }
+            }
+        }
         Command::SetFilter(filter) => p.part_mut(at.part).filter = filter,
         Command::SetLowPassGate(on) => p.part_mut(at.part).low_pass_gate = on,
         Command::SetPinned(on) => {
@@ -2402,6 +2454,33 @@ return {
 "#;
 
     #[test]
+    fn the_editor_adds_a_projects_word_file_and_removes_a_word() {
+        let dir = word_project();
+        std::fs::write(dir.path().join("words/notes.txt"), "not a word").unwrap();
+        assert_eq!(project_words(Some(dir.path())), vec!["hello".to_string()]);
+        let hello = word_file(dir.path(), "hello").unwrap();
+        assert_eq!(hello.link.as_deref(), Some("hello"));
+
+        let mut doc = Document::new(load_in(SPEECH_FILE, Some(dir.path())).unwrap());
+        doc = apply(doc, Command::RemoveWord(0));
+        doc = apply(doc, Command::AddWord(hello));
+        let saved = save(doc.patch());
+        assert!(
+            saved.contains(r#"words = { "a7e832cccd6cdffce6378707", require("words.hello") },"#),
+            "{saved}"
+        );
+        assert_eq!(load_in(&saved, Some(dir.path())).unwrap(), *doc.patch());
+        doc = apply(doc, Command::Undo);
+        assert_eq!(doc.patch().first.words.as_ref().map(Vec::len), Some(1));
+
+        // Removing the last word leaves the part speaking its vowels.
+        doc = apply(doc, Command::RemoveWord(0));
+        assert_eq!(doc.patch().first.words, None);
+        assert!(!save(doc.patch()).contains("words"));
+        assert!(word_file(dir.path(), "missing").is_err());
+    }
+
+    #[test]
     fn a_speech_part_saves_its_words_as_the_links_and_digits_it_read() {
         let dir = word_project();
         let doc = load_in(SPEECH_FILE, Some(dir.path())).unwrap();
@@ -2727,7 +2806,7 @@ return {
     /// The saved text after running `commands` on the patch in `text`.
     fn edit(text: &str, commands: &[Command]) -> String {
         let mut doc = Document::new(load(text).unwrap());
-        for &c in commands {
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         save(doc.patch())
@@ -2785,7 +2864,10 @@ return {
         // Each pixel is a third of a semitone of slide: alone it would snap
         // back, but the gesture keeps the unsnapped position.
         let mut commands = vec![Command::Begin];
-        commands.extend([turn(Field::Slide, geometry::drag_travel(1.0), false, true); 10]);
+        commands.extend(std::iter::repeat_n(
+            turn(Field::Slide, geometry::drag_travel(1.0), false, true),
+            10,
+        ));
         commands.push(Command::End);
         let saved = edit(AHD_FILE, &commands);
         assert_eq!(saved, AHD_FILE.replace("slide = 12", "slide = 15"));
@@ -2864,7 +2946,7 @@ return {
     /// The document after `commands` on the patch in `text`.
     fn document(text: &str, commands: &[Command]) -> Document {
         let mut doc = Document::new(load(text).unwrap());
-        for &c in commands {
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         doc
@@ -2956,7 +3038,7 @@ return {
         for seed in 0..50 {
             for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                 let mut commands = setup.clone();
-                commands.extend([roll, roll, roll]);
+                commands.extend([roll.clone(), roll.clone(), roll.clone()]);
                 let after = document(AHD_FILE, &commands).patch().clone();
                 assert_eq!(after.first.model, before.first.model, "{roll:?}");
                 assert_eq!(after.first.shape, before.first.shape, "{roll:?}");

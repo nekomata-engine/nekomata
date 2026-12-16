@@ -380,7 +380,7 @@ mod tests {
     /// The view of the selected part after `commands` on `text`.
     fn view(text: &str, commands: &[Command]) -> View {
         let mut doc = patch_doc::Document::new(patch_doc::load(text).unwrap());
-        for &c in commands {
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         View::of(&doc)

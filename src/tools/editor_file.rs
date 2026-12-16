@@ -690,9 +690,9 @@ mod tests {
     fn an_outside_change_is_read_again_with_a_fresh_undo_history() {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
-        // Same length as the editor's own save, so the outside write is told
-        // apart by its timestamp: put it in another tick, as a real one is.
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        // Same length as the editor's own save, so only the clock tells the
+        // two apart; it may not have ticked since.
         touch(&dir, "song", 1);
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(bpm(&files), 75.0);
@@ -721,6 +721,7 @@ mod tests {
         files.run(Command::Begin);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        touch(&dir, "song", 1);
         assert_eq!(files.poll(1.0), Event::Nothing, "the drag goes on");
         assert_eq!(bpm(&files), 90.0);
         let outcome = files.run(Command::End);

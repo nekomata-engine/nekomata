@@ -84,6 +84,85 @@ pub(crate) fn hz_to_note(freq_hz: f32) -> f32 {
     69.0 + 12.0 * (freq_hz / 440.0).log2()
 }
 
+/// Plaits' sample rate (`kSampleRate`) as its time constants use it.
+pub(super) const SAMPLE_RATE_HZ: f32 = SAMPLE_RATE as f32;
+
+/// `table` read at `index * size` with linear interpolation: stmlib's
+/// `Interpolate`. The caller keeps the index inside the table.
+#[inline]
+pub(super) fn interpolate(table: &[f32], index: f32, size: f32) -> f32 {
+    let (integral, fractional) = integral_fractional(index * size);
+    let a = table[integral as usize];
+    let b = table[integral as usize + 1];
+    a + (b - a) * fractional
+}
+
+/// [`interpolate`] with the index wrapped into `0.0..1.0` first: stmlib's
+/// `InterpolateWrap`, for periodic tables.
+#[inline]
+pub(super) fn interpolate_wrap(table: &[f32], index: f32, size: f32) -> f32 {
+    let index = index - index as i32 as f32;
+    interpolate(table, index, size)
+}
+
+/// A gentle saturating curve, about linear near zero: stmlib's `SoftLimit`.
+#[inline]
+pub(super) fn soft_limit(x: f32) -> f32 {
+    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
+}
+
+/// [`soft_limit`] clipped to `-1.0..=1.0` beyond `±3`: stmlib's `SoftClip`.
+#[inline]
+pub(super) fn soft_clip(x: f32) -> f32 {
+    if x < -3.0 {
+        -1.0
+    } else if x > 3.0 {
+        1.0
+    } else {
+        soft_limit(x)
+    }
+}
+
+/// An approximate `1 / sqrt(x)` (one Newton step), as stmlib's
+/// `fast_rsqrt_carmack` computes it.
+#[inline]
+pub(super) fn fast_rsqrt_carmack(x: f32) -> f32 {
+    let i = 0x5f37_59df - (x.to_bits() >> 1);
+    let y = f32::from_bits(i);
+    let x2 = x * 0.5;
+    y * (1.5 - (x2 * y * y))
+}
+
+/// Keeps a loud model's output in range by following its peak: stmlib's
+/// `Limiter`, which Plaits runs on the models it registers with a negative
+/// gain.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limiter {
+    peak: f32,
+}
+
+impl Limiter {
+    pub(super) const fn new() -> Self {
+        Self { peak: 0.5 }
+    }
+
+    /// Scales `in_out` by `pre_gain`, then limits it.
+    pub(super) fn process(&mut self, pre_gain: f32, in_out: &mut [f32]) {
+        for x in in_out {
+            let s = *x * pre_gain;
+            let error = s.abs() - self.peak;
+            self.peak += if error > 0.0 { 0.05 } else { 0.00002 } * error;
+            let gain = if self.peak <= 1.0 {
+                1.0
+            } else {
+                1.0 / self.peak
+            };
+            *x = s * gain * 0.8;
+        }
+        self.peak = flush_denormal(self.peak);
+    }
+}
+
 /// polyBLEP residual on the sample of a step at fractional time `t`.
 #[inline]
 pub(super) fn this_blep_sample(t: f32) -> f32 {

@@ -472,6 +472,34 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- SWARM: eight sawtooth voices in short grains around the note.
+---  `harmonics` scatters their pitches (unison at `0`), `timbre` sets how
+---  often grains start, `morph` goes from short separate blips to long
+---  overlapping glides
+---- FILTERED_NOISE: noise through a resonant filter tuned to the note.
+---  `harmonics` sweeps the filter from low-pass through band-pass to
+---  high-pass, `timbre` takes the noise from slow random steps to hiss,
+---  `morph` adds resonance until it whistles
+---- PARTICLE: random clicks ringing resonant filters near the note.
+---  `harmonics` scatters the filters' pitches, `timbre` sets how dense the
+---  clicks are, `morph` smears them into a wash below `0.5` and makes the
+---  filters ring above it
+---- STRING: a plucked string, struck on every note-on. `harmonics` goes
+---  from a buzzing bridge through a plain string to a stiff, bell-like
+---  one, `timbre` brightens the pluck, `morph` lengthens the decay (rings
+---  on near `1`)
+---- MODAL: a struck bar, plate or bell, struck on every note-on.
+---  `harmonics` stretches its partials from bar to bell, `timbre`
+---  brightens the strike, `morph` lengthens the decay
+---- BASS_DRUM: an 808-style kick, struck on every note-on. `harmonics`
+---  adds a pitch punch, then overdrive past `0.5`; `timbre` brightens it,
+---  `morph` lengthens the decay
+---- SNARE: an 808-style snare, struck on every note-on. `harmonics` mixes
+---  from drum body to snare noise, `timbre` brightens the body, `morph`
+---  lengthens the decay
+---- HI_HAT: an 808-style hi-hat, struck on every note-on. `harmonics`
+---  blends in plain noise, `timbre` brightens it, `morph` opens it from
+---  closed to open
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -482,6 +510,14 @@ function sfx.is_playing(name) end
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
 ---@field VA       integer  0
+---@field SWARM    integer  8
+---@field FILTERED_NOISE integer  9
+---@field PARTICLE integer  10
+---@field STRING   integer  11
+---@field MODAL    integer  12
+---@field BASS_DRUM integer  13
+---@field SNARE    integer  14
+---@field HI_HAT   integer  15
 synth = {}
 
 synth.SINE = 0
@@ -493,6 +529,14 @@ synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
 synth.VA = 0
+synth.SWARM = 8
+synth.FILTERED_NOISE = 9
+synth.PARTICLE = 10
+synth.STRING = 11
+synth.MODAL = 12
+synth.BASS_DRUM = 13
+synth.SNARE = 14
+synth.HI_HAT = 15
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the

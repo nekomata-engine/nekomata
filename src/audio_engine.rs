@@ -2157,4 +2157,40 @@ mod tests {
         );
         assert!(e.active_owners().is_empty(), "the decay ended the voice");
     }
+
+    #[test]
+    fn self_decaying_models_strike_on_every_note_on_and_ring_out_under_a_held_amp() {
+        let percussive = [
+            Model::String,
+            Model::Modal,
+            Model::BassDrum,
+            Model::Snare,
+            Model::HiHat,
+        ];
+        for model in percussive {
+            let e = fresh();
+            // A plain amp: full level for as long as the note is held.
+            let struck = |id| Patch {
+                model: Some(ModelSettings {
+                    model,
+                    harmonics: 0.5,
+                    timbre: 0.5,
+                    morph: 0.3,
+                }),
+                ..sine(id, 110.0, 0.0)
+            };
+            for id in 1..=2 {
+                e.post(Event::NoteOn(struck(id)));
+                let hit = peak(&render_ms(&e, 100));
+                assert!(hit > 0.05, "{model:?} note {id} strikes: peak {hit}");
+                render_ms(&e, 2900);
+                let tail = peak(&render_ms(&e, 100));
+                assert!(
+                    tail < hit * 0.01,
+                    "{model:?} note {id} rings out while held: {tail} after {hit}"
+                );
+                assert!(e.active_owners().contains(&0), "{model:?} still held");
+            }
+        }
+    }
 }

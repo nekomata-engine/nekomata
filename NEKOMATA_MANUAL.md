@@ -307,7 +307,8 @@ synth.set_volume(id, vol)
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms
 --       (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
-synth.VA                                                         -- model
+synth.VA, synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE      -- model
+synth.STRING, synth.MODAL, synth.BASS_DRUM, synth.SNARE, synth.HI_HAT
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1390,6 +1391,57 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   (`0`) through notched saws, then fades it out toward `1`, leaving the square.
   `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
   down) through a fifth, an octave and an octave and a fifth to two octaves.
+
+Noise models: textures and effects, pitched loosely by `freq`.
+
+- `synth.SWARM`: eight sawtooth voices scattered around the note in short
+  grains. `harmonics` spreads their pitches apart, from a unison chorus at `0`
+  to a wide cluster. `timbre` sets how often new grains start, from a lazy
+  drift to a busy flutter. `morph` shapes the grains, from short separate blips
+  at `0` to long glides that overlap into one moving tone at `1`. Each note-on
+  starts the grains together, in a burst that slows down.
+- `synth.FILTERED_NOISE`: noise through a resonant filter whose cutoff is the
+  note. `timbre` is the noise itself: slow random steps at `0`, a gritty
+  sample-and-hold buzz in between, smooth hiss toward `1`. `harmonics` turns
+  the filter from low-pass (`0`) through band-pass (`0.5`) to high-pass (`1`).
+  `morph` adds resonance until the filter whistles at the note: wind, surf,
+  engines, steam.
+- `synth.PARTICLE`: random clicks, each ringing a filter tuned near the note.
+  `timbre` sets how many: a sparse crackle at `0`, rain toward `1`. `harmonics`
+  scatters each click's pitch around the note, up to four octaves. `morph` is
+  two controls in one: below `0.5` it smears the clicks into a reverb-like wash
+  (most at `0`); above `0.5` it makes the filters ring longer, until each click
+  is a tiny bell.
+
+Struck models: each note-on strikes them and they fade out by themselves, like
+the instruments they imitate, so the envelope's job is just to let them ring.
+Give them a long `decay` (say `1000` ms with `synth.AHD`), or a held `ADSR`
+note; a short envelope cuts their tail off.
+
+- `synth.STRING`: a plucked string. `harmonics` changes what it is made of: a
+  buzzing, sitar-like bridge below `0.25`, a plain string around it, then
+  stiffer and more bell-like toward `1`, with a little roughness at the top.
+  `timbre` brightens the pluck and the string's tone. `morph` sets how long it
+  rings; near `1` it rings on. Three strings take turns, so a new note lets the
+  last one keep ringing.
+- `synth.MODAL`: a struck object, its partials tuned like a bar, a plate or a
+  bell. `harmonics` stretches the partials, from squeezed and wooden at `0`
+  through harmonic (around `0.3`) to wide and bell-like toward `1`. `timbre`
+  brightens the strike. `morph` sets how long it rings, from a dull knock to a
+  long chime.
+- `synth.BASS_DRUM`: a kick in the style of the 808. `harmonics` adds a pitch
+  punch to the attack, then past `0.5` drives it into distortion. `timbre`
+  brightens it, from a soft thump to a clicky kick. `morph` sets its decay,
+  from a tight knock to a long boom. Its pitch (`freq`) sits low: try 40 to
+  80 Hz.
+- `synth.SNARE`: a snare in the style of the 808: a drum body under a burst of
+  noise. `harmonics` mixes from all body at `0` to all noise at `1`. `timbre`
+  tunes the body, from one deep mode to a brighter, ringing set of them.
+  `morph` sets its decay.
+- `synth.HI_HAT`: a hi-hat in the style of the 808: a metallic cluster of
+  square waves. `harmonics` blends in plain noise for a softer hat. `timbre`
+  brightens it. `morph` opens it, from a closed tick at `0` to a long open
+  hat.
 
 ### `pattern`
 

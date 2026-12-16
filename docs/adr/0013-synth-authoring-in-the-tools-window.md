@@ -18,9 +18,11 @@ that write the code for you. There were three ways to build them:
 
 ## Decision
 
-The **patch editor** and the **pattern editor** are tabs in the tools
-window. They read and write **patch files** under `patches/` and
-**pattern files** under `patterns/`, which a game `require`s.
+The **instrument editor** and the **pattern editor** are tabs in the
+tools window. They read and write **instrument files** under
+`instruments/` and **pattern files** under `patterns/`, which a game
+`require`s. (Before ADR 0021 the instrument editor was the patch editor,
+writing patch files under `patches/`.)
 
 - **The output must land in the project.** A Lua game has no file-writing
   or clipboard API. Its save data goes to the per-game-id folder, not

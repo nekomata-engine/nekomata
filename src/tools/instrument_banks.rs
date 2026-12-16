@@ -5,7 +5,7 @@
 //! modulator. No raylib, so the mapping is tested here and the
 //! Instruments tab only draws it.
 
-use super::patch_doc::{Document, Field};
+use super::instrument_doc::{Document, Field};
 use crate::modulator::{LfoRate, ModKind, ModShape};
 
 /// A set of fields the four encoders control.
@@ -248,7 +248,7 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::patch_doc::{self, Command, apply};
+    use crate::tools::instrument_doc::{self, Command, apply};
 
     const SHAPES: [ModShape; 3] = [ModShape::Ahd, ModShape::Adsr, ModShape::Drum];
 
@@ -379,8 +379,8 @@ mod tests {
 
     /// The view of the selected part after `commands` on `text`.
     fn view(text: &str, commands: &[Command]) -> View {
-        let mut doc = patch_doc::Document::new(patch_doc::load(text).unwrap());
-        for &c in commands {
+        let mut doc = instrument_doc::Document::new(instrument_doc::load(text).unwrap());
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         View::of(&doc)

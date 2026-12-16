@@ -17,7 +17,7 @@
 //! Plaits' bundled DX7 banks are Yamaha's factory voices and are not
 //! shipped; the voices in [`SHIPPED`] are nekomata's own.
 
-use std::sync::OnceLock;
+use crate::plaits::registry::Registry;
 
 /// Bytes in a DX7 voice (VCED single-voice parameters).
 pub const VOICE_BYTES: usize = 155;
@@ -469,12 +469,12 @@ pub const SHIPPED: &[(&str, Dx7Voice)] = &[
     ),
 ];
 
-/// Voices a game can register beyond the shipped ones.
-const REGISTERED_CAP: usize = 256;
+/// Voices a game can register beyond the shipped ones: what a `u16` id
+/// has room for after them.
+const REGISTERED_CAP: usize = crate::plaits::registry::CAPACITY - SHIPPED.len();
 
 /// The registered voices, each slot written once and read lock-free.
-static REGISTERED: [OnceLock<Dx7Voice>; REGISTERED_CAP] =
-    [const { OnceLock::new() }; REGISTERED_CAP];
+static REGISTERED: Registry<Dx7Voice> = Registry::new();
 
 /// Which DX7 voice a note-on plays: a shipped voice or a [`register`]ed
 /// one. Small and `Copy`, so it crosses the event ring where the voice
@@ -506,22 +506,13 @@ pub fn register(v: Dx7Voice) -> Result<Dx7VoiceId, String> {
     if let Some(i) = SHIPPED.iter().position(|(_, s)| *s == v) {
         return Ok(Dx7VoiceId(i as u16));
     }
-    for (i, slot) in REGISTERED.iter().enumerate() {
-        // A slot another thread fills first holds its voice, maybe `v`.
-        let held = match slot.get() {
-            Some(held) => held,
-            None => {
-                let _ = slot.set(v);
-                slot.get().expect("set above")
-            }
-        };
-        if *held == v {
-            return Ok(Dx7VoiceId((SHIPPED.len() + i) as u16));
-        }
+    match REGISTERED.register(v, REGISTERED_CAP) {
+        Some(i) => Ok(Dx7VoiceId((SHIPPED.len() + i) as u16)),
+        None => Err(format!(
+            "too many different DX7 voices: a game can use {REGISTERED_CAP} besides the shipped \
+             ones in one run; restart it to start over"
+        )),
     }
-    Err(format!(
-        "too many different DX7 voices: a game can use {REGISTERED_CAP} besides the shipped ones"
-    ))
 }
 
 /// How a `dx7` option names the voice `id`: a shipped voice's name, else
@@ -541,10 +532,7 @@ pub fn voice(id: Dx7VoiceId) -> &'static Dx7Voice {
     if let Some((_, v)) = SHIPPED.get(i) {
         return v;
     }
-    REGISTERED
-        .get(i - SHIPPED.len())
-        .and_then(OnceLock::get)
-        .unwrap_or(&SHIPPED[0].1)
+    REGISTERED.get(i - SHIPPED.len()).unwrap_or(&SHIPPED[0].1)
 }
 
 #[cfg(test)]
@@ -689,5 +677,23 @@ mod tests {
         // A shipped voice keeps its own id.
         assert_eq!(register(e_piano()).unwrap(), Dx7VoiceId::default());
         assert_eq!(*voice(Dx7VoiceId::default()), e_piano());
+    }
+
+    #[test]
+    fn a_long_session_registers_thousands_of_different_voices() {
+        // Browsing banks and live-reloading for an afternoon.
+        let voices: Vec<Dx7Voice> = (0..3000u32)
+            .map(|i| {
+                let mut bytes = *e_piano().vced();
+                bytes[VOICE_BYTES - 3] = b'Y';
+                bytes[VOICE_BYTES - 2] = 32 + (i / 90) as u8;
+                bytes[VOICE_BYTES - 1] = 32 + (i % 90) as u8;
+                Dx7Voice::from_vced(&bytes)
+            })
+            .collect();
+        let ids: Vec<Dx7VoiceId> = voices.iter().map(|v| register(*v).unwrap()).collect();
+        for (v, id) in voices.iter().zip(&ids) {
+            assert_eq!(voice(*id), v);
+        }
     }
 }

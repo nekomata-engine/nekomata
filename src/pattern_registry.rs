@@ -362,7 +362,7 @@ pub(crate) fn seek(handle: PatternHandle, step: usize) {
 pub(crate) fn set_track_patch(
     handle: PatternHandle,
     track: &str,
-    patch: crate::audio_engine::PatchOpts,
+    patch: crate::audio_engine::InstrumentOpts,
 ) -> bool {
     PATTERN_REGISTRY
         .lock()
@@ -400,7 +400,7 @@ pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
 pub(crate) mod tests {
     use super::*;
     use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
-    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use crate::pattern::{compile_pattern, midi_to_freq};
 
     /// Samples in one step at 60 bpm, one step a beat.
@@ -444,8 +444,8 @@ pub(crate) mod tests {
         let _ = run(STEP / 4);
     }
 
-    fn sustaining() -> PatchOpts {
-        PatchOpts {
+    fn sustaining() -> InstrumentOpts {
+        InstrumentOpts {
             volume: Some(0.5),
             ..PartOpts {
                 model: Some(0),
@@ -656,7 +656,7 @@ pub(crate) mod tests {
         assert!(play(h));
         let _ = run(STEP / 2);
         let track = compiled(h).unwrap().tracks[0].name.clone();
-        let detuned = PatchOpts {
+        let detuned = InstrumentOpts {
             volume: Some(0.9),
             ..sustaining()
         };
@@ -740,9 +740,9 @@ pub(crate) mod tests {
 
         /// A held sine an octave up and a held saw a fifth down detuned
         /// 10 cents, gliding over 200 ms.
-        fn two_parts(volume: f32) -> PatchOpts {
+        fn two_parts(volume: f32) -> InstrumentOpts {
             let held = sustaining().parts[0].unwrap();
-            PatchOpts {
+            InstrumentOpts {
                 volume: Some(volume),
                 slide_ms: Some(200.0),
                 parts: [
@@ -762,13 +762,13 @@ pub(crate) mod tests {
         }
 
         /// `two_parts` with its second part pinned to 1 kHz.
-        fn pinned_second() -> PatchOpts {
+        fn pinned_second() -> InstrumentOpts {
             let mut patch = two_parts(0.5);
             patch.parts[1].as_mut().unwrap().pin_hz = Some(1000.0);
             patch
         }
 
-        fn play_steps(steps: Vec<Step>, patch: PatchOpts) -> PatternHandle {
+        fn play_steps(steps: Vec<Step>, patch: InstrumentOpts) -> PatternHandle {
             let mut tracks = BTreeMap::new();
             tracks.insert("lead".to_string(), steps);
             let mut patches = BTreeMap::new();

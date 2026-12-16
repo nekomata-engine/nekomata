@@ -45,8 +45,8 @@
 //! and solo only change the preview, never the file.
 
 mod geometry;
+mod instrument_watch;
 mod knobs;
-mod patch_watch;
 mod playback;
 mod toolbar;
 mod track_header;
@@ -54,7 +54,7 @@ mod track_header;
 use super::audition;
 use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::patch_doc;
+use super::instrument_doc;
 use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, PatternKind, Selection, Step};
 use super::piano::{self, Piano};
@@ -62,8 +62,8 @@ use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
+use instrument_watch::InstrumentWatch;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
-use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -176,7 +176,7 @@ pub(super) struct State {
     playing: Option<PatternHandle>,
     can_play: bool,
     /// The patches the open pattern links, re-read when their files change.
-    patches: PatchWatch,
+    patches: InstrumentWatch,
     /// The header encoders' mouse state.
     knobs: Encoders<Knob>,
     /// The knob being dragged and its unsnapped sweep position, so a slow
@@ -202,7 +202,7 @@ pub(super) struct State {
     naming: Option<(Naming, String)>,
     /// The open patch menu.
     menu: Option<Menu>,
-    /// The patch "open in Patch editor" asked for, for the tools window.
+    /// The patch "open in Instrument editor" asked for, for the tools window.
     open_patch: Option<String>,
     /// Whether the empty state's New pattern button was clicked.
     new_pattern_clicked: bool,
@@ -320,7 +320,7 @@ impl State {
         let patches_dir = project_dir.map(|d| d.join("instruments"));
         let mut state = Self {
             files: EditorFiles::new(PatternKind, dir),
-            patches: PatchWatch::default(),
+            patches: InstrumentWatch::default(),
             patches_dir,
             cursor: (0, 0),
             part: CursorPart::Note,
@@ -1061,11 +1061,11 @@ impl State {
             return Some(format!("patch `{}` is missing", track.patch));
         };
         let project = path.parent().and_then(Path::parent);
-        let patch = match patch_doc::load_in(&text, project) {
+        let patch = match instrument_doc::load_in(&text, project) {
             Ok(patch) => patch,
             Err(r) => return Some(format!("patch `{}` is read-only: {r}", track.patch)),
         };
-        let id = audition::note_on(&patch_doc::PatchDoc {
+        let id = audition::note_on(&instrument_doc::InstrumentDoc {
             freq: super::pitch::midi_to_hz(midi as f32),
             ..patch.clone()
         });
@@ -1284,7 +1284,7 @@ impl State {
         });
     }
 
-    /// Asks the tools window to open track `track`'s patch in the Patch
+    /// Asks the tools window to open track `track`'s patch in the Instrument
     /// editor.
     fn open_patch(&mut self, track: usize) {
         self.open_patch = self
@@ -1293,7 +1293,7 @@ impl State {
             .map(|t| t.patch.clone());
     }
 
-    /// The patch "open in Patch editor" asked for, once.
+    /// The patch "open in Instrument editor" asked for, once.
     pub(super) fn take_open_patch(&mut self) -> Option<String> {
         self.open_patch.take()
     }
@@ -1686,7 +1686,7 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
         }
         Some((t, Part::Mute)) => state.toggle_mute(t),
         Some((t, Part::Solo)) => state.toggle_solo(t),
-        Some((t, Part::Patch)) => state.menu = Some(Menu::SetPatch(t)),
+        Some((t, Part::Instrument)) => state.menu = Some(Menu::SetPatch(t)),
         Some((t, Part::Open)) => state.open_patch(t),
         Some((t, Part::Remove)) => state.remove_track(t),
         None => {}
@@ -1697,7 +1697,7 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
 fn menu_anchor(state: &State, menu: Menu) -> Rectangle {
     match menu {
         Menu::AddTrack => track_header::add_rect(state.track_count()),
-        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Patch),
+        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Instrument),
     }
 }
 
@@ -1991,7 +1991,7 @@ fn draw_patch_items(
         text(
             d,
             font,
-            "no patches: make one in Patches",
+            "no instruments: make one in Instruments",
             r.x + 4.0,
             r.y,
             theme::TEXT_MUTED,
@@ -2075,7 +2075,7 @@ fn draw_track_header(
         };
         text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
     }
-    let patch = rect(t, Part::Patch);
+    let patch = rect(t, Part::Instrument);
     let over = hover(d, patch);
     let (label, color) = if state.patches.error(&track.patch).is_some() {
         (format!("!{}", track.patch), theme::DANGER)

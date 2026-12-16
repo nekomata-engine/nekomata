@@ -4,8 +4,8 @@
 //! the live output trace, each in its field's colour, with each rolled
 //! field's padlock on its own drawing.
 
-use super::super::patch_banks::Element;
-use super::super::patch_doc::{Document, Field, Lock, PartDoc};
+use super::super::instrument_banks::Element;
+use super::super::instrument_doc::{Document, Field, Lock, PartDoc};
 use super::super::scope;
 use super::super::theme;
 use super::layout::SCREEN;
@@ -557,12 +557,12 @@ mod tests {
 
     #[test]
     fn a_placement_lists_only_what_moves_the_part() {
-        let doc = crate::tools::patch_doc::load(
+        let doc = crate::tools::instrument_doc::load(
             "return { model = synth.VA, transpose = 7, pin = 440, delay = 30 }",
         )
         .unwrap();
         assert_eq!(placement_text(&doc.first), "+7.0st  pin A4 440  delay 30ms");
-        let plain = crate::tools::patch_doc::load("return {}").unwrap();
+        let plain = crate::tools::instrument_doc::load("return {}").unwrap();
         assert_eq!(placement_text(&plain.first), "");
     }
 

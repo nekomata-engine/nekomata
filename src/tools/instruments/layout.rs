@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn the_bank_row_holds_the_most_banks_a_part_has() {
-        use crate::tools::patch_banks::{View, banks};
+        use crate::tools::instrument_banks::{View, banks};
         let gated_adsr = View {
             gate: true,
             ..View::flat(crate::modulator::ModShape::Adsr)

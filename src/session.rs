@@ -867,7 +867,8 @@ fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let sfx = lua.create_function(|_, opts: LuaTable| {
         let id = engine().next_id();
-        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Sfx);
+        let patch =
+            crate::audio_engine::InstrumentOpts::from_lua_table(&opts)?.resolve(id, Bus::Sfx);
         engine().post(Event::NoteOn(patch));
         Ok(id)
     })?;
@@ -875,14 +876,15 @@ fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let music = lua.create_function(|_, opts: LuaTable| {
         let id = engine().next_id();
-        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Music);
+        let patch =
+            crate::audio_engine::InstrumentOpts::from_lua_table(&opts)?.resolve(id, Bus::Music);
         engine().post(Event::NoteOn(patch));
         Ok(id)
     })?;
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
 
     let stop = lua.create_function(|_, id: u32| {
-        engine().post(Event::NoteOff { id });
+        engine().post(Event::Stop { id });
         Ok(())
     })?;
     synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;
@@ -1054,10 +1056,10 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
         // direct synth.sfx() calls instead of sequences.
         let bus = Bus::Music;
 
-        let parse_patch = |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
+        let parse_patch = |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::InstrumentOpts> {
             match patch_tbl_opt {
-                Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
-                None => Ok(crate::audio_engine::PatchOpts {
+                Some(t) => crate::audio_engine::InstrumentOpts::from_lua_table(&t),
+                None => Ok(crate::audio_engine::InstrumentOpts {
                     volume: Some(0.5),
                     // A sine: two-operator FM without modulation.
                     ..crate::audio_engine::PartOpts {
@@ -5838,6 +5840,9 @@ mod tests {
         play(
             "examples/jumper.lua",
             "assert(#LAND.parts == 2 and #COIN.parts == 2)
+             -- The coin's second blip starts late by its part delay.
+             assert(COIN.parts[2].delay and COIN.parts[2].delay > 0)
+             assert((COIN.parts[2].attack or 0) < 20)
              synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
         );
         play(

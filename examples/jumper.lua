@@ -47,13 +47,13 @@ local LAND = {
   },
 }
 
--- Two blips: the root, then a fifth up (7.02 semitones) fading in over
--- 60 ms -> a little jingle.
+-- Two blips: the root, then a fifth up (7.02 semitones) starting 60 ms
+-- later -> a little jingle.
 local COIN = {
   freq = 880,
   parts = {
     { model = synth.VA, morph = 1, decay = 70 },
-    { model = synth.VA, morph = 1, transpose = 7.02, slide = 7, slide_ms = 60, attack = 60, decay = 90 },
+    { model = synth.VA, morph = 1, transpose = 7.02, delay = 60, slide = 7, slide_ms = 60, decay = 90 },
   },
 }
 

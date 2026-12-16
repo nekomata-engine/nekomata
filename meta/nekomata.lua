@@ -586,6 +586,7 @@ function sfx.is_playing(name) end
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
+---@field FOREVER  number   math.huge: an envelope `hold` that never ends
 ---@field LEVEL     integer  0
 ---@field PITCH     integer  1
 ---@field HARMONICS integer  2
@@ -641,6 +642,9 @@ synth = {}
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
+---An envelope `hold` that never ends (`math.huge` ms): a pitch ramp that
+---stays where it got to, and saves as such in an instrument file.
+synth.FOREVER = math.huge
 synth.LEVEL = 0
 synth.PITCH = 1
 synth.HARMONICS = 2
@@ -704,7 +708,7 @@ synth.NOTCH = 3
 ---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
 ---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
 ---@field resonance? number   filter resonance `0..1` (default 0)
----@field amp?       number   the part's level `0..1` (default 1)
+---@field amp?       number   the part's level `0..8` (default 1); above 1 makes up a quiet model
 ---@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
 ---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
 ---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
@@ -753,7 +757,7 @@ synth.NOTCH = 3
 ---  every control `0..1`:
 ---  `filter` a `synth.*` filter type (default none) with `cutoff` (16 Hz at
 ---  0 to 16 kHz at 1, default 1) and `resonance` (default 0); `amp` its
----  level (default 1); `aux` crossfades to the model's aux output (default
+---  level (default 1, up to 8 to make a quiet model louder); `aux` crossfades to the model's aux output (default
 ---  0, the main one); `low_pass_gate = true` closes filter and level after
 ---  each note over `gate_decay`, brighter with `gate_color` (each default
 ---  0.5): given no envelope, the gate alone shapes the level and the voice
@@ -761,7 +765,8 @@ synth.NOTCH = 3
 ---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
----  envelope plays at full level and ends once it falls silent); `attack`
+---  envelope plays at full level, releases its note after a second and
+---  ends once it falls silent; give it an ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
@@ -775,9 +780,11 @@ synth.NOTCH = 3
 ---  division locked to the pattern's tempo (120 bpm outside a pattern). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
----  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
----  The voice ends when a LEVEL envelope at amount 1 runs out; with none,
----  it plays until `synth.stop`. An LFO never ends a voice.
+---  aimed elsewhere runs its course. A `hold` of `synth.FOREVER` holds forever.
+---  The voice ends when a LEVEL envelope at amount 1 runs out; with none
+---  (a LEVEL envelope below amount 1, a level LFO, no level modulator) it
+---  is a held note: it plays until `synth.stop`, then fades over 5 ms. An
+---  LFO never ends a voice.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 

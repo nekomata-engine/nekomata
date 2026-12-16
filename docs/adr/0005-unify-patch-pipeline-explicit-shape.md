@@ -6,7 +6,10 @@ Date: 2026-06-03
 
 Accepted. Implemented on `feat/seq-synth-sequencer`. Builds on ADR 0002
 (callback mixer), ADR 0003 (pattern namespace), and ADR 0004 (synth
-namespace separation).
+namespace separation). Partly superseded by ADR 0021: the one-voice
+**patch** is now an **instrument** of up to two Plaits-model parts. The
+single reader and resolve seam this ADR set up still hold; see
+Consequences.
 
 ## Context
 
@@ -107,3 +110,14 @@ patch field for patterns too.**
 - **Baked memory cost.** Each pitched step stores a merged `PatchOpts`
   (~64 bytes). Negligible at the chiptune target; not a concern worth
   trading dumb dispatch for.
+
+- **Superseded in part by ADR 0021 (instruments).** What a track or a
+  `synth.*` call plays is an **instrument**: up to two parts, each a
+  Plaits model with its own tone and modulators, not one waveform with
+  `param`. The decision here carries over unchanged in shape: one Lua
+  reader (`InstrumentOpts::from_lua_table`, which also reads a part's
+  `shape`, now an error when it names no shape) and one resolve seam
+  (`InstrumentOpts::resolve`) for every path, explicit `shape` with no
+  inference, a merge at `pattern.compile` and a `Copy` note-on. The
+  waveform `param` and the `SynthSpec` the resolve built are gone; a
+  flat envelope now becomes a modulator aimed at the level.

@@ -28,8 +28,9 @@
 //! release from the current level, so a stopped voice fades instead of
 //! clicking. ADSR envelopes, and every envelope aimed at the level, follow
 //! the gate; an AHD or DRUM envelope aimed at anything else runs its course
-//! (a pitch sweep finishes after note-off). A hold of `math.huge` ms holds
-//! forever, so `AHD` with an infinite hold is a ramp that stays up.
+//! (a pitch sweep finishes after note-off). A hold of [`FOREVER`]
+//! (`synth.FOREVER`, `math.huge` ms) holds forever, so `AHD` with an
+//! infinite hold is a ramp that stays up.
 //!
 //! Times are authored in ms and converted to sample counts at construction, so
 //! `tick` does only integer compares and a couple of multiplies.
@@ -57,20 +58,13 @@ impl ModShape {
     /// Maps the Lua integer constant to a variant; out-of-range falls back to
     /// `Ahd` (a safe self-terminating default).
     pub fn from_i32(v: i32) -> Self {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
-            .unwrap_or(ModShape::Ahd)
+        Self::from_lua_value(v).unwrap_or(ModShape::Ahd)
     }
 
     /// The variant for a Lua constant's value, or `None` when no constant
     /// has it (unlike [`Self::from_i32`], which falls back).
     pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     /// The variant's Lua constant: its name under `synth.` and its value.
@@ -237,7 +231,7 @@ impl Envelope {
                 }
             }
             Stage::Hold => {
-                if self.t >= self.hold {
+                if self.hold != ENDLESS && self.t >= self.hold {
                     self.goto(Stage::Decay);
                 }
             }
@@ -277,6 +271,14 @@ impl Envelope {
 }
 
 /// Converts milliseconds to a whole sample count at the engine rate.
+/// The name of the Lua constant for an endless hold, `synth.FOREVER`, and
+/// its value in ms: `math.huge`.
+pub const FOREVER: (&str, f32) = ("FOREVER", f32::INFINITY);
+
+/// A stage length that never runs out: what a hold of [`FOREVER`] (or a
+/// day or more) becomes.
+const ENDLESS: u32 = u32::MAX;
+
 /// Negative inputs clamp to `0` (instant).
 fn ms_to_samples(ms: f32) -> u32 {
     if ms <= 0.0 {
@@ -326,6 +328,29 @@ impl EnvSpec {
             decay_ms: 120.0,
             sustain: 1.0,
             release_ms: 30.0,
+        }
+    }
+
+    /// The envelope whose times `get` reads by their Lua key (`attack`,
+    /// `hold`, `decay`, `sustain`, `release`), each it leaves unset as
+    /// [`Self::default_ahd`] has it. The one place a flat envelope, a
+    /// `mods` entry and a migrated patch take their defaults.
+    pub fn read<E>(mut get: impl FnMut(&'static str) -> Result<Option<f32>, E>) -> Result<Self, E> {
+        let d = Self::default_ahd();
+        Ok(Self {
+            attack_ms: get("attack")?.unwrap_or(d.attack_ms),
+            hold_ms: get("hold")?.unwrap_or(d.hold_ms),
+            decay_ms: get("decay")?.unwrap_or(d.decay_ms),
+            sustain: get("sustain")?.unwrap_or(d.sustain),
+            release_ms: get("release")?.unwrap_or(d.release_ms),
+        })
+    }
+
+    /// [`Self::read`] from times that are already at hand.
+    pub fn with_defaults(mut get: impl FnMut(&'static str) -> Option<f32>) -> Self {
+        match Self::read(|key| Ok::<_, std::convert::Infallible>(get(key))) {
+            Ok(env) => env,
+            Err(never) => match never {},
         }
     }
 
@@ -392,10 +417,7 @@ impl ModDest {
     /// The variant for a Lua constant's value, or `None` when no
     /// destination has it.
     pub fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, d)| *d)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     fn index(self) -> usize {
@@ -455,10 +477,7 @@ impl LfoShape {
     /// The variant for a Lua constant's value, or `None` when no shape
     /// has it.
     pub fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     /// The contour at `phase` (`0..1` through the cycle).
@@ -524,10 +543,13 @@ pub const LFO_SYNC_CONSTS: &[(&str, i32, f32)] = &[
 /// The beats a `synth.SYNC_*` value's cycle lasts, or `None` when no
 /// constant has it.
 pub fn lfo_sync_beats(v: i32) -> Option<f32> {
-    LFO_SYNC_CONSTS
-        .iter()
-        .find(|(_, n, _)| *n == v)
-        .map(|(_, _, beats)| *beats)
+    by_lua_value(LFO_SYNC_CONSTS, v)
+}
+
+/// What a `(Lua name, Lua value, what)` table holds for the Lua value `v`,
+/// or `None` when no entry has it.
+fn by_lua_value<T: Copy>(consts: &[(&str, i32, T)], v: i32) -> Option<T> {
+    consts.iter().find(|(_, n, _)| *n == v).map(|(_, _, t)| *t)
 }
 
 /// Fastest LFO rate, in Hz.
@@ -868,6 +890,16 @@ mod tests {
     }
 
     #[test]
+    fn an_infinite_hold_never_ends_even_once_its_sample_count_saturates() {
+        let mut env = Envelope::new(ModShape::Ahd, 0.0, f32::INFINITY, 10.0, 0.0, 0.0);
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        // Past where a sample count saturates (a day at 48 kHz).
+        env.t = u32::MAX - 1;
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        assert!(!env.is_done());
+    }
+
+    #[test]
     fn shape_from_i32_maps_and_defaults() {
         assert_eq!(ModShape::from_i32(0), ModShape::Ahd);
         assert_eq!(ModShape::from_i32(1), ModShape::Adsr);
@@ -893,7 +925,7 @@ mod tests {
 
     #[test]
     fn ahd_decays_to_zero_even_with_a_nonzero_sustain_field() {
-        // Regression: AHD/DRUM ignore `sustain`, so a Patch carrying the
+        // Regression: AHD/DRUM ignore `sustain`, so a Instrument carrying the
         // ADSR default (1.0) must not pin them at full amplitude and then
         // hard-cut to silence (an audible click). Decay must reach ~0.
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 0.0, 20.0, 1.0, 0.0);

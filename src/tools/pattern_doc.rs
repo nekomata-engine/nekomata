@@ -3,7 +3,7 @@
 //! the reason the file opens read-only) and [`save`] turns it back into
 //! file text.
 
-use super::patch_doc::format_number;
+use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
 
 /// The first lines of every file the editor writes.

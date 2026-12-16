@@ -33,18 +33,19 @@
 //!   beside `mods`).
 //!
 //! A file is read by the restricted loader and then by the game's own
-//! reader ([`PatchOpts::from_lua_table`]), so the editor and the game
+//! reader ([`InstrumentOpts::from_lua_table`]), so the editor and the game
 //! can't disagree about an instrument.
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::patch_presets::Preset;
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::{Bus, Part, PartOpts, PatchOpts};
+use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::{
-    DEFAULT_LFO_HZ, EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest, ModKind,
-    ModShape, ModSlots, ModSpec, lfo_sync_beats,
+    DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
+    ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
+use crate::plaits::lpc_words::MAX_WORDS;
 use crate::plaits::{FilterType, Model, dx7};
 use sola_raylib::prelude::Color;
 use std::path::Path;
@@ -240,7 +241,7 @@ impl Field {
             | Field::ModHold
             | Field::ModDecay
             | Field::ModRelease => MS,
-            // Full either way; see `PatchDoc::scale_at` for other ranges.
+            // Full either way; see `InstrumentDoc::scale_at` for other ranges.
             Field::ModAmount => Scale {
                 curve: Curve::Linear {
                     min: -1.0,
@@ -296,11 +297,11 @@ impl Field {
             | Field::Morph
             | Field::Cutoff
             | Field::Resonance
-            | Field::Amp
             | Field::Aux
             | Field::GateDecay
             | Field::GateColor
             | Field::ModSustain => (0.0, 1.0),
+            Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
             Field::Attack
             | Field::Hold
             | Field::Decay
@@ -324,7 +325,7 @@ impl Field {
 
     /// The value an empty options table plays; right-click resets to it.
     pub(crate) fn default_value(self) -> f32 {
-        PatchDoc::default().get(self)
+        InstrumentDoc::default().get(self)
     }
 
     /// A typed value: a number, or for `freq` and `pin` also a note name
@@ -345,6 +346,21 @@ impl Field {
         match self {
             Field::Freq | Field::Pin => {
                 format!("{} {}", super::pitch::note_name(v), v.round())
+            }
+            Field::Attack
+            | Field::Hold
+            | Field::Decay
+            | Field::Release
+            | Field::SlideMs
+            | Field::StepSlideMs
+            | Field::Delay
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModRelease
+                if v.is_infinite() =>
+            {
+                "forever".to_string()
             }
             Field::Attack
             | Field::Hold
@@ -427,7 +443,7 @@ pub(crate) struct At {
 /// One instrument, every field resolved. A field the file left out holds
 /// the engine's default, so the document always describes what plays.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PatchDoc {
+pub(crate) struct InstrumentDoc {
     /// The base pitch in Hz, which a note overrides.
     pub freq: f32,
     /// Amplitude `0.0..=1.0`, on top of every part.
@@ -480,16 +496,21 @@ pub(crate) struct PartDoc {
     pub slide_ms: f32,
     /// Modulators set as a list, in place of the flat envelope and slide.
     pub mods: Option<ModSlots>,
+    /// The file gave this part no envelope: while its model shapes its own
+    /// level (or a low-pass gate does), the flat envelope fields hold the
+    /// default it plays and aren't saved, so the part keeps its self-shaped
+    /// gate (it releases on its own). Setting an envelope field clears it.
+    pub default_envelope: bool,
 }
 
-impl Default for PatchDoc {
+impl Default for InstrumentDoc {
     /// The instrument an empty options table plays.
     fn default() -> Self {
-        PatchDoc::from_opts(read_opts(None, None, &[]))
+        InstrumentDoc::from_opts(read_opts(None, None, &[]))
     }
 }
 
-impl PatchDoc {
+impl InstrumentDoc {
     /// The value of a field of the instrument (`freq`, `volume`) or of its
     /// first part (the rest).
     pub(crate) fn get(&self, field: Field) -> f32 {
@@ -587,6 +608,12 @@ impl PatchDoc {
             set_mod_value(m, field, v);
         }
         let p = self.part_mut(at.part);
+        if matches!(
+            field,
+            Field::Attack | Field::Hold | Field::Decay | Field::Sustain | Field::Release
+        ) {
+            p.default_envelope = false;
+        }
         if field == Field::Pin {
             p.pin = Some(v);
             return;
@@ -665,7 +692,7 @@ impl PatchDoc {
     /// The `synth.sfx` options this document saves as: exactly the fields
     /// [`save`] writes, read by the game's reader, so playing these and
     /// playing the saved file sound the same.
-    pub(crate) fn to_opts(&self) -> PatchOpts {
+    pub(crate) fn to_opts(&self) -> InstrumentOpts {
         OPTS_LUA.with(|lua| {
             let table = Value::Table(self.entries(), Layout::Block)
                 .to_lua(lua)
@@ -673,7 +700,7 @@ impl PatchDoc {
             let mlua::Value::Table(table) = table else {
                 unreachable!("a table value makes a table");
             };
-            PatchOpts::from_lua_table(&table).expect("a saved instrument reads as options")
+            InstrumentOpts::from_lua_table(&table).expect("a saved instrument reads as options")
         })
     }
 
@@ -681,10 +708,10 @@ impl PatchDoc {
     /// fields; the rest hold the engine's defaults, as in a file that
     /// leaves them out.
     pub(crate) fn from_fields(model: Model, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        PatchDoc::from_opts(read_opts(Some(model), Some(shape), fields))
+        InstrumentDoc::from_opts(read_opts(Some(model), Some(shape), fields))
     }
 
-    pub(crate) fn from_opts(opts: PatchOpts) -> Self {
+    pub(crate) fn from_opts(opts: InstrumentOpts) -> Self {
         let resolved = opts.resolve(0, Bus::Sfx);
         let part = |i: usize| {
             let o = opts.parts[i]?;
@@ -693,7 +720,7 @@ impl PatchDoc {
         let first = part(0).unwrap_or_else(|| {
             PartDoc::from_opts(PartOpts::default(), resolved.parts[0].expect("a part"))
         });
-        PatchDoc {
+        InstrumentDoc {
             freq: resolved.freq_hz,
             volume: resolved.volume,
             slide_ms: opts
@@ -854,10 +881,6 @@ impl ModChoice {
     }
 }
 
-/// The hold a part's slide takes when it becomes a modulator: the
-/// longest the editor writes, as a file can't hold an endless one.
-const SLIDE_HOLD_MS: f32 = 60_000.0;
-
 impl PartDoc {
     /// The modulator in slot `slot`, when the part uses a `mods` list.
     pub(crate) fn modulator(&self, slot: usize) -> Option<&ModSpec> {
@@ -875,28 +898,8 @@ impl PartDoc {
             sustain: self.sustain,
             release_ms: self.release,
         };
-        flat_modulators(self.shape, env, self.slide, self.slide_ms)
+        ModSlots::flat(self.shape, env, self.slide, self.slide_ms)
     }
-}
-
-/// A flat envelope and slide as the modulators a file can write: the
-/// envelope aimed at the level, and the slide, if it moves, as a ramp of
-/// `slide_ms` aimed at the pitch that holds for [`SLIDE_HOLD_MS`].
-pub(crate) fn flat_modulators(
-    shape: ModShape,
-    env: EnvSpec,
-    slide: f32,
-    slide_ms: f32,
-) -> ModSlots {
-    let mut mods = ModSlots::flat(shape, env, slide, slide_ms);
-    if let Some(ModSpec {
-        kind: ModKind::Envelope { env, .. },
-        ..
-    }) = mods.get_mut(1)
-    {
-        env.hold_ms = SLIDE_HOLD_MS;
-    }
-    mods
 }
 
 impl PartDoc {
@@ -936,7 +939,24 @@ impl PartDoc {
             slide: o.slide_semitones.unwrap_or(0.0),
             slide_ms: r.slide_ms,
             mods: o.mods,
+            default_envelope: o.self_shaped(),
         }
+    }
+
+    /// Whether the part plays the self-shaped default envelope as saved:
+    /// the file gave it none and something other than an envelope shapes
+    /// its level.
+    fn plays_default_envelope(&self) -> bool {
+        let shapes_own =
+            self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some());
+        self.default_envelope && self.mods.is_none() && (shapes_own || self.low_pass_gate)
+    }
+
+    /// Sets the flat envelope's shape: the part now has an envelope of its
+    /// own.
+    pub(crate) fn set_shape(&mut self, shape: ModShape) {
+        self.shape = shape;
+        self.default_envelope = false;
     }
 
     /// The fields naming what the part plays.
@@ -999,7 +1019,9 @@ impl PartDoc {
                     sustain: self.sustain,
                     release_ms: self.release,
                 };
-                fields.extend(envelope_fields(self.shape, env));
+                if !self.plays_default_envelope() {
+                    fields.extend(envelope_fields(self.shape, env));
+                }
                 if self.slide != 0.0 {
                     fields.push(("slide", Value::Num(self.slide)));
                 }
@@ -1018,7 +1040,7 @@ impl PartDoc {
 
     /// The `slide_ms` the reader takes when the saved part leaves it out.
     fn default_slide_ms(&self) -> f32 {
-        if self.mods.is_some() {
+        if self.mods.is_some() || self.plays_default_envelope() {
             EnvSpec::default_ahd().decay_ms
         } else {
             self.decay
@@ -1128,6 +1150,7 @@ impl Value {
     /// `indent`.
     fn write(&self, out: &mut String, indent: usize) {
         match self {
+            Value::Num(v) if *v == FOREVER.1 => out.push_str(&format!("synth.{}", FOREVER.0)),
             Value::Num(v) => out.push_str(&format_number(*v)),
             Value::Const(name, _) => out.push_str(&format!("synth.{name}")),
             Value::Bool(b) => out.push_str(&b.to_string()),
@@ -1221,11 +1244,15 @@ thread_local! {
 }
 
 /// The options a `synth.sfx` table holding `model`, `shape` and `fields`
-/// means, read by the session's own reader ([`PatchOpts::from_lua_table`])
+/// means, read by the session's own reader ([`InstrumentOpts::from_lua_table`])
 /// so the editor and the game can't disagree about an instrument.
-fn read_opts(model: Option<Model>, shape: Option<ModShape>, fields: &[(Field, f32)]) -> PatchOpts {
+fn read_opts(
+    model: Option<Model>,
+    shape: Option<ModShape>,
+    fields: &[(Field, f32)],
+) -> InstrumentOpts {
     OPTS_LUA.with(|lua| {
-        let read = || -> mlua::Result<PatchOpts> {
+        let read = || -> mlua::Result<InstrumentOpts> {
             let t = lua.create_table()?;
             if let Some(model) = model {
                 t.set("model", model as i32)?;
@@ -1236,7 +1263,7 @@ fn read_opts(model: Option<Model>, shape: Option<ModShape>, fields: &[(Field, f3
             for (field, value) in fields {
                 t.set(field.key(), *value)?;
             }
-            PatchOpts::from_lua_table(&t)
+            InstrumentOpts::from_lua_table(&t)
         };
         read().expect("a table of numbers reads as options")
     })
@@ -1303,14 +1330,14 @@ fn mod_key(key: &str) -> Option<Kind> {
 /// opens read-only. A file that links word files can't be read this way:
 /// see [`load_in`].
 #[cfg(test)]
-pub(crate) fn load(text: &str) -> Result<PatchDoc, String> {
+pub(crate) fn load(text: &str) -> Result<InstrumentDoc, String> {
     load_in(text, None)
 }
 
 /// Reads an instrument file's text into a document, or the reason it
 /// opens read-only, reading the word files it links from `project`'s
 /// `words/` folder.
-pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, String> {
+pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDoc, String> {
     let data = restricted_loader::read(text)?;
     let Data::Table(entries) = data else {
         return Err("it doesn't return a table".into());
@@ -1320,6 +1347,7 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
         .any(|(k, _)| matches!(k, Data::Str(k) if k == "parts"));
     let mut cx = LoadCx {
         project,
+        part: 0,
         words: Vec::new(),
     };
     OPTS_LUA.with(|lua| {
@@ -1344,14 +1372,11 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
                 &|key| format!("`{key}` isn't an instrument field"),
             )?
         };
-        let opts = PatchOpts::from_lua_table(&table).map_err(|e| match e {
-            mlua::Error::RuntimeError(reason) => reason,
-            other => other.to_string(),
-        })?;
-        let mut doc = PatchDoc::from_opts(opts);
-        for (at, words) in cx.words {
-            let part = match at.as_str() {
-                "part 2: " => doc.second.as_mut().expect("a second part"),
+        let opts = InstrumentOpts::from_lua_table(&table).map_err(reader_error)?;
+        let mut doc = InstrumentDoc::from_opts(opts);
+        for (part, words) in cx.words {
+            let part = match part {
+                1 => doc.second.as_mut().expect("a second part"),
                 _ => &mut doc.first,
             };
             part.words = Some(words);
@@ -1360,11 +1385,21 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<PatchDoc, St
     })
 }
 
+/// Why the game's options reader refused a table: its own message, bare.
+pub(crate) fn reader_error(e: mlua::Error) -> String {
+    match e {
+        mlua::Error::RuntimeError(reason) => reason,
+        other => other.to_string(),
+    }
+}
+
 /// What [`load_in`] reads beside the file: the project its word links
-/// point into, and the words each part (by its reason prefix) lists.
+/// point into, the part being read (0 or 1), and the words each part
+/// lists, by part.
 struct LoadCx<'a> {
     project: Option<&'a Path>,
-    words: Vec<(String, Vec<Word>)>,
+    part: usize,
+    words: Vec<(usize, Vec<Word>)>,
 }
 
 impl LoadCx<'_> {
@@ -1373,11 +1408,68 @@ impl LoadCx<'_> {
         let Some(project) = self.project else {
             return Err(format!("it links word `{name}` outside a project"));
         };
-        let path = project.join("words").join(format!("{name}.lua"));
-        let text =
-            std::fs::read_to_string(path).map_err(|_| format!("word `{name}` is missing"))?;
-        restricted_loader::read_word(&text).map_err(|e| format!("word `{name}`: {e}"))
+        word_file(project, name).map(|word| word.hex)
     }
+}
+
+/// The word file `words/<name>.lua` of `project`, as a speech part links
+/// it, or why it can't be read.
+pub(crate) fn word_file(project: &Path, name: &str) -> Result<Word, String> {
+    let path = project.join("words").join(format!("{name}.lua"));
+    let text = std::fs::read_to_string(path).map_err(|_| format!("word `{name}` is missing"))?;
+    let hex = restricted_loader::read_word(&text).map_err(|e| format!("word `{name}`: {e}"))?;
+    Ok(Word {
+        link: Some(name.to_string()),
+        hex,
+    })
+}
+
+/// The word files an instrument file's `text` links
+/// (`require("words.<name>")`) in `project`'s `words/` folder; none
+/// outside a project or when the text isn't plain data.
+pub(crate) fn linked_word_files(text: &str, project: Option<&Path>) -> Vec<std::path::PathBuf> {
+    fn walk(data: &Data, names: &mut Vec<String>) {
+        match data {
+            Data::WordLink(name) => names.push(name.clone()),
+            Data::Table(entries) => {
+                for (k, v) in entries {
+                    walk(k, names);
+                    walk(v, names);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (Some(project), Ok(data)) = (project, restricted_loader::read(text)) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    walk(&data, &mut names);
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| project.join("words").join(format!("{name}.lua")))
+        .collect()
+}
+
+/// The names of the word files in `project`'s `words/` folder, sorted:
+/// what a speech part can link.
+pub(crate) fn project_words(project: Option<&Path>) -> Vec<String> {
+    let Some(entries) = project.and_then(|p| std::fs::read_dir(p.join("words")).ok()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let lua = path.extension().is_some_and(|x| x == "lua");
+            lua.then(|| path.file_stem()?.to_str().map(str::to_string))
+                .flatten()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// The Lua table a file's table means, each key checked against `kind_of`
@@ -1459,13 +1551,14 @@ fn lua_table(
                     list.raw_push(word.hex.as_str()).map_err(lua_err)?;
                     words.push(word);
                 }
-                cx.words.push((at.to_string(), words));
+                cx.words.push((cx.part, words));
                 mlua::Value::Table(list)
             }
             Kind::Parts => {
                 let list = lua.create_table().map_err(lua_err)?;
                 for (i, part) in list_of_tables(&key, value)?.into_iter().enumerate() {
                     let at = format!("part {}: ", i + 1);
+                    cx.part = i;
                     let part = lua_table(lua, cx, part, &at, &part_key, &|key| {
                         format!("`{key}` isn't a part field")
                     })?;
@@ -1511,7 +1604,7 @@ fn list_of_tables(key: &str, value: Data) -> Result<Vec<Vec<(Data, Data)>>, Stri
 }
 
 /// The file text for a document.
-pub(crate) fn save(doc: &PatchDoc) -> String {
+pub(crate) fn save(doc: &InstrumentDoc) -> String {
     let mut out = String::from(HEADER);
     out.push_str("return ");
     Value::Table(doc.entries(), Layout::Block).write(&mut out, 0);
@@ -1545,7 +1638,9 @@ fn number(key: &str, value: &Data) -> Result<f32, String> {
             return Err(format!("`{key}` is a {}, not a number", kind(other)));
         }
     };
-    if !v.is_finite() {
+    // A hold may be endless (`synth.FOREVER`).
+    let forever = key == "hold" && v == f64::INFINITY;
+    if !v.is_finite() && !forever {
         return Err(format!("`{key}` isn't a finite number"));
     }
     Ok(v as f32)
@@ -1563,7 +1658,7 @@ fn constant(key: &str, value: &Data) -> Result<i32, String> {
 /// One edit to a [`Document`]. A gesture (a mouse press to its release)
 /// is the commands between [`Command::Begin`] and [`Command::End`]; any
 /// other command is a gesture on its own. Undo takes back one gesture.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Command {
     /// A gesture starts (mouse press).
     Begin,
@@ -1589,6 +1684,12 @@ pub(crate) enum Command {
     /// The DX7 voice the selected part plays when its model is
     /// `synth.SIX_OP`.
     SetDx7(dx7::Dx7VoiceId),
+    /// Adds a word to the end of the selected part's `words` (a speech
+    /// part speaks them), up to [`MAX_WORDS`].
+    AddWord(Word),
+    /// Removes the selected part's word `i`; with none left, the part
+    /// speaks its vowels again.
+    RemoveWord(usize),
     /// The selected part's filter, or none.
     SetFilter(Option<FilterType>),
     /// Turns the selected part's low-pass gate on or off.
@@ -1653,13 +1754,13 @@ pub(crate) enum Lock {
     Field(Field),
 }
 
-/// A patch being edited: the [`PatchDoc`] plus its undo history, the
+/// A patch being edited: the [`InstrumentDoc`] plus its undo history, the
 /// state "revert to saved" goes back to, and the locked fields.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
-    patch: PatchDoc,
-    opened: PatchDoc,
-    undo: Vec<PatchDoc>,
+    patch: InstrumentDoc,
+    opened: InstrumentDoc,
+    undo: Vec<InstrumentDoc>,
     gesture: Option<Gesture>,
     locks: Vec<Lock>,
     at: At,
@@ -1670,13 +1771,13 @@ pub(crate) struct Document {
 /// moving.
 #[derive(Debug, Clone, PartialEq)]
 struct Gesture {
-    before: PatchDoc,
+    before: InstrumentDoc,
     turning: Option<(Field, f32)>,
 }
 
 impl Document {
     /// Opens `patch` for editing; "revert to saved" goes back to it.
-    pub(crate) fn new(patch: PatchDoc) -> Self {
+    pub(crate) fn new(patch: InstrumentDoc) -> Self {
         Document {
             patch: patch.clone(),
             opened: patch,
@@ -1692,7 +1793,7 @@ impl Document {
         self.locks.contains(&lock)
     }
 
-    pub(crate) fn patch(&self) -> &PatchDoc {
+    pub(crate) fn patch(&self) -> &InstrumentDoc {
         &self.patch
     }
 
@@ -1730,17 +1831,17 @@ impl Document {
     }
 }
 
-/// Patch files, as [`editor_file`](super::editor_file) handles them. A new
+/// Instrument files, as [`editor_file`](super::editor_file) handles them. A new
 /// file starts from `preset` and is named after it (`jump_1`).
-pub(crate) struct PatchKind {
+pub(crate) struct InstrumentKind {
     pub preset: Preset,
     /// The project root, whose `words/` folder the files' word links
     /// point into.
     pub project: Option<std::path::PathBuf>,
 }
 
-impl super::editor_file::Kind for PatchKind {
-    type Data = PatchDoc;
+impl super::editor_file::Kind for InstrumentKind {
+    type Data = InstrumentDoc;
     type Doc = Document;
     type Command = Command;
     type Moved = super::patch_rename::Renamed;
@@ -1748,22 +1849,25 @@ impl super::editor_file::Kind for PatchKind {
     fn noun(&self) -> &'static str {
         "patch"
     }
-    fn load(&self, text: &str) -> Result<PatchDoc, String> {
+    fn load(&self, text: &str) -> Result<InstrumentDoc, String> {
         load_in(text, self.project.as_deref())
     }
-    fn save(&self, patch: &PatchDoc) -> String {
+    fn links(&self, text: &str) -> Vec<std::path::PathBuf> {
+        linked_word_files(text, self.project.as_deref())
+    }
+    fn save(&self, patch: &InstrumentDoc) -> String {
         save(patch)
     }
-    fn new_file(&self) -> PatchDoc {
+    fn new_file(&self) -> InstrumentDoc {
         self.preset.patch()
     }
     fn stem(&self) -> &str {
         self.preset.name()
     }
-    fn open(&self, patch: PatchDoc) -> Document {
+    fn open(&self, patch: InstrumentDoc) -> Document {
         Document::new(patch)
     }
-    fn data<'a>(&self, doc: &'a Document) -> &'a PatchDoc {
+    fn data<'a>(&self, doc: &'a Document) -> &'a InstrumentDoc {
         doc.patch()
     }
     fn apply(&self, doc: &mut Document, command: Command) -> Result<(), String> {
@@ -1864,6 +1968,23 @@ fn change(doc: &mut Document, edit: Command) {
         }
         Command::SetModel(model) => p.part_mut(at.part).model = model,
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
+        Command::AddWord(word) => {
+            let words = p.part_mut(at.part).words.get_or_insert_with(Vec::new);
+            if words.len() < MAX_WORDS {
+                words.push(word);
+            }
+        }
+        Command::RemoveWord(i) => {
+            let part = p.part_mut(at.part);
+            if let Some(words) = &mut part.words
+                && i < words.len()
+            {
+                words.remove(i);
+                if words.is_empty() {
+                    part.words = None;
+                }
+            }
+        }
         Command::SetFilter(filter) => p.part_mut(at.part).filter = filter,
         Command::SetLowPassGate(on) => p.part_mut(at.part).low_pass_gate = on,
         Command::SetPinned(on) => {
@@ -1871,7 +1992,7 @@ fn change(doc: &mut Document, edit: Command) {
             let part = p.part_mut(at.part);
             part.pin = on.then(|| part.pin.unwrap_or(freq));
         }
-        Command::SetShape(shape) => p.part_mut(at.part).shape = shape,
+        Command::SetShape(shape) => p.part_mut(at.part).set_shape(shape),
         Command::UseMods(on) => {
             let part = p.part_mut(at.part);
             part.mods = on.then(|| part.mods.unwrap_or_else(|| part.flat_mods()));
@@ -1994,7 +2115,7 @@ fn reset_value(field: Field) -> f32 {
 }
 
 /// The modulator `at` points to, if its part has one there.
-fn selected_mod(p: &mut PatchDoc, at: At) -> Option<&mut ModSpec> {
+fn selected_mod(p: &mut InstrumentDoc, at: At) -> Option<&mut ModSpec> {
     p.part_mut(at.part).mods.as_mut()?.get_mut(at.slot)
 }
 
@@ -2022,7 +2143,7 @@ const MUTATE_SWEEP: f32 = 0.06;
 
 /// Randomize: every draw is taken whether or not its field is locked, so
 /// locking one field doesn't change what the others roll.
-fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
+fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     // Half the rolls have no slide.
     let slides = rng.next_f32() < 0.5;
@@ -2041,7 +2162,7 @@ fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let shapes = ModShape::LUA_CONSTS;
     let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
     if !locks.contains(&Lock::Shape) {
-        p.part_mut(at.part).shape = shape;
+        p.part_mut(at.part).set_shape(shape);
     }
     // Drawn last: a small seed's first draws are small.
     let models = Model::ALL;
@@ -2053,7 +2174,7 @@ fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
 
 /// Mutate: like [`randomize`], draws for locked fields too. A patch
 /// without a slide keeps none.
-fn mutate(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
+fn mutate(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
     for field in Field::ROLLED {
         let nudge = (rng.next_f32() * 2.0 - 1.0) * MUTATE_SWEEP;
@@ -2198,13 +2319,25 @@ return {
 
     /// The instrument `text` plays, read by the real `synth.sfx` reader
     /// in a Lua with the real engine API.
-    fn played(text: &str) -> crate::audio_engine::Patch {
+    fn played(text: &str) -> crate::audio_engine::Instrument {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
         let opts: mlua::Table = lua.load(text).eval().unwrap();
-        PatchOpts::from_lua_table(&opts)
+        InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx)
+    }
+
+    #[test]
+    fn a_self_shaped_part_keeps_its_default_envelope_until_one_is_set() {
+        let mut doc = load("return { model = synth.SIX_OP, dx7 = 'brass' }").unwrap();
+        assert!(!save(&doc).contains("shape ="), "{}", save(&doc));
+        assert!(played(&save(&doc)).parts[0].unwrap().gate_ms.is_some());
+        doc.set_at(At::default(), Field::Release, 300.0);
+        let saved = save(&doc);
+        assert!(saved.contains("shape = synth.ADSR"), "{saved}");
+        assert!(saved.contains("release = 300"), "{saved}");
+        assert_eq!(played(&saved).parts[0].unwrap().gate_ms, None);
     }
 
     #[test]
@@ -2366,6 +2499,64 @@ return {
 "#;
 
     #[test]
+    fn the_open_instrument_is_read_again_when_a_word_file_it_links_changes() {
+        use super::super::editor_file::{EditorFiles, Event};
+        use std::time::{Duration, SystemTime};
+        let dir = word_project();
+        let instruments = dir.path().join("instruments");
+        std::fs::create_dir_all(&instruments).unwrap();
+        std::fs::write(instruments.join("talk.lua"), SPEECH_FILE).unwrap();
+        let word = dir.path().join("words/hello.lua");
+        let write_word = |hex: &str, secs: u64| {
+            std::fs::write(&word, format!("return \"{hex}\"\n")).unwrap();
+            let file = std::fs::File::options().write(true).open(&word).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        write_word(WORD_HEX, 1_000);
+        let kind = InstrumentKind {
+            preset: Preset::ALL[0],
+            project: Some(dir.path().to_path_buf()),
+        };
+        let mut files = EditorFiles::new(kind, Some(instruments));
+        assert_eq!(files.poll(0.0), Event::Opened);
+        assert_eq!(files.poll(0.0), Event::Nothing);
+
+        // One hand-packed unvoiced frame: another word.
+        write_word("9a7c", 2_000);
+        assert_eq!(files.poll(0.0), Event::Reread);
+        let words = files.doc().unwrap().patch().first.words.clone().unwrap();
+        assert_eq!(words[0].hex, "9a7c", "plays the new word");
+    }
+
+    #[test]
+    fn the_editor_adds_a_projects_word_file_and_removes_a_word() {
+        let dir = word_project();
+        std::fs::write(dir.path().join("words/notes.txt"), "not a word").unwrap();
+        assert_eq!(project_words(Some(dir.path())), vec!["hello".to_string()]);
+        let hello = word_file(dir.path(), "hello").unwrap();
+        assert_eq!(hello.link.as_deref(), Some("hello"));
+
+        let mut doc = Document::new(load_in(SPEECH_FILE, Some(dir.path())).unwrap());
+        doc = apply(doc, Command::RemoveWord(0));
+        doc = apply(doc, Command::AddWord(hello));
+        let saved = save(doc.patch());
+        assert!(
+            saved.contains(r#"words = { "a7e832cccd6cdffce6378707", require("words.hello") },"#),
+            "{saved}"
+        );
+        assert_eq!(load_in(&saved, Some(dir.path())).unwrap(), *doc.patch());
+        doc = apply(doc, Command::Undo);
+        assert_eq!(doc.patch().first.words.as_ref().map(Vec::len), Some(1));
+
+        // Removing the last word leaves the part speaking its vowels.
+        doc = apply(doc, Command::RemoveWord(0));
+        assert_eq!(doc.patch().first.words, None);
+        assert!(!save(doc.patch()).contains("words"));
+        assert!(word_file(dir.path(), "missing").is_err());
+    }
+
+    #[test]
     fn a_speech_part_saves_its_words_as_the_links_and_digits_it_read() {
         let dir = word_project();
         let doc = load_in(SPEECH_FILE, Some(dir.path())).unwrap();
@@ -2399,11 +2590,11 @@ return {
         .exec()
         .unwrap();
         let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-        let game = PatchOpts::from_lua_table(&opts)
+        let game = InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx);
         let editor = doc.to_opts().resolve(1, Bus::Sfx);
-        let words = |p: &crate::audio_engine::Patch| p.parts[0].unwrap().model.words;
+        let words = |p: &crate::audio_engine::Instrument| p.parts[0].unwrap().model.words;
         let bank = crate::plaits::lpc_words::register(vec![
             crate::plaits::lpc_words::word_from_hex(
                 WORD_HEX
@@ -2646,7 +2837,7 @@ return {
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
         let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-        let p = PatchOpts::from_lua_table(&opts)
+        let p = InstrumentOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx);
 
@@ -2680,7 +2871,7 @@ return {
         for text in texts {
             let doc = load(text).unwrap();
             let opts: mlua::Table = lua.load(save(&doc)).eval().unwrap();
-            let from_text = PatchOpts::from_lua_table(&opts)
+            let from_text = InstrumentOpts::from_lua_table(&opts)
                 .unwrap()
                 .resolve(1, Bus::Sfx);
             let from_doc = doc.to_opts().resolve(1, Bus::Sfx);
@@ -2691,7 +2882,7 @@ return {
     /// The saved text after running `commands` on the patch in `text`.
     fn edit(text: &str, commands: &[Command]) -> String {
         let mut doc = Document::new(load(text).unwrap());
-        for &c in commands {
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         save(doc.patch())
@@ -2749,7 +2940,10 @@ return {
         // Each pixel is a third of a semitone of slide: alone it would snap
         // back, but the gesture keeps the unsnapped position.
         let mut commands = vec![Command::Begin];
-        commands.extend([turn(Field::Slide, geometry::drag_travel(1.0), false, true); 10]);
+        commands.extend(std::iter::repeat_n(
+            turn(Field::Slide, geometry::drag_travel(1.0), false, true),
+            10,
+        ));
         commands.push(Command::End);
         let saved = edit(AHD_FILE, &commands);
         assert_eq!(saved, AHD_FILE.replace("slide = 12", "slide = 15"));
@@ -2828,7 +3022,7 @@ return {
     /// The document after `commands` on the patch in `text`.
     fn document(text: &str, commands: &[Command]) -> Document {
         let mut doc = Document::new(load(text).unwrap());
-        for &c in commands {
+        for c in commands.iter().cloned() {
             doc = apply(doc, c);
         }
         doc
@@ -2845,7 +3039,7 @@ return {
     #[test]
     fn randomize_rolls_every_unlocked_field_and_the_model() {
         let before = load(AHD_FILE).unwrap();
-        let rolls: Vec<PatchDoc> = (0..20)
+        let rolls: Vec<InstrumentDoc> = (0..20)
             .map(|seed| {
                 document(AHD_FILE, &[Command::Randomize(seed)])
                     .patch()
@@ -2920,7 +3114,7 @@ return {
         for seed in 0..50 {
             for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                 let mut commands = setup.clone();
-                commands.extend([roll, roll, roll]);
+                commands.extend([roll.clone(), roll.clone(), roll.clone()]);
                 let after = document(AHD_FILE, &commands).patch().clone();
                 assert_eq!(after.first.model, before.first.model, "{roll:?}");
                 assert_eq!(after.first.shape, before.first.shape, "{roll:?}");
@@ -3187,10 +3381,23 @@ return {
                 "  shape = synth.AHD,\n  attack = 4,\n  hold = 10,\n  decay = 120,\n  slide = 12,\n",
                 "  mods = {\n    \
                  { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120 },\n    \
-                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = 60000, decay = 0 },\n  \
+                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = synth.FOREVER, decay = 0 },\n  \
                  },\n"
             )
         );
+        // The slide holds forever, through a save and a load.
+        let again = load(&mods).unwrap();
+        assert_eq!(save(&again), mods);
+        let pitch = played(&mods).parts[0].unwrap().mods.iter().nth(1).copied();
+        let Some(ModSpec {
+            kind: ModKind::Envelope { env, .. },
+            dest: ModDest::Pitch,
+            ..
+        }) = pitch
+        else {
+            panic!("a pitch envelope: {pitch:?}");
+        };
+        assert_eq!(env.hold_ms, f32::INFINITY);
         let back = edit(AHD_FILE, &[Command::UseMods(true), Command::UseMods(false)]);
         assert_eq!(back, AHD_FILE);
     }
@@ -3383,7 +3590,7 @@ return {
 
     #[test]
     fn every_field_resets_to_the_engine_default() {
-        let doc = PatchDoc::default();
+        let doc = InstrumentDoc::default();
         for field in Field::ALL {
             assert_eq!(field.default_value(), doc.get(field), "{field:?}");
         }

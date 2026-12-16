@@ -16,7 +16,7 @@
 //! `LPCSpeechSynthWordBank`). Copyright 2016 Emilie Gillet. MIT licence;
 //! see the notice in [`crate::plaits`].
 
-use std::sync::OnceLock;
+use crate::plaits::registry::Registry;
 
 use super::lpc::Frame;
 
@@ -24,10 +24,10 @@ use super::lpc::Frame;
 pub const MAX_WORDS: usize = 32;
 
 /// Word banks a game can register.
-const BANKS_CAP: usize = 256;
+const BANKS_CAP: usize = crate::plaits::registry::CAPACITY;
 
 /// The registered banks, each slot written once and read lock-free.
-static BANKS: [OnceLock<WordBank>; BANKS_CAP] = [const { OnceLock::new() }; BANKS_CAP];
+static BANKS: Registry<WordBank> = Registry::new();
 
 /// A speech part's words, decoded: Plaits' `LPCSpeechSynthWordBank` once
 /// loaded.
@@ -105,33 +105,25 @@ pub fn register(words: Vec<Vec<u8>>) -> Result<WordBankId, String> {
         frames.extend(word_frames);
     }
     boundaries.push(frames.len());
-    let mut bank = WordBank {
+    let bank = WordBank {
         words,
         frames,
         boundaries,
     };
-    for (i, slot) in BANKS.iter().enumerate() {
-        let id = WordBankId(i as u16);
-        if slot.get().is_none() {
-            // Another thread may fill the slot first, maybe with these
-            // words; then compare with what it holds.
-            match slot.set(bank) {
-                Ok(()) => return Ok(id),
-                Err(back) => bank = back,
-            }
-        }
-        if slot.get().is_some_and(|held| held.words == bank.words) {
-            return Ok(id);
-        }
-    }
-    Err(format!(
-        "a game can register at most {BANKS_CAP} different word lists"
-    ))
+    BANKS
+        .register(bank, BANKS_CAP)
+        .map(|i| WordBankId(i as u16))
+        .ok_or_else(|| {
+            format!(
+                "a game can register at most {BANKS_CAP} different word lists in one run; \
+                 restart it to start over"
+            )
+        })
 }
 
 /// The bank `id` names.
 pub fn bank(id: WordBankId) -> Option<&'static WordBank> {
-    BANKS.get(usize::from(id.0)).and_then(OnceLock::get)
+    BANKS.get(usize::from(id.0))
 }
 
 pub(super) const ENERGY_LUT: [u8; 16] = [
@@ -284,6 +276,28 @@ mod tests {
                 byte.reverse_bits()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_long_session_registers_thousands_of_different_word_lists() {
+        // One unvoiced frame of energy `e` and period `p`, then stop.
+        let word = |e: u32, p: u32| pack(&[(e, 4), (1, 1), (p, 6), (0xf, 4)]);
+        let lists: Vec<Vec<Vec<u8>>> = (0..2000u32)
+            .map(|i| {
+                vec![
+                    word(14, 63),
+                    word(1 + i % 13, (i / 13) % 64),
+                    word(1 + i / 832, 1),
+                ]
+            })
+            .collect();
+        let ids: Vec<WordBankId> = lists
+            .iter()
+            .map(|words| register(words.clone()).unwrap())
+            .collect();
+        for (words, id) in lists.iter().zip(&ids) {
+            assert_eq!(&bank(*id).unwrap().words, words);
+        }
     }
 
     #[test]

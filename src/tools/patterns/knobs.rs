@@ -160,7 +160,7 @@ impl Knob {
     pub(super) fn format(self, v: f32) -> String {
         match self {
             Knob::DefaultVolume | Knob::StepVolume => format!("{v:.2}"),
-            _ => crate::tools::patch_doc::format_number(v),
+            _ => crate::tools::instrument_doc::format_number(v),
         }
     }
 }

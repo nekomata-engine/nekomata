@@ -1360,7 +1360,8 @@ right slider controls it. All `opts` fields are optional:
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
   one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
   own decay, or a part behind the low-pass gate, given no envelope, plays at
-  full level instead (see [Models](#models) and [Tone](#tone)).
+  full level instead and releases its note on its own after a second (see
+  [Models](#models) and [Tone](#tone)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1424,7 +1425,9 @@ against the note:
 - `delay` (number): ms after the note-on before the part starts (default `0`).
 
 `synth.stop` releases every part, and cancels a part still waiting out its
-delay: it never starts. `synth.set_freq` moves every unpinned part and keeps
+delay: it never starts. A pattern step's note ending (the next note, a rest)
+doesn't cancel it: the late part starts on time and plays the note for as
+long as it was held, then releases. `synth.set_freq` moves every unpinned part and keeps
 each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
 than two parts is an error.
 
@@ -1460,7 +1463,7 @@ already exists, is left where it is with the reason.
 Sounds written in game code (`synth.sfx` and `pattern.compile` tables) are
 yours to change, by the same table:
 
-| Waveform           | Model                                                                  | `volume` × |
+| Waveform           | Model                                                                  | `amp`      |
 | ------------------ | ---------------------------------------------------------------------- | ---------- |
 | `SINE`             | `synth.FM2`, `timbre = 0`                                              | 1.67       |
 | `SAW`              | `synth.VA`, `timbre = 0`, `morph = 0.48`                               | 3.0        |
@@ -1469,8 +1472,8 @@ yours to change, by the same table:
 | `TRIANGLE`         | `synth.VA`, `timbre = 0`, `morph = 0`, `aux = 1`                       | 1.76       |
 
 Other controls stay at `0.5`. A model plays quieter than the waveform it
-replaces, so multiply `volume` by the last column (capped at `1`); in an
-instrument of two parts, turn the quieter part's `amp` down instead. Noise
+replaces, so set the part's `amp` to the last column and keep the `volume`
+(`nekomata migrate` does this; `amp` goes up to `8`, unlike `volume`). Noise
 never followed the note, so its part is pinned and drops its `slide`.
 
 #### Modulators
@@ -1508,13 +1511,18 @@ Each entry's fields are optional:
   modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
   every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
-  the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
+  the same defaults as the flat fields. A `hold` of `synth.FOREVER` (the same
+  as `math.huge`) holds forever, and an instrument file keeps it: the editor
+  writes a slide turned into a modulator that way, so it never snaps back.
 
 An `ADSR` modulator holds its sustain while the note is held and releases on
 `synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
 modulator aimed elsewhere runs its course whatever the note does: a pitch drop
 finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
-runs out; a part with none plays until `synth.stop`, then fades out over 5 ms.
+runs out. A part whose level never runs out is a held note, like an `ADSR`
+one: a `LEVEL` envelope at an amount below `1` (its level settles at `1 -
+amount`), a level LFO, or no level modulator at all. It plays until
+`synth.stop` (or its pattern's note-off), then fades out over 5 ms.
 An attack of a few ms starts a sound without a click.
 
 An entry with an `lfo` field is an **LFO** instead of an envelope: it repeats
@@ -1713,9 +1721,15 @@ Struck models: each note-on strikes them and they fade out by themselves, like
 the instruments they imitate. Give one no envelope (no `shape`, envelope times
 or `mods`) and it plays at full level, so what you hear is its own decay: a
 `synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
-away, and `synth.stop` fades it out over a second. `synth.SIX_OP` works the
-same way, and the [low-pass gate](#tone) leaves all of them alone. An envelope
-you do give still applies, so a short `decay` cuts the tail off on purpose.
+away, and `synth.stop` fades it out over a second. The model holds its note
+for a second, then releases it as a note-off would (or sooner, on
+`synth.stop`): a struck model doesn't notice, but a sustaining `synth.SIX_OP`
+voice goes into its release, so `synth.sfx({ model = synth.SIX_OP, dx7 =
+"brass" })` ends by itself. To hold such a part longer, give it an `ADSR`. A
+part that never gets loud enough to hear (at `amp = 0`, say) ends after that
+second too. `synth.SIX_OP` works the same way, and the [low-pass gate](#tone)
+leaves all of them alone. An envelope you do give still applies, so a short
+`decay` cuts the tail off on purpose.
 
 - `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
   buzzing, sitar-like bridge below `0.25`, a plain string around it, then
@@ -1774,7 +1788,8 @@ different filters.
 - `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
   default). It narrows the band of `BANDPASS` and `NOTCH`.
 - `amp`: the part's level (default `1`), to balance two parts, or the part
-  against other sounds.
+  against other sounds. Below `1` it turns the part down; up to `8` it makes
+  up a quiet model's level (the mix soft-clips what goes past full scale).
 
 [Modulators](#modulators) can sweep `cutoff`, `resonance` and `aux` (`dest =
 synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`); a `LEVEL` modulator moves the
@@ -2855,6 +2870,10 @@ The editor shows one part at a time. The row under the file name picks it:
   voice into the selected `SIX_OP` part: a single-voice file sets it at once,
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
+- A `SPEECH` part lists its words beside its **WORDS** button, which opens a
+  list over the screen: pick one of the part's words to remove it, or one of
+  the project's word files (`words/*.lua`) to add it, linked as
+  `require("words.<name>")`. With no words left, the part speaks its vowels.
 
 The screen shows the part: its model's name and controls;
 its envelope, or the selected modulator's envelope or LFO; its pitch curve

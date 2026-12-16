@@ -46,7 +46,9 @@ own placement, filter, amp and modulators.**
   LFO, aimed at one part parameter with an amount. Envelopes time in ms.
   An LFO's rate is in Hz or a beat division synced to the **pattern
   clock**. A synced LFO played as a sound effect, which has no clock, uses
-  a default tempo. A note-off releases ADSR modulators and every one aimed
+  a default tempo of 120 bpm; in a pattern it keeps the pattern's tempo,
+  and its beat divisions are note values in 4/4, `synth.SYNC_4_1` to
+  `synth.SYNC_1_32` with triplets (settled in #250). A note-off releases ADSR modulators and every one aimed
   at the level; an AHD or DRUM modulator aimed elsewhere runs its course,
   so a patch's slide (an AHD ramp with an endless hold aimed at the pitch)
   plays as it always has (settled in #248).

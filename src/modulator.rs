@@ -5,10 +5,15 @@
 //! `Copy`, so a note-on carries them). Each slot aims a contour at one part
 //! parameter ([`ModDest`]) with an amount. At note-on the slots become a
 //! running [`Modulators`], whose [`tick`](Modulators::tick) gives the
-//! part's level and its parameter offsets for the sample. Today every slot
-//! is an [`Envelope`]; the LFO is to join it as another [`ModKind`].
+//! part's level and its parameter offsets for the sample. A slot is an
+//! [`Envelope`] or an LFO ([`ModKind`]).
 //!
-//! [`Envelope::tick`] returns the current contour `0.0..=1.0`.
+//! [`Envelope::tick`] returns the current contour `0.0..=1.0`. An LFO
+//! repeats a [`LfoShape`] swinging `-1.0..=1.0` (`0.0..=1.0` aimed at the
+//! level, so it dips from full) at a rate in Hz or a beat division
+//! ([`LfoRate`]). A synced LFO keeps the tempo its note-on carries: its
+//! pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect. An LFO never
+//! ends its part.
 //!
 //! Three shapes:
 //!
@@ -417,6 +422,164 @@ impl ModDest {
 pub enum ModKind {
     /// An AHD, ADSR or DRUM envelope, timed in ms.
     Envelope { shape: ModShape, env: EnvSpec },
+    /// An LFO repeating `shape` at `rate`.
+    Lfo { shape: LfoShape, rate: LfoRate },
+}
+
+/// The contour an LFO repeats. Integer reprs mirror the Lua constants.
+/// Every shape starts its cycle at the note-on and swings `-1..=1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoShape {
+    /// Rises from 0 to 1, falls to -1, rises back to 0.
+    Triangle,
+    /// A sine starting at 0, rising.
+    Sine,
+    /// Rises from -1 to 1, then jumps back.
+    RampUp,
+    /// Falls from 1 to -1, then jumps back.
+    RampDown,
+    /// 1 for the first half of the cycle, -1 for the second.
+    Square,
+}
+
+impl LfoShape {
+    /// Every shape: (Lua name, Lua value, variant).
+    pub const LUA_CONSTS: &'static [(&'static str, i32, LfoShape)] = &[
+        ("LFO_TRIANGLE", 0, LfoShape::Triangle),
+        ("LFO_SINE", 1, LfoShape::Sine),
+        ("LFO_RAMP_UP", 2, LfoShape::RampUp),
+        ("LFO_RAMP_DOWN", 3, LfoShape::RampDown),
+        ("LFO_SQUARE", 4, LfoShape::Square),
+    ];
+
+    /// The variant for a Lua constant's value, or `None` when no shape
+    /// has it.
+    pub fn from_lua_value(v: i32) -> Option<Self> {
+        Self::LUA_CONSTS
+            .iter()
+            .find(|(_, n, _)| *n == v)
+            .map(|(_, _, s)| *s)
+    }
+
+    /// The contour at `phase` (`0..1` through the cycle).
+    fn at(self, phase: f32) -> f32 {
+        match self {
+            LfoShape::Triangle => {
+                if phase < 0.25 {
+                    4.0 * phase
+                } else if phase < 0.75 {
+                    2.0 - 4.0 * phase
+                } else {
+                    4.0 * phase - 4.0
+                }
+            }
+            LfoShape::Sine => (std::f32::consts::TAU * phase).sin(),
+            LfoShape::RampUp => 2.0 * phase - 1.0,
+            LfoShape::RampDown => 1.0 - 2.0 * phase,
+            LfoShape::Square => {
+                if phase < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+        }
+    }
+}
+
+/// How fast an LFO cycles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LfoRate {
+    /// Cycles a second.
+    Hz(f32),
+    /// Beats a cycle lasts, synced to the tempo the note plays at: its
+    /// pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect.
+    Beats(f32),
+}
+
+/// The tempo a synced LFO keeps when its note has no pattern clock (a
+/// sound effect).
+pub const DEFAULT_TEMPO_BPM: f32 = 120.0;
+
+/// The rate an LFO takes when its slot sets none, in Hz.
+pub const DEFAULT_LFO_HZ: f32 = 1.0;
+
+/// The beat divisions a synced LFO's cycle can last, named as note values
+/// in 4/4 (`SYNC_1_4` is a quarter note: one beat; a `T` is a triplet):
+/// (Lua name, Lua value, beats).
+pub const LFO_SYNC_CONSTS: &[(&str, i32, f32)] = &[
+    ("SYNC_4_1", 0, 16.0),
+    ("SYNC_2_1", 1, 8.0),
+    ("SYNC_1_1", 2, 4.0),
+    ("SYNC_1_2", 3, 2.0),
+    ("SYNC_1_4", 4, 1.0),
+    ("SYNC_1_8", 5, 0.5),
+    ("SYNC_1_16", 6, 0.25),
+    ("SYNC_1_32", 7, 0.125),
+    ("SYNC_1_4T", 8, 2.0 / 3.0),
+    ("SYNC_1_8T", 9, 1.0 / 3.0),
+    ("SYNC_1_16T", 10, 1.0 / 6.0),
+];
+
+/// The beats a `synth.SYNC_*` value's cycle lasts, or `None` when no
+/// constant has it.
+pub fn lfo_sync_beats(v: i32) -> Option<f32> {
+    LFO_SYNC_CONSTS
+        .iter()
+        .find(|(_, n, _)| *n == v)
+        .map(|(_, _, beats)| *beats)
+}
+
+/// Fastest LFO rate, in Hz.
+const MAX_LFO_HZ: f32 = 1000.0;
+
+/// A running LFO: its shape and where it is in its cycle.
+#[derive(Debug, Clone, Copy)]
+struct Lfo {
+    shape: LfoShape,
+    /// Through the cycle, `0..1`. `f64`, so a synced LFO stays on the
+    /// beat over a long note.
+    phase: f64,
+    /// How far each sample moves `phase`.
+    step: f64,
+}
+
+impl Lfo {
+    /// Starts an LFO at the top of its cycle; a synced one cycles at
+    /// `tempo_bpm`. A rate that isn't a number stands still.
+    fn new(shape: LfoShape, rate: LfoRate, tempo_bpm: f32) -> Self {
+        let hz = match rate {
+            LfoRate::Hz(hz) => f64::from(hz),
+            LfoRate::Beats(beats) => f64::from(tempo_bpm) / 60.0 / f64::from(beats),
+        };
+        let hz = if hz.is_nan() {
+            0.0
+        } else {
+            hz.clamp(0.0, f64::from(MAX_LFO_HZ))
+        };
+        Self {
+            shape,
+            phase: 0.0,
+            step: hz / f64::from(SAMPLE_RATE),
+        }
+    }
+
+    /// The contour for this sample, `-1..=1`, then advances.
+    fn tick(&mut self) -> f32 {
+        let c = self.shape.at(self.phase as f32);
+        self.phase += self.step;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        }
+        c
+    }
+}
+
+/// What a running modulator slot plays.
+#[derive(Debug, Clone, Copy)]
+enum Contour {
+    Envelope(Envelope),
+    Lfo(Lfo),
 }
 
 /// One resolved modulator slot: a contour aimed at a destination.
@@ -438,6 +601,16 @@ impl ModSpec {
             kind: ModKind::Envelope { shape, env },
             dest,
             amount: amount.clamp(lo, hi),
+        }
+    }
+
+    /// An LFO aimed at `dest`, swinging it by up to `amount` either way,
+    /// clamped to the destination's range (a NaN reads as `0`). Aimed at
+    /// the level, it dips the level from full by up to `amount`.
+    pub fn lfo(shape: LfoShape, rate: LfoRate, dest: ModDest, amount: f32) -> Self {
+        Self {
+            kind: ModKind::Lfo { shape, rate },
+            ..Self::envelope(ModShape::Ahd, EnvSpec::default_ahd(), dest, amount)
         }
     }
 }
@@ -488,7 +661,7 @@ impl ModSlots {
 /// One running modulator slot.
 #[derive(Debug, Clone, Copy)]
 struct Modulator {
-    env: Envelope,
+    contour: Contour,
     /// Whether a gate drop releases it (see the module doc).
     follows_gate: bool,
     dest: ModDest,
@@ -498,7 +671,34 @@ struct Modulator {
 impl Modulator {
     /// Whether this slot running out silences the part for good.
     fn ends_part(&self) -> bool {
-        self.dest == ModDest::Level && self.amount >= 1.0
+        matches!(self.contour, Contour::Envelope(_))
+            && self.dest == ModDest::Level
+            && self.amount >= 1.0
+    }
+
+    /// Whether its contour has run out (an LFO never does).
+    fn is_done(&self) -> bool {
+        match &self.contour {
+            Contour::Envelope(env) => env.is_done(),
+            Contour::Lfo(_) => false,
+        }
+    }
+
+    /// The contour for this sample, then advances: an envelope's `0..=1`
+    /// or an LFO's `-1..=1`, but `0..=1` for an LFO aimed at the level,
+    /// so it dips from full.
+    fn tick(&mut self, gate: bool) -> f32 {
+        match &mut self.contour {
+            Contour::Envelope(env) => env.tick(gate || !self.follows_gate),
+            Contour::Lfo(lfo) => {
+                let c = lfo.tick();
+                if self.dest == ModDest::Level {
+                    0.5 + 0.5 * c
+                } else {
+                    c
+                }
+            }
+        }
     }
 }
 
@@ -545,21 +745,28 @@ impl Modulators {
         }
     }
 
-    /// Starts every slot from the top, as a note-on does.
-    pub fn new(slots: &ModSlots) -> Self {
+    /// Starts every slot from the top, as a note-on does; synced LFOs
+    /// cycle at `tempo_bpm`.
+    pub fn new(slots: &ModSlots, tempo_bpm: f32) -> Self {
         let mut running = [None; MOD_SLOTS];
         for (r, m) in running.iter_mut().zip(slots.0.iter()) {
             *r = m.map(|m| match m.kind {
                 ModKind::Envelope { shape, env } => Modulator {
-                    env: Envelope::new(
+                    contour: Contour::Envelope(Envelope::new(
                         shape,
                         env.attack_ms,
                         env.hold_ms,
                         env.decay_ms,
                         env.sustain,
                         env.release_ms,
-                    ),
+                    )),
                     follows_gate: shape == ModShape::Adsr || m.dest == ModDest::Level,
+                    dest: m.dest,
+                    amount: m.amount,
+                },
+                ModKind::Lfo { shape, rate } => Modulator {
+                    contour: Contour::Lfo(Lfo::new(shape, rate, tempo_bpm)),
+                    follows_gate: false,
                     dest: m.dest,
                     amount: m.amount,
                 },
@@ -579,7 +786,7 @@ impl Modulators {
         let mut level = 1.0;
         let mut offsets = [0.0; ModDest::COUNT];
         for m in self.slots.iter_mut().flatten() {
-            let c = m.env.tick(gate || !m.follows_gate);
+            let c = m.tick(gate);
             if m.dest == ModDest::Level {
                 level *= 1.0 - m.amount + m.amount * c;
             } else {
@@ -607,7 +814,7 @@ impl Modulators {
                 .slots
                 .iter()
                 .flatten()
-                .any(|m| m.ends_part() && m.env.is_done()),
+                .any(|m| m.ends_part() && m.is_done()),
         }
     }
 }
@@ -741,6 +948,53 @@ mod tests {
         let held = run(&mut env, true, ms(1000));
         assert!((held - 1.0).abs() < 1e-3, "holds at full: {held}");
         assert!(!env.is_done());
+    }
+
+    #[test]
+    fn each_lfo_shape_traces_its_contour_through_a_cycle() {
+        // A 1 Hz LFO at the pitch, amount 1: its offset at each eighth of
+        // the cycle, and again a cycle later.
+        let eighths = |shape| {
+            let mut slots = ModSlots::default();
+            slots.push(ModSpec::lfo(shape, LfoRate::Hz(1.0), ModDest::Pitch, 1.0));
+            let mut mods = Modulators::new(&slots, DEFAULT_TEMPO_BPM);
+            let mut out = Vec::new();
+            for i in 0..SAMPLE_RATE * 2 {
+                let v = mods.tick(true).offset(ModDest::Pitch);
+                if i % (SAMPLE_RATE / 8) == 0 {
+                    out.push(v);
+                }
+            }
+            out
+        };
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        for (shape, cycle) in [
+            (
+                LfoShape::Triangle,
+                [0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0, -0.5],
+            ),
+            (LfoShape::Sine, [0.0, s, 1.0, s, 0.0, -s, -1.0, -s]),
+            (
+                LfoShape::RampUp,
+                [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75],
+            ),
+            (
+                LfoShape::RampDown,
+                [1.0, 0.75, 0.5, 0.25, 0.0, -0.25, -0.5, -0.75],
+            ),
+            (
+                LfoShape::Square,
+                [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0],
+            ),
+        ] {
+            let got = eighths(shape);
+            for (i, (g, w)) in got.iter().zip(cycle.iter().cycle()).enumerate() {
+                assert!(
+                    (g - w).abs() < 0.01,
+                    "{shape:?} at eighth {i}: {g}, want {w}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -419,13 +419,12 @@ details, no specs.
   only; the envelope and waveform stay baked from note-on.
 - **Modulator** — one of a voice's four slots (a **part**'s, once parts
   land, ADR 0021), evaluated per sample in the callback: an **envelope**
-  aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
+  or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
   amount. Level modulators scale the gain (multiplicative), the others
   add an offset. A patch's envelope and **slide** are two modulators: the
   envelope aimed at the level, the slide (a ramp that then holds) at the
   pitch. The slide bends a note away from its own pitch; it never moves
-  between notes (that is a **glide**). **LFOs** and the filter and aux
-  destinations join later.
+  between notes (that is a **glide**).
   _Avoid_: mod slot, modulation source.
 - **Envelope shape** — the named contour of a modulator: **AHD**
   (attack–hold–decay, self-terminating one-shot), **ADSR**
@@ -451,8 +450,9 @@ details, no specs.
   the 6-op FM **model** plays. An instrument carries one, as a shipped
   voice's name or as hex digits `nekomata dx7` converts from a `.syx` file.
   _Avoid_: DX7 patch (a **patch** is nekomata's), preset, cartridge.
-- **LFO** (planned, ADR 0021) — a **modulator** that repeats a contour at a
-  rate in Hz or at a beat division locked to the **pattern clock**.
+- **LFO** (ADR 0021) — a **modulator** that repeats a contour at a
+  rate in Hz or at a beat division locked to the **pattern clock**'s
+  tempo; played as a sound effect, with no clock, it keeps 120 bpm.
 - **Instrument file** (planned, ADR 0021) — what a **patch file** becomes:
   one **instrument** under the **project**'s `instruments/` folder, linked
   from **pattern files** the way patch files are today.

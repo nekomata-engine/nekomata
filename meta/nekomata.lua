@@ -689,6 +689,7 @@ synth.NOTCH = 3
 ---@field freq?   number  the note in Hz (default 440)
 ---@field volume? number  `0..1` over every part (default 1)
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
+---@field slide_ms? number  beside `parts`: how long a pattern's step slide glides, in ms (default the first part's `slide_ms`)
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -851,8 +852,11 @@ pattern = {}
 ---and it combines with `slide = true`.
 ---
 ---Every track needs a matching entry in `opts.patches`; a patch is the
----synth voice shape (the same fields as `synth.sfx` opts, including a
----`shape` field: `synth.AHD` / `synth.ADSR` / `synth.DRUM`, default AHD).
+---**instrument** the track plays (the same fields as `synth.sfx` opts,
+---`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
+---`synth.DRUM`, default AHD). Step volume and slide act on the whole
+---instrument: a glide moves every unpinned part and keeps its
+---`transpose` and `detune`, over the instrument's `slide_ms`.
 ---Set `shape = synth.ADSR` to sustain a patch across rest steps so ties
 ---ring out. Sequences always ride the music bus (the pause-menu Music slider).
 ---@param tracks table<string, string|table>  track name -> step string or token array

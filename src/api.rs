@@ -44,6 +44,21 @@ pub fn fallible(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
     helper.call(raw)
 }
 
+/// Lua source of the builder for `synth`'s `__index`: reading a retired
+/// waveform constant (a name in `retired`) raises at the game's line with
+/// the migration `hint`; any other missing key reads as nil.
+const RETIRED_WAVEFORM_INDEX_LUA: &str = r##"
+local error = error
+return function(retired, hint)
+  return function(_, key)
+    if retired[key] then
+      error("synth." .. key .. " is gone: waveforms became models (ADR 0021); " .. hint, 2)
+    end
+    return nil
+  end
+end
+"##;
+
 /// Lua source of the builder for `gfx.camera`'s pairing check: both of
 /// `x, y` or neither. `wrap` checks the types first and tail-calls this
 /// wrapper, so level 2 is the game's calling line.
@@ -437,23 +452,18 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     }
     // A waveform constant from before instruments (ADR 0021) is an error
     // that says how to migrate, rather than a nil that plays nothing.
+    // The metamethod is Lua code so the error is raised by Lua's `error`,
+    // never a Rust `Err` out of a raw callback (#103).
+    let names = lua.create_table()?;
+    for (name, _) in crate::audio_engine::RETIRED_WAVEFORMS {
+        names.set(name, true)?;
+    }
+    let builder: LuaFunction = lua
+        .load(RETIRED_WAVEFORM_INDEX_LUA)
+        .set_name("=nekomata/synth.lua")
+        .eval()?;
+    let index: LuaFunction = builder.call((names, crate::audio_engine::MIGRATE_HINT))?;
     let retired = lua.create_table()?;
-    let index = lua.create_function(|_, (_, key): (LuaTable, LuaValue)| {
-        let name = match &key {
-            LuaValue::String(s) => s.to_string_lossy(),
-            _ => return Ok(LuaValue::Nil),
-        };
-        if crate::audio_engine::RETIRED_WAVEFORMS
-            .iter()
-            .any(|(n, _)| *n == name)
-        {
-            return Err(LuaError::runtime(format!(
-                "synth.{name} is gone: waveforms became models (ADR 0021); {}",
-                crate::audio_engine::MIGRATE_HINT
-            )));
-        }
-        Ok(LuaValue::Nil)
-    })?;
     retired.set("__index", index)?;
     synth.set_metatable(Some(retired))?;
     lua.globals().set("synth", synth)?;
@@ -2806,6 +2816,37 @@ mod tests {
             ModShape::LUA_CONSTS.len(),
             "extra shapes in meta/nekomata.lua not in ModShape::LUA_CONSTS"
         );
+    }
+
+    /// A retired waveform constant raises from Lua (never a Rust `Err`
+    /// out of a raw callback, #103) at the game's line, naming the
+    /// migration; an unknown key still reads as nil.
+    #[test]
+    fn retired_waveform_constant_raises_from_lua_at_the_calling_line() {
+        let lua = Lua::new();
+        setup_api(&lua, false, LuaVm::Lua55).unwrap();
+        let index: LuaFunction = lua
+            .load("return getmetatable(synth).__index")
+            .eval()
+            .unwrap();
+        assert_eq!(
+            index.info().what,
+            "Lua",
+            "the __index metamethod must be Lua code"
+        );
+        let err = lua
+            .load("local _ = 0\nlocal w = synth.SAW")
+            .set_name("=main.lua")
+            .exec()
+            .expect_err("synth.SAW must raise")
+            .to_string();
+        assert!(err.contains("main.lua:2: synth.SAW is gone"), "{err}");
+        assert!(err.contains("nekomata migrate"), "{err}");
+        let unknown: bool = lua
+            .load("return synth.NOT_A_THING == nil")
+            .eval()
+            .unwrap();
+        assert!(unknown);
     }
 
     /// `gfx.camera` takes two numbers or none. One argument or a

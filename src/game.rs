@@ -109,6 +109,9 @@ pub(crate) struct Game {
     /// never fail the build.
     last_error: Option<String>,
     vfs: Rc<dyn VirtualFs>,
+    /// Whether the game was built in **dev mode**; a reset builds the
+    /// fresh game the same way.
+    dev: bool,
 }
 
 /// What the frame loop borrows from a [`Game`] to run `_update` /
@@ -230,6 +233,7 @@ impl Game {
             link,
             last_error,
             vfs: vfs.clone(),
+            dev,
         })
     }
 
@@ -272,14 +276,95 @@ impl Game {
             link: &self.link,
         }
     }
+}
 
-    /// Takes the Lua state, callbacks and last error of `fresh`, a game
-    /// built against this game's link on **reset**, keeping the settings
-    /// this game started with.
-    pub(crate) fn adopt_reset(&mut self, fresh: Game) {
+/// **Reset** and pause-menu **menu items**.
+impl Game {
+    /// **Reset**: stops every sounding **voice** and playing **pattern**
+    /// (no voice id survives to stop them later), clears **menu items**,
+    /// running **effects** and **debug overlay** rows, then builds a fresh
+    /// Lua state against the same engine link, so no global, loaded module
+    /// or upvalue from the previous run survives, and runs `_init` again.
+    /// Everything behind the link (input, save id, audio, shader) carries
+    /// over, and so do the settings the game started with: the window and
+    /// render target were sized from them.
+    ///
+    /// Returns whether the reset ran. One that fails to build keeps the
+    /// old Lua state and callbacks running and records the failure as the
+    /// last error. The pause menu is the caller's to close.
+    pub(crate) fn reset(&mut self) -> bool {
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+        crate::pattern_registry::stop_all();
+        self.link.effects.borrow_mut().reset();
+        self.link.debug.borrow_mut().clear();
+        crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
+        let link = self.link.clone();
+        let fresh = match Game::build(&self.vfs, self.dev, self.config.lua_vm, move |_| Ok(link)) {
+            Ok(fresh) => fresh,
+            Err(e) => {
+                // A build that failed after `_config` may have registered
+                // menu items whose callbacks live in the discarded state.
+                self.link.menu_items.borrow_mut().clear();
+                let msg = format!("reset: {e}");
+                crate::msg::err!("{msg}");
+                self.last_error = Some(msg);
+                return false;
+            }
+        };
+        warn_config_changes(&self.config, &fresh.config);
         self.lua = fresh.lua;
         self.callbacks = fresh.callbacks;
         self.last_error = fresh.last_error;
+        if self.last_error.is_none() {
+            crate::msg::info!("reset");
+        }
+        true
+    }
+
+    /// Calls the callback of the **menu item** at `idx`, the way picking
+    /// its pause-menu row does. Returns whether the pause menu stays open:
+    /// the callback returned `true`. A callback error becomes the last
+    /// error (and closes the menu) rather than crashing the session; an
+    /// unknown index or lookup failure is logged and leaves the menu open.
+    pub(crate) fn fire_menu_item(&mut self, idx: usize) -> bool {
+        let callback = {
+            let items = self.link.menu_items.borrow();
+            let Some(item) = items.get(idx) else {
+                crate::msg::warn!("menu_item: index {idx} out of range, ignoring");
+                return true;
+            };
+            // The items borrow can't be held across the call: the callback
+            // may call `neko.clear_menu_items` or register an item, both of
+            // which borrow the store mutably.
+            match self.lua.registry_value::<LuaFunction>(&item.callback) {
+                Ok(f) => f,
+                Err(e) => {
+                    crate::msg::err!("menu_item callback lookup: {e}");
+                    return true;
+                }
+            }
+        };
+        match callback.call::<LuaValue>(()) {
+            Ok(LuaValue::Boolean(true)) => true,
+            Ok(_) => false,
+            Err(e) => {
+                let msg = format!("menu_item callback: {e}");
+                crate::msg::err!("{msg}");
+                self.last_error = Some(msg);
+                false
+            }
+        }
+    }
+}
+
+/// Warns when a reset read `_config` settings that differ from the ones
+/// the game started with: they apply on restart.
+fn warn_config_changes(started: &Config, fresh: &Config) {
+    if started.resolution.w != fresh.resolution.w
+        || started.resolution.h != fresh.resolution.h
+        || started.sprite_size != fresh.sprite_size
+    {
+        crate::msg::warn!("reset: game size changes in _config apply on restart");
     }
 }
 
@@ -742,5 +827,139 @@ mod tests {
             .unwrap();
         writer.finish().unwrap();
         out
+    }
+
+    /// **Reset** and pause-menu **menu items**, driven through the Game.
+    mod reset_and_menu_items {
+        use super::*;
+        use crate::audio_engine::{ENGINE_TEST_LOCK, Event, engine};
+        use crate::pattern::PatternHandle;
+
+        /// Starts a held synth voice and a looping pattern, the way a game
+        /// would mid-run. Returns the pattern's id.
+        const START_SOUNDS: &str = r#"
+            synth.sfx({ shape = synth.ADSR, sustain = 0.8 })
+            local song = pattern.compile(
+              { lead = { "C4", "E4", "G4", "C5" } },
+              { bpm = 120, loop = true, patches = { lead = {} } }
+            )
+            pattern.play(song)
+            return song
+        "#;
+
+        #[test]
+        fn a_reset_stops_every_voice_and_pattern() {
+            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            engine().post(Event::StopAll);
+            let _ = crate::pattern_registry::stop_all();
+            let _ = engine().active_owners();
+
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = build(&vfs);
+            let song: u64 = game.lua().load(START_SOUNDS).eval().unwrap();
+            let _ = engine().active_owners();
+            assert!(!engine().held_voices().is_empty(), "a voice is sounding");
+            assert!(
+                crate::pattern_registry::compiled(PatternHandle::new(song)).is_some(),
+                "the pattern is playing"
+            );
+
+            assert!(game.reset());
+
+            let _ = engine().active_owners();
+            assert_eq!(engine().held_voices(), vec![], "voices survive a reset");
+            assert!(
+                crate::pattern_registry::compiled(PatternHandle::new(song)).is_none(),
+                "patterns survive a reset"
+            );
+        }
+
+        /// A reset whose fresh build fails (here, the saved script now
+        /// clobbers the `input` table the engine registers into) leaves the
+        /// running game as it was and says why.
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_that_fails_to_build_keeps_the_old_game_running() {
+            // A reset stops the global synth and pattern registry.
+            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let dir = tempfile::TempDir::new().unwrap();
+            let main = dir.path().join("main.lua");
+            std::fs::write(
+                &main,
+                "function _init() Score = 5 end\nfunction _update() Score = Score + 1 end",
+            )
+            .unwrap();
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(&main));
+            let mut game = build(&vfs);
+            game.lua().load("Score = 7").exec().unwrap();
+
+            std::fs::write(&main, "input = nil").unwrap();
+            assert!(!game.reset(), "the reset reports it didn't run");
+
+            let err = game.last_error().expect("the failure is the last error");
+            assert!(err.starts_with("reset: "), "{err}");
+            let score: i32 = game.lua().load("return Score").eval().unwrap();
+            assert_eq!(score, 7, "the old Lua state keeps running");
+            let update = game
+                .running()
+                .callbacks
+                .update
+                .clone()
+                .expect("_update bound");
+            update.call::<()>(()).unwrap();
+            let score: i32 = game.lua().load("return Score").eval().unwrap();
+            assert_eq!(score, 8, "the old _update stays bound");
+        }
+
+        #[test]
+        fn a_reset_reruns_init_in_a_fresh_lua_state() {
+            // A reset stops the global synth and pattern registry.
+            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let vfs = project(&[("main.lua", "function _init() Inits = (Inits or 0) + 1 end")]);
+            let mut game = build(&vfs);
+            game.lua().load("Leftover = true").exec().unwrap();
+
+            assert!(game.reset());
+
+            assert_eq!(game.last_error(), None);
+            let (leftover, inits): (LuaValue, i32) =
+                game.lua().load("return Leftover, Inits").eval().unwrap();
+            assert!(leftover.is_nil(), "globals from the old run survive");
+            assert_eq!(inits, 1);
+        }
+
+        const MENU: &str = r#"
+            function _init()
+              neko.menu_item("Stay", function() Picked = "stay"; return true end)
+              neko.menu_item("Close", function() Picked = "close" end)
+              neko.menu_item("Broken", function() error("menu boom") end)
+            end
+        "#;
+
+        #[test]
+        fn a_menu_callback_returning_true_keeps_the_menu_open() {
+            let mut game = build(&project(&[("main.lua", MENU)]));
+            assert!(game.fire_menu_item(0), "returning true keeps it open");
+            let picked: String = game.lua().load("return Picked").eval().unwrap();
+            assert_eq!(picked, "stay");
+
+            assert!(!game.fire_menu_item(1), "returning nothing closes it");
+            let picked: String = game.lua().load("return Picked").eval().unwrap();
+            assert_eq!(picked, "close");
+            assert_eq!(game.last_error(), None);
+        }
+
+        #[test]
+        fn a_menu_callback_error_becomes_the_last_error_and_closes_the_menu() {
+            let mut game = build(&project(&[("main.lua", MENU)]));
+            assert!(!game.fire_menu_item(2), "a broken callback closes the menu");
+            let err = game.last_error().expect("the callback error is recorded");
+            assert!(err.starts_with("menu_item callback: "), "{err}");
+            assert!(err.contains("menu boom"), "{err}");
+        }
     }
 }

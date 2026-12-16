@@ -24,7 +24,6 @@ use crate::effect::Effects;
 use crate::game::{Callbacks, EngineLink, GC_PAUSE, GC_STEPMUL, GC_STEPSIZE, Game, Running};
 use crate::images::{ImageIndex, ImageTextures};
 use crate::input;
-use crate::lua_vm::LuaVm;
 use crate::palette::color;
 use crate::pause::{PauseAction, PauseMenu};
 use crate::render::{draw_error_overlay, draw_render_target, game_view_transform};
@@ -329,29 +328,6 @@ pub(crate) fn load_palette_from_vfs(vfs: &dyn VirtualFs) {
             crate::msg::warn!("palette.png: {e}; using default Pico-8 palette");
         }
     }
-}
-
-/// **Reset**: throws away the game's Lua state and builds a fresh one
-/// through [`Game::build`] against the same engine `link`, so no global,
-/// loaded module or upvalue from the previous run survives. Menu items
-/// registered on `old`, running effects and **debug overlay** rows are
-/// cleared first, so the new `_init` starts from a clean slate (and can
-/// start its own effects), and the pause menu is closed so the fresh run
-/// isn't paused behind it.
-/// Everything behind `link` (input, save id, audio, shader) carries over.
-fn reset_game_lua(
-    pause: &mut PauseMenu,
-    old: &Lua,
-    vfs: &Rc<dyn VirtualFs>,
-    dev: bool,
-    lua_vm: LuaVm,
-    link: EngineLink,
-) -> crate::Result<Game> {
-    pause.close();
-    link.effects.borrow_mut().reset();
-    link.debug.borrow_mut().clear();
-    crate::menu_items::drain_into_lua(&link.menu_items, old);
-    Game::build(vfs, dev, lua_vm, move |_| Ok(link))
 }
 
 /// What the **live reload** script step did.
@@ -1461,84 +1437,20 @@ impl Session {
         }
     }
 
-    /// **Reset**: rebuilds the game's Lua state from scratch
-    /// (`reset_game_lua`) and runs `_init` again. Used by the F5 /
-    /// Ctrl+R / Cmd+R hotkey and the pause-menu Reset Game item. Engine
-    /// state (window, render target, settings, input maps, save data,
-    /// loaded assets) survives; the session keeps its config, since the
-    /// window and render target were sized from it.
+    /// **Reset** ([`Game::reset`]), from the F5 / Ctrl+R / Cmd+R hotkey
+    /// and the pause menu's Reset Game. Engine state (window, render
+    /// target, settings, input maps, save data, loaded assets) survives.
+    /// The pause menu closes so the fresh run isn't paused behind it; the
+    /// frame loop resumes audio on the close.
     fn reset_game(&mut self) {
-        // Release held synth voices so a sustained tone doesn't survive the wipe.
-        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
-        crate::pattern_registry::stop_all();
-        let fresh = match reset_game_lua(
-            &mut self.pause,
-            self.game.lua(),
-            &self.vfs,
-            self.dev,
-            self.game.config().lua_vm,
-            self.game.link().clone(),
-        ) {
-            Ok(fresh) => fresh,
-            Err(e) => {
-                let msg = format!("reset: {e}");
-                crate::msg::err!("{msg}");
-                *self.game.running().last_error = Some(msg);
-                return;
-            }
-        };
-        let (old, new) = (self.game.config(), fresh.config());
-        if old.resolution.w != new.resolution.w
-            || old.resolution.h != new.resolution.h
-            || old.sprite_size != new.sprite_size
-        {
-            crate::msg::warn!("reset: game size changes in _config apply on restart");
-        }
-        self.game.adopt_reset(fresh);
-        if self.game.last_error().is_none() {
-            crate::msg::info!("reset");
-        }
+        self.game.reset();
+        self.pause.close();
     }
 
-    /// Invokes a Lua-registered pause menu callback by index, then
-    /// closes the menu unless the callback returned Lua `true`.
-    /// Lookup failures and callback errors are logged via the same
-    /// pattern as `_update` / `_draw` errors so a broken callback
-    /// doesn't crash the engine.
+    /// Fires the pause-menu **menu item** at `idx` ([`Game::fire_menu_item`]),
+    /// then closes the menu unless the callback asked it to stay open.
     fn fire_menu_item(&mut self, idx: usize) {
-        let key = {
-            let items = self.game.link().menu_items.borrow();
-            let Some(item) = items.get(idx) else {
-                crate::msg::warn!("menu_item: index {idx} out of range, ignoring");
-                return;
-            };
-            // We can't hold the items borrow across the Lua call
-            // because the callback might call `neko.clear_menu_items`
-            // or register a fresh item, both of which need a mutable
-            // borrow. Clone the key out, drop the borrow, then call.
-            match self
-                .game
-                .lua()
-                .registry_value::<LuaFunction>(&item.callback)
-            {
-                Ok(f) => f,
-                Err(e) => {
-                    crate::msg::err!("menu_item callback lookup: {e}");
-                    return;
-                }
-            }
-        };
-        let stay_open = match key.call::<LuaValue>(()) {
-            Ok(LuaValue::Boolean(true)) => true,
-            Ok(_) => false,
-            Err(e) => {
-                let msg = format!("menu_item callback: {e}");
-                crate::msg::err!("{msg}");
-                *self.game.running().last_error = Some(msg);
-                false
-            }
-        };
-        if !stay_open {
+        if !self.game.fire_menu_item(idx) {
             self.pause.close();
         }
     }
@@ -2921,6 +2833,7 @@ fn run_emscripten(session: Box<Session>) {
 mod tests {
     use super::*;
     use crate::api::engine::{register_input_api, register_quit_api};
+    use crate::lua_vm::LuaVm;
 
     /// `initial_window_scale` is native-only, like its caller.
     #[cfg(desktop)]
@@ -3580,6 +3493,10 @@ mod tests {
 
     #[test]
     fn image_functions_are_present_before_init_and_after_reset() {
+        // A reset stops the global synth and pattern registry.
+        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let vfs = project_with(
             &[(
                 "main.lua",
@@ -3613,17 +3530,9 @@ mod tests {
             let w: i32 = game.lua().load("return HeroW").eval().unwrap();
             assert_eq!(w, 24, "{when}");
         };
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         check(&game, "first build");
-        let game = reset_game_lua(
-            &mut PauseMenu::new(),
-            game.lua(),
-            &vfs,
-            false,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
+        assert!(game.reset(), "the reset ran");
         check(&game, "after reset");
     }
 
@@ -4401,6 +4310,10 @@ mod tests {
 
     #[test]
     fn reset_clears_debug_rows_and_keeps_neko_debug() {
+        // A reset stops the global synth and pattern registry.
+        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let vfs = project(&[(
             "main.lua",
             r#"
@@ -4411,18 +4324,10 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         game.lua().load(r#"neko.debug.set("x", 1)"#).exec().unwrap();
 
-        let game = reset_game_lua(
-            &mut PauseMenu::new(),
-            game.lua(),
-            &vfs,
-            true,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
+        assert!(game.reset(), "the reset ran");
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let (at_load, leftover): (bool, LuaValue) =
             game.lua().load("return HasDebug, Leftover").eval().unwrap();
@@ -4477,22 +4382,18 @@ mod tests {
 
     #[test]
     fn reset_rebuilds_script_state_from_scratch() {
+        // A reset stops the global synth and pattern registry.
+        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let vfs = stateful_project();
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         game.lua()
             .load(r#"Leftover = true; package.loaded["stale"] = {}"#)
             .exec()
             .unwrap();
 
-        let game = reset_game_lua(
-            &mut PauseMenu::new(),
-            game.lua(),
-            &vfs,
-            false,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
+        assert!(game.reset(), "the reset ran");
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let (leftover, stale, loads, inits, hp): (LuaValue, LuaValue, i32, i32, i32) = game
             .lua()
@@ -4505,58 +4406,24 @@ mod tests {
         assert_eq!(hp, 3, "required modules load again");
     }
 
-    /// F5 / Ctrl+R and the pause menu's Reset Game both reset through
-    /// `reset_game_lua`, so the open menu must come down with it.
-    #[test]
-    fn reset_closes_the_pause_menu() {
-        let vfs = stateful_project();
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
-        let mut pause = PauseMenu::new();
-        pause.open = true;
-
-        reset_game_lua(
-            &mut pause,
-            game.lua(),
-            &vfs,
-            false,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
-        assert!(!pause.open, "reset leaves the pause menu open");
-    }
-
     #[test]
     fn reset_clears_menu_items_and_effects() {
+        // A reset stops the global synth and pattern registry.
+        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let vfs = stateful_project();
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         game.lua().load("effect.hitstop(10)").exec().unwrap();
         assert!(game.link().effects.borrow().frozen());
 
-        let game = reset_game_lua(
-            &mut PauseMenu::new(),
-            game.lua(),
-            &vfs,
-            false,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
+        assert!(game.reset(), "the reset ran");
         assert!(!game.link().effects.borrow().frozen(), "effects cleared");
         assert_eq!(
             crate::menu_items::snapshot_labels(&game.link().menu_items),
             vec!["Title"],
             "only the new _init's menu item is registered"
         );
-    }
-
-    /// Calls the callback registered for the pause-menu row at `idx`,
-    /// the way picking the row does.
-    fn choose_menu_item(game: &Game, idx: usize) {
-        let items = game.link().menu_items.borrow();
-        let f: LuaFunction = game.lua().registry_value(&items[idx].callback).unwrap();
-        drop(items);
-        f.call::<()>(()).unwrap();
     }
 
     #[test]
@@ -4570,13 +4437,13 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         assert_eq!(
             crate::menu_items::snapshot_labels(&game.link().menu_items),
             vec!["Mute"]
         );
-        choose_menu_item(&game, 0);
+        assert!(!game.fire_menu_item(0));
         let picked: String = game.lua().load("return Picked").eval().unwrap();
         assert_eq!(picked, "new");
     }
@@ -4628,6 +4495,10 @@ mod tests {
 
     #[test]
     fn reset_registers_every_api_again() {
+        // A reset stops the global synth and pattern registry.
+        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let vfs = project(&[(
             "main.lua",
             r#"
@@ -4643,16 +4514,8 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
-        let game = reset_game_lua(
-            &mut PauseMenu::new(),
-            game.lua(),
-            &vfs,
-            false,
-            game.config().lua_vm,
-            game.link().clone(),
-        )
-        .unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        assert!(game.reset(), "the reset ran");
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let apis: Vec<String> = game.lua().load("return Apis").eval().unwrap();
         assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
@@ -5209,7 +5072,7 @@ mod tests {
                 crate::menu_items::snapshot_labels(&dev.game.link().menu_items),
                 vec!["Mute"]
             );
-            choose_menu_item(&dev.game, 0);
+            assert!(!dev.game.fire_menu_item(0));
             assert_eq!(dev.eval::<String>("return Picked"), "new");
         }
 
@@ -5294,21 +5157,18 @@ mod tests {
 
         #[test]
         fn a_reset_after_reloads_rebuilds_modules_from_scratch() {
+            // A reset stops the global synth and pattern registry.
+            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut dev = Dev::start(&[("main.lua", ENEMY_MAIN), ("enemy.lua", ENEMY)]);
             for n in 2..4 {
                 dev.save("enemy.lua", &enemy_with_speed(n));
                 assert_eq!(dev.reload(), ScriptReload::Reloaded);
             }
-            let game = reset_game_lua(
-                &mut PauseMenu::new(),
-                dev.game.lua(),
-                &dev.vfs,
-                true,
-                dev.game.config().lua_vm,
-                dev.game.link().clone(),
-            )
-            .unwrap();
+            assert!(dev.game.reset(), "the reset ran");
 
+            let game = &dev.game;
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
             let speed: i32 = game.lua().load("return State.e:speed()").eval().unwrap();
             assert_eq!(speed, 3);

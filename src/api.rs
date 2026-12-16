@@ -2842,10 +2842,7 @@ mod tests {
             .to_string();
         assert!(err.contains("main.lua:2: synth.SAW is gone"), "{err}");
         assert!(err.contains("nekomata migrate"), "{err}");
-        let unknown: bool = lua
-            .load("return synth.NOT_A_THING == nil")
-            .eval()
-            .unwrap();
+        let unknown: bool = lua.load("return synth.NOT_A_THING == nil").eval().unwrap();
         assert!(unknown);
     }
 

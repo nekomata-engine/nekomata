@@ -1360,7 +1360,8 @@ right slider controls it. All `opts` fields are optional:
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
   one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
   own decay, or a part behind the low-pass gate, given no envelope, plays at
-  full level instead (see [Models](#models) and [Tone](#tone)).
+  full level instead and releases its note on its own after a second (see
+  [Models](#models) and [Tone](#tone)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1514,7 +1515,10 @@ An `ADSR` modulator holds its sustain while the note is held and releases on
 `synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
 modulator aimed elsewhere runs its course whatever the note does: a pitch drop
 finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
-runs out; a part with none plays until `synth.stop`, then fades out over 5 ms.
+runs out. A part whose level never runs out is a held note, like an `ADSR`
+one: a `LEVEL` envelope at an amount below `1` (its level settles at `1 -
+amount`), a level LFO, or no level modulator at all. It plays until
+`synth.stop` (or its pattern's note-off), then fades out over 5 ms.
 An attack of a few ms starts a sound without a click.
 
 An entry with an `lfo` field is an **LFO** instead of an envelope: it repeats
@@ -1713,9 +1717,15 @@ Struck models: each note-on strikes them and they fade out by themselves, like
 the instruments they imitate. Give one no envelope (no `shape`, envelope times
 or `mods`) and it plays at full level, so what you hear is its own decay: a
 `synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
-away, and `synth.stop` fades it out over a second. `synth.SIX_OP` works the
-same way, and the [low-pass gate](#tone) leaves all of them alone. An envelope
-you do give still applies, so a short `decay` cuts the tail off on purpose.
+away, and `synth.stop` fades it out over a second. The model holds its note
+for a second, then releases it as a note-off would (or sooner, on
+`synth.stop`): a struck model doesn't notice, but a sustaining `synth.SIX_OP`
+voice goes into its release, so `synth.sfx({ model = synth.SIX_OP, dx7 =
+"brass" })` ends by itself. To hold such a part longer, give it an `ADSR`. A
+part that never gets loud enough to hear (at `amp = 0`, say) ends after that
+second too. `synth.SIX_OP` works the same way, and the [low-pass gate](#tone)
+leaves all of them alone. An envelope you do give still applies, so a short
+`decay` cuts the tail off on purpose.
 
 - `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
   buzzing, sitar-like bridge below `0.25`, a plain string around it, then

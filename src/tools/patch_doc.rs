@@ -480,6 +480,11 @@ pub(crate) struct PartDoc {
     pub slide_ms: f32,
     /// Modulators set as a list, in place of the flat envelope and slide.
     pub mods: Option<ModSlots>,
+    /// The file gave this part no envelope: while its model shapes its own
+    /// level (or a low-pass gate does), the flat envelope fields hold the
+    /// default it plays and aren't saved, so the part keeps its self-shaped
+    /// gate (it releases on its own). Setting an envelope field clears it.
+    pub default_envelope: bool,
 }
 
 impl Default for PatchDoc {
@@ -587,6 +592,12 @@ impl PatchDoc {
             set_mod_value(m, field, v);
         }
         let p = self.part_mut(at.part);
+        if matches!(
+            field,
+            Field::Attack | Field::Hold | Field::Decay | Field::Sustain | Field::Release
+        ) {
+            p.default_envelope = false;
+        }
         if field == Field::Pin {
             p.pin = Some(v);
             return;
@@ -936,7 +947,24 @@ impl PartDoc {
             slide: o.slide_semitones.unwrap_or(0.0),
             slide_ms: r.slide_ms,
             mods: o.mods,
+            default_envelope: o.self_shaped(),
         }
+    }
+
+    /// Whether the part plays the self-shaped default envelope as saved:
+    /// the file gave it none and something other than an envelope shapes
+    /// its level.
+    fn plays_default_envelope(&self) -> bool {
+        let shapes_own =
+            self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some());
+        self.default_envelope && self.mods.is_none() && (shapes_own || self.low_pass_gate)
+    }
+
+    /// Sets the flat envelope's shape: the part now has an envelope of its
+    /// own.
+    pub(crate) fn set_shape(&mut self, shape: ModShape) {
+        self.shape = shape;
+        self.default_envelope = false;
     }
 
     /// The fields naming what the part plays.
@@ -999,7 +1027,9 @@ impl PartDoc {
                     sustain: self.sustain,
                     release_ms: self.release,
                 };
-                fields.extend(envelope_fields(self.shape, env));
+                if !self.plays_default_envelope() {
+                    fields.extend(envelope_fields(self.shape, env));
+                }
                 if self.slide != 0.0 {
                     fields.push(("slide", Value::Num(self.slide)));
                 }
@@ -1018,7 +1048,7 @@ impl PartDoc {
 
     /// The `slide_ms` the reader takes when the saved part leaves it out.
     fn default_slide_ms(&self) -> f32 {
-        if self.mods.is_some() {
+        if self.mods.is_some() || self.plays_default_envelope() {
             EnvSpec::default_ahd().decay_ms
         } else {
             self.decay
@@ -1871,7 +1901,7 @@ fn change(doc: &mut Document, edit: Command) {
             let part = p.part_mut(at.part);
             part.pin = on.then(|| part.pin.unwrap_or(freq));
         }
-        Command::SetShape(shape) => p.part_mut(at.part).shape = shape,
+        Command::SetShape(shape) => p.part_mut(at.part).set_shape(shape),
         Command::UseMods(on) => {
             let part = p.part_mut(at.part);
             part.mods = on.then(|| part.mods.unwrap_or_else(|| part.flat_mods()));
@@ -2041,7 +2071,7 @@ fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let shapes = ModShape::LUA_CONSTS;
     let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
     if !locks.contains(&Lock::Shape) {
-        p.part_mut(at.part).shape = shape;
+        p.part_mut(at.part).set_shape(shape);
     }
     // Drawn last: a small seed's first draws are small.
     let models = Model::ALL;
@@ -2205,6 +2235,18 @@ return {
         PatchOpts::from_lua_table(&opts)
             .unwrap()
             .resolve(1, Bus::Sfx)
+    }
+
+    #[test]
+    fn a_self_shaped_part_keeps_its_default_envelope_until_one_is_set() {
+        let mut doc = load("return { model = synth.SIX_OP, dx7 = 'brass' }").unwrap();
+        assert!(!save(&doc).contains("shape ="), "{}", save(&doc));
+        assert!(played(&save(&doc)).parts[0].unwrap().gate_ms.is_some());
+        doc.set_at(At::default(), Field::Release, 300.0);
+        let saved = save(&doc);
+        assert!(saved.contains("shape = synth.ADSR"), "{saved}");
+        assert!(saved.contains("release = 300"), "{saved}");
+        assert_eq!(played(&saved).parts[0].unwrap().gate_ms, None);
     }
 
     #[test]

@@ -78,6 +78,12 @@ const SILENCE_LEVEL: f32 = 1e-4;
 const SILENCE_MS: f32 = 100.0;
 const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
+/// How long a self-shaped part with no envelope of its own (a drum, a
+/// string, a DX7 voice, a gated part) holds its model's gate before
+/// releasing it: an instrument plays as a sound effect that ends without
+/// a `synth.stop`. To hold longer, give the part an ADSR.
+pub const SELF_SHAPED_GATE_MS: f32 = 1000.0;
+
 /// Most parts an instrument holds (ADR 0021).
 pub const MAX_PARTS: usize = 2;
 
@@ -342,6 +348,7 @@ impl PartOpts {
             detune_cents: finite_or_zero(self.detune),
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
             delay_ms: finite_or_zero(self.delay_ms).max(0.0),
+            gate_ms: self.self_shaped().then_some(SELF_SHAPED_GATE_MS),
         }
     }
 
@@ -390,7 +397,7 @@ impl PartOpts {
     /// Whether something other than an envelope shapes the part's level (a
     /// model that shapes its own decay, or the low-pass gate) and it sets
     /// no envelope of its own, so it takes [`EnvSpec::self_shaped`].
-    fn self_shaped(&self) -> bool {
+    pub(crate) fn self_shaped(&self) -> bool {
         let sets_envelope = self.mods.is_some()
             || [
                 self.attack_ms,
@@ -659,6 +666,11 @@ pub struct Part {
     pub pin_hz: Option<f32>,
     /// How long after the note-on the part starts, in ms.
     pub delay_ms: f32,
+    /// How long the model's gate stays open once the part starts, in ms,
+    /// unless note-off closes it first; `None` follows the note. A
+    /// self-shaped part with no envelope takes [`SELF_SHAPED_GATE_MS`], so
+    /// a sustaining model releases and the part ends once silent.
+    pub gate_ms: Option<f32>,
 }
 
 /// An event from the game thread to the audio thread.
@@ -793,6 +805,9 @@ struct PartVoice {
     sounded: bool,
     /// Consecutive samples the part has been below [`SILENCE_LEVEL`].
     silent_samples: u32,
+    /// Samples left before the part's own gate closes ([`Part::gate_ms`]);
+    /// `None` follows the note.
+    gate_left: Option<u32>,
 }
 
 impl PartVoice {
@@ -809,6 +824,7 @@ impl PartVoice {
             ends_on_silence: false,
             sounded: false,
             silent_samples: 0,
+            gate_left: None,
         }
     }
 
@@ -827,6 +843,9 @@ impl PartVoice {
             ends_on_silence: p.model.shapes_own_decay() || p.tone.low_pass_gate.is_some(),
             sounded: false,
             silent_samples: 0,
+            gate_left: p
+                .gate_ms
+                .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
         }
     }
 
@@ -851,6 +870,11 @@ impl PartVoice {
         }
         let mods = self.mods.tick(gate);
         let g = mods.level;
+        // The model hears the note's gate, closed early once its own runs out.
+        let model_gate = gate && self.gate_left != Some(0);
+        if let Some(left) = &mut self.gate_left {
+            *left = left.saturating_sub(1);
+        }
         let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
         semis += mods.offset(ModDest::Pitch);
         let raw = match (self.model, renderer) {
@@ -861,7 +885,7 @@ impl PartVoice {
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
                 let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
-                let (out, aux) = renderer.next_sample(gate, || Controls {
+                let (out, aux) = renderer.next_sample(model_gate, || Controls {
                     note: hz_to_note(base_hz) + semis,
                     harmonics: moved(m.harmonics, ModDest::Harmonics),
                     timbre: moved(m.timbre, ModDest::Timbre),
@@ -878,14 +902,15 @@ impl PartVoice {
             }
             _ => 0.0,
         };
-        if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, gate)) {
+        if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, model_gate)) {
             self.active = false;
         }
         raw * g
     }
 
     /// Tracks the part's sound `raw`, before its level: true once it has
-    /// sounded (or the note was released) and then stayed below [`SILENCE_LEVEL`] for
+    /// sounded (or its model's gate has closed, so a part that never
+    /// sounds still ends) and then stayed below [`SILENCE_LEVEL`] for
     /// [`SILENCE_MS`].
     fn fell_silent(&mut self, raw: f32, gate: bool) -> bool {
         let level = raw.abs();
@@ -1736,6 +1761,7 @@ mod tests {
             detune_cents: 0.0,
             pin_hz: None,
             delay_ms: 0.0,
+            gate_ms: None,
         }
     }
 
@@ -3959,6 +3985,65 @@ mod tests {
         e.post(Event::NoteOff { id: 1 });
         render_ms(&e, 1100);
         assert!(e.active_owners().is_empty(), "released by note-off");
+    }
+
+    #[test]
+    fn a_sustaining_six_op_voice_without_an_envelope_releases_after_a_second_and_ends() {
+        let fields = format!("model = {}, freq = 220, dx7 = 'brass'", Model::SixOp as i32);
+        let e = fresh();
+        // A fire-and-forget sfx: nobody stops it.
+        e.post(Event::NoteOn(lua_patch(1, &fields)));
+        render_ms(&e, 800);
+        let held = peak(&render_ms(&e, 100));
+        assert!(held > 0.05, "sustains through the default hold: {held}");
+        render_ms(&e, 6000);
+        assert!(
+            e.active_owners().is_empty(),
+            "released after the default hold, then ended once silent"
+        );
+    }
+
+    #[test]
+    fn a_self_shaped_part_that_never_sounds_still_ends() {
+        let m = |model: Model| model as i32;
+        for fields in [
+            format!("model = {}, freq = 55, amp = 0", m(Model::BassDrum)),
+            format!(
+                "model = {}, freq = 220, dx7 = 'brass', amp = 0",
+                m(Model::SixOp)
+            ),
+            format!(
+                "model = {}, freq = 220, low_pass_gate = true, amp = 0.00001",
+                m(Model::Va)
+            ),
+        ] {
+            let e = fresh();
+            e.post(Event::NoteOn(lua_patch(1, &fields)));
+            render_ms(&e, 3000);
+            assert!(e.active_owners().is_empty(), "{fields}: ends though silent");
+        }
+    }
+
+    #[test]
+    fn a_part_whose_level_never_runs_out_holds_until_note_off_then_fades_in_5_ms() {
+        let m = Model::Va as i32;
+        for fields in [
+            // A level envelope at less than full amount.
+            format!("model = {m}, freq = 220, mods = {{ {{ dest = 0, amount = 0.5 }} }}"),
+            // A level LFO and no envelope.
+            format!("model = {m}, freq = 220, mods = {{ {{ lfo = 1, dest = 0, amount = 0.5 }} }}"),
+            // Only a pitch modulator.
+            format!("model = {m}, freq = 220, mods = {{ {{ lfo = 1, dest = 1, amount = 2 }} }}"),
+        ] {
+            let e = fresh();
+            e.post(Event::NoteOn(lua_patch(1, &fields)));
+            render_ms(&e, 3000);
+            assert!(peak(&render_ms(&e, 100)) > 0.05, "{fields}: held");
+            assert_eq!(e.active_owners().len(), 1, "{fields}: still held");
+            e.post(Event::NoteOff { id: 1 });
+            render_ms(&e, 10);
+            assert!(e.active_owners().is_empty(), "{fields}: note-off frees it");
+        }
     }
 
     #[test]

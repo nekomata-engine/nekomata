@@ -761,7 +761,8 @@ synth.NOTCH = 3
 ---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
----  envelope plays at full level and ends once it falls silent); `attack`
+---  envelope plays at full level, releases its note after a second and
+---  ends once it falls silent; give it an ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
@@ -776,8 +777,10 @@ synth.NOTCH = 3
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
 ---  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
----  The voice ends when a LEVEL envelope at amount 1 runs out; with none,
----  it plays until `synth.stop`. An LFO never ends a voice.
+---  The voice ends when a LEVEL envelope at amount 1 runs out; with none
+---  (a LEVEL envelope below amount 1, a level LFO, no level modulator) it
+---  is a held note: it plays until `synth.stop`, then fades over 5 ms. An
+---  LFO never ends a voice.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 

@@ -691,6 +691,8 @@ mod tests {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
+        // Same length as the editor's own save, so only the clock tells the
+        // two apart; it may not have ticked since.
         touch(&dir, "song", 1);
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(bpm(&files), 75.0);

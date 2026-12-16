@@ -1,6 +1,6 @@
 //! The DX7's conversions from its 0-99 parameter values to rates, levels
 //! and ratios, the fast powers of two the 6-op FM model runs on, and the
-//! sine lookups its operators and LFO read.
+//! phase-modulated sine its operators read.
 //!
 //! Ported from `plaits/dsp/fm/dx_units.{h,cc}`,
 //! `plaits/dsp/oscillator/sine_oscillator.h` and `stmlib/dsp/{dsp,units}.h`.
@@ -11,8 +11,8 @@
 #![allow(clippy::excessive_precision)]
 
 use super::super::dsp::{integral_fractional, min, semitones_to_ratio};
+use super::super::resources::LUT_SINE;
 use super::dx7::Dx7Voice;
-use super::sine_table::LUT_SINE;
 
 /// Semitones of each coarse frequency setting (ratio 0.5, 1, 2, 3...).
 const LUT_COARSE: [f32; 32] = [
@@ -83,28 +83,6 @@ pub(super) fn semitones_to_ratio_safe(mut semitones: f32) -> f32 {
         scale *= 1.0 / 1024.0;
     }
     scale * semitones_to_ratio(semitones)
-}
-
-/// stmlib's `SoftClip`.
-#[inline]
-pub(super) fn soft_clip(x: f32) -> f32 {
-    if x < -3.0 {
-        -1.0
-    } else if x > 3.0 {
-        1.0
-    } else {
-        x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
-    }
-}
-
-/// A sine at `phase` cycles (wrapped), interpolated: Plaits' `Sine`.
-#[inline]
-pub(super) fn sine(phase: f32) -> f32 {
-    let index = phase - phase as i32 as f32;
-    let (integral, fractional) = integral_fractional(index * 512.0);
-    let a = LUT_SINE[integral as usize];
-    let b = LUT_SINE[integral as usize + 1];
-    a + (b - a) * fractional
 }
 
 /// A sine at a 32-bit `phase` shifted by `pm`, phase modulation of index

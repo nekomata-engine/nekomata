@@ -1,0 +1,143 @@
+//! stmlib's filters the models use: the state-variable filter, the
+//! and the tangent approximations that tune them.
+//!
+//! Ported from `stmlib/dsp/filter.h`. Copyright 2014 Emilie Gillet. MIT
+//! licence; see the notice in [`crate::plaits`].
+
+use std::f64::consts::PI;
+
+use super::dsp::flush_denormal;
+
+/// How a filter turns a cutoff into its coefficient: stmlib's
+/// `FrequencyApproximation`, cheaper polynomials in place of `tan`.
+#[derive(Clone, Copy)]
+pub(super) enum Approximation {
+    /// Good below about 8 kHz.
+    Dirty,
+    /// Tuned for 16 Hz to 16 kHz at 48 kHz.
+    Fast,
+}
+
+// stmlib writes these as `0.326f * M_PI_POW_3` with unparenthesised macros,
+// so the float literal is widened and multiplied by pi left to right in
+// double, then stored as float.
+const fn times_pi(x: f32, powers: u32) -> f32 {
+    let mut v = x as f64;
+    let mut i = 0;
+    while i < powers {
+        v *= PI;
+        i += 1;
+    }
+    v as f32
+}
+
+const PI_F: f32 = PI as f32;
+const DIRTY_A: f32 = times_pi(3.736e-01, 3);
+const FAST_A: f32 = times_pi(3.260e-01, 3);
+const FAST_B: f32 = times_pi(1.823e-01, 5);
+
+/// `tan(pi * f)`, approximated: a filter coefficient for cutoff `f` in
+/// cycles per sample.
+#[inline]
+pub(super) fn tan(approximation: Approximation, f: f32) -> f32 {
+    match approximation {
+        Approximation::Dirty => f * (PI_F + DIRTY_A * f * f),
+        Approximation::Fast => {
+            let f2 = f * f;
+            f * (PI_F + f2 * (FAST_A + FAST_B * f2))
+        }
+    }
+}
+
+/// The outputs of one [`Svf`] step.
+#[derive(Clone, Copy)]
+pub(super) struct SvfOutputs {
+    pub lp: f32,
+    pub hp: f32,
+}
+
+/// A two-pole state-variable filter with low-, band- and high-pass outputs.
+/// stmlib's `Svf`.
+#[derive(Clone, Copy)]
+pub(super) struct Svf {
+    g: f32,
+    r: f32,
+    h: f32,
+    state_1: f32,
+    state_2: f32,
+}
+
+impl Svf {
+    pub(super) fn new() -> Self {
+        let mut svf = Self {
+            g: 0.0,
+            r: 0.0,
+            h: 0.0,
+            state_1: 0.0,
+            state_2: 0.0,
+        };
+        svf.set_f_q(Approximation::Dirty, 0.01, 100.0);
+        svf
+    }
+
+    /// Sets the cutoff `f` (cycles per sample) and the resonance `q`.
+    #[inline]
+    pub(super) fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
+        self.g = tan(approximation, f);
+        self.r = 1.0 / resonance;
+        self.h = 1.0 / (1.0 + self.r * self.g + self.g * self.g);
+    }
+
+    /// Filters one sample.
+    #[inline]
+    pub(super) fn process(&mut self, input: f32) -> SvfOutputs {
+        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
+        let bp = self.g * hp + self.state_1;
+        self.state_1 = flush_denormal(self.g * hp + bp);
+        let lp = self.g * bp + self.state_2;
+        self.state_2 = flush_denormal(self.g * bp + lp);
+        SvfOutputs { lp, hp }
+    }
+}
+
+/// The Chamberlin state-variable filter, cheaper than [`Svf`] and fine at
+/// low cutoffs. stmlib's `NaiveSvf`.
+pub(super) struct NaiveSvf {
+    f: f32,
+    damp: f32,
+    lp: f32,
+    bp: f32,
+}
+
+impl NaiveSvf {
+    pub(super) fn new() -> Self {
+        let mut svf = Self {
+            f: 0.0,
+            damp: 0.0,
+            lp: 0.0,
+            bp: 0.0,
+        };
+        svf.set_f_q(0.01, 100.0);
+        svf
+    }
+
+    /// Sets the cutoff `f` (cycles per sample, held below 0.158) and the
+    /// resonance; stmlib's approximate (non-`EXACT`) tuning.
+    #[inline]
+    pub(super) fn set_f_q(&mut self, f: f32, resonance: f32) {
+        let f = if f < 0.158 { f } else { 0.158 };
+        self.f = 2.0 * PI_F * f;
+        self.damp = 1.0 / resonance;
+    }
+
+    /// Filters one sample; returns the low-pass output.
+    #[inline]
+    pub(super) fn low_pass(&mut self, input: f32) -> f32 {
+        let bp_normalized = self.bp * self.damp;
+        let notch = input - bp_normalized;
+        self.lp = flush_denormal(self.lp + self.f * self.bp);
+        let hp = notch - self.lp;
+        self.bp = flush_denormal(self.bp + self.f * hp);
+        self.lp
+    }
+}

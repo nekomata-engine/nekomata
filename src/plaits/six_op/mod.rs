@@ -18,14 +18,14 @@ pub(crate) mod dx7;
 mod envelope;
 mod lfo;
 mod operator;
-mod sine_table;
 mod units;
 mod voice;
 
+use super::dsp::soft_clip;
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer, WorkSlice, trigger};
 use crate::synth::SAMPLE_RATE;
 use lfo::Lfo;
-use units::{Patch, soft_clip};
+use units::Patch;
 use voice::{Parameters, Voice};
 
 /// Voices the model alternates between, so a new note doesn't cut the last

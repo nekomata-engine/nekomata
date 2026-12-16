@@ -463,6 +463,14 @@ function sfx.is_playing(name) end
 ---- ADSR: Attack→Decay→Sustain (held) →Release; sustains until `synth.stop`
 ---- DRUM: punchy percussive one-shot (fast attack, curved decay)
 ---
+---Modulator destinations, for a `mods` entry's `dest`: the part parameter
+---the modulator moves, by up to its `amount`:
+---
+---- LEVEL:     the level, scaled by `1 - amount + amount * envelope`
+---  (amount `0..1`); several multiply
+---- PITCH:     the pitch, by `amount` semitones
+---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
+---
 ---Models, played instead of a waveform when `model` is set: each is a
 ---synthesis method from Mutable Instruments Plaits, shaped by `harmonics`,
 ---`timbre` and `morph` (each `0..1`):
@@ -472,6 +480,30 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- VA_VCF: virtual analog through a resonant low-pass filter. `timbre`
+---  opens the filter; `harmonics` adds resonance away from `0.5`, with a
+---  steeper slope below it; `morph` goes from saw (`0`) to square
+---  (`0.5`), then to a thin pulse and back, a sub-octave mixing in near
+---  either end. Aux is the filter's high-pass
+---- PHASE_DISTORTION: a sine whose phase is bent by a second oscillator,
+---  in the manner of Casio's CZ synths. `harmonics` tunes the bending
+---  oscillator, `timbre` sets how far it bends (from a pure sine to a
+---  bright, resonant sweep), `morph` skews its shape. Aux lets the bending
+---  oscillator run free for a metallic, FM-like tone
+---- WAVE_TERRAIN: a point circling over a landscape, its height read as
+---  the sound. `harmonics` picks the landscape (five smooth ones, then
+---  three built from wavetables), `timbre` the circle's size (from a soft
+---  tone to a rich one), `morph` slides the circle sideways. Aux is a
+---  brighter, folded reading
+---- STRING_MACHINE: a 1970s string ensemble, a chord of organ-style voices
+---  through a filter and a chorus. `harmonics` picks the chord, `morph`
+---  the stops (saws, string-like, to squares, organ-like), `timbre` the
+---  brightness, with the chorus deepening away from `0.5`. Main and aux
+---  are the chorus's two channels
+---- CHIPTUNE: a chord of hard-synced squares, the sound of a game
+---  console's sound chip. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the squares' sync, from thin pulses through plain
+---  squares to buzzy. Aux is a stepped-triangle bass an octave down
 ---- SIX_OP: 6-op FM, a DX7 voice (`dx7`). `harmonics` is the note's velocity,
 ---  which the voice turns into operator levels as it was designed to;
 ---  `timbre` brightens (above `0.5`) or darkens it; `morph` lengthens
@@ -485,8 +517,18 @@ function sfx.is_playing(name) end
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
+---@field LEVEL     integer  0
+---@field PITCH     integer  1
+---@field HARMONICS integer  2
+---@field TIMBRE    integer  3
+---@field MORPH     integer  4
 ---@field VA       integer  0
----@field SIX_OP   integer  21
+---@field VA_VCF   integer  16
+---@field PHASE_DISTORTION integer  17
+---@field WAVE_TERRAIN integer  19
+---@field STRING_MACHINE integer  20
+---@field CHIPTUNE integer  21
+---@field SIX_OP   integer  18
 synth = {}
 
 synth.SINE = 0
@@ -497,8 +539,18 @@ synth.TRIANGLE = 4
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
+synth.LEVEL = 0
+synth.PITCH = 1
+synth.HARMONICS = 2
+synth.TIMBRE = 3
+synth.MORPH = 4
 synth.VA = 0
-synth.SIX_OP = 21
+synth.VA_VCF = 16
+synth.PHASE_DISTORTION = 17
+synth.WAVE_TERRAIN = 19
+synth.STRING_MACHINE = 20
+synth.CHIPTUNE = 21
+synth.SIX_OP = 18
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -507,7 +559,7 @@ synth.SIX_OP = 21
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
 ---(shared across both buses); a 17th steals the quietest.
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number, mods?: { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[] }
 ---  `wave` a `synth.*` waveform (default SINE); `model` a `synth.*` model
 ---  (such as `synth.VA`) to play instead of the waveform, shaped by
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
@@ -520,6 +572,15 @@ synth.SIX_OP = 21
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
+---  `mods` up to four modulators, each an envelope aimed at a parameter:
+---  `shape` (default AHD), `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH`
+---  destination (default LEVEL), `amount` (default 1) and the envelope's
+---  times in ms (defaults as above). They replace the envelope and slide
+---  the flat fields describe, so don't mix the two. ADSR modulators, and
+---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
+---  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
+---  The voice ends when a LEVEL envelope at amount 1 runs out; with none,
+---  it plays until `synth.stop`.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 
@@ -530,7 +591,7 @@ function synth.sfx(opts) end
 ---for sustained tones); see `synth.sfx` for the field reference. Hold the id to
 ---`synth.stop` or `synth.set_freq` the voice (e.g. retune a pad on a chord
 ---change).
----@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts { wave?: integer, model?: integer, harmonics?: number, timbre?: number, morph?: number, dx7?: string, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number, mods?: { shape?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[] }
 ---@return integer id  pass to `synth.stop`
 function synth.music(opts) end
 

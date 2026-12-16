@@ -308,6 +308,8 @@ synth.set_volume(id, vol)
 --       (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.SIX_OP                                           -- model
+synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
+synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1354,6 +1356,8 @@ right slider controls it. All `opts` fields are optional:
   pattern step's `slide = true` is a different thing: a glide between notes
   (see `pattern.compile`).
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
+- `mods` (list): up to four modulators, in place of the envelope and slide
+  above (see [Modulators](#modulators) below).
 
 The id-based controls are bus-agnostic (they act on a voice by `id` regardless
 of which bus it plays on):
@@ -1371,6 +1375,47 @@ of which bus it plays on):
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
+
+#### Modulators
+
+A voice has four **modulator** slots. Each aims an envelope at one parameter
+and moves it by up to an `amount` as the envelope rises and falls. The flat
+`shape`/`attack`/.../`slide` fields above are shorthand for two of them: the
+envelope aimed at the level, and the slide aimed at the pitch. To use the slots
+yourself, give `mods`, a list of up to four tables (mixing it with the flat
+envelope or slide fields is an error):
+
+```lua
+synth.sfx({
+  model = synth.VA,
+  freq = 220,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, attack = 3, decay = 200, sustain = 0.6, release = 80 },
+    { shape = synth.DRUM, dest = synth.PITCH, amount = 12, decay = 40 },
+    { shape = synth.AHD, dest = synth.TIMBRE, amount = 0.4, attack = 100, decay = 300 },
+  },
+})
+```
+
+Each entry's fields are optional:
+
+- `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
+- `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
+  `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`.
+- `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
+  `1 - amount + amount * envelope`, so `1` follows the envelope all the way
+  and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
+  semitones (`+` up, `-` down). For the model controls, `-1..1`, added to the
+  control and kept within `0..1`.
+- `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
+  the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
+
+An `ADSR` modulator holds its sustain while the note is held and releases on
+`synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
+modulator aimed elsewhere runs its course whatever the note does: a pitch drop
+finishes after the stop. The voice ends once a `LEVEL` envelope at amount `1`
+runs out; a voice with none plays until `synth.stop`, then fades out over 5 ms.
+An attack of a few ms starts a sound without a click.
 
 #### Models
 
@@ -1391,6 +1436,45 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   (`0`) through notched saws, then fades it out toward `1`, leaving the square.
   `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
   down) through a fifth, an octave and an octave and a fifth to two octaves.
+- `synth.VA_VCF`, virtual analog with a filter: one oscillator, plus a
+  sub-oscillator an octave down, through a resonant low-pass filter that
+  saturates when pushed. `timbre` opens the filter. `harmonics` sets the
+  resonance, none at `0.5` and rising toward either end; below `0.5` the
+  filter is steeper (four poles), above it gentler but peakier. `morph` goes
+  from a saw (`0`) to a square (`0.5`), narrows it to a thin pulse (`0.75`)
+  and widens it back, bringing in the sub-oscillator near either end. The aux
+  output is the filter's high-pass instead.
+- `synth.PHASE_DISTORTION`, phase distortion in the style of Casio's CZ
+  synths: a sine read with a bent phase. A second oscillator does the
+  bending; `harmonics` sets its pitch against the note (snapping to musical
+  ratios), `timbre` how hard it bends, from a pure sine at `0` to a bright,
+  resonant buzz, and `morph` skews its shape. On the main output the bending
+  oscillator restarts with every cycle of the note, which sounds like a
+  resonant filter sweeping; on the aux output it runs free, which gives
+  clangorous, bell-like tones.
+- `synth.WAVE_TERRAIN`, wave terrain synthesis: a point travels in a circle
+  over a landscape of hills and valleys, and the height under it is the
+  sound. `harmonics` picks the landscape, five smooth ones made of sines and
+  then three built from stacks of wavetables, blending between neighbours.
+  `timbre` sets the circle's size, from a small one (a soft, near-sine tone)
+  to one that crosses the whole landscape (rich and bright), and `morph`
+  slides it across the landscape, centred near `0.5`. The aux output reads the
+  heights through a sine, a brighter, folded tone.
+- `synth.STRING_MACHINE`, a 1970s string ensemble: a four-note chord of
+  organ-style voices, each a mix of saws and squares an octave apart, through
+  a low-pass filter and a lush three-voice chorus. `harmonics` picks the
+  chord (octaves, fifths, sus4, minor and major chords up to elevenths),
+  `morph` the mix of stops, from bright saws (string-like) to squares
+  (organ-like), and `timbre` the filter's brightness; the chorus is strongest
+  at either end of `timbre` and off at `0.5`. The chord's notes alternate
+  between the main and aux outputs, so the two are different blends of the
+  same ensemble, like a stereo pair.
+- `synth.CHIPTUNE`, a game console's sound chip: a chord of square waves,
+  each hard-synced to its note, over a 32-step triangle bass. `harmonics`
+  picks the chord as for `synth.STRING_MACHINE`, `timbre` its voicing (each
+  step lifts the lowest note an octave), and `morph` the squares' sync, from
+  thin pulses (`0`) through plain squares (`0.5`) to buzzing, vocal ones
+  (`1`). The aux output is the bass alone, an octave below the note.
 - `synth.SIX_OP`, 6-op FM: plays a DX7 voice, six sine waves bending each
   other's phase in one of the DX7's 32 arrangements, each with its own
   envelope. The voice is the `dx7` option. `harmonics` is how hard the note is

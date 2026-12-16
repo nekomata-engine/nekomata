@@ -5,8 +5,9 @@
 //! free-running mode calls. Copyright 2021 Emilie Gillet. MIT licence; see
 //! the notice in [`crate::plaits`].
 
+use super::super::sine_oscillator::sine;
 use super::Random;
-use super::units::{Modulations, lfo_delay, lfo_frequency, pitch_mod_sensitivity, sine};
+use super::units::{Modulations, lfo_delay, lfo_frequency, pitch_mod_sensitivity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Waveform {

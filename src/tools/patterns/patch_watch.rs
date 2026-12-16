@@ -70,11 +70,16 @@ impl PatchWatch {
             .map(String::as_str)
     }
 
-    /// Whether the patch `name` sustains (its shape is ADSR), so a tie
+    /// Whether the patch `name` sustains (a part's shape is ADSR), so a tie
     /// can hold it; `None` when it isn't loaded.
     pub fn sustains(&self, name: &str) -> Option<bool> {
         let opts = self.entries.get(name)?.loaded.as_ref().ok()?;
-        Some(ModShape::from_i32(opts.shape.unwrap_or(0)) == ModShape::Adsr)
+        Some(
+            opts.parts
+                .iter()
+                .flatten()
+                .any(|p| ModShape::from_i32(p.shape.unwrap_or(0)) == ModShape::Adsr),
+        )
     }
 }
 

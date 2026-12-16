@@ -303,9 +303,10 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: wave, model, harmonics, timbre, morph, dx7, freq, volume, param,
---       shape, attack, hold, decay, sustain, release, slide, slide_ms
---       (all optional)
+-- opts: freq, volume, and one part's fields or parts = { part, part }
+-- part: wave, model, harmonics, timbre, morph, dx7, param, shape, attack, hold,
+--       decay, sustain, release, slide, slide_ms, transpose, detune, pin,
+--       delay (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.SIX_OP                                           -- model
 synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
@@ -1373,12 +1374,48 @@ of which bus it plays on):
   it doesn't click.
 
 Up to 16 voices play at once across both buses; a 17th note-on steals the
-quietest. The synth is paused and resumed alongside music by the pause menu, and
+quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
+
+#### Instruments
+
+The `opts` above describe one sound, a **part**. An **instrument** layers up to
+two parts that sound together from one note-on, as one voice with one id: list
+them under `parts`, and keep `freq` and `volume` at the top, where they belong
+to the whole instrument. A table without `parts` is an instrument of one part.
+
+```lua
+-- A land thud: a falling square and a short noise burst, one id.
+synth.sfx({ freq = 110, volume = 0.6, parts = {
+  { wave = synth.SQUARE, decay = 120, slide = -12 },
+  { wave = synth.NOISE, decay = 60, pin = 3000 },
+} })
+-- A coin: two blips, the second a fourth up and 60 ms later.
+synth.sfx({ freq = 988, volume = 0.4, parts = {
+  { wave = synth.SQUARE, decay = 60 },
+  { wave = synth.SQUARE, decay = 200, transpose = 5, delay = 60 },
+} })
+```
+
+Each part takes every field above but `freq` and `volume`, plus where it sits
+against the note:
+
+- `transpose` (number): semitones from the note (default `0`).
+- `detune` (number): cents from the note, on top of `transpose` (default `0`).
+  Two parts detuned a few cents apart beat against each other.
+- `pin` (number): a fixed pitch in Hz the part plays on every note, ignoring
+  the note, `synth.set_freq` and a pattern's glide (its own `slide` still
+  bends it). For a noise or click layer that shouldn't follow the melody.
+- `delay` (number): ms after the note-on before the part starts (default `0`).
+
+`synth.stop` releases every part, and cancels a part still waiting out its
+delay: it never starts. `synth.set_freq` moves every unpinned part and keeps
+each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
+than two parts is an error.
 
 #### Modulators
 
-A voice has four **modulator** slots. Each aims an envelope at one parameter
+Each part has four **modulator** slots. Each aims an envelope at one parameter
 and moves it by up to an `amount` as the envelope rises and falls. The flat
 `shape`/`attack`/.../`slide` fields above are shorthand for two of them: the
 envelope aimed at the level, and the slide aimed at the pitch. To use the slots
@@ -1413,8 +1450,8 @@ Each entry's fields are optional:
 An `ADSR` modulator holds its sustain while the note is held and releases on
 `synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`
 modulator aimed elsewhere runs its course whatever the note does: a pitch drop
-finishes after the stop. The voice ends once a `LEVEL` envelope at amount `1`
-runs out; a voice with none plays until `synth.stop`, then fades out over 5 ms.
+finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
+runs out; a part with none plays until `synth.stop`, then fades out over 5 ms.
 An attack of a few ms starts a sound without a click.
 
 #### Models
@@ -1494,8 +1531,9 @@ nekomata dx7 bank.syx            # lists the bank's 32 voices
 nekomata dx7 bank.syx --voice 5  # prints voice 5 as a dx7 field
 ```
 
-The printed line, `dx7 = "…", -- NAME`, goes straight into the options table:
-its 310 hex digits are the voice. A file that isn't a DX7 voice dump, or whose
+The printed line, `dx7 = "…", -- NAME`, goes straight into the options table,
+or into one of its `parts`: each part plays its own voice. Its 310 hex digits
+are the voice. A file that isn't a DX7 voice dump, or whose
 checksum doesn't match, is refused with the reason.
 
 ```lua

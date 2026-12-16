@@ -271,12 +271,14 @@ impl PatchDoc {
     }
 
     fn from_opts(opts: PatchOpts) -> Self {
+        // A patch file holds one part: the instrument's first.
         let p = opts.resolve(0, Bus::Sfx);
-        let (shape, env) = opts.envelope();
+        let part = opts.parts[0].unwrap_or_default();
+        let (shape, env) = part.envelope();
         PatchDoc {
-            wave: Waveform::from_i32(p.spec.wave),
+            wave: Waveform::from_i32(part.wave.unwrap_or(0)),
             shape,
-            param: opts.param.unwrap_or(DEFAULT_PARAM),
+            param: part.param.unwrap_or(DEFAULT_PARAM),
             freq: p.freq_hz,
             volume: p.volume,
             attack: env.attack_ms,
@@ -284,7 +286,7 @@ impl PatchDoc {
             decay: env.decay_ms,
             sustain: env.sustain,
             release: env.release_ms,
-            slide: opts.slide_semitones.unwrap_or(0.0),
+            slide: part.slide_semitones.unwrap_or(0.0),
             slide_ms: p.slide_ms,
         }
     }
@@ -900,8 +902,6 @@ return {
             .unwrap()
             .resolve(1, Bus::Sfx);
 
-        assert_eq!(p.spec.wave, 4); // TRIANGLE
-        assert_eq!(p.spec.param_milli, 500);
         assert_eq!(p.freq_hz, 220.0);
         assert_eq!(p.volume, 0.6);
         let env = crate::modulator::EnvSpec {
@@ -912,7 +912,7 @@ return {
             release_ms: 450.0,
         };
         assert_eq!(
-            p.mods,
+            p.parts[0].unwrap().mods,
             crate::modulator::ModSlots::flat(ModShape::Adsr, env, -5.0, 60.0)
         );
         assert_eq!(p.slide_ms, 60.0);

@@ -283,6 +283,16 @@ enum Command {
         #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
     },
+    /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
+    /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
+    /// `--voice`, a bank lists its voices.
+    Dx7 {
+        /// The `.syx` file.
+        syx: String,
+        /// Which voice of a bank to print, from 1.
+        #[arg(long)]
+        voice: Option<usize>,
+    },
     /// Font asset commands.
     Font {
         #[command(subcommand)]
@@ -403,6 +413,7 @@ pub fn main() -> ExitCode {
             Some(Command::Refresh { path, yes, dry_run }) => {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
             }
+            Some(Command::Dx7 { syx, voice }) => run_dx7_cmd(&syx, voice),
             Some(Command::Font { cmd }) => run_font_cmd(cmd),
         };
         finish(result)
@@ -474,6 +485,15 @@ fn start_session(path_arg: &str, dev: bool, force_fullscreen: bool) -> Result<()
 fn run_bundled(bundle: Bundle, force_fullscreen: bool) -> Result<()> {
     let vfs = std::rc::Rc::new(BundleBacked::new(bundle));
     session::run(vfs, false, force_fullscreen)
+}
+
+#[cfg(desktop)]
+fn run_dx7_cmd(syx: &str, voice: Option<usize>) -> Result<()> {
+    let data = std::fs::read(syx).map_err(|e| Error::Cli(format!("{syx}: {e}")))?;
+    let text =
+        plaits::dx7::syx_to_lua(&data, voice).map_err(|e| Error::Cli(format!("{syx}: {e}")))?;
+    print!("{text}");
+    Ok(())
 }
 
 #[cfg(desktop)]

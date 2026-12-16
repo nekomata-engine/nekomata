@@ -1,14 +1,16 @@
 //! LPC-10 speech: a pulse or noise excitation through a 10-pole lattice
 //! filter, the way 1980s speaking toys talked. The controller scans a
-//! table of five vowels and plays a short consonant on each note.
+//! table of five vowels and plays a short consonant on each note, or speaks
+//! a word of a part's own [`WordBank`].
 //!
 //! Ported from `plaits/dsp/speech/lpc_speech_synth.{h,cc}`,
 //! `lpc_speech_synth_controller.{h,cc}` and `lpc_speech_synth_phonemes.cc`
-//! (the vowel and consonant table is Plaits' own). Plaits' word banks are
-//! not ported: their data comes from Texas Instruments ROMs, whose rights
-//! the MIT notice doesn't cover. Copyright 2016 Emilie Gillet. MIT licence;
-//! see the notice in [`crate::plaits`].
+//! (the vowel and consonant table is Plaits' own). Plaits' word data is
+//! not: it comes from Texas Instruments ROMs, whose rights the MIT notice
+//! doesn't cover. Copyright 2016 Emilie Gillet. MIT licence; see the
+//! notice in [`crate::plaits`].
 
+use super::lpc_words::WordBank;
 use crate::plaits::dsp::{
     ParameterInterpolator, constrain, flush_denormal, integral_fractional, next_blep_sample,
     semitones_to_ratio, this_blep_sample,
@@ -206,6 +208,19 @@ impl LpcSpeechSynth {
     }
 }
 
+/// What the controller renders a block from.
+pub(super) struct Settings {
+    /// The note's pitch, in cycles per sample.
+    pub frequency: f32,
+    /// How much of the frames' own pitch contour plays (`0.0..=1.0`).
+    pub prosody_amount: f32,
+    /// Which vowel, or which word of a bank (`0.0..=1.0`).
+    pub address: f32,
+    /// Scales the formants, and the playback speed with them.
+    pub formant_shift: f32,
+    pub gain: f32,
+}
+
 /// Feeds frames to the [`LpcSpeechSynth`] and resamples its 8 kHz output.
 /// Plaits' `LPCSpeechSynthController` playing its phoneme table.
 pub(super) struct LpcSpeechSynthController {
@@ -246,12 +261,53 @@ impl LpcSpeechSynthController {
         excitation: &mut [f32],
         output: &mut [f32],
     ) {
+        // The vowel path's settings in Plaits: no prosody, full level.
+        let settings = Settings {
+            frequency,
+            prosody_amount: 0.0,
+            address,
+            formant_shift,
+            gain: 1.0,
+        };
+        self.render_script(trigger, None, &settings, excitation, output);
+    }
+
+    /// Speaks the word of `bank` that `address` picks, from its start on
+    /// `trigger`, then holds its last frame. `prosody_amount` (`0.0..=1.0`)
+    /// is how much of the recording's own intonation plays over
+    /// `frequency`; `gain` is the level. Plaits' controller playing a word
+    /// bank on a triggered note.
+    pub(super) fn render_word(
+        &mut self,
+        trigger: bool,
+        bank: &WordBank,
+        settings: &Settings,
+        excitation: &mut [f32],
+        output: &mut [f32],
+    ) {
+        self.render_script(trigger, Some(bank), settings, excitation, output);
+    }
+
+    /// Plaits' `LPCSpeechSynthController::Render`, for the phoneme table
+    /// (`bank` `None`) or a word bank, never free-running.
+    fn render_script(
+        &mut self,
+        trigger: bool,
+        bank: Option<&WordBank>,
+        settings: &Settings,
+        excitation: &mut [f32],
+        output: &mut [f32],
+    ) {
+        let &Settings {
+            frequency,
+            prosody_amount,
+            address,
+            formant_shift,
+            gain,
+        } = settings;
         let size = output.len();
-        // The vowel path's settings in Plaits: no prosody, natural speed,
-        // full level.
-        let prosody_amount = 0.0;
+        // Plaits' speed control, which nekomata leaves at natural speed.
         let speed = 0.0;
-        let gain = 1.0;
         let rate_ratio = semitones_to_ratio((formant_shift - 0.5) * 36.0);
         let rate = rate_ratio / 6.0;
 
@@ -268,18 +324,30 @@ impl LpcSpeechSynthController {
                 },
         );
 
-        let frames = &PHONEMES[..];
+        let (frames, num_frames) = match bank {
+            None => (&PHONEMES[..], NUM_VOWELS),
+            Some(bank) => (bank.frames(), bank.frames().len()),
+        };
         if trigger {
-            // A pseudo-random consonant, played for one frame.
-            let r = ((address + 3.0 * formant_shift + 7.0 * frequency) * 8.0) as i32;
-            self.playback_frame = r % NUM_CONSONANTS as i32 + NUM_VOWELS as i32;
-            self.last_playback_frame = self.playback_frame + 1;
+            match bank {
+                None => {
+                    // A pseudo-random consonant, played for one frame.
+                    let r = ((address + 3.0 * formant_shift + 7.0 * frequency) * 8.0) as i32;
+                    self.playback_frame = r % NUM_CONSONANTS as i32 + NUM_VOWELS as i32;
+                    self.last_playback_frame = self.playback_frame + 1;
+                }
+                Some(bank) => {
+                    let (start, end) = bank.word_boundaries(address);
+                    self.playback_frame = start as i32;
+                    self.last_playback_frame = end as i32;
+                }
+            }
             self.remaining_frame_samples = 0;
         }
 
         if self.playback_frame == -1 && self.remaining_frame_samples == 0 {
             self.synth
-                .play_frame_at(frames, address * (NUM_VOWELS as f32 - 1.0001), true);
+                .play_frame_at(frames, address * (num_frames as f32 - 1.0001), true);
         } else {
             if self.remaining_frame_samples == 0 {
                 self.synth
@@ -287,8 +355,12 @@ impl LpcSpeechSynthController {
                 self.remaining_frame_samples = (SAMPLE_RATE as f32 / FPS * time_stretch) as usize;
                 self.playback_frame += 1;
                 if self.playback_frame >= self.last_playback_frame {
-                    // Back to scanning the vowels.
-                    self.playback_frame = -1;
+                    // Back to scanning the vowels, or holding a word's
+                    // last frame.
+                    self.playback_frame = match bank {
+                        None => -1,
+                        Some(_) => self.last_playback_frame,
+                    };
                 }
             }
             self.remaining_frame_samples -= size.min(self.remaining_frame_samples);

@@ -517,7 +517,10 @@ function sfx.is_playing(name) end
 ---  inversion, `morph` the sound, from organ to strings to wavetables
 ---- SPEECH: vowels. `harmonics` moves from filter formants to 8-bit SAM to
 ---  LPC (which starts each note on a consonant), `morph` picks the vowel,
----  `timbre` shifts the formants
+---  `timbre` shifts the formants. Given `words`, it speaks one instead:
+---  `harmonics` picks the word, `morph` how much of its recorded intonation
+---  plays (`freq = 100` is the pitch it was recorded at); it shapes its own
+---  loudness
 ---- SWARM: eight sawtooth voices in short grains around the note.
 ---  `harmonics` scatters their pitches (unison at `0`), `timbre` sets how
 ---  often grains start, `morph` goes from short separate blips to long
@@ -711,6 +714,7 @@ synth.NOTCH = 3
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
 ---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
+---@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote (see `synth.sfx`)
 ---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
 ---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
 ---@field resonance? number   filter resonance `0..1` (default 0)
@@ -758,7 +762,10 @@ synth.NOTCH = 3
 ---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5; `param` is then
 ---  unused); `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
 ---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
----  prints for a voice of yours. A model's tone, every control `0..1`:
+---  prints for a voice of yours; `words` the words `synth.SPEECH` speaks,
+---  each `require("words.<name>")` of a word file `nekomata word file.wav
+---  -o words/<name>.lua` wrote, `harmonics` picking one. A model's tone,
+---  every control `0..1`:
 ---  `filter` a `synth.*` filter type (default none) with `cutoff` (16 Hz at
 ---  0 to 16 kHz at 1, default 1) and `resonance` (default 0); `amp` its
 ---  level (default 1); `aux` crossfades to the model's aux output (default

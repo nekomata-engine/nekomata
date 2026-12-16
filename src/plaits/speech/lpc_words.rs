@@ -1,25 +1,145 @@
-//! Decoding LPC-10 words: the bit-packed format speaking toys stored their
-//! vocabulary in, which Plaits' word banks use. Nekomata ships no words yet
-//! (Plaits' come from Texas Instruments ROMs), so nothing plays these
-//! until a word bank of nekomata's own exists (#263, #264).
+//! LPC-10 words: the bit-packed format speaking toys stored their
+//! vocabulary in, which Plaits' word banks use. A game author's speech part
+//! lists its own words (`words`), each the hex digits of one word that
+//! `nekomata word` encodes from a recording; nekomata ships none (Plaits'
+//! come from Texas Instruments ROMs).
 //!
-//! Ported from `plaits/dsp/speech/lpc_speech_synth_controller.{h,cc}`
-//! (`BitStream`, `LPCSpeechSynthWordBank::LoadNextWord`). Copyright 2016
-//! Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].
+//! A note-on can't carry a list of words (the event ring's events stay
+//! small), so the game thread [`register`]s a part's words once as a
+//! [`WordBank`] and the note-on carries its [`WordBankId`]; the audio
+//! thread reads the bank back with [`bank`], lock-free. Banks are never
+//! freed: the same words registered twice get the same id, so reloading a
+//! game reuses its slots.
+//!
+//! The decoder is ported from
+//! `plaits/dsp/speech/lpc_speech_synth_controller.{h,cc}` (`BitStream`,
+//! `LPCSpeechSynthWordBank`). Copyright 2016 Emilie Gillet. MIT licence;
+//! see the notice in [`crate::plaits`].
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no word bank ships yet (#263, #264)")
-)]
+use std::sync::OnceLock;
 
 use super::lpc::Frame;
 
-const ENERGY_LUT: [u8; 16] = [
+/// Most words a speech part lists: Plaits' word bank size.
+pub const MAX_WORDS: usize = 32;
+
+/// Word banks a game can register.
+const BANKS_CAP: usize = 256;
+
+/// The registered banks, each slot written once and read lock-free.
+static BANKS: [OnceLock<WordBank>; BANKS_CAP] = [const { OnceLock::new() }; BANKS_CAP];
+
+/// A speech part's words, decoded: Plaits' `LPCSpeechSynthWordBank` once
+/// loaded.
+#[derive(Debug, PartialEq)]
+pub struct WordBank {
+    /// Each word's bytes, as registered.
+    words: Vec<Vec<u8>>,
+    /// Every word's frames, one after the other.
+    frames: Vec<Frame>,
+    /// Where each word's frames start in `frames`, then the end.
+    boundaries: Vec<usize>,
+}
+
+impl WordBank {
+    /// All the words' frames, one after the other.
+    pub(super) fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
+    /// The first and last frame of the word `address` (`0.0..=1.0`) picks,
+    /// the words sharing the range equally. Plaits' `GetWordBoundaries`.
+    pub(super) fn word_boundaries(&self, address: f32) -> (usize, usize) {
+        let num_words = self.words.len();
+        let word = ((address * num_words as f32) as usize).min(num_words - 1);
+        (self.boundaries[word], self.boundaries[word + 1] - 1)
+    }
+}
+
+/// Which word bank a note-on plays. Small and `Copy`, so it crosses the
+/// event ring where the words would not fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordBankId(u16);
+
+/// One word from its hex digits: its bytes, checked to hold exactly one
+/// word of at least one frame.
+pub fn word_from_hex(hex: &str) -> Result<Vec<u8>, String> {
+    let hex = hex.trim();
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("a word is hex digits, two per byte".into());
+    }
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("checked hex digits"))
+        .collect();
+    match decode_word(&bytes) {
+        None => Err("the word ends before its stop code".into()),
+        Some((_, frames)) if frames.is_empty() => Err("the word has no frames".into()),
+        Some((used, _)) if used != bytes.len() => {
+            Err("the word runs on past its stop code: one word per string".into())
+        }
+        Some(_) => Ok(bytes),
+    }
+}
+
+/// An id for the bank of `words` (each from [`word_from_hex`]): the id the
+/// same words were registered under before, or a new one. Errors with no
+/// words, more than [`MAX_WORDS`], or once [`BANKS_CAP`] different banks
+/// are registered.
+pub fn register(words: Vec<Vec<u8>>) -> Result<WordBankId, String> {
+    if words.is_empty() {
+        return Err("`words` lists no words".into());
+    }
+    if words.len() > MAX_WORDS {
+        return Err(format!(
+            "a speech part lists at most {MAX_WORDS} words, got {}",
+            words.len()
+        ));
+    }
+    let mut frames = Vec::new();
+    let mut boundaries = Vec::with_capacity(words.len() + 1);
+    for word in &words {
+        boundaries.push(frames.len());
+        let (_, word_frames) = decode_word(word).ok_or("a word ends before its stop code")?;
+        frames.extend(word_frames);
+    }
+    boundaries.push(frames.len());
+    let mut bank = WordBank {
+        words,
+        frames,
+        boundaries,
+    };
+    for (i, slot) in BANKS.iter().enumerate() {
+        let id = WordBankId(i as u16);
+        if slot.get().is_none() {
+            // Another thread may fill the slot first, maybe with these
+            // words; then compare with what it holds.
+            match slot.set(bank) {
+                Ok(()) => return Ok(id),
+                Err(back) => bank = back,
+            }
+        }
+        if slot.get().is_some_and(|held| held.words == bank.words) {
+            return Ok(id);
+        }
+    }
+    Err(format!(
+        "a game can register at most {BANKS_CAP} different word lists"
+    ))
+}
+
+/// The bank `id` names.
+pub fn bank(id: WordBankId) -> Option<&'static WordBank> {
+    BANKS.get(usize::from(id.0)).and_then(OnceLock::get)
+}
+
+pub(super) const ENERGY_LUT: [u8; 16] = [
     0x00, 0x02, 0x03, 0x04, 0x05, 0x07, 0x0a, 0x0f, 0x14, 0x20, 0x29, 0x39, 0x51, 0x72, 0xa1, 0xff,
 ];
 
 #[rustfmt::skip]
-const PERIOD_LUT: [u8; 64] = [
+pub(super) const PERIOD_LUT: [u8; 64] = [
     0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45, 47, 49, 51, 53,
     54, 57, 59, 61, 63, 66, 69, 71, 73, 77, 79, 81, 85, 87, 92, 95, 99,
@@ -27,7 +147,7 @@ const PERIOD_LUT: [u8; 64] = [
 ];
 
 #[rustfmt::skip]
-const K0_LUT: [i16; 32] = [
+pub(super) const K0_LUT: [i16; 32] = [
     -32064, -31872, -31808, -31680, -31552, -31424, -31232, -30848,
     -30592, -30336, -30016, -29696, -29376, -28928, -28480, -27968,
     -26368, -24256, -21632, -18368, -14528, -10048, -5184, 0,
@@ -35,31 +155,31 @@ const K0_LUT: [i16; 32] = [
 ];
 
 #[rustfmt::skip]
-const K1_LUT: [i16; 32] = [
+pub(super) const K1_LUT: [i16; 32] = [
     -20992, -19328, -17536, -15552, -13440, -11200, -8768, -6272,
     -3712, -1088, 1536, 4160, 6720, 9216, 11584, 13824,
     15936, 17856, 19648, 21248, 22656, 24000, 25152, 26176,
     27072, 27840, 28544, 29120, 29632, 30080, 30464, 32384,
 ];
 
-const K2_LUT: [i8; 16] = [
+pub(super) const K2_LUT: [i8; 16] = [
     -110, -97, -83, -70, -56, -43, -29, -16, -2, 11, 25, 38, 52, 65, 79, 92,
 ];
-const K3_LUT: [i8; 16] = [
+pub(super) const K3_LUT: [i8; 16] = [
     -82, -68, -54, -40, -26, -12, 1, 15, 29, 43, 57, 71, 85, 99, 113, 126,
 ];
-const K4_LUT: [i8; 16] = [
+pub(super) const K4_LUT: [i8; 16] = [
     -82, -70, -59, -47, -35, -24, -12, -1, 11, 23, 34, 46, 57, 69, 81, 92,
 ];
-const K5_LUT: [i8; 16] = [
+pub(super) const K5_LUT: [i8; 16] = [
     -64, -53, -42, -31, -20, -9, 3, 14, 25, 36, 47, 58, 69, 80, 91, 102,
 ];
-const K6_LUT: [i8; 16] = [
+pub(super) const K6_LUT: [i8; 16] = [
     -77, -65, -53, -41, -29, -17, -5, 7, 19, 31, 43, 55, 67, 79, 90, 102,
 ];
-const K7_LUT: [i8; 8] = [-64, -40, -16, 7, 31, 55, 79, 102];
-const K8_LUT: [i8; 8] = [-64, -44, -24, -4, 16, 37, 57, 77];
-const K9_LUT: [i8; 8] = [-51, -33, -15, 4, 22, 32, 59, 77];
+pub(super) const K7_LUT: [i8; 8] = [-64, -40, -16, 7, 31, 55, 79, 102];
+pub(super) const K8_LUT: [i8; 8] = [-64, -44, -24, -4, 16, 37, 57, 77];
+pub(super) const K9_LUT: [i8; 8] = [-51, -33, -15, 4, 22, 32, 59, 77];
 
 /// Reads bits most significant first from bytes stored bit-reversed.
 /// Plaits' `BitStream`.
@@ -82,17 +202,17 @@ impl<'a> BitStream<'a> {
 
     /// Skips to the next byte boundary.
     fn flush(&mut self) {
-        while self.available != 0 {
-            self.get_bits(1);
-        }
+        self.available = 0;
+        self.bits = 0;
     }
 
-    fn get_bits(&mut self, num_bits: u32) -> u8 {
+    /// The next `num_bits` bits, or `None` past the end of the data.
+    fn get_bits(&mut self, num_bits: u32) -> Option<u8> {
         let mut shift = num_bits;
         if num_bits > self.available {
             self.bits <<= self.available;
             shift -= self.available;
-            self.bits |= u16::from(self.data[self.pos].reverse_bits());
+            self.bits |= u16::from(self.data.get(self.pos)?.reverse_bits());
             self.pos += 1;
             self.available += 8;
         }
@@ -100,21 +220,19 @@ impl<'a> BitStream<'a> {
         let result = (self.bits >> 8) as u8;
         self.bits &= 0xff;
         self.available -= num_bits;
-        result
+        Some(result)
     }
 }
 
-/// Decodes one word from the start of `data` into `frames`, until its stop
-/// code. Returns the bytes the word took and the frames written.
-///
-/// # Panics
-/// If `data` ends before the word's stop code or `frames` is too short.
-pub(crate) fn decode_word(data: &[u8], frames: &mut [Frame]) -> (usize, usize) {
+/// Decodes one word from the start of `data`, until its stop code: the
+/// bytes the word took and its frames. `None` if `data` ends before the
+/// stop code.
+pub(crate) fn decode_word(data: &[u8]) -> Option<(usize, Vec<Frame>)> {
     let mut bitstream = BitStream::new(data);
     let mut frame = Frame::default();
-    let mut num_frames = 0;
+    let mut frames = Vec::new();
     loop {
-        let energy = bitstream.get_bits(4);
+        let energy = bitstream.get_bits(4)?;
         if energy == 0 {
             frame.energy = 0;
         } else if energy == 0xf {
@@ -122,27 +240,26 @@ pub(crate) fn decode_word(data: &[u8], frames: &mut [Frame]) -> (usize, usize) {
             break;
         } else {
             frame.energy = ENERGY_LUT[usize::from(energy)];
-            let repeat = bitstream.get_bits(1) != 0;
-            frame.period = PERIOD_LUT[usize::from(bitstream.get_bits(6))];
+            let repeat = bitstream.get_bits(1)? != 0;
+            frame.period = PERIOD_LUT[usize::from(bitstream.get_bits(6)?)];
             if !repeat {
-                frame.k0 = K0_LUT[usize::from(bitstream.get_bits(5))];
-                frame.k1 = K1_LUT[usize::from(bitstream.get_bits(5))];
-                frame.k[0] = K2_LUT[usize::from(bitstream.get_bits(4))];
-                frame.k[1] = K3_LUT[usize::from(bitstream.get_bits(4))];
+                frame.k0 = K0_LUT[usize::from(bitstream.get_bits(5)?)];
+                frame.k1 = K1_LUT[usize::from(bitstream.get_bits(5)?)];
+                frame.k[0] = K2_LUT[usize::from(bitstream.get_bits(4)?)];
+                frame.k[1] = K3_LUT[usize::from(bitstream.get_bits(4)?)];
                 if frame.period != 0 {
-                    frame.k[2] = K4_LUT[usize::from(bitstream.get_bits(4))];
-                    frame.k[3] = K5_LUT[usize::from(bitstream.get_bits(4))];
-                    frame.k[4] = K6_LUT[usize::from(bitstream.get_bits(4))];
-                    frame.k[5] = K7_LUT[usize::from(bitstream.get_bits(3))];
-                    frame.k[6] = K8_LUT[usize::from(bitstream.get_bits(3))];
-                    frame.k[7] = K9_LUT[usize::from(bitstream.get_bits(3))];
+                    frame.k[2] = K4_LUT[usize::from(bitstream.get_bits(4)?)];
+                    frame.k[3] = K5_LUT[usize::from(bitstream.get_bits(4)?)];
+                    frame.k[4] = K6_LUT[usize::from(bitstream.get_bits(4)?)];
+                    frame.k[5] = K7_LUT[usize::from(bitstream.get_bits(3)?)];
+                    frame.k[6] = K8_LUT[usize::from(bitstream.get_bits(3)?)];
+                    frame.k[7] = K9_LUT[usize::from(bitstream.get_bits(3)?)];
                 }
             }
         }
-        frames[num_frames] = frame;
-        num_frames += 1;
+        frames.push(frame);
     }
-    (bitstream.pos, num_frames)
+    Some((bitstream.pos, frames))
 }
 
 #[cfg(test)]
@@ -196,11 +313,10 @@ mod tests {
             // Stop.
             (0xf, 4),
         ]);
-        let mut frames = [Frame::default(); 8];
-        let (bytes, num_frames) = decode_word(&data, &mut frames);
+        let (bytes, frames) = decode_word(&data).unwrap();
 
         assert_eq!(bytes, data.len());
-        assert_eq!(num_frames, 3);
+        assert_eq!(frames.len(), 3);
         let voiced = Frame {
             energy: 0x20,
             period: 35,

@@ -93,6 +93,9 @@ pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
 pub(crate) use six_op::dx7;
+#[cfg(any(desktop, test))]
+pub(crate) use speech::lpc_encoder;
+pub(crate) use speech::lpc_words;
 pub use tone::{FilterType, PartTone, ToneOffsets, ToneSettings};
 
 /// Samples a model renders per block: Plaits' firmware block size. Block
@@ -132,6 +135,18 @@ pub struct ModelSettings {
     pub morph: f32,
     /// The DX7 voice the 6-op FM model plays; other models ignore it.
     pub dx7: dx7::Dx7VoiceId,
+    /// The words the speech model speaks instead of its vowels; other
+    /// models ignore them.
+    pub words: Option<lpc_words::WordBankId>,
+}
+
+impl ModelSettings {
+    /// Whether the part's model shapes its own loudness over a note: one
+    /// that always does ([`Model::shapes_own_decay`]), or the speech model
+    /// speaking a word, which replays the recording's own loudness.
+    pub fn shapes_own_decay(&self) -> bool {
+        self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some())
+    }
 }
 
 /// A part's model controls, read once per block.
@@ -439,11 +454,17 @@ impl PartRenderer {
     }
 
     /// Starts a note-on's model from its initial state, with the DX7
-    /// voice it names if it plays one.
+    /// voice or the words it names if it plays them.
     pub fn start_note(&mut self, settings: &ModelSettings) {
         self.start(settings.model);
-        if let ModelState::SixOp(m) = &mut self.model {
-            m.set_voice(dx7::voice(settings.dx7));
+        match &mut self.model {
+            ModelState::SixOp(m) => m.set_voice(dx7::voice(settings.dx7)),
+            ModelState::Speech(m) => {
+                if let Some(bank) = settings.words.and_then(lpc_words::bank) {
+                    m.set_words(bank);
+                }
+            }
+            _ => {}
         }
     }
 

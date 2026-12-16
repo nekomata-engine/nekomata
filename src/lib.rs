@@ -420,6 +420,21 @@ pub fn main() -> ExitCode {
     }
 }
 
+/// The `nekomata-synth-bench` entry: prints the Plaits per-model
+/// benchmark and the voice budget check, and fails when the mixer is over
+/// its budget. Headless: no window, no audio device.
+#[cfg(feature = "synth-bench")]
+pub fn synth_bench() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    plaits::bench::report();
+    println!();
+    if audio_engine::voice_budget::report() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// Whether a fused game was launched with `--fullscreen`. `args` includes
 /// the program name, as `std::env::args()` yields it.
 #[cfg(desktop)]

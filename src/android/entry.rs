@@ -70,7 +70,11 @@ pub fn log(priority: LogPriority, message: &str) {
 /// `main` returns and a new one starts on a new thread. Everything here
 /// is safe to run again. Two at once never happens: see
 /// [`ANativeActivity_onCreate`].
-#[unsafe(no_mangle)]
+///
+/// `nekomata-synth-bench` (the `synth-bench` feature) is a program with a
+/// `main` of its own, so there this one is not exported.
+#[cfg_attr(not(feature = "synth-bench"), unsafe(no_mangle))]
+#[cfg_attr(feature = "synth-bench", expect(dead_code))]
 pub extern "C" fn main(_argc: c_int, _argv: *mut *mut c_char) -> c_int {
     // The first breadcrumb: if it's missing from logcat, the library
     // never loaded (see the symbol audit in DEVELOPING.md).

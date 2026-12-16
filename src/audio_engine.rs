@@ -1582,6 +1582,9 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
     }
 }
 
+#[cfg(any(test, feature = "synth-bench"))]
+pub(crate) mod voice_budget;
+
 #[cfg(test)]
 mod tests {
     use super::*;

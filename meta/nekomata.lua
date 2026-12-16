@@ -586,6 +586,7 @@ function sfx.is_playing(name) end
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
+---@field FOREVER  number   math.huge: an envelope `hold` that never ends
 ---@field LEVEL     integer  0
 ---@field PITCH     integer  1
 ---@field HARMONICS integer  2
@@ -641,6 +642,9 @@ synth = {}
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
+---An envelope `hold` that never ends (`math.huge` ms): a pitch ramp that
+---stays where it got to, and saves as such in an instrument file.
+synth.FOREVER = math.huge
 synth.LEVEL = 0
 synth.PITCH = 1
 synth.HARMONICS = 2
@@ -776,7 +780,7 @@ synth.NOTCH = 3
 ---  division locked to the pattern's tempo (120 bpm outside a pattern). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
----  aimed elsewhere runs its course. A `hold` of `math.huge` holds forever.
+---  aimed elsewhere runs its course. A `hold` of `synth.FOREVER` holds forever.
 ---  The voice ends when a LEVEL envelope at amount 1 runs out; with none
 ---  (a LEVEL envelope below amount 1, a level LFO, no level modulator) it
 ---  is a held note: it plays until `synth.stop`, then fades over 5 ms. An

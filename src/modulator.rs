@@ -28,8 +28,9 @@
 //! release from the current level, so a stopped voice fades instead of
 //! clicking. ADSR envelopes, and every envelope aimed at the level, follow
 //! the gate; an AHD or DRUM envelope aimed at anything else runs its course
-//! (a pitch sweep finishes after note-off). A hold of `math.huge` ms holds
-//! forever, so `AHD` with an infinite hold is a ramp that stays up.
+//! (a pitch sweep finishes after note-off). A hold of [`FOREVER`]
+//! (`synth.FOREVER`, `math.huge` ms) holds forever, so `AHD` with an
+//! infinite hold is a ramp that stays up.
 //!
 //! Times are authored in ms and converted to sample counts at construction, so
 //! `tick` does only integer compares and a couple of multiplies.
@@ -237,7 +238,7 @@ impl Envelope {
                 }
             }
             Stage::Hold => {
-                if self.t >= self.hold {
+                if self.hold != ENDLESS && self.t >= self.hold {
                     self.goto(Stage::Decay);
                 }
             }
@@ -277,6 +278,14 @@ impl Envelope {
 }
 
 /// Converts milliseconds to a whole sample count at the engine rate.
+/// The name of the Lua constant for an endless hold, `synth.FOREVER`, and
+/// its value in ms: `math.huge`.
+pub const FOREVER: (&str, f32) = ("FOREVER", f32::INFINITY);
+
+/// A stage length that never runs out: what a hold of [`FOREVER`] (or a
+/// day or more) becomes.
+const ENDLESS: u32 = u32::MAX;
+
 /// Negative inputs clamp to `0` (instant).
 fn ms_to_samples(ms: f32) -> u32 {
     if ms <= 0.0 {
@@ -865,6 +874,16 @@ mod tests {
             g = env.tick(gate);
         }
         g
+    }
+
+    #[test]
+    fn an_infinite_hold_never_ends_even_once_its_sample_count_saturates() {
+        let mut env = Envelope::new(ModShape::Ahd, 0.0, f32::INFINITY, 10.0, 0.0, 0.0);
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        // Past where a sample count saturates (a day at 48 kHz).
+        env.t = u32::MAX - 1;
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        assert!(!env.is_done());
     }
 
     #[test]

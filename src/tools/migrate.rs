@@ -30,7 +30,7 @@
 use super::patch_doc::{self, PatchDoc};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::PatchOpts;
-use crate::modulator::{EnvSpec, ModShape};
+use crate::modulator::{EnvSpec, ModShape, ModSlots};
 use crate::plaits::Model;
 use std::path::{Path, PathBuf};
 
@@ -170,7 +170,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
         migrated.push((
             i,
             mapped,
-            patch_doc::flat_modulators(shape, env, slide, slide_ms),
+            ModSlots::flat(shape, env, slide, slide_ms),
             slide_ms,
         ));
     }
@@ -765,6 +765,13 @@ mod tests {
         let part = doc.to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
         assert!(part.pin_hz.is_some(), "noise never followed the note");
         assert_eq!(part.mods.count(), 1, "nor slid: only the level modulator");
+    }
+
+    #[test]
+    fn a_migrated_slide_holds_forever() {
+        let text = "return { wave = synth.SQUARE, slide = 12, slide_ms = 40 }";
+        let migrated = instrument_text(text).unwrap().unwrap();
+        assert!(migrated.contains("hold = synth.FOREVER"), "{migrated}");
     }
 
     #[test]

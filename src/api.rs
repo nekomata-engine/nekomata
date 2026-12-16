@@ -450,6 +450,8 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     for (name, value) in synth_constants() {
         synth.set(name, value)?;
     }
+    let (forever, ms) = crate::modulator::FOREVER;
+    synth.set(forever, f64::from(ms))?;
     // A waveform constant from before instruments (ADR 0021) is an error
     // that says how to migrate, rather than a nil that plays nothing.
     // The metamethod is Lua code so the error is raised by Lua's `error`,
@@ -2844,6 +2846,17 @@ mod tests {
         assert!(err.contains("nekomata migrate"), "{err}");
         let unknown: bool = lua.load("return synth.NOT_A_THING == nil").eval().unwrap();
         assert!(unknown);
+    }
+
+    #[test]
+    fn synth_forever_is_an_endless_hold() {
+        let lua = Lua::new();
+        setup_api(&lua, false, LuaVm::Lua55).unwrap();
+        let forever: bool = lua
+            .load("return synth.FOREVER == math.huge")
+            .eval()
+            .unwrap();
+        assert!(forever);
     }
 
     /// `gfx.camera` takes two numbers or none. One argument or a

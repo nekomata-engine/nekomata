@@ -343,8 +343,12 @@ impl Parser {
 }
 
 /// A `synth.<key>` constant's value: any constant the game's `synth`
-/// table has ([`crate::api::synth_constants`]).
+/// table has ([`crate::api::synth_constants`], and `synth.FOREVER`).
 fn synth_constant(key: &str) -> Option<Data> {
+    let (forever, ms) = crate::modulator::FOREVER;
+    if key == forever {
+        return Some(Data::Num(f64::from(ms)));
+    }
     crate::api::synth_constants()
         .find(|(n, _)| *n == key)
         .map(|(_, v)| Data::Int(v.into()))

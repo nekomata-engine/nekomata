@@ -42,8 +42,8 @@ use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, Part, PartOpts, PatchOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::{
-    DEFAULT_LFO_HZ, EnvSpec, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest, ModKind,
-    ModShape, ModSlots, ModSpec, lfo_sync_beats,
+    DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
+    ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
 use crate::plaits::{FilterType, Model, dx7};
 use sola_raylib::prelude::Color;
@@ -345,6 +345,21 @@ impl Field {
         match self {
             Field::Freq | Field::Pin => {
                 format!("{} {}", super::pitch::note_name(v), v.round())
+            }
+            Field::Attack
+            | Field::Hold
+            | Field::Decay
+            | Field::Release
+            | Field::SlideMs
+            | Field::StepSlideMs
+            | Field::Delay
+            | Field::ModAttack
+            | Field::ModHold
+            | Field::ModDecay
+            | Field::ModRelease
+                if v.is_infinite() =>
+            {
+                "forever".to_string()
             }
             Field::Attack
             | Field::Hold
@@ -865,10 +880,6 @@ impl ModChoice {
     }
 }
 
-/// The hold a part's slide takes when it becomes a modulator: the
-/// longest the editor writes, as a file can't hold an endless one.
-const SLIDE_HOLD_MS: f32 = 60_000.0;
-
 impl PartDoc {
     /// The modulator in slot `slot`, when the part uses a `mods` list.
     pub(crate) fn modulator(&self, slot: usize) -> Option<&ModSpec> {
@@ -886,28 +897,8 @@ impl PartDoc {
             sustain: self.sustain,
             release_ms: self.release,
         };
-        flat_modulators(self.shape, env, self.slide, self.slide_ms)
+        ModSlots::flat(self.shape, env, self.slide, self.slide_ms)
     }
-}
-
-/// A flat envelope and slide as the modulators a file can write: the
-/// envelope aimed at the level, and the slide, if it moves, as a ramp of
-/// `slide_ms` aimed at the pitch that holds for [`SLIDE_HOLD_MS`].
-pub(crate) fn flat_modulators(
-    shape: ModShape,
-    env: EnvSpec,
-    slide: f32,
-    slide_ms: f32,
-) -> ModSlots {
-    let mut mods = ModSlots::flat(shape, env, slide, slide_ms);
-    if let Some(ModSpec {
-        kind: ModKind::Envelope { env, .. },
-        ..
-    }) = mods.get_mut(1)
-    {
-        env.hold_ms = SLIDE_HOLD_MS;
-    }
-    mods
 }
 
 impl PartDoc {
@@ -1158,6 +1149,7 @@ impl Value {
     /// `indent`.
     fn write(&self, out: &mut String, indent: usize) {
         match self {
+            Value::Num(v) if *v == FOREVER.1 => out.push_str(&format!("synth.{}", FOREVER.0)),
             Value::Num(v) => out.push_str(&format_number(*v)),
             Value::Const(name, _) => out.push_str(&format!("synth.{name}")),
             Value::Bool(b) => out.push_str(&b.to_string()),
@@ -1575,7 +1567,9 @@ fn number(key: &str, value: &Data) -> Result<f32, String> {
             return Err(format!("`{key}` is a {}, not a number", kind(other)));
         }
     };
-    if !v.is_finite() {
+    // A hold may be endless (`synth.FOREVER`).
+    let forever = key == "hold" && v == f64::INFINITY;
+    if !v.is_finite() && !forever {
         return Err(format!("`{key}` isn't a finite number"));
     }
     Ok(v as f32)
@@ -3229,10 +3223,23 @@ return {
                 "  shape = synth.AHD,\n  attack = 4,\n  hold = 10,\n  decay = 120,\n  slide = 12,\n",
                 "  mods = {\n    \
                  { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 4, hold = 10, decay = 120 },\n    \
-                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = 60000, decay = 0 },\n  \
+                 { shape = synth.AHD, dest = synth.PITCH, amount = 12, attack = 80, hold = synth.FOREVER, decay = 0 },\n  \
                  },\n"
             )
         );
+        // The slide holds forever, through a save and a load.
+        let again = load(&mods).unwrap();
+        assert_eq!(save(&again), mods);
+        let pitch = played(&mods).parts[0].unwrap().mods.iter().nth(1).copied();
+        let Some(ModSpec {
+            kind: ModKind::Envelope { env, .. },
+            dest: ModDest::Pitch,
+            ..
+        }) = pitch
+        else {
+            panic!("a pitch envelope: {pitch:?}");
+        };
+        assert_eq!(env.hold_ms, f32::INFINITY);
         let back = edit(AHD_FILE, &[Command::UseMods(true), Command::UseMods(false)]);
         assert_eq!(back, AHD_FILE);
     }

@@ -1509,7 +1509,9 @@ Each entry's fields are optional:
   modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
   every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
-  the same defaults as the flat fields. A `hold` of `math.huge` holds forever.
+  the same defaults as the flat fields. A `hold` of `synth.FOREVER` (the same
+  as `math.huge`) holds forever, and an instrument file keeps it: the editor
+  writes a slide turned into a modulator that way, so it never snaps back.
 
 An `ADSR` modulator holds its sustain while the note is held and releases on
 `synth.stop`; so does any modulator aimed at the level. An `AHD` or `DRUM`

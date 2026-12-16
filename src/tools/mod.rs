@@ -11,6 +11,7 @@ mod editor_file;
 mod encoder;
 mod jukebox;
 mod master_volume;
+pub(crate) mod migrate;
 mod patch_banks;
 mod patch_doc;
 mod patch_presets;

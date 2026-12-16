@@ -402,7 +402,7 @@ pub fn compile_multi_track_pattern(
     for track_name in track_steps.keys() {
         if !patches.contains_key(track_name) {
             return Err(ParseError {
-                message: format!("missing patch for track '{track_name}'"),
+                message: format!("missing instrument for track '{track_name}'"),
             });
         }
     }
@@ -410,7 +410,7 @@ pub fn compile_multi_track_pattern(
     for patch_name in patches.keys() {
         if !track_steps.contains_key(patch_name) {
             return Err(ParseError {
-                message: format!("patch references unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{patch_name}'"),
             });
         }
     }
@@ -471,7 +471,7 @@ pub fn compile_multi_track_pattern_with_steps(
     for track_name in track_steps.keys() {
         if !patches.contains_key(track_name) {
             return Err(ParseError {
-                message: format!("missing patch for track '{track_name}'"),
+                message: format!("missing instrument for track '{track_name}'"),
             });
         }
     }
@@ -479,7 +479,7 @@ pub fn compile_multi_track_pattern_with_steps(
     for patch_name in patches.keys() {
         if !track_steps.contains_key(patch_name) {
             return Err(ParseError {
-                message: format!("patch references unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{patch_name}'"),
             });
         }
     }
@@ -721,7 +721,7 @@ mod tests {
 
         let err = compile_multi_track_pattern(&tracks, 120.0, 4.0, &patches, true, Bus::Music)
             .unwrap_err();
-        assert!(err.message.contains("missing patch for track 'lead'"));
+        assert!(err.message.contains("missing instrument for track 'lead'"));
     }
 
     #[test]
@@ -737,7 +737,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.message
-                .contains("patch references unknown track 'leed'")
+                .contains("instrument names unknown track 'leed'")
         );
     }
 

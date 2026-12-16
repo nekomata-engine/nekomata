@@ -1,5 +1,5 @@
 //! Patches tab, the instrument editor: lists the project's instrument
-//! files (`patches/*.lua`), opens the selected one as a [`Document`] and
+//! files (`instruments/*.lua`), opens the selected one as a [`Document`] and
 //! edits it one part at a time ([`layout`] places the controls). The
 //! part row picks PART 1 or PART 2, adds or removes the second part, and
 //! picks the part's source, a waveform or one of the Plaits models (the
@@ -84,7 +84,7 @@ enum Pick {
 }
 
 pub(super) struct State {
-    /// The instrument files in the project's `patches/` folder, and the
+    /// The instrument files in the project's `instruments/` folder, and the
     /// open one.
     files: EditorFiles<PatchKind>,
     scroll: i32,
@@ -137,9 +137,9 @@ pub(super) struct State {
 
 impl State {
     /// `project_dir` is the project root; instrument files live in its
-    /// `patches/` folder. `can_play` is false without an audio device.
+    /// `instruments/` folder. `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
-        let dir = project_dir.map(|d| d.join("patches"));
+        let dir = project_dir.map(|d| d.join("instruments"));
         let kind = PatchKind {
             preset: Preset::ALL[0],
             project: project_dir.map(Path::to_path_buf),
@@ -669,7 +669,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 
     let info_y = PANEL_Y + 30.0;
     let dir_line = match state.files.dir() {
-        Some(dir) => format!("patches: {}", dir.display()),
+        Some(dir) => format!("instruments: {}", dir.display()),
         None => "no project. Run `nekomata tools path/to/project`.".into(),
     };
     text(d, &dir_line, 30.0, info_y, theme::TEXT_DIM);
@@ -1178,7 +1178,7 @@ fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part
 }
 
 /// The preset picker and New, left of the encoders. Drawn with or
-/// without an open patch: New works on an empty `patches/` folder. Picking
+/// without an open patch: New works on an empty `instruments/` folder. Picking
 /// a preset sets the open patch to it.
 fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {

@@ -283,6 +283,14 @@ enum Command {
         #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
     },
+    /// Move a project from patch files to instrument files: each
+    /// `patches/<name>.lua` becomes `instruments/<name>.lua`, its waveform
+    /// mapped to the nearest model, and every `require("patches.<name>")`
+    /// links the instrument file. Running it again changes nothing.
+    Migrate {
+        /// Path to the project root. Defaults to ".".
+        path: Option<String>,
+    },
     /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
     /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
     /// `--voice`, a bank lists its voices.
@@ -423,6 +431,7 @@ pub fn main() -> ExitCode {
             Some(Command::Refresh { path, yes, dry_run }) => {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
             }
+            Some(Command::Migrate { path }) => tools::migrate::run(path.as_deref().unwrap_or(".")),
             Some(Command::Dx7 { syx, voice }) => run_dx7_cmd(&syx, voice),
             Some(Command::Word { wav, out }) => run_word_cmd(&wav, out.as_deref()),
             Some(Command::Font { cmd }) => run_font_cmd(cmd),

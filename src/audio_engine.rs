@@ -81,6 +81,21 @@ const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 /// Most parts an instrument holds (ADR 0021).
 pub const MAX_PARTS: usize = 2;
 
+/// The waveform constants instruments retired (ADR 0021), numbered as they
+/// were, so old files are recognised and told how to move on.
+pub const RETIRED_WAVEFORMS: [(&str, i32); 5] = [
+    ("SINE", 0),
+    ("SAW", 1),
+    ("SQUARE", 2),
+    ("NOISE", 3),
+    ("TRIANGLE", 4),
+];
+
+/// What to do about a sound written before instruments.
+pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn its patch files \
+     into instrument files, and give each part a `model` (see NEKOMATA_MANUAL.md, \"Migrating \
+     from patches\")";
+
 /// An instrument's options from the Lua API, each field optional; resolved
 /// into a [`Patch`]. The base pitch and volume belong to the instrument;
 /// everything else to its parts.
@@ -1630,6 +1645,15 @@ impl AudioEngine {
         let mut buf = vec![0.0f32; frames * 2];
         unsafe { self.render(&mut buf, frames) };
         buf
+    }
+
+    /// Test-only: the first `frames` frames of `patch` played alone, held
+    /// throughout, on an engine of its own: the left channel.
+    pub(crate) fn render_alone_for_test(patch: Patch, frames: usize) -> Vec<f32> {
+        let e = Box::new(AudioEngine::new());
+        e.install_part_renderers_for_test();
+        e.post(Event::NoteOn(patch));
+        e.render_for_test(frames).into_iter().step_by(2).collect()
     }
 
     /// Test-only: each active, still-gated voice's owner and base pitch.

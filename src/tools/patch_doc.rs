@@ -699,7 +699,7 @@ impl PatchDoc {
         PatchDoc::from_opts(read_opts(Some(wave), Some(shape), fields))
     }
 
-    fn from_opts(opts: PatchOpts) -> Self {
+    pub(crate) fn from_opts(opts: PatchOpts) -> Self {
         let resolved = opts.resolve(0, Bus::Sfx);
         let part = |i: usize| {
             let o = opts.parts[i]?;
@@ -890,16 +890,28 @@ impl PartDoc {
             sustain: self.sustain,
             release_ms: self.release,
         };
-        let mut mods = ModSlots::flat(self.shape, env, self.slide, self.slide_ms);
-        if let Some(ModSpec {
-            kind: ModKind::Envelope { env, .. },
-            ..
-        }) = mods.get_mut(1)
-        {
-            env.hold_ms = SLIDE_HOLD_MS;
-        }
-        mods
+        flat_modulators(self.shape, env, self.slide, self.slide_ms)
     }
+}
+
+/// A flat envelope and slide as the modulators a file can write: the
+/// envelope aimed at the level, and the slide, if it moves, as a ramp of
+/// `slide_ms` aimed at the pitch that holds for [`SLIDE_HOLD_MS`].
+pub(crate) fn flat_modulators(
+    shape: ModShape,
+    env: EnvSpec,
+    slide: f32,
+    slide_ms: f32,
+) -> ModSlots {
+    let mut mods = ModSlots::flat(shape, env, slide, slide_ms);
+    if let Some(ModSpec {
+        kind: ModKind::Envelope { env, .. },
+        ..
+    }) = mods.get_mut(1)
+    {
+        env.hold_ms = SLIDE_HOLD_MS;
+    }
+    mods
 }
 
 impl PartDoc {
@@ -1546,7 +1558,7 @@ fn kind(data: &Data) -> &'static str {
         Data::Int(_) | Data::Num(_) => "number",
         Data::Str(_) => "string",
         Data::Table(_) => "table",
-        Data::PatchLink(_) => "patch link",
+        Data::InstrumentLink(_) => "patch link",
         Data::WordLink(_) => "word link",
     }
 }
@@ -2092,16 +2104,16 @@ mod tests {
     /// The band example's patch files are written as the editor writes
     /// them, so opening one and saving it changes nothing.
     #[test]
-    fn the_band_example_patches_open_for_editing_unchanged() {
+    fn the_band_example_instruments_open_for_editing_unchanged() {
         let mut seen = 0;
-        for entry in std::fs::read_dir("examples/band/patches").unwrap() {
+        for entry in std::fs::read_dir("examples/band/instruments").unwrap() {
             let path = entry.unwrap().path();
             let text = std::fs::read_to_string(&path).unwrap();
             let doc = load(&text).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
             assert_eq!(save(&doc), text, "{}", path.display());
             seen += 1;
         }
-        assert!(seen > 0, "the band example has patch files");
+        assert!(seen > 0, "the band example has instrument files");
     }
 
     /// An AHD patch exactly as the editor writes it.
@@ -2573,12 +2585,12 @@ return {
         );
         assert_eq!(reason("return 440"), "it doesn't return a table");
         assert_eq!(
-            reason(r#"return require("patches.other")"#),
+            reason(r#"return require("instruments.other")"#),
             "it doesn't return a table"
         );
         assert_eq!(
             reason("return { freq = math.floor(440.5) }"),
-            "it uses `math`; only synth constants and require(\"patches.<name>\") are allowed"
+            "it uses `math`; only synth constants and require(\"instruments.<name>\") are allowed"
         );
         // Code a save would flatten opens read-only.
         assert_eq!(

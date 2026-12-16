@@ -2,7 +2,7 @@
 //! without running it. A file is one `return { ... }` table constructor
 //! whose values are literals (numbers, strings, booleans) or nested tables
 //! of the same; comments are allowed. Patch and pattern files ([`read`])
-//! may also use `synth.<CONST>`, `require("patches.<name>")` and
+//! may also use `synth.<CONST>`, `require("instruments.<name>")` and
 //! `require("words.<name>")`; animation files ([`read_plain`]) may not. A
 //! word file ([`read_word`]) returns one string. Anything else (arithmetic, a local, a
 //! loop, a call) becomes a reason string, never a crash, so an editor opens
@@ -17,8 +17,8 @@ pub(crate) enum Data {
     Num(f64),
     Str(String),
     Table(Vec<(Data, Data)>),
-    /// `require("patches.<name>")`: a link to a patch file, by name.
-    PatchLink(String),
+    /// `require("instruments.<name>")`: a link to an instrument file, by name.
+    InstrumentLink(String),
     /// `require("words.<name>")`: a link to a word file, by name.
     WordLink(String),
 }
@@ -36,17 +36,27 @@ pub(crate) const KEYWORDS: [&str; 22] = [
 /// What a file may use beyond literals and tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {
-    /// Patch and pattern files: synth constants and patch links too.
+    /// Instrument and pattern files: synth constants and links too.
     Synth,
+    /// A patch file from before instruments ([`read_patch_file`]): as
+    /// [`Dialect::Synth`], and the retired waveform constants too.
+    Patch,
     /// Literals and tables only.
     Plain,
 }
 
 /// Reads a patch or pattern file's `text` as [`Data`]: the table the file
 /// returns, or why the file isn't plain data. Synth constants and
-/// `require("patches.<name>")` are allowed.
+/// `require("instruments.<name>")` are allowed.
 pub(crate) fn read(text: &str) -> Result<Data, String> {
     parse(text, Dialect::Synth)
+}
+
+/// Reads a patch file from before instruments as [`Data`]: as [`read`],
+/// and `synth.SINE`, `synth.SAW` and the other retired waveform constants
+/// read as the numbers they were ([`crate::audio_engine::RETIRED_WAVEFORMS`]).
+pub(crate) fn read_patch_file(text: &str) -> Result<Data, String> {
+    parse(text, Dialect::Patch)
 }
 
 /// Reads a word file's `text`: the one string it returns, or why it isn't
@@ -182,8 +192,8 @@ impl Parser {
         match tok {
             Tok::Eof => "it ends before its table does".into(),
             Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => match self.dialect {
-                Dialect::Synth => format!(
-                    "it uses `{n}`; only synth constants and require(\"patches.<name>\") are allowed"
+                Dialect::Synth | Dialect::Patch => format!(
+                    "it uses `{n}`; only synth constants and require(\"instruments.<name>\") are allowed"
                 ),
                 Dialect::Plain => format!("it uses `{n}`; only plain data is allowed"),
             },
@@ -207,17 +217,35 @@ impl Parser {
             }
             Tok::Str(s) => Data::Str(s),
             Tok::Name(n) if n == "true" || n == "false" => Data::Bool(n == "true"),
-            Tok::Name(n) if n == "synth" && self.dialect == Dialect::Synth => {
+            Tok::Name(n) if n == "synth" && self.dialect != Dialect::Plain => {
                 self.bump();
                 self.expect('.')?;
                 let Tok::Name(key) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                synth_constant(&key).ok_or_else(|| {
-                    format!("it uses `synth.{key}`; only synth constants are allowed")
+                let waveform = || {
+                    crate::audio_engine::RETIRED_WAVEFORMS
+                        .iter()
+                        .find(|(name, _)| *name == key)
+                        .map(|(_, v)| Data::Int((*v).into()))
+                };
+                let legacy = if self.dialect == Dialect::Patch {
+                    waveform()
+                } else {
+                    None
+                };
+                legacy.or_else(|| synth_constant(&key)).ok_or_else(|| {
+                    if waveform().is_some() {
+                        format!(
+                            "it uses `synth.{key}`, a waveform from before instruments; {}",
+                            crate::audio_engine::MIGRATE_HINT
+                        )
+                    } else {
+                        format!("it uses `synth.{key}`; only synth constants are allowed")
+                    }
                 })?
             }
-            Tok::Name(n) if n == "require" && self.dialect == Dialect::Synth => {
+            Tok::Name(n) if n == "require" && self.dialect != Dialect::Plain => {
                 self.bump();
                 let paren = self.tok() == &Tok::Sym('(');
                 if paren {
@@ -226,8 +254,8 @@ impl Parser {
                 let Tok::Str(module) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                let link = if let Some(name) = module.strip_prefix("patches.") {
-                    Some((name, Data::PatchLink as fn(String) -> Data))
+                let link = if let Some(name) = module.strip_prefix("instruments.") {
+                    Some((name, Data::InstrumentLink as fn(String) -> Data))
                 } else {
                     module
                         .strip_prefix("words.")
@@ -235,8 +263,14 @@ impl Parser {
                 };
                 let Some((name, link)) = link.filter(|(n, _)| super::editor_file::is_file_name(n))
                 else {
+                    if module.starts_with("patches.") {
+                        return Err(format!(
+                            "it requires \"{module}\", a patch file; {}",
+                            crate::audio_engine::MIGRATE_HINT
+                        ));
+                    }
                     return Err(format!(
-                        "it requires \"{module}\"; only require(\"patches.<name>\") and require(\"words.<name>\") are allowed"
+                        "it requires \"{module}\"; only require(\"instruments.<name>\") and require(\"words.<name>\") are allowed"
                     ));
                 };
                 if paren {
@@ -565,13 +599,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn require_of_a_patch_resolves_to_a_link() {
-        let data = read(r#"return { bass = require("patches.bass") }"#).unwrap();
+    fn a_link_to_a_patch_file_says_how_to_migrate_it() {
+        let reason = read(r#"return { bass = require("patches.bass") }"#).unwrap_err();
+        assert!(
+            reason.contains("patches.bass") && reason.contains("nekomata migrate"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn require_of_an_instrument_resolves_to_a_link() {
+        let data = read(r#"return { bass = require("instruments.bass") }"#).unwrap();
         assert_eq!(
             data,
             Data::Table(vec![(
                 Data::Str("bass".into()),
-                Data::PatchLink("bass".into())
+                Data::InstrumentLink("bass".into())
             )])
         );
     }
@@ -612,7 +655,7 @@ mod tests {
         let reason = read(r#"print("hi") return {}"#).unwrap_err();
         assert_eq!(
             reason,
-            "it uses `print`; only synth constants and require(\"patches.<name>\") are allowed"
+            "it uses `print`; only synth constants and require(\"instruments.<name>\") are allowed"
         );
     }
 
@@ -621,7 +664,7 @@ mod tests {
         let reason = read(r#"return require("player")"#).unwrap_err();
         assert_eq!(
             reason,
-            "it requires \"player\"; only require(\"patches.<name>\") and require(\"words.<name>\") are allowed"
+            "it requires \"player\"; only require(\"instruments.<name>\") and require(\"words.<name>\") are allowed"
         );
     }
 
@@ -714,7 +757,7 @@ mod tests {
         let reason = read("return {\n  freq = tonumber(\"220\"),\n}").unwrap_err();
         assert_eq!(
             reason,
-            "it uses `tonumber`; only synth constants and require(\"patches.<name>\") are allowed"
+            "it uses `tonumber`; only synth constants and require(\"instruments.<name>\") are allowed"
         );
     }
 
@@ -726,7 +769,7 @@ comment ]]
 return {
   a = -1.5, b = 0x10; ["c d"] = 'it\'s', e = true,
   f = { 1, -2, synth.DRUM }, -- trailing
-  g = require 'patches.lead',
+  g = require 'instruments.lead',
   h = [[long]],
 }
 "#;
@@ -746,7 +789,7 @@ return {
                         (Data::Int(3), Data::Int(2)),
                     ])
                 ),
-                (Data::Str("g".into()), Data::PatchLink("lead".into())),
+                (Data::Str("g".into()), Data::InstrumentLink("lead".into())),
                 (Data::Str("h".into()), Data::Str("long".into())),
             ])
         );
@@ -759,7 +802,7 @@ return {
             "it uses `synth`; only plain data is allowed"
         );
         assert_eq!(
-            read_plain(r#"return { bass = require("patches.bass") }"#).unwrap_err(),
+            read_plain(r#"return { bass = require("instruments.bass") }"#).unwrap_err(),
             "it uses `require`; only plain data is allowed"
         );
         assert_eq!(

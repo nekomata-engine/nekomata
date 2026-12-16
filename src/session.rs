@@ -1076,7 +1076,13 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
         let compiled = match pattern {
             LuaValue::String(s) => {
                 let pattern_string = s.to_string_lossy();
-                let patch_tbl_opt: Option<LuaTable> = opts.get("patch")?;
+                if opts.contains_key("patch")? {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: `opts.patch` is now `opts.instrument`; {}",
+                        crate::audio_engine::MIGRATE_HINT
+                    )));
+                }
+                let patch_tbl_opt: Option<LuaTable> = opts.get("instrument")?;
                 let patch = parse_patch(patch_tbl_opt)?;
                 compile_pattern(&pattern_string, bpm, steps_per_beat, patch, looping, bus)
             }
@@ -1110,10 +1116,17 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                     }
                 }
 
-                let patches_tbl: Option<LuaTable> = opts.get("patches")?;
+                if opts.contains_key("patches")? {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: `opts.instruments` is now `opts.instruments`; {}",
+                        crate::audio_engine::MIGRATE_HINT
+                    )));
+                }
+                let patches_tbl: Option<LuaTable> = opts.get("instruments")?;
                 let patches_tbl = patches_tbl.ok_or_else(|| {
                     LuaError::RuntimeError(
-                        "pattern.compile: multi-track patterns require opts.patches".to_string(),
+                        "pattern.compile: multi-track patterns require opts.instruments"
+                            .to_string(),
                     )
                 })?;
 
@@ -1124,7 +1137,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         LuaValue::String(s) => s.to_string_lossy().to_string(),
                         _ => {
                             return Err(LuaError::RuntimeError(
-                                "pattern.compile: patch names must be strings".to_string(),
+                                "pattern.compile: instrument names must be strings".to_string(),
                             ));
                         }
                     };
@@ -1132,7 +1145,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         LuaValue::Table(t) => t,
                         _ => {
                             return Err(LuaError::RuntimeError(format!(
-                                "pattern.compile: patch '{}' must be a table",
+                                "pattern.compile: instrument '{}' must be a table",
                                 key
                             )));
                         }
@@ -5780,6 +5793,31 @@ mod tests {
         let _ = crate::pattern_registry::stop_all();
     }
 
+    /// A pattern names its tracks' sounds `instruments`; the key patches
+    /// had is an error that says how to move on.
+    #[test]
+    fn pattern_compile_refuses_the_retired_patches_key_and_says_how_to_migrate() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let vfs = project(&[("main.lua", "")]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let compile = |key: &str| {
+            game.lua
+                .load(format!(
+                    "return pattern.compile({{ lead = 'C4' }}, {{ {key} = {{ lead = {{}} }} }})"
+                ))
+                .eval::<mlua::Value>()
+        };
+        assert!(compile("instruments").is_ok());
+        let err = compile("patches").unwrap_err().to_string();
+        assert!(
+            err.contains("`opts.instruments`") && err.contains("nekomata migrate"),
+            "{err}"
+        );
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     /// `synth.sfx` plays a Plaits model from a flat table, as one voice
     /// that its id stops.
     #[test]
@@ -5880,7 +5918,7 @@ mod tests {
             ("main.lua", ""),
             ("words/hello.lua", "return \"a7e832cccd6cdffce6378707\"\n"),
             (
-                "patches/duo.lua",
+                "instruments/duo.lua",
                 "return {
   freq = 220,
   volume = 0.5,
@@ -5919,7 +5957,7 @@ mod tests {
                 "patterns/song.lua",
                 "return {
   tracks = { duo = { \"C4\", \"E4\" } },
-  opts = { bpm = 120, patches = { duo = require(\"patches.duo\") } },
+  opts = { bpm = 120, instruments = { duo = require(\"instruments.duo\") } },
 }
 ",
             ),
@@ -5963,8 +6001,8 @@ mod tests {
                      { wave = synth.NOISE, pin = 2000, delay = 10 } } }
                  local bass = { wave = synth.SQUARE, volume = 0.7 }
                  local multi = pattern.compile({ lead = 'C4, E4', bass = 'C2' },
-                     { patches = { lead = lead, bass = bass } })
-                 local single = pattern.compile('C4', { patch = lead })
+                     { instruments = { lead = lead, bass = bass } })
+                 local single = pattern.compile('C4', { instrument = lead })
                  return multi, single",
             )
             .eval()
@@ -7165,7 +7203,7 @@ mod tests {
                 .unwrap();
             register_pattern_api(&lua).unwrap();
             let src = format!(
-                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, patches = {{ lead = {{}} }} }})"
+                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
             );
             let result = lua.load(src).eval::<mlua::Value>();
             let _ = crate::pattern_registry::stop_all();

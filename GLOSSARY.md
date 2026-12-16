@@ -427,3 +427,29 @@ details, no specs.
   (attack–hold–decay, self-terminating one-shot), **ADSR**
   (attack–decay–sustain–release, sustains while held), **DRUM** (a
   percussive one-shot: fast attack, curved decay to zero).
+- **Instrument** (planned, ADR 0021) — the sound a **track** or a sound
+  effect plays: up to two **parts** sounding together from one note, at a
+  base pitch the note overrides. Replaces the one-voice **patch**.
+  _Avoid_: multi-patch, layered patch, preset.
+- **Part** (planned, ADR 0021) — one sound source inside an **instrument**:
+  a **model** with its own pitch offset, start delay, filter, level and
+  **modulators**. A part can be pinned to a fixed pitch so it ignores the
+  note.
+  _Avoid_: layer, oscillator, element, partial.
+- **Model** (planned, ADR 0021) — the synthesis method of a **part**, taken
+  from Mutable Instruments Plaits (virtual analog, FM, speech, snare, and
+  others), shaped by three controls: harmonics, timbre and morph. Replaces
+  the **waveform** and its **shape parameter**.
+  _Avoid_: shape, engine, waveform.
+- **LFO** (planned, ADR 0021) — a **modulator** that repeats a contour at a
+  rate in Hz or at a beat division locked to the **pattern clock**.
+- **Instrument file** (planned, ADR 0021) — what a **patch file** becomes:
+  one **instrument** under the **project**'s `instruments/` folder, linked
+  from **pattern files** the way patch files are today.
+- **Low-pass gate** (planned, ADR 0021) — an optional decay on a **part**
+  that closes a filter and the level together after each note, for a
+  plucked sound. Off by default: a part's level comes from its
+  **modulators**.
+  _Avoid_: LPG, vactrol.
+- **Aux output** (planned, ADR 0021) — a **model**'s second output, a
+  variant of its main sound. A **part** crossfades between the two.

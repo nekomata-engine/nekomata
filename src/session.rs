@@ -1059,8 +1059,10 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                 Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
                 None => Ok(crate::audio_engine::PatchOpts {
                     volume: Some(0.5),
+                    // A sine: two-operator FM without modulation.
                     ..crate::audio_engine::PartOpts {
-                        wave: Some(0),
+                        model: Some(crate::plaits::Model::Fm2 as i32),
+                        timbre: Some(0.0),
                         attack_ms: Some(4.0),
                         hold_ms: Some(0.0),
                         decay_ms: Some(100.0),
@@ -1118,7 +1120,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
 
                 if opts.contains_key("patches")? {
                     return Err(LuaError::RuntimeError(format!(
-                        "pattern.compile: `opts.instruments` is now `opts.instruments`; {}",
+                        "pattern.compile: `opts.patches` is now `opts.instruments`; {}",
                         crate::audio_engine::MIGRATE_HINT
                     )));
                 }
@@ -5793,6 +5795,58 @@ mod tests {
         let _ = crate::pattern_registry::stop_all();
     }
 
+    /// The examples that play synth sounds play instruments: each starts
+    /// its song or drone headless, and jumper's sound effects (the land
+    /// thud and coin jingle one instrument of two parts each) and the
+    /// synth example's models all play.
+    #[test]
+    fn the_synth_examples_play_instruments() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for script in ["examples/jumper.lua", "examples/glide.lua"] {
+            let game = load_example(script);
+            let started: bool = game
+                .lua
+                .load("_update(1 / 60) return Song ~= nil and not SongStale")
+                .eval()
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+            assert!(started, "{script} starts its song");
+            let _ = crate::pattern_registry::stop_all();
+        }
+        let sound = load_example("examples/sound/main.lua");
+        let drone: Option<u32> = sound.lua.load("return State.drone").eval().unwrap();
+        assert!(drone.is_some(), "the sound example's drone plays");
+
+        // Each example's top-level locals are in scope at the end of its
+        // chunk: play them from there.
+        let play = |script: &str, tail: &str| {
+            let game = load_example(script);
+            let src = std::fs::read_to_string(script).unwrap();
+            // The examples use compound operators, which the engine's
+            // preprocessor expands before loading.
+            let src = crate::preprocess::preprocess(
+                format!("{src}\n{tail}").as_bytes(),
+                crate::lua_vm::LuaVm::Lua55,
+            )
+            .unwrap();
+            game.lua
+                .load(src.as_slice())
+                .exec()
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+        };
+        play(
+            "examples/jumper.lua",
+            "assert(#LAND.parts == 2 and #COIN.parts == 2)
+             synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
+        );
+        play(
+            "examples/synth.lua",
+            "for _, m in ipairs(MODELS) do synth.sfx({ model = m }) end",
+        );
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+    }
+
     /// A pattern names its tracks' sounds `instruments`; the key patches
     /// had is an error that says how to move on.
     #[test]
@@ -5812,10 +5866,37 @@ mod tests {
         assert!(compile("instruments").is_ok());
         let err = compile("patches").unwrap_err().to_string();
         assert!(
-            err.contains("`opts.instruments`") && err.contains("nekomata migrate"),
+            err.contains("`opts.patches` is now `opts.instruments`")
+                && err.contains("nekomata migrate"),
             "{err}"
         );
         let _ = crate::pattern_registry::stop_all();
+    }
+
+    /// The waveform constants are gone; reading one says how to move on,
+    /// and the other `synth` names still read as they did.
+    #[test]
+    fn a_retired_waveform_constant_is_an_error_that_says_how_to_migrate() {
+        let vfs = project(&[("main.lua", "")]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        for name in ["SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE"] {
+            let err = game
+                .lua
+                .load(format!("return synth.{name}"))
+                .eval::<mlua::Value>()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("synth.{name}")) && err.contains("nekomata migrate"),
+                "{err}"
+            );
+        }
+        let (va, missing): (i32, mlua::Value) = game
+            .lua
+            .load("return synth.VA, synth.NOT_A_THING")
+            .eval()
+            .unwrap();
+        assert_eq!((va, missing), (0, mlua::Value::Nil));
     }
 
     /// `synth.sfx` plays a Plaits model from a flat table, as one voice
@@ -5882,7 +5963,7 @@ mod tests {
             .load(
                 "return synth.sfx({ freq = 220, parts = {
                     { model = synth.VA, shape = synth.ADSR },
-                    { wave = synth.NOISE, shape = synth.ADSR, pin = 2000, delay = 30 } } })",
+                    { model = synth.PARTICLE, shape = synth.ADSR, pin = 2000, delay = 30 } } })",
             )
             .eval()
             .unwrap();
@@ -5997,9 +6078,9 @@ mod tests {
             .lua
             .load(
                 "local lead = { volume = 0.5, slide_ms = 30, parts = {
-                     { wave = synth.SAW, transpose = 12 },
-                     { wave = synth.NOISE, pin = 2000, delay = 10 } } }
-                 local bass = { wave = synth.SQUARE, volume = 0.7 }
+                     { model = synth.VA, transpose = 12 },
+                     { model = synth.PARTICLE, pin = 2000, delay = 10 } } }
+                 local bass = { model = synth.CHIPTUNE, volume = 0.7 }
                  local multi = pattern.compile({ lead = 'C4, E4', bass = 'C2' },
                      { instruments = { lead = lead, bass = bass } })
                  local single = pattern.compile('C4', { instrument = lead })
@@ -6023,7 +6104,7 @@ mod tests {
         }
         let bass = track(&multi, "bass");
         assert_eq!(bass.volume, Some(0.7));
-        assert_eq!(bass.parts[0].unwrap().wave, Some(2), "one part");
+        assert_eq!(bass.parts[0].unwrap().model, Some(21), "one part");
         assert!(bass.parts[1].is_none());
         let _ = crate::pattern_registry::stop_all();
     }

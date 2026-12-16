@@ -476,7 +476,7 @@ mod tests {
         }
     }
 
-    const HEADER: &str = "-- Patch file written by the nekomata patch editor.\n\
+    const HEADER: &str = "-- Instrument file written by the nekomata instrument editor.\n\
         -- Hand edits that aren't plain data are lost when the editor saves.\n";
 
     /// The band example's patch files as they were, each with the level

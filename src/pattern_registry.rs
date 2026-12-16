@@ -436,6 +436,8 @@ pub(crate) mod tests {
     }
 
     fn reset() {
+        // Every part plays a model: give the global engine's voices theirs.
+        engine().install_part_renderers_for_test();
         let _ = stop_all();
         set_paused_all(false);
         // Let the mixer take the stops and the voices fade.
@@ -446,7 +448,7 @@ pub(crate) mod tests {
         PatchOpts {
             volume: Some(0.5),
             ..PartOpts {
-                wave: Some(0),
+                model: Some(0),
                 shape: Some(1), // ADSR: held until released
                 attack_ms: Some(1.0),
                 hold_ms: Some(0.0),
@@ -749,7 +751,7 @@ pub(crate) mod tests {
                         ..held
                     }),
                     Some(PartOpts {
-                        wave: Some(1),
+                        model: Some(2),
                         transpose: Some(-7.0),
                         detune: Some(10.0),
                         ..held

@@ -236,7 +236,7 @@ mod tests {
         PatchOpts {
             volume: Some(0.5),
             ..PartOpts {
-                wave: Some(0),
+                model: Some(0),
                 attack_ms: Some(4.0),
                 hold_ms: Some(0.0),
                 decay_ms: Some(100.0),

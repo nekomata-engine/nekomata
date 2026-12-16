@@ -870,7 +870,7 @@ mod tests {
     use crate::tools::patch_doc::{self, PatchKind};
     use crate::tools::patch_presets::Preset;
 
-    /// A project with `patches/bass.lua` open and `patterns/verse.lua`
+    /// A project with `instruments/bass.lua` open and `patterns/verse.lua`
     /// linking it.
     fn bass_project() -> (tempfile::TempDir, EditorFiles<PatchKind>) {
         let dir = tempfile::tempdir().unwrap();

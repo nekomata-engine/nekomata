@@ -1,5 +1,5 @@
 //! The patches an open pattern links, kept loaded and re-read when their
-//! files change: a save in the patch editor or a hand edit. The pattern
+//! files change: a save in the instrument editor or a hand edit. The pattern
 //! editor swaps a reloaded patch into the playing preview, and marks a
 //! patch that stopped loading (deleted, or not plain data) on its track
 //! headers.

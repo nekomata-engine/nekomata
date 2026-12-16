@@ -139,7 +139,7 @@ impl Default for Effects {
     }
 }
 
-/// Tiny xorshift32 RNG, for the shake angle and the patch editor's
+/// Tiny xorshift32 RNG, for the shake angle and the instrument editor's
 /// Randomize and Mutate. Inlined to avoid pulling in the `rand` crate.
 pub(crate) struct Xorshift32(u32);
 

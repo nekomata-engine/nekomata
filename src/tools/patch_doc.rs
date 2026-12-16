@@ -1,7 +1,7 @@
 //! The instrument document: one instrument file's contents as the patch
 //! editor sees them. No drawing: [`load_in`] turns file text into a document
 //! (or the reason the file opens read-only) and [`save`] turns a document
-//! back into file text. The Patches tab only translates input into
+//! back into file text. The Instruments tab only translates input into
 //! document changes and draws the document.
 //!
 //! The file format (ADR 0014, ADR 0021): a header comment, then `return
@@ -14,14 +14,14 @@
 //!
 //! A part's fields, in this order, each only when it applies:
 //!
-//! - its source: `wave` and `param`, or `model`, `harmonics`, `timbre`,
-//!   `morph` and, for `synth.SIX_OP`, `dx7` (a shipped voice's name or a
-//!   voice's hex digits);
+//! - its source: `model`, `harmonics`, `timbre`, `morph` and, for
+//!   `synth.SIX_OP`, `dx7` (a shipped voice's name or a voice's hex
+//!   digits);
 //! - its placement: `transpose`, `detune` when not zero, `pin` when set,
 //!   `delay` when not zero;
 //! - a model's tone: `filter` with `cutoff` and `resonance` when it has a
 //!   filter, `amp`, `aux`, and `low_pass_gate = true` with `gate_decay`
-//!   and `gate_color` when the gate is on (a waveform part has no tone);
+//!   and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
 //!   (ADSR only), `slide` when not zero) or a `mods` list of one table a
@@ -46,25 +46,19 @@ use crate::modulator::{
     ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
 use crate::plaits::{FilterType, Model, dx7};
-use crate::synth::Waveform;
 use sola_raylib::prelude::Color;
 use std::path::Path;
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 ";
-
-/// The engine's `param` default (see [`PatchOpts::resolve`]); the one
-/// field `resolve` doesn't keep at full precision.
-const DEFAULT_PARAM: f32 = 0.5;
 
 /// A numeric field of the instrument, or of the part (and modulator) the
 /// editor points at, named as in the file and in `synth.sfx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Field {
-    Param,
     Freq,
     Volume,
     Attack,
@@ -120,11 +114,13 @@ pub(crate) enum Field {
 }
 
 impl Field {
-    /// The fields Randomize and Mutate roll: the instrument's pitch and
-    /// volume and the selected part's waveform source, flat envelope and
-    /// slide.
-    pub(crate) const ROLLED: [Field; 10] = [
-        Field::Param,
+    /// The fields Randomize and Mutate roll: the selected part's model
+    /// controls, the instrument's pitch and volume, and the part's flat
+    /// envelope and slide.
+    pub(crate) const ROLLED: [Field; 12] = [
+        Field::Harmonics,
+        Field::Timbre,
+        Field::Morph,
         Field::Freq,
         Field::Volume,
         Field::Attack,
@@ -138,8 +134,7 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 31] = [
-        Field::Param,
+    pub(crate) const ALL: [Field; 30] = [
         Field::Freq,
         Field::Volume,
         Field::Attack,
@@ -176,7 +171,6 @@ impl Field {
     /// table.
     pub(crate) fn key(self) -> &'static str {
         match self {
-            Field::Param => "param",
             Field::Freq => "freq",
             Field::Volume => "volume",
             Field::Attack => "attack",
@@ -223,8 +217,7 @@ impl Field {
             per_unit: 10.0,
         };
         match self {
-            Field::Param
-            | Field::Volume
+            Field::Volume
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -296,8 +289,7 @@ impl Field {
     /// typed value may go past it.
     pub(crate) fn limits(self) -> (f32, f32) {
         match self {
-            Field::Param
-            | Field::Volume
+            Field::Volume
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -369,8 +361,7 @@ impl Field {
             Field::Detune => format!("{v:+.0}c"),
             Field::ModAmount => format!("{v:+.2}"),
             Field::ModRate => format!("{v:.2}Hz"),
-            Field::Param
-            | Field::Volume
+            Field::Volume
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -390,7 +381,6 @@ impl Field {
     pub(crate) fn color(self) -> Color {
         let rgb = |r, g, b| Color { r, g, b, a: 0xff };
         match self {
-            Field::Param => rgb(0xff, 0x8a, 0x3d),
             Field::Freq => rgb(0x4d, 0xd0, 0xe1),
             Field::Volume => rgb(0xf5, 0xf5, 0xf5),
             Field::Attack => rgb(0x4a, 0x8c, 0xff),
@@ -450,14 +440,11 @@ pub(crate) struct PatchDoc {
 }
 
 /// One part of an instrument, every field resolved. Fields that don't
-/// apply (a waveform part's tone, the flat envelope beside `mods`) are
-/// kept, but not saved.
+/// apply (the flat envelope beside `mods`) are kept, but not saved.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PartDoc {
-    pub wave: Waveform,
-    pub param: f32,
-    /// The Plaits model the part plays instead of `wave`.
-    pub model: Option<Model>,
+    /// The Plaits model the part plays.
+    pub model: Model,
     pub harmonics: f32,
     pub timbre: f32,
     pub morph: f32,
@@ -514,7 +501,6 @@ impl PatchDoc {
     pub(crate) fn get_at(&self, at: At, field: Field) -> f32 {
         let p = self.part(at.part);
         match field {
-            Field::Param => p.param,
             Field::Freq => self.freq,
             Field::Volume => self.volume,
             Field::Attack => p.attack,
@@ -606,7 +592,6 @@ impl PatchDoc {
             return;
         }
         let slot = match field {
-            Field::Param => &mut p.param,
             Field::Attack => &mut p.attack,
             Field::Hold => &mut p.hold,
             Field::Decay => &mut p.decay,
@@ -692,11 +677,11 @@ impl PatchDoc {
         })
     }
 
-    /// An instrument of one part with the given wave, shape and numeric
+    /// An instrument of one part with the given model, shape and numeric
     /// fields; the rest hold the engine's defaults, as in a file that
     /// leaves them out.
-    pub(crate) fn from_fields(wave: Waveform, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        PatchDoc::from_opts(read_opts(Some(wave), Some(shape), fields))
+    pub(crate) fn from_fields(model: Model, shape: ModShape, fields: &[(Field, f32)]) -> Self {
+        PatchDoc::from_opts(read_opts(Some(model), Some(shape), fields))
     }
 
     pub(crate) fn from_opts(opts: PatchOpts) -> Self {
@@ -918,12 +903,10 @@ impl PartDoc {
     /// A part as the reader read it (`o`) and resolved it (`r`).
     fn from_opts(o: PartOpts, r: Part) -> Self {
         let (shape, env) = o.envelope();
-        let model = r.model.map(|m| m.model);
-        let controls = o.model_settings(model.unwrap_or(Model::Va));
+        let model = r.model.model;
+        let controls = o.model_settings(model);
         let gate = o.gate_settings();
         PartDoc {
-            wave: Waveform::from_i32(o.wave.unwrap_or(0)),
-            param: o.param.unwrap_or(DEFAULT_PARAM),
             model,
             harmonics: controls.harmonics,
             timbre: controls.timbre,
@@ -958,15 +941,7 @@ impl PartDoc {
 
     /// The fields naming what the part plays.
     fn source(&self) -> Vec<(&'static str, Value)> {
-        let Some(model) = self.model else {
-            return vec![
-                (
-                    "wave",
-                    const_value(self.wave.lua_const().0, self.wave.lua_const().1),
-                ),
-                ("param", Value::Num(self.param)),
-            ];
-        };
+        let model = self.model;
         let mut fields = vec![
             ("model", id_constant(Model::LUA_CONSTS, model as i32)),
             ("harmonics", Value::Num(self.harmonics)),
@@ -999,19 +974,17 @@ impl PartDoc {
         if self.delay != 0.0 {
             num("delay", self.delay);
         }
-        if self.model.is_some() {
-            if let Some(filter) = self.filter {
-                fields.push(("filter", id_constant(FilterType::LUA_CONSTS, filter as i32)));
-                fields.push(("cutoff", Value::Num(self.cutoff)));
-                fields.push(("resonance", Value::Num(self.resonance)));
-            }
-            fields.push(("amp", Value::Num(self.amp)));
-            fields.push(("aux", Value::Num(self.aux)));
-            if self.low_pass_gate {
-                fields.push(("low_pass_gate", Value::Bool(true)));
-                fields.push(("gate_decay", Value::Num(self.gate_decay)));
-                fields.push(("gate_color", Value::Num(self.gate_color)));
-            }
+        if let Some(filter) = self.filter {
+            fields.push(("filter", id_constant(FilterType::LUA_CONSTS, filter as i32)));
+            fields.push(("cutoff", Value::Num(self.cutoff)));
+            fields.push(("resonance", Value::Num(self.resonance)));
+        }
+        fields.push(("amp", Value::Num(self.amp)));
+        fields.push(("aux", Value::Num(self.aux)));
+        if self.low_pass_gate {
+            fields.push(("low_pass_gate", Value::Bool(true)));
+            fields.push(("gate_decay", Value::Num(self.gate_decay)));
+            fields.push(("gate_color", Value::Num(self.gate_color)));
         }
         match &self.mods {
             Some(mods) => {
@@ -1247,19 +1220,15 @@ thread_local! {
     static OPTS_LUA: mlua::Lua = mlua::Lua::new();
 }
 
-/// The options a `synth.sfx` table holding `wave`, `shape` and `fields`
+/// The options a `synth.sfx` table holding `model`, `shape` and `fields`
 /// means, read by the session's own reader ([`PatchOpts::from_lua_table`])
 /// so the editor and the game can't disagree about an instrument.
-fn read_opts(
-    wave: Option<Waveform>,
-    shape: Option<ModShape>,
-    fields: &[(Field, f32)],
-) -> PatchOpts {
+fn read_opts(model: Option<Model>, shape: Option<ModShape>, fields: &[(Field, f32)]) -> PatchOpts {
     OPTS_LUA.with(|lua| {
         let read = || -> mlua::Result<PatchOpts> {
             let t = lua.create_table()?;
-            if let Some(wave) = wave {
-                t.set("wave", wave.lua_const().1)?;
+            if let Some(model) = model {
+                t.set("model", model as i32)?;
             }
             if let Some(shape) = shape {
                 t.set("shape", shape.lua_const().1)?;
@@ -1294,7 +1263,6 @@ enum Kind {
 fn part_key(key: &str) -> Option<Kind> {
     use Kind::*;
     Some(match key {
-        "wave" => Constant(|v| Waveform::from_lua_value(v).is_some(), "waveform"),
         "model" => Constant(|v| Model::from_i32(v).is_some(), "model"),
         "filter" => Constant(|v| FilterType::from_i32(v).is_some(), "filter type"),
         "shape" => Constant(|v| ModShape::from_lua_value(v).is_some(), "shape"),
@@ -1302,9 +1270,9 @@ fn part_key(key: &str) -> Option<Kind> {
         "dx7" => Text,
         "mods" => Mods,
         "words" => Words,
-        "param" | "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay"
-        | "cutoff" | "resonance" | "amp" | "aux" | "gate_decay" | "gate_color" | "attack"
-        | "hold" | "decay" | "sustain" | "release" | "slide" | "slide_ms" => Number,
+        "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay" | "cutoff"
+        | "resonance" | "amp" | "aux" | "gate_decay" | "gate_color" | "attack" | "hold"
+        | "decay" | "sustain" | "release" | "slide" | "slide_ms" => Number,
         _ => return None,
     })
 }
@@ -1433,6 +1401,12 @@ fn lua_table(
             ));
         };
         let Some(k) = kind_of(&key) else {
+            if matches!(key.as_str(), "wave" | "param") {
+                return Err(format!(
+                    "{at}`{key}` belongs to the waveforms instruments replaced; {}",
+                    crate::audio_engine::MIGRATE_HINT
+                ));
+            }
             return Err(format!("{at}{}", unknown(&key)));
         };
         let value = match k {
@@ -1610,8 +1584,6 @@ pub(crate) enum Command {
         fine: bool,
         snap: bool,
     },
-    /// Makes the selected part a waveform part playing `wave`.
-    SetWave(Waveform),
     /// Makes the selected part play a Plaits model.
     SetModel(Model),
     /// The DX7 voice the selected part plays when its model is
@@ -1627,11 +1599,11 @@ pub(crate) enum Command {
     SetShape(ModShape),
     /// Replaces the whole patch with a preset's, locks or not.
     Preset(Preset),
-    /// Sets every unlocked field, the wave and the envelope shape, to a
+    /// Sets every unlocked field, the model and the envelope shape, to a
     /// random value drawn from this seed.
     Randomize(u32),
     /// Nudges every unlocked numeric field a little along its sweep, by
-    /// amounts drawn from this seed. Wave and shape stay.
+    /// amounts drawn from this seed. Model and shape stay.
     Mutate(u32),
     /// Locks or unlocks a field against Randomize and Mutate. Not a patch
     /// edit: nothing to undo.
@@ -1674,7 +1646,8 @@ pub(crate) enum Command {
 /// What a lock keeps Randomize and Mutate off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lock {
-    Wave,
+    /// The selected part's model.
+    Model,
     /// The envelope shape (Mutate never changes it anyway).
     Shape,
     Field(Field),
@@ -1889,12 +1862,7 @@ fn change(doc: &mut Document, edit: Command) {
             gesture.turning = Some((field, n));
             p.set_at(at, field, scale.value_at(n, snap));
         }
-        Command::SetWave(wave) => {
-            let part = p.part_mut(at.part);
-            part.wave = wave;
-            part.model = None;
-        }
-        Command::SetModel(model) => p.part_mut(at.part).model = Some(model),
+        Command::SetModel(model) => p.part_mut(at.part).model = model,
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
         Command::SetFilter(filter) => p.part_mut(at.part).filter = filter,
         Command::SetLowPassGate(on) => p.part_mut(at.part).low_pass_gate = on,
@@ -1992,7 +1960,7 @@ pub(crate) enum SyxImport {
 /// dump, or a part that can't play one, is a message naming the file.
 pub(crate) fn import_syx(doc: &Document, name: &str, bytes: &[u8]) -> Result<SyxImport, String> {
     let at = doc.at();
-    if doc.patch().part(at.part).model != Some(Model::SixOp) {
+    if doc.patch().part(at.part).model != Model::SixOp {
         return Err(format!(
             "{name}: a DX7 voice plays on the SIX_OP model: pick it for part {} first",
             at.part + 1
@@ -2034,7 +2002,9 @@ fn selected_mod(p: &mut PatchDoc, at: At) -> Option<&mut ModSpec> {
 /// playable: short envelopes, a mid-range pitch, an audible volume.
 fn random_range(field: Field) -> (f32, f32) {
     match field {
-        Field::Param | Field::Sustain | Field::Slide => (0.0, 1.0),
+        Field::Harmonics | Field::Timbre | Field::Morph | Field::Sustain | Field::Slide => {
+            (0.0, 1.0)
+        }
         // MIDI 48 to 96 (C3 to C7) on the C1 to C8 sweep.
         Field::Freq => (24.0 / 84.0, 72.0 / 84.0),
         Field::Volume => (0.5, 1.0),
@@ -2054,11 +2024,6 @@ const MUTATE_SWEEP: f32 = 0.06;
 /// locking one field doesn't change what the others roll.
 fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let mut rng = Xorshift32::new(seed);
-    let waves = Waveform::LUA_CONSTS;
-    let wave = waves[(rng.next_f32() * waves.len() as f32) as usize % waves.len()].2;
-    if !locks.contains(&Lock::Wave) {
-        p.part_mut(at.part).wave = wave;
-    }
     // Half the rolls have no slide.
     let slides = rng.next_f32() < 0.5;
     for field in Field::ROLLED {
@@ -2077,6 +2042,12 @@ fn randomize(p: &mut PatchDoc, at: At, locks: &[Lock], seed: u32) {
     let shape = shapes[(rng.next_f32() * shapes.len() as f32) as usize % shapes.len()].2;
     if !locks.contains(&Lock::Shape) {
         p.part_mut(at.part).shape = shape;
+    }
+    // Drawn last: a small seed's first draws are small.
+    let models = Model::ALL;
+    let model = models[(rng.next_f32() * models.len() as f32) as usize % models.len()];
+    if !locks.contains(&Lock::Model) {
+        p.part_mut(at.part).model = model;
     }
 }
 
@@ -2116,15 +2087,19 @@ mod tests {
         assert!(seen > 0, "the band example has instrument files");
     }
 
-    /// An AHD patch exactly as the editor writes it.
+    /// An AHD instrument exactly as the editor writes it.
     const AHD_FILE: &str = "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  wave = synth.SQUARE,
-  param = 0.25,
+  model = synth.VA,
+  harmonics = 0.5,
+  timbre = 0.25,
+  morph = 1,
   freq = 523.25,
   volume = 0.8,
+  amp = 1,
+  aux = 0,
   shape = synth.AHD,
   attack = 4,
   hold = 10,
@@ -2143,7 +2118,7 @@ return {
     /// A two-part instrument exactly as the editor writes it: a filtered,
     /// gated virtual-analog part with modulators, and a pinned 6-op FM part
     /// with a flat envelope.
-    const TWO_PART_FILE: &str = r#"-- Patch file written by the nekomata patch editor.
+    const TWO_PART_FILE: &str = r#"-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   freq = 220,
@@ -2203,8 +2178,8 @@ return {
         "return { model = synth.BASS_DRUM, freq = 55 }",
         "return { model = synth.STRING, low_pass_gate = true, gate_decay = 0.9 }",
         "return { model = synth.FM2, slide_ms = 40, mods = { { lfo = synth.LFO_RAMP_UP } } }",
-        "return { wave = synth.SAW, shape = synth.ADSR, slide_ms = 300 }",
-        "return { slide_ms = 70, parts = { { wave = synth.SQUARE, transpose = -12 } } }",
+        "return { model = synth.WAVESHAPING, shape = synth.ADSR, slide_ms = 300 }",
+        "return { slide_ms = 70, parts = { { model = synth.CHIPTUNE, transpose = -12 } } }",
         "return { parts = { { model = synth.SNARE }, { model = synth.HI_HAT, delay = 15, pin = 8000 } } }",
     ];
 
@@ -2255,7 +2230,7 @@ return {
         let [Some(a), Some(b)] = p.parts else {
             panic!("two parts: {:?}", p.parts);
         };
-        let model = a.model.unwrap();
+        let model = a.model;
         assert_eq!(
             (model.model, model.harmonics, model.timbre, model.morph),
             (Model::Va, 0.25, 0.75, 0.5)
@@ -2299,7 +2274,7 @@ return {
         ));
         assert_eq!(a.mods, mods);
 
-        let model = b.model.unwrap();
+        let model = b.model;
         assert_eq!((model.model, model.harmonics), (Model::SixOp, 0.8));
         assert_eq!(
             model.dx7,
@@ -2325,10 +2300,10 @@ return {
 
     #[test]
     fn a_one_part_model_instrument_saves_flat_with_only_the_fields_that_apply() {
-        // A waveform's `param` beside a model, a tone without a filter's
-        // type, a gate that's off, zero placement: none of it applies.
+        // A tone without a filter's type, a gate that's off, zero
+        // placement, a DX7 voice beside another model: none of it applies.
         let doc = load(
-            "return { model = synth.CHIPTUNE, wave = synth.SAW, param = 0.1, cutoff = 0.2,
+            "return { model = synth.CHIPTUNE, cutoff = 0.2,
                       low_pass_gate = false, gate_decay = 0.3, transpose = 0, dx7 = \"e_piano\",
                       shape = synth.AHD }",
         )
@@ -2336,7 +2311,7 @@ return {
         assert_eq!(
             save(&doc),
             "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.CHIPTUNE,
@@ -2371,7 +2346,7 @@ return {
         dir
     }
 
-    const SPEECH_FILE: &str = r#"-- Patch file written by the nekomata patch editor.
+    const SPEECH_FILE: &str = r#"-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.SPEECH,
@@ -2428,7 +2403,7 @@ return {
             .unwrap()
             .resolve(1, Bus::Sfx);
         let editor = doc.to_opts().resolve(1, Bus::Sfx);
-        let words = |p: &crate::audio_engine::Patch| p.parts[0].unwrap().model.unwrap().words;
+        let words = |p: &crate::audio_engine::Patch| p.parts[0].unwrap().model.words;
         let bank = crate::plaits::lpc_words::register(vec![
             crate::plaits::lpc_words::word_from_hex(
                 WORD_HEX
@@ -2468,24 +2443,31 @@ return {
     }
 
     #[test]
-    fn a_waveform_part_saves_no_tone() {
-        let doc = load("return { wave = synth.SAW, amp = 0.5, filter = synth.NOTCH }").unwrap();
-        let saved = save(&doc);
-        assert!(
-            !saved.contains("amp") && !saved.contains("filter"),
-            "{saved}"
-        );
+    fn a_patch_file_s_waveform_fields_say_how_to_migrate() {
+        for text in [
+            "return { wave = 1 }",
+            "return { model = synth.VA, param = 0.3 }",
+            "return { parts = { { model = synth.VA }, { wave = 3 } } }",
+            "return { wave = synth.SAW }",
+        ] {
+            let reason = load(text).unwrap_err();
+            assert!(reason.contains("nekomata migrate"), "{text}: {reason}");
+        }
     }
 
-    /// An ADSR patch with a hand-written non-zero `hold`.
+    /// An ADSR instrument with a hand-written non-zero `hold`.
     const ADSR_HOLD_FILE: &str = "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  wave = synth.TRIANGLE,
-  param = 0.5,
+  model = synth.VA,
+  harmonics = 0.5,
+  timbre = 0,
+  morph = 0,
   freq = 220,
   volume = 0.6,
+  amp = 1,
+  aux = 1,
   shape = synth.ADSR,
   attack = 12,
   hold = 30,
@@ -2517,13 +2499,17 @@ return {
         assert_eq!(
             saved,
             "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  wave = synth.SINE,
-  param = 0.5,
+  model = synth.VA,
+  harmonics = 0.5,
+  timbre = 0.5,
+  morph = 0.5,
   freq = 440,
   volume = 1,
+  amp = 1,
+  aux = 0,
   shape = synth.AHD,
   attack = 4,
   hold = 0,
@@ -2535,17 +2521,21 @@ return {
 
     #[test]
     fn a_hand_written_file_is_saved_in_field_order_by_name() {
-        let doc = load("return { shape = 2, slide = 3, wave = 1, freq = 100.5 }").unwrap();
+        let doc = load("return { shape = 2, slide = 3, model = 1, freq = 100.5 }").unwrap();
         assert_eq!(
             save(&doc),
             "\
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  wave = synth.SAW,
-  param = 0.5,
+  model = synth.WAVESHAPING,
+  harmonics = 0.5,
+  timbre = 0.5,
+  morph = 0.5,
   freq = 100.5,
   volume = 1,
+  amp = 1,
+  aux = 0,
   shape = synth.DRUM,
   attack = 4,
   hold = 0,
@@ -2571,10 +2561,7 @@ return {
             reason(r#"return { freq = "A4" }"#),
             "`freq` is a string, not a number"
         );
-        assert_eq!(
-            reason("return { wave = 9 }"),
-            "`wave = 9` isn't a synth waveform"
-        );
+
         assert_eq!(
             reason("return { shape = 1.5 }"),
             "`shape = 1.5` isn't a synth constant"
@@ -2769,9 +2756,9 @@ return {
     }
 
     #[test]
-    fn set_wave_saves_the_waveform_by_name() {
-        let saved = edit(AHD_FILE, &[Command::SetWave(Waveform::Saw)]);
-        assert_eq!(saved, AHD_FILE.replace("synth.SQUARE", "synth.SAW"));
+    fn set_model_saves_the_model_by_name() {
+        let saved = edit(AHD_FILE, &[Command::SetModel(Model::Fm2)]);
+        assert_eq!(saved, AHD_FILE.replace("synth.VA", "synth.FM2"));
     }
 
     #[test]
@@ -2794,18 +2781,18 @@ return {
             turn(Field::Volume, 0.05, false, false),
             Command::End,
         ];
-        let mut commands = vec![Command::SetWave(Waveform::Saw)];
+        let mut commands = vec![Command::SetModel(Model::Fm2)];
         commands.extend(drag);
         assert_eq!(
             edit(AHD_FILE, &commands),
             AHD_FILE
-                .replace("synth.SQUARE", "synth.SAW")
+                .replace("synth.VA", "synth.FM2")
                 .replace("volume = 0.8", "volume = 0.9")
         );
         commands.push(Command::Undo);
         assert_eq!(
             edit(AHD_FILE, &commands),
-            AHD_FILE.replace("synth.SQUARE", "synth.SAW")
+            AHD_FILE.replace("synth.VA", "synth.FM2")
         );
         commands.push(Command::Undo);
         assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
@@ -2816,7 +2803,7 @@ return {
     #[test]
     fn a_gesture_that_changes_nothing_leaves_nothing_to_undo() {
         let commands = [
-            Command::SetWave(Waveform::Saw),
+            Command::SetModel(Model::Fm2),
             Command::Begin,
             Command::End,
             Command::Undo,
@@ -2827,7 +2814,7 @@ return {
     #[test]
     fn revert_goes_back_to_the_opened_file_and_can_be_undone() {
         let changes = [
-            Command::SetWave(Waveform::Saw),
+            Command::SetModel(Model::Fm2),
             Command::Set(Field::Decay, 300.0),
         ];
         let changed = edit(AHD_FILE, &changes);
@@ -2856,7 +2843,7 @@ return {
     }
 
     #[test]
-    fn randomize_rolls_every_unlocked_field_and_the_wave() {
+    fn randomize_rolls_every_unlocked_field_and_the_model() {
         let before = load(AHD_FILE).unwrap();
         let rolls: Vec<PatchDoc> = (0..20)
             .map(|seed| {
@@ -2872,7 +2859,7 @@ return {
         assert!(
             rolls
                 .iter()
-                .filter(|r| r.first.wave != before.first.wave)
+                .filter(|r| r.first.model != before.first.model)
                 .count()
                 >= 10
         );
@@ -2910,7 +2897,7 @@ return {
         let before = load(AHD_FILE).unwrap();
         for seed in 0..50 {
             let after = document(AHD_FILE, &[Command::Mutate(seed)]).patch().clone();
-            assert_eq!(after.first.wave, before.first.wave);
+            assert_eq!(after.first.model, before.first.model);
             assert_eq!(after.first.shape, before.first.shape);
             for field in Field::ROLLED {
                 let scale = field.scale();
@@ -2928,14 +2915,14 @@ return {
             .iter()
             .map(|&f| Command::ToggleLock(Lock::Field(f)))
             .collect();
-        setup.push(Command::ToggleLock(Lock::Wave));
+        setup.push(Command::ToggleLock(Lock::Model));
         setup.push(Command::ToggleLock(Lock::Shape));
         for seed in 0..50 {
             for roll in [Command::Randomize(seed), Command::Mutate(seed)] {
                 let mut commands = setup.clone();
                 commands.extend([roll, roll, roll]);
                 let after = document(AHD_FILE, &commands).patch().clone();
-                assert_eq!(after.first.wave, before.first.wave, "{roll:?}");
+                assert_eq!(after.first.model, before.first.model, "{roll:?}");
                 assert_eq!(after.first.shape, before.first.shape, "{roll:?}");
                 for field in locked {
                     assert_eq!(after.get(field), before.get(field), "{field:?} {roll:?}");
@@ -2949,7 +2936,7 @@ return {
         let lock = Lock::Field(Field::Volume);
         let doc = document(AHD_FILE, &[Command::ToggleLock(lock)]);
         assert!(doc.is_locked(lock));
-        assert!(!doc.is_locked(Lock::Wave));
+        assert!(!doc.is_locked(Lock::Model));
         assert!(!doc.can_undo(), "a lock isn't a patch edit");
         let doc = apply(doc, Command::ToggleLock(lock));
         assert!(!doc.is_locked(lock));
@@ -2963,13 +2950,13 @@ return {
         let locked = document(
             AHD_FILE,
             &[
-                Command::ToggleLock(Lock::Field(Field::Param)),
+                Command::ToggleLock(Lock::Field(Field::Timbre)),
                 Command::Randomize(11),
             ],
         )
         .patch()
         .clone();
-        for field in Field::ROLLED.into_iter().filter(|f| *f != Field::Param) {
+        for field in Field::ROLLED.into_iter().filter(|f| *f != Field::Timbre) {
             assert_eq!(locked.get(field), free.get(field), "{field:?}");
         }
     }
@@ -3069,30 +3056,12 @@ return {
     }
 
     #[test]
-    fn a_waveform_part_becomes_a_model_part_and_back() {
-        let saved = edit(AHD_FILE, &[Command::SetModel(Model::Chiptune)]);
-        assert!(
-            saved.contains("  model = synth.CHIPTUNE,\n  harmonics = 0.5,\n"),
-            "{saved}"
-        );
-        assert!(!saved.contains("wave ="), "{saved}");
-        let back = edit(
-            AHD_FILE,
-            &[
-                Command::SetModel(Model::Chiptune),
-                Command::SetWave(Waveform::Square),
-            ],
-        );
-        assert_eq!(back, AHD_FILE);
-    }
-
-    #[test]
     fn the_model_picker_offers_every_model() {
         for &model in Model::ALL {
             let saved = edit(TWO_PART_FILE, &[Command::SetModel(model)]);
             let name = format!("model = synth.{},", model.lua_name());
             assert!(saved.contains(&name), "{model:?}: {saved}");
-            assert_eq!(load(&saved).unwrap().first.model, Some(model));
+            assert_eq!(load(&saved).unwrap().first.model, model);
         }
         assert_eq!(Model::ALL.len(), 22);
     }

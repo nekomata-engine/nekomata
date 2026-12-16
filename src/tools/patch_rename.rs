@@ -1,4 +1,4 @@
-//! Renaming a patch file. The one cross-file operation of the patch editor
+//! Renaming an instrument file. The one cross-file operation of the instrument editor
 //! (ADR 0014): every pattern file under `patterns/` that links the old name
 //! through `require("instruments.<old>")` is rewritten to the new name.
 
@@ -82,11 +82,11 @@ impl Renamed {
 pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
     if !is_file_name(new) {
         return Err(format!(
-            "\"{new}\" isn't a patch name: use letters, digits, _ and -"
+            "\"{new}\" isn't an instrument name: use letters, digits, _ and -"
         ));
     }
     if new == old {
-        return Err(format!("the patch is already named {old}"));
+        return Err(format!("the instrument is already named {old}"));
     }
     let patches = project_dir.join("instruments");
     let from = patches.join(format!("{old}.lua"));
@@ -97,7 +97,7 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
         .iter()
         .any(|(stem, _)| stem != old && stem.eq_ignore_ascii_case(new))
     {
-        return Err(format!("a patch named {new} already exists"));
+        return Err(format!("an instrument named {new} already exists"));
     }
 
     // Work out every rewrite before touching anything, so an unreadable
@@ -173,7 +173,7 @@ mod tests {
         }
     }
 
-    const BASS: &str = "return { wave = synth.SAW }\n";
+    const BASS: &str = "return { model = synth.VA }\n";
     const LINKS_BASS: &str = "return { instruments = { b = require(\"instruments.bass\") } }\n";
     const LINKS_LEAD: &str = "return { instruments = { l = require(\"instruments.lead\") } }\n";
 
@@ -205,7 +205,7 @@ mod tests {
 
         assert_eq!(
             rename(&p.0, "bass", "lead"),
-            Err("a patch named lead already exists".into())
+            Err("an instrument named lead already exists".into())
         );
         assert_eq!(p.read("instruments/bass.lua").as_deref(), Some(BASS));
         assert_eq!(
@@ -223,13 +223,13 @@ mod tests {
             assert_eq!(
                 rename(&p.0, "bass", bad),
                 Err(format!(
-                    "\"{bad}\" isn't a patch name: use letters, digits, _ and -"
+                    "\"{bad}\" isn't an instrument name: use letters, digits, _ and -"
                 ))
             );
         }
         assert_eq!(
             rename(&p.0, "bass", "bass"),
-            Err("the patch is already named bass".into())
+            Err("the instrument is already named bass".into())
         );
         assert_eq!(p.read("instruments/bass.lua").as_deref(), Some(BASS));
     }

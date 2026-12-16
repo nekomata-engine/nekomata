@@ -236,13 +236,13 @@ pub(crate) fn load(text: &str) -> Result<Pattern, String> {
         .find(|(track, _)| !tracks.iter().any(|(name, _)| name == track))
     {
         return Err(reason(format!(
-            "`opts.instruments.{track}` links a patch for a track the pattern doesn't have"
+            "`opts.instruments.{track}` links an instrument for a track the pattern doesn't have"
         )));
     }
     for (name, steps) in tracks {
         let Some((_, patch)) = links.iter().find(|(track, _)| *track == name) else {
             return Err(reason(format!(
-                "track `{name}` has no patch in `opts.instruments`"
+                "track `{name}` has no instrument in `opts.instruments`"
             )));
         };
         pattern.tracks.push(Track {
@@ -264,7 +264,7 @@ fn kind(data: &Data) -> &'static str {
         Data::Int(_) | Data::Num(_) => "number",
         Data::Str(_) => "string",
         Data::Table(_) => "table",
-        Data::InstrumentLink(_) => "patch link",
+        Data::InstrumentLink(_) => "instrument link",
         Data::WordLink(_) => "word link",
     }
 }
@@ -304,7 +304,7 @@ fn read_links(value: Data) -> Result<Vec<(String, String)>, String> {
             (Data::Str(track), _) => Err(reason(format!(
                 "`opts.instruments.{track}` isn't require(\"instruments.<name>\")"
             ))),
-            _ => Err(reason("patch names must be strings")),
+            _ => Err(reason("instrument names must be strings")),
         })
         .collect()
 }
@@ -1754,11 +1754,11 @@ return {
                 one,
                 r#"instruments = { a = require("instruments.a"), b = require("instruments.b") }"#
             )),
-            "`opts.instruments.b` links a patch for a track the pattern doesn't have"
+            "`opts.instruments.b` links an instrument for a track the pattern doesn't have"
         );
         assert_eq!(
             reason(&file(r#"a = "C4", b = "C4""#, LINK)),
-            "track `b` has no patch in `opts.instruments`"
+            "track `b` has no instrument in `opts.instruments`"
         );
     }
 
@@ -1827,9 +1827,9 @@ return {
     #[test]
     fn saved_text_compiles_through_pattern_compile_to_the_document() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
-            ("kit", "return { wave = synth.NOISE, volume = 0.5 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
+            ("kit", "return { model = synth.HI_HAT, volume = 0.5 }"),
         ];
         for text in [STRINGS_FILE, TOKENS_FILE] {
             let doc = load(text).unwrap();
@@ -2040,8 +2040,8 @@ return {{
     #[test]
     fn edited_text_still_compiles_through_pattern_compile() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
         ];
         let mut doc = Document::new(load(STRINGS_FILE).unwrap());
         for c in [
@@ -2190,8 +2190,8 @@ return {{
     #[test]
     fn tracks_of_different_lengths_compile_and_loop_on_their_own() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE }"),
-            ("bass", "return { wave = synth.TRIANGLE }"),
+            ("lead", "return { model = synth.CHIPTUNE }"),
+            ("bass", "return { model = synth.VA }"),
         ];
         let mut doc = Document::new(load(STRINGS_FILE).unwrap());
         for c in [set_end(0, 5), set_end(1, 11)] {
@@ -2252,8 +2252,8 @@ return {{
     #[test]
     fn set_options_compile_through_pattern_compile() {
         let stubs = [
-            ("lead", "return { wave = synth.SQUARE, volume = 0.3 }"),
-            ("bass", "return { wave = synth.TRIANGLE, volume = 0.6 }"),
+            ("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }"),
+            ("bass", "return { model = synth.VA, volume = 0.6 }"),
         ];
         let text = edit(
             STRINGS_FILE,
@@ -2525,7 +2525,7 @@ return {{
         doc = apply(doc, add_track("lead"));
         let engine = compile_in_engine(
             &save(doc.pattern()),
-            &[("lead", "return { wave = synth.SQUARE }")],
+            &[("lead", "return { model = synth.CHIPTUNE }")],
         );
         assert_eq!(engine.bpm, 120.0);
         assert_eq!(engine.steps_per_beat, 4.0);
@@ -2982,7 +2982,7 @@ return {{
         let text = changed(Selection::between((0, 0), (1, 5)), |v| v - 0.2);
         let engine = compile_in_engine(
             &text,
-            &[("kit", "return { wave = synth.SQUARE, volume = 0.5 }")],
+            &[("kit", "return { model = synth.CHIPTUNE, volume = 0.5 }")],
         );
         let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
         let volumes: Vec<Option<f32>> = drums
@@ -3349,7 +3349,7 @@ return {
     /// and a sliding tie.
     #[test]
     fn slid_text_compiles_through_pattern_compile() {
-        let stubs = [("lead", "return { wave = synth.SQUARE, volume = 0.3 }")];
+        let stubs = [("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }")];
         let text = edit(
             SLIDES_FILE,
             &[slide(0, 3, true), slide(0, 6, true), slide(0, 1, false)],

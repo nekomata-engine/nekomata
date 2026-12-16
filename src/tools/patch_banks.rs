@@ -1,9 +1,9 @@
 //! The instrument editor's encoder banks: which four fields the encoders
-//! turn. A bank's fields depend on the selected part ([`View`]): a model
-//! part has model controls and tone where a waveform part has `param`, a
-//! flat envelope has ENV and PITCH banks where a `mods` list has MOD
-//! banks for the selected modulator. No raylib, so the mapping is tested
-//! here and the Patches tab only draws it.
+//! turn. A bank's fields depend on the selected part ([`View`]): a filter
+//! and a low-pass gate add their controls, and a flat envelope has ENV
+//! and PITCH banks where a `mods` list has MOD banks for the selected
+//! modulator. No raylib, so the mapping is tested here and the
+//! Instruments tab only draws it.
 
 use super::patch_doc::{Document, Field};
 use crate::modulator::{LfoRate, ModKind, ModShape};
@@ -13,13 +13,13 @@ use crate::modulator::{LfoRate, ModKind, ModShape};
 pub(crate) enum Bank {
     /// The instrument's pitch, volume and step-slide time.
     Inst,
-    /// The part's source: `param`, or a model's controls.
+    /// The part's model controls.
     Osc,
     /// The part's placement: transpose, detune, delay, pin.
     Place,
-    /// A model part's filter, amp and aux.
+    /// The part's filter, amp and aux.
     Tone,
-    /// A model part's low-pass gate.
+    /// The part's low-pass gate.
     Gate,
     Env,
     Env2,
@@ -33,8 +33,6 @@ pub(crate) enum Bank {
 /// What the selected part shows the encoders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct View {
-    /// Whether the part plays a model (else a waveform).
-    pub model: bool,
     pub filter: bool,
     pub gate: bool,
     pub pinned: bool,
@@ -55,11 +53,10 @@ pub(crate) enum ModView {
 }
 
 impl View {
-    /// A waveform part with a flat envelope of `shape`: what a patch was.
+    /// A part with no filter or gate and a flat envelope of `shape`.
     #[cfg(test)]
     pub(crate) fn flat(shape: ModShape) -> Self {
         View {
-            model: false,
             filter: false,
             gate: false,
             pinned: false,
@@ -79,7 +76,6 @@ impl View {
             },
         });
         View {
-            model: part.model.is_some(),
             filter: part.filter.is_some(),
             gate: part.low_pass_gate,
             pinned: part.pin.is_some(),
@@ -97,9 +93,7 @@ impl Bank {
         use Field::*;
         match self {
             Bank::Inst => &[Freq, Volume, StepSlideMs],
-            Bank::Osc if view.model => &[Harmonics, Timbre, Morph],
-            Bank::Osc if view.flat.is_some() => &[Param, Freq, Volume, Slide],
-            Bank::Osc => &[Param, Freq, Volume],
+            Bank::Osc => &[Harmonics, Timbre, Morph],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
             Bank::Tone if view.filter => &[Cutoff, Resonance, Amp, Aux],
@@ -126,7 +120,7 @@ impl Bank {
     /// The screen drawing this bank drives, outlined while it shows.
     pub(crate) fn element(self) -> Element {
         match self {
-            Bank::Osc | Bank::Tone | Bank::Gate => Element::Wave,
+            Bank::Osc | Bank::Tone | Bank::Gate => Element::Source,
             Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
             Bank::Inst | Bank::Place | Bank::Pitch => Element::PitchCurve,
         }
@@ -152,7 +146,8 @@ impl Bank {
 /// A drawing on the patch screen; the showing bank's is outlined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Element {
-    Wave,
+    /// The model's drawing.
+    Source,
     Envelope,
     PitchCurve,
 }
@@ -160,12 +155,9 @@ pub(crate) enum Element {
 /// The banks a part showing `view` has, in Tab order.
 pub(crate) fn banks(view: &View) -> Vec<Bank> {
     use Bank::*;
-    let mut list = vec![Inst, Osc, Place];
-    if view.model {
-        list.push(Tone);
-        if view.gate {
-            list.push(Gate);
-        }
+    let mut list = vec![Inst, Osc, Place, Tone];
+    if view.gate {
+        list.push(Gate);
     }
     match view.flat {
         Some(shape) => {
@@ -265,11 +257,11 @@ mod tests {
     }
 
     #[test]
-    fn osc_turns_param_freq_volume_and_slide_for_every_shape() {
+    fn osc_turns_the_model_controls_for_every_shape() {
         for shape in SHAPES {
             assert_eq!(
                 Bank::Osc.fields(&flat(shape)),
-                [Field::Param, Field::Freq, Field::Volume, Field::Slide],
+                [Field::Harmonics, Field::Timbre, Field::Morph],
                 "{shape:?}"
             );
         }
@@ -303,14 +295,20 @@ mod tests {
     }
 
     #[test]
-    fn a_waveform_part_has_the_patch_banks_after_inst_and_place() {
+    fn a_flat_part_has_the_envelope_banks_after_its_tone() {
         use Bank::*;
         assert_eq!(
             banks(&flat(ModShape::Adsr)),
-            [Inst, Osc, Place, Env, Env2, Pitch]
+            [Inst, Osc, Place, Tone, Env, Env2, Pitch]
         );
-        assert_eq!(banks(&flat(ModShape::Ahd)), [Inst, Osc, Place, Env, Pitch]);
-        assert_eq!(banks(&flat(ModShape::Drum)), [Inst, Osc, Place, Env, Pitch]);
+        assert_eq!(
+            banks(&flat(ModShape::Ahd)),
+            [Inst, Osc, Place, Tone, Env, Pitch]
+        );
+        assert_eq!(
+            banks(&flat(ModShape::Drum)),
+            [Inst, Osc, Place, Tone, Env, Pitch]
+        );
     }
 
     #[test]
@@ -318,12 +316,12 @@ mod tests {
         let adsr = flat(ModShape::Adsr);
         let mut sel = Selection::new();
         let mut seen = vec![sel.bank(&adsr)];
-        for _ in 0..6 {
+        for _ in 0..7 {
             sel.next_bank(&adsr);
             seen.push(sel.bank(&adsr));
         }
         use Bank::*;
-        assert_eq!(seen, [Osc, Place, Env, Env2, Pitch, Inst, Osc]);
+        assert_eq!(seen, [Osc, Place, Tone, Env, Env2, Pitch, Inst, Osc]);
     }
 
     #[test]
@@ -340,9 +338,9 @@ mod tests {
     fn f_keys_select_an_encoder_that_stays_selected_across_banks() {
         let ahd = flat(ModShape::Ahd);
         let mut sel = Selection::new();
-        assert_eq!(sel.field(&ahd), Some(Field::Param));
+        assert_eq!(sel.field(&ahd), Some(Field::Harmonics));
         sel.select(2, &ahd);
-        assert_eq!(sel.field(&ahd), Some(Field::Volume));
+        assert_eq!(sel.field(&ahd), Some(Field::Morph));
         sel.next_bank(&ahd);
         assert_eq!(sel.field(&ahd), Some(Field::Delay));
     }
@@ -351,7 +349,7 @@ mod tests {
     fn env_2_has_no_third_or_fourth_encoder() {
         let adsr = flat(ModShape::Adsr);
         let mut sel = Selection::new();
-        sel.select(3, &adsr);
+        sel.select(2, &adsr);
         sel.show(Bank::Env2);
         assert_eq!(sel.field(&adsr), Some(Field::Volume));
         sel.select(0, &adsr);
@@ -361,8 +359,8 @@ mod tests {
 
     #[test]
     fn the_outline_follows_the_bank() {
-        assert_eq!(Bank::Osc.element(), Element::Wave);
-        assert_eq!(Bank::Tone.element(), Element::Wave);
+        assert_eq!(Bank::Osc.element(), Element::Source);
+        assert_eq!(Bank::Tone.element(), Element::Source);
         assert_eq!(Bank::Env.element(), Element::Envelope);
         assert_eq!(Bank::Mod.element(), Element::Envelope);
         assert_eq!(Bank::Pitch.element(), Element::PitchCurve);
@@ -454,9 +452,10 @@ mod tests {
     #[test]
     fn the_banks_follow_the_selected_part_and_modulator() {
         use Bank::*;
-        let two = "return { parts = { { wave = synth.SAW }, \
+        let two = "return { parts = { { model = synth.SWARM }, \
                    { model = synth.VA, mods = { { shape = synth.AHD }, { lfo = synth.LFO_SINE } } } } }";
-        assert_eq!(banks(&view(two, &[])), [Inst, Osc, Place, Env, Pitch]);
+        assert_eq!(banks(&view(two, &[])), [Inst, Osc, Place, Tone, Env, Pitch]);
+
         let second = view(two, &[Command::SelectPart(1), Command::SelectMod(1)]);
         assert_eq!(second.modulator, Some(ModView::Lfo { synced: false }));
         assert_eq!(banks(&second), [Inst, Osc, Place, Tone, Mod]);

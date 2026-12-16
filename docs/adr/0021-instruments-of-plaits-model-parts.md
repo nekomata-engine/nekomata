@@ -4,8 +4,8 @@ Date: 2026-12-16
 
 ## Status
 
-Proposed. Would supersede the one-voice **patch** of ADR 0005 and turn ADR
-0014's patch files into instrument files.
+Accepted. Supersedes the one-voice **patch** of ADR 0005 and turns ADR
+0014's patch files into instrument files under `instruments/`.
 
 ## Context
 
@@ -56,8 +56,13 @@ own placement, filter, amp and modulators.**
   releases every part and cancels parts whose delay hasn't run out, and
   stealing takes the whole instrument.
 - **Files and migration.** A patch file becomes an **instrument file**,
-  still linked from pattern files by `require` (ADR 0014 stands). A script
-  rewrites old patch files, mapping each waveform to the nearest model.
+  still linked from pattern files by `require` (ADR 0014 stands), from its
+  own `instruments/` folder. `nekomata migrate` moves old patch files there,
+  mapping each waveform to the nearest model (by spectrum, with the level
+  made up on the volume) and relinking every `require`. The waveforms are
+  then gone, not kept beside the models: a `synth.SINE`, a `wave` field, a
+  pattern's `patches` key or a `require("patches.x")` is an error that
+  names the migration, rather than a sound that plays silence.
 - **The full model set.** Every Plaits model, the 2023 additions included:
   chiptune suits a pixel-art engine, and the extra pitched models widen
   what one part can do.

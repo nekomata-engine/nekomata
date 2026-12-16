@@ -4,8 +4,7 @@
 //!
 //! - the name row: the file name, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
-//!   source button (waveform or model), and the waveform buttons or the
-//!   DX7 voice button;
+//!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
 //! - the encoders, with the preset picker and New left of them and
 //!   Randomize and Mutate right;
@@ -84,15 +83,9 @@ pub(crate) fn remove_part() -> Rectangle {
     after(add_part(), 34.0)
 }
 
-/// Opens the source picker: WAVE or a model.
+/// Opens the model picker.
 pub(crate) fn source_button() -> Rectangle {
     after(remove_part(), 190.0)
-}
-
-/// Waveform button `i` (0 to 4), shown for a waveform part.
-pub(crate) fn wave_button(i: usize) -> Rectangle {
-    let first = after(source_button(), 44.0);
-    rect(first.x + i as f32 * (first.width + GROUP_PAD), PART_Y, 44.0)
 }
 
 /// Opens the DX7 voice picker, shown for a 6-op FM part.
@@ -239,7 +232,6 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("lfo shape", lfo_shape_combo()),
         ("sync", sync_combo()),
     ];
-    all.extend((0..5).map(|i| ("wave", wave_button(i))));
     all.extend((0..4).map(|i| ("mod slot", mod_slot(i))));
     all.extend((0..MAX_BANKS).map(|i| ("bank", bank_button(i))));
     all
@@ -275,13 +267,12 @@ mod tests {
         }
     }
 
-    /// Whether `a` and `b` never show together: a part shows the waveform
-    /// buttons or the DX7 button, the flat envelope's shape or the
-    /// modulator controls.
+    /// Whether `a` and `b` never show together: a part shows the flat
+    /// envelope's shape or the modulator controls.
     fn alternatives(a: &str, b: &str) -> bool {
         const MODS: [&str; 5] = ["mod slot", "add envelope", "add lfo", "remove mod", "kind"];
         let either = |x: &str, y: &[&str]| (a == x && y.contains(&b)) || (b == x && y.contains(&a));
-        either("dx7", &["wave"]) || either("shape", &MODS)
+        either("shape", &MODS)
     }
 
     #[test]
@@ -322,7 +313,6 @@ mod tests {
     fn the_bank_row_holds_the_most_banks_a_part_has() {
         use crate::tools::patch_banks::{View, banks};
         let gated_adsr = View {
-            model: true,
             gate: true,
             ..View::flat(crate::modulator::ModShape::Adsr)
         };

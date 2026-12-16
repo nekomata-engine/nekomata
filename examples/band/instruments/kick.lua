@@ -1,4 +1,4 @@
--- Patch file written by the nekomata patch editor.
+-- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.FM2,

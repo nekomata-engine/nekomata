@@ -608,6 +608,17 @@ mod tests {
     }
 
     #[test]
+    fn a_waveform_constant_says_how_to_migrate() {
+        for name in ["SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE"] {
+            let reason = read(&format!("return {{ wave = synth.{name} }}")).unwrap_err();
+            assert!(
+                reason.contains(&format!("synth.{name}")) && reason.contains("nekomata migrate"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
     fn require_of_an_instrument_resolves_to_a_link() {
         let data = read(r#"return { bass = require("instruments.bass") }"#).unwrap();
         assert_eq!(
@@ -679,11 +690,11 @@ mod tests {
 
     #[test]
     fn synth_constants_are_available() {
-        let data = read("return { wave = synth.SQUARE, shape = synth.ADSR }").unwrap();
+        let data = read("return { model = synth.CHIPTUNE, shape = synth.ADSR }").unwrap();
         let Data::Table(entries) = data else {
             panic!("expected a table, got {data:?}");
         };
-        assert!(entries.contains(&(Data::Str("wave".into()), Data::Int(2))));
+        assert!(entries.contains(&(Data::Str("model".into()), Data::Int(21))));
         assert!(entries.contains(&(Data::Str("shape".into()), Data::Int(1))));
         assert_eq!(entries.len(), 2);
     }

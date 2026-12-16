@@ -30,7 +30,7 @@
 //! another pattern opens), and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
-//! error. A linked patch saved in the patch editor, or edited by hand,
+//! error. A linked patch saved in the instrument editor, or edited by hand,
 //! reloads into the playing preview.
 //!
 //! The files are handled by [`editor_file`]: a pattern file changed
@@ -1561,7 +1561,7 @@ const DIGIT_KEYS: [(KeyboardKey, u8); 20] = [
 ];
 
 /// The piano (audition, and a note in edit mode), `[` / `]` for its
-/// octave (as in the patch editor), `Backspace` for a rest and the
+/// octave (as in the instrument editor), `Backspace` for a rest and the
 /// backtick for a tie. On the volume part the digits type the step's
 /// volume instead, and no key plays the piano. Ctrl leaves the keys to
 /// shortcuts (Ctrl+Z).
@@ -3676,7 +3676,7 @@ mod tests {
     const TWO_PART_LEAD: &str = "return {
   volume = 0.5,
   parts = {
-    { wave = synth.SAW, shape = synth.AHD },
+    { model = synth.VA, shape = synth.AHD },
     { model = synth.HI_HAT, pin = 8000, delay = 20,
       mods = { { shape = synth.ADSR, dest = synth.LEVEL } } },
   },
@@ -4049,12 +4049,12 @@ mod tests {
         let pattern = pattern_doc::load(PATTERN).unwrap();
         assert_eq!(
             compile_preview(&pattern, &dir.0).unwrap_err(),
-            "can't play: patch `bass` is missing"
+            "can't play: instrument `bass` is missing"
         );
         std::fs::write(dir.0.join("bass.lua"), "return { volume = 2 * 0.5 }").unwrap();
         assert_eq!(
             compile_preview(&pattern, &dir.0).unwrap_err(),
-            "can't play: patch `bass` is read-only: `*` on line 1 isn't plain data"
+            "can't play: instrument `bass` is read-only: `*` on line 1 isn't plain data"
         );
     }
 

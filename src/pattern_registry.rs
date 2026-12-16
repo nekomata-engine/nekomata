@@ -456,6 +456,7 @@ pub(crate) mod tests {
             release_ms: Some(5.0),
             slide_semitones: None,
             slide_ms: None,
+            ..Default::default()
         }
     }
 

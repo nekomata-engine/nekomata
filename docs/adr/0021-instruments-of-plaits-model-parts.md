@@ -87,8 +87,11 @@ own placement, filter, amp and modulators.**
   volume scales loudness, not velocity.
 - **Denormals in the code, 16 voices of two parts.** The port flushes
   tiny values to zero in its own feedback loops and decay tails, so the
-  web build, which has no flush-to-zero mode, stays fast; the audio
-  thread also turns on flush-to-zero where the CPU has it. The port ships
+  web build, which has no flush-to-zero mode, stays fast. The audio
+  thread does not turn on the CPU's flush-to-zero mode: Rust code assumes
+  the default floating-point environment, and changing it from inside
+  Rust is undefined behaviour, so the port's own flushing is the guard on
+  every target (settled in #241). The port ships
   a per-model benchmark test, and web and Android are measured against it
   before release.
 

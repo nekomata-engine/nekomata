@@ -436,10 +436,11 @@ details, no specs.
   **modulators**. A part can be pinned to a fixed pitch so it ignores the
   note.
   _Avoid_: layer, oscillator, element, partial.
-- **Model** (planned, ADR 0021) — the synthesis method of a **part**, taken
+- **Model** (ADR 0021) — the synthesis method of a **part**, taken
   from Mutable Instruments Plaits (virtual analog, FM, speech, snare, and
   others), shaped by three controls: harmonics, timbre and morph. Replaces
-  the **waveform** and its **shape parameter**.
+  the **waveform** and its **shape parameter**; until parts land, a
+  **patch** can play one in place of its waveform (`synth.VA`).
   _Avoid_: shape, engine, waveform.
 - **LFO** (planned, ADR 0021) — a **modulator** that repeats a contour at a
   rate in Hz or at a beat division locked to the **pattern clock**.

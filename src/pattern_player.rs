@@ -239,6 +239,7 @@ mod tests {
             release_ms: Some(10.0),
             slide_semitones: None,
             slide_ms: None,
+            ..Default::default()
         }
     }
 

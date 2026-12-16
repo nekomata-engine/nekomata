@@ -209,26 +209,31 @@ pub(crate) struct WorkSlice {
 
 /// Hands out a [`WorkBuffer`]'s floats front to back, as stmlib's
 /// `BufferAllocator` does. A model allocates a fixed amount when it starts,
-/// so the `models_fit_their_work_buffer` test proves none overflows.
+/// so the `models_fit_their_work_buffer` test proves none overflows. It
+/// never panics (it runs on the audio thread): asked for more than is
+/// left, it hands out an empty span and remembers, and the part plays
+/// silence.
 pub(crate) struct WorkAllocator {
     used: usize,
+    /// A model asked for more than the buffer holds.
+    overflowed: bool,
 }
 
 impl WorkAllocator {
     fn new() -> Self {
-        Self { used: 0 }
+        Self {
+            used: 0,
+            overflowed: false,
+        }
     }
 
-    /// Reserves `len` floats.
-    ///
-    /// # Panics
-    /// If the work buffer is full: a model asks for more than Plaits gives
-    /// it, which the tests catch.
+    /// Reserves `len` floats; an empty span, and [`Self::overflowed`]
+    /// set, if they don't fit.
     pub(crate) fn allocate(&mut self, len: usize) -> WorkSlice {
-        assert!(
-            self.used + len <= WORK_BUFFER_FLOATS,
-            "a Plaits model overflows its work buffer"
-        );
+        if self.used + len > WORK_BUFFER_FLOATS {
+            self.overflowed = true;
+            return WorkSlice { start: 0, len: 0 };
+        }
         let slice = WorkSlice {
             start: self.used,
             len,
@@ -448,7 +453,15 @@ impl PartRenderer {
     /// buffer starts zeroed, so a model's delay lines start silent.
     pub fn start(&mut self, model: Model) {
         self.work.floats.fill(0.0);
-        self.model = ModelState::start(model, &mut WorkAllocator::new());
+        let mut work = WorkAllocator::new();
+        let started = ModelState::start(model, &mut work);
+        // A model that doesn't fit its buffer plays silence, never reads
+        // past it.
+        self.model = if work.overflowed {
+            ModelState::Silent
+        } else {
+            started
+        };
         self.pos = BLOCK_SIZE;
         self.gate_was_high = false;
         self.limiters = [Limiter::new(), Limiter::new()];
@@ -507,10 +520,21 @@ mod tests {
     #[test]
     fn models_fit_their_work_buffer() {
         for &model in Model::ALL {
-            // Panics on overflow.
-            let mut renderer = Box::new(PartRenderer::new());
-            renderer.start(model);
+            let mut work = WorkAllocator::new();
+            let _ = ModelState::start(model, &mut work);
+            assert!(!work.overflowed, "{model:?} overflows its work buffer");
         }
+    }
+
+    #[test]
+    fn a_work_allocator_asked_for_too_much_hands_out_nothing_and_says_so() {
+        let mut work = WorkAllocator::new();
+        let fits = work.allocate(WORK_BUFFER_FLOATS - 1);
+        let too_much = work.allocate(2);
+        assert!(work.overflowed);
+        let mut buffer = Box::new(WorkBuffer::new());
+        assert_eq!(buffer.get_mut(fits).len(), WORK_BUFFER_FLOATS - 1);
+        assert!(buffer.get_mut(too_much).is_empty(), "never out of bounds");
     }
 
     #[test]

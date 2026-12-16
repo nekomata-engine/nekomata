@@ -311,31 +311,41 @@ impl PartOpts {
             ),
             mods,
             slide_ms,
-            model: self
-                .model
-                .and_then(Model::from_i32)
-                .map(|model| ModelSettings {
-                    model,
-                    harmonics: control(self.harmonics),
-                    timbre: control(self.timbre),
-                    morph: control(self.morph),
-                    dx7: self.dx7.unwrap_or_default(),
-                }),
+            model: self.model().map(|model| self.model_settings(model)),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
                 resonance: unit(self.resonance, 0.0),
                 amp: unit(self.amp, 1.0),
                 aux: unit(self.aux, 0.0),
-                low_pass_gate: self.gated().then(|| GateSettings {
-                    decay: unit(self.gate_decay, 0.5),
-                    colour: unit(self.gate_colour, 0.5),
-                }),
+                low_pass_gate: self.gated().then(|| self.gate_settings()),
             },
             transpose: finite_or_zero(self.transpose),
             detune_cents: finite_or_zero(self.detune),
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
             delay_ms: finite_or_zero(self.delay_ms).max(0.0),
+        }
+    }
+
+    /// What the part's controls and DX7 voice set on `model`: each control
+    /// `0.5` when unset, clamped to `0.0..=1.0`; the first shipped DX7
+    /// voice when none is named.
+    pub fn model_settings(&self, model: Model) -> ModelSettings {
+        ModelSettings {
+            model,
+            harmonics: control(self.harmonics),
+            timbre: control(self.timbre),
+            morph: control(self.morph),
+            dx7: self.dx7.unwrap_or_default(),
+        }
+    }
+
+    /// The low-pass gate's decay and colour, whether or not it is on: each
+    /// `0.5` when unset, clamped to `0.0..=1.0`.
+    pub fn gate_settings(&self) -> GateSettings {
+        GateSettings {
+            decay: unit(self.gate_decay, 0.5),
+            colour: unit(self.gate_colour, 0.5),
         }
     }
 

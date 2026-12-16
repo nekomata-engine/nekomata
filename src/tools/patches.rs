@@ -377,7 +377,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
         }
         return;
     };
-    let shape = patch.shape;
+    let shape = patch.first.shape;
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
@@ -533,7 +533,7 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
         freq: pitch::midi_to_hz(midi as f32),
         ..doc
     });
-    if doc.shape == ModShape::Adsr {
+    if doc.sustains() {
         state.piano_voices.push((key, id));
     }
     None
@@ -551,7 +551,7 @@ fn play(state: &mut State) -> Option<String> {
     }
     state.auto_release = None;
     let id = audition::note_on(&doc);
-    if doc.shape == ModShape::Adsr {
+    if doc.sustains() {
         state.held_voice = Some(id);
     }
     None
@@ -674,7 +674,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 /// shape), Undo and Revert, and an open text box.
 fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &Document) {
     let patch = *doc.patch();
-    let shape = patch.shape;
+    let shape = patch.first.shape;
     let bank = state.banks.bank(shape);
     let shown = state.shown.map(|(f, _)| f);
     screen::draw(d, font, doc, bank.element(), shown);
@@ -722,12 +722,12 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     for (i, &(_, _, wave)) in Waveform::LUA_CONSTS.iter().enumerate() {
         let r = Rectangle::new(wave_x + i as f32 * 56.0, STRIP_Y, 52.0, STRIP_H);
         x = r.x + r.width;
-        let mut on = patch.wave == wave;
+        let mut on = patch.first.wave == wave;
         d.gui_toggle(r, "", &mut on);
-        if on && patch.wave != wave {
+        if on && patch.first.wave != wave {
             state.pending.push(Command::SetWave(wave));
         }
-        let ink = if patch.wave == wave {
+        let ink = if patch.first.wave == wave {
             theme::ON_ACCENT
         } else {
             theme::TEXT

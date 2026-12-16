@@ -524,6 +524,16 @@ pub fn register(v: Dx7Voice) -> Result<Dx7VoiceId, String> {
     ))
 }
 
+/// How a `dx7` option names the voice `id`: a shipped voice's name, else
+/// the voice's hex digits.
+#[cfg(any(desktop, test))]
+pub fn option_text(id: Dx7VoiceId) -> String {
+    match SHIPPED.get(id.0 as usize) {
+        Some((name, _)) => (*name).to_string(),
+        None => voice(id).hex(),
+    }
+}
+
 /// The voice `id` names. Lock-free and allocation-free, for the audio
 /// thread; an id no voice was registered under reads as the default voice.
 pub fn voice(id: Dx7VoiceId) -> &'static Dx7Voice {

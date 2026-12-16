@@ -1068,7 +1068,7 @@ impl State {
             freq: super::pitch::midi_to_hz(midi as f32),
             ..patch
         });
-        if patch.shape == crate::modulator::ModShape::Adsr {
+        if patch.sustains() {
             self.piano_voices.push((key, id));
         }
         None
@@ -3657,6 +3657,48 @@ mod tests {
         tick(&mut state);
         assert_eq!(state.patches.error("lead"), None);
         assert_eq!(playing_lead_volume(&state), Some(0.75));
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    /// A two-part instrument, a held saw over a delayed, pinned hi-hat
+    /// whose level an ADSR modulator holds.
+    const TWO_PART_LEAD: &str = "return {
+  volume = 0.5,
+  parts = {
+    { wave = synth.SAW, shape = synth.AHD },
+    { model = synth.HI_HAT, pin = 8000, delay = 20,
+      mods = { { shape = synth.ADSR, dest = synth.LEVEL } } },
+  },
+}";
+
+    #[test]
+    fn a_saved_two_part_instrument_plays_in_the_preview_and_reloads_on_save() {
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = song_project("two-part");
+        let lead = dir.0.join("patches/lead.lua");
+        std::fs::write(&lead, TWO_PART_LEAD).unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state);
+        let playing = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            let track = compiled.tracks.iter().find(|t| t.name == "lead").unwrap();
+            track.patch
+        };
+        let patch = playing(&state);
+        assert_eq!(patch.volume, Some(0.5));
+        let hat = patch.parts[1].expect("the second part plays");
+        assert_eq!((hat.pin_hz, hat.delay_ms), (Some(8000.0), Some(20.0)));
+        assert_eq!(state.patches.sustains("lead"), Some(true), "its ADSR modulator holds");
+
+        std::fs::write(&lead, TWO_PART_LEAD.replace("delay = 20", "delay = 40")).unwrap();
+        tick(&mut state);
+        assert_eq!(playing(&state).parts[1].unwrap().delay_ms, Some(40.0));
+        assert_eq!(state.patches.error("lead"), None);
 
         state.stop();
         crate::pattern_registry::stop_all();

@@ -79,6 +79,12 @@ own placement, filter, amp and modulators.**
   MIT notice. An instrument file instead carries one DX7 voice, imported
   from a `.syx` file the game author provides; nekomata ships a few
   voices of its own as defaults.
+- **Denormals in the code, 16 voices of two parts.** The port flushes
+  tiny values to zero in its own feedback loops and decay tails, so the
+  web build, which has no flush-to-zero mode, stays fast; the audio
+  thread also turns on flush-to-zero where the CPU has it. The port ships
+  a per-model benchmark test, and web and Android are measured against it
+  before release.
 
 ## Out of scope for V1
 
@@ -120,6 +126,6 @@ Each part needs about 27 KB of state and work buffer.
 
 ## Open questions
 
-- **Denormals and the voice budget.** How the port keeps decaying models
-  fast where flush-to-zero isn't available (the web build), and whether
-  16 voices of two parts fits web and Android.
+- **6-op FM controls.** With one DX7 voice per instrument, Plaits' three
+  6-op FM bank slots play the same thing, and `harmonics` no longer picks
+  a patch.

@@ -2012,7 +2012,7 @@ dependencies = [
 [[package]]
 name = "sola-raylib"
 version = "6.4.1"
-source = "git+https://github.com/nekomata-engine/sola-raylib?branch=claude%2Faudio-48khz#3ad853b155096b6f8ba5272984eae7a4c50ca32f"
+source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#14b611f6581648f3238c616f7678e1d749675745"
 dependencies = [
  "cfg-if",
  "paste",
@@ -2024,7 +2024,7 @@ dependencies = [
 [[package]]
 name = "sola-raylib-sys"
 version = "6.4.1"
-source = "git+https://github.com/nekomata-engine/sola-raylib?branch=claude%2Faudio-48khz#3ad853b155096b6f8ba5272984eae7a4c50ca32f"
+source = "git+https://github.com/nekomata-engine/sola-raylib?branch=fix%2Fweb-touch-bounds#14b611f6581648f3238c616f7678e1d749675745"
 dependencies = [
  "bindgen",
  "cc",

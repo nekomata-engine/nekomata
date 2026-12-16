@@ -187,5 +187,5 @@ panic = "abort"
 # - The `audio_48khz` feature, which pins raylib's AUDIO_DEVICE_SAMPLE_RATE.
 # Drop this once a sola-raylib release ships both.
 [patch.crates-io]
-sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "claude/audio-48khz" }
-sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "claude/audio-48khz" }
+sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
+sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

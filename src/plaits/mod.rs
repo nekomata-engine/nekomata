@@ -84,8 +84,8 @@ mod waveshaping;
 mod wavetable;
 mod wavetable_oscillator;
 
-#[cfg(test)]
-mod bench;
+#[cfg(any(test, feature = "synth-bench"))]
+pub(crate) mod bench;
 #[cfg(test)]
 mod reference_tests;
 
@@ -281,7 +281,7 @@ macro_rules! models {
 
         impl Model {
             /// Every model, in constant order.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "synth-bench"))]
             pub const ALL: &[Model] = &[$(Model::$variant,)*];
 
             /// `synth.<NAME>` constants exposed to Lua.
@@ -312,7 +312,7 @@ macro_rules! models {
             }
 
             /// The Lua constant name (`"VA"`).
-            #[cfg(test)]
+            #[cfg(any(test, feature = "synth-bench"))]
             pub fn lua_name(self) -> &'static str {
                 match self {
                     $(Model::$variant => $lua_name,)*

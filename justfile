@@ -272,6 +272,18 @@ bench-catmark:
 bench-plaits:
     cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1
 
+# Headless voice budget check: whether the mixer renders 16 voices of two parts of the most expensive model, and 16 decaying voices fading to silence, under half of real time per audio buffer. Fails over budget. No window. Release build.
+bench-voices:
+    cargo test --release --lib bench_voice_budget -- --ignored --nocapture --test-threads=1
+
+# The Plaits benchmark and the voice budget check in the web build: wasm, release, run under node. No browser, no window. Needs emsdk (DEVELOPING.md "Measuring the synth on web and Android").
+bench-web:
+    scripts/bench_web.sh
+
+# The Plaits benchmark and the voice budget check on the one Android device or emulator adb sees, run from an adb shell. No app, no window. Needs the NDK (DEVELOPING.md "Measuring the synth on web and Android").
+bench-android:
+    scripts/bench_android.sh
+
 [doc("""
 Re-record the Plaits reference recordings in tests/fixtures/plaits/ from
 Plaits' own C++ code, which src/plaits/ is tested against. `eurorack` is a

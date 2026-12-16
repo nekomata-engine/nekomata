@@ -13,9 +13,7 @@ use crate::api::engine::{
     GFX_SPR_BATCH_EX_ARGS, SprBatchExArgs, sprite_batch,
 };
 use crate::api::{fallible, record_err, wrap};
-use crate::assets::{
-    MusicLibrary, SfxLibrary, SpriteSheet, clear_user_modules, compile_changed_lua, load_script,
-};
+use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
 use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
@@ -354,69 +352,6 @@ fn reset_game_lua(
     Game::build(vfs, dev, lua_vm, move |_| Ok(link))
 }
 
-/// What the **live reload** script step did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[must_use]
-enum ScriptReload {
-    /// The main script re-ran and `callbacks` now holds the new pair.
-    Reloaded,
-    /// A `.lua` file changed since the last successful reload doesn't
-    /// compile, so nothing ran: modules, globals and `callbacks` are as
-    /// they were. Holds the compile error.
-    Skipped(String),
-    /// The main script (or a module it required) raised an error while
-    /// re-running. `callbacks` keeps the previous pair; globals the
-    /// script assigned before the error stay assigned.
-    RuntimeError(String),
-}
-
-/// The line the log and the error overlay show for the outcome.
-impl std::fmt::Display for ScriptReload {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Reloaded => f.write_str("reloaded"),
-            Self::Skipped(e) => write!(f, "reload skipped: {e}"),
-            Self::RuntimeError(e) => write!(f, "reload: {e}"),
-        }
-    }
-}
-
-/// The script part of **live reload**, with no window: compiles every
-/// `.lua` file changed since `since` (the last successful reload) and
-/// skips the reload if one doesn't compile; otherwise clears the user
-/// **modules** so they load again, re-runs the main script in the
-/// existing VM, and rebinds `callbacks` on success. `State` and other
-/// globals survive and `_init` does not run; **reset** is the way to
-/// start over.
-///
-/// The caller owns when to reload (mtime bookkeeping), asset reloads,
-/// logging, the error overlay and stopping patterns.
-fn reload_script(
-    lua: &Lua,
-    vfs: &dyn VirtualFs,
-    since: Option<SystemTime>,
-    callbacks: &mut Callbacks,
-) -> ScriptReload {
-    // A half-typed save must not leave the game half-applied: check that
-    // every file changed since the last successful reload compiles
-    // before clearing or running anything.
-    if let Err(e) = compile_changed_lua(lua, vfs, since) {
-        return ScriptReload::Skipped(e.to_string());
-    }
-    // Drop cached require results so dependencies re-execute when the
-    // main script re-runs. Built-in libs are untouched.
-    if let Err(e) = clear_user_modules(lua, vfs) {
-        crate::msg::err!("clear_user_modules: {e}");
-    }
-    match load_script(lua, vfs) {
-        Ok(()) => {
-            *callbacks = Callbacks::bind(lua);
-            ScriptReload::Reloaded
-        }
-        Err(e) => ScriptReload::RuntimeError(e.to_string()),
-    }
-}
-
 /// All long-lived session state. Constructed once, frame() called once per
 /// iteration. Owning everything (rather than holding references) lets us
 /// pass a stable pointer to emscripten_set_main_loop_arg.
@@ -461,19 +396,6 @@ struct Session {
     /// not a real leak (process exit reclaims it).
     audio: Option<&'static RaylibAudio>,
 
-    /// Newest `.lua` mtime at the last reload check, whatever its
-    /// outcome, so a skipped save isn't retried every frame.
-    last_modified: Option<SystemTime>,
-    /// Newest `.lua` mtime at the last successful **live reload** (or
-    /// at startup). The reload compiles every file changed since, so a
-    /// save made while another file was broken is checked again.
-    last_reload_mtime: Option<SystemTime>,
-    /// Newest mtime across `data/` at the last reload check. A change
-    /// pokes the same script-reload path as a `.lua` save, so top-level
-    /// `neko.read_json` / `neko.read_text` calls re-execute with
-    /// fresh bytes. None on bundle-backed vfs or when the project has
-    /// no `data/` dir.
-    last_data_mtime: Option<SystemTime>,
     /// mtime of `palette.png` at the last load, for live-reload
     /// detection. None when the project has no palette.png (or the
     /// backend has no mtimes, e.g. bundled games).
@@ -581,7 +503,10 @@ struct Session {
     dev: bool,
 
     vfs: Rc<dyn VirtualFs>,
-    reload: bool,
+    /// Whether sprites, images, the palette, sounds, music and the shader
+    /// reload when their files change: in dev mode, on a VFS that can
+    /// reload. The game decides the same for its scripts and `data/`.
+    reload_assets: bool,
 
     /// Verbose-mode per-frame sampler. Pushes one entry per `frame()`
     /// call and flushes a summary line once a second when
@@ -601,8 +526,6 @@ impl Session {
         // the user having to remember `nekomata --version`. Same string
         // shows on web (browser console) and native (terminal).
         crate::msg::info!("nekomata v{}", env!("CARGO_PKG_VERSION"));
-
-        let reload = dev && vfs.supports_reload();
 
         // The window, GPU resources and audio device open inside the link
         // callback: the window is sized from `_config`, and `_init` needs
@@ -630,11 +553,6 @@ impl Session {
             thread,
             rl,
         } = boot.expect("Game::build calls the link callback before returning Ok");
-        // Baseline against every project .lua file so the first frame
-        // doesn't spuriously reload just because a sibling module's mtime
-        // is newer than main.lua's.
-        let last_modified = vfs.freshest_lua_mtime();
-        let last_data_mtime = vfs.freshest_data_mtime();
 
         Ok(Self {
             rt,
@@ -644,9 +562,6 @@ impl Session {
             screen_pixels: None,
             screen_px_used: std::cell::Cell::new(false),
             audio,
-            last_modified,
-            last_reload_mtime: last_modified,
-            last_data_mtime,
             palette_mtime,
             show_debug: false,
             display_logged: false,
@@ -694,8 +609,8 @@ impl Session {
             should_quit: false,
             dev,
             game,
+            reload_assets: dev && vfs.supports_reload(),
             vfs,
-            reload,
             diag: crate::diag::Sampler::new(),
             thread,
             rl,
@@ -1049,7 +964,10 @@ impl Session {
         // CLI output alone.
         self.gamepad_probe.poll(&self.rl);
 
-        if self.reload {
+        // The game checks its own scripts and `data/`, and does nothing
+        // outside dev mode or on a bundle.
+        let _ = self.game.poll_reload();
+        if self.reload_assets {
             self.maybe_reload_assets();
         }
         self.apply_lua_fullscreen_request();
@@ -1354,49 +1272,6 @@ impl Session {
     }
 
     fn maybe_reload_assets(&mut self) {
-        // Script reload: re-exec on mtime change to either any `.lua`
-        // file or any file under `data/`. The latter so editing a
-        // level JSON re-runs the chunk and any top-level
-        // `neko.read_json` calls pick up the new bytes. Errors are
-        // logged and the previous callbacks keep running so a half-
-        // saved file can't kill the session.
-        let new_mtime = self.vfs.freshest_lua_mtime();
-        let new_data_mtime = self.vfs.freshest_data_mtime();
-        let lua_changed = new_mtime.is_some() && new_mtime != self.last_modified;
-        let data_changed = new_data_mtime.is_some() && new_data_mtime != self.last_data_mtime;
-        if lua_changed || data_changed {
-            let Running {
-                lua,
-                callbacks,
-                last_error,
-                ..
-            } = self.game.running();
-            match reload_script(lua, self.vfs.as_ref(), self.last_reload_mtime, callbacks) {
-                ScriptReload::Reloaded => {
-                    let cause = if lua_changed { "" } else { " (data/)" };
-                    crate::msg::info!(
-                        "reloaded {} & required dependents{cause}",
-                        self.vfs.script_name()
-                    );
-                    *last_error = None;
-                    self.last_reload_mtime = new_mtime;
-                    crate::pattern_registry::stop_all();
-                }
-                failed @ (ScriptReload::Skipped(_) | ScriptReload::RuntimeError(_)) => {
-                    let msg = failed.to_string();
-                    crate::msg::err!("{}", msg);
-                    *last_error = Some(msg);
-                }
-            }
-            // Cache the pre-reload values rather than re-stat'ing after
-            // the reload: any save that landed during load_script will
-            // bump the next freshest_*_mtime past these captured values
-            // and re-trigger reload. The old re-stat approach silently
-            // swallowed mid-reload saves.
-            self.last_modified = new_mtime;
-            self.last_data_mtime = new_data_mtime;
-        }
-
         if self
             .sprites
             .reload_if_changed(&mut self.rl, &self.thread, self.vfs.as_ref())
@@ -4663,19 +4538,26 @@ mod tests {
     #[cfg(desktop)]
     mod script_reload {
         use super::*;
+        use crate::game::ScriptReload;
         use std::fs;
         use tempfile::TempDir;
 
-        /// A game built from an on-disk project, with the bookkeeping the
-        /// session keeps between live reloads.
+        /// A game built in dev mode from an on-disk project, with a clock
+        /// for its saves: each save lands one second after the last, so
+        /// live reload sees it however coarse the filesystem's mtimes are.
         struct Dev {
+            /// A successful reload stops every pattern in the process, so
+            /// a game that reloads holds the audio test lock.
+            _audio: std::sync::MutexGuard<'static, ()>,
             /// Kept alive for as long as the game runs.
             dir: TempDir,
             vfs: Rc<dyn VirtualFs>,
             game: Game,
-            callbacks: Callbacks,
-            /// mtime of the last successful reload, as the session tracks it.
-            since: Option<SystemTime>,
+            /// Saves are dated from here: an hour after the game was
+            /// built, past every file the project was written with.
+            epoch: SystemTime,
+            /// Seconds past `epoch` the last save was dated.
+            clock: std::cell::Cell<u64>,
         }
 
         impl Dev {
@@ -4691,41 +4573,48 @@ mod tests {
 
             /// Builds the game from a project already written to `dir`.
             fn start_in(dir: TempDir) -> Self {
+                let audio = crate::audio_engine::ENGINE_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                // Starts from silence, whatever an earlier test left.
+                let _ = crate::pattern_registry::stop_all();
+                crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
                 let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
                     &dir.path().join("main.lua"),
                 ));
                 let game = build_game_for(&vfs, true, headless_link).unwrap();
                 assert!(game.last_error().is_none(), "{:?}", game.last_error());
-                let callbacks = Callbacks::bind(game.lua());
-                let since = vfs.freshest_lua_mtime();
                 Self {
+                    _audio: audio,
                     dir,
                     vfs,
                     game,
-                    callbacks,
-                    since,
+                    epoch: SystemTime::now() + std::time::Duration::from_secs(3600),
+                    clock: std::cell::Cell::new(0),
                 }
             }
 
             /// Writes `src` to `path` in the project, as a developer's save.
             fn save(&self, path: &str, src: &str) {
-                write(&self.dir, path, src);
+                self.clock.set(self.clock.get() + 1);
+                self.save_at(path, src, self.clock.get());
             }
 
-            /// Runs the script step of a live reload. Like the session,
-            /// `since` moves on only after a successful reload.
+            /// [`Dev::save`], dated `secs` past the epoch whatever
+            /// the clock says.
+            fn save_at(&self, path: &str, src: &str, secs: u64) {
+                write(&self.dir, path, src);
+                fs::File::options()
+                    .write(true)
+                    .open(self.dir.path().join(path))
+                    .unwrap()
+                    .set_modified(self.epoch + std::time::Duration::from_secs(secs))
+                    .unwrap();
+            }
+
+            /// One frame's live reload check.
             fn reload(&mut self) -> ScriptReload {
-                let since = self.vfs.freshest_lua_mtime();
-                let outcome = reload_script(
-                    self.game.lua(),
-                    self.vfs.as_ref(),
-                    self.since,
-                    &mut self.callbacks,
-                );
-                if outcome == ScriptReload::Reloaded {
-                    self.since = since;
-                }
-                outcome
+                self.game.poll_reload()
             }
 
             /// Evaluates `code` in the game's Lua state.
@@ -4733,8 +4622,8 @@ mod tests {
                 self.game.lua().load(code).eval().unwrap()
             }
 
-            fn update(&self) {
-                let update = self.callbacks.update.as_ref().unwrap();
+            fn update(&mut self) {
+                let update = self.game.running().callbacks.update.clone().unwrap();
                 update.call::<()>(()).unwrap();
             }
         }
@@ -4745,6 +4634,157 @@ mod tests {
                 fs::create_dir_all(parent).unwrap();
             }
             fs::write(full, src).unwrap();
+        }
+
+        #[test]
+        fn nothing_reloads_until_a_file_is_saved() {
+            let mut dev = Dev::start(&[("main.lua", "Runs = (Runs or 0) + 1")]);
+
+            assert_eq!(dev.reload(), ScriptReload::Nothing);
+            assert_eq!(dev.eval::<i32>("return Runs"), 1);
+        }
+
+        /// A shipped game's files don't change, and `nekomata run` doesn't
+        /// watch them: outside dev mode a save never re-runs the script.
+        #[test]
+        fn outside_dev_mode_a_save_never_reloads() {
+            let dir = TempDir::new().unwrap();
+            write(&dir, "main.lua", "Runs = (Runs or 0) + 1");
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+                &dir.path().join("main.lua"),
+            ));
+            let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+
+            write(&dir, "main.lua", "Runs = (Runs or 0) + 10");
+            let later = SystemTime::now() + std::time::Duration::from_secs(3600);
+            fs::File::options()
+                .write(true)
+                .open(dir.path().join("main.lua"))
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+
+            assert_eq!(game.poll_reload(), ScriptReload::Nothing);
+            let runs: i32 = game.lua().load("return Runs").eval().unwrap();
+            assert_eq!(runs, 1);
+        }
+
+        #[test]
+        fn a_failed_reload_is_the_last_error_and_waits_for_the_next_save() {
+            let mut dev = Dev::start(&[("main.lua", "Hp = 3")]);
+
+            dev.save("main.lua", "Hp = = 5");
+            assert!(matches!(dev.reload(), ScriptReload::Skipped(_)));
+            let err = dev.game.last_error().expect("the skip is the last error");
+            assert!(err.starts_with("reload skipped: "), "{err}");
+
+            assert_eq!(dev.reload(), ScriptReload::Nothing, "not retried");
+            assert!(dev.game.last_error().is_some(), "still shown");
+
+            dev.save("main.lua", "Hp = 5");
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.game.last_error(), None);
+            assert_eq!(dev.eval::<i32>("return Hp"), 5);
+        }
+
+        #[test]
+        fn a_runtime_error_on_reload_is_the_last_error() {
+            let mut dev = Dev::start(&[("main.lua", "Hp = 3")]);
+
+            dev.save("main.lua", "error('kaboom')");
+
+            assert!(matches!(dev.reload(), ScriptReload::RuntimeError(_)));
+            let err = dev.game.last_error().expect("the error is the last error");
+            assert!(
+                err.starts_with("reload: ") && err.contains("kaboom"),
+                "{err}"
+            );
+        }
+
+        /// The `data/` change is newer than the `.lua` save that follows it,
+        /// but that save is still compiled, so the reload is skipped rather
+        /// than running the broken module.
+        #[test]
+        fn a_data_only_change_re_runs_the_script_without_moving_where_reloads_compile_from() {
+            let mut dev = Dev::start(&[
+                (
+                    "main.lua",
+                    r#"Player = require("player") Level = neko.read_json("level.json")"#,
+                ),
+                ("player.lua", "return { hp = 3 }"),
+                ("data/level.json", r#"{ "w": 3 }"#),
+            ]);
+
+            dev.save_at("data/level.json", r#"{ "w": 7 }"#, 10);
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(dev.eval::<i32>("return Level.w"), 7);
+
+            dev.save_at("player.lua", "return { hp = }", 5);
+            let outcome = dev.reload();
+            let ScriptReload::Skipped(msg) = outcome else {
+                panic!("expected a skipped reload, got {outcome:?}");
+            };
+            assert!(msg.contains("player.lua"), "{msg}");
+        }
+
+        #[test]
+        fn a_save_made_while_another_file_was_broken_is_compiled_on_the_next_reload() {
+            let mut dev = Dev::start(&[
+                (
+                    "main.lua",
+                    r#"Player = require("player") Enemy = require("enemy")"#,
+                ),
+                ("player.lua", "return { hp = 3 }"),
+                ("enemy.lua", "return { hp = 1 }"),
+            ]);
+            dev.save("player.lua", "return { hp = }");
+            assert!(matches!(dev.reload(), ScriptReload::Skipped(_)));
+            dev.save("enemy.lua", "return { hp = = 2 }");
+            assert!(matches!(dev.reload(), ScriptReload::Skipped(_)));
+
+            dev.save("player.lua", "return { hp = 5 }");
+
+            let outcome = dev.reload();
+            let ScriptReload::Skipped(msg) = outcome else {
+                panic!("expected a skipped reload, got {outcome:?}");
+            };
+            assert!(msg.contains("enemy.lua"), "{msg}");
+            assert_eq!(dev.eval::<i32>("return Player.hp"), 3);
+        }
+
+        /// A reload stops every **pattern**, whose handles the re-run
+        /// script compiles afresh, but not a **voice** the game still
+        /// holds the id of.
+        #[test]
+        fn a_reload_stops_patterns_and_keeps_voices_sounding() {
+            use crate::audio_engine::{Event, engine};
+            use crate::pattern_registry::tests::run;
+            let main = r#"
+                function _init()
+                  Voice = synth.sfx({ shape = synth.ADSR, freq = 440 })
+                  Song = pattern.compile({ lead = "C4" },
+                    { bpm = 60, patches = { lead = { shape = synth.ADSR } } })
+                  pattern.play(Song)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            let song: u64 = dev.eval("return Song");
+            let sounding = || {
+                let _ = run(512);
+                let held = engine().held_voices();
+                (
+                    held.iter().any(|(owner, _)| *owner == song),
+                    held.iter().any(|(_, freq)| *freq == 440.0),
+                )
+            };
+            assert_eq!(sounding(), (true, true), "pattern and voice before");
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+
+            assert_eq!(sounding(), (false, true), "pattern and voice after");
+            engine().post(Event::StopAll);
+            let _ = run(4_410);
         }
 
         #[test]

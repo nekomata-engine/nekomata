@@ -1,7 +1,8 @@
 //! The **Game**: a **project** running in a **session**. It owns the
 //! game's Lua state, the **lifecycle callbacks** bound from it, the
 //! settings `_config` gave it at start, the engine link its APIs close
-//! over, and its last script error.
+//! over, its last script error, and when its files last changed, for
+//! **live reload**.
 //!
 //! Building a game needs no window and no audio device of its own: the
 //! caller hands in the engine link (the session opens the window behind
@@ -15,7 +16,10 @@ use crate::api::engine::{
     register_synth_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
-use crate::assets::{MusicLibrary, SfxLibrary, install_require, load_script, set_chunk_dialect};
+use crate::assets::{
+    MusicLibrary, SfxLibrary, clear_user_modules, compile_changed_lua, install_require,
+    load_script, set_chunk_dialect,
+};
 use crate::config::Config;
 use crate::effect::Effects;
 use crate::images::ImageIndex;
@@ -26,6 +30,7 @@ use crate::vfs::VirtualFs;
 use mlua::prelude::*;
 use sola_raylib::prelude::Font;
 use std::rc::Rc;
+use std::time::SystemTime;
 
 /// Lua 5.5 GC tuning. Lua's own defaults from `lstate.c:375-377`
 /// (`LUAI_GCPAUSE` 250, `LUAI_GCMUL` 200, `LUAI_GCSTEPSIZE` 200 *
@@ -109,6 +114,10 @@ pub(crate) struct Game {
     /// never fail the build.
     last_error: Option<String>,
     vfs: Rc<dyn VirtualFs>,
+    /// When the project's files last changed, for **live reload**. `None`
+    /// when live reload is off: outside dev mode, or on a VFS that can't
+    /// reload (a **bundle**, a **web build**).
+    reload: Option<ReloadClock>,
 }
 
 /// What the frame loop borrows from a [`Game`] to run `_update` /
@@ -137,7 +146,7 @@ impl Game {
     /// the window sized from the config; it must also have seeded anything
     /// `_init` reads (input snapshot, loaded music).
     ///
-    /// **Live reload** does not come through here: `reload_script`
+    /// **Live reload** does not come through here: [`Game::poll_reload`]
     /// re-executes the chunk in the existing VM so game state survives.
     ///
     /// `lua_vm` is the **Lua VM** the game declares, decided once per process
@@ -230,6 +239,7 @@ impl Game {
             link,
             last_error,
             vfs: vfs.clone(),
+            reload: (dev && vfs.supports_reload()).then(|| ReloadClock::start(vfs.as_ref())),
         })
     }
 
@@ -280,6 +290,149 @@ impl Game {
         self.lua = fresh.lua;
         self.callbacks = fresh.callbacks;
         self.last_error = fresh.last_error;
+    }
+}
+
+/// What a [`Game::poll_reload`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ScriptReload {
+    /// No `.lua` file or `data/` file changed since the last check, or
+    /// live reload is off.
+    Nothing,
+    /// The main script re-ran and `_update` / `_draw` are bound afresh.
+    Reloaded,
+    /// A `.lua` file changed since the last successful reload doesn't
+    /// compile, so nothing ran: modules, globals and callbacks are as
+    /// they were. Holds the compile error.
+    Skipped(String),
+    /// The main script (or a module it required) raised an error while
+    /// re-running. The previous callbacks stay bound; globals the script
+    /// assigned before the error stay assigned.
+    RuntimeError(String),
+}
+
+/// The line the log and the error overlay show for the outcome.
+impl std::fmt::Display for ScriptReload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nothing => f.write_str("nothing to reload"),
+            Self::Reloaded => f.write_str("reloaded"),
+            Self::Skipped(e) => write!(f, "reload skipped: {e}"),
+            Self::RuntimeError(e) => write!(f, "reload: {e}"),
+        }
+    }
+}
+
+/// The **live reload** bookkeeping: the newest `.lua` and `data/` mtimes,
+/// as last checked and as of the last successful reload.
+struct ReloadClock {
+    /// Newest `.lua` mtime at the last check, whatever its outcome, so a
+    /// skipped save isn't retried every frame.
+    lua_checked: Option<SystemTime>,
+    /// Newest `.lua` mtime at the last successful reload (or the build).
+    /// A reload compiles every file changed since, so a save made while
+    /// another file was broken is checked again.
+    lua_reloaded: Option<SystemTime>,
+    /// Newest mtime under `data/` at the last check. A change re-runs the
+    /// script like a `.lua` save, so top-level `neko.read_json` /
+    /// `neko.read_text` calls read the new bytes.
+    data_checked: Option<SystemTime>,
+}
+
+impl ReloadClock {
+    /// Baselines against every project file as the game is built, so the
+    /// first frame doesn't reload just because a sibling module's mtime is
+    /// newer than the main script's.
+    fn start(vfs: &dyn VirtualFs) -> Self {
+        let lua = vfs.freshest_lua_mtime();
+        Self {
+            lua_checked: lua,
+            lua_reloaded: lua,
+            data_checked: vfs.freshest_data_mtime(),
+        }
+    }
+}
+
+impl Game {
+    /// **Live reload**'s script step, called once a frame: when a `.lua`
+    /// file or a file under `data/` changed since the last check, re-runs
+    /// the main script in the existing Lua state. `State` and other
+    /// globals survive and `_init` does not run; **reset** is the way to
+    /// start over. Does nothing when live reload is off.
+    ///
+    /// Every `.lua` file changed since the last *successful* reload is
+    /// compiled first, and a compile error skips the reload, so a
+    /// half-typed save is never half-applied. A successful reload clears
+    /// the last error and stops every playing **pattern** (sounding
+    /// **voices** keep playing: the game still holds their ids); a skipped
+    /// or failed one becomes the last error. Either way the change counts
+    /// as checked, so a broken save isn't retried until the next one.
+    pub(crate) fn poll_reload(&mut self) -> ScriptReload {
+        let Some(clock) = &mut self.reload else {
+            return ScriptReload::Nothing;
+        };
+        // Captured before the reload runs: a save landing during it bumps
+        // the next check past these, so it reloads again.
+        let lua_now = self.vfs.freshest_lua_mtime();
+        let data_now = self.vfs.freshest_data_mtime();
+        let lua_changed = lua_now.is_some() && lua_now != clock.lua_checked;
+        let data_changed = data_now.is_some() && data_now != clock.data_checked;
+        if !(lua_changed || data_changed) {
+            return ScriptReload::Nothing;
+        }
+        clock.lua_checked = lua_now;
+        clock.data_checked = data_now;
+
+        let outcome = reload_script(
+            &self.lua,
+            self.vfs.as_ref(),
+            clock.lua_reloaded,
+            &mut self.callbacks,
+        );
+        match &outcome {
+            ScriptReload::Reloaded => {
+                let cause = if lua_changed { "" } else { " (data/)" };
+                crate::msg::info!(
+                    "reloaded {} & required dependents{cause}",
+                    self.vfs.script_name()
+                );
+                clock.lua_reloaded = lua_now;
+                self.last_error = None;
+                let _ = crate::pattern_registry::stop_all();
+            }
+            failed => {
+                let msg = failed.to_string();
+                crate::msg::err!("{msg}");
+                self.last_error = Some(msg);
+            }
+        }
+        outcome
+    }
+}
+
+/// Re-runs the main script in `lua` unless a `.lua` file changed since
+/// `since` doesn't compile; clears the user **modules** first so they
+/// load again, and rebinds `callbacks` on success.
+fn reload_script(
+    lua: &Lua,
+    vfs: &dyn VirtualFs,
+    since: Option<SystemTime>,
+    callbacks: &mut Callbacks,
+) -> ScriptReload {
+    if let Err(e) = compile_changed_lua(lua, vfs, since) {
+        return ScriptReload::Skipped(e.to_string());
+    }
+    // Drop cached require results so dependencies re-execute when the
+    // main script re-runs. Built-in libs are untouched.
+    if let Err(e) = clear_user_modules(lua, vfs) {
+        crate::msg::err!("clear_user_modules: {e}");
+    }
+    match load_script(lua, vfs) {
+        Ok(()) => {
+            *callbacks = Callbacks::bind(lua);
+            ScriptReload::Reloaded
+        }
+        Err(e) => ScriptReload::RuntimeError(e.to_string()),
     }
 }
 
@@ -691,6 +844,19 @@ mod tests {
         let game = build(&vfs);
         let err = game.last_error().expect("the _init error is recorded");
         assert!(err.contains("boom"), "{err}");
+    }
+
+    /// A shipped game runs from a **bundle**, even one built in dev
+    /// mode: its script never re-runs.
+    #[test]
+    fn a_game_built_from_a_bundle_never_reloads() {
+        let vfs = project(&[("main.lua", "Runs = (Runs or 0) + 1")]);
+        let mut game = build(&vfs);
+        for _ in 0..3 {
+            assert_eq!(game.poll_reload(), ScriptReload::Nothing);
+        }
+        let runs: i32 = game.lua().load("return Runs").eval().unwrap();
+        assert_eq!(runs, 1);
     }
 
     #[test]

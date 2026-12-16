@@ -60,6 +60,25 @@ own placement, filter, amp and modulators.**
   0006; the port keeps Émilie Gillet's notice in `THIRD_PARTY_LICENSES.md`.
   Nekomata's model documentation is written from scratch: the Plaits and
   Braids manual text and the M8 manual are not reused.
+- **48 kHz.** The engine runs at 48 kHz, and raylib's audio device is
+  opened at that rate, converting where the hardware differs. Plaits'
+  tables and tuning are used as generated, and browsers and Android
+  usually run at 48 kHz natively.
+- **Plaits' low-pass gate is opt-in.** By default a part's level comes
+  from its modulators alone. A part can turn on Plaits' low-pass gate,
+  with its decay and colour, for the hardware's pluck. Models that shape
+  their own decay (drums, string, modal, 6-op FM) are triggered on every
+  note-on either way. Off, the gate costs nothing; on, a one-pole filter
+  per sample.
+- **Main to aux crossfade.** Each Plaits model renders a second, aux
+  output with a variant of its sound. A part's `aux` control (0 to 1,
+  default 0) crossfades from the main output to the aux one, and a
+  modulator can sweep it.
+- **6-op FM plays one DX7 voice per instrument.** Plaits' bundled DX7
+  cartridge patches are Yamaha's, and their rights don't come from the
+  MIT notice. An instrument file instead carries one DX7 voice, imported
+  from a `.syx` file the game author provides; nekomata ships a few
+  voices of its own as defaults.
 
 ## Out of scope for V1
 
@@ -81,18 +100,26 @@ effects and EQ.
   tempo, and a tick at 120 BPM is about 21 ms, too coarse for a click-free
   attack. A sync switch on every time value was deferred: it doubles every
   time field, and it can be added later without breaking files.
+- **Regenerate the Plaits tables for 44.1 kHz.** Keeps nekomata's rate,
+  but touches every rate-dependent table and constant in the port.
+- **Follow the device's rate at runtime.** Flexible, but makes every
+  table and constant depend on a value only known at startup.
+- **Ship the Plaits DX7 banks**, or write 96 nekomata patches to replace
+  them. The first ships data we have no clear right to; the second is a
+  lot of sound design before anyone can use the model.
+
+## Measured cost
+
+Plaits compiled natively (C++ `-O2`, a shared 2.1 GHz Xeon, one core,
+flush-to-zero on): one part costs 0.1–0.7% of the core in real time,
+median 0.3%; 32 parts of the median model cost about 10%, of the most
+expensive (2-op FM) about 22%. Without flush-to-zero the decaying models
+(string, modal, drums, particle, chord) run 3–7× slower, and 32 string
+parts need more than the whole core. Wasm has no flush-to-zero mode.
+Each part needs about 27 KB of state and work buffer.
 
 ## Open questions
 
-- **Sample rate.** Move the engine from 44.1 to 48 kHz so the Plaits
-  tables stay as generated, or regenerate them for 44.1 kHz.
-- **Plaits' own envelope.** Plaits has a low-pass gate and decay that run
-  when a model is triggered, and some models (drums, string, modal, 6-op
-  FM) shape their own decay. How these sit with the part's modulators.
-- **AUX output.** Each Plaits model has a second output with a variant of
-  its sound. Whether a part can choose it.
-- **6-op FM banks.** Plaits' three 6-op FM models play bundled DX7
-  cartridge patches whose rights don't come from the MIT notice. The full
-  set needs patch data nekomata can ship: patches written for nekomata,
-  or banks under a clear licence.
-- **Profiling.** The cost of two parts × 16 voices on web and Android.
+- **Denormals and the voice budget.** How the port keeps decaying models
+  fast where flush-to-zero isn't available (the web build), and whether
+  16 voices of two parts fits web and Android.

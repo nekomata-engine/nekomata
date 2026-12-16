@@ -65,4 +65,34 @@ mod tests {
             owner: AUDITION_OWNER,
         });
     }
+
+    #[test]
+    fn a_two_part_adsr_instrument_holds_at_a_piano_note_until_released() {
+        let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        engine().post(Event::StopOwner {
+            owner: AUDITION_OWNER,
+        });
+        let _ = engine().active_owners();
+
+        let doc = patch_doc::load(
+            "return { parts = { \
+             { model = synth.VA, mods = { { shape = synth.ADSR, sustain = 0.8 } } }, \
+             { wave = synth.SAW, transpose = 12, shape = synth.ADSR, sustain = 0.8 } } }",
+        )
+        .unwrap();
+        assert!(doc.sustains(), "every part's level holds while gated");
+        // A piano key: the instrument at another pitch, `freq` unchanged.
+        let id = note_on(&PatchDoc {
+            freq: 261.63,
+            ..doc.clone()
+        });
+        for _ in 0..20 {
+            let _ = engine().active_owners();
+        }
+        assert!(engine().active_owners().contains(&AUDITION_OWNER));
+        note_off(id);
+        engine().post(Event::StopOwner {
+            owner: AUDITION_OWNER,
+        });
+    }
 }

@@ -1,35 +1,32 @@
-//! The patch screen: the display at the top of the editing area. The
-//! wave, the envelope, the pitch curve and the live output trace, each in
-//! its field's colour, with each field's padlock on its own drawing. Also
-//! the waveform icons of the bottom strip, which draw a cycle the way the
-//! wave drawing does.
+//! The instrument screen: the display at the top of the editing area,
+//! showing the selected part. Its source (a waveform's cycle, or a
+//! model's name and controls), its envelope or selected modulator, its
+//! pitch curve and placement, and the live output trace, each in its
+//! field's colour, with each rolled field's padlock on its own drawing.
+//! Also the waveform icons of the part row, which draw a cycle the way
+//! the wave drawing does.
 
 use super::super::patch_banks::Element;
-use super::super::patch_doc::{Document, Field, Lock, PatchDoc};
+use super::super::patch_doc::{Document, Field, Lock, PartDoc};
 use super::super::scope;
 use super::super::theme;
-use super::{EDIT_W, EDIT_X, ROW_Y};
-use crate::modulator::ModShape;
+use super::layout::SCREEN;
+use crate::modulator::{LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
+use crate::plaits::{FilterType, Model, dx7};
 use crate::synth::Waveform;
 use sola_raylib::prelude::*;
 
-pub(super) const SCREEN: Rectangle = Rectangle {
-    x: EDIT_X,
-    y: ROW_Y + 34.0,
-    width: EDIT_W,
-    height: 290.0,
-};
 const WAVE_BOX: Rectangle = Rectangle {
     x: SCREEN.x + 16.0,
-    y: SCREEN.y + 52.0,
+    y: SCREEN.y + 36.0,
     width: 240.0,
-    height: 90.0,
+    height: 64.0,
 };
 const PITCH_BOX: Rectangle = Rectangle {
     x: WAVE_BOX.x,
-    y: WAVE_BOX.y + WAVE_BOX.height + 16.0,
+    y: WAVE_BOX.y + WAVE_BOX.height + 10.0,
     width: WAVE_BOX.width,
-    height: 70.0,
+    height: 44.0,
 };
 const ENV_BOX: Rectangle = Rectangle {
     x: WAVE_BOX.x + WAVE_BOX.width + 24.0,
@@ -39,10 +36,13 @@ const ENV_BOX: Rectangle = Rectangle {
 };
 const TRACE_BOX: Rectangle = Rectangle {
     x: WAVE_BOX.x,
-    y: PITCH_BOX.y + PITCH_BOX.height + 14.0,
+    y: PITCH_BOX.y + PITCH_BOX.height + 10.0,
     width: SCREEN.width - 32.0,
-    height: SCREEN.y + SCREEN.height - 12.0 - (PITCH_BOX.y + PITCH_BOX.height + 14.0),
+    height: SCREEN.y + SCREEN.height - 8.0 - (PITCH_BOX.y + PITCH_BOX.height + 10.0),
 };
+
+/// The size of the screen's small text.
+const SMALL: f32 = crate::font::MONOGRAM_SIZE as f32 * 2.0;
 
 /// A padlock's size, and the distance between two in a row.
 const LOCK_SIZE: f32 = 22.0;
@@ -107,10 +107,11 @@ fn lock_color(lock: Lock) -> Color {
     }
 }
 
-/// The display-only screen: the wave, the envelope, the pitch curve and
-/// the live output trace, each in its field's colour, and the padlocks.
-/// `outlined` is the drawing the showing bank drives; `shown` is the field
-/// being turned, whose name and value appear while it turns.
+/// The display-only screen for the selected part: its source, its
+/// envelope or selected modulator, its pitch curve and the live output
+/// trace, each in its field's colour, and the padlocks. `outlined` is the
+/// drawing the showing bank drives; `shown` is the field being turned,
+/// whose name and value appear while it turns.
 pub(super) fn draw(
     d: &mut RaylibDrawHandle,
     font: &Font,
@@ -118,14 +119,21 @@ pub(super) fn draw(
     outlined: Element,
     shown: Option<Field>,
 ) {
-    const LARGE: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let patch = doc.patch();
+    let at = doc.at();
+    let part = patch.part(at.part);
     d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
     d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
 
-    draw_wave(d, patch, WAVE_BOX);
-    draw_envelope(d, patch, ENV_BOX);
-    draw_pitch(d, patch, PITCH_BOX);
+    match part.model {
+        None => draw_wave(d, part, WAVE_BOX),
+        Some(model) => draw_model(d, font, part, model, WAVE_BOX),
+    }
+    match part.mods {
+        None => draw_envelope(d, patch.volume, part, ENV_BOX),
+        Some(_) => draw_modulator(d, font, part, at.slot, ENV_BOX),
+    }
+    draw_pitch(d, font, part, PITCH_BOX);
     draw_trace(d, TRACE_BOX);
 
     let r = match outlined {
@@ -142,16 +150,155 @@ pub(super) fn draw(
         draw_padlock(d, r, lock_color(lock), doc.is_locked(lock));
     }
 
-    if let Some(field) = shown {
-        let s = format!("{} {}", field.key(), field.format(patch.get(field)));
-        d.draw_text_ex(
-            font,
-            &s,
-            Vector2::new(SCREEN.x + 20.0, SCREEN.y + 10.0),
-            LARGE,
-            0.0,
+    let title = Vector2::new(SCREEN.x + 20.0, SCREEN.y + 8.0);
+    match shown {
+        Some(field) => {
+            let s = format!("{} {}", field.key(), field.format(patch.get_at(at, field)));
+            d.draw_text_ex(font, &s, title, SMALL, 0.0, field.color());
+        }
+        None => {
+            let s = format!("part {} of {}", at.part + 1, patch.part_count());
+            d.draw_text_ex(font, &s, title, SMALL, 0.0, theme::TEXT_MUTED);
+        }
+    }
+}
+
+/// A model part's source: the model's name, a bar for each control in its
+/// field's colour, and what else shapes its sound (the DX7 voice, the
+/// filter, the gate).
+fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, model: Model, r: Rectangle) {
+    let text = |d: &mut RaylibDrawHandle, s: &str, y: f32, color: Color| {
+        d.draw_text_ex(font, s, Vector2::new(r.x, y), SMALL, 0.0, color);
+    };
+    text(d, model.lua_name(), r.y, theme::TEXT);
+    let bars = [
+        (Field::Harmonics, part.harmonics),
+        (Field::Timbre, part.timbre),
+        (Field::Morph, part.morph),
+    ];
+    let bar_w = (r.width - 2.0 * 8.0) / 3.0;
+    for (i, (field, v)) in bars.into_iter().enumerate() {
+        let x = r.x + i as f32 * (bar_w + 8.0);
+        let back = Rectangle::new(x, r.y + 24.0, bar_w, 10.0);
+        d.draw_rectangle_rec(back, theme::SURFACE_HIGH);
+        d.draw_rectangle_rec(
+            Rectangle::new(x, back.y, bar_w * v.clamp(0.0, 1.0), back.height),
             field.color(),
         );
+    }
+    let mut notes = Vec::new();
+    if model == Model::SixOp {
+        notes.push(dx7::voice(part.dx7).name());
+    }
+    if let Some(filter) = part.filter {
+        notes.push(filter_name(filter).to_string());
+    }
+    if part.low_pass_gate {
+        notes.push("gate".into());
+    }
+    text(d, &notes.join("  "), r.y + 40.0, theme::TEXT_DIM);
+}
+
+/// A filter type's name as its combo box shows it.
+pub(super) fn filter_name(filter: FilterType) -> &'static str {
+    match filter {
+        FilterType::LowPass => "LOWPASS",
+        FilterType::HighPass => "HIGHPASS",
+        FilterType::BandPass => "BANDPASS",
+        FilterType::Notch => "NOTCH",
+    }
+}
+
+/// The selected modulator: an envelope's outline or two cycles of an
+/// LFO, in the amount's colour, under a line naming its slot, destination
+/// and amount.
+fn draw_modulator(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    part: &PartDoc,
+    slot: usize,
+    r: Rectangle,
+) {
+    let Some(m) = part.modulator(slot) else {
+        let s = "no modulators: add an envelope or an LFO";
+        d.draw_text_ex(
+            font,
+            s,
+            Vector2::new(r.x, r.y),
+            SMALL,
+            0.0,
+            theme::TEXT_MUTED,
+        );
+        return;
+    };
+    let caption = format!(
+        "mod {} > {} {}",
+        slot + 1,
+        dest_name(m.dest),
+        Field::ModAmount.format(m.amount)
+    );
+    d.draw_text_ex(
+        font,
+        &caption,
+        Vector2::new(r.x, r.y),
+        SMALL,
+        0.0,
+        Field::ModAmount.color(),
+    );
+    let body = Rectangle::new(r.x, r.y + 24.0, r.width, r.height - 24.0);
+    match m.kind {
+        ModKind::Envelope { shape, env } => {
+            let p = PartDoc {
+                shape,
+                attack: env.attack_ms,
+                hold: env.hold_ms,
+                decay: env.decay_ms,
+                sustain: env.sustain,
+                release: env.release_ms,
+                ..part.clone()
+            };
+            draw_envelope(d, 1.0, &p, body);
+        }
+        ModKind::Lfo { shape, rate } => {
+            let mid = body.y + body.height / 2.0;
+            let amp = body.height / 2.0 - 2.0;
+            let points: Vec<Vector2> = (0..=160)
+                .map(|i| {
+                    let u = i as f32 / 160.0;
+                    let phase = (u * 2.0).min(1.999).fract();
+                    Vector2::new(body.x + u * body.width, mid - shape.at(phase) * amp)
+                })
+                .collect();
+            d.draw_line_strip(&points, Field::ModRate.color());
+            let rate = rate_text(rate);
+            d.draw_text_ex(
+                font,
+                &rate,
+                Vector2::new(r.x + r.width - 120.0, r.y),
+                SMALL,
+                0.0,
+                Field::ModRate.color(),
+            );
+        }
+    }
+}
+
+/// A destination's name, as its combo box shows it.
+pub(super) fn dest_name(dest: ModDest) -> &'static str {
+    ModDest::LUA_CONSTS
+        .iter()
+        .find(|(_, _, d)| *d == dest)
+        .map_or("?", |(name, _, _)| name)
+}
+
+/// An LFO's rate: Hz, or its sync division's name.
+fn rate_text(rate: LfoRate) -> String {
+    match rate {
+        LfoRate::Hz(hz) => Field::ModRate.format(hz),
+        LfoRate::Beats(beats) => LFO_SYNC_CONSTS
+            .iter()
+            .find(|(_, _, b)| *b == beats)
+            .map_or_else(|| format!("{beats} beats"), |(name, _, _)| name.to_string()),
     }
 }
 
@@ -187,33 +334,36 @@ fn wave_points(
         .collect()
 }
 
-/// Two cycles of the wave at the patch's `param`, in `param`'s colour.
-fn draw_wave(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
+/// Two cycles of the part's wave at its `param`, in `param`'s colour.
+fn draw_wave(d: &mut RaylibDrawHandle, part: &PartDoc, r: Rectangle) {
     let inset = Rectangle::new(r.x, r.y + 4.0, r.width, r.height - 8.0);
-    let points = wave_points(patch.first.wave, patch.first.param, 2.0, 160, inset);
+    let points = wave_points(part.wave, part.param, 2.0, 160, inset);
     d.draw_line_strip(&points, Field::Param.color());
 }
 
-/// The envelope's outline over time, each stage in its field's colour and
-/// as tall as the volume. ADSR shows the sustain for a fixed stretch, and
-/// DRUM's decay curves like the engine's.
-fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
+/// The part's flat envelope's outline over time, each stage in its
+/// field's colour and `volume` of the box tall. ADSR shows the sustain
+/// for a fixed stretch, and DRUM's decay curves like the engine's. An
+/// endless hold (a slide modulator's) shows as a long one.
+fn draw_envelope(d: &mut RaylibDrawHandle, volume: f32, part: &PartDoc, r: Rectangle) {
     const SUSTAIN_MS: f32 = 250.0;
+    const LONGEST_MS: f32 = 2000.0;
     const STEPS: usize = 24;
-    let adsr = patch.first.shape == ModShape::Adsr;
-    let floor = if adsr { patch.first.sustain } else { 0.0 };
+    let adsr = part.shape == ModShape::Adsr;
+    let floor = if adsr { part.sustain } else { 0.0 };
+    let ms = |v: f32| v.min(LONGEST_MS);
     // (field it's coloured by, duration, start level, end level)
     let mut stages = vec![
-        (Field::Attack, patch.first.attack, 0.0, 1.0),
-        (Field::Hold, patch.first.hold, 1.0, 1.0),
-        (Field::Decay, patch.first.decay, 1.0, floor),
+        (Field::Attack, ms(part.attack), 0.0, 1.0),
+        (Field::Hold, ms(part.hold), 1.0, 1.0),
+        (Field::Decay, ms(part.decay), 1.0, floor),
     ];
     if adsr {
         stages.push((Field::Sustain, SUSTAIN_MS, floor, floor));
-        stages.push((Field::Release, patch.first.release, floor, 0.0));
+        stages.push((Field::Release, ms(part.release), floor, 0.0));
     }
     let total: f32 = stages.iter().map(|s| s.1).sum::<f32>().max(1.0);
-    let height = (r.height - 4.0) * patch.volume;
+    let height = (r.height - 4.0) * volume;
     let base = r.y + r.height - 2.0;
     d.draw_line_ex(
         Vector2::new(r.x, base),
@@ -229,7 +379,7 @@ fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
         let points: Vec<Vector2> = (0..=STEPS)
             .map(|i| {
                 let u = i as f32 / STEPS as f32;
-                let left = if field == Field::Decay && patch.first.shape == ModShape::Drum {
+                let left = if field == Field::Decay && part.shape == ModShape::Drum {
                     (1.0 - u) * (1.0 - u)
                 } else {
                     1.0 - u
@@ -242,20 +392,23 @@ fn draw_envelope(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
     }
 }
 
-/// The pitch over time: the slide ramp in `slide_ms`'s colour, then the
-/// slid-to pitch in `slide`'s, against a line at the patch's own pitch.
-fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
-    let mid = r.y + r.height / 2.0;
+/// The part's pitch over time against a line at the note: the slide ramp
+/// in `slide_ms`'s colour, then the slid-to pitch in `slide`'s (none with
+/// `mods`), shifted by the transpose; and its placement in words.
+fn draw_pitch(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangle) {
+    let note = r.y + r.height / 2.0;
     // Two octaves fill half the box.
     let per_semitone = (r.height / 2.0 - 4.0) / 24.0;
-    let total = (patch.first.slide_ms * 1.5).max(100.0);
+    let mid = note - part.transpose.clamp(-24.0, 24.0) * per_semitone;
+    let slide = if part.mods.is_none() { part.slide } else { 0.0 };
+    let total = (part.slide_ms * 1.5).max(100.0);
     let end = Vector2::new(
-        r.x + (patch.first.slide_ms / total).min(1.0) * r.width,
-        mid - patch.first.slide.clamp(-24.0, 24.0) * per_semitone,
+        r.x + (part.slide_ms / total).min(1.0) * r.width,
+        mid - slide.clamp(-24.0, 24.0) * per_semitone,
     );
     d.draw_line_ex(
-        Vector2::new(r.x, mid),
-        Vector2::new(r.x + r.width, mid),
+        Vector2::new(r.x, note),
+        Vector2::new(r.x + r.width, note),
         1.0,
         theme::SURFACE_HIGH,
     );
@@ -266,6 +419,32 @@ fn draw_pitch(d: &mut RaylibDrawHandle, patch: &PatchDoc, r: Rectangle) {
         3.0,
         Field::Slide.color(),
     );
+    d.draw_text_ex(
+        font,
+        &placement_text(part),
+        Vector2::new(r.x, r.y + r.height + 2.0),
+        SMALL * 0.5,
+        0.0,
+        theme::TEXT_DIM,
+    );
+}
+
+/// The part's placement in words: what isn't the note as played.
+fn placement_text(part: &PartDoc) -> String {
+    let mut words = Vec::new();
+    if part.transpose != 0.0 {
+        words.push(Field::Transpose.format(part.transpose));
+    }
+    if part.detune != 0.0 {
+        words.push(Field::Detune.format(part.detune));
+    }
+    if let Some(hz) = part.pin {
+        words.push(format!("pin {}", Field::Pin.format(hz)));
+    }
+    if part.delay != 0.0 {
+        words.push(format!("delay {}", Field::Delay.format(part.delay)));
+    }
+    words.join("  ")
 }
 
 /// What the audio device is playing now, one sample per pixel.
@@ -328,6 +507,7 @@ fn draw_padlock(d: &mut RaylibDrawHandle, r: Rectangle, color: Color, locked: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modulator::ModSpec;
 
     /// The drawing each lock belongs on, written out independently of
     /// `LOCK_ROWS`.
@@ -344,6 +524,7 @@ mod tests {
                 | Field::Release
                 | Field::Volume,
             ) => ENV_BOX,
+            Lock::Field(other) => panic!("{other:?} has no padlock"),
         }
     }
 
@@ -356,7 +537,7 @@ mod tests {
 
     fn every_lock() -> Vec<Lock> {
         let mut locks = vec![Lock::Wave, Lock::Shape];
-        locks.extend(Field::ALL.map(Lock::Field));
+        locks.extend(Field::ROLLED.map(Lock::Field));
         locks
     }
 
@@ -396,6 +577,38 @@ mod tests {
         }
         let wave_bottom_left = Vector2::new(WAVE_BOX.x + 4.0, WAVE_BOX.y + WAVE_BOX.height - 4.0);
         assert_eq!(lock_at(wave_bottom_left), None);
+    }
+
+    #[test]
+    fn the_screen_s_drawings_fit_inside_it() {
+        for r in [WAVE_BOX, PITCH_BOX, ENV_BOX, TRACE_BOX] {
+            assert!(inside(r, SCREEN), "{r:?}");
+            assert!(r.height >= 20.0, "{r:?} is too short to read");
+        }
+    }
+
+    #[test]
+    fn a_placement_lists_only_what_moves_the_part() {
+        let doc = crate::tools::patch_doc::load(
+            "return { model = synth.VA, transpose = 7, pin = 440, delay = 30 }",
+        )
+        .unwrap();
+        assert_eq!(placement_text(&doc.first), "+7.0st  pin A4 440  delay 30ms");
+        let plain = crate::tools::patch_doc::load("return {}").unwrap();
+        assert_eq!(placement_text(&plain.first), "");
+    }
+
+    #[test]
+    fn a_synced_lfo_s_rate_is_named_by_its_division() {
+        assert_eq!(rate_text(LfoRate::Beats(0.5)), "SYNC_1_8");
+        assert_eq!(rate_text(LfoRate::Hz(4.0)), "4.00Hz");
+        let m = ModSpec::lfo(
+            crate::modulator::LfoShape::Sine,
+            LfoRate::Hz(1.0),
+            ModDest::Cutoff,
+            0.5,
+        );
+        assert_eq!(dest_name(m.dest), "CUTOFF");
     }
 
     #[test]

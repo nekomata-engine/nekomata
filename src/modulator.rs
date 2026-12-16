@@ -403,7 +403,7 @@ impl ModDest {
     }
 
     /// The range an amount aimed here is clamped to.
-    fn amount_range(self) -> (f32, f32) {
+    pub(crate) fn amount_range(self) -> (f32, f32) {
         match self {
             ModDest::Level => (0.0, 1.0),
             ModDest::Pitch => (-120.0, 120.0),
@@ -462,7 +462,7 @@ impl LfoShape {
     }
 
     /// The contour at `phase` (`0..1` through the cycle).
-    fn at(self, phase: f32) -> f32 {
+    pub(crate) fn at(self, phase: f32) -> f32 {
         match self {
             LfoShape::Triangle => {
                 if phase < 0.25 {
@@ -660,6 +660,31 @@ impl ModSlots {
                 true
             }
             None => false,
+        }
+    }
+
+    /// How many slots are filled.
+    #[cfg(any(desktop, test))]
+    pub fn count(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// The modulator in filled slot `i`, to change in place.
+    #[cfg(any(desktop, test))]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut ModSpec> {
+        self.0.iter_mut().flatten().nth(i)
+    }
+
+    /// Empties filled slot `i`; the slots after it move up.
+    #[cfg(any(desktop, test))]
+    pub fn remove(&mut self, i: usize) {
+        let mut kept: Vec<ModSpec> = self.iter().copied().collect();
+        if i < kept.len() {
+            kept.remove(i);
+            *self = Self::default();
+            for m in kept {
+                self.push(m);
+            }
         }
     }
 }

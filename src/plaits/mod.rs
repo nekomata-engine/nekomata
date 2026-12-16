@@ -66,6 +66,7 @@ mod oscillator;
 mod particle;
 mod phase_distortion;
 mod random;
+mod registry;
 mod resources;
 mod sine_oscillator;
 mod six_op;

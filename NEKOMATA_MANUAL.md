@@ -1420,6 +1420,12 @@ delay: it never starts. `synth.set_freq` moves every unpinned part and keeps
 each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
 than two parts is an error.
 
+A pattern track plays an instrument too (`opts.patches` in `pattern.compile`).
+Its step volume scales both parts, a rest releases both, and a step slide
+glides every unpinned part, keeping its `transpose` and `detune`. A sliding
+note glides over the instrument's `slide_ms`, set beside `parts`; without one
+it is the first part's `slide_ms`.
+
 #### Modulators
 
 Each part has four **modulator** slots. Each aims an envelope at one parameter
@@ -1707,7 +1713,8 @@ pattern is rebuilt from it when needed.
     both glides and changes volume. A `volume` that isn't a number from 0 to
     1 is an error naming the track and step.
   - `opts.patches` maps each track name to a patch: the same fields as
-    `synth.sfx` opts. Use `shape = synth.ADSR` to let tied notes ring out.
+    `synth.sfx` opts, so it can be an instrument of two `parts` (see
+    "Instruments"). Use `shape = synth.ADSR` to let tied notes ring out.
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
     `4`); `opts.loop` repeats forever (default `true`).
 - `pattern.play(handle)` — starts or resumes playback from the current step.

@@ -553,6 +553,22 @@ mod tests {
         }
 
         #[test]
+        fn a_sliding_note_glides_over_the_instruments_slide_ms_not_its_parts() {
+            let part = |slide_ms| PartOpts {
+                slide_ms: Some(slide_ms),
+                ..default_patch().parts[0].unwrap()
+            };
+            let instrument = PatchOpts {
+                slide_ms: Some(25.0),
+                parts: [Some(part(40.0)), Some(part(70.0))],
+                ..default_patch()
+            };
+            let mut p = one_track(vec![note("C4"), slide("E4")], instrument, false);
+            let _ = p.run(1);
+            assert_glide(glide_of(&p.step()), -4.0, 25.0);
+        }
+
+        #[test]
         fn the_glide_time_falls_back_to_the_patch_decay() {
             let mut p = one_track(vec![note("C4"), slide("E4")], default_patch(), false);
             let _ = p.run(1);

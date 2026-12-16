@@ -71,8 +71,9 @@ own placement, filter, amp and modulators.**
   from its modulators alone. A part can turn on Plaits' low-pass gate,
   with its decay and colour, for the hardware's pluck. Models that shape
   their own decay (drums, string, modal, 6-op FM) are triggered on every
-  note-on either way. Off, the gate costs nothing; on, a one-pole filter
-  per sample.
+  note-on either way. Off, the gate costs nothing; on, its envelope steps
+  once per 12-sample block and a two-pole low-pass filter runs per sample,
+  as Plaits' does. On, it shapes the level on top of the part's envelope.
 - **Main to aux crossfade.** Each Plaits model renders a second, aux
   output with a variant of its sound. A part's `aux` control (0 to 1,
   default 0) crossfades from the main output to the aux one, and a

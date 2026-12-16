@@ -13,7 +13,7 @@ use crate::synth::SAMPLE_RATE;
 /// nekomata's rate. Plaits derives it from the hardware's 47 872 Hz frame
 /// clock; at a true 48 kHz that plays 4.6 cents sharp, so the port uses the
 /// rate it runs at.
-const A0: f32 = (440.0 / 8.0) / SAMPLE_RATE as f32;
+pub(super) const A0: f32 = (440.0 / 8.0) / SAMPLE_RATE as f32;
 
 /// Values smaller than this are flushed to zero (see [`flush_denormal`]).
 /// Far below 24-bit audio (6e-8) and far above the subnormal range (1e-38).
@@ -179,6 +179,38 @@ impl ParameterInterpolator {
     pub(super) fn value(&self) -> f32 {
         self.value
     }
+
+    /// The ramp `t` of a sample past where it has got to, without moving
+    /// it (for events between samples).
+    #[inline]
+    pub(super) fn subsample(&self, t: f32) -> f32 {
+        self.value + self.increment * t
+    }
+}
+
+/// `table` read at `index` with 4-point Hermite interpolation: stmlib's
+/// `InterpolateHermite`. `table[0]` is the point before index `0.0`, so
+/// the C++ call on `table + 1` passes the whole table here.
+#[inline]
+pub(super) fn interpolate_hermite(table: &[f32], index: f32, size: f32) -> f32 {
+    let (integral, f) = integral_fractional(index * size);
+    let i = integral as usize;
+    let xm1 = table[i];
+    let x0 = table[i + 1];
+    let x1 = table[i + 2];
+    let x2 = table[i + 3];
+    let c = (x1 - xm1) * 0.5;
+    let v = x0 - x1;
+    let w = c + v;
+    let a = w + v + (x2 - x0) * 0.5;
+    let b_neg = w + a;
+    (((a * f) - b_neg) * f + c) * f + x0
+}
+
+/// stmlib's `ONE_POLE`: moves `state` toward `input` by `coefficient`.
+#[inline]
+pub(super) fn one_pole(state: &mut f32, input: f32, coefficient: f32) {
+    *state += coefficient * (input - *state);
 }
 
 /// Snaps a `0.0..=1.0` control to one of a few steps, with hysteresis so a

@@ -64,13 +64,14 @@ impl ChordBank {
 
     /// The current chord voiced for an `inversion` of `0.0..=1.0`: each
     /// step raises the lowest note an octave, crossfading it across two
-    /// voices. Fills each voice's frequency ratio and amplitude.
+    /// voices. Fills each voice's frequency ratio and amplitude, and
+    /// returns a mask of the voices playing the chord's root.
     pub(super) fn compute_chord_inversion(
         &self,
         inversion: f32,
         ratios: &mut [f32; NUM_VOICES],
         amplitudes: &mut [f32; NUM_VOICES],
-    ) {
+    ) -> i32 {
         const BASE_GAIN: f32 = 0.25;
         let base_ratio = self.ratios();
         let (inversion_integral, inversion_fractional) =
@@ -80,6 +81,8 @@ impl ChordBank {
 
         let num_rotations = inversion_integral / num_notes;
         let rotated_note = inversion_integral % num_notes;
+
+        let mut mask = 0;
 
         for (i, &base) in base_ratio.iter().enumerate() {
             let i = i as i32;
@@ -100,6 +103,16 @@ impl ChordBank {
                 ratios[target_voice] = base * transposition;
                 amplitudes[target_voice] = BASE_GAIN;
             }
+
+            if i == 0 {
+                if i >= rotated_note {
+                    mask |= 1 << target_voice;
+                }
+                if i <= rotated_note {
+                    mask |= 1 << previous_voice;
+                }
+            }
         }
+        mask
     }
 }

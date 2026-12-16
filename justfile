@@ -278,7 +278,8 @@ Plaits' own C++ code, which src/plaits/ is tested against. `eurorack` is a
 pichenettes/eurorack checkout with its stmlib submodule (the fixtures were
 recorded from eurorack f4cfa76, stmlib e3bd7c9). Needs a C++ compiler.
 Each line records one fixture: keep it in step with the `REFERENCES` table
-in src/plaits/reference_tests.rs.
+in src/plaits/reference_tests.rs. The 6-op FM lines play nekomata-made DX7
+voices from tests/fixtures/plaits/dx7_bank.syx, which the cargo line writes.
 """)]
 plaits-fixtures eurorack:
     make -C scripts/plaits-ref EURORACK={{ absolute_path(eurorack) }}
@@ -314,6 +315,11 @@ plaits-fixtures eurorack:
     scripts/plaits-ref/plaits-ref --model 6 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_a3.f32
     scripts/plaits-ref/plaits-ref --model 6 --note 36 --harmonics 0.75 --timbre 0.15 --morph 0.85 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_c2_organ.f32
     scripts/plaits-ref/plaits-ref --model 6 --note 84 --harmonics 0.95 --timbre 0.9 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_c6_high.f32
+    cargo test --lib write_dx7_reference_bank -- --ignored
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 0 --note 60 --harmonics 0.9 --accent 0.9 --timbre 0.5 --morph 0.5 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_e_piano.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 3 --note 52 --harmonics 0.2 --accent 0.2 --timbre 0.7 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_brass_soft.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 4 --note 64 --harmonics 0.6 --accent 0.6 --timbre 0.4 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_alg4.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 5 --note 45 --harmonics 1.0 --accent 1.0 --timbre 0.55 --morph 0.45 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_alg6.f32
 
 # Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
 catmark vm="lua55":

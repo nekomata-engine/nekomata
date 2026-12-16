@@ -8,8 +8,9 @@
 //! `f32`, `[out, aux]` per frame, before Plaits' output gains and
 //! limiter.
 
+use super::dx7::{self, Dx7Voice};
 use super::filter::Limiter;
-use super::{BLOCK_SIZE, Controls, Model, PartRenderer};
+use super::{BLOCK_SIZE, Controls, Model, ModelSettings, PartRenderer};
 
 /// Largest difference allowed between the port and Plaits, on samples of
 /// about `-1.0..=1.0`. The port mirrors the C++ operation for operation and
@@ -184,6 +185,46 @@ const REFERENCES: &[Reference] = &[
         accent: 0.8,
         gate_ms: 100.0,
     },
+    Reference {
+        file: "six_op_e_piano.f32",
+        model: Model::SixOp,
+        note: 60.0,
+        harmonics: 0.9,
+        timbre: 0.5,
+        morph: 0.5,
+        accent: 0.9,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "six_op_brass_soft.f32",
+        model: Model::SixOp,
+        note: 52.0,
+        harmonics: 0.2,
+        timbre: 0.7,
+        morph: 0.3,
+        accent: 0.2,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "six_op_alg4.f32",
+        model: Model::SixOp,
+        note: 64.0,
+        harmonics: 0.6,
+        timbre: 0.4,
+        morph: 0.6,
+        accent: 0.6,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "six_op_alg6.f32",
+        model: Model::SixOp,
+        note: 45.0,
+        harmonics: 1.0,
+        timbre: 0.55,
+        morph: 0.45,
+        accent: 1.0,
+        gate_ms: 100.0,
+    },
     // Speech's harmonics is a third of Plaits' (see the justfile).
     Reference {
         file: "waveshaping_a3.f32",
@@ -337,12 +378,81 @@ const REFERENCES: &[Reference] = &[
     },
 ];
 
-/// The recording's `[out, aux]` frames.
-fn load(file: &str) -> Vec<(f32, f32)> {
-    let path = format!(
+/// The 6-op FM references' DX7 voices: the slot of [`DX7_BANK`] each plays
+/// (`--patch`). Plaits reads velocity from accent where nekomata reads it
+/// from harmonics, so those references set both alike.
+const DX7_SLOTS: &[(&str, usize)] = &[
+    ("six_op_e_piano.f32", 0),
+    ("six_op_brass_soft.f32", 3),
+    ("six_op_alg4.f32", 4),
+    ("six_op_alg6.f32", 5),
+];
+
+/// The bank of nekomata-made DX7 voices the 6-op FM references play.
+const DX7_BANK: &str = "dx7_bank.syx";
+
+/// The voices in [`DX7_BANK`]: the shipped ones, then two that reach the
+/// paths they don't (multi-operator feedback loops, fixed frequencies,
+/// keyboard scaling curves, LFO modulation and the pitch envelope), then
+/// the first again to fill 32 slots.
+fn dx7_bank() -> Vec<Dx7Voice> {
+    const G: usize = 126;
+    let base = *dx7::SHIPPED[0].1.vced();
+    let mut alg4 = base;
+    alg4[G + 8] = 3; // algorithm 4: op 6 -> 5 -> 4 -> op 6 feedback
+    alg4[17] = 1; // op 6: fixed frequency
+    alg4[19] = 50;
+    alg4[21 + 8..21 + 13].copy_from_slice(&[30, 50, 70, 1, 2]); // op 5 scaling
+    alg4[42 + 14] = 3; // op 4: full amp mod sensitivity
+    alg4[G..G + 8].copy_from_slice(&[70, 50, 40, 60, 60, 45, 50, 50]); // pitch EG
+    alg4[G + 10] = 0; // free-running oscillators
+    alg4[G + 11..G + 18].copy_from_slice(&[70, 20, 30, 60, 0, 5, 5]); // S&H LFO
+    alg4[G + 19..].copy_from_slice(b"NK TEST 4 ");
+    let mut alg6 = base;
+    alg6[G + 8] = 5; // algorithm 6: op 6 -> 5 -> op 6 feedback
+    alg6[G + 9] = 7;
+    alg6[63 + 8..63 + 13].copy_from_slice(&[60, 40, 90, 3, 0]); // op 3 scaling
+    alg6[G + 11..G + 18].copy_from_slice(&[40, 0, 50, 20, 1, 4, 7]); // sine LFO
+    alg6[G + 19..].copy_from_slice(b"NK TEST 6 ");
+    let mut bank: Vec<Dx7Voice> = dx7::SHIPPED.iter().map(|(_, v)| *v).collect();
+    bank.push(Dx7Voice::from_vced(&alg4));
+    bank.push(Dx7Voice::from_vced(&alg6));
+    bank.resize(32, dx7::SHIPPED[0].1);
+    bank
+}
+
+fn fixture_path(file: &str) -> String {
+    format!(
         "{}/tests/fixtures/plaits/{file}",
         env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[test]
+fn the_dx7_reference_bank_holds_nekomatas_voices() {
+    let path = fixture_path(DX7_BANK);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "{path}: {e}; write it with `cargo test --lib write_dx7_reference_bank -- --ignored`"
+        )
+    });
+    assert_eq!(
+        dx7::read_syx(&bytes).unwrap(),
+        dx7_bank(),
+        "{path} is stale; rewrite it with `cargo test --lib write_dx7_reference_bank -- --ignored`"
     );
+}
+
+/// Writes [`DX7_BANK`] for `just plaits-fixtures` to record from.
+#[test]
+#[ignore = "writes a fixture; `just plaits-fixtures` runs it"]
+fn write_dx7_reference_bank() {
+    std::fs::write(fixture_path(DX7_BANK), dx7::write_syx(&dx7_bank())).unwrap();
+}
+
+/// The recording's `[out, aux]` frames.
+fn load(file: &str) -> Vec<(f32, f32)> {
+    let path = fixture_path(file);
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let (frames, rest) = bytes.as_chunks::<8>();
     assert!(rest.is_empty(), "{path}: not whole [out, aux] frames");
@@ -377,7 +487,18 @@ fn post_process(mut channel: Vec<f32>, gain: f32) -> Vec<f32> {
 /// gains.
 fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
     let mut part = Box::new(PartRenderer::new());
-    part.start(r.model);
+    let dx7 = DX7_SLOTS
+        .iter()
+        .find(|(file, _)| *file == r.file)
+        .map(|&(_, slot)| dx7::register(dx7_bank()[slot]).unwrap())
+        .unwrap_or_default();
+    part.start_note(&ModelSettings {
+        model: r.model,
+        harmonics: r.harmonics,
+        timbre: r.timbre,
+        morph: r.morph,
+        dx7,
+    });
     let controls = Controls {
         note: r.note,
         harmonics: r.harmonics,

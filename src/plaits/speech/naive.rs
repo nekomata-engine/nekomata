@@ -5,7 +5,7 @@
 //! Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].
 
 use crate::plaits::dsp::{A0, integral_fractional, semitones_to_ratio};
-use crate::plaits::filter::Svf;
+use crate::plaits::filter::{Approximation, Svf};
 use crate::plaits::oscillator::{Oscillator, OscillatorShape};
 
 const NUM_FORMANTS: usize = 5;
@@ -66,7 +66,11 @@ pub(super) struct NaiveSpeechSynth {
 impl NaiveSpeechSynth {
     pub(super) fn new() -> Self {
         let mut pulse_coloration = Svf::new();
-        pulse_coloration.set_f_q(800.0 / crate::synth::SAMPLE_RATE as f32, 0.5);
+        pulse_coloration.set_f_q(
+            Approximation::Dirty,
+            800.0 / crate::synth::SAMPLE_RATE as f32,
+            0.5,
+        );
         Self {
             pulse: Oscillator::new(),
             click_duration: 0,
@@ -102,7 +106,9 @@ impl NaiveSpeechSynth {
         // The excitation: a glottal pulse.
         self.pulse
             .render(OscillatorShape::ImpulseTrain, frequency, 0.5, excitation);
-        self.pulse_coloration.band_pass_in_place(excitation);
+        for e in excitation.iter_mut() {
+            *e = self.pulse_coloration.process(*e).bp;
+        }
         for e in excitation.iter_mut() {
             *e *= 4.0;
         }
@@ -139,8 +145,10 @@ impl NaiveSpeechSynth {
             if self.click_duration != 0 && i == 0 {
                 f *= 0.5;
             }
-            self.filter[i].set_f_q(f, 20.0);
-            self.filter[i].band_pass_add(excitation, output, a);
+            self.filter[i].set_f_q(Approximation::Dirty, f, 20.0);
+            for (o, e) in output.iter_mut().zip(excitation.iter()) {
+                *o += a * self.filter[i].process(*e).bp;
+            }
         }
     }
 }

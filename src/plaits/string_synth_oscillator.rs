@@ -1,19 +1,22 @@
-//! A divide-down organ voice: saws and squares at four octaves from one
-//! phase counter.
+//! The divide-down organ oscillator of 1970s string machines: one phase
+//! drives saws at four octaves, mixed into the registration's blend of saws
+//! and squares.
 //!
-//! Ported from `plaits/dsp/oscillator/string_synth_oscillator.h`. Copyright
-//! 2016 Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].
+//! Ported from `plaits/dsp/oscillator/string_synth_oscillator.h`.
+//! Copyright 2016 Emilie Gillet. MIT licence; see the notice in
+//! [`crate::plaits`].
 
 use super::dsp::{ParameterInterpolator, next_blep_sample, this_blep_sample};
 
-/// Mixes seven band-limited waves, in registration order: saw 8', square
-/// 8', saw 4', square 4', saw 2', square 2', saw 1'. The squares come from
-/// differences of saws an octave apart. Plaits' `StringSynthOscillator`.
+/// Entries in a registration: the amplitudes of a saw and a square at each
+/// of three octaves, plus a guard entry.
+pub(super) const REGISTRATION_SIZE: usize = 7;
+
+/// Plaits' `StringSynthOscillator`.
 pub(super) struct StringSynthOscillator {
     phase: f32,
     next_sample: f32,
     segment: i32,
-
     frequency: f32,
     saw_8_gain: f32,
     saw_4_gain: f32,
@@ -35,19 +38,20 @@ impl StringSynthOscillator {
         }
     }
 
-    /// Adds `out.len()` samples at `gain` to `out`, the seven waves mixed by
-    /// the first seven `unshifted_registration` levels.
+    /// Adds `out.len()` samples at `frequency` (cycles per sample) and
+    /// `gain` into `out`. `unshifted_registration` holds the saw and
+    /// square amplitudes of the 8', 4' and 2' stops, then a 0.
     pub(super) fn render(
         &mut self,
         frequency: f32,
-        unshifted_registration: &[f32],
+        unshifted_registration: &[f32; REGISTRATION_SIZE],
         gain: f32,
         out: &mut [f32],
     ) {
         let mut frequency = frequency * 8.0;
 
-        // Very high notes play shifted down an octave or two, on the
-        // registration's higher footages.
+        // Very high notes play a higher harmonic of a wave one or two
+        // octaves down.
         let mut shift = 0;
         while frequency > 0.5 {
             shift += 2;
@@ -58,8 +62,8 @@ impl StringSynthOscillator {
             return;
         }
 
-        let mut registration = [0.0; 7];
-        registration[shift..].copy_from_slice(&unshifted_registration[..7 - shift]);
+        let mut registration = [0.0; REGISTRATION_SIZE];
+        registration[shift..].copy_from_slice(&unshifted_registration[..REGISTRATION_SIZE - shift]);
 
         let size = out.len();
         let mut fm = ParameterInterpolator::new(self.frequency, frequency, size);

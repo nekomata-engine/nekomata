@@ -47,21 +47,25 @@
 //! > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 mod additive;
+mod chiptune;
+mod chord_bank;
 mod chords;
 mod dsp;
 mod filter;
 mod fm2;
 mod formant;
-mod hysteresis_quantizer;
 mod oscillator;
+mod phase_distortion;
 mod random;
 mod resources;
-mod sine;
+mod sine_oscillator;
 mod speech;
+mod string_machine;
 mod string_synth_oscillator;
 mod tables;
 mod virtual_analog;
-mod waves;
+mod virtual_analog_vcf;
+mod wave_terrain;
 mod waveshaping;
 mod wavetable;
 mod wavetable_oscillator;
@@ -302,6 +306,8 @@ macro_rules! models {
     };
 }
 
+// Numbers follow Plaits: its original 16 models first (0-15, VA first),
+// then the 2023 ones (16-21, 6-op FM at 18).
 models! {
     Va = 0, "VA", virtual_analog::VirtualAnalog;
     Waveshaping = 1, "WAVESHAPING", waveshaping::Waveshaping;
@@ -311,6 +317,11 @@ models! {
     Wavetable = 5, "WAVETABLE", wavetable::Wavetable;
     Chords = 6, "CHORDS", chords::Chords;
     Speech = 7, "SPEECH", speech::Speech;
+    VaVcf = 16, "VA_VCF", virtual_analog_vcf::VirtualAnalogVcf;
+    PhaseDistortion = 17, "PHASE_DISTORTION", phase_distortion::PhaseDistortion;
+    WaveTerrain = 19, "WAVE_TERRAIN", wave_terrain::WaveTerrain;
+    StringMachine = 20, "STRING_MACHINE", string_machine::StringMachine;
+    Chiptune = 21, "CHIPTUNE", chiptune::Chiptune;
 }
 
 /// Scales `channel` by `gain`, or limits it when `gain` is negative, and

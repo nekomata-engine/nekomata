@@ -10,7 +10,7 @@
 
 use super::dsp::{A0, ParameterInterpolator, constrain, interpolate, note_to_frequency, one_pole};
 use super::resources::{LUT_4X_DOWNSAMPLER_FIR, LUT_FM_FREQUENCY_QUANTIZER};
-use super::sine::sine_pm;
+use super::sine_oscillator::sine_pm;
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// The operators run at four times the sample rate.

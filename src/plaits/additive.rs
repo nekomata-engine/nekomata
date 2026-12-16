@@ -9,7 +9,7 @@
 //! Gillet. MIT licence; see the notice in [`crate::plaits`].
 
 use super::dsp::{ParameterInterpolator, flush_denormal, note_to_frequency, one_pole};
-use super::sine::{sine, sine_no_wrap};
+use super::sine_oscillator::{sine, sine_no_wrap};
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// Harmonics one [`HarmonicOscillator`] renders.

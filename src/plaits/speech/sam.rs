@@ -7,7 +7,7 @@
 use crate::plaits::dsp::{
     ParameterInterpolator, integral_fractional, min, next_blep_sample, this_blep_sample,
 };
-use crate::plaits::sine::sine_raw;
+use crate::plaits::sine_oscillator::sine_raw;
 
 const NUM_FORMANTS: usize = 3;
 const NUM_VOWELS: usize = 9;

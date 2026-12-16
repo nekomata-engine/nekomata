@@ -7,7 +7,7 @@
 
 use super::dsp::{ParameterInterpolator, constrain, integral_fractional, one_pole};
 use super::oscillator::MAX_FREQUENCY;
-use super::waves::WAV_INTEGRATED_WAVES;
+use super::resources::WAV_INTEGRATED_WAVES;
 
 /// Samples in one stored wave, plus the guard samples interpolation reads
 /// past its end.

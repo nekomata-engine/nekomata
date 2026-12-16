@@ -308,7 +308,9 @@ synth.set_volume(id, vol)
 --       (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
 synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
-synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH
+synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
+synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
+synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
@@ -1462,6 +1464,45 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   formants (a smaller or larger throat), `harmonics` moves from a filtered
   pulse (`0`) through 8-bit SAM-style sines (`0.5`) to LPC (`1`), the
   speaking-toy technique, which starts each note on a short consonant.
+- `synth.VA_VCF`, virtual analog with a filter: one oscillator, plus a
+  sub-oscillator an octave down, through a resonant low-pass filter that
+  saturates when pushed. `timbre` opens the filter. `harmonics` sets the
+  resonance, none at `0.5` and rising toward either end; below `0.5` the
+  filter is steeper (four poles), above it gentler but peakier. `morph` goes
+  from a saw (`0`) to a square (`0.5`), narrows it to a thin pulse (`0.75`)
+  and widens it back, bringing in the sub-oscillator near either end. The aux
+  output is the filter's high-pass instead.
+- `synth.PHASE_DISTORTION`, phase distortion in the style of Casio's CZ
+  synths: a sine read with a bent phase. A second oscillator does the
+  bending; `harmonics` sets its pitch against the note (snapping to musical
+  ratios), `timbre` how hard it bends, from a pure sine at `0` to a bright,
+  resonant buzz, and `morph` skews its shape. On the main output the bending
+  oscillator restarts with every cycle of the note, which sounds like a
+  resonant filter sweeping; on the aux output it runs free, which gives
+  clangorous, bell-like tones.
+- `synth.WAVE_TERRAIN`, wave terrain synthesis: a point travels in a circle
+  over a landscape of hills and valleys, and the height under it is the
+  sound. `harmonics` picks the landscape, five smooth ones made of sines and
+  then three built from stacks of wavetables, blending between neighbours.
+  `timbre` sets the circle's size, from a small one (a soft, near-sine tone)
+  to one that crosses the whole landscape (rich and bright), and `morph`
+  slides it across the landscape, centred near `0.5`. The aux output reads the
+  heights through a sine, a brighter, folded tone.
+- `synth.STRING_MACHINE`, a 1970s string ensemble: a four-note chord of
+  organ-style voices, each a mix of saws and squares an octave apart, through
+  a low-pass filter and a lush three-voice chorus. `harmonics` picks the
+  chord (octaves, fifths, sus4, minor and major chords up to elevenths),
+  `morph` the mix of stops, from bright saws (string-like) to squares
+  (organ-like), and `timbre` the filter's brightness; the chorus is strongest
+  at either end of `timbre` and off at `0.5`. The chord's notes alternate
+  between the main and aux outputs, so the two are different blends of the
+  same ensemble, like a stereo pair.
+- `synth.CHIPTUNE`, a game console's sound chip: a chord of square waves,
+  each hard-synced to its note, over a 32-step triangle bass. `harmonics`
+  picks the chord as for `synth.STRING_MACHINE`, `timbre` its voicing (each
+  step lifts the lowest note an octave), and `morph` the squares' sync, from
+  thin pulses (`0`) through plain squares (`0.5`) to buzzing, vocal ones
+  (`1`). The aux output is the bass alone, an octave below the note.
 
 ### `pattern`
 

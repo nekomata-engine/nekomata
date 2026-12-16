@@ -1,22 +1,150 @@
-//! stmlib's filters: a one-pole and a zero-delay state-variable filter,
-//! with the cheap tangent approximation Plaits' models use.
+//! stmlib's filters the models use: the state-variable filters, a
+//! one-pole, a limiter, and the tangent approximations that tune them.
 //!
 //! Ported from `stmlib/dsp/filter.h`. Copyright 2014 Emilie Gillet. MIT
 //! licence; see the notice in [`crate::plaits`].
 
-use super::dsp::flush_denormal;
 use std::f64::consts::PI;
 
-/// `tan(pi f)` approximated for frequencies below about 8 kHz at 48 kHz:
-/// stmlib's `FREQUENCY_DIRTY`. The constant is folded in double precision,
-/// as the C++ macro expands it.
-#[inline]
-fn tan_dirty(f: f32) -> f32 {
-    const A: f32 = (0.3736_f32 as f64 * PI * PI * PI) as f32;
-    f * (PI as f32 + A * f * f)
+use super::dsp::flush_denormal;
+
+/// How a filter turns a cutoff into its coefficient: stmlib's
+/// `FrequencyApproximation`, cheaper polynomials in place of `tan`.
+#[derive(Clone, Copy)]
+pub(super) enum Approximation {
+    /// Good below about 8 kHz.
+    Dirty,
+    /// Tuned for 16 Hz to 16 kHz at 48 kHz.
+    Fast,
 }
 
-/// A one-pole filter. stmlib's `OnePole`.
+// stmlib writes these as `0.326f * M_PI_POW_3` with unparenthesised macros,
+// so the float literal is widened and multiplied by pi left to right in
+// double, then stored as float.
+const fn times_pi(x: f32, powers: u32) -> f32 {
+    let mut v = x as f64;
+    let mut i = 0;
+    while i < powers {
+        v *= PI;
+        i += 1;
+    }
+    v as f32
+}
+
+const PI_F: f32 = PI as f32;
+const DIRTY_A: f32 = times_pi(3.736e-01, 3);
+const FAST_A: f32 = times_pi(3.260e-01, 3);
+const FAST_B: f32 = times_pi(1.823e-01, 5);
+
+/// `tan(pi * f)`, approximated: a filter coefficient for cutoff `f` in
+/// cycles per sample.
+#[inline]
+pub(super) fn tan(approximation: Approximation, f: f32) -> f32 {
+    match approximation {
+        Approximation::Dirty => f * (PI_F + DIRTY_A * f * f),
+        Approximation::Fast => {
+            let f2 = f * f;
+            f * (PI_F + f2 * (FAST_A + FAST_B * f2))
+        }
+    }
+}
+
+/// The outputs of one [`Svf`] step.
+#[derive(Clone, Copy)]
+pub(super) struct SvfOutputs {
+    pub lp: f32,
+    pub bp: f32,
+    pub hp: f32,
+}
+
+/// A two-pole state-variable filter with low-, band- and high-pass outputs.
+/// stmlib's `Svf`.
+#[derive(Clone, Copy)]
+pub(super) struct Svf {
+    g: f32,
+    r: f32,
+    h: f32,
+    state_1: f32,
+    state_2: f32,
+}
+
+impl Svf {
+    pub(super) fn new() -> Self {
+        let mut svf = Self {
+            g: 0.0,
+            r: 0.0,
+            h: 0.0,
+            state_1: 0.0,
+            state_2: 0.0,
+        };
+        svf.set_f_q(Approximation::Dirty, 0.01, 100.0);
+        svf
+    }
+
+    /// Sets the cutoff `f` (cycles per sample) and the resonance `q`.
+    #[inline]
+    pub(super) fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
+        self.g = tan(approximation, f);
+        self.r = 1.0 / resonance;
+        self.h = 1.0 / (1.0 + self.r * self.g + self.g * self.g);
+    }
+
+    /// Filters one sample.
+    #[inline]
+    pub(super) fn process(&mut self, input: f32) -> SvfOutputs {
+        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
+        let bp = self.g * hp + self.state_1;
+        self.state_1 = flush_denormal(self.g * hp + bp);
+        let lp = self.g * bp + self.state_2;
+        self.state_2 = flush_denormal(self.g * bp + lp);
+        SvfOutputs { lp, bp, hp }
+    }
+}
+
+/// The Chamberlin state-variable filter, cheaper than [`Svf`] and fine at
+/// low cutoffs. stmlib's `NaiveSvf`.
+pub(super) struct NaiveSvf {
+    f: f32,
+    damp: f32,
+    lp: f32,
+    bp: f32,
+}
+
+impl NaiveSvf {
+    pub(super) fn new() -> Self {
+        let mut svf = Self {
+            f: 0.0,
+            damp: 0.0,
+            lp: 0.0,
+            bp: 0.0,
+        };
+        svf.set_f_q(0.01, 100.0);
+        svf
+    }
+
+    /// Sets the cutoff `f` (cycles per sample, held below 0.158) and the
+    /// resonance; stmlib's approximate (non-`EXACT`) tuning.
+    #[inline]
+    pub(super) fn set_f_q(&mut self, f: f32, resonance: f32) {
+        let f = if f < 0.158 { f } else { 0.158 };
+        self.f = 2.0 * PI_F * f;
+        self.damp = 1.0 / resonance;
+    }
+
+    /// Filters one sample; returns the low-pass output.
+    #[inline]
+    pub(super) fn low_pass(&mut self, input: f32) -> f32 {
+        let bp_normalized = self.bp * self.damp;
+        let notch = input - bp_normalized;
+        self.lp = flush_denormal(self.lp + self.f * self.bp);
+        let hp = notch - self.lp;
+        self.bp = flush_denormal(self.bp + self.f * hp);
+        self.lp
+    }
+}
+
+/// A one-pole filter. stmlib's `OnePole`, with its `FREQUENCY_DIRTY`
+/// tuning.
 pub(super) struct OnePole {
     g: f32,
     gi: f32,
@@ -37,101 +165,21 @@ impl OnePole {
     /// Sets the cutoff, in cycles per sample.
     #[inline]
     pub(super) fn set_f(&mut self, f: f32) {
-        self.g = tan_dirty(f);
+        self.g = tan(Approximation::Dirty, f);
         self.gi = 1.0 / (1.0 + self.g);
     }
 
     /// The high-pass output for `input`.
     #[inline]
-    pub(super) fn process_high_pass(&mut self, input: f32) -> f32 {
+    pub(super) fn high_pass(&mut self, input: f32) -> f32 {
         let lp = (self.g * input + self.state) * self.gi;
-        self.state = self.g * (input - lp) + lp;
+        self.state = flush_denormal(self.g * (input - lp) + lp);
         input - lp
-    }
-
-    /// Runs the high-pass over `in_out` in place.
-    pub(super) fn process_high_pass_block(&mut self, in_out: &mut [f32]) {
-        for s in in_out.iter_mut() {
-            *s = self.process_high_pass(*s);
-        }
-        self.state = flush_denormal(self.state);
-    }
-
-    /// Flushes a decayed state to zero; call once a block.
-    #[inline]
-    pub(super) fn flush(&mut self) {
-        self.state = flush_denormal(self.state);
-    }
-}
-
-/// A zero-delay state-variable filter. stmlib's `Svf`.
-pub(super) struct Svf {
-    g: f32,
-    r: f32,
-    h: f32,
-    state_1: f32,
-    state_2: f32,
-}
-
-impl Svf {
-    pub(super) fn new() -> Self {
-        let mut filter = Self {
-            g: 0.0,
-            r: 0.0,
-            h: 0.0,
-            state_1: 0.0,
-            state_2: 0.0,
-        };
-        filter.set_f_q(0.01, 100.0);
-        filter
-    }
-
-    /// Sets the cutoff (cycles per sample) and resonance.
-    #[inline]
-    pub(super) fn set_f_q(&mut self, f: f32, resonance: f32) {
-        self.g = tan_dirty(f);
-        self.r = 1.0 / resonance;
-        self.h = 1.0 / (1.0 + self.r * self.g + self.g * self.g);
-    }
-
-    /// One step: the band-pass output (the one the ported models use).
-    #[inline]
-    fn band_pass(&mut self, input: f32) -> f32 {
-        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
-        let bp = self.g * hp + self.state_1;
-        self.state_1 = self.g * hp + bp;
-        let lp = self.g * bp + self.state_2;
-        self.state_2 = self.g * bp + lp;
-        bp
-    }
-
-    /// Band-passes `in_out` in place.
-    pub(super) fn band_pass_in_place(&mut self, in_out: &mut [f32]) {
-        for s in in_out.iter_mut() {
-            *s = self.band_pass(*s);
-        }
-        self.flush();
-    }
-
-    /// Adds `gain` times the band-passed `input` to `out`.
-    pub(super) fn band_pass_add(&mut self, input: &[f32], out: &mut [f32], gain: f32) {
-        for (o, i) in out.iter_mut().zip(input) {
-            *o += gain * self.band_pass(*i);
-        }
-        self.flush();
-    }
-
-    /// Flushes decayed states to zero, so a silent input rings down to
-    /// exact zero instead of subnormals.
-    #[inline]
-    fn flush(&mut self) {
-        self.state_1 = flush_denormal(self.state_1);
-        self.state_2 = flush_denormal(self.state_2);
     }
 }
 
 /// A peak limiter with a slow release. stmlib's `Limiter`; Plaits runs it
-/// on the loud models' outputs.
+/// on the outputs of models with a negative gain.
 pub(super) struct Limiter {
     peak: f32,
 }

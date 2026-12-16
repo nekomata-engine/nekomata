@@ -14,7 +14,7 @@ use super::resources::{
     LUT_FOLD, LUT_FOLD_2, LUT_WS_BUMP, LUT_WS_DOUBLE_BUMP, LUT_WS_INVERSE_SIN, LUT_WS_INVERSE_TAN,
     LUT_WS_LINEAR,
 };
-use super::sine::sine;
+use super::sine_oscillator::sine;
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// The waveshaper curves harmonics sweeps through.

@@ -16,7 +16,7 @@ use super::dsp::{
 };
 use super::filter::OnePole;
 use super::oscillator::MAX_FREQUENCY;
-use super::sine::sine;
+use super::sine_oscillator::sine;
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// A phase-distorted single sine cycle times a free-running sine, synced to
@@ -339,15 +339,16 @@ impl ModelDsp for Formant {
         self.grainlet[1].render(f0, f1 * ratio, carrier_shape, carrier_bleed_fixed, aux);
         self.dc_blocker[0].set_f(0.3 * f0);
         for (o, a) in out.iter_mut().zip(aux.iter()) {
-            *o = self.dc_blocker[0].process_high_pass(*o + *a);
+            *o = self.dc_blocker[0].high_pass(*o + *a);
         }
-        self.dc_blocker[0].flush();
 
         let cutoff = note_to_frequency(root + 96.0 * c.timbre);
         self.z_oscillator
             .render(f0, cutoff, c.morph, c.harmonics, aux);
 
         self.dc_blocker[1].set_f(0.3 * f0);
-        self.dc_blocker[1].process_high_pass_block(aux);
+        for a in aux.iter_mut() {
+            *a = self.dc_blocker[1].high_pass(*a);
+        }
     }
 }

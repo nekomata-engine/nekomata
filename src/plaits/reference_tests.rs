@@ -5,9 +5,11 @@
 //! The recordings in `tests/fixtures/plaits/` are Plaits' own C++ models
 //! rendered at 48 kHz in 12-sample blocks by `scripts/plaits-ref`; `just
 //! plaits-fixtures <eurorack>` re-records them. Each is raw little-endian
-//! `f32`, `[out, aux]` per frame, before Plaits' output gains.
+//! `f32`, `[out, aux]` per frame, before Plaits' output gains and
+//! limiter.
 
 use super::dx7::{self, Dx7Voice};
+use super::filter::Limiter;
 use super::{BLOCK_SIZE, Controls, Model, ModelSettings, PartRenderer};
 
 /// Largest difference allowed between the port and Plaits, on samples of
@@ -223,6 +225,157 @@ const REFERENCES: &[Reference] = &[
         accent: 1.0,
         gate_ms: 100.0,
     },
+    // Speech's harmonics is a third of Plaits' (see the justfile).
+    Reference {
+        file: "waveshaping_a3.f32",
+        model: Model::Waveshaping,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "waveshaping_a2_folded.f32",
+        model: Model::Waveshaping,
+        note: 45.0,
+        harmonics: 0.8,
+        timbre: 0.9,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "fm2_a3.f32",
+        model: Model::Fm2,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "fm2_a2_feedback.f32",
+        model: Model::Fm2,
+        note: 45.0,
+        harmonics: 0.7,
+        timbre: 0.8,
+        morph: 0.8,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "formant_a3.f32",
+        model: Model::Formant,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "formant_a2.f32",
+        model: Model::Formant,
+        note: 45.0,
+        harmonics: 0.7,
+        timbre: 0.3,
+        morph: 0.8,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "additive_a3.f32",
+        model: Model::Additive,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "additive_a2_bumps.f32",
+        model: Model::Additive,
+        note: 45.0,
+        harmonics: 0.8,
+        timbre: 0.3,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "wavetable_a3.f32",
+        model: Model::Wavetable,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "wavetable_a2_quantized.f32",
+        model: Model::Wavetable,
+        note: 45.0,
+        harmonics: 0.8,
+        timbre: 0.3,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "chords_a3.f32",
+        model: Model::Chords,
+        note: 57.0,
+        harmonics: 0.3,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "chords_a2_wavetable.f32",
+        model: Model::Chords,
+        note: 45.0,
+        harmonics: 0.8,
+        timbre: 0.3,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "speech_a3_naive_sam.f32",
+        model: Model::Speech,
+        note: 57.0,
+        harmonics: 0.375,
+        timbre: 0.6,
+        morph: 0.4,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "speech_d3_sam_lpc.f32",
+        model: Model::Speech,
+        note: 50.0,
+        harmonics: 0.75,
+        timbre: 0.3,
+        morph: 0.7,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
+    Reference {
+        file: "speech_a2_lpc.f32",
+        model: Model::Speech,
+        note: 45.0,
+        harmonics: 1.0,
+        timbre: 0.5,
+        morph: 0.5,
+        accent: 0.8,
+        gate_ms: 100.0,
+    },
 ];
 
 /// The 6-op FM references' DX7 voices: the slot of [`DX7_BANK`] each plays
@@ -313,6 +466,23 @@ fn load(file: &str) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A recorded output channel after its gain, as Plaits' voice applies it:
+/// a positive gain scales, a negative one drives a [`Limiter`] from the
+/// first sample.
+fn post_process(mut channel: Vec<f32>, gain: f32) -> Vec<f32> {
+    if gain < 0.0 {
+        let mut limiter = Limiter::new();
+        for block in channel.chunks_mut(BLOCK_SIZE) {
+            limiter.process(-gain, block);
+        }
+    } else {
+        for s in &mut channel {
+            *s *= gain;
+        }
+    }
+    channel
+}
+
 /// What the port plays for `r`, `frames` long, after the model's output
 /// gains.
 fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
@@ -349,11 +519,11 @@ fn render(r: &Reference, frames: usize) -> Vec<(f32, f32)> {
 #[test]
 fn every_model_matches_its_plaits_reference_recording() {
     for r in REFERENCES {
-        // Scaled by the output gains as the port scales its own.
         let (out_gain, aux_gain) = PartRenderer::gains(r.model);
-        let expected: Vec<_> = load(r.file)
+        let (out, aux): (Vec<f32>, Vec<f32>) = load(r.file).into_iter().unzip();
+        let expected: Vec<_> = post_process(out, out_gain)
             .into_iter()
-            .map(|(out, aux)| (out * out_gain, aux * aux_gain))
+            .zip(post_process(aux, aux_gain))
             .collect();
         assert!(!expected.is_empty(), "{}: empty recording", r.file);
         let actual = render(r, expected.len());

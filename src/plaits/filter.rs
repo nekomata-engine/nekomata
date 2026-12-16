@@ -1,5 +1,5 @@
-//! stmlib's filters the models use: the state-variable filter, the
-//! and the tangent approximations that tune them.
+//! stmlib's filters the models use: the state-variable filters, a
+//! one-pole, a limiter, and the tangent approximations that tune them.
 //!
 //! Ported from `stmlib/dsp/filter.h`. Copyright 2014 Emilie Gillet. MIT
 //! licence; see the notice in [`crate::plaits`].
@@ -53,6 +53,7 @@ pub(super) fn tan(approximation: Approximation, f: f32) -> f32 {
 #[derive(Clone, Copy)]
 pub(super) struct SvfOutputs {
     pub lp: f32,
+    pub bp: f32,
     pub hp: f32,
 }
 
@@ -96,7 +97,7 @@ impl Svf {
         self.state_1 = flush_denormal(self.g * hp + bp);
         let lp = self.g * bp + self.state_2;
         self.state_2 = flush_denormal(self.g * bp + lp);
-        SvfOutputs { lp, hp }
+        SvfOutputs { lp, bp, hp }
     }
 }
 
@@ -139,5 +140,68 @@ impl NaiveSvf {
         let hp = notch - self.lp;
         self.bp = flush_denormal(self.bp + self.f * hp);
         self.lp
+    }
+}
+
+/// A one-pole filter. stmlib's `OnePole`, with its `FREQUENCY_DIRTY`
+/// tuning.
+pub(super) struct OnePole {
+    g: f32,
+    gi: f32,
+    state: f32,
+}
+
+impl OnePole {
+    pub(super) fn new() -> Self {
+        let mut filter = Self {
+            g: 0.0,
+            gi: 0.0,
+            state: 0.0,
+        };
+        filter.set_f(0.01);
+        filter
+    }
+
+    /// Sets the cutoff, in cycles per sample.
+    #[inline]
+    pub(super) fn set_f(&mut self, f: f32) {
+        self.g = tan(Approximation::Dirty, f);
+        self.gi = 1.0 / (1.0 + self.g);
+    }
+
+    /// The high-pass output for `input`.
+    #[inline]
+    pub(super) fn high_pass(&mut self, input: f32) -> f32 {
+        let lp = (self.g * input + self.state) * self.gi;
+        self.state = flush_denormal(self.g * (input - lp) + lp);
+        input - lp
+    }
+}
+
+/// A peak limiter with a slow release. stmlib's `Limiter`; Plaits runs it
+/// on the outputs of models with a negative gain.
+pub(super) struct Limiter {
+    peak: f32,
+}
+
+impl Limiter {
+    pub(super) fn new() -> Self {
+        Self { peak: 0.5 }
+    }
+
+    /// Scales `in_out` by `pre_gain` and limits it in place.
+    pub(super) fn process(&mut self, pre_gain: f32, in_out: &mut [f32]) {
+        for s in in_out.iter_mut() {
+            let x = *s * pre_gain;
+            let error = x.abs() - self.peak;
+            self.peak += (if error > 0.0 { 0.05 } else { 0.00002 }) * error;
+            let gain = if self.peak <= 1.0 {
+                1.0
+            } else {
+                1.0 / self.peak
+            };
+            *s = x * gain * 0.8;
+        }
+        self.peak = flush_denormal(self.peak);
     }
 }

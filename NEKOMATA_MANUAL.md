@@ -308,7 +308,9 @@ synth.set_volume(id, vol)
 --       decay, sustain, release, slide, slide_ms, transpose, detune, pin,
 --       delay (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
-synth.VA, synth.SIX_OP                                           -- model
+synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
+synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
+synth.SIX_OP                                                     -- model
 synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
 synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
@@ -1473,6 +1475,34 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   (`0`) through notched saws, then fades it out toward `1`, leaving the square.
   `harmonics` detunes it against the first: in unison at `0.5`, sliding up (or
   down) through a fifth, an octave and an octave and a fifth to two octaves.
+- `synth.WAVESHAPING`: a triangle wave bent through a waveshaper and then
+  folded back on itself, for hollow to metallic tones. `harmonics` picks the
+  waveshaper's curve (a straight line at `0.5`, rounder or bumpier either
+  side), `timbre` folds harder for more overtones, `morph` skews the triangle
+  toward a ramp.
+- `synth.FM2`, two-operator FM: one sine bends the phase of another, for
+  bells, electric pianos and basses. `harmonics` sets the frequency ratio
+  between them, lingering on musical ratios; `timbre` how deep the bending
+  goes; `morph` adds feedback, grittier below `0.5` and noisier above.
+- `synth.FORMANT`: short bursts of a sine restarted on every cycle of the
+  note, which sound like a vowel or a resonant filter. `timbre` sets the
+  burst's frequency (the formant), `harmonics` the ratio of a second formant
+  (below `0.5` the plain note bleeds in), `morph` the shape of each burst.
+- `synth.ADDITIVE`: 24 sine harmonics whose levels form a peak. `timbre`
+  moves the peak up the harmonic series, `morph` narrows it from a broad
+  spread to a single harmonic, `harmonics` ripples it.
+- `synth.WAVETABLE`: a grid of single-cycle waves, read smoothly between
+  neighbours. `timbre` and `morph` pick a column and a row of an 8 by 8
+  bank, `harmonics` the bank; past the middle it goes back down the banks
+  and steps between waves instead of blending them.
+- `synth.CHORDS`: a four-note chord on one note. `harmonics` picks the chord
+  (octaves, fifth, sus4, minor, minor 7th, 9th and 11th, 6/9, major 9th,
+  major 7th, major), `timbre` its inversion, `morph` its sound, from organ
+  through string machine to wavetables.
+- `synth.SPEECH`: sung vowels. `morph` picks the vowel, `timbre` shifts the
+  formants (a smaller or larger throat), `harmonics` moves from a filtered
+  pulse (`0`) through 8-bit SAM-style sines (`0.5`) to LPC (`1`), the
+  speaking-toy technique, which starts each note on a short consonant.
 - `synth.VA_VCF`, virtual analog with a filter: one oscillator, plus a
   sub-oscillator an octave down, through a resonant low-pass filter that
   saturates when pushed. `timbre` opens the filter. `harmonics` sets the

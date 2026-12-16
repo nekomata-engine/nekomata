@@ -712,7 +712,9 @@ synth.NOTCH = 3
 ---  level (default 1); `aux` crossfades to the model's aux output (default
 ---  0, the main one); `low_pass_gate = true` closes filter and level after
 ---  each note over `gate_decay`, brighter with `gate_color` (each default
----  0.5). `freq` Hz (default 440);
+---  0.5): given no envelope, the gate alone shapes the level and the voice
+---  ends once it closes; models that shape their own decay skip the gate.
+---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
 ---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
 ---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no

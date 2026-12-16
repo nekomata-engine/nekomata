@@ -237,6 +237,7 @@ pub(super) struct HiHatModel {
 impl ModelDsp for HiHatModel {
     const OUT_GAIN: f32 = 0.8;
     const AUX_GAIN: f32 = 0.8;
+    const ALREADY_ENVELOPED: bool = true;
 
     fn new(_work: &mut WorkAllocator) -> Self {
         Self {

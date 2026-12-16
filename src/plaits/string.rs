@@ -322,6 +322,7 @@ pub(super) struct InharmonicString {
 impl ModelDsp for InharmonicString {
     const OUT_GAIN: f32 = -1.0;
     const AUX_GAIN: f32 = 0.8;
+    const ALREADY_ENVELOPED: bool = true;
 
     fn new(work: &mut WorkAllocator) -> Self {
         Self {

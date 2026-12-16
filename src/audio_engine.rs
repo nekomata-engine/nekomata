@@ -68,8 +68,8 @@ const RING_MASK: usize = RING_CAP - 1;
 const VOLUME_RAMP_MS: f32 = 5.0;
 const VOLUME_RAMP_SAMPLES: u32 = (VOLUME_RAMP_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
-/// A model that shapes its own decay has sounded once its output passes
-/// this level (-60 dB)...
+/// A part that ends on silence (see [`PartVoice::ends_on_silence`]) has
+/// sounded once its sound passes this level (-60 dB)...
 const SOUNDED_LEVEL: f32 = 1e-3;
 /// ...and has decayed to silence once it stays below this one (-80 dB)
 /// for [`SILENCE_MS`]; its part then ends.
@@ -312,7 +312,7 @@ impl PartOpts {
                 resonance: unit(self.resonance, 0.0),
                 amp: unit(self.amp, 1.0),
                 aux: unit(self.aux, 0.0),
-                low_pass_gate: self.low_pass_gate.unwrap_or(false).then(|| GateSettings {
+                low_pass_gate: self.gated().then(|| GateSettings {
                     decay: unit(self.gate_decay, 0.5),
                     colour: unit(self.gate_colour, 0.5),
                 }),
@@ -324,7 +324,19 @@ impl PartOpts {
         }
     }
 
-    /// Whether the patch plays a model that shapes its own decay and sets
+    /// The part's model, if it names one.
+    fn model(&self) -> Option<Model> {
+        self.model.and_then(Model::from_i32)
+    }
+
+    /// Whether the part runs through a low-pass gate: asked for, and not a
+    /// model that shapes its own decay, which Plaits never gates.
+    fn gated(&self) -> bool {
+        self.low_pass_gate.unwrap_or(false) && !self.model().is_some_and(Model::shapes_own_decay)
+    }
+
+    /// Whether something other than an envelope shapes the part's level (a
+    /// model that shapes its own decay, or the low-pass gate) and it sets
     /// no envelope of its own, so it takes [`EnvSpec::self_shaped`].
     fn self_shaped(&self) -> bool {
         let sets_envelope = self.mods.is_some()
@@ -338,16 +350,12 @@ impl PartOpts {
             .iter()
             .any(Option::is_some)
             || self.shape.is_some();
-        !sets_envelope
-            && self
-                .model
-                .and_then(Model::from_i32)
-                .is_some_and(Model::shapes_own_decay)
+        !sets_envelope && (self.gated() || self.model().is_some_and(Model::shapes_own_decay))
     }
 
     /// The flat fields' envelope: its shape (AHD unless set) and times,
     /// each defaulting as [`EnvSpec::default_ahd`] has it. A model that
-    /// shapes its own decay, given none of them, takes
+    /// shapes its own decay, or a gated part, given none of them, takes
     /// [`EnvSpec::self_shaped`] instead.
     pub fn envelope(&self) -> (ModShape, EnvSpec) {
         if self.self_shaped() {
@@ -652,12 +660,13 @@ struct PartVoice {
     offset_semitones: f32,
     /// The fixed pitch the part plays instead of the note, if pinned.
     pin_hz: Option<f32>,
-    /// Whether the part ends once its model falls silent: a model that
-    /// shapes its own decay, which a held level would otherwise keep alive.
+    /// Whether the part ends once its sound falls silent: a model that
+    /// shapes its own decay, or a part behind a low-pass gate, which a held
+    /// level would otherwise keep alive.
     ends_on_silence: bool,
-    /// Whether the model has sounded yet, so a slow start isn't silence.
+    /// Whether the part has sounded yet, so a slow start isn't silence.
     sounded: bool,
-    /// Consecutive samples the model has been below [`SILENCE_LEVEL`].
+    /// Consecutive samples the part has been below [`SILENCE_LEVEL`].
     silent_samples: u32,
 }
 
@@ -691,7 +700,8 @@ impl PartVoice {
             mods: Modulators::new(&p.mods),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
-            ends_on_silence: p.model.is_some_and(|m| m.model.shapes_own_decay()),
+            ends_on_silence: p.model.is_some_and(|m| m.model.shapes_own_decay())
+                || p.tone.low_pass_gate.is_some(),
             sounded: false,
             silent_samples: 0,
         }
@@ -765,8 +775,8 @@ impl PartVoice {
         raw * g
     }
 
-    /// Tracks the model's output `raw`: true once it has sounded (or the
-    /// note was released) and then stayed below [`SILENCE_LEVEL`] for
+    /// Tracks the part's sound `raw`, before its level: true once it has
+    /// sounded (or the note was released) and then stayed below [`SILENCE_LEVEL`] for
     /// [`SILENCE_MS`].
     fn fell_silent(&mut self, raw: f32, gate: bool) -> bool {
         let level = raw.abs();
@@ -3598,6 +3608,44 @@ mod tests {
                 "{model:?} ends once its own decay is over"
             );
         }
+    }
+
+    #[test]
+    fn a_low_pass_gate_leaves_a_self_enveloping_model_alone() {
+        for (model, fields) in self_enveloping_patches() {
+            let play = |fields: &str| {
+                let e = fresh();
+                e.post(Event::NoteOn(lua_patch(1, fields)));
+                render_ms(&e, 300)
+            };
+            let plain = play(&fields);
+            let gated = play(&format!("{fields}, low_pass_gate = true, gate_decay = 0"));
+            assert_eq!(gated, plain, "{model:?} skips the gate");
+        }
+    }
+
+    #[test]
+    fn a_gated_part_without_a_level_envelope_plays_the_whole_pluck_and_ends() {
+        let fields = format!(
+            "model = {}, freq = 220, low_pass_gate = true, gate_decay = 0.7",
+            Model::Va as i32
+        );
+        let e = fresh();
+        e.post(Event::NoteOn(lua_patch(1, &fields)));
+        let hit = peak(&render_ms(&e, 100));
+        assert!(hit > 0.05, "plucks: peak {hit}");
+        // The default AHD would have ended the voice by 160 ms.
+        render_ms(&e, 100);
+        let ring = peak(&render_ms(&e, 100));
+        assert!(
+            ring > hit * 0.01,
+            "still rings at 200 ms: {ring} after {hit}"
+        );
+        render_ms(&e, 7700);
+        assert!(
+            e.active_owners().is_empty(),
+            "ends once the gate has closed"
+        );
     }
 
     #[test]

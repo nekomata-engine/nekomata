@@ -230,6 +230,13 @@ pub(crate) trait ModelDsp {
     const OUT_GAIN: f32;
     /// Gain on the aux output, read the same way.
     const AUX_GAIN: f32;
+    /// Whether the model shapes its own loudness over a note (Plaits'
+    /// `already_enveloped`): a note-on strikes it and it decays by itself
+    /// (the drums, string, modal), or it carries its own envelopes (6-op
+    /// FM). Plaits skips the low-pass gate for these; a patch gives them a
+    /// plain full level by default, not the percussive AHD that would cut
+    /// them.
+    const ALREADY_ENVELOPED: bool = false;
 
     /// A model in its just-initialised state (Plaits' `Init` then `Reset`),
     /// with its scratch space reserved from `work`. The reserved space
@@ -270,6 +277,14 @@ macro_rules! models {
                 match v {
                     $($id => Some(Model::$variant),)*
                     _ => None,
+                }
+            }
+
+            /// Whether the model shapes its own loudness over a note
+            /// ([`ModelDsp::ALREADY_ENVELOPED`]).
+            pub fn shapes_own_decay(self) -> bool {
+                match self {
+                    $(Model::$variant => <$dsp>::ALREADY_ENVELOPED,)*
                 }
             }
 
@@ -362,24 +377,6 @@ models! {
     WaveTerrain = 19, "WAVE_TERRAIN", wave_terrain::WaveTerrain;
     StringMachine = 20, "STRING_MACHINE", string_machine::StringMachine;
     Chiptune = 21, "CHIPTUNE", chiptune::Chiptune;
-}
-
-impl Model {
-    /// Whether the model shapes its own loudness over a note: a note-on
-    /// strikes it and it decays by itself (the drums, string, modal), or
-    /// it carries its own envelopes (6-op FM). A patch gives these a plain
-    /// full level by default, not the percussive AHD that would cut them.
-    pub fn shapes_own_decay(self) -> bool {
-        matches!(
-            self,
-            Model::String
-                | Model::Modal
-                | Model::BassDrum
-                | Model::Snare
-                | Model::HiHat
-                | Model::SixOp
-        )
-    }
 }
 
 /// Scales `channel` by `gain`, or limits it when `gain` is negative, and

@@ -1360,8 +1360,8 @@ right slider controls it. All `opts` fields are optional:
 - `shape` (integer): envelope constant, one of `synth.AHD` (default),
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
   one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
-  own decay, given no envelope, plays at full level instead (see
-  [Models](#models)).
+  own decay, or a part behind the low-pass gate, given no envelope, plays at
+  full level instead (see [Models](#models) and [Tone](#tone)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1611,8 +1611,8 @@ the instruments they imitate. Give one no envelope (no `shape`, envelope times
 or `mods`) and it plays at full level, so what you hear is its own decay: a
 `synth.sfx` hit is fire-and-forget, its voice ending once the sound has died
 away, and `synth.stop` fades it out over a second. `synth.SIX_OP` works the
-same way. An envelope you do give still applies, so a short `decay` cuts the
-tail off on purpose.
+same way, and the [low-pass gate](#tone) leaves all of them alone. An envelope
+you do give still applies, so a short `decay` cuts the tail off on purpose.
 
 - `synth.STRING`, a plucked string. `harmonics` changes what it is made of: a
   buzzing, sitar-like bridge below `0.25`, a plain string around it, then
@@ -1656,9 +1656,12 @@ different filters.
   close (a few ms at `0`, seconds at `1`; default `0.5`), and `gate_color` how
   much of the top it lets through as it closes (dark at `0`, bright at `1`;
   default `0.5`). Off (the default), the level comes only from the envelope
-  (or the `LEVEL` modulators). On, the gate shapes the level on top of it, so
-  pair it with a `synth.ADSR` envelope (or a long `decay`) to hear the whole
-  pluck.
+  (or the `LEVEL` modulators). On, the gate shapes the level: give the part no
+  envelope (no `shape`, envelope times or `mods`) and its level is full, so
+  the gate alone shapes the pluck and the voice ends once the gate has closed.
+  An envelope you do give shapes the level on top of the gate. The struck
+  models (`synth.STRING` to `synth.HI_HAT`, and `synth.SIX_OP`) shape their
+  own decay, so the gate leaves them alone, as Plaits does.
 - `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
   cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
   `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
@@ -1676,7 +1679,7 @@ level `amp` sets. A part's modulators move only its own tone.
 
 ```lua
 -- A plucked, darkened bass.
-synth.sfx({ model = synth.VA, freq = 110, shape = synth.ADSR,
+synth.sfx({ model = synth.VA, freq = 110,
             low_pass_gate = true, gate_decay = 0.4, gate_color = 0.2,
             filter = synth.LOWPASS, cutoff = 0.6, resonance = 0.3 })
 

@@ -14,7 +14,7 @@
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::patch_presets::Preset;
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::{Bus, PatchOpts};
+use crate::audio_engine::{Bus, PartOpts, PatchOpts};
 use crate::effect::Xorshift32;
 use crate::modulator::ModShape;
 use crate::synth::Waveform;
@@ -271,20 +271,22 @@ impl PatchDoc {
     }
 
     fn from_opts(opts: PatchOpts) -> Self {
+        // A patch file holds one part: the instrument's first.
         let p = opts.resolve(0, Bus::Sfx);
+        let part = p.parts[0].unwrap_or_else(|| PartOpts::default().resolve(p.freq_hz));
         PatchDoc {
-            wave: Waveform::from_i32(p.spec.wave),
-            shape: p.shape,
-            param: opts.param.unwrap_or(DEFAULT_PARAM),
+            wave: Waveform::from_i32(part.spec.wave),
+            shape: part.shape,
+            param: opts.parts[0].and_then(|o| o.param).unwrap_or(DEFAULT_PARAM),
             freq: p.freq_hz,
             volume: p.volume,
-            attack: p.env.attack_ms,
-            hold: p.env.hold_ms,
-            decay: p.env.decay_ms,
-            sustain: p.env.sustain,
-            release: p.env.release_ms,
-            slide: p.slide_semitones,
-            slide_ms: p.slide_ms,
+            attack: part.env.attack_ms,
+            hold: part.env.hold_ms,
+            decay: part.env.decay_ms,
+            sustain: part.env.sustain,
+            release: part.env.release_ms,
+            slide: part.slide_semitones,
+            slide_ms: part.slide_ms,
         }
     }
 }
@@ -899,18 +901,19 @@ return {
             .unwrap()
             .resolve(1, Bus::Sfx);
 
-        assert_eq!(p.spec.wave, 4); // TRIANGLE
-        assert_eq!(p.spec.param_milli, 500);
         assert_eq!(p.freq_hz, 220.0);
         assert_eq!(p.volume, 0.6);
-        assert_eq!(p.shape, ModShape::Adsr);
-        assert_eq!(p.env.attack_ms, 12.0);
-        assert_eq!(p.env.hold_ms, 30.0);
-        assert_eq!(p.env.decay_ms, 200.0);
-        assert_eq!(p.env.sustain, 0.7);
-        assert_eq!(p.env.release_ms, 450.0);
-        assert_eq!(p.slide_semitones, -5.0);
-        assert_eq!(p.slide_ms, 60.0);
+        let part = p.parts[0].unwrap();
+        assert_eq!(part.spec.wave, 4); // TRIANGLE
+        assert_eq!(part.spec.param_milli, 500);
+        assert_eq!(part.shape, ModShape::Adsr);
+        assert_eq!(part.env.attack_ms, 12.0);
+        assert_eq!(part.env.hold_ms, 30.0);
+        assert_eq!(part.env.decay_ms, 200.0);
+        assert_eq!(part.env.sustain, 0.7);
+        assert_eq!(part.env.release_ms, 450.0);
+        assert_eq!(part.slide_semitones, -5.0);
+        assert_eq!(part.slide_ms, 60.0);
     }
 
     #[test]

@@ -400,7 +400,7 @@ pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
 pub(crate) mod tests {
     use super::*;
     use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
-    use crate::audio_engine::{Bus, PatchOpts};
+    use crate::audio_engine::{Bus, PartOpts, PatchOpts};
     use crate::pattern::{compile_pattern, midi_to_freq};
 
     /// Samples in one step at 60 bpm, one step a beat.
@@ -444,19 +444,18 @@ pub(crate) mod tests {
 
     fn sustaining() -> PatchOpts {
         PatchOpts {
-            wave: Some(0),
-            freq_hz: None,
             volume: Some(0.5),
-            param: None,
-            shape: Some(1), // ADSR: held until released
-            attack_ms: Some(1.0),
-            hold_ms: Some(0.0),
-            decay_ms: Some(10.0),
-            sustain: Some(0.8),
-            release_ms: Some(5.0),
-            slide_semitones: None,
-            slide_ms: None,
-            ..Default::default()
+            ..PartOpts {
+                wave: Some(0),
+                shape: Some(1), // ADSR: held until released
+                attack_ms: Some(1.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.8),
+                release_ms: Some(5.0),
+                ..Default::default()
+            }
+            .into()
         }
     }
 
@@ -500,7 +499,7 @@ pub(crate) mod tests {
         // between notes lets each fade to silence before the next starts.
         let step_samples = STEP as f64 / 8.0;
         let mut patch = sustaining();
-        patch.shape = Some(0); // AHD: a short blip
+        patch.parts[0].as_mut().unwrap().shape = Some(0); // AHD: a short blip
         let pattern = compile_pattern(
             "A4, -, A4, -, A4, -, A4, -",
             120.0,

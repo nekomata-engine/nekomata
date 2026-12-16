@@ -1058,19 +1058,17 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
             match patch_tbl_opt {
                 Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
                 None => Ok(crate::audio_engine::PatchOpts {
-                    wave: Some(0),
-                    freq_hz: None,
                     volume: Some(0.5),
-                    param: None,
-                    shape: None,
-                    attack_ms: Some(4.0),
-                    hold_ms: Some(0.0),
-                    decay_ms: Some(100.0),
-                    sustain: Some(0.0),
-                    release_ms: Some(10.0),
-                    slide_semitones: None,
-                    slide_ms: None,
-                    ..Default::default()
+                    ..crate::audio_engine::PartOpts {
+                        wave: Some(0),
+                        attack_ms: Some(4.0),
+                        hold_ms: Some(0.0),
+                        decay_ms: Some(100.0),
+                        sustain: Some(0.0),
+                        release_ms: Some(10.0),
+                        ..Default::default()
+                    }
+                    .into()
                 })
             }
         };
@@ -5823,6 +5821,50 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown synth model 99"), "{err}");
+    }
+
+    #[test]
+    fn synth_sfx_plays_a_two_part_instrument_as_one_voice() {
+        use crate::audio_engine::{Event, engine};
+        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        engine().install_part_renderers_for_test();
+        // Let voices other tests left finish.
+        engine().post(Event::StopAll);
+        engine().render_for_test(48_000);
+        assert!(engine().active_owners().is_empty());
+
+        let vfs = project(&[("main.lua", "")]);
+        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let id: u32 = game
+            .lua
+            .load(
+                "return synth.sfx({ freq = 220, parts = {
+                    { model = synth.VA, shape = synth.ADSR },
+                    { wave = synth.NOISE, shape = synth.ADSR, pin = 2000, delay = 30 } } })",
+            )
+            .eval()
+            .unwrap();
+        let mix = engine().render_for_test(4_800);
+        let peak = mix.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.1, "it sounds: peak {peak}");
+        assert_eq!(engine().active_owners().len(), 1, "one voice");
+
+        game.lua.load(format!("synth.stop({id})")).exec().unwrap();
+        engine().render_for_test(4_800);
+        assert!(
+            engine().active_owners().is_empty(),
+            "its id stopped both parts"
+        );
+
+        let err = game
+            .lua
+            .load("synth.sfx({ parts = { {}, {}, {} } })")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most two parts"), "{err}");
     }
 
     #[test]

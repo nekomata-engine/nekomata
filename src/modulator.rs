@@ -323,6 +323,21 @@ impl EnvSpec {
             release_ms: 30.0,
         }
     }
+
+    /// Default for a model that shapes its own decay (an ADSR): full
+    /// level at once, held while the note is, so the model's own decay is
+    /// what you hear; a note-off fades it over a second, long enough not
+    /// to cut a drum's tail and short enough to stop a string that rings
+    /// on.
+    pub fn self_shaped() -> Self {
+        Self {
+            attack_ms: 0.0,
+            hold_ms: 0.0,
+            decay_ms: 0.0,
+            sustain: 1.0,
+            release_ms: 1000.0,
+        }
+    }
 }
 
 /// Modulator slots a part has.

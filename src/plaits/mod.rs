@@ -47,23 +47,34 @@
 //! > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 mod additive;
+mod bass_drum;
 mod chiptune;
 mod chord_bank;
 mod chords;
+mod cosine_oscillator;
+mod delay_line;
+mod diffuser;
 mod dsp;
 mod filter;
+mod filtered_noise;
 mod fm2;
 mod formant;
+mod hi_hat;
 mod low_pass_gate;
+mod modal;
 mod oscillator;
+mod particle;
 mod phase_distortion;
 mod random;
 mod resources;
 mod sine_oscillator;
 mod six_op;
+mod snare_drum;
 mod speech;
+mod string;
 mod string_machine;
 mod string_synth_oscillator;
+mod swarm;
 mod tables;
 mod tone;
 mod virtual_analog;
@@ -164,6 +175,13 @@ impl WorkBuffer {
     pub(crate) fn get_mut(&mut self, slice: WorkSlice) -> &mut [f32] {
         &mut self.floats[slice.start..slice.start + slice.len]
     }
+
+    /// The floats `slice` reserved, as twice as many 16-bit words: Plaits
+    /// keeps some delay lines in 16 bits to fit them in its buffer.
+    #[inline]
+    pub(crate) fn get_u16_mut(&mut self, slice: WorkSlice) -> &mut [u16] {
+        bytemuck::cast_slice_mut(self.get_mut(slice))
+    }
 }
 
 /// A span of a [`WorkBuffer`] a model reserved when it started.
@@ -210,11 +228,19 @@ pub(crate) trait ModelDsp {
     /// Gain on the main output, from Plaits' engine registry. A negative
     /// gain runs the output through a limiter driven by its size instead.
     const OUT_GAIN: f32;
-    /// Gain on the aux output.
+    /// Gain on the aux output, read the same way.
     const AUX_GAIN: f32;
+    /// Whether the model shapes its own loudness over a note (Plaits'
+    /// `already_enveloped`): a note-on strikes it and it decays by itself
+    /// (the drums, string, modal), or it carries its own envelopes (6-op
+    /// FM). Plaits skips the low-pass gate for these; a patch gives them a
+    /// plain full level by default, not the percussive AHD that would cut
+    /// them.
+    const ALREADY_ENVELOPED: bool = false;
 
     /// A model in its just-initialised state (Plaits' `Init` then `Reset`),
-    /// with its scratch space reserved from `work`.
+    /// with its scratch space reserved from `work`. The reserved space
+    /// starts zeroed.
     fn new(work: &mut WorkAllocator) -> Self;
 
     /// Renders `out.len()` samples (at most 24) of the main and aux outputs.
@@ -251,6 +277,14 @@ macro_rules! models {
                 match v {
                     $($id => Some(Model::$variant),)*
                     _ => None,
+                }
+            }
+
+            /// Whether the model shapes its own loudness over a note
+            /// ([`ModelDsp::ALREADY_ENVELOPED`]).
+            pub fn shapes_own_decay(self) -> bool {
+                match self {
+                    $(Model::$variant => <$dsp>::ALREADY_ENVELOPED,)*
                 }
             }
 
@@ -329,6 +363,14 @@ models! {
     Wavetable = 5, "WAVETABLE", wavetable::Wavetable;
     Chords = 6, "CHORDS", chords::Chords;
     Speech = 7, "SPEECH", speech::Speech;
+    Swarm = 8, "SWARM", swarm::Swarm;
+    FilteredNoise = 9, "FILTERED_NOISE", filtered_noise::FilteredNoise;
+    Particle = 10, "PARTICLE", particle::ParticleNoise;
+    String = 11, "STRING", string::InharmonicString;
+    Modal = 12, "MODAL", modal::Modal;
+    BassDrum = 13, "BASS_DRUM", bass_drum::BassDrum;
+    Snare = 14, "SNARE", snare_drum::SnareDrum;
+    HiHat = 15, "HI_HAT", hi_hat::HiHatModel;
     VaVcf = 16, "VA_VCF", virtual_analog_vcf::VirtualAnalogVcf;
     PhaseDistortion = 17, "PHASE_DISTORTION", phase_distortion::PhaseDistortion;
     SixOp = 18, "SIX_OP", six_op::SixOp;
@@ -386,8 +428,10 @@ impl PartRenderer {
         }
     }
 
-    /// Starts `model` from its initial state, as a note-on does.
+    /// Starts `model` from its initial state, as a note-on does. The work
+    /// buffer starts zeroed, so a model's delay lines start silent.
     pub fn start(&mut self, model: Model) {
+        self.work.floats.fill(0.0);
         self.model = ModelState::start(model, &mut WorkAllocator::new());
         self.pos = BLOCK_SIZE;
         self.gate_was_high = false;
@@ -401,12 +445,6 @@ impl PartRenderer {
         if let ModelState::SixOp(m) = &mut self.model {
             m.set_voice(dx7::voice(settings.dx7));
         }
-    }
-
-    /// `model`'s output gains (main, aux), which every sample carries.
-    #[cfg(test)]
-    pub fn gains(model: Model) -> (f32, f32) {
-        model.gains()
     }
 
     /// The next sample of the main and aux outputs. At the start of each

@@ -499,6 +499,35 @@ function sfx.is_playing(name) end
 ---- SPEECH: vowels. `harmonics` moves from filter formants to 8-bit SAM to
 ---  LPC (which starts each note on a consonant), `morph` picks the vowel,
 ---  `timbre` shifts the formants
+---- SWARM: eight sawtooth voices in short grains around the note.
+---  `harmonics` scatters their pitches (unison at `0`), `timbre` sets how
+---  often grains start, `morph` goes from short separate blips to long
+---  overlapping glides. Aux plays sines instead of saws
+---- FILTERED_NOISE: noise through a resonant filter tuned to the note.
+---  `harmonics` sweeps the filter from low-pass through band-pass to
+---  high-pass, `timbre` takes the noise from slow random steps to hiss,
+---  `morph` adds resonance until it whistles. Aux is two band-passes,
+---  the second up to two octaves off, set by `harmonics`
+---- PARTICLE: random clicks ringing resonant filters near the note.
+---  `harmonics` scatters the filters' pitches, `timbre` sets how dense the
+---  clicks are, `morph` smears them into a wash below `0.5` and makes the
+---  filters ring above it. Aux is the bare clicks
+---- STRING: a plucked string, struck on every note-on. `harmonics` goes
+---  from a buzzing bridge through a plain string to a stiff, bell-like
+---  one, `timbre` brightens the pluck, `morph` lengthens the decay (rings
+---  on near `1`). Aux is the noise burst that plucks it
+---- MODAL: a struck bar, plate or bell, struck on every note-on.
+---  `harmonics` stretches its partials from bar to bell, `timbre`
+---  brightens the strike, `morph` lengthens the decay. Aux is the strike
+---- BASS_DRUM: an 808-style kick, struck on every note-on. `harmonics`
+---  adds a pitch punch, then overdrive past `0.5`; `timbre` brightens it,
+---  `morph` lengthens the decay. Aux is a 909-style kick
+---- SNARE: an 808-style snare, struck on every note-on. `harmonics` mixes
+---  from drum body to snare noise, `timbre` brightens the body, `morph`
+---  lengthens the decay. Aux is a 909-style snare
+---- HI_HAT: an 808-style hi-hat, struck on every note-on. `harmonics`
+---  blends in plain noise, `timbre` brightens it, `morph` opens it from
+---  closed to open. Aux is a ring-modulated, harder-cut variant
 ---- VA_VCF: virtual analog through a resonant low-pass filter. `timbre`
 ---  opens the filter; `harmonics` adds resonance away from `0.5`, with a
 ---  steeper slope below it; `morph` goes from saw (`0`) to square
@@ -559,6 +588,14 @@ function sfx.is_playing(name) end
 ---@field WAVETABLE integer  5
 ---@field CHORDS   integer  6
 ---@field SPEECH   integer  7
+---@field SWARM    integer  8
+---@field FILTERED_NOISE integer  9
+---@field PARTICLE integer  10
+---@field STRING   integer  11
+---@field MODAL    integer  12
+---@field BASS_DRUM integer  13
+---@field SNARE    integer  14
+---@field HI_HAT   integer  15
 ---@field VA_VCF   integer  16
 ---@field PHASE_DISTORTION integer  17
 ---@field WAVE_TERRAIN integer  19
@@ -595,6 +632,14 @@ synth.ADDITIVE = 4
 synth.WAVETABLE = 5
 synth.CHORDS = 6
 synth.SPEECH = 7
+synth.SWARM = 8
+synth.FILTERED_NOISE = 9
+synth.PARTICLE = 10
+synth.STRING = 11
+synth.MODAL = 12
+synth.BASS_DRUM = 13
+synth.SNARE = 14
+synth.HI_HAT = 15
 synth.VA_VCF = 16
 synth.PHASE_DISTORTION = 17
 synth.WAVE_TERRAIN = 19
@@ -668,9 +713,13 @@ synth.NOTCH = 3
 ---  level (default 1); `aux` crossfades to the model's aux output (default
 ---  0, the main one); `low_pass_gate = true` closes filter and level after
 ---  each note over `gate_decay`, brighter with `gate_color` (each default
----  0.5). `freq` Hz (default 440);
+---  0.5): given no envelope, the gate alone shapes the level and the voice
+---  ends once it closes; models that shape their own decay skip the gate.
+---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
----  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
+---  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
+---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
+---  envelope plays at full level and ends once it falls silent); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):

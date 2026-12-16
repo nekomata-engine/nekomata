@@ -302,6 +302,17 @@ plaits-fixtures eurorack:
     scripts/plaits-ref/plaits-ref --model 15 --note 57 --harmonics 0.125 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a3_naive_sam.f32
     scripts/plaits-ref/plaits-ref --model 15 --note 50 --harmonics 0.25 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_d3_sam_lpc.f32
     scripts/plaits-ref/plaits-ref --model 15 --note 45 --harmonics 0.33333334 --timbre 0.5 --morph 0.5 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a2_lpc.f32
+    scripts/plaits-ref/plaits-ref --model 16 --note 57 --harmonics 0.6 --timbre 0.5 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/swarm_a3.f32
+    scripts/plaits-ref/plaits-ref --model 17 --note 60 --harmonics 0.3 --timbre 0.7 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/filtered_noise_c4.f32
+    scripts/plaits-ref/plaits-ref --model 18 --note 60 --harmonics 0.5 --timbre 0.6 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/particle_diffused.f32
+    scripts/plaits-ref/plaits-ref --model 18 --note 72 --harmonics 0.3 --timbre 0.4 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/particle_resonant.f32
+    scripts/plaits-ref/plaits-ref --model 19 --note 45 --harmonics 0.1 --timbre 0.5 --morph 0.6 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/string_bridge_a2.f32
+    scripts/plaits-ref/plaits-ref --model 19 --note 52 --harmonics 0.9 --timbre 0.7 --morph 0.97 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/string_dispersion_e3.f32
+    scripts/plaits-ref/plaits-ref --model 20 --note 48 --harmonics 0.4 --timbre 0.6 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/modal_c3.f32
+    scripts/plaits-ref/plaits-ref --model 21 --note 36 --harmonics 0.7 --timbre 0.5 --morph 0.6 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/bass_drum_c2.f32
+    scripts/plaits-ref/plaits-ref --model 22 --note 50 --harmonics 0.5 --timbre 0.4 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/snare_808.f32
+    scripts/plaits-ref/plaits-ref --model 22 --note 55 --harmonics 0.3 --timbre 0.85 --morph 0.7 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/snare_extra_modes.f32
+    scripts/plaits-ref/plaits-ref --model 23 --note 72 --harmonics 0.4 --timbre 0.6 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/hi_hat_c5.f32
     scripts/plaits-ref/plaits-ref --model 0 --note 45 --harmonics 0.2 --timbre 0.55 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_vcf_a2.f32
     scripts/plaits-ref/plaits-ref --model 0 --note 52 --harmonics 0.85 --timbre 0.4 --morph 0.9 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_vcf_e3_resonant.f32
     scripts/plaits-ref/plaits-ref --model 1 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/pd_a3.f32

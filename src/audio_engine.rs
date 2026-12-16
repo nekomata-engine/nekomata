@@ -32,7 +32,9 @@ use crate::modulator::{
 };
 use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
-use crate::plaits::{Controls, DEFAULT_ACCENT, Model, ModelSettings, PartRenderer, hz_to_note};
+use crate::plaits::{
+    Controls, DEFAULT_ACCENT, Model, ModelSettings, PartRenderer, dx7, hz_to_note,
+};
 use crate::synth::{LoopOsc, SAMPLE_RATE, SynthSpec};
 
 /// Bus tag for routing voices to different volume sliders.
@@ -82,6 +84,8 @@ pub struct PatchOpts {
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
+    /// The DX7 voice `synth.SIX_OP` plays, registered by the reader.
+    pub dx7: Option<dx7::Dx7VoiceId>,
     /// Modulator slots set as a list (the `mods` key). They replace the
     /// envelope and slide the flat fields describe, so the reader refuses
     /// both at once.
@@ -103,8 +107,14 @@ impl PatchOpts {
                 "unknown synth model {m}: use a model constant such as synth.VA"
             )));
         }
+        let dx7 = opts
+            .get::<Option<String>>("dx7")?
+            .map(|s| read_dx7(&s))
+            .transpose()
+            .map_err(mlua::Error::runtime)?;
         Ok(Self {
             model,
+            dx7,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
             timbre: opts.get::<Option<f32>>("timbre")?,
             morph: opts.get::<Option<f32>>("morph")?,
@@ -162,6 +172,7 @@ impl PatchOpts {
                     harmonics: control(self.harmonics),
                     timbre: control(self.timbre),
                     morph: control(self.morph),
+                    dx7: self.dx7.unwrap_or_default(),
                 }),
             bus,
         }
@@ -253,6 +264,21 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
         slots.push(ModSpec::envelope(shape, env, dest, amount));
     }
     Ok(Some(slots))
+}
+
+/// The DX7 voice a `dx7` option names: a shipped voice's name or the hex
+/// digits `nekomata dx7` prints, registered for note-ons to carry.
+fn read_dx7(s: &str) -> Result<dx7::Dx7VoiceId, String> {
+    if let Some(id) = dx7::shipped_id(s) {
+        return Ok(id);
+    }
+    let voice = dx7::Dx7Voice::from_hex(s).map_err(|e| {
+        format!(
+            "dx7 must name a shipped DX7 voice ({}) or hold a voice's hex digits from `nekomata dx7`: {e}",
+            dx7::shipped_names()
+        )
+    })?;
+    dx7::register(voice)
 }
 
 /// A model control as a patch sets it: `0.5` when unset, clamped to
@@ -472,7 +498,7 @@ impl Voice {
             }
             (Some(m), Some(part)) => {
                 if self.model_pending {
-                    part.start(m.model);
+                    part.start_note(&m);
                     self.model_pending = false;
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
@@ -1413,6 +1439,7 @@ mod tests {
                 harmonics: 0.2,
                 timbre: 0.7,
                 morph: 0.3,
+                dx7: Default::default(),
             })
         );
     }
@@ -2201,6 +2228,7 @@ mod tests {
                 harmonics: 0.5,
                 timbre: 0.0,
                 morph: 0.0,
+                dx7: Default::default(),
             }),
             ..sine(id, freq_hz, 0.0)
         }
@@ -2328,6 +2356,7 @@ mod tests {
                     harmonics: 0.5,
                     timbre: 0.5,
                     morph: 0.3,
+                    dx7: Default::default(),
                 }),
                 ..sine(id, 110.0, 0.0)
             };
@@ -2344,6 +2373,54 @@ mod tests {
                 assert!(e.active_owners().contains(&0), "{model:?} still held");
             }
         }
+    }
+
+    /// A 6-op FM patch read from Lua `fields`, on top of a sustained note
+    /// at 220 Hz.
+    fn six_op(id: u32, fields: &str) -> Patch {
+        let lua = mlua::Lua::new();
+        let src = format!(
+            "return {{ model = {}, freq = 220, shape = 1, {fields} }}",
+            Model::SixOp as i32
+        );
+        let tbl: mlua::Table = lua.load(src).eval().unwrap();
+        PatchOpts::from_lua_table(&tbl)
+            .unwrap()
+            .resolve(id, Bus::Sfx)
+    }
+
+    #[test]
+    fn a_six_op_patch_plays_the_dx7_voice_it_names() {
+        let e = fresh();
+        e.post(Event::NoteOn(six_op(1, "dx7 = 'bell'")));
+        let bell = render_ms(&e, 150);
+        e.post(Event::StopAll);
+        render_ms(&e, 100);
+        e.post(Event::NoteOn(six_op(2, "dx7 = 'brass'")));
+        let brass = render_ms(&e, 150);
+        assert!(peak(&bell) > 0.05, "bell sounds: {}", peak(&bell));
+        assert!(peak(&brass) > 0.05, "brass sounds: {}", peak(&brass));
+        assert_ne!(bell, brass);
+    }
+
+    #[test]
+    fn a_dx7_voice_reads_from_its_hex_digits_as_from_its_name() {
+        let hex = dx7::SHIPPED[1].1.hex();
+        let by_name = six_op(1, "dx7 = 'bell'").model.unwrap().dx7;
+        let by_hex = six_op(1, &format!("dx7 = '{hex}'")).model.unwrap().dx7;
+        assert_eq!(dx7::voice(by_hex), dx7::voice(by_name));
+        // Without one, the model plays the first shipped voice.
+        let default = six_op(1, "").model.unwrap().dx7;
+        assert_eq!(*dx7::voice(default), dx7::SHIPPED[0].1);
+    }
+
+    #[test]
+    fn patch_opts_rejects_a_dx7_voice_it_cannot_read() {
+        let lua = mlua::Lua::new();
+        let tbl: mlua::Table = lua.load("return { dx7 = 'harpsichord' }").eval().unwrap();
+        let err = PatchOpts::from_lua_table(&tbl).unwrap_err().to_string();
+        assert!(err.contains("e_piano, bell, bass, brass"), "{err}");
+        assert!(err.contains("nekomata dx7"), "{err}");
     }
 
     /// How a flat patch sounded before modulator slots: one amplitude

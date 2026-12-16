@@ -445,6 +445,11 @@ details, no specs.
   the **waveform** and its **shape parameter**; until parts land, a
   **patch** can play one in place of its waveform (`synth.VA`).
   _Avoid_: shape, engine, waveform.
+- **DX7 voice** (ADR 0021) — one DX7 sound's parameters (Yamaha's 155-byte
+  single-voice data: six operators, an algorithm, envelopes, an LFO), which
+  the 6-op FM **model** plays. An instrument carries one, as a shipped
+  voice's name or as hex digits `nekomata dx7` converts from a `.syx` file.
+  _Avoid_: DX7 patch (a **patch** is nekomata's), preset, cartridge.
 - **LFO** (planned, ADR 0021) — a **modulator** that repeats a contour at a
   rate in Hz or at a beat division locked to the **pattern clock**.
 - **Instrument file** (planned, ADR 0021) — what a **patch file** becomes:

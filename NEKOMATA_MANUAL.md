@@ -303,11 +303,11 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: wave, model, harmonics, timbre, morph, freq, volume, param,
+-- opts: wave, model, harmonics, timbre, morph, dx7, freq, volume, param,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms
 --       (all optional)
 synth.SINE, synth.SAW, synth.SQUARE, synth.NOISE, synth.TRIANGLE -- wave
-synth.VA                                                         -- model
+synth.VA, synth.SIX_OP                                           -- model
 synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE                -- model
 synth.STRING, synth.MODAL                                        -- model
 synth.BASS_DRUM, synth.SNARE, synth.HI_HAT                       -- model
@@ -1343,6 +1343,7 @@ right slider controls it. All `opts` fields are optional:
   [Models](#models) below). Any other number is an error.
 - `harmonics`, `timbre`, `morph` (number): the model's three controls, `0..1`
   each (default `0.5`). Ignored without a `model`.
+- `dx7` (string): the DX7 voice `synth.SIX_OP` plays (see [Models](#models)).
 - `freq` (number): frequency in Hz (default `440`).
 - `volume` (number): `0..1` on top of the voice's bus volume (default `1`).
 - `param` (number): `0..1` per-waveform shape control (default `0.5`). Pulse
@@ -1477,6 +1478,33 @@ synth.sfx({ model = synth.VA, freq = 220, harmonics = 0.5, timbre = 0.3,
   step lifts the lowest note an octave), and `morph` the squares' sync, from
   thin pulses (`0`) through plain squares (`0.5`) to buzzing, vocal ones
   (`1`). The aux output is the bass alone, an octave below the note.
+- `synth.SIX_OP`, 6-op FM: plays a DX7 voice, six sine waves bending each
+  other's phase in one of the DX7's 32 arrangements, each with its own
+  envelope. The voice is the `dx7` option. `harmonics` is how hard the note is
+  struck: a voice designed to respond to velocity gets louder and brighter
+  toward `1`, one that isn't sounds the same at any setting. `timbre` brightens
+  the voice above `0.5` and darkens it below; `morph` lengthens its envelopes
+  below `0.5` and shortens them above. The voice shapes its own decay, so a
+  long `decay` (or `shape = synth.ADSR`) lets it ring as designed.
+
+`dx7` (string) picks the voice `synth.SIX_OP` plays. nekomata ships four of its
+own: `"e_piano"` (the default), `"bell"`, `"bass"` and `"brass"`. To play a
+voice of yours, convert it from a DX7 `.syx` file, either a single-voice dump or
+a 32-voice bank:
+
+```sh
+nekomata dx7 bank.syx            # lists the bank's 32 voices
+nekomata dx7 bank.syx --voice 5  # prints voice 5 as a dx7 field
+```
+
+The printed line, `dx7 = "…", -- NAME`, goes straight into the options table:
+its 310 hex digits are the voice. A file that isn't a DX7 voice dump, or whose
+checksum doesn't match, is refused with the reason.
+
+```lua
+synth.sfx({ model = synth.SIX_OP, dx7 = "bell", freq = 523, harmonics = 0.8,
+            shape = synth.AHD, decay = 1500 })
+```
 
 Noise models: textures and effects, pitched loosely by `freq`.
 

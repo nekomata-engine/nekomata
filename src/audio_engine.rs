@@ -84,6 +84,11 @@ const SILENCE_SAMPLES: u32 = (SILENCE_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 /// a `synth.stop`. To hold longer, give the part an ADSR.
 pub const SELF_SHAPED_GATE_MS: f32 = 1000.0;
 
+/// The loudest a part's `amp` makes it: `amp` runs `0..=1` to turn a
+/// part down and up to this (+18 dB) to make up a quiet model's level, as
+/// `nekomata migrate` does for the waveforms models replaced.
+pub const MAX_PART_AMP: f32 = 8.0;
+
 /// Most parts an instrument holds (ADR 0021).
 pub const MAX_PARTS: usize = 2;
 
@@ -340,7 +345,11 @@ impl PartOpts {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
                 resonance: unit(self.resonance, 0.0),
-                amp: unit(self.amp, 1.0),
+                amp: self
+                    .amp
+                    .filter(|v| !v.is_nan())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, MAX_PART_AMP),
                 aux: unit(self.aux, 0.0),
                 low_pass_gate: self.gated().then(|| self.gate_settings()),
             },
@@ -3208,14 +3217,16 @@ mod tests {
     #[test]
     fn a_parts_tone_controls_clamp_to_their_range() {
         let tone = tone_of(
-            "return { cutoff = 2, resonance = -1, amp = 3, aux = -0.5,
+            "return { cutoff = 2, resonance = -1, amp = 30, aux = -0.5,
                low_pass_gate = true, gate_decay = 9, gate_color = -9 }",
         )
         .unwrap();
         assert_eq!(
             (tone.cutoff, tone.resonance, tone.amp, tone.aux),
-            (1.0, 0.0, 1.0, 0.0)
+            (1.0, 0.0, MAX_PART_AMP, 0.0)
         );
+        let made_up = tone_of("return { amp = 4.1 }").unwrap();
+        assert_eq!(made_up.amp, 4.1, "amp may make a part louder");
         assert_eq!(
             tone.low_pass_gate,
             Some(GateSettings {

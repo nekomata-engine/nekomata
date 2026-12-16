@@ -17,8 +17,9 @@
 //! | `TRIANGLE` | `VA` | 0.5, 0, 0 | `aux = 1` (its triangle) | × 1.76 |
 //! | `NOISE` | `PARTICLE` | 0, 1, 0.5 (dense, unfiltered clicks) | `pin` from the softness | × 1.2 to 3 |
 //!
-//! The models play quieter than the bare waveforms did, so the
-//! instrument's volume rises by the level factor (to at most 1). A square's
+//! The models play quieter than the bare waveforms did, so each part's
+//! `amp` makes up its level factor (`amp` may go above 1, unlike the
+//! volume, which the instrument keeps). A square's
 //! `param` (pulse width) sets the timbre the same pulse width needs; a
 //! noise's `param` (softness) sets the pitch it is pinned at, as noise
 //! never followed the note. The sine, saw and triangle `param` (a phase
@@ -104,10 +105,6 @@ fn round3(v: f32) -> f32 {
     (v * 1000.0).round() / 1000.0
 }
 
-fn round2(v: f32) -> f32 {
-    (v * 100.0).round() / 100.0
-}
-
 /// A patch file's text as an instrument file's, or `None` when it already
 /// is one (no part plays a waveform), or why it can't be migrated.
 pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String> {
@@ -180,26 +177,13 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
     if migrated.is_empty() {
         return Ok(None);
     }
-    // The instrument rises by the loudest factor; a part that needs less
-    // turns its amp down by the difference.
-    let level = migrated
-        .iter()
-        .map(|(_, m, ..)| m.level)
-        .fold(0.0, f32::max);
+    // Each part makes up its model's level with its amp, which (unlike
+    // the volume) may go above 1, so the instrument keeps its volume.
     for (i, mapped, ..) in &migrated {
-        if mapped.level < level {
-            parts[*i]
-                .raw_set("amp", round3(mapped.level / level))
-                .map_err(lua_err)?;
-        }
+        parts[*i]
+            .raw_set("amp", round3(mapped.level))
+            .map_err(lua_err)?;
     }
-    let volume = table
-        .raw_get::<Option<f32>>("volume")
-        .map_err(lua_err)?
-        .unwrap_or(1.0);
-    table
-        .raw_set("volume", round2((volume * level).min(1.0)))
-        .map_err(lua_err)?;
     let mut opts = PatchOpts::from_lua_table(&table).map_err(|e| match e {
         mlua::Error::RuntimeError(reason) => reason,
         other => other.to_string(),
@@ -609,6 +593,90 @@ mod tests {
         }
     }
 
+    /// Loud patch files, beyond the band's quiet ones: (name, text, the
+    /// retired waveform's level as a function of its phase `0..1`).
+    const LOUD: [(&str, &str, fn(f32) -> f32); 5] = [
+        (
+            "square at full volume",
+            "return { wave = synth.SQUARE, freq = 220, volume = 1, shape = synth.ADSR, attack = 1, decay = 1, sustain = 1 }",
+            |ph| if ph < 0.5 { 1.0 } else { -1.0 },
+        ),
+        (
+            "saw at 0.8",
+            "return { wave = synth.SAW, freq = 220, volume = 0.8, shape = synth.ADSR, attack = 1, decay = 1, sustain = 1 }",
+            |ph| 2.0 * ph - 1.0,
+        ),
+        (
+            "jumper's jump",
+            "return { wave = synth.SQUARE, freq = 220, slide = 18, slide_ms = 90, volume = 0.35, decay = 110 }",
+            |ph| if ph < 0.5 { 1.0 } else { -1.0 },
+        ),
+        (
+            "jumper's coin",
+            "return { wave = synth.SQUARE, freq = 880, slide = 0, volume = 0.3, decay = 70 }",
+            |ph| if ph < 0.5 { 1.0 } else { -1.0 },
+        ),
+        (
+            "jumper's coin, second blip",
+            "return { wave = synth.SQUARE, freq = 1320, slide = 7, slide_ms = 60, volume = 0.3, attack = 60, decay = 90 }",
+            |ph| if ph < 0.5 { 1.0 } else { -1.0 },
+        ),
+    ];
+
+    /// Each 20 ms window's RMS level of a retired waveform patch as the
+    /// mixer played it: `wave` at the patch's volume under its envelope
+    /// (the engine's own [`Envelope`](crate::modulator::Envelope)),
+    /// soft-clipped. The level of a square or a saw doesn't depend on its
+    /// pitch, so the slide is left out.
+    fn old_levels(text: &str, wave: fn(f32) -> f32) -> Vec<f32> {
+        let lua = mlua::Lua::new();
+        let data = restricted_loader::read_patch_file(text).unwrap();
+        let mlua::Value::Table(t) = to_lua(&lua, &data).unwrap() else {
+            panic!("a patch file returns a table");
+        };
+        let num = |k: &str, d: f32| t.get::<Option<f32>>(k).unwrap().unwrap_or(d);
+        let d = EnvSpec::default_ahd();
+        let mut env = crate::modulator::Envelope::new(
+            ModShape::from_i32(t.get::<Option<i32>>("shape").unwrap().unwrap_or(0)),
+            num("attack", d.attack_ms),
+            num("hold", d.hold_ms),
+            num("decay", d.decay_ms),
+            num("sustain", d.sustain),
+            num("release", d.release_ms),
+        );
+        let (freq, volume) = (num("freq", 440.0), num("volume", 1.0));
+        let n = SAMPLE_RATE as usize * WINDOW_MS / 1000;
+        let mono: Vec<f32> = (0..n * WINDOWS)
+            .map(|i| {
+                let ph = (i as f32 * freq / SAMPLE_RATE as f32).fract();
+                (volume * wave(ph) * env.tick(true)).tanh()
+            })
+            .collect();
+        mono.chunks(n)
+            .map(|w| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt())
+            .collect()
+    }
+
+    #[test]
+    fn a_loud_patch_file_migrates_to_an_instrument_as_loud_as_it_was() {
+        for (name, text, wave) in LOUD {
+            let old = old_levels(text, wave);
+            let migrated = instrument_text(text).unwrap().unwrap();
+            let new = profile(patch_doc::load(&migrated).unwrap().to_opts());
+            let peak = old.iter().copied().fold(0.0, f32::max);
+            for (i, (old, (rms, _))) in old.iter().zip(&new).enumerate() {
+                if *old < peak * 0.15 {
+                    continue;
+                }
+                assert!(
+                    (rms / old - 1.0).abs() < 0.25,
+                    "{name}, {} ms: level {rms}, was {old}\n{migrated}",
+                    i * WINDOW_MS
+                );
+            }
+        }
+    }
+
     /// The held tone a one-line patch file migrates to, 200 ms of it at
     /// 220 Hz after its attack.
     fn migrated_tone(fields: &str) -> Vec<f32> {
@@ -715,12 +783,9 @@ mod tests {
         let doc = patch_doc::load(&instrument_text(text).unwrap().unwrap()).unwrap();
         let p = doc.to_opts().resolve(1, Bus::Sfx);
         let [a, b] = p.parts.map(Option::unwrap);
-        assert_eq!(p.volume, 0.82, "the square's level factor, 0.2 × 4.1");
-        assert_eq!(a.tone.amp, 1.0);
-        assert!(
-            (b.tone.amp - 1.67 / 4.1).abs() < 1e-3,
-            "the sine's own factor"
-        );
+        assert_eq!(p.volume, 0.2, "the instrument keeps its volume");
+        assert_eq!(a.tone.amp, 4.1, "the square's level factor");
+        assert_eq!(b.tone.amp, 1.67, "the sine's own factor");
         assert_eq!((b.transpose, b.delay_ms), (12.0, 30.0), "placement kept");
     }
 

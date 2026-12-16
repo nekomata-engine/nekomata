@@ -704,7 +704,7 @@ synth.NOTCH = 3
 ---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
 ---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
 ---@field resonance? number   filter resonance `0..1` (default 0)
----@field amp?       number   the part's level `0..1` (default 1)
+---@field amp?       number   the part's level `0..8` (default 1); above 1 makes up a quiet model
 ---@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
 ---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
 ---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
@@ -753,7 +753,7 @@ synth.NOTCH = 3
 ---  every control `0..1`:
 ---  `filter` a `synth.*` filter type (default none) with `cutoff` (16 Hz at
 ---  0 to 16 kHz at 1, default 1) and `resonance` (default 0); `amp` its
----  level (default 1); `aux` crossfades to the model's aux output (default
+---  level (default 1, up to 8 to make a quiet model louder); `aux` crossfades to the model's aux output (default
 ---  0, the main one); `low_pass_gate = true` closes filter and level after
 ---  each note over `gate_decay`, brighter with `gate_color` (each default
 ---  0.5): given no envelope, the gate alone shapes the level and the voice

@@ -296,11 +296,11 @@ impl Field {
             | Field::Morph
             | Field::Cutoff
             | Field::Resonance
-            | Field::Amp
             | Field::Aux
             | Field::GateDecay
             | Field::GateColor
             | Field::ModSustain => (0.0, 1.0),
+            Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
             Field::Attack
             | Field::Hold
             | Field::Decay

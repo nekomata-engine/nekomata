@@ -1461,7 +1461,7 @@ already exists, is left where it is with the reason.
 Sounds written in game code (`synth.sfx` and `pattern.compile` tables) are
 yours to change, by the same table:
 
-| Waveform           | Model                                                                  | `volume` × |
+| Waveform           | Model                                                                  | `amp`      |
 | ------------------ | ---------------------------------------------------------------------- | ---------- |
 | `SINE`             | `synth.FM2`, `timbre = 0`                                              | 1.67       |
 | `SAW`              | `synth.VA`, `timbre = 0`, `morph = 0.48`                               | 3.0        |
@@ -1470,8 +1470,8 @@ yours to change, by the same table:
 | `TRIANGLE`         | `synth.VA`, `timbre = 0`, `morph = 0`, `aux = 1`                       | 1.76       |
 
 Other controls stay at `0.5`. A model plays quieter than the waveform it
-replaces, so multiply `volume` by the last column (capped at `1`); in an
-instrument of two parts, turn the quieter part's `amp` down instead. Noise
+replaces, so set the part's `amp` to the last column and keep the `volume`
+(`nekomata migrate` does this; `amp` goes up to `8`, unlike `volume`). Noise
 never followed the note, so its part is pinned and drops its `slide`.
 
 #### Modulators
@@ -1784,7 +1784,8 @@ different filters.
 - `resonance`: how sharply the filter rings at its cutoff, flat at `0` (the
   default). It narrows the band of `BANDPASS` and `NOTCH`.
 - `amp`: the part's level (default `1`), to balance two parts, or the part
-  against other sounds.
+  against other sounds. Below `1` it turns the part down; up to `8` it makes
+  up a quiet model's level (the mix soft-clips what goes past full scale).
 
 [Modulators](#modulators) can sweep `cutoff`, `resonance` and `aux` (`dest =
 synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`); a `LEVEL` modulator moves the

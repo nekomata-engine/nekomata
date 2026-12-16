@@ -2794,6 +2794,13 @@ pick another (click it, or **PgUp** / **PgDn**) to open it. A game uses a patch 
 `synth.sfx(require("patches.jump"))`, and pattern files link patches the same
 way (see [Patterns](#patterns)).
 
+A patch file can hold a whole instrument: any table `synth.sfx` plays, up to
+two `parts` with their models, placement, tone, low-pass gate, `mods` and DX7
+voice, and a speech part's `words` linked as `require("words.<name>")`. The
+editor opens and saves such a file without losing a field, writing each field
+in a fixed order and only when it applies; its knobs still edit the first
+part's flat fields.
+
 The editor shows the patch on a screen (wave, envelope, pitch curve and the live
 output) above four knobs. Which fields the knobs turn depends on the bank:
 **OSC** (param, freq, volume, slide), **ENV** (attack, hold, decay, volume; for

@@ -15,6 +15,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
+- **Close a PR from a worktree**: `gh pr close <n>`, then `git push origin --delete <branch>`. `--delete-branch` tries to check out `main`, which the main checkout holds, so it fails after closing the PR and leaves the branch on GitHub.
+- **Flaky tests**: before fixing one, search for its name: `gh issue list --state all --search "<test_name>"` and `gh pr list --state open --search "<test_name>"`. With no hit, claim it first: file `flaky: <module::test_name>` labelled `flaky-test`, with the failing run's link, assigned to `@me`. The fix's PR closes it. Two sessions once fixed the same flake minutes apart (#268, #269).
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 

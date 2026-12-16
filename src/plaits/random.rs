@@ -47,4 +47,10 @@ impl Random {
             0.0
         }
     }
+
+    /// A signed 16-bit sample.
+    #[inline]
+    pub(super) fn get_sample(&mut self) -> i16 {
+        (self.get_word() >> 16) as i16
+    }
 }

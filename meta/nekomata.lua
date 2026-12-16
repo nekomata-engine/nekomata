@@ -480,6 +480,24 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- WAVESHAPING: a triangle bent by a waveshaper, then folded. `harmonics`
+---  picks the waveshaper's curve, `timbre` folds harder, `morph` skews the
+---  triangle toward a ramp
+---- FM2: two-operator FM, a sine bending another sine's phase. `harmonics`
+---  sets the frequency ratio (it settles on musical ones), `timbre` the
+---  depth, `morph` feedback (rougher below `0.5`, noisier above)
+---- FORMANT: short sine bursts restarted every cycle, like a vowel or a
+---  resonant filter. `timbre` sets the formant, `harmonics` a second
+---  formant's ratio, `morph` the bursts' shape
+---- ADDITIVE: 24 sine harmonics around a peak. `timbre` moves the peak up
+---  the series, `morph` narrows it, `harmonics` adds ripples
+---- WAVETABLE: a grid of single-cycle waves. `timbre` and `morph` pick a
+---  column and a row, `harmonics` a bank (its top half snaps between waves)
+---- CHORDS: a four-note chord. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the sound, from organ to strings to wavetables
+---- SPEECH: vowels. `harmonics` moves from filter formants to 8-bit SAM to
+---  LPC (which starts each note on a consonant), `morph` picks the vowel,
+---  `timbre` shifts the formants
 ---- SWARM: eight sawtooth voices in short grains around the note.
 ---  `harmonics` scatters their pitches (unison at `0`), `timbre` sets how
 ---  often grains start, `morph` goes from short separate blips to long
@@ -552,6 +570,13 @@ function sfx.is_playing(name) end
 ---@field TIMBRE    integer  3
 ---@field MORPH     integer  4
 ---@field VA       integer  0
+---@field WAVESHAPING integer  1
+---@field FM2      integer  2
+---@field FORMANT  integer  3
+---@field ADDITIVE integer  4
+---@field WAVETABLE integer  5
+---@field CHORDS   integer  6
+---@field SPEECH   integer  7
 ---@field SWARM    integer  8
 ---@field FILTERED_NOISE integer  9
 ---@field PARTICLE integer  10
@@ -582,6 +607,13 @@ synth.HARMONICS = 2
 synth.TIMBRE = 3
 synth.MORPH = 4
 synth.VA = 0
+synth.WAVESHAPING = 1
+synth.FM2 = 2
+synth.FORMANT = 3
+synth.ADDITIVE = 4
+synth.WAVETABLE = 5
+synth.CHORDS = 6
+synth.SPEECH = 7
 synth.SWARM = 8
 synth.FILTERED_NOISE = 9
 synth.PARTICLE = 10

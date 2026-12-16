@@ -4,91 +4,17 @@
 //! Struck on every note-on, it decays on its own.
 //!
 //! Ported from `plaits/dsp/engine/hi_hat_engine.{h,cc}`,
-//! `plaits/dsp/drums/hi_hat.h` and the square and saw shapes of
-//! `plaits/dsp/oscillator/oscillator.h`. Copyright 2016 Emilie Gillet. MIT
+//! `plaits/dsp/drums/hi_hat.h`. Copyright 2016 Emilie Gillet. MIT
 //! licence; see the notice in [`crate::plaits`].
 
 use super::dsp::{
-    ParameterInterpolator, SAMPLE_RATE_HZ, constrain, flush_denormal, next_blep_sample,
-    note_to_frequency, semitones_to_ratio, this_blep_sample,
+    ParameterInterpolator, SAMPLE_RATE_HZ, constrain, flush_denormal, note_to_frequency,
+    semitones_to_ratio,
 };
 use super::filter::{Approximation, Svf};
-use super::oscillator::MAX_FREQUENCY;
+use super::oscillator::{Oscillator, OscillatorShape};
 use super::random::Random;
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer, trigger};
-
-/// The slowest an [`Oscillator`] runs, in cycles per sample.
-const MIN_FREQUENCY: f32 = 0.000001;
-
-/// A band-limited square or saw: the shapes of Plaits' `Oscillator` the
-/// hi-hat uses.
-#[derive(Debug, Clone, Copy)]
-struct Oscillator {
-    phase: f32,
-    next_sample: f32,
-    high: bool,
-    frequency: f32,
-    pw: f32,
-}
-
-impl Oscillator {
-    fn new() -> Self {
-        Self {
-            phase: 0.5,
-            next_sample: 0.0,
-            high: true,
-            frequency: 0.001,
-            pw: 0.5,
-        }
-    }
-
-    /// Renders a square (`SQUARE`) or a saw at `frequency`, a square's
-    /// pulse width `pw`.
-    fn render<const SQUARE: bool>(&mut self, frequency: f32, pw: f32, out: &mut [f32]) {
-        let frequency = constrain(frequency, MIN_FREQUENCY, MAX_FREQUENCY);
-        let pw = constrain(pw, frequency.abs() * 2.0, 1.0 - 2.0 * frequency.abs());
-        let size = out.len();
-        let mut fm = ParameterInterpolator::new(self.frequency, frequency, size);
-        let mut pwm = ParameterInterpolator::new(self.pw, pw, size);
-        let mut next_sample = self.next_sample;
-        for o in out.iter_mut() {
-            let mut this_sample = next_sample;
-            next_sample = 0.0;
-            let frequency = fm.next();
-            let pw = pwm.next();
-            self.phase += frequency;
-            if SQUARE {
-                if self.high ^ (self.phase >= pw) {
-                    let t = (self.phase - pw) / frequency;
-                    this_sample += this_blep_sample(t);
-                    next_sample += next_blep_sample(t);
-                    self.high = self.phase >= pw;
-                }
-                if self.phase >= 1.0 {
-                    self.phase -= 1.0;
-                    let t = self.phase / frequency;
-                    this_sample -= this_blep_sample(t);
-                    next_sample -= next_blep_sample(t);
-                    self.high = false;
-                }
-                next_sample += if self.phase < pw { 0.0 } else { 1.0 };
-                *o = 2.0 * this_sample - 1.0;
-            } else {
-                if self.phase >= 1.0 {
-                    self.phase -= 1.0;
-                    let t = self.phase / frequency;
-                    this_sample -= this_blep_sample(t);
-                    next_sample -= next_blep_sample(t);
-                }
-                next_sample += self.phase;
-                *o = 2.0 * this_sample - 1.0;
-            }
-        }
-        self.next_sample = next_sample;
-        self.frequency = fm.value();
-        self.pw = pwm.value();
-    }
-}
 
 /// Where a hi-hat's metallic noise comes from.
 trait MetallicNoise {
@@ -160,8 +86,8 @@ impl MetallicNoise for RingModNoise {
         out.fill(0.0);
         let (pairs, _) = self.oscillator.as_chunks_mut::<2>();
         for ([square, saw], f) in pairs.iter_mut().zip(f) {
-            square.render::<true>(f[0], 0.5, temp_1);
-            saw.render::<false>(f[1], 0.5, temp_2);
+            square.render(OscillatorShape::Square, f[0], 0.5, temp_1);
+            saw.render(OscillatorShape::Saw, f[1], 0.5, temp_2);
             for ((o, a), b) in out.iter_mut().zip(temp_1.iter()).zip(temp_2.iter()) {
                 *o += *a * *b;
             }

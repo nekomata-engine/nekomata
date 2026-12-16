@@ -413,3 +413,144 @@ fn naive_saw_sample(
     };
     notch_saw * notch_amount + triangle * triangle_amount
 }
+
+/// Lowest frequency an [`Oscillator`] plays, in cycles per sample.
+const MIN_FREQUENCY: f32 = 0.000_001;
+
+/// The waveforms an [`Oscillator`] renders (the ones the ported models
+/// use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OscillatorShape {
+    /// A band-limited pulse once a cycle.
+    ImpulseTrain,
+    /// A triangle whose rising part takes `pw` of the cycle.
+    Slope,
+    /// A pulse, high for the `pw` end of the cycle.
+    Square,
+    /// A rising ramp.
+    Saw,
+}
+
+/// A single band-limited waveform with a pulse width, without external FM.
+/// Plaits' `Oscillator`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Oscillator {
+    phase: f32,
+    next_sample: f32,
+    lp_state: f32,
+    hp_state: f32,
+    high: bool,
+
+    frequency: f32,
+    pw: f32,
+}
+
+impl Oscillator {
+    pub(super) fn new() -> Self {
+        Self {
+            phase: 0.5,
+            next_sample: 0.0,
+            lp_state: 1.0,
+            hp_state: 0.0,
+            high: true,
+            frequency: 0.001,
+            pw: 0.5,
+        }
+    }
+
+    /// Renders `out.len()` samples of `shape`, ramping frequency and pulse
+    /// width from the last block's.
+    pub(super) fn render(
+        &mut self,
+        shape: OscillatorShape,
+        frequency: f32,
+        pw: f32,
+        out: &mut [f32],
+    ) {
+        let frequency = constrain(frequency, MIN_FREQUENCY, MAX_FREQUENCY);
+        let pw = constrain(pw, frequency.abs() * 2.0, 1.0 - 2.0 * frequency.abs());
+        let size = out.len();
+        let mut fm = ParameterInterpolator::new(self.frequency, frequency, size);
+        let mut pwm = ParameterInterpolator::new(self.pw, pw, size);
+
+        let mut next_sample = self.next_sample;
+        for o in out.iter_mut() {
+            let mut this_sample = next_sample;
+            next_sample = 0.0;
+
+            let frequency = fm.next();
+            let pw = pwm.next();
+            self.phase += frequency;
+
+            match shape {
+                OscillatorShape::ImpulseTrain => {
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        this_sample -= this_blep_sample(t);
+                        next_sample -= next_blep_sample(t);
+                    }
+                    next_sample += self.phase;
+                    self.lp_state += 0.25 * ((self.hp_state - this_sample) - self.lp_state);
+                    *o = 4.0 * self.lp_state;
+                    self.hp_state = this_sample;
+                }
+                OscillatorShape::Slope => {
+                    let slope_up = 1.0 / pw;
+                    let slope_down = 1.0 / (1.0 - pw);
+                    if self.high ^ (self.phase < pw) {
+                        let t = (self.phase - pw) / frequency;
+                        let discontinuity = (slope_up + slope_down) * frequency;
+                        this_sample -= this_integrated_blep_sample(t) * discontinuity;
+                        next_sample -= next_integrated_blep_sample(t) * discontinuity;
+                        self.high = self.phase < pw;
+                    }
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        let discontinuity = (slope_up + slope_down) * frequency;
+                        this_sample += this_integrated_blep_sample(t) * discontinuity;
+                        next_sample += next_integrated_blep_sample(t) * discontinuity;
+                        self.high = true;
+                    }
+                    next_sample += if self.high {
+                        self.phase * slope_up
+                    } else {
+                        1.0 - (self.phase - pw) * slope_down
+                    };
+                    *o = 2.0 * this_sample - 1.0;
+                }
+                OscillatorShape::Square => {
+                    if self.high ^ (self.phase >= pw) {
+                        let t = (self.phase - pw) / frequency;
+                        this_sample += this_blep_sample(t);
+                        next_sample += next_blep_sample(t);
+                        self.high = self.phase >= pw;
+                    }
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        this_sample -= this_blep_sample(t);
+                        next_sample -= next_blep_sample(t);
+                        self.high = false;
+                    }
+                    next_sample += if self.phase < pw { 0.0 } else { 1.0 };
+                    *o = 2.0 * this_sample - 1.0;
+                }
+                OscillatorShape::Saw => {
+                    if self.phase >= 1.0 {
+                        self.phase -= 1.0;
+                        let t = self.phase / frequency;
+                        this_sample -= this_blep_sample(t);
+                        next_sample -= next_blep_sample(t);
+                    }
+                    next_sample += self.phase;
+                    *o = 2.0 * this_sample - 1.0;
+                }
+            }
+        }
+        self.next_sample = next_sample;
+        self.frequency = fm.value();
+        self.pw = pwm.value();
+    }
+}

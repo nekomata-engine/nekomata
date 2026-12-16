@@ -332,8 +332,6 @@ impl SyntheticSnareDrum {
         self.drum_amplitude = flush_denormal(self.drum_amplitude);
         self.snare_amplitude = flush_denormal(self.snare_amplitude);
         self.fm = flush_denormal(self.fm);
-        self.drum_lp.flush_denormals();
-        self.snare_hp.flush_denormals();
     }
 }
 

@@ -1,10 +1,11 @@
 //! stmlib's filters the models use: the state-variable filters, a
-//! one-pole, a DC blocker, and the tangent approximations that tune them.
+//! one-pole, a DC blocker, a limiter, and the tangent approximations that
+//! tune them.
 //! Each filters one sample at a time; a model loops over its block.
 //!
 //! The filters keep the C++ operation order so the port matches Plaits'
-//! recordings. [`Svf`] and [`NaiveSvf`] flush their state to zero once it
-//! is too small to hear; a model calls [`OnePole::flush_denormals`] and
+//! recordings. [`Svf`], [`NaiveSvf`] and [`OnePole`] flush their state to zero
+//! once it is too small to hear; a model calls
 //! [`DcBlocker::flush_denormals`] once per block, so a decaying state never
 //! sinks into the slow subnormal range.
 //!
@@ -225,7 +226,7 @@ impl OnePole {
     #[inline]
     pub(super) fn low_pass(&mut self, input: f32) -> f32 {
         let lp = (self.g * input + self.state) * self.gi;
-        self.state = self.g * (input - lp) + lp;
+        self.state = flush_denormal(self.g * (input - lp) + lp);
         lp
     }
 
@@ -233,10 +234,6 @@ impl OnePole {
     #[inline]
     pub(super) fn high_pass(&mut self, input: f32) -> f32 {
         input - self.low_pass(input)
-    }
-
-    pub(super) fn flush_denormals(&mut self) {
-        self.state = flush_denormal(self.state);
     }
 }
 
@@ -268,5 +265,34 @@ impl DcBlocker {
     pub(super) fn flush_denormals(&mut self) {
         self.x = flush_denormal(self.x);
         self.y = flush_denormal(self.y);
+    }
+}
+
+/// A peak limiter with a slow release. stmlib's `Limiter`; Plaits runs it
+/// on the outputs of models with a negative gain.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limiter {
+    peak: f32,
+}
+
+impl Limiter {
+    pub(super) fn new() -> Self {
+        Self { peak: 0.5 }
+    }
+
+    /// Scales `in_out` by `pre_gain` and limits it in place.
+    pub(super) fn process(&mut self, pre_gain: f32, in_out: &mut [f32]) {
+        for s in in_out.iter_mut() {
+            let x = *s * pre_gain;
+            let error = x.abs() - self.peak;
+            self.peak += (if error > 0.0 { 0.05 } else { 0.00002 }) * error;
+            let gain = if self.peak <= 1.0 {
+                1.0
+            } else {
+                1.0 / self.peak
+            };
+            *s = x * gain * 0.8;
+        }
+        self.peak = flush_denormal(self.peak);
     }
 }

@@ -189,9 +189,10 @@ impl PatchOpts {
     /// `volume` are the instrument's, and so is `slide_ms` beside a `parts`
     /// list, which holds one or two part tables; without one the table
     /// itself is the only part, and its `slide_ms` is that part's. Missing
-    /// keys stay `None`; a value of the wrong type, a `freq` that is not finite, a `model` or `filter`
-    /// that names no model or filter type, more than two parts, or a part
-    /// still naming a waveform (`wave`, `param`) is an error.
+    /// keys stay `None`; a value of the wrong type, a `freq` that is not
+    /// finite, a `model`, `filter` or `shape` that names no model, filter
+    /// type or shape, more than two parts, or a part still naming a
+    /// waveform (`wave`, `param`) is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
         let mut slide_ms = None;
@@ -284,6 +285,14 @@ impl PartOpts {
                 "unknown synth model {m}: use a model constant such as synth.VA"
             )));
         }
+        let shape = opts.get::<Option<i32>>("shape")?;
+        if let Some(s) = shape
+            && ModShape::from_lua_value(s).is_none()
+        {
+            return Err(mlua::Error::runtime(format!(
+                "unknown shape {s}: use synth.AHD, synth.ADSR or synth.DRUM"
+            )));
+        }
         let dx7 = opts
             .get::<Option<String>>("dx7")?
             .map(|s| read_dx7(&s))
@@ -313,7 +322,7 @@ impl PartOpts {
             harmonics: opts.get::<Option<f32>>("harmonics")?,
             timbre: opts.get::<Option<f32>>("timbre")?,
             morph: opts.get::<Option<f32>>("morph")?,
-            shape: opts.get::<Option<i32>>("shape")?,
+            shape,
             attack_ms: opts.get::<Option<f32>>("attack")?,
             hold_ms: opts.get::<Option<f32>>("hold")?,
             decay_ms: opts.get::<Option<f32>>("decay")?,
@@ -2358,6 +2367,14 @@ mod tests {
         let tbl: mlua::Table = lua.load("return { model = 99 }").eval().unwrap();
         let err = PatchOpts::from_lua_table(&tbl).unwrap_err().to_string();
         assert!(err.contains("unknown synth model 99"), "{err}");
+    }
+
+    #[test]
+    fn patch_opts_rejects_an_unknown_shape_as_a_mods_entry_does() {
+        let err = read("return { shape = 7 }").unwrap_err();
+        assert!(err.contains("unknown shape 7"), "{err}");
+        let err = read("return { mods = { { shape = 7 } } }").unwrap_err();
+        assert!(err.contains("unknown shape 7"), "{err}");
     }
 
     #[test]

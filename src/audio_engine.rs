@@ -32,7 +32,8 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::modulator::{
-    EnvSpec, Envelope, MOD_SLOTS, ModDest, ModShape, ModSlots, ModSpec, Modulators,
+    DEFAULT_LFO_HZ, DEFAULT_TEMPO_BPM, EnvSpec, Envelope, LfoRate, LfoShape, MOD_SLOTS, ModDest,
+    ModShape, ModSlots, ModSpec, Modulators, lfo_sync_beats,
 };
 use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
@@ -224,6 +225,7 @@ impl PatchOpts {
                 .max(0.0),
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
+            tempo_bpm: DEFAULT_TEMPO_BPM,
             parts,
             bus,
         }
@@ -406,10 +408,17 @@ const FLAT_ENVELOPE_KEYS: [&str; 7] = [
     "shape", "attack", "hold", "decay", "sustain", "release", "slide",
 ];
 
+/// The keys that time a `mods` entry's envelope, and those that time its
+/// LFO.
+const MOD_ENVELOPE_KEYS: [&str; 6] = ["shape", "attack", "hold", "decay", "sustain", "release"];
+const MOD_LFO_KEYS: [&str; 2] = ["rate", "sync"];
+
 /// Reads an options table's `mods` list: up to [`MOD_SLOTS`] tables, each
-/// `{ shape, dest, amount, attack, hold, decay, sustain, release }`. A
-/// missing field takes its default: an AHD shape aimed at the level,
-/// amount 1, and [`EnvSpec::default_ahd`]'s times. `None` without the key.
+/// an envelope `{ shape, dest, amount, attack, hold, decay, sustain,
+/// release }` or, with an `lfo` shape, an LFO `{ lfo, rate | sync, dest,
+/// amount }`. A missing field takes its default: an AHD shape aimed at the
+/// level, amount 1, and [`EnvSpec::default_ahd`]'s times, or an LFO of
+/// [`DEFAULT_LFO_HZ`]. `None` without the key.
 fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
     let err = |msg: String| Err(mlua::Error::runtime(msg));
     let list = match opts.get::<mlua::Value>("mods")? {
@@ -439,13 +448,6 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
     for (i, m) in list.sequence_values::<mlua::Table>().enumerate() {
         let m = m?;
         let n = i + 1;
-        let shape = match m.get::<Option<i32>>("shape")? {
-            None => ModShape::Ahd,
-            Some(v) => match ModShape::from_lua_value(v) {
-                Some(s) => s,
-                None => return err(format!("modulator {n}: unknown shape {v}")),
-            },
-        };
         let dest = match m.get::<Option<i32>>("dest")? {
             None => ModDest::Level,
             Some(v) => match ModDest::from_lua_value(v) {
@@ -455,6 +457,54 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
                         "modulator {n}: unknown dest {v}: use synth.LEVEL, synth.PITCH, ..."
                     ));
                 }
+            },
+        };
+        let amount = m.get::<Option<f32>>("amount")?.unwrap_or(1.0);
+        if let Some(v) = m.get::<Option<i32>>("lfo")? {
+            let Some(shape) = LfoShape::from_lua_value(v) else {
+                return err(format!(
+                    "modulator {n}: unknown lfo {v}: use synth.LFO_SINE, synth.LFO_SQUARE, ..."
+                ));
+            };
+            for key in MOD_ENVELOPE_KEYS {
+                if !m.get::<mlua::Value>(key)?.is_nil() {
+                    return err(format!(
+                        "modulator {n}: `{key}` times an envelope, not an LFO"
+                    ));
+                }
+            }
+            let rate = match (m.get::<Option<f32>>("rate")?, m.get::<Option<i32>>("sync")?) {
+                (Some(_), Some(_)) => {
+                    return err(format!(
+                        "modulator {n}: an LFO takes `rate` or `sync`, not both"
+                    ));
+                }
+                (Some(hz), None) => LfoRate::Hz(hz),
+                (None, Some(v)) => match lfo_sync_beats(v) {
+                    Some(beats) => LfoRate::Beats(beats),
+                    None => {
+                        return err(format!(
+                            "modulator {n}: unknown sync {v}: use synth.SYNC_1_4, synth.SYNC_1_8, ..."
+                        ));
+                    }
+                },
+                (None, None) => LfoRate::Hz(DEFAULT_LFO_HZ),
+            };
+            slots.push(ModSpec::lfo(shape, rate, dest, amount));
+            continue;
+        }
+        for key in MOD_LFO_KEYS {
+            if !m.get::<mlua::Value>(key)?.is_nil() {
+                return err(format!(
+                    "modulator {n}: `{key}` times an LFO: set `lfo` to an LFO shape"
+                ));
+            }
+        }
+        let shape = match m.get::<Option<i32>>("shape")? {
+            None => ModShape::Ahd,
+            Some(v) => match ModShape::from_lua_value(v) {
+                Some(s) => s,
+                None => return err(format!("modulator {n}: unknown shape {v}")),
             },
         };
         let d = EnvSpec::default_ahd();
@@ -468,7 +518,6 @@ fn read_mods(opts: &mlua::Table) -> mlua::Result<Option<ModSlots>> {
             sustain: ms("sustain", d.sustain)?,
             release_ms: ms("release", d.release_ms)?,
         };
-        let amount = m.get::<Option<f32>>("amount")?.unwrap_or(1.0);
         slots.push(ModSpec::envelope(shape, env, dest, amount));
     }
     Ok(Some(slots))
@@ -556,6 +605,9 @@ pub struct Patch {
     pub glide_from_semitones: f32,
     /// Glide window in ms.
     pub glide_ms: f32,
+    /// The tempo synced LFOs keep: the pattern's, or
+    /// [`DEFAULT_TEMPO_BPM`] for a sound effect.
+    pub tempo_bpm: f32,
     /// The parts, in order; `None` slots are unused.
     pub parts: [Option<Part>; MAX_PARTS],
     /// Which master volume bus this voice rides (Sfx / Music slider).
@@ -743,8 +795,9 @@ impl PartVoice {
         }
     }
 
-    /// A part about to play `p`. Owns the ms→samples delay conversion.
-    fn from_part(p: &Part) -> Self {
+    /// A part about to play `p`, its synced LFOs at `tempo_bpm`. Owns the
+    /// ms→samples delay conversion.
+    fn from_part(p: &Part, tempo_bpm: f32) -> Self {
         Self {
             active: true,
             delay_left: (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32,
@@ -752,7 +805,7 @@ impl PartVoice {
             model: p.model,
             model_pending: p.model.is_some(),
             tone: PartTone::start(p.tone),
-            mods: Modulators::new(&p.mods),
+            mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
             pin_hz: p.pin_hz,
             ends_on_silence: p.model.is_some_and(|m| m.shapes_own_decay())
@@ -897,9 +950,11 @@ impl Voice {
             bus: p.bus,
             gate: true,
             seq,
-            parts: p
-                .parts
-                .map(|part| part.map_or(PartVoice::silent(), |p| PartVoice::from_part(&p))),
+            parts: p.parts.map(|part| {
+                part.map_or(PartVoice::silent(), |part| {
+                    PartVoice::from_part(&part, p.tempo_bpm)
+                })
+            }),
         }
     }
 
@@ -1416,6 +1471,7 @@ fn action_event(action: Action) -> Event {
             // Tag the voice with its pattern so a stop or the pattern's end
             // releases it; resolve() leaves owner at 0.
             patch.owner = note.owner;
+            patch.tempo_bpm = note.tempo_bpm;
             if let Some(glide) = note.glide {
                 patch.glide_from_semitones = glide.from_semitones;
                 patch.glide_ms = glide.ms;
@@ -1643,6 +1699,7 @@ mod tests {
             slide_ms: part.slide_ms,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
+            tempo_bpm: DEFAULT_TEMPO_BPM,
             parts: [Some(part), None],
             bus: Bus::Sfx,
         }
@@ -2015,6 +2072,88 @@ mod tests {
             ..EnvSpec::default_ahd()
         };
         assert_eq!(b.mods, level(ModShape::Ahd, env), "flat fields, own part");
+    }
+
+    #[test]
+    fn a_mods_entry_with_an_lfo_shape_reads_as_an_lfo_in_hz_or_synced() {
+        let p = read(
+            "return { mods = {
+               { lfo = synth.LFO_SINE, rate = 5, dest = synth.PITCH, amount = 0.5 },
+               { lfo = synth.LFO_SQUARE, sync = synth.SYNC_1_8, dest = synth.CUTOFF },
+               { lfo = synth.LFO_TRIANGLE },
+             } }",
+        )
+        .unwrap()
+        .resolve(1, Bus::Sfx);
+        assert_eq!(p.tempo_bpm, 120.0, "a sound effect's default tempo");
+        let mut want = ModSlots::default();
+        want.push(ModSpec::lfo(
+            LfoShape::Sine,
+            LfoRate::Hz(5.0),
+            ModDest::Pitch,
+            0.5,
+        ));
+        want.push(ModSpec::lfo(
+            LfoShape::Square,
+            LfoRate::Beats(0.5),
+            ModDest::Cutoff,
+            1.0,
+        ));
+        // Missing fields: 1 Hz, at the level, amount 1.
+        want.push(ModSpec::lfo(
+            LfoShape::Triangle,
+            LfoRate::Hz(1.0),
+            ModDest::Level,
+            1.0,
+        ));
+        assert_eq!(p.parts[0].unwrap().mods, want);
+    }
+
+    #[test]
+    fn an_lfo_entry_that_cannot_be_played_is_an_error_naming_the_problem() {
+        for (table, says) in [
+            (
+                "return { mods = { { lfo = 9 } } }",
+                "modulator 1: unknown lfo 9",
+            ),
+            (
+                "return { mods = { { lfo = synth.LFO_SINE, sync = 99 } } }",
+                "modulator 1: unknown sync 99",
+            ),
+            (
+                "return { mods = { { lfo = synth.LFO_SINE, rate = 2, sync = synth.SYNC_1_4 } } }",
+                "modulator 1: an LFO takes `rate` or `sync`, not both",
+            ),
+            (
+                "return { mods = { {}, { lfo = synth.LFO_SINE, attack = 3 } } }",
+                "modulator 2: `attack` times an envelope, not an LFO",
+            ),
+            (
+                "return { mods = { { rate = 3 } } }",
+                "modulator 1: `rate` times an LFO: set `lfo` to an LFO shape",
+            ),
+        ] {
+            let err = read(table).unwrap_err();
+            assert!(err.contains(says), "{table}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_synced_lfo_played_as_a_sound_effect_keeps_the_default_tempo() {
+        // 120 bpm: a one-beat square is up for 250 ms, down for 250 ms.
+        let e = fresh();
+        e.post(Event::NoteOn(instrument(
+            1,
+            "return { freq = 220, wave = 0, mods = {
+               { shape = 1, attack = 0, decay = 0, sustain = 1, release = 5 },
+               { lfo = 4, sync = 4, dest = 1, amount = 12 } } }",
+        )));
+        let mono = render_ms(&e, 1000);
+        let ms = |a: usize, b: usize| &mono[frames(a)..frames(b)];
+        for cycle in [0, 500] {
+            assert_near(pitch_hz(ms(cycle + 10, cycle + 240)), 440.0, "up");
+            assert_near(pitch_hz(ms(cycle + 260, cycle + 490)), 110.0, "down");
+        }
     }
 
     #[test]
@@ -4036,6 +4175,79 @@ mod tests {
             );
             assert_near(pitch_hz(&mono[frames(110)..]), 220.0, "once it drops");
         }
+    }
+
+    #[test]
+    fn an_lfo_aimed_at_the_pitch_repeats_its_contour_at_its_rate_in_hz() {
+        // A 2 Hz square swings the note an octave up for 250 ms, then an
+        // octave down for 250 ms, and again.
+        let e = fresh();
+        let wobble = ModSpec::lfo(LfoShape::Square, LfoRate::Hz(2.0), ModDest::Pitch, 12.0);
+        e.post(Event::NoteOn(with_mods(sine(1, 220.0, 0.0), &[wobble])));
+        let mono = render_ms(&e, 1000);
+        let ms = |a: usize, b: usize| &mono[frames(a)..frames(b)];
+        for cycle in [0, 500] {
+            assert_near(pitch_hz(ms(cycle + 10, cycle + 240)), 440.0, "up");
+            assert_near(pitch_hz(ms(cycle + 260, cycle + 490)), 110.0, "down");
+        }
+    }
+
+    /// A held sine at 220 Hz whose pitch a square LFO, synced to `beats`,
+    /// swings an octave either way.
+    fn synced_wobble(beats: f32) -> PatchOpts {
+        let mut mods = level(ModShape::Adsr, held(0.0));
+        mods.push(ModSpec::lfo(
+            LfoShape::Square,
+            LfoRate::Beats(beats),
+            ModDest::Pitch,
+            12.0,
+        ));
+        PartOpts {
+            wave: Some(0),
+            mods: Some(mods),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    #[test]
+    fn a_synced_lfo_in_a_pattern_completes_its_cycle_in_its_steps_at_the_pattern_tempo() {
+        use crate::pattern::{Step, StepParams};
+        // 150 bpm, 4 steps a beat: a step is 100 ms. A one-beat LFO cycles
+        // in 4 steps: up for steps 0-1, down for 2-3, up again for 4-5.
+        let mut steps = vec![Step::Pitch(220.0, StepParams::default())];
+        steps.extend(
+            [Step::Tie {
+                slide: false,
+                volume: None,
+            }; 7],
+        );
+        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
+        let patches = std::collections::BTreeMap::from([("lead".to_string(), synced_wobble(1.0))]);
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            150.0,
+            4.0,
+            &patches,
+            false,
+            Bus::Music,
+        )
+        .unwrap();
+        let e = fresh();
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+        let mono = render_ms(&e, 800);
+        let step = |a: usize, b: usize| &mono[frames(a * 100 + 10)..frames(b * 100 - 10)];
+        assert_near(pitch_hz(step(0, 2)), 440.0, "steps 0-1");
+        assert_near(pitch_hz(step(2, 4)), 110.0, "steps 2-3");
+        assert_near(pitch_hz(step(4, 6)), 440.0, "steps 4-5");
+        assert_near(pitch_hz(step(6, 8)), 110.0, "steps 6-7");
+        // The test leaks the pattern: the registry is what frees it.
     }
 
     #[test]

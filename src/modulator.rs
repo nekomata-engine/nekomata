@@ -311,16 +311,17 @@ mod tests {
 
     #[test]
     fn ahd_rises_holds_then_decays_to_zero_ignoring_gate() {
-        // 10ms attack, 10ms hold, 10ms decay @ 44100 = 441 samples each.
+        // 10ms attack, 10ms hold, 10ms decay.
+        let stage = ms_to_samples(10.0);
         let mut env = Envelope::new(ModShape::Ahd, 10.0, 10.0, 10.0, 0.0, 0.0);
         // Attack: first sample near 0, climbing.
         let first = env.tick(true);
         assert!(first < 0.1);
         // Reach the hold plateau (gate held, but AHD ignores it anyway).
-        let peak = run(&mut env, true, 441);
+        let peak = run(&mut env, true, stage);
         assert!((peak - 1.0).abs() < 0.02);
         // Through hold + decay it returns to zero and reports done.
-        run(&mut env, true, 441 + 441 + 2);
+        run(&mut env, true, stage + stage + 2);
         assert!(env.is_done());
         assert_eq!(env.tick(true), 0.0);
     }
@@ -331,9 +332,9 @@ mod tests {
         // ADSR default (1.0) must not pin them at full amplitude and then
         // hard-cut to silence (an audible click). Decay must reach ~0.
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 0.0, 20.0, 1.0, 0.0);
-        run(&mut env, true, 44); // through the 1ms attack
+        run(&mut env, true, ms_to_samples(1.0)); // through the 1ms attack
         let near_start = env.tick(true);
-        let near_end = run(&mut env, true, 1000); // past the 20ms (~882-sample) decay
+        let near_end = run(&mut env, true, ms_to_samples(23.0)); // past the 20ms decay
         assert!(near_end < near_start, "decay must descend, not hold flat");
         assert!(near_end < 0.05, "decay must reach ~0, was {near_end}");
         assert!(env.is_done());
@@ -343,7 +344,7 @@ mod tests {
     fn ahd_self_terminates_even_while_gated() {
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 1.0, 1.0, 0.0, 0.0);
         // Hold the gate the whole time; AHD must still finish on its own.
-        run(&mut env, true, 44_100);
+        run(&mut env, true, SAMPLE_RATE);
         assert!(env.is_done());
     }
 
@@ -352,14 +353,14 @@ mod tests {
         // 5ms A, (no hold), 5ms D to 0.5 sustain, 5ms R.
         let mut env = Envelope::new(ModShape::Adsr, 5.0, 0.0, 5.0, 0.5, 5.0);
         // After attack+decay, gated -> parks at sustain indefinitely.
-        let s = run(&mut env, true, 221 + 221 + 10);
+        let s = run(&mut env, true, 2 * ms_to_samples(5.0) + 10);
         assert!((s - 0.5).abs() < 0.02);
         // Still gated far later -> still sustaining, not done.
-        let s2 = run(&mut env, true, 44_100);
+        let s2 = run(&mut env, true, SAMPLE_RATE);
         assert!((s2 - 0.5).abs() < 0.02);
         assert!(!env.is_done());
         // Drop the gate -> release from sustain to zero.
-        run(&mut env, false, 221 + 2);
+        run(&mut env, false, ms_to_samples(5.0) + 2);
         assert!(env.is_done());
     }
 
@@ -368,13 +369,13 @@ mod tests {
         // Long attack; drop the gate partway up so we release from a
         // partial level, not from 1.0.
         let mut env = Envelope::new(ModShape::Adsr, 100.0, 0.0, 10.0, 0.8, 10.0);
-        let mid = run(&mut env, true, 2205); // ~50ms into a 100ms attack
+        let mid = run(&mut env, true, ms_to_samples(50.0)); // ~50ms into a 100ms attack
         assert!(mid > 0.3 && mid < 0.7, "mid level was {mid}");
         // One ungated tick enters release; the gain should not jump up.
         let after = env.tick(false);
         assert!(after <= mid + 0.01, "release jumped: {mid} -> {after}");
         // And it winds down to done.
-        run(&mut env, false, 441 + 2);
+        run(&mut env, false, ms_to_samples(10.0) + 2);
         assert!(env.is_done());
     }
 
@@ -383,10 +384,10 @@ mod tests {
         // DRUM uses a squared decay: at the midpoint of decay it should be
         // below the 0.5 a linear decay would give (faster initial fall).
         let mut env = Envelope::new(ModShape::Drum, 0.0, 0.0, 100.0, 0.0, 0.0);
-        let half = run(&mut env, true, 2205); // ~50ms into 100ms decay
+        let half = run(&mut env, true, ms_to_samples(50.0)); // ~50ms into 100ms decay
         assert!(half < 0.45, "drum midpoint {half} not below linear 0.5");
         assert!(half > 0.0);
-        run(&mut env, true, 2300);
+        run(&mut env, true, ms_to_samples(55.0));
         assert!(env.is_done());
     }
 
@@ -403,14 +404,14 @@ mod tests {
 
     #[test]
     fn ramp_hold_rises_then_holds_full_ignoring_gate() {
-        // 10ms ramp @ 44100 = 441 samples, then hold at 1.0 forever.
+        // 10ms ramp, then hold at 1.0 forever.
         let mut env = Envelope::ramp_hold(10.0);
         let first = env.tick(true);
         assert!(first < 0.1, "starts near 0");
-        let mid = run(&mut env, true, 220); // ~halfway up the ramp
+        let mid = run(&mut env, true, ms_to_samples(5.0)); // ~halfway up the ramp
         assert!(mid > 0.4 && mid < 0.6, "ramps linearly: {mid}");
         // Held gated (as the mixer ticks it), it stays at full indefinitely.
-        let held = run(&mut env, true, 44_100);
+        let held = run(&mut env, true, SAMPLE_RATE);
         assert!((held - 1.0).abs() < 1e-3, "holds at full: {held}");
         assert!(!env.is_done());
     }

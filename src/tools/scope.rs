@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-/// Samples the ring keeps (mono), about 46 ms at 44.1 kHz.
+/// Samples the ring keeps (mono), about 43 ms at 48 kHz.
 const LEN: usize = 2048;
 
 /// A ring of the latest mono output samples. One writer (the audio

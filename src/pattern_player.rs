@@ -223,7 +223,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// Samples in one step at 60 bpm, one step a beat.
-    const STEP: u64 = 44_100;
+    const STEP: u64 = crate::synth::SAMPLE_RATE as u64;
 
     fn default_patch() -> PatchOpts {
         PatchOpts {

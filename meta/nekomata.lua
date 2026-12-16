@@ -480,6 +480,30 @@ function sfx.is_playing(name) end
 ---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
 ---  the second one from a triangle through notched saws, fading it out
 ---  toward `1`
+---- VA_VCF: virtual analog through a resonant low-pass filter. `timbre`
+---  opens the filter; `harmonics` adds resonance away from `0.5`, with a
+---  steeper slope below it; `morph` goes from saw (`0`) to square
+---  (`0.5`), then to a thin pulse and back, a sub-octave mixing in near
+---  either end. Aux is the filter's high-pass
+---- PHASE_DISTORTION: a sine whose phase is bent by a second oscillator,
+---  in the manner of Casio's CZ synths. `harmonics` tunes the bending
+---  oscillator, `timbre` sets how far it bends (from a pure sine to a
+---  bright, resonant sweep), `morph` skews its shape. Aux lets the bending
+---  oscillator run free for a metallic, FM-like tone
+---- WAVE_TERRAIN: a point circling over a landscape, its height read as
+---  the sound. `harmonics` picks the landscape (five smooth ones, then
+---  three built from wavetables), `timbre` the circle's size (from a soft
+---  tone to a rich one), `morph` slides the circle sideways. Aux is a
+---  brighter, folded reading
+---- STRING_MACHINE: a 1970s string ensemble, a chord of organ-style voices
+---  through a filter and a chorus. `harmonics` picks the chord, `morph`
+---  the stops (saws, string-like, to squares, organ-like), `timbre` the
+---  brightness, with the chorus deepening away from `0.5`. Main and aux
+---  are the chorus's two channels
+---- CHIPTUNE: a chord of hard-synced squares, the sound of a game
+---  console's sound chip. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the squares' sync, from thin pulses through plain
+---  squares to buzzy. Aux is a stepped-triangle bass an octave down
 ---@class Nekomata.Synth
 ---@field SINE     integer  0
 ---@field SAW      integer  1
@@ -495,6 +519,11 @@ function sfx.is_playing(name) end
 ---@field TIMBRE    integer  3
 ---@field MORPH     integer  4
 ---@field VA       integer  0
+---@field VA_VCF   integer  16
+---@field PHASE_DISTORTION integer  17
+---@field WAVE_TERRAIN integer  19
+---@field STRING_MACHINE integer  20
+---@field CHIPTUNE integer  21
 synth = {}
 
 synth.SINE = 0
@@ -511,6 +540,11 @@ synth.HARMONICS = 2
 synth.TIMBRE = 3
 synth.MORPH = 4
 synth.VA = 0
+synth.VA_VCF = 16
+synth.PHASE_DISTORTION = 17
+synth.WAVE_TERRAIN = 19
+synth.STRING_MACHINE = 20
+synth.CHIPTUNE = 21
 
 ---One part of an instrument: a waveform or model, its envelope and slide,
 ---and where it sits against the note. See `synth.sfx` for the sound fields.

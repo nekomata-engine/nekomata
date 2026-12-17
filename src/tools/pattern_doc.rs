@@ -1371,6 +1371,52 @@ pub(crate) fn interpolate(pattern: &Pattern, selection: Selection) -> Vec<Comman
         .collect()
 }
 
+/// The commands that interpolate step command values over `selection`
+/// (`Ctrl+I` on a command part), as one gesture: in each track whose
+/// steps at the selection's first and last rows carry commands of one
+/// type, the steps between get that type with values on a straight line
+/// between the two ends', rounded. Steps whose kind doesn't allow the type
+/// are skipped. Tracks with no command, different types or no step at
+/// either end are left alone; empty when every track is.
+pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> Vec<Command> {
+    let (first, last) = (selection.first_row, selection.last_row);
+    let mut sets = Vec::new();
+    for (t, track) in pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+    {
+        let end = |row: usize| track.steps.get(row).and_then(Step::cmd);
+        let (Some(a), Some(b)) = (end(first), end(last)) else {
+            continue;
+        };
+        if a.kind != b.kind || first == last {
+            continue;
+        }
+        for row in first + 1..last {
+            let at = (row - first) as f32 / (last - first) as f32;
+            let value = (a.value as f32 + (b.value as f32 - a.value as f32) * at).round() as u8;
+            let cmd = Some(StepCommand {
+                kind: a.kind,
+                value,
+            });
+            let step = track.steps[row];
+            if cmd != step.cmd() && step.with_cmd(cmd).is_some() {
+                sets.push(Command::SetCmd { track: t, row, cmd });
+            }
+        }
+    }
+    if sets.is_empty() {
+        return sets;
+    }
+    std::iter::once(Command::Begin)
+        .chain(sets)
+        .chain(std::iter::once(Command::End))
+        .collect()
+}
+
 /// The (track, row) of every step inside `selection` a step volume change
 /// moves, track by track: the notes, and the ties with a step volume. A
 /// tie without one is left to follow the note it holds, unless the
@@ -3076,6 +3122,100 @@ return {{
         };
         assert!(v == 0.52 || v == 0.53, "{v}");
         assert_eq!(save(apply(doc, Command::Undo).pattern()), TOKENS_FILE);
+    }
+
+    /// The drums' step commands (as text, rows 0-5) after setting `ends`
+    /// (row, command) and interpolating commands over `selection`, and
+    /// whether that changed anything.
+    fn swept(ends: &[(usize, &str)], selection: Selection) -> (Vec<Option<String>>, bool) {
+        let sets: Vec<Command> = ends
+            .iter()
+            .map(|&(row, text)| set_cmd(0, row, Some(text)))
+            .collect();
+        let mut doc = Document::new(load(&edit(TOKENS_FILE, &sets)).unwrap());
+        let commands = interpolate_commands(doc.pattern(), selection);
+        let changed = !commands.is_empty();
+        for c in commands {
+            doc = apply(doc, c);
+        }
+        let cmds = doc.pattern().tracks[0]
+            .steps
+            .iter()
+            .map(|s| s.cmd().map(|c| c.to_string()))
+            .collect();
+        (cmds, changed)
+    }
+
+    #[test]
+    fn interpolating_commands_sweeps_the_values_between_two_ends_of_one_type() {
+        // drums: note, rest, note, tie, note, rest. CUT goes on any step.
+        let (cmds, _) = swept(
+            &[(0, "CUT00"), (4, "CUT40")],
+            Selection::between((0, 0), (0, 4)),
+        );
+        let want = ["CUT00", "CUT10", "CUT20", "CUT30", "CUT40"].map(|c| Some(c.to_string()));
+        assert_eq!(cmds[..5], want);
+        assert_eq!(cmds[5], None);
+    }
+
+    #[test]
+    fn interpolated_command_values_round_to_the_nearest_and_can_fall() {
+        let (cmds, _) = swept(
+            &[(1, "AUXFF"), (4, "AUX00")],
+            Selection::between((0, 1), (0, 4)),
+        );
+        let want = ["AUXFF", "AUXAA", "AUX55", "AUX00"].map(|c| Some(c.to_string()));
+        assert_eq!(cmds[1..5], want);
+    }
+
+    #[test]
+    fn interpolating_commands_skips_steps_that_dont_allow_the_type() {
+        // PSL only goes on a note: the rest (row 1) and the tie (row 3)
+        // are skipped, and the note between gets its place on the line.
+        let (cmds, _) = swept(
+            &[(0, "PSL00"), (4, "PSL40")],
+            Selection::between((0, 0), (0, 4)),
+        );
+        let want = [Some("PSL00"), None, Some("PSL20"), None, Some("PSL40")]
+            .map(|c| c.map(str::to_string));
+        assert_eq!(cmds[..5], want);
+    }
+
+    #[test]
+    fn interpolating_commands_overwrites_a_command_between_the_ends() {
+        let (cmds, _) = swept(
+            &[(0, "CUT00"), (2, "KIL03"), (4, "CUT40")],
+            Selection::between((0, 0), (0, 4)),
+        );
+        assert_eq!(cmds[2].as_deref(), Some("CUT20"));
+    }
+
+    #[test]
+    fn interpolating_commands_needs_one_type_at_both_ends() {
+        let all = Selection::between((0, 0), (0, 4));
+        let (_, changed) = swept(&[(0, "CUT00"), (4, "RES40")], all);
+        assert!(!changed, "different types");
+        let (_, changed) = swept(&[(0, "CUT00")], all);
+        assert!(!changed, "no command at the last row");
+        let (_, changed) = swept(&[(4, "CUT40")], all);
+        assert!(!changed, "no command at the first row");
+        // The bass track ends at row 3: rows 0-5 have no last step there.
+        let text = edit(TOKENS_FILE, &[set_cmd(1, 0, Some("CUT00"))]);
+        let pattern = load(&text).unwrap();
+        assert!(interpolate_commands(&pattern, Selection::between((1, 0), (1, 5))).is_empty());
+    }
+
+    #[test]
+    fn interpolating_commands_is_one_undo() {
+        let ends = edit(
+            TOKENS_FILE,
+            &[set_cmd(0, 0, Some("CUT00")), set_cmd(0, 4, Some("CUT40"))],
+        );
+        let mut doc = Document::new(load(&ends).unwrap());
+        for c in interpolate_commands(doc.pattern(), Selection::between((0, 0), (0, 4))) {
+            doc = apply(doc, c);
+        }
+        assert_eq!(save(apply(doc, Command::Undo).pattern()), ends);
     }
 
     /// The saved text after changing the step volumes of `selection` with

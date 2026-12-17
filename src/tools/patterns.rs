@@ -134,8 +134,9 @@ enum Key {
     /// `Ctrl+V`: pastes the copied steps at the selection's top-left
     /// corner, or the cursor.
     Paste,
-    /// `Ctrl+I`: interpolates the step volumes of the selected notes and
-    /// ties.
+    /// `Ctrl+I`: on a command part, interpolates the command values
+    /// between the selection's ends; else the step volumes of the
+    /// selected notes and ties.
     Interpolate,
     /// `Ctrl+A`: selects the cursor's track, then every track.
     SelectAll,
@@ -1243,17 +1244,26 @@ impl State {
         }
     }
 
-    /// Interpolates the selected notes' and ties' step volumes, one undo.
+    /// Interpolates over the selection, one undo: the command values on a
+    /// command part ([`pattern_doc::interpolate_commands`]), else the
+    /// selected notes' and ties' step volumes.
     fn interpolate(&mut self) {
         let Some(pattern) = self.pattern() else {
             return;
         };
         let commands = match self.selection() {
+            Some(selection) if self.part.is_command() => {
+                pattern_doc::interpolate_commands(pattern, selection)
+            }
             Some(selection) => pattern_doc::interpolate(pattern, selection),
             None => Vec::new(),
         };
         if commands.is_empty() {
-            self.toast = Some("select a note and a later note or tie to interpolate".into());
+            self.toast = Some(if self.part.is_command() {
+                "select from a command to a later one of the same type to interpolate".into()
+            } else {
+                "select a note and a later note or tie to interpolate".into()
+            });
         }
         for command in commands {
             self.run(command);
@@ -2503,7 +2513,7 @@ const KEY_REFERENCE: [&str; 11] = [
     "ctrl+a: select all",
     "ctrl+c/v: copy/paste",
     "ctrl+e: track end",
-    "ctrl+i: ramp volume",
+    "ctrl+i: ramp vol/cmd",
     "ctrl+space: loop sel",
     "ctrl+n/r: new/rename",
     "ctrl+shift+z: redo",
@@ -4979,6 +4989,58 @@ mod tests {
         state.press(Key::Undo);
         assert_eq!(volume(&state, 1), None);
         assert_eq!(volume(&state, 2), Some(0.6));
+    }
+
+    /// RAMP in edit mode with `CUT00` on row 0 and `CUT30` on row 3, rows
+    /// 0-3 selected and the cursor on `part`.
+    fn cut_ends_selected(tag: &str, part: CursorPart) -> (TempDir, State) {
+        let (dir, mut state) = opened(tag, RAMP);
+        state.press(Key::ToggleEdit);
+        for (row, high) in [(0, 0), (3, 3)] {
+            state.move_cursor((0, row), false);
+            state.part = CursorPart::CommandType;
+            letters(&mut state, "CU");
+            state.part = CursorPart::CommandValue;
+            state.press(Key::Hex(high));
+            state.press(Key::Hex(0));
+        }
+        // On the tie "C" already wrote CUT: the "U" after it was refused.
+        state.toast = None;
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 3), true);
+        state.part = part;
+        (dir, state)
+    }
+
+    #[test]
+    fn ctrl_i_on_a_command_part_interpolates_the_command_values_as_one_undo() {
+        for part in [CursorPart::CommandType, CursorPart::CommandValue] {
+            let (_dir, mut state) = cut_ends_selected("interpolate-cmd", part);
+            state.press(Key::Interpolate);
+            let cmds: Vec<_> = (0..4).map(|row| cmd_at(&state, 0, row)).collect();
+            assert_eq!(
+                cmds,
+                ["CUT00", "CUT10", "CUT20", "CUT30"].map(|c| Some(c.into()))
+            );
+            assert_eq!(volume(&state, 1), None, "the volumes stay");
+            state.press(Key::Undo);
+            assert_eq!(cmd_at(&state, 0, 1), None);
+            assert_eq!(cmd_at(&state, 0, 3).as_deref(), Some("CUT30"));
+        }
+    }
+
+    #[test]
+    fn ctrl_i_on_a_command_part_without_one_type_at_both_ends_says_so() {
+        let (dir, mut state) = cut_ends_selected("interpolate-cmd-none", CursorPart::CommandValue);
+        state.move_cursor((0, 0), false);
+        state.move_cursor((0, 2), true);
+        let before = on_disk(&dir);
+        state.press(Key::Interpolate);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("select from a command to a later one of the same type to interpolate")
+        );
+        assert_eq!(on_disk(&dir), before);
     }
 
     /// RAMP with step volumes 0.2 and 0.9 on rows 0 and 1 (row 2 has

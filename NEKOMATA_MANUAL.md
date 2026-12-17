@@ -3467,6 +3467,14 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 - **Ctrl+I** interpolates the step volumes of the selected notes and ties, from
   the first note to the last note or tie, into a ramp. A note followed by ties
   fades: set the last tie's volume, select them, and press **Ctrl+I**.
+  With the cursor on a command part, **Ctrl+I** interpolates step commands
+  instead: in each track whose first and last selected rows hold commands of
+  one type, the steps between get that type with values evenly spaced between
+  the two ends (`CUT00` … `CUT40` fills `CUT10`, `CUT20`, `CUT30`), so a filter
+  sweep takes one key. Steps that don't take the type (a rest or tie for `PSL`)
+  are skipped; with different types, or no command at either end, nothing
+  changes. Values are spaced as plain hex, so a signed value (`PIT`, `PBN`)
+  that crosses `7F`/`80` jumps between up and down.
 
 In either mode:
 

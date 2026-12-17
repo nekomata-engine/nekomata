@@ -660,6 +660,13 @@ pub struct Part {
     pub mods: ModSlots,
     /// The part's slide window in ms (the flat `slide_ms`, defaulting to
     /// the decay).
+    #[cfg_attr(
+        not(any(desktop, test)),
+        expect(
+            dead_code,
+            reason = "only the desktop instrument editor and migrate read it"
+        )
+    )]
     pub slide_ms: f32,
     /// The Plaits model the part plays, and its controls.
     pub model: ModelSettings,

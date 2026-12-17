@@ -100,6 +100,10 @@ impl Animation {
     /// ms: a `loop` animation wraps back to 0 every pass (negative `t`
     /// too), a `once` animation stops at its end. `None` with no frames.
     /// `t` must be finite.
+    #[cfg_attr(
+        not(any(desktop, test)),
+        expect(dead_code, reason = "only the desktop tools window shows it")
+    )]
     pub fn pass_ms(&self, t: f64) -> Option<f64> {
         if self.frames.is_empty() {
             return None;

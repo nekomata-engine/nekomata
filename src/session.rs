@@ -4041,6 +4041,37 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// Each of the presets example's demo patterns compiles and plays, its
+    /// tracks all played by factory presets.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_examples_demo_patterns_play_factory_presets() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let demos: Vec<String> = lua
+            .load(
+                "local names = {}
+                 for i, demo in ipairs(DEMOS) do
+                   for track, instrument in pairs(demo.song.opts.instruments) do
+                     local factory = false
+                     for _, name in ipairs(PRESETS) do
+                       if require('instruments.' .. name) == instrument then factory = true end
+                     end
+                     assert(factory, demo.name .. ': ' .. track .. ' is no factory preset')
+                   end
+                   PlayDemo(i)
+                   assert(Song ~= nil, demo.name .. ' plays')
+                   names[#names + 1] = demo.name
+                 end
+                 return names",
+            )
+            .eval()
+            .unwrap();
+        assert!(demos.contains(&"ambient".to_string()), "{demos:?}");
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) and the

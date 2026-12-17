@@ -300,6 +300,25 @@ impl PatternClock {
         self.step_samples = step_samples(bpm, self.steps_per_beat);
     }
 
+    /// The exact, unrounded sample the next tick starts on.
+    pub fn next_tick_at(&self) -> f64 {
+        self.exact_start(self.next_tick)
+    }
+
+    /// Sets the tempo from sample `at` (exact, unrounded), between ticks:
+    /// what's left of the tick under way then lasts as long as the new
+    /// tempo says, and every tick after it runs at `bpm`. How a song's
+    /// `TPO` retimes every track's clock at once, each part-way through
+    /// its own step (ADR 0028). Kept fractional, so it drifts no sample.
+    pub fn retime(&mut self, bpm: f32, at: f64) {
+        let left = self.next_tick_at() - at;
+        let old = self.step_samples;
+        self.step_samples = step_samples(bpm, self.steps_per_beat);
+        self.base_sample = at + left * self.step_samples / old;
+        self.base_tick = self.next_tick;
+        self.bpm = bpm;
+    }
+
     /// Moves the clock to the start of `step`: the next sample starts it.
     /// The tempo stays.
     pub fn seek(&mut self, step: u64) {

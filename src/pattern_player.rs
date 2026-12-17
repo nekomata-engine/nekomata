@@ -209,6 +209,9 @@ pub struct PatternPlayer {
     /// a `DEL` holds back what it plays.
     current_step: usize,
     finished: bool,
+    /// A song's phrase: the song reads every track's `TPO` and sets the
+    /// tempo (ADR 0028), so the player doesn't read its own.
+    song_tempo: bool,
 }
 
 /// Where a track's steps sound: the owner its voices carry, the tempo
@@ -249,6 +252,7 @@ impl PatternPlayer {
             paused: false,
             current_step: from,
             finished: false,
+            song_tempo: false,
         };
         // `CHA` is random on every playback (ADR 0023).
         player.seed_tracks(fresh_seed(id));
@@ -265,8 +269,51 @@ impl PatternPlayer {
         }
     }
 
+    /// A player for a song's phrase, about to start its step 0. The song
+    /// sets its tempo ([`PatternPlayer::tempo_due`], [`PatternPlayer::retime`]):
+    /// its own `TPO`s don't. Allocates: build it on the main thread.
+    pub fn for_phrase(id: u64, phrase: &Pattern) -> Self {
+        Self {
+            song_tempo: true,
+            ..Self::new(id, phrase, 0)
+        }
+    }
+
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The tempo a `TPO` on the step starting on the next sample sets, the
+    /// rightmost track's, and the exact sample that step starts on. Reads
+    /// the step as [`PatternPlayer::tick`] will play it. Doesn't allocate.
+    pub fn tempo_due(&self, pattern: &Pattern) -> Option<(f32, f64)> {
+        if self.paused || self.finished {
+            return None;
+        }
+        let at = self.clock.peek().filter(|at| at.tick == 0)?;
+        let len = pattern.max_track_len();
+        if len == 0 {
+            return None;
+        }
+        let step = at.step as usize;
+        let step = if pattern.looping { step % len } else { step };
+        let bpm = self
+            .tracks
+            .iter()
+            .enumerate()
+            .take(pattern.tracks.len())
+            .rev()
+            .find_map(|(track, state)| {
+                let mut hop = state.hop;
+                step_tempo(hop.step_at(pattern, track, step).step)
+            })?;
+        Some((bpm, self.clock.next_tick_at()))
+    }
+
+    /// Sets the tempo from exact sample `at`, part-way through a step or
+    /// at its start: see [`PatternClock::retime`]. Doesn't allocate.
+    pub fn retime(&mut self, bpm: f32, at: f64) {
+        self.clock.retime(bpm, at);
     }
 
     pub fn current_step(&self) -> usize {
@@ -398,10 +445,12 @@ impl PatternPlayer {
         }
         // A `TPO` sets the tempo before any track plays, so the step's
         // notes all take it; the rightmost wins.
+        // A song's phrase leaves it to the song, which has set it already.
         if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
             .iter()
             .rev()
             .find_map(|state| step_tempo(state.now.step))
+            .filter(|_| !self.song_tempo)
         {
             self.clock.set_bpm(bpm);
             out.tempo_bpm = bpm;

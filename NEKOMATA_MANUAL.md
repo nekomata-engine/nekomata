@@ -2257,7 +2257,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
 | `HOP` | `xx` | After this step, this track jumps to step xx | ✓ | ✓ | ✓ |
-| `TPO` | `xx` | Pattern tempo in bpm | ✓ | ✓ | ✓ |
+| `TPO` | `xx` | Pattern or song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
 | `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
@@ -2335,6 +2335,13 @@ Each command:
   again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
   same. When tracks set a tempo on the same step, the rightmost wins: the
   last in `opts.order`, or by name without one.
+  In a **song**, a `TPO` on a step of any phrase sets the song's tempo,
+  on every track, from that step's start: a track part-way through a step
+  plays the rest of it at the new tempo, and each track keeps its own
+  `steps_per_beat`, so the tracks still meet on the beat. When two tracks
+  set a tempo on the same tick, the rightmost wins. The tempo holds into
+  the phrases that follow, until the next `TPO` or until `song.play`
+  starts the song fresh from its `bpm`.
   Instruments the pattern starts from then on sync their LFOs to the new
   tempo. For a tempo that isn't a whole bpm, or above 255, use the
   pattern's `bpm`.
@@ -2493,9 +2500,9 @@ keeps time on its own, so the tracks meet exactly on every beat. With
 row; without it, the track falls silent there, and the song has ended
 once every track is silent (its handle goes, like a one-shot pattern's).
 A chain whose phrases step at different rates stays on the beat too: each
-phrase starts exactly where the one before it ended. For now a `TPO` step
-command sets only its own track's tempo, for the rest of that track's
-phrases; it will set the whole song's (#303).
+phrase starts exactly where the one before it ended. A `TPO` step command
+in any phrase sets the whole song's tempo, on every track, from its step on
+(see `TPO` under step commands).
 
 **An instrument per step.** A step table can name one of the song's
 instruments: `{ note = "G4", instrument = "bass" }`. The step plays it, and

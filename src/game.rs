@@ -1178,7 +1178,6 @@ mod tests {
         out
     }
 
-    /// **Reset** and pause-menu **menu items**, driven through the Game.
     /// The `song` namespace as a game sees it (ADR 0028).
     mod songs {
         use super::*;
@@ -1386,6 +1385,7 @@ mod tests {
         }
     }
 
+    /// **Reset** and pause-menu **menu items**, driven through the Game.
     mod reset_and_menu_items {
         use super::*;
         use crate::audio_engine::{Event, engine, lock_engine_for_test};

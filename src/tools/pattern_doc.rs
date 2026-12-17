@@ -601,10 +601,10 @@ pub(crate) fn token_entry(step: Step) -> String {
 }
 
 /// How many token-array entries a line holds.
-const TOKENS_PER_LINE: usize = 4;
+pub(crate) const TOKENS_PER_LINE: usize = 4;
 
-/// A track name as a table key: bare when it's a Lua name, else
-/// `["..."]`.
+/// A name (a track's, an instrument's, a phrase's or a chain's) as a
+/// table key: bare when it's a Lua name, else `["..."]`.
 pub(crate) fn key(name: &str) -> String {
     if restricted_loader::is_lua_name(name) {
         name.to_string()

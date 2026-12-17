@@ -212,7 +212,7 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
 /// track order. Each instrument the pattern links is linked once, under
 /// its file's name.
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
-    use super::pattern_doc::{key, lua_string, token_entry};
+    use super::pattern_doc::{TOKENS_PER_LINE, key, lua_string, token_entry};
     let mut pattern = super::pattern_doc::load(pattern_text)?;
     if pattern.looping {
         let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
@@ -259,7 +259,7 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             lua_string(&track.patch)
         ));
         out.push_str("      steps = {\n");
-        for line in track.steps.chunks(4) {
+        for line in track.steps.chunks(TOKENS_PER_LINE) {
             let entries: Vec<String> = line.iter().map(|s| token_entry(*s)).collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }

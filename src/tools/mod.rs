@@ -27,6 +27,8 @@ mod pitch;
 mod restricted_loader;
 mod save_inspector;
 mod scope;
+mod sends;
+mod sends_doc;
 mod sheet_reload;
 mod sheet_view;
 pub(super) mod theme;
@@ -63,6 +65,7 @@ enum Tool {
     Instruments,
     Animations,
     Patterns,
+    Sends,
 }
 
 impl Tool {
@@ -96,6 +99,7 @@ struct State {
     instruments: instruments::State,
     animations: animations::State,
     patterns: patterns::State,
+    sends: sends::State,
     master_volume: master_volume::MasterVolume,
     /// The tab the mouse button went down on. A tab opens only on a click
     /// that starts and ends on it, so a knob drag released over the tab
@@ -210,6 +214,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         instruments: instruments::State::new(project_dir.as_deref(), audio.is_some()),
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
+        sends: sends::State::new(project_dir.as_deref()),
         master_volume: master_volume::MasterVolume::new(),
         pressed_tab: None,
         toast: None,
@@ -282,12 +287,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         {
             crate::msg::info!("tools reloaded {}", crate::sends::FILE);
         }
+        state.sends.poll();
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
         // The Patterns tab takes Escape for its edit mode.
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
-            || (state.active == Tool::Animations && state.animations.is_typing());
+            || (state.active == Tool::Animations && state.animations.is_typing())
+            || (state.active == Tool::Sends && state.sends.is_typing());
         let quits = !typing && state.active != Tool::Patterns;
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
@@ -344,6 +351,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             Tool::Animations => {
                 if let Some(msg) = animations::handle_input(&mut rl, &mut state.animations, tex, dt)
                 {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
+            Tool::Sends => {
+                if let Some(msg) = sends::handle_input(&mut rl, &mut state.sends) {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -421,6 +433,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         animations::draw(&mut d_rt, &font, &mut state.animations, tex);
                     }
                     Tool::Patterns => patterns::draw(&mut d_rt, &font, &mut state.patterns),
+                    Tool::Sends => {
+                        if let Some(msg) = sends::draw(&mut d_rt, &font, &mut state.sends) {
+                            state.toast = Some(Toast::new(msg));
+                        }
+                    }
                 }
 
                 if let Some(toast) = &state.toast {
@@ -622,19 +639,21 @@ fn apply_theme(rl: &mut RaylibHandle) {
 }
 
 /// The tab bar, left to right: each tool and its label, with the number
-/// key that switches to it.
-const TABS: [(Tool, &str); 7] = [
-    (Tool::Jukebox, "Jukebox [1]"),
-    (Tool::Instruments, "Instruments [2]"),
-    (Tool::Patterns, "Patterns [3]"),
-    (Tool::ColorPalette, "Palette [4]"),
-    (Tool::TilePicker, "Tiles [5]"),
-    (Tool::Animations, "Anim [6]"),
-    (Tool::SaveInspector, "Saves [7]"),
+/// key that switches to it. The labels go without a space before the key
+/// so all eight end before the header's volume knob.
+const TABS: [(Tool, &str); 8] = [
+    (Tool::Jukebox, "Jukebox[1]"),
+    (Tool::Instruments, "Instruments[2]"),
+    (Tool::Patterns, "Patterns[3]"),
+    (Tool::ColorPalette, "Palette[4]"),
+    (Tool::TilePicker, "Tiles[5]"),
+    (Tool::Animations, "Anim[6]"),
+    (Tool::SaveInspector, "Saves[7]"),
+    (Tool::Sends, "Sends[8]"),
 ];
 
 /// The number keys that open the tabs, in [`TABS`] order.
-const TAB_KEYS: [KeyboardKey; 7] = [
+const TAB_KEYS: [KeyboardKey; 8] = [
     KeyboardKey::KEY_ONE,
     KeyboardKey::KEY_TWO,
     KeyboardKey::KEY_THREE,
@@ -642,6 +661,7 @@ const TAB_KEYS: [KeyboardKey; 7] = [
     KeyboardKey::KEY_FIVE,
     KeyboardKey::KEY_SIX,
     KeyboardKey::KEY_SEVEN,
+    KeyboardKey::KEY_EIGHT,
 ];
 
 const TAB_X: f32 = 20.0;
@@ -649,7 +669,7 @@ const TAB_Y: f32 = 20.0;
 const TAB_H: f32 = 36.0;
 const TAB_GAP: f32 = 6.0;
 /// Room around a label inside its button, so raygui never clips it.
-const TAB_PADDING: f32 = 28.0;
+const TAB_PADDING: f32 = 22.0;
 
 /// How wide a tab label draws at raygui's text size.
 fn tab_label_width(font: &Font, label: &str) -> f32 {
@@ -772,6 +792,15 @@ mod tab_bar_tests {
         for (i, (_, label)) in TABS.iter().enumerate() {
             assert!(label.ends_with(&format!("[{}]", i + 1)), "{label}");
         }
+    }
+
+    #[test]
+    fn the_sends_tab_opens_with_the_eight_key() {
+        let at = TABS.iter().position(|(tool, _)| *tool == Tool::Sends);
+        assert_eq!(at, Some(7));
+        assert_eq!(TABS[7].1, "Sends[8]");
+        assert_eq!(TAB_KEYS[7], KeyboardKey::KEY_EIGHT);
+        assert!(!Tool::Sends.plays_audio());
     }
 
     #[test]

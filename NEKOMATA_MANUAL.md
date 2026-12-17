@@ -3075,11 +3075,12 @@ bar left to right:
 | 5   | Tiles       | [Tiles](#tiles)                         |
 | 6   | Anim        | [Animation editor](#animation-editor)   |
 | 7   | Saves       | [Saves](#saves)                         |
+| 8   | Sends       | [Sends](#sends)                         |
 
 The number keys don't switch tabs from Instruments or Patterns, where they are
 the piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instruments or Anim (a file or animation name, a
-knob's exact value or an animation event name); there Escape cancels the
+switch tabs while text is being typed in Instruments, Anim or Sends (a file or animation
+name, a knob's exact value or an animation event name); there Escape cancels the
 typing. Escape otherwise
 quits the tools window, except in Patterns, which uses it to switch between
 play and edit mode.
@@ -3092,7 +3093,7 @@ The tools live-reload their files: drop a new WAV in `sfx/`, save a new
 `sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, pattern or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instruments, Patterns and Anim) save every finished change to its
+The editor tabs (Instruments, Patterns, Anim and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -3457,6 +3458,24 @@ editor.
 - **Clear** deletes the save file. The next `neko.load()` returns `nil`.
 - **Open in File Manager** reveals the containing directory in the OS default
   file manager (`xdg-open` on Linux, `open` on macOS, `explorer` on Windows).
+
+### Sends
+
+Edits the project's [`sends.lua`](#sends-settings): one knob for each setting
+of the reverb (**decay**, **tone**, **level**) and of the delay (**time**,
+**feedback**, **tone**, **width**, **level**), each showing its value. The tab
+opens with the project's settings, or the defaults when it has no `sends.lua`;
+the file is written on the first change. A problem the reader finds in the
+file (a value out of range, an unknown key) is listed under the knobs.
+
+The knobs work as the instrument editor's: drag or scroll to turn, Ctrl for
+fine steps, Shift to snap, double-click to type an exact value, right-click to
+reset to the default. **Ctrl+Z** undoes. Every finished change is saved at
+once, and a game running in `nekomata dev` and the instrument editor's preview
+pick up the new settings as soon as it is.
+
+The tab plays nothing itself: to hear the sends, preview an instrument whose
+**reverb** or **delay_send** level is turned up in the instrument editor.
 
 ### Bring Your Own Tools
 

@@ -52,6 +52,7 @@ mod chiptune;
 mod chord_bank;
 mod chords;
 mod cosine_oscillator;
+mod delay;
 mod delay_line;
 mod diffuser;
 mod dsp;
@@ -59,6 +60,7 @@ mod filter;
 mod filtered_noise;
 mod fm2;
 mod formant;
+mod fx_engine;
 mod hi_hat;
 mod low_pass_gate;
 mod modal;
@@ -68,6 +70,7 @@ mod phase_distortion;
 mod random;
 mod registry;
 mod resources;
+mod reverb;
 mod sine_oscillator;
 mod six_op;
 mod snare_drum;
@@ -92,9 +95,15 @@ mod reference_tests;
 
 #[cfg(desktop)]
 pub(crate) use chord_bank::{CHORD_NAMES, chord_at, chord_centre};
-pub(crate) use dsp::hz_to_note;
+pub use delay::Delay;
+pub(crate) use delay::{
+    DelaySettings, MAX_TIME_MS as DELAY_MAX_TIME_MS, MIN_TIME_MS as DELAY_MIN_TIME_MS,
+};
+pub(crate) use dsp::{hz_to_note, unit};
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
+pub use reverb::Reverb;
+pub(crate) use reverb::ReverbSettings;
 pub(crate) use six_op::dx7;
 #[cfg(any(desktop, test))]
 pub(crate) use speech::lpc_encoder;

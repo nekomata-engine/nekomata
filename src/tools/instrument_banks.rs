@@ -13,6 +13,8 @@ use crate::modulator::{LfoRate, ModKind, ModShape};
 pub(crate) enum Bank {
     /// The instrument's pitch, volume and step-slide time.
     Inst,
+    /// The instrument's reverb and delay send levels (ADR 0027).
+    Send,
     /// The part's model controls.
     Osc,
     /// The part's placement: transpose, detune, delay, pin.
@@ -93,6 +95,7 @@ impl Bank {
         use Field::*;
         match self {
             Bank::Inst => &[Freq, Volume, StepSlideMs],
+            Bank::Send => &[Reverb, DelaySend],
             Bank::Osc => &[Harmonics, Timbre, Morph],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
@@ -121,7 +124,9 @@ impl Bank {
     pub(crate) fn element(self) -> Element {
         match self {
             Bank::Osc | Bank::Tone | Bank::Gate => Element::Source,
-            Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
+            // The sends have no drawing of their own; their levels act on
+            // the note as it plays and rings out, which the envelope shows.
+            Bank::Send | Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
             Bank::Inst | Bank::Place | Bank::Pitch => Element::PitchCurve,
         }
     }
@@ -130,6 +135,7 @@ impl Bank {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Bank::Inst => "INST",
+            Bank::Send => "SEND",
             Bank::Osc => "OSC",
             Bank::Place => "PLACE",
             Bank::Tone => "TONE",
@@ -155,7 +161,7 @@ pub(crate) enum Element {
 /// The banks a part showing `view` has, in Tab order.
 pub(crate) fn banks(view: &View) -> Vec<Bank> {
     use Bank::*;
-    let mut list = vec![Inst, Osc, Place, Tone];
+    let mut list = vec![Inst, Send, Osc, Place, Tone];
     if view.gate {
         list.push(Gate);
     }
@@ -268,6 +274,18 @@ mod tests {
     }
 
     #[test]
+    fn every_part_has_the_instrument_s_send_knobs_after_inst() {
+        for shape in SHAPES {
+            let v = flat(shape);
+            assert_eq!(banks(&v)[..2], [Bank::Inst, Bank::Send], "{shape:?}");
+            assert_eq!(Bank::Send.fields(&v), [Field::Reverb, Field::DelaySend]);
+        }
+        let mods = view(GATED_VA, &[]);
+        assert_eq!(banks(&mods)[..2], [Bank::Inst, Bank::Send]);
+        assert_eq!(Bank::Send.label(), "SEND");
+    }
+
+    #[test]
     fn env_turns_attack_hold_decay_volume_for_ahd_and_drum() {
         for shape in [ModShape::Ahd, ModShape::Drum] {
             assert_eq!(
@@ -299,15 +317,15 @@ mod tests {
         use Bank::*;
         assert_eq!(
             banks(&flat(ModShape::Adsr)),
-            [Inst, Osc, Place, Tone, Env, Env2, Pitch]
+            [Inst, Send, Osc, Place, Tone, Env, Env2, Pitch]
         );
         assert_eq!(
             banks(&flat(ModShape::Ahd)),
-            [Inst, Osc, Place, Tone, Env, Pitch]
+            [Inst, Send, Osc, Place, Tone, Env, Pitch]
         );
         assert_eq!(
             banks(&flat(ModShape::Drum)),
-            [Inst, Osc, Place, Tone, Env, Pitch]
+            [Inst, Send, Osc, Place, Tone, Env, Pitch]
         );
     }
 
@@ -316,12 +334,12 @@ mod tests {
         let adsr = flat(ModShape::Adsr);
         let mut sel = Selection::new();
         let mut seen = vec![sel.bank(&adsr)];
-        for _ in 0..7 {
+        for _ in 0..8 {
             sel.next_bank(&adsr);
             seen.push(sel.bank(&adsr));
         }
         use Bank::*;
-        assert_eq!(seen, [Osc, Place, Tone, Env, Env2, Pitch, Inst, Osc]);
+        assert_eq!(seen, [Osc, Place, Tone, Env, Env2, Pitch, Inst, Send, Osc]);
     }
 
     #[test]
@@ -393,7 +411,7 @@ mod tests {
     fn a_model_part_shows_its_controls_tone_gate_and_modulators() {
         use Bank::*;
         let v = view(GATED_VA, &[]);
-        assert_eq!(banks(&v), [Inst, Osc, Place, Tone, Gate, Mod, Mod2]);
+        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Gate, Mod, Mod2]);
         assert_eq!(
             Osc.fields(&v),
             [Field::Harmonics, Field::Timbre, Field::Morph]
@@ -427,7 +445,7 @@ mod tests {
     fn the_bare_model_part_has_no_filter_gate_or_pin_encoders() {
         use Bank::*;
         let v = view("return { model = synth.VA }", &[]);
-        assert_eq!(banks(&v), [Inst, Osc, Place, Tone, Env, Pitch]);
+        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Env, Pitch]);
         assert_eq!(Tone.fields(&v), [Field::Amp, Field::Aux]);
         assert_eq!(
             Place.fields(&v),
@@ -454,11 +472,14 @@ mod tests {
         use Bank::*;
         let two = "return { parts = { { model = synth.SWARM }, \
                    { model = synth.VA, mods = { { shape = synth.AHD }, { lfo = synth.LFO_SINE } } } } }";
-        assert_eq!(banks(&view(two, &[])), [Inst, Osc, Place, Tone, Env, Pitch]);
+        assert_eq!(
+            banks(&view(two, &[])),
+            [Inst, Send, Osc, Place, Tone, Env, Pitch]
+        );
 
         let second = view(two, &[Command::SelectPart(1), Command::SelectMod(1)]);
         assert_eq!(second.modulator, Some(ModView::Lfo { synced: false }));
-        assert_eq!(banks(&second), [Inst, Osc, Place, Tone, Mod]);
+        assert_eq!(banks(&second), [Inst, Send, Osc, Place, Tone, Mod]);
     }
 
     #[test]

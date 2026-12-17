@@ -60,10 +60,10 @@ impl Envelope {
     /// Sets an operator envelope from the voice's rates and levels (0-99)
     /// and the operator's output level as [`operator_level`] gives it.
     pub(super) fn set_operator(&mut self, rate: &[u8; 4], level: &[u8; 4], global_level: i32) {
-        for i in 0..NUM_STAGES {
-            let mut level_scaled = operator_level(level[i]);
+        for (out, &l) in self.level.iter_mut().zip(level) {
+            let mut level_scaled = operator_level(l);
             level_scaled = (level_scaled & !1) + global_level - 133;
-            self.level[i] = 0.125
+            *out = 0.125
                 * if level_scaled < 1 {
                     0.5
                 } else {
@@ -99,13 +99,13 @@ impl Envelope {
 
     /// Sets a pitch envelope from the voice's rates and levels (0-99).
     pub(super) fn set_pitch(&mut self, rate: &[u8; 4], level: &[u8; 4]) {
-        for i in 0..NUM_STAGES {
-            self.level[i] = pitch_envelope_level(level[i]);
+        for (out, &l) in self.level.iter_mut().zip(level) {
+            *out = pitch_envelope_level(l);
         }
-        for i in 0..NUM_STAGES {
+        for (i, &r) in rate.iter().enumerate() {
             let from = self.level[(i + NUM_STAGES - 1) % NUM_STAGES];
             let to = self.level[i];
-            let mut increment = pitch_envelope_increment(rate[i]);
+            let mut increment = pitch_envelope_increment(r);
             if from != to {
                 increment *= 1.0 / (from - to).abs();
             } else if i != NUM_STAGES - 1 {

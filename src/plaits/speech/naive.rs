@@ -120,7 +120,7 @@ impl NaiveSpeechSynth {
         let (p, r) = (p_integral as usize, r_integral as usize);
 
         output.fill(0.0);
-        for i in 0..NUM_FORMANTS {
+        for (i, filter) in self.filter.iter_mut().enumerate() {
             let p0r0 = PHONEMES[p][r][i];
             let p0r1 = PHONEMES[p][r + 1][i];
             let p1r0 = PHONEMES[p + 1][r][i];
@@ -145,9 +145,9 @@ impl NaiveSpeechSynth {
             if self.click_duration != 0 && i == 0 {
                 f *= 0.5;
             }
-            self.filter[i].set_f_q(Approximation::Dirty, f, 20.0);
+            filter.set_f_q(Approximation::Dirty, f, 20.0);
             for (o, e) in output.iter_mut().zip(excitation.iter()) {
-                *o += a * self.filter[i].process(*e).bp;
+                *o += a * filter.process(*e).bp;
             }
         }
     }

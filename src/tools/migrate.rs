@@ -1831,7 +1831,8 @@ return {
             .unwrap_or_else(|e| panic!("{compile}: {e}"));
         let compiled_pattern =
             crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(p)).unwrap();
-        let compiled_song = crate::song_registry::compiled(s).unwrap();
+        let compiled_song =
+            crate::song_registry::compiled(crate::song::SongHandle::new(s)).unwrap();
         let _ = crate::pattern_registry::stop_all();
         crate::song_registry::stop_all();
 

@@ -1380,7 +1380,10 @@ mod tests {
 
             let _ = engine().render_for_test(512);
             assert!(!sounding(), "the song survives a reset");
-            assert_eq!(crate::song_registry::position(tune, 0), None);
+            assert_eq!(
+                crate::song_registry::position(crate::song::SongHandle::new(tune), 0),
+                None
+            );
             engine().post(Event::StopAll);
         }
     }

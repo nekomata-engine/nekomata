@@ -16,6 +16,30 @@ use std::collections::BTreeMap;
 /// The most tracks a song has: the cells of one row.
 pub const MAX_TRACKS: usize = 8;
 
+/// A compiled song's handle, as `song.compile` gives it to Lua. Its id is
+/// also the owner the mixer gives the song's voices, so stopping the song
+/// stops only its own: song ids count up from [`SongHandle::FIRST_ID`],
+/// past any pattern's (which count up from 1), so a song never shares an
+/// owner with a pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SongHandle {
+    id: u64,
+}
+
+impl SongHandle {
+    /// The first song's id: `2^32`, which no pattern's id reaches.
+    pub const FIRST_ID: u64 = 1 << 32;
+
+    pub fn new(id: u64) -> Self {
+        Self { id }
+    }
+
+    /// The id, which is also its voices' owner.
+    pub fn id(self) -> u64 {
+        self.id
+    }
+}
+
 /// A phrase as written: its steps, step rate and starting instrument's
 /// name.
 #[derive(Debug, Clone)]

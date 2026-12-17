@@ -1694,8 +1694,8 @@ pub(crate) enum Command {
     SetPinned(bool),
     /// The shape of the selected part's flat envelope.
     SetShape(ModShape),
-    /// Replaces the whole patch with a factory preset's, locks or not.
-    Preset(FactoryPreset),
+    /// Replaces the whole instrument with a factory preset's, locks or not.
+    FactoryPreset(FactoryPreset),
     /// Sets every unlocked field, the model and the envelope shape, to a
     /// random value drawn from this seed.
     Randomize(u32),
@@ -1828,10 +1828,10 @@ impl Document {
 }
 
 /// Instrument files, as [`editor_file`](super::editor_file) handles them. A new
-/// file is a copy of the factory preset `preset`'s file, named after it
-/// (`fx_coin_1`).
+/// file is a copy of the factory preset `factory_preset`'s file, named
+/// after it (`fx_coin_1`).
 pub(crate) struct InstrumentKind {
-    pub preset: FactoryPreset,
+    pub factory_preset: FactoryPreset,
     /// The project root, whose `words/` folder the files' word links
     /// point into.
     pub project: Option<std::path::PathBuf>,
@@ -1856,10 +1856,10 @@ impl super::editor_file::Kind for InstrumentKind {
         save(patch)
     }
     fn new_text(&self) -> String {
-        self.preset.text.to_string()
+        self.factory_preset.text.to_string()
     }
     fn stem(&self) -> &str {
-        self.preset.name
+        self.factory_preset.name
     }
     fn open(&self, patch: InstrumentDoc) -> Document {
         Document::new(patch)
@@ -2052,11 +2052,14 @@ fn change(doc: &mut Document, edit: Command) {
             doc.at = At::default();
         }
         Command::Revert => *p = doc.opened.clone(),
-        Command::Preset(preset) => {
-            // Factory presets link no word files (the library test).
-            if let Ok(patch) = load_in(preset.text, None) {
-                *p = patch;
-            }
+        Command::FactoryPreset(preset) => {
+            *p = load_in(preset.text, None).unwrap_or_else(|e| {
+                panic!(
+                    "factory preset {} reads, linking no word file, as the \
+                     library test checks: {e}",
+                    preset.name
+                )
+            });
         }
         Command::Randomize(seed) => randomize(p, at, &doc.locks, seed),
         Command::Mutate(seed) => mutate(p, at, &doc.locks, seed),
@@ -2517,7 +2520,7 @@ return {
         };
         write_word(WORD_HEX, 1_000);
         let kind = InstrumentKind {
-            preset: super::super::factory_presets::library()[0],
+            factory_preset: super::super::factory_presets::library()[0],
             project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(instruments));
@@ -3300,7 +3303,7 @@ return {
         for command in [
             Command::Randomize(5),
             Command::Mutate(5),
-            Command::Preset(factory("fx_laser")),
+            Command::FactoryPreset(factory("fx_laser")),
         ] {
             assert_eq!(edit(AHD_FILE, &[command, Command::Undo]), AHD_FILE);
         }
@@ -3312,7 +3315,7 @@ return {
             AHD_FILE,
             &[
                 Command::ToggleLock(Lock::Field(Field::Freq)),
-                Command::Preset(factory("fx_jump")),
+                Command::FactoryPreset(factory("fx_jump")),
             ],
         );
         assert_eq!(*doc.patch(), load(factory("fx_jump").text).unwrap());

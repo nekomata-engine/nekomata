@@ -925,7 +925,7 @@ mod tests {
         )
         .unwrap();
         let kind = InstrumentKind {
-            preset: factory_presets::library()[0],
+            factory_preset: factory_presets::library()[0],
             project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(dir.path().join("instruments")));
@@ -979,13 +979,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_patch_copies_the_picked_factory_preset_under_a_numbered_name() {
+    fn a_new_instrument_copies_the_picked_factory_preset_under_a_numbered_name() {
         let (dir, mut files) = bass_project();
         let coin = *factory_presets::library()
             .iter()
             .find(|p| p.name == "fx_coin")
             .unwrap();
-        files.kind_mut().preset = coin;
+        files.kind_mut().factory_preset = coin;
         assert_eq!(files.create().unwrap(), "fx_coin_1");
         assert_eq!(
             project_file(&dir, "instruments/fx_coin_1.lua").unwrap(),

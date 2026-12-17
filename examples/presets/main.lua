@@ -1,7 +1,7 @@
 -- Presets example: every factory preset, by its file name. The files in
 -- instruments/ are the engine's factory presets, their only copy: the
--- instrument editor's preset picker lists them, and its New copies one into
--- your project as `<name>_1`.
+-- instrument editor's factory preset picker lists them, and its New copies
+-- one into your project as `<name>_1`.
 --
 -- Open them with `nekomata tools examples/presets`; a saved edit plays here
 -- at the next live reload.

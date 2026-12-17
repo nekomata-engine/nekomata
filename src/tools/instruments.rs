@@ -27,12 +27,12 @@
 //! The two-octave [`piano`] plays the instrument at any note without
 //! changing its `freq`; an ADSR note sustains while its key is held.
 //!
-//! Starting points ([`factory_presets`]): the
-//! preset button left of the encoders opens the preset picker, the factory
-//! presets under their category labels. Picking one sets the open
-//! instrument to it, and New copies its file into the project at once
-//! under a numbered name (`fx_coin_1`). Randomize and Mutate, right of the encoders, roll the
-//! unlocked fields, model and shape of the instrument and selected part.
+//! Starting points ([`factory_presets`]): the factory preset button left
+//! of the encoders opens the factory preset picker, the factory presets
+//! under their category labels. Picking one sets the open instrument to
+//! it, and New copies its file into the project at once under a numbered
+//! name (`fx_coin_1`). Randomize and Mutate, right of the encoders, roll
+//! the unlocked fields, model and shape of the instrument and selected part.
 //! Each has a padlock on its own drawing of the [`screen`], in its
 //! colour; a click (or L for the selected encoder's field) locks it
 //! against them.
@@ -80,7 +80,7 @@ enum Picker {
     /// project's word files.
     Words,
     /// The factory presets, by category: New's starting point.
-    Presets,
+    FactoryPresets,
 }
 
 /// What picking a picker's entry does.
@@ -92,7 +92,7 @@ enum Pick {
     /// The project's word file `words/<name>.lua`: read when picked.
     AddWord(String),
     /// Factory preset `i` of the library.
-    Preset(usize),
+    FactoryPreset(usize),
     /// A category's label: picks nothing.
     Heading,
 }
@@ -141,11 +141,11 @@ pub(super) struct State {
     /// Sustained (ADSR) voices the piano keys started, by key, released
     /// when the key comes up.
     piano_voices: Vec<(KeyboardKey, u32)>,
-    /// The preset picker's choice, an index into
+    /// The factory preset picker's choice, an index into
     /// [`factory_presets::library`].
-    preset: usize,
+    factory_preset: usize,
     /// Whether New was clicked this frame.
-    new_patch: bool,
+    new_instrument: bool,
     /// Mixed into each Randomize / Mutate seed so two clicks in the same
     /// clock tick still differ.
     rolls: u32,
@@ -160,7 +160,7 @@ impl State {
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
         let dir = project_dir.map(|d| d.join("instruments"));
         let kind = InstrumentKind {
-            preset: factory_presets::library()[0],
+            factory_preset: factory_presets::library()[0],
             project: project_dir.map(Path::to_path_buf),
         };
         Self {
@@ -186,8 +186,8 @@ impl State {
             renaming: None,
             piano: Piano::new(),
             piano_voices: Vec::new(),
-            preset: 0,
-            new_patch: false,
+            factory_preset: 0,
+            new_instrument: false,
             rolls: 0,
             renamed: None,
         }
@@ -215,15 +215,15 @@ impl State {
         clock ^ self.rolls.wrapping_mul(0x9e37_79b9)
     }
 
-    fn picked_preset(&self) -> FactoryPreset {
+    fn picked_factory_preset(&self) -> FactoryPreset {
         let library = factory_presets::library();
-        library[self.preset.min(library.len() - 1)]
+        library[self.factory_preset.min(library.len() - 1)]
     }
 
     /// Copies the picked factory preset into the project under the next
-    /// free `<preset>_<n>` name and selects it.
-    fn create_patch(&mut self) -> String {
-        self.files.kind_mut().preset = self.picked_preset();
+    /// free `<factory preset>_<n>` name and selects it.
+    fn create_instrument(&mut self) -> String {
+        self.files.kind_mut().factory_preset = self.picked_factory_preset();
         match self.files.create() {
             Ok(name) => {
                 self.sync(0.0);
@@ -683,8 +683,8 @@ pub(super) fn after_draw(state: &mut State) {
             }
         }
     }
-    if std::mem::take(&mut state.new_patch) {
-        state.toast = Some(state.create_patch());
+    if std::mem::take(&mut state.new_instrument) {
+        state.toast = Some(state.create_instrument());
     }
     state.sync(0.0);
 }
@@ -759,7 +759,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         }
     }
 
-    draw_new_patch(d, state);
+    draw_new_instrument(d, state);
 
     let hint = if state.renaming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -890,9 +890,11 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         }
     }
 
-    // The preset picker opens with or without a patch: see draw_new_patch.
-    if let Some(picker) = state.picker.filter(|p| *p != Picker::Presets) {
-        draw_picker(d, state, picker, &part);
+    // The factory preset picker opens with or without an open instrument:
+    // draw_new_instrument draws it.
+    if let Some(picker) = state.picker.filter(|p| *p != Picker::FactoryPresets) {
+        let entries = picker_entries(picker, &part, &state.bank_voices, &state.project_words);
+        draw_picker(d, state, entries);
     }
 }
 
@@ -1180,7 +1182,7 @@ fn picker_entries(
             let current = Model::ALL.iter().position(|m| *m == part.model);
             (entries, current)
         }
-        Picker::Presets => (preset_entries(factory_presets::library()), None),
+        Picker::FactoryPresets => (factory_preset_entries(factory_presets::library()), None),
         Picker::Dx7 => {
             let mut entries: Vec<(String, Pick)> = dx7::SHIPPED
                 .iter()
@@ -1202,9 +1204,10 @@ fn picker_entries(
     }
 }
 
-/// The preset picker's entries for `library`: each category's label, then
-/// its presets, indented, in `library`'s order (grouped by category).
-fn preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
+/// The factory preset picker's entries for `library`: each category's
+/// label, then its factory presets, indented, in `library`'s order
+/// (grouped by category).
+fn factory_preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
     let mut entries = Vec::new();
     let mut heading = None;
     for (i, preset) in library.iter().enumerate() {
@@ -1213,7 +1216,7 @@ fn preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
             heading = Some(label);
             entries.push((label.to_string(), Pick::Heading));
         }
-        entries.push((format!("  {}", preset.name), Pick::Preset(i)));
+        entries.push((format!("  {}", preset.name), Pick::FactoryPreset(i)));
     }
     entries
 }
@@ -1227,10 +1230,14 @@ fn word_label(word: &instrument_doc::Word) -> String {
     }
 }
 
-/// An open picker over the screen: a click on an entry picks it and
-/// closes the picker.
-fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part: &PartDoc) {
-    let (entries, current) = picker_entries(picker, part, &state.bank_voices, &state.project_words);
+/// An open picker over the screen, listing `entries` ([`picker_entries`])
+/// with the current one marked: a click on an entry picks it and closes
+/// the picker.
+fn draw_picker(
+    d: &mut RaylibDrawHandle,
+    state: &mut State,
+    (entries, current): (Vec<(String, Pick)>, Option<usize>),
+) {
     let r = layout::picker();
     d.draw_rectangle_rec(r, theme::SURFACE);
     let mut active = current.map_or(-1, |i| i as i32);
@@ -1252,38 +1259,39 @@ fn draw_picker(d: &mut RaylibDrawHandle, state: &mut State, picker: Picker, part
         Some((_, Pick::Run(command))) => state.pending.push(command.clone()),
         Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
         Some((_, Pick::AddWord(name))) => state.picked_word = Some(name.clone()),
-        Some((_, Pick::Preset(i))) => {
-            state.preset = *i;
+        Some((_, Pick::FactoryPreset(i))) => {
+            state.factory_preset = *i;
             if state.doc().is_some() {
-                let preset = state.picked_preset();
-                state.pending.push(Command::Preset(preset));
+                let preset = state.picked_factory_preset();
+                state.pending.push(Command::FactoryPreset(preset));
             }
         }
-        // A label stays open: pick a preset under it.
+        // A label stays open: pick a factory preset under it.
         Some((_, Pick::Heading)) => return,
         None => {}
     }
     state.picker = None;
 }
 
-/// The preset button, which opens the preset picker, and New, left of the
-/// encoders. Drawn with or without an open patch: New works on an empty
-/// `instruments/` folder. Picking a preset sets the open patch to it.
-fn draw_new_patch(d: &mut RaylibDrawHandle, state: &mut State) {
+/// The factory preset button, which opens the factory preset picker, and
+/// New, left of the encoders. Drawn with or without an open instrument:
+/// New works on an empty `instruments/` folder. Picking a factory preset
+/// sets the open instrument to it.
+fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {
         d.gui_lock();
     }
-    if d.gui_button(preset_picker(), state.picked_preset().name) {
-        state.picker = Some(Picker::Presets);
+    if d.gui_button(factory_preset_button(), state.picked_factory_preset().name) {
+        state.picker = Some(Picker::FactoryPresets);
         state.picker_scroll = 0;
     }
     if d.gui_button(new_button(), "New") {
-        state.new_patch = true;
+        state.new_instrument = true;
     }
     d.gui_unlock();
-    if state.picker == Some(Picker::Presets) {
-        let part = InstrumentDoc::default().first;
-        draw_picker(d, state, Picker::Presets, &part);
+    if state.picker == Some(Picker::FactoryPresets) {
+        let entries = (factory_preset_entries(factory_presets::library()), None);
+        draw_picker(d, state, entries);
     }
 }
 
@@ -1296,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preset_picker_lists_the_factory_presets_under_their_category_labels() {
+    fn the_factory_preset_picker_lists_the_factory_presets_under_their_category_labels() {
         let category = |prefix| {
             factory_presets::CATEGORIES
                 .into_iter()
@@ -1313,7 +1321,7 @@ mod tests {
             preset("pad_warm", "pad"),
             preset("fx_coin", "fx"),
         ];
-        let entries = preset_entries(&library);
+        let entries = factory_preset_entries(&library);
         let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(
             labels,
@@ -1328,8 +1336,8 @@ mod tests {
             ]
         );
         assert_eq!(entries[0].1, Pick::Heading);
-        assert_eq!(entries[2].1, Pick::Preset(1));
-        assert_eq!(entries[6].1, Pick::Preset(3));
+        assert_eq!(entries[2].1, Pick::FactoryPreset(1));
+        assert_eq!(entries[6].1, Pick::FactoryPreset(3));
     }
 
     #[test]

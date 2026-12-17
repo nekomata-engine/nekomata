@@ -368,8 +368,8 @@ details, no specs.
   reload), not when first triggered in a shipped game. The current step
   is pollable for syncing visuals to beats. Live reload re-compiles
   automatically; old patterns are torn down so notes don't orphan.
-  Extensible to per-track effects (delay/reverb) and MML notation without
-  breaking existing game code. May gain file-based steps later.
+  Its voices can feed the **sends** (reverb, delay). Extensible to MML
+  notation without breaking existing game code. May gain file-based steps later.
   _Avoid_: tune, song (nekomata has no arrangement of patterns).
 - **Pattern handle** — an opaque integer identifier returned by
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
@@ -523,3 +523,10 @@ details, no specs.
   _Avoid_: LPG, vactrol.
 - **Aux output** (ADR 0021) — a **model**'s second output, a
   variant of its main sound. A **part** crossfades between the two (`aux`).
+- **Send** — one of the synth's two shared processors, **reverb** or
+  **delay**, that every synth voice feeds by its own level. There is one of
+  each for the whole synth, and both return in stereo over the mono dry
+  mix. Only synth voices reach them: sampled sound effects and streamed
+  music don't.
+  _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
+  effect.

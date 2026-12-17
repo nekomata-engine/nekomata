@@ -3468,9 +3468,10 @@ the [Instruments](#instrument-editor) tab. An instrument saved there (or edited
 by hand) reloads into
 the pattern playing in the preview.
 
-The tab shows the pattern as a grid: one column per track (notes and step
-volumes) under a header naming the track and its instrument, and a Step panel for the
-cursor's step. A toolbar along the top holds the pattern picker, the PLAY / EDIT
+The tab shows the pattern as a grid: one column per track (notes, step
+volumes and step commands) under a header naming the track and its instrument,
+and a Step panel for the cursor's step. Five tracks fit on screen; the grid
+scrolls across to keep the cursor's track in view. A toolbar along the top holds the pattern picker, the PLAY / EDIT
 mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
 and two editor settings: the edit step (rows the cursor moves down after a note,
 rest or tie is entered) and the step volume new notes get. Only `bpm`, steps per
@@ -3488,14 +3489,14 @@ Moving and playing:
 
 - **Arrows** or a click move the cursor. Each track has four cursor parts, the
   note, the volume, and the command column's type and value
-  (`C-4 │ 80 / KIL03`): **Left** / **Right** step through them, from a
+  (`C-4  80  KIL 03`): **Left** / **Right** step through them, from a
   track's command value on to the next track's note, and a click picks the
-  part under the pointer (a step without a command is all volume on the
-  right; the arrows reach its empty command column). **Shift+arrows**, Shift-click or a drag select a block of
+  part under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
   steps; **Shift+Left** / **Shift+Right** move a whole track at a time,
   keeping the part. **Ctrl+A** selects the cursor's track, then every
   track.
-- The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
+- The wheel scrolls the grid, and **Shift+wheel** scrolls it across the
+  tracks; over the toolbar the wheel turns the knobs. The knobs
   take the same mouse input as the instrument editor's.
 - **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
   from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
@@ -3579,8 +3580,8 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 
 In either mode:
 
-- A step's **step command** (see "Step commands") shows under its volume, both
-  at half size (`KIL03`), and the Step panel shows the cursor step's command
+- A step's **step command** (see "Step commands") shows in the column after
+  its volume (`KIL 03`; `--- --` for none), and the Step panel shows the cursor step's command
   with a line on what its value does (`RET83`: every 3 ticks, volume +1/16
   each). Copy, paste and a steps-per-beat change
   carry commands with their steps. Every command edit undoes as one step, and a

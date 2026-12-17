@@ -8,6 +8,8 @@
 //! loop, a call) becomes a reason string, never a crash, so an editor opens
 //! the file read-only instead of flattening what the user wrote on save.
 
+use crate::anim::Number;
+
 /// What a file returned, as plain data. A table keeps its entries in the
 /// order the file wrote them.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +23,33 @@ pub(crate) enum Data {
     InstrumentLink(String),
     /// `require("words.<name>")`: a link to a word file, by name.
     WordLink(String),
+}
+
+impl Data {
+    /// The value as Lua holds a number, integer or float; `None` when it
+    /// isn't a number.
+    pub(crate) fn number(&self) -> Option<Number> {
+        match *self {
+            Data::Int(i) => Some(Number::Integer(i)),
+            Data::Num(n) => Some(Number::Float(n)),
+            _ => None,
+        }
+    }
+
+    /// The value as a float, whether the file wrote an integer or not;
+    /// `None` when it isn't a number.
+    pub(crate) fn float(&self) -> Option<f64> {
+        match *self {
+            Data::Int(i) => Some(i as f64),
+            Data::Num(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Whether the value is the table key `name`.
+    pub(crate) fn is_key(&self, name: &str) -> bool {
+        matches!(self, Data::Str(k) if k == name)
+    }
 }
 
 /// Deepest table nesting accepted.

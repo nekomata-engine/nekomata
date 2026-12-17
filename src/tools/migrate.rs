@@ -367,10 +367,10 @@ fn instrument_slide_ms(dir: &Path, name: &str) -> Result<f32, String> {
     let unreadable = |why: String| format!("its instrument {file} doesn't load: {why}");
     let data = restricted_loader::read(&text).map_err(unreadable)?;
     if let Data::Table(entries) = &data
-        && entries.iter().any(|(k, _)| is_key(k, "parts"))
+        && entries.iter().any(|(k, _)| k.is_key("parts"))
         && let Some(ms) = entries
             .iter()
-            .find(|(k, _)| is_key(k, "slide_ms"))
+            .find(|(k, _)| k.is_key("slide_ms"))
             .and_then(|(_, v)| number(v))
     {
         return Ok(ms.max(0.0));
@@ -382,17 +382,9 @@ fn instrument_slide_ms(dir: &Path, name: &str) -> Result<f32, String> {
         .slide_ms)
 }
 
-fn is_key(key: &Data, name: &str) -> bool {
-    matches!(key, Data::Str(k) if k == name)
-}
-
+/// A number that is finite as an `f32`, or `None` for any other value.
 fn number(value: &Data) -> Option<f32> {
-    match *value {
-        Data::Int(n) => Some(n as f32),
-        Data::Num(n) => Some(n as f32),
-        _ => None,
-    }
-    .filter(|n| n.is_finite())
+    value.float().map(|v| v as f32).filter(|n| n.is_finite())
 }
 
 /// A pattern file's text with its step slides as `PSL` commands, in the
@@ -415,7 +407,7 @@ fn pattern_without_slides(
     };
     let opts = PatternOpts::read(entries);
     let tick_ms = opts.tick_ms();
-    let Some((_, Data::Table(tracks))) = entries.iter_mut().find(|(k, _)| is_key(k, "tracks"))
+    let Some((_, Data::Table(tracks))) = entries.iter_mut().find(|(k, _)| k.is_key("tracks"))
     else {
         return Ok(None);
     };
@@ -468,7 +460,7 @@ impl PatternOpts {
             looping: true,
             links: Vec::new(),
         };
-        let Some((_, Data::Table(fields))) = entries.iter().find(|(k, _)| is_key(k, "opts")) else {
+        let Some((_, Data::Table(fields))) = entries.iter().find(|(k, _)| k.is_key("opts")) else {
             return opts;
         };
         for (key, value) in fields {
@@ -514,7 +506,7 @@ fn take_slides(steps: &mut [(Data, Data)]) -> (Vec<Option<StepKind>>, Vec<Option
             let kind = step_kind(step);
             let slide = match step {
                 Data::Table(fields) => {
-                    let at = fields.iter().position(|(k, _)| is_key(k, "slide"));
+                    let at = fields.iter().position(|(k, _)| k.is_key("slide"));
                     at.map(|at| fields.remove(at).1)
                 }
                 _ => None,
@@ -568,7 +560,7 @@ fn write_glides(
         let Data::Table(fields) = step else {
             continue;
         };
-        if fields.iter().any(|(k, _)| is_key(k, "cmd")) {
+        if fields.iter().any(|(k, _)| k.is_key("cmd")) {
             dropped.push(format!(
                 "track `{name}`: step {} keeps its `cmd`, so its glide (PSL{ticks:02X}) was dropped",
                 i + 1
@@ -588,7 +580,7 @@ fn step_kind(token: &Data) -> Option<StepKind> {
         Data::Str(note) => note,
         Data::Table(fields) => match fields
             .iter()
-            .find(|(k, _)| matches!(k, Data::Int(1)) || is_key(k, "note"))
+            .find(|(k, _)| matches!(k, Data::Int(1)) || k.is_key("note"))
         {
             Some((_, Data::Str(note))) => note,
             _ => return None,
@@ -623,10 +615,10 @@ fn without_step_slide_ms(text: &str) -> Result<Option<String>, String> {
         // Not plain data: the game reads it, and says what's wrong.
         return Ok(None);
     };
-    let Some(at) = entries.iter().position(|(k, _)| is_key(k, "slide_ms")) else {
+    let Some(at) = entries.iter().position(|(k, _)| k.is_key("slide_ms")) else {
         return Ok(None);
     };
-    if !entries.iter().any(|(k, _)| is_key(k, "parts")) {
+    if !entries.iter().any(|(k, _)| k.is_key("parts")) {
         return Ok(None);
     }
     entries.remove(at);

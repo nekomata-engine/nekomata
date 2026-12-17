@@ -61,7 +61,7 @@ use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc;
 use super::patch_rename;
-use super::pattern_doc::{self, Command, Document, Pattern, PatternKind, Selection, Step};
+use super::pattern_doc::{self, CmdEdit, Command, Document, Pattern, PatternKind, Selection, Step};
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
@@ -329,6 +329,9 @@ const PAST_END: &str = "past the track end: Ctrl+E sets the end";
 /// The toast for a command value edit on a step without a command.
 const NO_COMMAND: &str = "no command here: pick its type first";
 
+/// The toast for a command change over a selection that holds no command.
+const NO_COMMANDS_SELECTED: &str = "no commands in the selection";
+
 /// What a grid cell shows in its command column ([`State::grid_command`]).
 struct GridCommand {
     kind: String,
@@ -509,7 +512,13 @@ impl State {
             Key::Rest => Step::REST,
             Key::Tie => Step::TIE,
             Key::Delete if self.part.is_command() => {
-                return self.change_commands(|step| step.cmd().map(|_| None), None);
+                return self.change_commands(
+                    |step| match step.cmd() {
+                        Some(_) => CmdEdit::Clear,
+                        None => CmdEdit::Keep,
+                    },
+                    None,
+                );
             }
             Key::Insert | Key::Delete | Key::SetEnd => {
                 return self.press_in_place(key);
@@ -716,11 +725,7 @@ impl State {
     /// `map` returns for it ([`pattern_doc::command_changes`]), as one
     /// undo. With nothing to change, `refusal` (if any) is the toast; a
     /// row past the track's end says so instead.
-    fn change_commands(
-        &mut self,
-        map: impl Fn(&Step) -> Option<Option<StepCommand>>,
-        refusal: Option<&str>,
-    ) {
+    fn change_commands(&mut self, map: impl Fn(&Step) -> CmdEdit, refusal: Option<&str>) {
         let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
         let Some(pattern) = self.pattern() else {
             return;
@@ -753,29 +758,38 @@ impl State {
             |step| {
                 let cmd = step.cmd();
                 if cmd.is_none() && !alone {
-                    return None;
+                    return CmdEdit::Keep;
                 }
-                let kind = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), by)?;
+                let Some(kind) = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), by) else {
+                    return CmdEdit::Keep;
+                };
                 let value = cmd.map_or(0, |c| c.value);
-                Some(Some(StepCommand { kind, value }))
+                CmdEdit::Set(StepCommand { kind, value })
             },
-            Some(if alone {
-                NO_COMMAND
-            } else {
-                "no commands in the selection"
-            }),
+            Some(self.no_command_refusal()),
         );
     }
 
     /// `Ctrl+arrows` on the command value part: moves the value of each
     /// selected command, or the cursor's, by `by`, kept in `00..=FF`.
     fn nudge_command_value(&mut self, by: i32) {
-        let refusal = if self.selection().is_some() {
-            "no commands in the selection"
+        self.change_commands(
+            |step| match step.cmd() {
+                Some(c) => CmdEdit::Set(c.nudged(by)),
+                None => CmdEdit::Keep,
+            },
+            Some(self.no_command_refusal()),
+        );
+    }
+
+    /// The toast for a command change that finds no command: at the
+    /// selection's steps, or at the cursor's.
+    fn no_command_refusal(&self) -> &'static str {
+        if self.selection().is_some() {
+            NO_COMMANDS_SELECTED
         } else {
             NO_COMMAND
-        };
-        self.change_commands(|step| step.cmd().map(|c| Some(c.nudged(by))), Some(refusal));
+        }
     }
 
     /// The Step panel's two lines about the cursor step's command: the

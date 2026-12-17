@@ -306,12 +306,7 @@ fn kind(data: &Data) -> &'static str {
 
 /// A finite number, or `None` for any other value.
 fn number(value: &Data) -> Option<f32> {
-    let v = match value {
-        Data::Int(i) => *i as f64,
-        Data::Num(n) => *n,
-        _ => return None,
-    };
-    v.is_finite().then_some(v as f32)
+    value.float().filter(|v| v.is_finite()).map(|v| v as f32)
 }
 
 /// The positive number at `opts.<name>`, as `pattern.compile` requires.
@@ -512,7 +507,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
     // the game refuses (ADR 0023).
     let cmd = match cmd_text {
         Some(text) => Some(
-            StepCommand::parse(&text, step_kind(step))
+            StepCommand::parse(&text, step.kind())
                 .map_err(|e| reason(format!("track `{track}`: step {step_no}: {e}")))?,
         ),
         None => None,
@@ -522,15 +517,6 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
         Step::Tie { .. } => Ok(Step::Tie { volume, cmd }),
         // The engine plays a rest the same with or without a volume.
         Step::Rest { .. } => Ok(Step::Rest { cmd }),
-    }
-}
-
-/// Which kind of step it is, for the step commands it allows.
-fn step_kind(step: Step) -> StepKind {
-    match step {
-        Step::Note { .. } => StepKind::Note,
-        Step::Tie { .. } => StepKind::Tie,
-        Step::Rest { .. } => StepKind::Rest,
     }
 }
 
@@ -824,7 +810,7 @@ pub(crate) fn track_name_problem(pattern: &Pattern, track: usize, name: &str) ->
         .tracks
         .iter()
         .enumerate()
-        .any(|(i, t)| i != track && t.name == name);
+        .any(|(t, other)| t != track && other.name == name);
     taken.then(|| format!("a track named {name} already exists"))
 }
 
@@ -843,7 +829,7 @@ fn new_track_name(pattern: &Pattern, patch: &str) -> String {
     if !restricted_loader::is_lua_name(&base) {
         base.insert(0, '_');
     }
-    let taken = |name: &str| pattern.tracks.iter().any(|t| t.name == name);
+    let taken = |name: &str| pattern.tracks.iter().any(|track| track.name == name);
     if !taken(&base) {
         return base;
     }
@@ -855,7 +841,7 @@ fn new_track_name(pattern: &Pattern, patch: &str) -> String {
 
 /// Every link to patch `old` in `pattern`, pointed at `new`.
 fn rewrite_patch_link(pattern: &mut Pattern, old: &str, new: &str) {
-    for track in pattern.tracks.iter_mut().filter(|t| t.patch == old) {
+    for track in pattern.tracks.iter_mut().filter(|track| track.patch == old) {
         track.patch = new.to_string();
     }
 }
@@ -910,7 +896,13 @@ impl Document {
             .now
             .shadows
             .iter()
-            .filter(|(name, _)| doc.now.pattern.tracks.iter().any(|t| &t.name == *name))
+            .filter(|(name, _)| {
+                doc.now
+                    .pattern
+                    .tracks
+                    .iter()
+                    .any(|track| &track.name == *name)
+            })
             .map(|(name, shadow)| (name.clone(), shadow.clone()))
             .collect();
         doc
@@ -1012,11 +1004,15 @@ fn change(now: &mut Snapshot, edit: Command) {
             // Options sit in `opts`, so the tracks keep their form.
             return set_option(pattern, edit);
         }
-        Command::Set { track, row, step } => {
+        Command::Set {
+            track: t,
+            row,
+            step,
+        } => {
             let Some(cell) = pattern
                 .tracks
-                .get_mut(track)
-                .and_then(|t| t.steps.get_mut(row))
+                .get_mut(t)
+                .and_then(|track| track.steps.get_mut(row))
             else {
                 return;
             };
@@ -1057,14 +1053,14 @@ fn change(now: &mut Snapshot, edit: Command) {
             let removed = pattern.tracks.remove(track);
             shadows.remove(&removed.name);
         }
-        Command::SetPatch { track, patch } => {
-            let Some(t) = pattern.tracks.get_mut(track) else {
+        Command::SetPatch { track: t, patch } => {
+            let Some(track) = pattern.tracks.get_mut(t) else {
                 return;
             };
-            if t.patch == patch || !super::editor_file::is_file_name(&patch) {
+            if track.patch == patch || !super::editor_file::is_file_name(&patch) {
                 return;
             }
-            t.patch = patch;
+            track.patch = patch;
         }
         Command::Begin
         | Command::End
@@ -1252,6 +1248,46 @@ impl Selection {
         (self.first_track..=self.last_track).contains(&track)
             && (self.first_row..=self.last_row).contains(&row)
     }
+
+    /// The tracks of `pattern` inside the selection, with their indexes.
+    /// Tracks past the last one are left out.
+    pub(crate) fn tracks<'a>(
+        &self,
+        pattern: &'a Pattern,
+    ) -> impl Iterator<Item = (usize, &'a Track)> + use<'a> {
+        pattern
+            .tracks
+            .iter()
+            .enumerate()
+            .take(self.last_track + 1)
+            .skip(self.first_track)
+    }
+
+    /// The steps of `track` in the selection's rows, with their rows. Rows
+    /// past the track's end are left out.
+    pub(crate) fn rows<'a>(
+        &self,
+        track: &'a Track,
+    ) -> impl Iterator<Item = (usize, &'a Step)> + use<'a> {
+        track
+            .steps
+            .iter()
+            .enumerate()
+            .take(self.last_row + 1)
+            .skip(self.first_row)
+    }
+
+    /// Every step of `pattern` inside the selection, as (track, row, step),
+    /// track by track.
+    pub(crate) fn cells<'a>(
+        &self,
+        pattern: &'a Pattern,
+    ) -> impl Iterator<Item = (usize, usize, &'a Step)> + use<'a> {
+        let selection = *self;
+        self.tracks(pattern).flat_map(move |(t, track)| {
+            selection.rows(track).map(move |(row, step)| (t, row, step))
+        })
+    }
 }
 
 /// Copied steps: one column per track, top row first. A column is shorter
@@ -1264,20 +1300,9 @@ pub(crate) struct Clip {
 /// The steps of `pattern` inside `selection` (a step, a block or a whole
 /// track). Tracks past the last one are left out.
 pub(crate) fn copy(pattern: &Pattern, selection: Selection) -> Clip {
-    let columns = pattern
-        .tracks
-        .iter()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-        .map(|track| {
-            track
-                .steps
-                .iter()
-                .take(selection.last_row + 1)
-                .skip(selection.first_row)
-                .copied()
-                .collect()
-        })
+    let columns = selection
+        .tracks(pattern)
+        .map(|(_, track)| selection.rows(track).map(|(_, &step)| step).collect())
         .collect();
     Clip { columns }
 }
@@ -1351,20 +1376,10 @@ pub(crate) fn plays_at(track: &Track, row: usize) -> f32 {
 /// in range are left alone; empty when every track is.
 pub(crate) fn interpolate(pattern: &Pattern, selection: Selection) -> Vec<Command> {
     let mut sets = Vec::new();
-    for (t, track) in pattern
-        .tracks
-        .iter()
-        .enumerate()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-    {
+    for (t, track) in selection.tracks(pattern) {
         // Ties before the first note hold a note outside the range.
-        let points: Vec<usize> = track
-            .steps
-            .iter()
-            .enumerate()
-            .take(selection.last_row + 1)
-            .skip(selection.first_row)
+        let points: Vec<usize> = selection
+            .rows(track)
             .skip_while(|(_, step)| !matches!(step, Step::Note { .. }))
             .filter(|(_, step)| !matches!(step, Step::Rest { .. }))
             .map(|(r, _)| r)
@@ -1407,13 +1422,7 @@ pub(crate) fn interpolate(pattern: &Pattern, selection: Selection) -> Vec<Comman
 pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> Vec<Command> {
     let (first, last) = (selection.first_row, selection.last_row);
     let mut sets = Vec::new();
-    for (t, track) in pattern
-        .tracks
-        .iter()
-        .enumerate()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-    {
+    for (t, track) in selection.tracks(pattern) {
         let end = |row: usize| track.steps.get(row).and_then(Step::cmd);
         let (Some(a), Some(b)) = (end(first), end(last)) else {
             continue;
@@ -1462,22 +1471,10 @@ fn lerp_value(form: ValueForm, a: u8, b: u8, at: f32) -> u8 {
 /// selection holds nothing else: then its ties are what moves.
 pub(crate) fn volume_cells(pattern: &Pattern, selection: Selection) -> Vec<(usize, usize)> {
     let cells = |keep: fn(&Step) -> bool| -> Vec<(usize, usize)> {
-        pattern
-            .tracks
-            .iter()
-            .enumerate()
-            .take(selection.last_track + 1)
-            .skip(selection.first_track)
-            .flat_map(|(t, track)| {
-                track
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .take(selection.last_row + 1)
-                    .skip(selection.first_row)
-                    .filter(move |(_, step)| keep(step))
-                    .map(move |(row, _)| (t, row))
-            })
+        selection
+            .cells(pattern)
+            .filter(|(_, _, step)| keep(step))
+            .map(|(t, row, _)| (t, row))
             .collect()
     };
     let cells_with_volume = cells(|step| {
@@ -1520,40 +1517,41 @@ pub(crate) fn volume_changes(
         .collect()
 }
 
+/// What [`command_changes`] does to one step's command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CmdEdit {
+    /// Leave the step alone.
+    Keep,
+    /// Take its command away.
+    Clear,
+    /// Give it this command.
+    Set(StepCommand),
+}
+
 /// The [`Command::SetCmd`]s that give each step inside `selection`
-/// the step command `map` returns for it: `None` leaves the step alone,
-/// `Some(None)` clears its command. Only real changes, so an empty list
-/// means nothing to change. Bare commands: the caller brackets them in a
-/// gesture.
+/// the step command `map` returns for it. Only real changes, so an empty
+/// list means nothing to change. Bare commands: the caller brackets them
+/// in a gesture.
 pub(crate) fn command_changes(
     pattern: &Pattern,
     selection: Selection,
-    map: impl Fn(&Step) -> Option<Option<StepCommand>>,
+    map: impl Fn(&Step) -> CmdEdit,
 ) -> Vec<Command> {
-    let mut sets = Vec::new();
-    for (track, t) in pattern
-        .tracks
-        .iter()
-        .enumerate()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-    {
-        for (row, step) in t
-            .steps
-            .iter()
-            .enumerate()
-            .take(selection.last_row + 1)
-            .skip(selection.first_row)
-        {
-            if let Some(cmd) = map(step)
-                && cmd != step.cmd()
-                && step.with_cmd(cmd).is_some()
-            {
-                sets.push(Command::SetCmd { track, row, cmd });
-            }
-        }
-    }
-    sets
+    selection
+        .cells(pattern)
+        .filter_map(|(t, row, step)| {
+            let cmd = match map(step) {
+                CmdEdit::Keep => return None,
+                CmdEdit::Clear => None,
+                CmdEdit::Set(cmd) => Some(cmd),
+            };
+            (cmd != step.cmd() && step.with_cmd(cmd).is_some()).then_some(Command::SetCmd {
+                track: t,
+                row,
+                cmd,
+            })
+        })
+        .collect()
 }
 
 /// `pattern` moved onto a grid of `to` steps a beat, and how many notes

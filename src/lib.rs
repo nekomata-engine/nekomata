@@ -294,7 +294,9 @@ enum Command {
     /// its waveform mapped to the nearest model, and every
     /// `require("patches.<name>")` links the instrument file. Step slides
     /// become `PSL` step commands in pattern files, and instrument files
-    /// lose the step slide's `slide_ms` beside `parts`. Running it again
+    /// lose the step slide's `slide_ms` beside `parts`. Each
+    /// `patterns/<name>.lua` gets a song file, `songs/<name>.lua`, and the
+    /// Lua files still calling `pattern.*` are listed. Running it again
     /// changes nothing.
     Migrate {
         /// Path to the project root. Defaults to ".".

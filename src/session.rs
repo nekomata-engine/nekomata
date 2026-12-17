@@ -4005,10 +4005,10 @@ mod tests {
         assert_eq!(back, "main_menu", "the press after the fade switches back");
     }
 
-    /// The band example loads its pattern and patch files and plays the
+    /// The band example loads its song and instrument files and plays the
     /// verse, then switches to the chorus.
     #[test]
-    fn the_band_example_plays_its_pattern_files() {
+    fn the_band_example_plays_its_song_files() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let mut game = load_example("examples/band/main.lua");
         let (verse, chorus): (bool, bool) = game
@@ -4025,7 +4025,7 @@ mod tests {
             .eval()
             .unwrap();
         assert!(verse && chorus);
-        crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
     }
 
     /// The presets example lists every factory preset by its file name, in
@@ -4114,7 +4114,7 @@ mod tests {
                  end
                  local foreign = {}
                  for _, d in ipairs(Demos) do
-                   for track, inst in pairs(d.song.opts.instruments) do
+                   for track, inst in pairs(d.song.instruments) do
                      if not factory[inst] then foreign[#foreign + 1] = d.name .. '.' .. track end
                    end
                  end
@@ -4123,7 +4123,7 @@ mod tests {
             .eval()
             .unwrap();
         assert!(foreign.is_empty(), "not factory presets: {foreign:?}");
-        crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
     }
 
     /// Both of the glide example's lines compile and glide with `PSL`:
@@ -4143,9 +4143,8 @@ mod tests {
                 ))
                 .eval()
                 .unwrap_or_else(|e| panic!("line {line}: {e}"));
-            let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
-                .expect("compiled");
-            let glides: Vec<u8> = song.tracks[0]
+            let song = crate::song_registry::compiled(id).expect("compiled");
+            let glides: Vec<u8> = song.phrases[0].pattern.tracks[0]
                 .steps
                 .iter()
                 .filter_map(|s| s.cmd())
@@ -4154,7 +4153,7 @@ mod tests {
                 .collect();
             assert_eq!(glides, want, "line {line}");
         }
-        let _ = crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
     }
 
     /// The examples that glide with `PSL` (glide's two lines, the band's
@@ -4164,13 +4163,12 @@ mod tests {
     #[test]
     fn the_psl_examples_compile_and_sound_through_the_mixer() {
         use crate::audio_engine::{AudioEngine, Event};
-        use crate::pattern_player::PatternPlayer;
+        use crate::song_player::SongPlayer;
         use crate::step_command::CommandType;
         let _guard = crate::audio_engine::lock_engine_for_test();
         // Each song as compiled, taken before the next stops it.
         let compiled = |name: &str, id: u64| {
-            crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
-                .unwrap_or_else(|| panic!("{name} compiled"))
+            crate::song_registry::compiled(id).unwrap_or_else(|| panic!("{name} compiled"))
         };
         let mut songs = Vec::new();
         let mut glide = load_example("examples/glide.lua");
@@ -4197,23 +4195,23 @@ mod tests {
             .eval()
             .unwrap();
         songs.push(("electro", compiled("electro", electro)));
-        crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
 
         for (name, song) in songs {
             assert!(
-                song.tracks
+                song.phrases
                     .iter()
-                    .flat_map(|t| &t.steps)
+                    .flat_map(|p| &p.pattern.tracks[0].steps)
                     .any(|s| s.cmd().is_some_and(|c| c.kind == CommandType::Psl)),
                 "{name} glides with PSL"
             );
             let e = AudioEngine::new_for_test();
-            let pattern = Box::into_raw(Box::new(song));
-            let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-            e.post(Event::PatternStart {
+            let song = Box::into_raw(Box::new(song));
+            let player = Box::into_raw(Box::new(SongPlayer::new(1, unsafe { &*song })));
+            e.post(Event::SongStart {
                 slot: 0,
                 player,
-                pattern,
+                song,
             });
             // Two seconds: past the first glides of each.
             let peak = e
@@ -4221,7 +4219,7 @@ mod tests {
                 .iter()
                 .fold(0.0f32, |m, s| m.max(s.abs()));
             assert!(peak > 0.01, "{name} sounds: peak {peak}");
-            // The test leaks the pattern: the registry is what frees it.
+            // The test leaks the song: the registry is what frees it.
         }
     }
 
@@ -4240,7 +4238,7 @@ mod tests {
                 .eval()
                 .unwrap_or_else(|e| panic!("{script}: {e}"));
             assert!(started, "{script} starts its song");
-            let _ = crate::pattern_registry::stop_all();
+            crate::song_registry::stop_all();
         }
         let mut sound = load_example("examples/sound/main.lua");
         let drone: Option<u32> = sound.frame().lua.load("return State.drone").eval().unwrap();

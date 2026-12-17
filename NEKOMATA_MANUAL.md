@@ -2201,8 +2201,11 @@ Each command:
   the new pitch with no new attack: the legato line of a 303. Once that
   voice has ended (a pluck that has died away, or a rest or `OFF` before the
   note), a new voice starts at the old pitch and glides, so short plucks
-  glide too. The glide can run past its step: `PSL0C` takes two steps. The
-  note's own `volume` still applies.
+  glide too. The glide can run past its step: `PSL0C` takes two steps, at
+  the tempo a `TPO` last set. The note's own `volume` still applies, and a
+  legato note starts from the instrument's sound again, undoing a sound
+  command (`HAR` … `AUX`) earlier on that voice, and stops a `PBN` bend or
+  `PVB` vibrato, gliding from the bent pitch.
 - **`PBN xx`** — bend. The pitch moves steadily from the step on: `00`–`7F`
   up, `80`–`FF` down, by xx sixteenths of a semitone a tick (`PBN10` rises a
   semitone a tick, six a step; `PBNF0` falls as fast; `PBNFF` is the slowest
@@ -2212,10 +2215,10 @@ Each command:
   are counted in ticks, so they follow the tempo. Use it for dives and risers.
 - **`PVB xy`** — vibrato. The pitch swings y eighths of a semitone either
   side of the note (`PVB_4` half a semitone), a cycle every 64/x ticks
-  (`PVB8_` a cycle every 8 ticks, three every four steps; `PVBF_` is the fastest). It lasts
-  through the ties after it, on top of any bend, until the next note. On a
-  tie it starts on the held note; a later `PVB` changes the speed and depth
-  without restarting the swing. With x or y `0` it does nothing.
+  (`PVB8_` a cycle every 8 ticks, three every four steps; `PVBF_` is the
+  fastest). It lasts through the ties after it, on top of any bend, until the
+  next note. On a tie it starts on the held note; a later `PVB` changes the
+  speed and depth without restarting the swing. With x or y `0` it does nothing.
 
   `PBN00` and `PVB00` do nothing: a tie with one leaves the bend or vibrato
   before it running.

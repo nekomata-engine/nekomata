@@ -1,0 +1,281 @@
+//! Measuring an instrument as an author hears it: render it headless at a
+//! note and read off its peak, its RMS loudness and the pitch it plays.
+//! Test-only: the model init tests and the factory preset tests measure
+//! with it, and `just measure-instrument <file>` runs
+//! [`measure_instrument_file`] to print the same numbers for any
+//! instrument file.
+//!
+//! How a sound is measured depends on whether it holds while its note
+//! does:
+//!
+//! - A **sustained** instrument is held for [`RELEASE_MS`], then released,
+//!   in a render of [`SUSTAINED_MS`]; its RMS is over the whole render.
+//! - A **one-shot** (a model that shapes its own decay, a low-pass gate,
+//!   or a level envelope that ends by itself) gets the same note-off, in a
+//!   render of up to [`ONE_SHOT_MS`], and its RMS is over its own decay:
+//!   from the note-on until it falls [`DECAY_FLOOR_DB`] below its loudest.
+//!
+//! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
+//! peak of 1 or more is a sound that would clip.
+
+use super::instrument_doc::InstrumentDoc;
+use crate::audio_engine::{AudioEngine, Bus};
+use crate::synth::SAMPLE_RATE;
+
+/// When a measured note is released, in ms.
+pub(crate) const RELEASE_MS: usize = 500;
+/// How long a sustained instrument is rendered, in ms.
+pub(crate) const SUSTAINED_MS: usize = 1000;
+/// How long a one-shot is rendered at most, in ms.
+pub(crate) const ONE_SHOT_MS: usize = 4000;
+/// How far below its loudest a one-shot's decay is measured to, in dB.
+pub(crate) const DECAY_FLOOR_DB: f32 = -40.0;
+/// Middle C, the note the model inits are measured at.
+pub(crate) const C4_HZ: f32 = 261.625_58;
+
+/// What [`measure`] reads off an instrument.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Measurement {
+    /// The loudest sample before the mixer's soft clip, linear.
+    pub peak: f32,
+    /// RMS over the measured span, linear.
+    pub rms: f32,
+    /// The pitch it plays in Hz, if it has one.
+    pub pitch_hz: Option<f32>,
+    /// Whether it was measured as a one-shot (see the module doc).
+    pub one_shot: bool,
+    /// How long the measured span lasts, in ms.
+    pub span_ms: f32,
+}
+
+/// `x` (linear) in dB.
+pub(crate) fn db(x: f32) -> f32 {
+    20.0 * x.max(1e-9).log10()
+}
+
+/// How many frames `ms` milliseconds last.
+fn frames(ms: usize) -> usize {
+    SAMPLE_RATE as usize * ms / 1000
+}
+
+/// Whether `doc` is measured as a one-shot: some part's level is shaped by
+/// something other than a held envelope.
+pub(crate) fn is_one_shot(doc: &InstrumentDoc) -> bool {
+    let resolved = doc.to_opts().resolve(1, Bus::Sfx);
+    !doc.sustains()
+        || resolved
+            .parts
+            .iter()
+            .flatten()
+            .any(|p| p.model.shapes_own_decay() || p.tone.low_pass_gate.is_some())
+}
+
+/// `doc` played at `hz` alone, its note released at [`RELEASE_MS`]: the
+/// mono samples as the mixer outputs them.
+pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
+    let ms = if is_one_shot(doc) {
+        ONE_SHOT_MS
+    } else {
+        SUSTAINED_MS
+    };
+    let played = InstrumentDoc {
+        freq: hz,
+        ..doc.clone()
+    };
+    AudioEngine::render_released_for_test(
+        played.to_opts().resolve(1, Bus::Sfx),
+        frames(RELEASE_MS),
+        frames(ms),
+    )
+}
+
+/// Measures `doc` played at `hz` (see the module doc).
+pub(crate) fn measure(doc: &InstrumentDoc, hz: f32) -> Measurement {
+    let one_shot = is_one_shot(doc);
+    let mono = render(doc, hz);
+    let peak = mono
+        .iter()
+        .fold(0.0f32, |m, s| m.max(s.abs()))
+        .min(1.0 - f32::EPSILON)
+        .atanh();
+    let end = if one_shot {
+        decay_end(&mono)
+    } else {
+        mono.len()
+    };
+    let span = &mono[..end.max(1)];
+    let rms = (span.iter().map(|s| s * s).sum::<f32>() / span.len() as f32).sqrt();
+    // A steady stretch to read the pitch from: after the attack, before
+    // the release.
+    let from = frames(if one_shot { 20 } else { 100 });
+    let to = end.min(frames(RELEASE_MS)).min(from + 2 * PITCH_WINDOW);
+    let pitch_hz = (to > from).then(|| pitch_hz(&mono[from..to])).flatten();
+    Measurement {
+        peak,
+        rms,
+        pitch_hz,
+        one_shot,
+        span_ms: end as f32 * 1000.0 / SAMPLE_RATE as f32,
+    }
+}
+
+/// Where a one-shot's decay ends: the end of the last 10 ms window whose
+/// RMS is within [`DECAY_FLOOR_DB`] of the loudest window's.
+fn decay_end(mono: &[f32]) -> usize {
+    let n = frames(10);
+    let windows: Vec<f32> = mono
+        .chunks(n)
+        .map(|w| (w.iter().map(|s| s * s).sum::<f32>() / w.len() as f32).sqrt())
+        .collect();
+    let loudest = windows.iter().copied().fold(0.0f32, f32::max);
+    let floor = loudest * 10f32.powf(DECAY_FLOOR_DB / 20.0);
+    windows
+        .iter()
+        .rposition(|w| *w > floor)
+        .map_or(mono.len(), |i| ((i + 1) * n).min(mono.len()))
+}
+
+/// Samples the pitch detector compares at each lag.
+const PITCH_WINDOW: usize = 4096;
+/// The lowest and highest pitch the detector looks for, in Hz.
+const PITCH_MIN_HZ: f32 = 30.0;
+const PITCH_MAX_HZ: f32 = 4000.0;
+/// How periodic a sound must be to have a pitch: the YIN dip it must
+/// reach (0 is a perfect repeat).
+const PITCH_THRESHOLD: f32 = 0.2;
+
+/// The pitch of `w` in Hz by the YIN method: the first lag at which the
+/// signal best repeats itself, placed between samples. `None` when it
+/// never repeats well enough (noise) or `w` is too short.
+pub(crate) fn pitch_hz(w: &[f32]) -> Option<f32> {
+    let rate = SAMPLE_RATE as f32;
+    let min_lag = (rate / PITCH_MAX_HZ) as usize;
+    let max_lag = ((rate / PITCH_MIN_HZ) as usize).min(w.len() / 2);
+    let window = PITCH_WINDOW.min(w.len() - max_lag);
+    if max_lag <= min_lag + 2 || window < max_lag {
+        return None;
+    }
+    // The cumulative mean normalised difference at each lag.
+    let mut d = vec![1.0f32; max_lag + 1];
+    let mut sum = 0.0f32;
+    for (lag, slot) in d.iter_mut().enumerate().skip(1) {
+        let diff: f32 = (0..window).map(|i| (w[i] - w[i + lag]).powi(2)).sum();
+        sum += diff;
+        *slot = if sum > 0.0 {
+            diff * lag as f32 / sum
+        } else {
+            1.0
+        };
+    }
+    let mut lag = (min_lag..max_lag).find(|&t| d[t] < PITCH_THRESHOLD)?;
+    while lag + 1 < max_lag && d[lag + 1] < d[lag] {
+        lag += 1;
+    }
+    let (a, b, c) = (d[lag - 1], d[lag], d[lag + 1]);
+    let bend = a - 2.0 * b + c;
+    let shift = if bend.abs() > f32::EPSILON {
+        0.5 * (a - c) / bend
+    } else {
+        0.0
+    };
+    Some(rate / (lag as f32 + shift))
+}
+
+/// Cents from `want` to `hz`.
+pub(crate) fn cents(hz: f32, want: f32) -> f32 {
+    1200.0 * (hz / want).log2()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(hz: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| (std::f32::consts::TAU * hz * i as f32 / SAMPLE_RATE as f32).sin())
+            .collect()
+    }
+
+    #[test]
+    fn the_pitch_detector_reads_a_tone_to_within_a_cent() {
+        for hz in [65.41, 261.63, 1046.5] {
+            let got = pitch_hz(&sine(hz, 16_000)).unwrap();
+            assert!(cents(got, hz).abs() < 1.0, "{hz} Hz read as {got}");
+        }
+    }
+
+    #[test]
+    fn the_pitch_detector_finds_no_pitch_in_noise() {
+        let mut rng = crate::effect::Xorshift32::new(7);
+        let noise: Vec<f32> = (0..16_000).map(|_| rng.next_f32() * 2.0 - 1.0).collect();
+        assert_eq!(pitch_hz(&noise), None);
+    }
+
+    /// Prints what [`measure`] reads off the instrument file named by
+    /// `NEKO_MEASURE_FILE`, at the MIDI note in `NEKO_MEASURE_NOTE` (60,
+    /// middle C, unless set), against the VA model init's loudness, and its
+    /// pitch from C2 to C6. Run by `just measure-instrument`.
+    #[test]
+    #[ignore = "a tool: `just measure-instrument <file>`"]
+    fn measure_instrument_file() {
+        let path = std::path::PathBuf::from(
+            std::env::var("NEKO_MEASURE_FILE").expect("NEKO_MEASURE_FILE names a file"),
+        );
+        let note: f32 = std::env::var("NEKO_MEASURE_NOTE")
+            .ok()
+            .map(|n| n.parse().expect("NEKO_MEASURE_NOTE is a MIDI note number"))
+            .unwrap_or(60.0);
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // An instrument file sits in a project's `instruments/` folder; its
+        // word links point into the project's `words/`.
+        let project = path.parent().and_then(|dir| dir.parent());
+        let doc = super::super::instrument_doc::load_in(&text, project)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        println!("{}", report(&doc, note));
+    }
+
+    /// The measuring tool's printout for `doc` at MIDI `note`.
+    fn report(doc: &InstrumentDoc, note: f32) -> String {
+        let hz = 440.0 * 2f32.powf((note - 69.0) / 12.0);
+        let m = measure(doc, hz);
+        let reference = measure(&super::super::model_init::va_init_instrument(), C4_HZ);
+        let pitch = |m: &Measurement, want: f32| match m.pitch_hz {
+            Some(got) => format!("{got:8.2} Hz ({:+6.1} cents)", cents(got, want)),
+            None => "    none (no steady pitch)".to_string(),
+        };
+        let mut out = format!(
+            "note {note} ({hz:.2} Hz), measured as {}{}\n\
+             peak  {:+6.1} dBFS (before the soft clip){}\n\
+             rms   {:+6.1} dBFS, {:+5.1} dB from the VA model init\n\
+             pitch {}\n\
+             pitch across the keyboard:\n",
+            if m.one_shot {
+                "a one-shot"
+            } else {
+                "sustained"
+            },
+            if m.one_shot {
+                format!(" over its {:.0} ms decay", m.span_ms)
+            } else {
+                format!(", released at {RELEASE_MS} ms of {SUSTAINED_MS}")
+            },
+            db(m.peak),
+            if m.peak >= 1.0 { "  CLIPS" } else { "" },
+            db(m.rms),
+            db(m.rms) - db(reference.rms),
+            pitch(&m, hz),
+        );
+        for (name, midi) in [
+            ("C2", 36.0),
+            ("C3", 48.0),
+            ("C4", 60.0),
+            ("C5", 72.0),
+            ("C6", 84.0),
+        ] {
+            let want = 440.0 * 2f32.powf((midi - 69.0) / 12.0);
+            out.push_str(&format!("  {name} {}\n", pitch(&measure(doc, want), want)));
+        }
+        out
+    }
+}

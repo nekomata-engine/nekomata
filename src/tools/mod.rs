@@ -14,7 +14,10 @@ mod instrument_doc;
 mod instruments;
 mod jukebox;
 mod master_volume;
+#[cfg(test)]
+mod measure;
 pub(crate) mod migrate;
+mod model_init;
 mod patch_presets;
 mod patch_rename;
 mod pattern_doc;

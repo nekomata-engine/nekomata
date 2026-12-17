@@ -268,6 +268,16 @@ bench-catmark:
     cargo test --release --lib bench_catmark -- --ignored --nocapture --test-threads=1
     cargo test --release --no-default-features --features luajit --lib bench_catmark -- --ignored --nocapture --test-threads=1
 
+[doc("""
+Measure an instrument file headless, as the model init tests do: its peak
+(before the mixer's soft clip), its RMS and how far that sits from the VA
+model init's, and the pitch it plays at `note` (MIDI, 60 = middle C) and
+from C2 to C6. Sustained sounds are released at 500 ms of a 1 s render;
+one-shots are measured over their own decay. No window.
+""")]
+measure-instrument file note="60":
+    NEKO_MEASURE_FILE={{ absolute_path(file) }} NEKO_MEASURE_NOTE={{ note }} cargo test -q --release --lib measure_instrument_file -- --ignored --nocapture --test-threads=1
+
 # Headless benchmark of each Plaits model: its cost per second of audio while it sounds and while a long decay fades to silence. No window. Release build; the models are Rust only, so one Lua flavor covers them.
 bench-plaits:
     cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1

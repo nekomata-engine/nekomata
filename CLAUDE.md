@@ -55,7 +55,7 @@ subdirs. Key modules:
 - `input.rs` / `keymap.rs` / `pad_map.rs` — input, plus Pico-8-style per-game key/gamepad remapping (override replaces defaults).
 - `pause/` + `menu_items.rs` — built-in pause menu (settings, input config) and Lua-registered custom menu items (`neko.menu_item`).
 - `save.rs` / `settings.rs` / `game_id.rs` — per-game persistence. `game_id` namespaces save data across every target (native data dir, web localStorage, the Android app's data folder, macOS CFBundleIdentifier, and the Android package name).
-- `tools/` — the tools window (`mod.rs` holds the run loop and the `TABS` / `TAB_KEYS` tab table) and its tabs: `jukebox`, `instruments` (instrument editor), `patterns` (pattern editor), `color_palette`, `tilepicker`, `animations` (animation editor), `save_inspector`. The editors' document models (`instrument_doc`, `pattern_doc`, `anim_doc`) do no drawing, so they are tested without a window. Desktop-only (`#[cfg(desktop)]`).
+- `tools/` — the tools window (`mod.rs` holds the run loop and the `TABS` / `TAB_KEYS` tab table) and its tabs: `jukebox`, `instruments` (instrument editor), `patterns` (pattern editor), `color_palette`, `tilepicker`, `animations` (animation editor), `save_inspector`. The editors' document models (`instrument_doc`, `pattern_doc`, `anim_doc`) do no drawing, so they are tested without a window; `model_init` holds the settings picking a model gives a part, and the test-only `measure` renders an instrument headless for its peak, RMS and pitch (`just measure-instrument`). Desktop-only (`#[cfg(desktop)]`).
 - `capture.rs`, `font_bake.rs`, `macos_app.rs`, `icon.rs` — desktop-only utilities (`icon.rs` is a no-op on web).
 
 `runtime/nekomata.lua` + `runtime/util.lua` are Lua shipped into every game.

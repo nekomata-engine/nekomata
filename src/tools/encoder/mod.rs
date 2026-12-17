@@ -21,8 +21,14 @@ pub(crate) enum Action {
     /// A drag started (left press): a gesture begins.
     Begin,
     /// Turned by `travel` of the sweep. Inside a drag between `Begin` and
-    /// `End`; a wheel tick arrives alone, as a gesture of its own.
-    Turn { travel: f32, fine: bool, snap: bool },
+    /// `End`; a wheel tick arrives alone, as a gesture of its own, with
+    /// `tick` set, so a stepped encoder can move one step per tick.
+    Turn {
+        travel: f32,
+        fine: bool,
+        snap: bool,
+        tick: bool,
+    },
     /// The drag ended (left release).
     End,
     /// Right-click: back to the default value.
@@ -81,6 +87,7 @@ impl<K: Copy + PartialEq> Encoders<K> {
                         travel: geometry::drag_travel(dy_up),
                         fine,
                         snap,
+                        tick: false,
                     },
                 ));
             }
@@ -117,6 +124,7 @@ impl<K: Copy + PartialEq> Encoders<K> {
                         travel: geometry::wheel_travel(ticks),
                         fine,
                         snap,
+                        tick: true,
                     },
                 ));
             }
@@ -209,6 +217,40 @@ pub(crate) struct TextEntry<K> {
     /// box sits beside the encoder, so raygui reads that press as a click
     /// away and would close the box on the frame it opened.
     armed: bool,
+    /// The text the box opened with is all selected: typing replaces it.
+    /// raygui's text box has no selection, so the box keeps this one.
+    selected: bool,
+}
+
+/// What a key pressed while a box's text is all selected does to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum OnSelection {
+    /// Typing, pasting or deleting: the text goes, and raygui then types
+    /// the key into the empty box.
+    Replace,
+    /// Moving the cursor: the text stays, no longer selected.
+    Deselect,
+}
+
+/// raylib key codes that type a character: space to backtick, and the
+/// keypad's digits and operators (Enter, 335, commits instead).
+const TYPING_KEYS: [std::ops::RangeInclusive<i32>; 3] = [32..=96, 320..=334, 336..=336];
+const KEY_BACKSPACE: i32 = 259;
+const KEY_DELETE: i32 = 261;
+const KEY_V: i32 = 86;
+const MOVING_KEYS: [i32; 4] = [262, 263, 268, 269]; // Right, Left, Home, End
+
+/// What pressing raylib key `key` does to all-selected text, with Ctrl
+/// down or not; `None` leaves it selected.
+fn on_selection(key: i32, ctrl: bool) -> Option<OnSelection> {
+    if key == KEY_BACKSPACE || key == KEY_DELETE || (ctrl && key == KEY_V) {
+        return Some(OnSelection::Replace);
+    }
+    if MOVING_KEYS.contains(&key) {
+        return Some(OnSelection::Deselect);
+    }
+    let types = TYPING_KEYS.iter().any(|keys| keys.contains(&key));
+    (types && !ctrl).then_some(OnSelection::Replace)
 }
 
 /// How a text box closed.
@@ -227,6 +269,7 @@ impl<K> TextEntry<K> {
         buf.push_str(text);
         TextEntry {
             key,
+            selected: !buf.is_empty(),
             buf,
             armed: false,
         }
@@ -243,12 +286,102 @@ impl<K> TextEntry<K> {
         if d.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
             return Some(Entry::Cancel);
         }
+        if self.selected {
+            self.update_selection(d);
+        }
         let closed = d.gui_text_box(bounds, &mut self.buf, true);
+        if self.selected {
+            draw_selection(d, bounds, &self.buf);
+        }
         if d.is_key_pressed(KeyboardKey::KEY_ENTER) {
             return Some(Entry::Commit(self.buf.clone()));
         }
         let armed = self.armed;
         self.armed |= !d.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
         (closed && armed).then_some(Entry::Cancel)
+    }
+
+    /// Before raygui reads this frame's keys: a typed key clears the
+    /// selected text so raygui types into an empty box; a cursor key or a
+    /// click in the box keeps the text and drops the selection.
+    fn update_selection(&mut self, d: &RaylibDrawHandle) {
+        let ctrl = d.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+            || d.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+        let keys = TYPING_KEYS
+            .iter()
+            .flat_map(|keys| keys.clone())
+            .chain([KEY_BACKSPACE, KEY_DELETE])
+            .chain(MOVING_KEYS);
+        // SAFETY: IsKeyPressed only reads raylib's keyboard state, which
+        // the window this handle borrows has set up.
+        let effect = keys
+            .filter(|&key| unsafe { sola_raylib::ffi::IsKeyPressed(key) })
+            .filter_map(|key| on_selection(key, ctrl))
+            .min_by_key(|effect| *effect != OnSelection::Replace);
+        match effect {
+            Some(OnSelection::Replace) => self.buf.clear(),
+            Some(OnSelection::Deselect) => {}
+            None if self.armed && d.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) => {}
+            None => return,
+        }
+        self.selected = false;
+    }
+}
+
+/// Draws the text raygui drew in the text box at `bounds` again, as
+/// selected: on the selection colour, placed as raygui places a
+/// left-aligned text box's text.
+fn draw_selection(d: &mut RaylibDrawHandle, bounds: Rectangle, text: &str) {
+    let border = d.gui_get_style(GuiControl::TEXTBOX, GuiControlProperty::BORDER_WIDTH) as f32;
+    let padding = d.gui_get_style(GuiControl::TEXTBOX, GuiControlProperty::TEXT_PADDING) as f32;
+    let size = d.gui_get_style(GuiControl::DEFAULT, GuiDefaultProperty::TEXT_SIZE) as f32;
+    let spacing = d.gui_get_style(GuiControl::DEFAULT, GuiDefaultProperty::TEXT_SPACING) as f32;
+    let font = d.gui_get_font();
+    let width = font.measure_text(text, size, spacing).x;
+    let x = bounds.x + border + padding;
+    let room = (bounds.x + bounds.width - border - padding - x).max(0.0);
+    let at = Vector2::new(x, (bounds.y + (bounds.height - size) / 2.0).round());
+    d.draw_rectangle_rec(
+        Rectangle::new(at.x, at.y, width.min(room), size),
+        theme::SELECTION,
+    );
+    d.draw_text_ex(&font, text, at, size, spacing, theme::ON_SELECTION);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_or_deleting_replaces_selected_text() {
+        for key in [48, 57, 46, 45, 65, 32, 320, 330, KEY_BACKSPACE, KEY_DELETE] {
+            assert_eq!(
+                on_selection(key, false),
+                Some(OnSelection::Replace),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn pasting_replaces_selected_text_but_other_shortcuts_leave_it() {
+        assert_eq!(on_selection(KEY_V, true), Some(OnSelection::Replace));
+        assert_eq!(on_selection(65, true), None);
+        assert_eq!(on_selection(67, true), None);
+    }
+
+    #[test]
+    fn moving_the_cursor_keeps_the_text_but_drops_the_selection() {
+        for key in MOVING_KEYS {
+            assert_eq!(on_selection(key, false), Some(OnSelection::Deselect));
+        }
+    }
+
+    #[test]
+    fn enter_and_modifiers_leave_the_selection() {
+        // Enter, keypad Enter, Left Shift, Left Control.
+        for key in [257, 335, 340, 341] {
+            assert_eq!(on_selection(key, false), None, "{key}");
+        }
     }
 }

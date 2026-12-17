@@ -519,13 +519,19 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
             Action::Begin => {
                 state.run(Command::Begin);
             }
-            Action::Turn { travel, fine, snap } => {
+            Action::Turn {
+                travel,
+                fine,
+                snap,
+                tick,
+            } => {
                 state.shown = Some((field, VALUE_SECS));
                 state.run(Command::Turn {
                     field,
                     travel,
                     fine,
                     snap,
+                    tick,
                 });
             }
             Action::End => {
@@ -582,6 +588,7 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, view: &View, snap: bool) {
             travel: geometry::wheel_travel(ticks),
             fine,
             snap,
+            tick: true,
         });
         state.shown = Some((field, VALUE_SECS));
     }
@@ -805,18 +812,15 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     for slot in 0..4 {
         let c = knob_center(slot);
         match fields.get(slot) {
-            Some(&field) => {
-                let scale = doc.patch().scale_at(at, field);
-                encoder::draw(
-                    d,
-                    c,
-                    KNOB_RADIUS,
-                    scale.to_n(doc.patch().get_at(at, field)),
-                    field.color(),
-                    true,
-                    slot == selected,
-                )
-            }
+            Some(&field) => encoder::draw(
+                d,
+                c,
+                KNOB_RADIUS,
+                doc.patch().knob_n(at, field),
+                field.color(),
+                true,
+                slot == selected,
+            ),
             None => encoder::draw(d, c, KNOB_RADIUS, 0.0, theme::BORDER, false, false),
         }
     }
@@ -927,7 +931,12 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         state.picker_scroll = 0;
     }
     if part.model == Model::Speech {
-        let words: Vec<String> = part.words.iter().flatten().map(word_label).collect();
+        let words: Vec<String> = part
+            .words
+            .iter()
+            .flatten()
+            .map(instrument_doc::Word::label)
+            .collect();
         let label = match words.len() {
             0 => "WORDS: vowels ...".to_string(),
             n => format!("WORDS: {n} ..."),
@@ -1163,7 +1172,7 @@ fn picker_entries(
                 .flatten()
                 .enumerate()
                 .map(|(i, w)| {
-                    let label = format!("remove {}", word_label(w));
+                    let label = format!("remove {}", w.label());
                     (label, Pick::Run(Command::RemoveWord(i)))
                 })
                 .collect();
@@ -1219,15 +1228,6 @@ fn factory_preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
         entries.push((format!("  {}", preset.name), Pick::FactoryPreset(i)));
     }
     entries
-}
-
-/// How the editor names a word: its word file, or the start of its hex
-/// digits when the instrument holds them inline.
-fn word_label(word: &instrument_doc::Word) -> String {
-    match &word.link {
-        Some(name) => name.clone(),
-        None => format!("{}...", &word.hex[..word.hex.len().min(8)]),
-    }
 }
 
 /// An open picker over the screen, listing `entries` ([`picker_entries`])
@@ -1389,7 +1389,7 @@ mod tests {
             link: Some("hi".into()),
             hex: String::new(),
         };
-        assert_eq!(word_label(&linked), "hi");
+        assert_eq!(linked.label(), "hi");
     }
 
     #[test]

@@ -807,7 +807,9 @@ impl State {
     fn selection_knob(&mut self, selection: Selection, action: Action) {
         match action {
             Action::Begin => self.begin_selection_drag(),
-            Action::Turn { travel, fine, snap } => {
+            Action::Turn {
+                travel, fine, snap, ..
+            } => {
                 // A wheel tick comes without Begin: a gesture of its own.
                 let alone = self.selection_drag.is_none();
                 if alone {
@@ -985,7 +987,9 @@ impl State {
                     self.run(Command::Begin);
                 }
             }
-            Action::Turn { travel, fine, snap } => {
+            Action::Turn {
+                travel, fine, snap, ..
+            } => {
                 let n = match self.turning {
                     Some((k, n)) if k == knob => n,
                     _ => scale.to_n(current),
@@ -3205,6 +3209,7 @@ mod tests {
             travel: encoder::geometry::wheel_travel(ticks),
             fine: false,
             snap,
+            tick: true,
         }
     }
 
@@ -4319,6 +4324,7 @@ mod tests {
             travel: encoder::geometry::wheel_travel(ticks),
             fine,
             snap,
+            tick: true,
         };
         state.knob(Knob::StepVolume, Action::Begin);
         // Ten fine ticks are one plain tick: +0.02.

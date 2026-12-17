@@ -45,7 +45,7 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModKind, ModShape, ModSlots, ModSpec, lfo_sync_beats,
 };
-use crate::plaits::lpc_words::MAX_WORDS;
+use crate::plaits::lpc_words::{self, MAX_WORDS};
 use crate::plaits::{FilterType, Model, dx7};
 use sola_raylib::prelude::Color;
 use std::path::Path;
@@ -581,12 +581,36 @@ impl InstrumentDoc {
         }
     }
 
+    /// Where a field's encoder points when `at` points where it is turned:
+    /// its value along the sweep, or for [`Choices`] the choice along
+    /// its steps.
+    pub(crate) fn knob_n(&self, at: At, field: Field) -> f32 {
+        let value = self.get_at(at, field);
+        match self.harmonics_choices(at, field) {
+            Some(choices) => choices.to_n(choices.index(value)),
+            None => self.scale_at(at, field).to_n(value),
+        }
+    }
+
+    /// The [`Choices`] `field` turns when `at` points where it is turned:
+    /// harmonics on a part whose model picks with it.
+    fn harmonics_choices(&self, at: At, field: Field) -> Option<Choices> {
+        (field == Field::Harmonics)
+            .then(|| self.part(at.part).choices())
+            .flatten()
+    }
+
     /// Sets a field of the instrument or of the part `at` points to, kept
-    /// in its limits and at its scale's resolution.
+    /// in its limits and at its scale's resolution. Harmonics on a part
+    /// with [`Choices`] lands on the middle of the choice it picks.
     pub(crate) fn set_at(&mut self, at: At, field: Field, value: f32) {
         let (lo, hi) = field.limits();
         let per_unit = self.scale_at(at, field).per_unit;
-        let v = ((value.clamp(lo, hi) * per_unit).round() / per_unit).max(lo);
+        let mut value = value.clamp(lo, hi);
+        if let Some(choices) = self.harmonics_choices(at, field) {
+            value = choices.centre(choices.index(value));
+        }
+        let v = ((value * per_unit).round() / per_unit).max(lo);
         if field == Field::Freq {
             self.freq = v;
             return;
@@ -762,6 +786,70 @@ pub(crate) struct Word {
     pub hex: String,
 }
 
+impl Word {
+    /// The word's file name, or the start of its hex digits.
+    pub(crate) fn label(&self) -> String {
+        match &self.link {
+            Some(name) => name.clone(),
+            None => format!("{}...", &self.hex[..self.hex.len().min(8)]),
+        }
+    }
+}
+
+/// What harmonics picks on a part whose model uses it to choose among a
+/// few things rather than to shape the sound: a chord on the chord models,
+/// a word on a speech part that lists words. Its encoder steps from one
+/// choice to the next, and each step stores the middle of the choice's
+/// share of harmonics, still a number Plaits reads and a modulator sweeps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Choices {
+    /// `synth.CHORDS`, `synth.STRING_MACHINE`, `synth.CHIPTUNE`: one of
+    /// Plaits' chords.
+    Chord,
+    /// `synth.SPEECH` with `count` words: one of them.
+    Word { count: usize },
+}
+
+impl Choices {
+    /// How many choices there are.
+    pub(crate) fn count(self) -> usize {
+        match self {
+            Choices::Chord => crate::plaits::CHORD_NAMES.len(),
+            Choices::Word { count } => count,
+        }
+    }
+
+    /// The choice a note plays at `harmonics`.
+    pub(crate) fn index(self, harmonics: f32) -> usize {
+        match self {
+            Choices::Chord => crate::plaits::chord_at(harmonics),
+            Choices::Word { count } => lpc_words::word_at(harmonics, count),
+        }
+    }
+
+    /// The harmonics in the middle of choice `index`'s share.
+    pub(crate) fn centre(self, index: usize) -> f32 {
+        match self {
+            Choices::Chord => crate::plaits::chord_centre(index),
+            Choices::Word { count } => lpc_words::word_centre(index, count),
+        }
+    }
+
+    /// Choice `index` as a sweep position, the choices spread evenly.
+    pub(crate) fn to_n(self, index: usize) -> f32 {
+        match self.count() {
+            0 | 1 => 0.0,
+            n => index as f32 / (n - 1) as f32,
+        }
+    }
+
+    /// The choice at sweep position `n`.
+    pub(crate) fn at_n(self, n: f32) -> usize {
+        let last = self.count().saturating_sub(1);
+        ((n.clamp(0.0, 1.0) * last as f32).round() as usize).min(last)
+    }
+}
+
 /// Whether a resolved part's level holds while the note does: every level
 /// envelope that can end it is ADSR.
 pub(crate) fn holds_while_gated(part: &Part) -> bool {
@@ -875,6 +963,29 @@ impl ModChoice {
 }
 
 impl PartDoc {
+    /// What the part's harmonics picks, if its model picks with it.
+    pub(crate) fn choices(&self) -> Option<Choices> {
+        match self.model {
+            Model::Chords | Model::StringMachine | Model::Chiptune => Some(Choices::Chord),
+            Model::Speech => match &self.words {
+                Some(words) if !words.is_empty() => Some(Choices::Word { count: words.len() }),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The name of the chord or word the part's harmonics picks, if its
+    /// model picks with it: `m7`, or a word's file name.
+    pub(crate) fn harmonics_choice(&self) -> Option<String> {
+        let choices = self.choices()?;
+        let i = choices.index(self.harmonics);
+        Some(match choices {
+            Choices::Chord => crate::plaits::CHORD_NAMES[i].to_string(),
+            Choices::Word { .. } => self.words.as_ref()?.get(i)?.label(),
+        })
+    }
+
     /// The modulator in slot `slot`, when the part uses a `mods` list.
     pub(crate) fn modulator(&self, slot: usize) -> Option<&ModSpec> {
         self.mods.as_ref()?.iter().nth(slot)
@@ -1665,12 +1776,14 @@ pub(crate) enum Command {
     /// default.
     Reset(Field),
     /// Turns a field's encoder by `travel` of its sweep (see
-    /// [`geometry`]), finer when `fine`, snapped when `snap`.
+    /// [`geometry`]), finer when `fine`, snapped when `snap`. A `tick`
+    /// (wheel or arrow) moves [`Choices`] one choice, fine or not.
     Turn {
         field: Field,
         travel: f32,
         fine: bool,
         snap: bool,
+        tick: bool,
     },
     /// Makes the selected part play a Plaits model, with the model's
     /// model init ([`model_init`](super::model_init)): its controls, aux
@@ -1935,6 +2048,39 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     doc
 }
 
+/// The choice [`Choices`] at `value` turn to: a tick (wheel or arrow)
+/// steps one choice; a drag moves along the choices spread over the sweep,
+/// keeping its own position in the gesture so a slow one still crosses
+/// into the next choice.
+fn turn_choice(
+    choices: Choices,
+    value: f32,
+    gesture: &mut Gesture,
+    travel: f32,
+    tick: bool,
+) -> usize {
+    let field = Field::Harmonics;
+    let here = choices.index(value);
+    if tick {
+        gesture.turning = None;
+        let last = choices.count().saturating_sub(1);
+        return if travel > 0.0 {
+            (here + 1).min(last)
+        } else if travel < 0.0 {
+            here.saturating_sub(1)
+        } else {
+            here
+        };
+    }
+    let n = match gesture.turning {
+        Some((f, n)) if f == field => n,
+        _ => choices.to_n(here),
+    };
+    let n = geometry::turned(n, travel, false);
+    gesture.turning = Some((field, n));
+    choices.at_n(n)
+}
+
 /// Applies an edit inside the open gesture.
 fn change(doc: &mut Document, edit: Command) {
     let at = doc.at();
@@ -1952,7 +2098,14 @@ fn change(doc: &mut Document, edit: Command) {
             travel,
             fine,
             snap,
+            tick,
         } => {
+            if let Some(choices) = p.harmonics_choices(at, field) {
+                let gesture = doc.gesture.as_mut().expect("edits run in a gesture");
+                let index = turn_choice(choices, p.get_at(at, field), gesture, travel, tick);
+                p.set_at(at, field, choices.centre(index));
+                return;
+            }
             let scale = p.scale_at(at, field);
             let gesture = doc.gesture.as_mut().expect("edits run in a gesture");
             let n = match gesture.turning {
@@ -2893,13 +3046,139 @@ return {
         save(doc.patch())
     }
 
+    /// A drag's turn of `field`.
     fn turn(field: Field, travel: f32, fine: bool, snap: bool) -> Command {
         Command::Turn {
             field,
             travel,
             fine,
             snap,
+            tick: false,
         }
+    }
+
+    /// A wheel tick or arrow press on `field`, fine or not.
+    fn tick(field: Field, ticks: f32, fine: bool) -> Command {
+        Command::Turn {
+            field,
+            travel: geometry::wheel_travel(ticks),
+            fine,
+            snap: false,
+            tick: true,
+        }
+    }
+
+    /// A one-part document playing `model` with harmonics at `harmonics`.
+    fn playing(model: Model, harmonics: f32) -> Document {
+        let mut patch = InstrumentDoc::default();
+        patch.first.model = model;
+        patch.first.harmonics = harmonics;
+        Document::new(patch)
+    }
+
+    /// Runs `commands` as one gesture.
+    fn gesture(doc: &mut Document, commands: &[Command]) {
+        let mut d = std::mem::replace(doc, Document::new(InstrumentDoc::default()));
+        d = apply(d, Command::Begin);
+        for c in commands {
+            d = apply(d, c.clone());
+        }
+        *doc = apply(d, Command::End);
+    }
+
+    fn chord(doc: &Document) -> Option<String> {
+        doc.patch().first.harmonics_choice()
+    }
+
+    #[test]
+    fn the_chord_models_name_the_chord_harmonics_picks() {
+        for model in [Model::Chords, Model::StringMachine, Model::Chiptune] {
+            let doc = playing(model, 0.0);
+            assert_eq!(chord(&doc).as_deref(), Some("OCT"), "{model:?}");
+            let doc = playing(model, 1.0);
+            assert_eq!(chord(&doc).as_deref(), Some("M"), "{model:?}");
+        }
+        assert_eq!(chord(&playing(Model::Va, 0.5)), None);
+        // Speech names a word only when it lists words.
+        assert_eq!(chord(&playing(Model::Speech, 0.5)), None);
+    }
+
+    #[test]
+    fn a_wheel_tick_steps_harmonics_one_chord_fine_or_not() {
+        let mut doc = playing(Model::Chords, 0.0);
+        gesture(&mut doc, &[tick(Field::Harmonics, 1.0, false)]);
+        assert_eq!(chord(&doc).as_deref(), Some("5"));
+        gesture(&mut doc, &[tick(Field::Harmonics, 1.0, true)]);
+        assert_eq!(chord(&doc).as_deref(), Some("sus4"));
+        gesture(&mut doc, &[tick(Field::Harmonics, -1.0, true)]);
+        assert_eq!(chord(&doc).as_deref(), Some("5"));
+        // Each step stores the middle of the chord's share.
+        let centre = crate::plaits::chord_centre(1);
+        assert_eq!(
+            doc.patch().first.harmonics,
+            (centre * 1000.0).round() / 1000.0
+        );
+    }
+
+    #[test]
+    fn harmonics_ticks_stop_at_the_first_and_last_chords() {
+        let mut doc = playing(Model::Chords, 0.0);
+        gesture(&mut doc, &[tick(Field::Harmonics, -1.0, false)]);
+        assert_eq!(chord(&doc).as_deref(), Some("OCT"));
+        let mut doc = playing(Model::Chords, 1.0);
+        gesture(&mut doc, &[tick(Field::Harmonics, 1.0, false)]);
+        assert_eq!(chord(&doc).as_deref(), Some("M"));
+    }
+
+    #[test]
+    fn a_slow_drag_still_crosses_into_the_next_chord() {
+        let mut doc = playing(Model::Chords, 0.0);
+        // Ten small moves add up to a tenth of the sweep: one chord of ten
+        // steps.
+        let moves = vec![turn(Field::Harmonics, 0.01, false, false); 10];
+        gesture(&mut doc, &moves);
+        assert_eq!(chord(&doc).as_deref(), Some("5"));
+        // A whole sweep from the start lands on the last chord.
+        gesture(&mut doc, &[turn(Field::Harmonics, 1.0, false, false)]);
+        assert_eq!(chord(&doc).as_deref(), Some("M"));
+    }
+
+    #[test]
+    fn a_typed_harmonics_lands_on_the_middle_of_its_chord() {
+        let mut doc = playing(Model::Chords, 0.0);
+        gesture(&mut doc, &[Command::Set(Field::Harmonics, 0.36)]);
+        let p = &doc.patch().first;
+        let i = crate::plaits::chord_at(0.36);
+        assert_eq!(chord(&doc).as_deref(), Some(crate::plaits::CHORD_NAMES[i]));
+        assert_eq!(
+            p.harmonics,
+            (crate::plaits::chord_centre(i) * 1000.0).round() / 1000.0
+        );
+    }
+
+    #[test]
+    fn a_speech_part_with_words_steps_and_names_its_words() {
+        let mut doc = playing(Model::Speech, 0.0);
+        doc.patch.first.words = Some(
+            ["hi", "bye", "yes"]
+                .map(|name| Word {
+                    link: Some(name.into()),
+                    hex: String::new(),
+                })
+                .to_vec(),
+        );
+        assert_eq!(chord(&doc).as_deref(), Some("hi"));
+        gesture(&mut doc, &[tick(Field::Harmonics, 1.0, false)]);
+        assert_eq!(chord(&doc).as_deref(), Some("bye"));
+        assert_eq!(doc.patch().first.harmonics, 0.5);
+        assert_eq!(doc.patch().knob_n(At::default(), Field::Harmonics), 0.5);
+    }
+
+    #[test]
+    fn harmonics_keeps_its_fine_sweep_on_models_that_shape_with_it() {
+        let mut doc = playing(Model::Va, 0.5);
+        gesture(&mut doc, &[tick(Field::Harmonics, 1.0, true)]);
+        assert_eq!(doc.patch().first.harmonics, 0.502);
     }
 
     #[test]

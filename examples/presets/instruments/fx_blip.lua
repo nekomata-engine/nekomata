@@ -1,0 +1,15 @@
+-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  model = synth.CHIPTUNE,
+  harmonics = 0,
+  timbre = 1,
+  morph = 1,
+  freq = 1047,
+  volume = 1,
+  amp = 1,
+  aux = 0,
+  mods = {
+    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1, hold = 40, decay = 60 },
+  },
+}

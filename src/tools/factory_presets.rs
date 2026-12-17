@@ -130,7 +130,9 @@ mod tests {
     const UNPITCHED: [&str; 1] = ["drums"];
     /// Sound effects that move off the note on purpose, so the tuning
     /// check skips them (the other checks still apply); every other FX
-    /// preset that plays a pitch is checked like an instrument.
+    /// preset that plays a pitch is checked like an instrument. (The hit
+    /// and the explosion pin their thump to a fixed pitch, which skips
+    /// them already.)
     const PITCH_MOVES: [(&str, &str); 5] = [
         (
             "fx_blip",

@@ -65,7 +65,9 @@ links to one.**
   models. Reverb and delay are a separate follow-up.
 - **Checked by a test and by ear.** One headless test over the folder
   checks that every factory preset sounds, peaks below full scale, follows
-  the note within ±10 cents from C2 to C6 (unless pinned or a drum), sits
+  the note within ±10 cents from C2 to C6 (unless pinned, a drum, all
+  chord or noise models, or one of the few sound effects that bend or
+  stack pitch on purpose, each named in the test with its reason), sits
   within ±3 dB RMS of its category's median, and that every model appears
   in at least two. A maintainer listens to every preset and the four genre
   demos before the library is done.

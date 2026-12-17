@@ -874,9 +874,11 @@ function music.mutate(volume, pitch, pan) end
 ---@class Nekomata.Pattern
 pattern = {}
 
----One step of a pattern track's token array, as a table.
+---One step of a pattern track's token array, as a table. The note goes
+---in `note` or first (`{ "A3", volume = 0.8 }`).
 ---@class Nekomata.Step
----@field note string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
+---@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
+---@field [1]? string  the note, written first instead of as `note`
 ---@field volume? number  step volume, 0 to 1
 ---@field cmd? string  step command: type and two hex digits, `"KIL03"`
 
@@ -906,12 +908,12 @@ pattern = {}
 ---
 ---`cmd` is the step's **step command**: three upper-case letters and two
 ---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
----table (`{ note = "-", cmd = "KIL03" }`). A step has six **ticks**:
----`DEL` delays the step by that many ticks (on a rest, its release), `KIL`
----stops the voice dead (on a rest, its releasing tail) and `OFF` releases
----it. An unknown type, anything but two hex digits, or a type the kind of
----step doesn't allow is an error naming the track and step; the manual's
----"Step commands" lists every type. Step strings can't carry one.
+---table (`{ note = "-", cmd = "KIL03" }`). A step has six **ticks**. The
+---18 types: `ARP` `RET` `DEL` `KIL` `OFF` `CHA` `HOP` `TPO` `PIT` `PSL`
+---`PBN` `PVB` `HAR` `TBR` `MOR` `CUT` `RES` `AUX`; the manual's "Step
+---commands" says what each does. An unknown type, anything but two hex digits, or a type the kind of
+---step doesn't allow is an error naming the track and step. Step strings
+---can't carry one.
 ---
 ---Every track needs a matching entry in `opts.instruments`: the
 ---**instrument** the track plays (the same fields as `synth.sfx` opts,

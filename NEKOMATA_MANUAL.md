@@ -2259,11 +2259,10 @@ The rules for every command:
 - **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
   `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
   never an error.
-- **What a command sets lasts until the track's next note**: through the ties after
-  its note, and from its step on when it's on a tie. The next note starts
-  from the instrument's own values again, so a looping pattern sounds the
-  same every pass, and a step without a command plays exactly as its
-  instrument says.
+- **What a command sets lasts until the track's next note**: through the ties
+  after its note, and from its step on when it's on a tie. The next note starts
+  from the instrument's own values again, so a looping pattern sounds the same
+  every pass, and a step without a command plays exactly as its instrument says.
 
 Each command:
 
@@ -2297,12 +2296,12 @@ Each command:
 - **`OFF xx`** — releases the track's voice xx ticks into the step, as a rest
   would: the instrument plays its release. Use it to play a sustained
   instrument shorter than a step without a click.
-- **`CHA xx`** — the note plays with chance xx/FF: `CHAFF` always plays,
-  `CHA80` about half the time, `CHA00` never. When it doesn't, the track
-  holds as if the step weren't there: the note before rings on, with no
-  release, and its arpeggio, sound and bend go on as through a tie. The draw is random on every playback, so a looping hi-hat line
-  with a few `CHA` steps varies by itself, and a game's music doesn't repeat
-  exactly. There is no seed.
+- **`CHA xx`** — the note plays with chance xx/FF: `CHAFF` always plays, `CHA80`
+  about half the time, `CHA00` never. When it doesn't, the track holds as if the
+  step weren't there: the note before rings on, with no release, and its
+  arpeggio, sound and bend go on as through a tie. The draw is random on every
+  playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
+  and a game's music doesn't repeat exactly. There is no seed.
 - **`HOP xx`** — after this step, this track goes to its step xx (0-based)
   and plays on from there; the other tracks play on where they are. A `HOP`
   back to an earlier step loops a short phrase inside a longer pattern. A
@@ -3468,14 +3467,14 @@ the [Instruments](#instrument-editor) tab. An instrument saved there (or edited
 by hand) reloads into
 the pattern playing in the preview.
 
-The tab shows the pattern as a grid: one column per track (notes, step
-volumes and step commands) under a header naming the track and its instrument,
-and a Step panel for the cursor's step. Five tracks fit on screen; the grid
-scrolls across to keep the cursor's track in view. A toolbar along the top holds the pattern picker, the PLAY / EDIT
-mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
-and two editor settings: the edit step (rows the cursor moves down after a note,
-rest or tie is entered) and the step volume new notes get. Only `bpm`, steps per
-beat and LOOP are saved to the file.
+The tab shows the pattern as a grid: one column per track (notes, step volumes
+and step commands) under a header naming the track and its instrument, and a
+Step panel for the cursor's step. Five tracks fit on screen; the grid scrolls
+across to keep the cursor's track in view. A toolbar along the top holds the
+pattern picker, the PLAY / EDIT mode button, the piano's octave, the pattern's
+`bpm`, steps per beat and LOOP, and two editor settings: the edit step (rows the
+cursor moves down after a note, rest or tie is entered) and the step volume new
+notes get. Only `bpm`, steps per beat and LOOP are saved to the file.
 
 Files:
 
@@ -3488,13 +3487,12 @@ Files:
 Moving and playing:
 
 - **Arrows** or a click move the cursor. Each track has four cursor parts, the
-  note, the volume, and the command column's type and value
-  (`C-4  80  KIL 03`): **Left** / **Right** step through them, from a
-  track's command value on to the next track's note, and a click picks the
-  part under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
-  steps; **Shift+Left** / **Shift+Right** move a whole track at a time,
-  keeping the part. **Ctrl+A** selects the cursor's track, then every
-  track.
+  note, the volume, and the command column's type and value (`C-4  80  KIL 03`):
+  **Left** / **Right** step through them, from a track's command value on to the
+  next track's note, and a click picks the part under the pointer.
+  **Shift+arrows**, Shift-click or a drag select a block of steps;
+  **Shift+Left** / **Shift+Right** move a whole track at a time, keeping the
+  part. **Ctrl+A** selects the cursor's track, then every track.
 - The wheel scrolls the grid, and **Shift+wheel** scrolls it across the
   tracks; over the toolbar the wheel turns the knobs. The knobs
   take the same mouse input as the instrument editor's.
@@ -3580,12 +3578,12 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 
 In either mode:
 
-- A step's **step command** (see "Step commands") shows in the column after
-  its volume (`KIL 03`; `--- --` for none), and the Step panel shows the cursor step's command
-  with a line on what its value does (`RET83`: every 3 ticks, volume +1/16
-  each). Copy, paste and a steps-per-beat change
-  carry commands with their steps. Every command edit undoes as one step, and a
-  playing pattern plays it from its next step.
+- A step's **step command** (see "Step commands") shows in the column after its
+  volume (`KIL 03`; `--- --` for none), and the Step panel shows the cursor
+  step's command with a line on what its value does (`RET83`: every 3 ticks,
+  volume +1/16 each). Copy, paste and a steps-per-beat change carry commands
+  with their steps. Every command edit undoes as one step, and a playing pattern
+  plays it from its next step.
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
   with a step volume changes the held note's volume). A note at 100 plays at
   its instrument's volume and is saved without a `volume`; the grid shows it as

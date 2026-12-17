@@ -790,9 +790,9 @@ pub enum Event {
         volume: Option<f32>,
     },
     /// Legato glide: move a held voice from its current pitch to `freq_hz`
-    /// over `glide_ms`, without a new attack (an `ARP` step command's
-    /// step to its next note). Any bend carries on around the new pitch. A no-op if no live
-    /// voice matches.
+    /// over `glide_ms`, without a new attack (an `ARP` step command's step
+    /// to its next note). Any bend carries on around the new pitch. A no-op
+    /// if no live voice matches.
     Glide {
         id: u32,
         freq_hz: f32,

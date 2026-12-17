@@ -8,10 +8,12 @@
 //! reports what to sound as [`Action`]s. The main thread builds it (that's
 //! where its per-track memory is allocated) and hands it to the mixer.
 //!
-//! Every step command acts from one place, [`tick_track`]: one arm per
-//! command type, called on each of a step's six ticks. What a command must
-//! remember past its step goes in [`TrackPlayback`], a field (or a small
-//! struct of them) per command.
+//! Step commands act in [`tick_track`]: one arm per command type, called
+//! on each of a step's six ticks. Two act before it: [`PatternPlayer`]'s
+//! step start reads every track's `TPO` first, so all tracks play at the
+//! new tempo, and a `PSL` note plays through [`glide_into_note`]. What a
+//! command must remember past its step goes in [`TrackPlayback`], a field
+//! (or a small struct of them) per command.
 
 use crate::audio_engine::{PitchMotion, SoundControl};
 use crate::effect::Xorshift32;

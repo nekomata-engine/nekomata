@@ -527,37 +527,7 @@ fn write_songs(dir: &Path, report: &mut Report) -> Result<(), String> {
 /// The lines of Lua source `text` (from 1) that use the `pattern`
 /// namespace (`pattern.<name>`), outside strings and comments.
 fn pattern_call_lines(text: &str) -> Vec<usize> {
-    const WORD: &str = "pattern.";
-    let mut lines = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let bytes = line.as_bytes();
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            match quote {
-                Some(q) => {
-                    if b == b'\\' {
-                        i += 1;
-                    } else if b == q {
-                        quote = None;
-                    }
-                }
-                None if b == b'"' || b == b'\'' => quote = Some(b),
-                None if line[i..].starts_with("--") => break,
-                None if line[i..].starts_with(WORD)
-                    && !line[..i].ends_with(|c: char| is_ident_char(c) || c == '.' || c == ':')
-                    && line[i + WORD.len()..].starts_with(is_ident_char) =>
-                {
-                    lines.push(n + 1);
-                    break;
-                }
-                None => {}
-            }
-            i += 1;
-        }
-    }
-    lines
+    crate::preprocess::namespace_lines(text.as_bytes(), "pattern")
 }
 
 /// The step slide's move to `PSL` (ADR 0025): each pattern file's slides
@@ -1970,6 +1940,16 @@ return {
         assert!(again.songs.is_empty(), "a song once written stays");
         assert_eq!(read(&dir, "songs/duet.lua"), Some(song_text(DUET).unwrap()));
         assert_eq!(again.pattern_callers, report.pattern_callers);
+    }
+
+    #[test]
+    fn pattern_calls_inside_long_strings_and_long_comments_are_not_listed() {
+        let text = "local help = [[\n  pattern.play(Song)\n]]\n\
+                    --[==[\n  pattern.stop(Song)\n]] still a comment\n]==]\n\
+                    local s = [=[ pattern.x ]=] pattern.play(Song)\n\
+                    local t = { pattern = 1 } local u = t.pattern.v\n\
+                    pattern.stop(Song)\n";
+        assert_eq!(pattern_call_lines(text), [8, 10]);
     }
 
     #[test]

@@ -1035,10 +1035,30 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
                 "phrase '{name}': `instrument` must be an instrument's name, got a {got}"
             ))
         })?;
+        let steps_value: LuaValue = t.get("steps")?;
+        // The steps written as tables can name an instrument (ADR 0028).
+        let mut step_instruments = Vec::new();
+        if let LuaValue::Table(steps_tbl) = &steps_value {
+            for (i, pair) in steps_tbl.pairs::<LuaValue, LuaValue>().enumerate() {
+                let LuaValue::Table(step) = pair?.1 else {
+                    continue;
+                };
+                let named = name_or_empty(step.get("instrument")?).map_err(|got| {
+                    fail(format!(
+                        "phrase '{name}': step {}: `instrument` must be an instrument's name, got a {got}",
+                        i + 1
+                    ))
+                })?;
+                if let Some(instrument) = named {
+                    step_instruments.push((i, instrument));
+                }
+            }
+        }
         let spec = PhraseSpec {
-            steps: steps(t.get("steps")?, &place)?,
+            steps: steps(steps_value, &place)?,
             steps_per_beat: t.get::<Option<f32>>("steps_per_beat")?.unwrap_or(4.0),
             instrument,
+            step_instruments,
         };
         phrases.insert(name, spec);
     }

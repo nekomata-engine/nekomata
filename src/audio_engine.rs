@@ -1684,7 +1684,16 @@ pub fn engine() -> &'static AudioEngine {
 /// and one consumer, and [`AudioEngine::active_owners`] renders on the
 /// test's thread.
 #[cfg(test)]
-pub(crate) static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes [`ENGINE_TEST_LOCK`], for a test that drives the global synth or
+/// pattern registry, or runs code that stops them (a **reset** stops
+/// both; a **live reload** stops every pattern). A test that panicked
+/// while holding the lock doesn't poison it for the rest.
+#[cfg(test)]
+pub(crate) fn lock_engine_for_test() -> std::sync::MutexGuard<'static, ()> {
+    ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[cfg(test)]
 impl AudioEngine {

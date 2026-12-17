@@ -46,7 +46,7 @@ pub fn snapshot_labels(store: &MenuItemStore) -> Vec<String> {
 }
 
 /// Drains every registered item, removing each callback from Lua's
-/// registry. Used by `reset_game` before re-running `_init` so the
+/// registry. Used by `Game::reset` before re-running `_init` so the
 /// fresh `_init` starts from an empty slate.
 pub fn drain_into_lua(store: &MenuItemStore, lua: &Lua) {
     for item in store.borrow_mut().drain(..) {

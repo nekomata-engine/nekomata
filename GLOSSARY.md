@@ -8,6 +8,11 @@ details, no specs.
 - **Session** — one running instance of a game: the frame loop that
   drives the **lifecycle callbacks**, polls input, and presents the
   **render target**.
+- **Game** — a **project** running in a **session**: its Lua state, the
+  **lifecycle callbacks** bound from it, the settings `_config` gave it,
+  and its last script error. Built once when the session starts, replaced
+  by a fresh one on **reset**, and changed in place by **live reload**. A
+  session runs exactly one game at a time.
 - **Lifecycle callbacks** — the four global functions a game defines and
   the engine calls: `_config` (project settings, once), `_init` (start
   and every **reset**), `_update` (game logic, per frame), and `_draw`
@@ -15,13 +20,18 @@ details, no specs.
 - **Dev mode** — a **session** in which **live reload** is active.
   Shipped games run without it.
 - **Live reload** — re-applying edited **project** files to a running
-  **session** in **dev mode** while keeping game state. Distinct from
+  **session** in **dev mode** while keeping game state. Playing
+  **patterns** stop; sounding **voices** keep playing, since the game
+  still holds their **voice ids** and can stop them. Distinct from
   **reset**.
   _Avoid_: hot reload, hot restart.
 - **Reset** — wiping all game state without restarting the **session**:
   the game's Lua state is rebuilt from scratch (globals and loaded
   modules included), registered **menu items** and active **effects** are
-  cleared, and `_init` runs again.
+  cleared, every sounding **voice** and playing **pattern** stops (no
+  voice id survives to stop them later), and `_init` runs again. The
+  settings `_config` gave at startup stay: a reset names each `_config`
+  field that changed, which applies on restart.
 - **Module** — a **project** Lua file other than the main script, loaded
   with `require`. Holds no mutable game state (that lives in `State`). A
   module that returns a table keeps returning the same table across

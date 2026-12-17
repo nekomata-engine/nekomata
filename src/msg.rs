@@ -113,6 +113,8 @@ pub fn __info_impl(args: std::fmt::Arguments) {
 
 /// Hidden helper called by the `warn!` macro.
 pub fn __warn_impl(args: std::fmt::Arguments) {
+    #[cfg(test)]
+    WARNINGS.with_borrow_mut(|w| w.push(args.to_string()));
     #[cfg(android)]
     return crate::android::log(crate::android::LogPriority::Warn, &args.to_string());
     #[cfg(not(android))]
@@ -121,6 +123,18 @@ pub fn __warn_impl(args: std::fmt::Arguments) {
     } else {
         eprintln!("{PREFIX} {args}");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The `warn!` messages this thread logged since the last call, oldest
+/// first, so a test can check what a game maker would read.
+#[cfg(test)]
+pub(crate) fn take_warnings() -> Vec<String> {
+    WARNINGS.take()
 }
 
 /// Hidden helper called by the `err!` macro.

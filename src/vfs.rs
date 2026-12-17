@@ -939,6 +939,21 @@ impl VirtualFs for BundleBacked {
     }
 }
 
+/// Dates the file at `path` `at`, as a save at that moment would. A test
+/// that writes a file the engine polls for changes calls this, so the
+/// change is seen without the clock ticking between writes. Opens the
+/// file for writing because `set_modified` needs a write-capable handle
+/// on Windows.
+#[cfg(test)]
+pub(crate) fn touch(path: &std::path::Path, at: SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1038,12 +1053,10 @@ mod tests {
         fs::write(root.join("main.lua"), b"").unwrap();
         fs::create_dir(root.join("images")).unwrap();
         let set_mtime = |name: &str, secs: u64| {
-            let f = fs::File::options()
-                .write(true)
-                .open(root.join("images").join(name))
-                .unwrap();
-            f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
-                .unwrap();
+            touch(
+                &root.join("images").join(name),
+                SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+            );
         };
         fs::write(root.join("images/hero.png"), b"v1").unwrap();
         fs::write(root.join("images/old.png"), b"old").unwrap();
@@ -1336,16 +1349,9 @@ mod tests {
             .freshest_lua_mtime()
             .expect("baseline mtime present with files on disk");
 
-        // Bump the orphan's mtime. `set_modified` needs a write-capable
-        // handle on Windows; OpenOptions::write gets the right access bits
-        // portably.
+        // Bump the orphan's mtime.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(root.join("nested/orphan.lua"))
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        touch(&root.join("nested/orphan.lua"), later);
 
         let after = vfs
             .freshest_lua_mtime()
@@ -1438,12 +1444,7 @@ mod tests {
         // forward, otherwise live reload of a nested data file silently
         // no-ops.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(root.join("data/levels/01.json"))
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        touch(&root.join("data/levels/01.json"), later);
         let after = vfs
             .freshest_data_mtime()
             .expect("still have an mtime after bump");

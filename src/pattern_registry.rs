@@ -399,7 +399,7 @@ pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
+    use crate::audio_engine::lock_engine_for_test;
     use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use crate::pattern::{compile_pattern, midi_to_freq};
 
@@ -469,7 +469,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_compiled_pattern_is_silent_until_it_plays() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4", true);
         assert!(held_after(h.id(), STEP / 2).is_empty());
@@ -480,7 +480,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_playing_pattern_keeps_time_with_no_polling() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4, G4", true);
         assert!(play(h));
@@ -495,7 +495,7 @@ pub(crate) mod tests {
 
     #[test]
     fn note_onsets_fall_on_exact_step_boundaries_whatever_the_frame_lengths() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         // 120 bpm, 4 steps a beat: an eighth of a second a step. A rest
         // between notes lets each fade to silence before the next starts.
@@ -548,7 +548,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pausing_all_patterns_stops_their_clocks() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -564,7 +564,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pausing_one_pattern_leaves_the_others_playing() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let a = compile("A4, C4, E4", true);
         let b = compile("A4, C4, E4", true);
@@ -581,7 +581,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_releases_one_pattern_and_forgets_its_handle() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let a = compile("A4, C4", true);
         let b = compile("E4, G4", true);
@@ -598,7 +598,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_one_shot_ends_and_its_handle_goes() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4", false);
         assert!(play(h));
@@ -615,7 +615,7 @@ pub(crate) mod tests {
 
     #[test]
     fn at_most_eight_patterns_play_and_a_ninth_fails() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let playing: Vec<_> = (0..MAX_PATTERNS).map(|_| compile("A4, C4", true)).collect();
         assert!(playing.iter().all(|&h| play(h)));
@@ -633,7 +633,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pattern_sought_to_a_step_plays_from_that_step() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4, G4", true);
         seek(h, 2);
@@ -650,7 +650,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_swapped_track_patch_sounds_from_the_next_note_without_stopping() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -670,7 +670,7 @@ pub(crate) mod tests {
 
     #[test]
     fn new_steps_reach_a_playing_pattern_at_its_next_step() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -684,7 +684,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_all_before_recompile_leaves_only_the_new_pattern() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let old = compile("A4, C4, E4", true);
         assert!(play(old));
@@ -820,7 +820,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_step_volume_scales_both_parts_of_an_instrument() {
-            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             reset();
             // ADR 0020: instrument volume 0.8 x step volume 0.5 plays as
             // an instrument at 0.4 does.
@@ -841,7 +841,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_step_slide_glides_both_unpinned_parts_and_keeps_their_offsets() {
-            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             reset();
             let h = play_steps(vec![note("C4"), slide("E4")], two_parts(0.5));
             let c4 = hz("C4");
@@ -859,7 +859,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_pinned_part_does_not_glide() {
-            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             reset();
             let h = play_steps(vec![note("C4"), slide("E4")], pinned_second());
             let _ = run(STEP + STEP / 10);
@@ -870,7 +870,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_sliding_tie_glides_the_held_instrument_and_the_next_note_continues_it() {
-            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             reset();
             let tie = Step::Tie {
                 slide: true,
@@ -890,7 +890,7 @@ pub(crate) mod tests {
 
         #[test]
         fn a_rest_releases_the_whole_instrument() {
-            let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             reset();
             let h = play_steps(vec![note("C4"), Step::Rest, note("E4")], two_parts(0.5));
             let _ = run(1);
@@ -912,7 +912,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unknown_handles_get_sane_defaults() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let unknown = PatternHandle::new(u64::MAX >> 30);
         assert_eq!(current_step(unknown), 0);

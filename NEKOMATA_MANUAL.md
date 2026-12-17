@@ -1571,7 +1571,8 @@ says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
 `nekomata migrate` rewrites the project's pattern files: a sliding note gets
 `PSL` with its instrument's step-slide time in ticks at the file's `bpm` and
 `steps_per_beat` (rounded, `01` to `FF`; a tick is a sixth of a step), and a
-sliding tie becomes `PSL06` on the track's next note. A note that already has
+sliding tie becomes `PSL06` on the track's next note, even when that note slid
+too: the tie's one-step glide is what played. A note that already has
 a step command keeps it and loses the glide, with a message. It then removes
 the `slide_ms` beside `parts` from instrument files; a one-part instrument
 written flat keeps its `slide_ms`, the window of its own `slide`. Running it

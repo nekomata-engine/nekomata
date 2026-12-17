@@ -40,8 +40,8 @@ pub(super) trait Kind {
     /// The file's text as data, or why it opens read-only.
     fn load(&self, text: &str) -> Result<Self::Data, String>;
     fn save(&self, data: &Self::Data) -> String;
-    /// What a new file holds.
-    fn new_file(&self) -> Self::Data;
+    /// What a new file holds: the text [`EditorFiles::create`] writes.
+    fn new_text(&self) -> String;
     /// New files are named `<stem>_<n>`.
     fn stem(&self) -> &str;
     /// A document opened on `data`, with no undo history.
@@ -507,7 +507,7 @@ impl<K: Kind> EditorFiles<K> {
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
         let path = dir.join(format!("{name}.lua"));
-        let text = self.kind.save(&self.kind.new_file());
+        let text = self.kind.new_text();
         std::fs::create_dir_all(&dir)
             .and_then(|()| {
                 use std::io::Write;
@@ -905,8 +905,8 @@ mod tests {
         assert!(missing.names().is_empty());
     }
 
+    use crate::tools::factory_presets;
     use crate::tools::instrument_doc::{self, InstrumentKind};
-    use crate::tools::patch_presets::Preset;
 
     /// A project with `instruments/bass.lua` open and `patterns/verse.lua`
     /// linking it.
@@ -925,7 +925,7 @@ mod tests {
         )
         .unwrap();
         let kind = InstrumentKind {
-            preset: Preset::ALL[0],
+            preset: factory_presets::library()[0],
             project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(dir.path().join("instruments")));
@@ -979,22 +979,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_patch_is_named_after_its_preset_and_starts_from_it() {
+    fn a_new_patch_copies_the_picked_factory_preset_under_a_numbered_name() {
         let (dir, mut files) = bass_project();
-        let preset = Preset::ALL[1];
-        std::fs::write(
-            dir.path().join(format!(
-                "instruments/{}_1.lua",
-                preset.name().to_uppercase()
-            )),
-            "return {}",
-        )
-        .unwrap();
-        files.kind_mut().preset = preset;
-        let name = files.create().unwrap();
-        assert_eq!(name, format!("{}_2", preset.name()));
-        let saved = project_file(&dir, &format!("instruments/{name}.lua")).unwrap();
-        assert_eq!(saved, instrument_doc::save(&preset.patch()));
+        let coin = *factory_presets::library()
+            .iter()
+            .find(|p| p.name == "fx_coin")
+            .unwrap();
+        files.kind_mut().preset = coin;
+        assert_eq!(files.create().unwrap(), "fx_coin_1");
+        assert_eq!(
+            project_file(&dir, "instruments/fx_coin_1.lua").unwrap(),
+            coin.text,
+            "a copy of the preset's file, as it is"
+        );
+        assert_eq!(files.create().unwrap(), "fx_coin_2");
+        assert_eq!(
+            project_file(&dir, "instruments/fx_coin_2.lua").unwrap(),
+            coin.text
+        );
     }
 
     use crate::tools::anim_doc::{self, AnimationKind};

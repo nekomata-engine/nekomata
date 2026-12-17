@@ -4012,6 +4012,35 @@ mod tests {
         crate::pattern_registry::stop_all();
     }
 
+    /// The presets example lists every factory preset by its file name, in
+    /// the library's order, and plays each.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_lists_and_plays_every_factory_preset() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let listed: Vec<String> = lua.load("return PRESETS").eval().unwrap();
+        let library: Vec<&str> = crate::tools::factory_presets::library()
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(listed, library);
+        let played: usize = lua
+            .load(
+                "_update()
+                 local played = 0
+                 for i = 1, #PRESETS do
+                   if Play(i) and Play(i, 261.63) then played = played + 1 end
+                 end
+                 return played",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(played, library.len(), "every preset plays");
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) and the

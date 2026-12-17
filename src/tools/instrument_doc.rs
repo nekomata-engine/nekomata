@@ -37,7 +37,7 @@
 //! can't disagree about an instrument.
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
-use super::patch_presets::Preset;
+use super::factory_presets::FactoryPreset;
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts};
 use crate::effect::Xorshift32;
@@ -702,13 +702,6 @@ impl InstrumentDoc {
             };
             InstrumentOpts::from_lua_table(&table).expect("a saved instrument reads as options")
         })
-    }
-
-    /// An instrument of one part with the given model, shape and numeric
-    /// fields; the rest hold the engine's defaults, as in a file that
-    /// leaves them out.
-    pub(crate) fn from_fields(model: Model, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        InstrumentDoc::from_opts(read_opts(Some(model), Some(shape), fields))
     }
 
     pub(crate) fn from_opts(opts: InstrumentOpts) -> Self {
@@ -1701,8 +1694,8 @@ pub(crate) enum Command {
     SetPinned(bool),
     /// The shape of the selected part's flat envelope.
     SetShape(ModShape),
-    /// Replaces the whole patch with a preset's, locks or not.
-    Preset(Preset),
+    /// Replaces the whole patch with a factory preset's, locks or not.
+    Preset(FactoryPreset),
     /// Sets every unlocked field, the model and the envelope shape, to a
     /// random value drawn from this seed.
     Randomize(u32),
@@ -1835,9 +1828,10 @@ impl Document {
 }
 
 /// Instrument files, as [`editor_file`](super::editor_file) handles them. A new
-/// file starts from `preset` and is named after it (`jump_1`).
+/// file is a copy of the factory preset `preset`'s file, named after it
+/// (`fx_coin_1`).
 pub(crate) struct InstrumentKind {
-    pub preset: Preset,
+    pub preset: FactoryPreset,
     /// The project root, whose `words/` folder the files' word links
     /// point into.
     pub project: Option<std::path::PathBuf>,
@@ -1861,11 +1855,11 @@ impl super::editor_file::Kind for InstrumentKind {
     fn save(&self, patch: &InstrumentDoc) -> String {
         save(patch)
     }
-    fn new_file(&self) -> InstrumentDoc {
-        self.preset.patch()
+    fn new_text(&self) -> String {
+        self.preset.text.to_string()
     }
     fn stem(&self) -> &str {
-        self.preset.name()
+        self.preset.name
     }
     fn open(&self, patch: InstrumentDoc) -> Document {
         Document::new(patch)
@@ -2058,7 +2052,12 @@ fn change(doc: &mut Document, edit: Command) {
             doc.at = At::default();
         }
         Command::Revert => *p = doc.opened.clone(),
-        Command::Preset(preset) => *p = preset.patch(),
+        Command::Preset(preset) => {
+            // Factory presets link no word files (the library test).
+            if let Ok(patch) = load_in(preset.text, None) {
+                *p = patch;
+            }
+        }
         Command::Randomize(seed) => randomize(p, at, &doc.locks, seed),
         Command::Mutate(seed) => mutate(p, at, &doc.locks, seed),
         Command::Begin
@@ -2518,7 +2517,7 @@ return {
         };
         write_word(WORD_HEX, 1_000);
         let kind = InstrumentKind {
-            preset: Preset::ALL[0],
+            preset: super::super::factory_presets::library()[0],
             project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(instruments));
@@ -3288,12 +3287,20 @@ return {
         }
     }
 
+    /// The factory preset `name`.
+    fn factory(name: &str) -> FactoryPreset {
+        *super::super::factory_presets::library()
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("no factory preset {name}"))
+    }
+
     #[test]
     fn randomize_mutate_and_presets_undo_in_one_step() {
         for command in [
             Command::Randomize(5),
             Command::Mutate(5),
-            Command::Preset(Preset::Laser),
+            Command::Preset(factory("fx_laser")),
         ] {
             assert_eq!(edit(AHD_FILE, &[command, Command::Undo]), AHD_FILE);
         }
@@ -3305,10 +3312,10 @@ return {
             AHD_FILE,
             &[
                 Command::ToggleLock(Lock::Field(Field::Freq)),
-                Command::Preset(Preset::Jump),
+                Command::Preset(factory("fx_jump")),
             ],
         );
-        assert_eq!(*doc.patch(), Preset::Jump.patch());
+        assert_eq!(*doc.patch(), load(factory("fx_jump").text).unwrap());
     }
 
     #[test]

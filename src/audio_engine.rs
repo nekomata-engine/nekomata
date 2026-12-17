@@ -2020,6 +2020,14 @@ impl AudioEngine {
         unsafe { self.install_part_renderers() };
     }
 
+    /// Test-only: an engine of its own, its voices given their part
+    /// renderers, for a test to render without the global one.
+    pub(crate) fn fresh_for_test() -> Box<AudioEngine> {
+        let e = Box::new(AudioEngine::new());
+        e.install_part_renderers_for_test();
+        e
+    }
+
     /// Test-only: renders `frames` frames as the audio thread would, and
     /// returns the mix.
     pub(crate) fn render_for_test(&self, frames: usize) -> Vec<f32> {
@@ -3046,6 +3054,122 @@ mod tests {
             before,
             "the mixer touched the heap"
         );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
+    fn playing_every_step_command_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{COMMANDS, CommandType, StepCommand};
+        use std::collections::BTreeMap;
+
+        // A value that does something for each type.
+        let value = |kind| match kind {
+            CommandType::Arp => 0x37,
+            CommandType::Ret => 0x82,
+            CommandType::Del | CommandType::Off => 0x02,
+            CommandType::Kil => 0x04,
+            CommandType::Cha => 0x80,
+            CommandType::Hop => 0x01,
+            CommandType::Tpo => 0xF0,
+            CommandType::Pit => 0xF4,
+            CommandType::Psl => 0x03,
+            CommandType::Pbn => 0x10,
+            CommandType::Pvb => 0x44,
+            _ => 0x80, // the sound commands
+        };
+        let with = |step: Step, kind: CommandType| {
+            if !kind.allowed_on(step.kind()) {
+                return step;
+            }
+            let cmd = Some(StepCommand {
+                kind,
+                value: value(kind),
+            });
+            match step {
+                Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
+                Step::Tie { .. } => Step::Tie {
+                    volume: Some(0.7),
+                    cmd,
+                },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        };
+        let note = |n| parse_note_token(n).unwrap();
+        // One track per type, the command on each kind of step that allows
+        // it: a note after a held one (so PSL glides legato), a tie, a rest
+        // (whose release sound and KIL commands shape), then a note after
+        // the rest (so PSL starts a new gliding voice).
+        let tracks: BTreeMap<String, Vec<Step>> = COMMANDS
+            .iter()
+            .map(|c| {
+                let steps = vec![
+                    note("C4"),
+                    with(note("E4"), c.kind),
+                    with(Step::TIE, c.kind),
+                    with(Step::REST, c.kind),
+                    with(note("G4"), c.kind),
+                ];
+                (c.name.to_string(), steps)
+            })
+            .collect();
+        let patch = InstrumentOpts {
+            volume: Some(0.3),
+            ..PartOpts {
+                model: Some(2),
+                shape: Some(1), // ADSR: held until released
+                attack_ms: Some(1.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.8),
+                release_ms: Some(30.0),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
+        // 480 bpm, 4 steps a beat until the TPO track sets 240 bpm.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            480.0,
+            4.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // A step at 240 bpm is about 2756 samples: three passes or more,
+        // with the loop wrapping, then a seek and a stop.
+        let mut loudest = 0.0f32;
+        for _ in 0..12 {
+            unsafe { e.render(&mut buf, 4096) };
+            loudest = buf.iter().fold(loudest, |m, s| m.max(s.abs()));
+        }
+        e.post(Event::PatternSeek {
+            slot: 0,
+            id: 1,
+            step: 2,
+        });
+        unsafe { e.render(&mut buf, 4096) };
+        e.post(Event::PatternStop { slot: 0, id: 1 });
+        unsafe { e.render(&mut buf, 256) };
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        assert!(loudest > 0.01, "the pattern played: peak {loudest}");
         // The test leaks the pattern: the registry is what frees it.
     }
 

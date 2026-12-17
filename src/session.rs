@@ -4141,6 +4141,74 @@ mod tests {
         let _ = crate::pattern_registry::stop_all();
     }
 
+    /// The examples that glide with `PSL` (glide's two lines, the band's
+    /// verse and chorus, the presets' electro demo) compile, and each
+    /// sounds when played through a mixer of its own.
+    #[cfg(desktop)]
+    #[test]
+    fn the_psl_examples_compile_and_sound_through_the_mixer() {
+        use crate::audio_engine::{AudioEngine, Event};
+        use crate::pattern_player::PatternPlayer;
+        use crate::step_command::CommandType;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        // Each song as compiled, taken before the next stops it.
+        let compiled = |name: &str, id: u64| {
+            crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
+                .unwrap_or_else(|| panic!("{name} compiled"))
+        };
+        let mut songs = Vec::new();
+        let mut glide = load_example("examples/glide.lua");
+        for (name, line) in [("glide 1", 1), ("glide 2", 2)] {
+            let code = format!("State.line = {line} SongStale = true _update(1 / 60) return Song");
+            let id = glide.frame().lua.load(code).eval().unwrap();
+            songs.push((name, compiled(name, id)));
+        }
+        let mut band = load_example("examples/band/main.lua");
+        for (name, part) in [("verse", 1), ("chorus", 2)] {
+            let code = format!("State.part = {part} SongStale = true _update() return Song");
+            let id = band.frame().lua.load(code).eval().unwrap();
+            songs.push((name, compiled(name, id)));
+        }
+        let mut presets = load_example("examples/presets/main.lua");
+        let electro: u64 = presets
+            .frame()
+            .lua
+            .load(
+                "for i, d in ipairs(Demos) do
+                   if d.name == 'electro' then return PlayDemo(i) end
+                 end",
+            )
+            .eval()
+            .unwrap();
+        songs.push(("electro", compiled("electro", electro)));
+        crate::pattern_registry::stop_all();
+
+        for (name, song) in songs {
+            assert!(
+                song.tracks
+                    .iter()
+                    .flat_map(|t| &t.steps)
+                    .any(|s| s.cmd().is_some_and(|c| c.kind == CommandType::Psl)),
+                "{name} glides with PSL"
+            );
+            let e = AudioEngine::fresh_for_test();
+            let pattern = Box::into_raw(Box::new(song));
+            let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+            e.post(Event::PatternStart {
+                slot: 0,
+                player,
+                pattern,
+            });
+            // Two seconds: past the first glides of each.
+            let peak = e
+                .render_for_test(96_000)
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.01, "{name} sounds: peak {peak}");
+            // The test leaks the pattern: the registry is what frees it.
+        }
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) play.

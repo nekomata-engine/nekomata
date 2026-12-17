@@ -963,9 +963,11 @@ function pattern.step(handle) end
 
 ---**Songs** (ADR 0028): synth music arranged as rows by up to 8 **tracks**,
 ---each cell a **chain**, each chain a list of **phrases**. Each track plays
----its phrase at the phrase's own `steps_per_beat` against the song's
----`bpm`, on a clock of its own that starts with the others, so the tracks
----meet on every beat. Like patterns, songs ride the music bus (the
+---its chain's phrases in turn, then moves down to its own next row, without
+---waiting for the others; at its first empty row it goes back to its first
+---row (or falls silent without `loop`). A phrase plays at its own
+---`steps_per_beat` against the song's `bpm`, and every track starts on the
+---same sample, so the tracks meet on every beat. Like patterns, songs ride the music bus (the
 ---pause-menu Music slider), keep time with the audio rather than the frame
 ---rate, and pause with the pause menu. Two-phase: `compile` a song once,
 ---then `play` the returned handle.
@@ -979,13 +981,14 @@ song = {}
 ---@field steps_per_beat? number  steps per beat of the song's tempo (default 4)
 ---@field instrument string  the name of one of the song's `instruments`
 
----A chain entry: a phrase's name, or a table naming it.
----@alias Nekomata.ChainEntry string|{ phrase: string }
+---A chain entry: a phrase's name, or a table naming it and the semitones
+---that shift every note of it (`transpose`, default 0).
+---@alias Nekomata.ChainEntry string|{ phrase: string, transpose?: number }
 
 ---A song's data, the shape a song file holds.
 ---@class Nekomata.SongData
 ---@field bpm? number  beats per minute (default 120)
----@field loop? boolean  each track repeats its phrase (default true); without it a track falls silent at its end
+---@field loop? boolean  each track goes back to its first row at its first empty row (default true); without it the track falls silent there
 ---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
 ---@field phrases table<string, Nekomata.Phrase>  phrases by name
 ---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the phrases each plays
@@ -994,8 +997,7 @@ song = {}
 ---Compiles a song into a playable handle, checking everything first: an
 ---unknown phrase, chain or instrument name, a bad step, or a row of more
 ---than 8 tracks raises an error naming what is wrong and where (the phrase
----and step, the chain and entry, the row and track). A track plays the
----phrase of its first row's chain's first entry.
+---and step, the chain and entry, the row and track).
 ---@param data Nekomata.SongData
 ---@return integer handle  pass to `song.play` / `song.stop` / `song.position`
 function song.compile(data) end
@@ -1018,6 +1020,7 @@ function song.stop_all() end
 
 ---Where one track of a song is: its row, the entry of that row's chain,
 ---and the step of that entry's phrase, all 0-based like `pattern.step`.
+---Tracks move on at their own pace, so each can be on a different row.
 ---Returns nothing for an unknown handle, a track with an empty cell, and a
 ---one-shot track that has fallen silent. Safe to poll every frame for
 ---syncing visuals to the music.

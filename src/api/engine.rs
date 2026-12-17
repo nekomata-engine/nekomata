@@ -1050,18 +1050,26 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
         };
         let mut entries = Vec::new();
         for (i, entry) in t.sequence_values::<LuaValue>().enumerate() {
-            let phrase = match entry? {
-                LuaValue::String(s) => Some(s.to_string_lossy().to_string()),
-                LuaValue::Table(e) => e.get::<Option<String>>("phrase")?,
-                _ => None,
+            let place = || format!("chain '{name}': entry {}", i + 1);
+            let (phrase, transpose) = match entry? {
+                LuaValue::String(s) => (Some(s.to_string_lossy().to_string()), None),
+                LuaValue::Table(e) => (
+                    e.get::<Option<String>>("phrase")?,
+                    e.get::<Option<f32>>("transpose")
+                        .map_err(|_| fail(format!("{}: `transpose` must be a number", place())))?,
+                ),
+                _ => (None, None),
             };
             let Some(phrase) = phrase else {
                 return Err(fail(format!(
-                    "chain '{name}': entry {}: an entry is a phrase's name or {{ phrase = name }}",
-                    i + 1
+                    "{}: an entry is a phrase's name or {{ phrase = name, transpose = n }}",
+                    place()
                 )));
             };
-            entries.push(phrase);
+            entries.push(crate::song::EntrySpec {
+                phrase,
+                transpose: transpose.unwrap_or(0.0),
+            });
         }
         chains.insert(name, entries);
     }

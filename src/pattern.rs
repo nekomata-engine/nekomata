@@ -236,9 +236,11 @@ pub struct PatternClock {
     /// wrapping: step × 6 + tick.
     next_tick: u64,
     /// The first tick of the step the tempo last changed on (or the clock
-    /// last sought to), and the sample it started on.
+    /// last sought or restarted to), and the sample it started on:
+    /// fractional after a restart, so a run of restarts at one tempo
+    /// rounds no error into the next.
     base_tick: u64,
-    base_sample: u64,
+    base_sample: f64,
 }
 
 impl PatternClock {
@@ -250,7 +252,7 @@ impl PatternClock {
             elapsed: 0,
             next_tick: 0,
             base_tick: 0,
-            base_sample: 0,
+            base_sample: 0.0,
         }
     }
 
@@ -265,7 +267,7 @@ impl PatternClock {
         // Before the first step after a seek has started, from that step.
         let step_tick = (self.next_tick.saturating_sub(1) / TICKS_PER_STEP * TICKS_PER_STEP)
             .max(self.base_tick);
-        self.base_sample = self.tick_start(step_tick);
+        self.base_sample = self.tick_start(step_tick) as f64;
         self.base_tick = step_tick;
         self.bpm = bpm;
         self.step_samples = step_samples(bpm, self.steps_per_beat);
@@ -276,7 +278,30 @@ impl PatternClock {
     pub fn seek(&mut self, step: u64) {
         self.next_tick = step * TICKS_PER_STEP;
         self.base_tick = self.next_tick;
-        self.base_sample = self.elapsed;
+        self.base_sample = self.elapsed as f64;
+    }
+
+    /// The tick the next [`PatternClock::tick`] starts, if it starts one.
+    pub fn peek(&self) -> Option<ClockTick> {
+        (self.elapsed >= self.tick_start(self.next_tick)).then_some(ClockTick {
+            step: self.next_tick / TICKS_PER_STEP,
+            tick: (self.next_tick % TICKS_PER_STEP) as u8,
+        })
+    }
+
+    /// Counts the step about to start as step 0 and runs at
+    /// `steps_per_beat` from it, at the same tempo. It starts on the
+    /// sample it would have, and the steps after it are worked out from
+    /// its exact, unrounded start, so restarting the clock at every
+    /// phrase of a song drifts no sample from a clock never restarted.
+    /// Call it between ticks, while no step is part-way through.
+    pub fn restart(&mut self, steps_per_beat: f32) {
+        let step_tick = self.next_tick.div_ceil(TICKS_PER_STEP) * TICKS_PER_STEP;
+        self.base_sample = self.exact_start(step_tick);
+        self.base_tick = 0;
+        self.next_tick = 0;
+        self.steps_per_beat = steps_per_beat;
+        self.step_samples = step_samples(self.bpm, steps_per_beat);
     }
 
     /// Advances one sample. Returns the tick that starts on this sample,
@@ -297,12 +322,17 @@ impl PatternClock {
     /// starts on: the base step's start plus a step per step since and a
     /// sixth of a step per tick, rounded once.
     fn tick_start(&self, n: u64) -> u64 {
+        self.exact_start(n).round() as u64
+    }
+
+    /// The sample tick `n` starts on, unrounded.
+    fn exact_start(&self, n: u64) -> f64 {
         let since = n - self.base_tick;
         let steps = (since / TICKS_PER_STEP) as f64;
         let tick = (since % TICKS_PER_STEP) as f64;
         self.base_sample
-            + (steps * self.step_samples + tick * self.step_samples / TICKS_PER_STEP as f64).round()
-                as u64
+            + steps * self.step_samples
+            + tick * self.step_samples / TICKS_PER_STEP as f64
     }
 }
 

@@ -1241,6 +1241,10 @@ mod tests {
                     "song.compile: chain '01': entry 2: unknown phrase '03'",
                 ),
                 (
+                    r#"D.chains["01"][2] = { phrase = "01", transpose = "up" }"#,
+                    "song.compile: chain '01': entry 2: `transpose` must be a number",
+                ),
+                (
                     r#"D.rows[2] = { "01", "04" }"#,
                     "song.compile: row 2, track 2: unknown chain '04'",
                 ),
@@ -1286,6 +1290,46 @@ mod tests {
             );
             assert_eq!(position(&mut game, 1), Vec::<u64>::new(), "an empty cell");
             assert_eq!(position(&mut game, 2), [0, 0, 1]);
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+        }
+
+        #[test]
+        fn position_follows_each_track_through_its_chain_and_down_its_rows() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            // Track 0: a beat a phrase, two to a chain, on two rows. Track
+            // 2: three beats a row.
+            let tune = compile(
+                &mut game,
+                r#"
+                D.chains["01"][2] = { phrase = "01", transpose = 12 }
+                D.rows[2] = { "01", false, "02" }
+                "#,
+            )
+            .unwrap();
+            let position = |game: &mut Game, track: u32| -> Vec<u64> {
+                game.frame()
+                    .lua
+                    .load(format!("return {{ song.position({tune}, {track}) }}"))
+                    .eval()
+                    .unwrap()
+            };
+            game.frame()
+                .lua
+                .load(format!("song.play({tune})"))
+                .exec()
+                .unwrap();
+            let _ = engine().render_for_test(2 * 48_000 + 24_000 + 100);
+            assert_eq!(position(&mut game, 0), [1, 0, 1], "row 2, entry 1");
+            assert_eq!(position(&mut game, 2), [0, 0, 2], "still on row 1");
+            let _ = engine().render_for_test(48_000);
+            assert_eq!(position(&mut game, 0), [1, 1, 1]);
+            assert_eq!(position(&mut game, 2), [1, 0, 0]);
+            let _ = engine().render_for_test(48_000);
+            assert_eq!(position(&mut game, 0), [0, 0, 1], "back to row 1");
             crate::song_registry::stop_all();
             let _ = engine().render_for_test(512);
         }

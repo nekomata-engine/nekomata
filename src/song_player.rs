@@ -4,9 +4,12 @@
 //! same sample and counts output samples, so the tracks' steps start on
 //! their exact samples and always meet on the beat (ADR 0017, ADR 0028).
 //!
-//! A track plays the phrase of its first row's chain's first entry: with
-//! `loop` it repeats it on its own length, without it falls silent at its
-//! end, and the song has ended once every track has.
+//! Each track runs free: once a phrase runs out, the track plays its
+//! chain's next entry, then its own next row's chain ([`Song::next_entry`]),
+//! carrying its clock on into the next phrase from the exact sample the
+//! step would have started ([`PatternPlayer::continue_into`]). At its first
+//! empty row it goes back to its first row with `loop`, or falls silent
+//! without it, and the song has ended once every track has.
 //!
 //! Pure and allocation-free once built, like [`PatternPlayer`]: the main
 //! thread builds it and hands it to the mixer, which ticks it once a sample.
@@ -97,10 +100,17 @@ impl SongPlayer {
         let mut started = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
-            let Some(phrase) = song.phrase_at(track, t.row, t.entry) else {
+            let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
                 *slot = None;
                 continue;
             };
+            if t.player.runs_out_next(&phrase.pattern)
+                && let Some((row, entry)) = song.next_entry(track, t.row, t.entry)
+                && let Some(next) = song.phrase_at(track, row, entry)
+            {
+                (t.row, t.entry, phrase) = (row, entry, next);
+                t.player.continue_into(&phrase.pattern);
+            }
             started |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
                 *slot = None;
@@ -194,6 +204,208 @@ mod tests {
                 .map(|t| self.player.position(t).map(|p| p.step))
                 .collect()
         }
+    }
+
+    /// A song at 60 bpm of `phrases` (name, steps, steps_per_beat) on
+    /// instrument `blip`, `chains` (name, entries of phrase and transpose)
+    /// and `rows`, where `""` is an empty cell.
+    fn arranged(
+        looping: bool,
+        phrases: &[(&str, &str, f32)],
+        chains: &[(&str, &[(&str, f32)])],
+        rows: &[&[&str]],
+    ) -> Song {
+        arranged_at(60.0, looping, phrases, chains, rows)
+    }
+
+    /// [`arranged`] at `bpm`.
+    fn arranged_at(
+        bpm: f32,
+        looping: bool,
+        phrases: &[(&str, &str, f32)],
+        chains: &[(&str, &[(&str, f32)])],
+        rows: &[&[&str]],
+    ) -> Song {
+        use crate::pattern::parse_step_string;
+        use crate::song::PhraseSpec;
+        let mut spec = one_row(bpm, looping, &[]);
+        for (name, steps, steps_per_beat) in phrases {
+            spec.phrases.insert(
+                name.to_string(),
+                PhraseSpec {
+                    steps: parse_step_string(steps).unwrap(),
+                    steps_per_beat: *steps_per_beat,
+                    instrument: Some("blip".into()),
+                },
+            );
+        }
+        for (name, entries) in chains {
+            spec.chains.insert(
+                name.to_string(),
+                entries
+                    .iter()
+                    .map(|(phrase, transpose)| crate::song::EntrySpec {
+                        phrase: phrase.to_string(),
+                        transpose: *transpose,
+                    })
+                    .collect(),
+            );
+        }
+        spec.rows = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|c| (!c.is_empty()).then(|| c.to_string()))
+                    .collect()
+            })
+            .collect();
+        compile(spec).unwrap()
+    }
+
+    impl Playing {
+        fn of(song: Song) -> Self {
+            let player = SongPlayer::new(3, &song);
+            Self {
+                song,
+                player,
+                voices: 0,
+            }
+        }
+
+        /// Each of the first `n` tracks' (row, entry, step), or `None`.
+        fn at(&self, n: usize) -> Vec<Option<(usize, usize, usize)>> {
+            (0..n)
+                .map(|t| self.player.position(t).map(|p| (p.row, p.entry, p.step)))
+                .collect()
+        }
+    }
+
+    /// Sixteen steps of one note.
+    const SIXTEEN: &str = "C4,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
+
+    #[test]
+    fn tracks_move_through_their_chains_and_down_their_rows_on_their_own() {
+        let mut song = Playing::of(arranged(
+            true,
+            &[("a", SIXTEEN, 1.0), ("b", SIXTEEN, 1.0)],
+            &[
+                ("long", &[("a", 0.0), ("b", 0.0)]),
+                ("short", &[("b", 0.0)]),
+            ],
+            &[&["long", "short"], &["long", "short"]],
+        ));
+        song.run(16 * STEP);
+        assert_eq!(song.at(2), [Some((0, 0, 15)), Some((0, 0, 15))]);
+        song.run(1);
+        assert_eq!(
+            song.at(2),
+            [Some((0, 1, 0)), Some((1, 0, 0))],
+            "the long chain's second entry, the short one's next row"
+        );
+        song.run(16 * STEP);
+        assert_eq!(song.at(2), [Some((1, 0, 0)), Some((0, 0, 0))]);
+    }
+
+    #[test]
+    fn a_chain_entrys_transpose_shifts_every_note_of_its_phrase() {
+        let song = arranged(
+            false,
+            &[("riff", "C4, E4, -, G4", 1.0)],
+            &[("a", &[("riff", 0.0), ("riff", 12.0), ("riff", -5.0)])],
+            &[&["a"]],
+        );
+        let played = onsets(&song, 12 * STEP);
+        let pitches: Vec<f32> = played.iter().map(|(_, f)| *f).collect();
+        let expect = |notes: &[&str]| -> Vec<f32> {
+            notes
+                .iter()
+                .map(|n| match crate::pattern::parse_note_token(n).unwrap() {
+                    crate::pattern::Step::Pitch(hz, _) => hz,
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        let want = expect(&["C4", "E4", "G4", "C5", "E5", "G5", "G3", "B3", "D4"]);
+        assert_eq!(pitches.len(), want.len(), "{played:?}");
+        for (got, want) in pitches.iter().zip(&want) {
+            assert!((got / want - 1.0).abs() < 1e-4, "{got} Hz, want {want} Hz");
+        }
+        assert_eq!(
+            played.iter().map(|(s, _)| s / STEP).collect::<Vec<_>>(),
+            [0, 1, 3, 4, 5, 7, 8, 9, 11]
+        );
+    }
+
+    /// Track 1 plays two rows of two steps; track 2 one step, then an
+    /// empty row before a row it never reaches; track 3 has no chain on
+    /// its first row.
+    fn ragged(looping: bool) -> Playing {
+        Playing::of(arranged(
+            looping,
+            &[("two", "C4, D4", 1.0), ("one", "E4", 1.0)],
+            &[("a", &[("two", 0.0)]), ("b", &[("one", 0.0)])],
+            &[&["a", "b", ""], &["a", "", "b"], &["", "b", "b"]],
+        ))
+    }
+
+    #[test]
+    fn a_looping_song_wraps_each_track_at_its_own_first_empty_row() {
+        let mut song = ragged(true);
+        assert_eq!(song.at(3), [Some((0, 0, 0)), Some((0, 0, 0)), None]);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            song.run(STEP);
+            seen.push(song.at(3));
+        }
+        let rows = |t: usize| seen.iter().map(|s| s[t].unwrap().0).collect::<Vec<_>>();
+        assert_eq!(rows(0), [0, 0, 1, 1, 0]);
+        assert_eq!(rows(1), [0, 0, 0, 0, 0], "row 2 is empty, so row 1 repeats");
+        assert!(seen.iter().all(|s| s[2].is_none()), "no chain on row 1");
+    }
+
+    #[test]
+    fn a_one_shot_song_silences_each_track_at_its_own_first_empty_row() {
+        let mut song = ragged(false);
+        song.run(STEP);
+        assert_eq!(song.at(3), [Some((0, 0, 0)), Some((0, 0, 0)), None]);
+        song.run(STEP);
+        assert_eq!(song.at(3), [Some((0, 0, 1)), None, None]);
+        song.run(2 * STEP);
+        assert_eq!(song.at(3), [Some((1, 0, 1)), None, None]);
+        assert!(!song.player.is_finished());
+        song.run(STEP);
+        assert!(song.player.is_finished(), "every track is silent");
+    }
+
+    #[test]
+    fn a_chain_of_phrases_at_different_step_rates_stays_on_the_beat() {
+        // 70 bpm at 48 kHz: a beat is 41 142.857 samples. Track 1 plays a
+        // beat of triplets then a beat of eighths; track 2 a sixteenth.
+        let song = arranged_at(
+            70.0,
+            true,
+            &[
+                ("tri", "E4,E4,E4", 3.0),
+                ("eig", "C2,C2", 2.0),
+                ("six", "G5", 4.0),
+            ],
+            &[("a", &[("tri", 0.0), ("eig", 0.0)]), ("b", &[("six", 0.0)])],
+            &[&["a", "b"]],
+        );
+        let played = onsets(&song, 41_143 * 40 + 1);
+        let beat = |b: u64| (b as f64 * 41_142.857_142_857).round() as u64;
+        let (tri, eig, six) = (at(&played, "E4"), at(&played, "C2"), at(&played, "G5"));
+        for b in 0..40 {
+            let on = if b % 2 == 0 { &tri } else { &eig };
+            assert!(on.contains(&beat(b)), "beat {b} at {}: {on:?}", beat(b));
+            assert!(six.contains(&beat(b)), "beat {b} on the sixteenths");
+        }
+        assert_eq!(
+            tri.len(),
+            61,
+            "three triplets every other beat, then beat 40"
+        );
+        assert_eq!(six.len(), 161);
     }
 
     #[test]

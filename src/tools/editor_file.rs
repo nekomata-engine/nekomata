@@ -58,6 +58,45 @@ pub(super) trait Kind {
     fn links(&self, _text: &str) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// Why `dir/<name>.lua` can't be deleted (other files link it), or
+    /// `Ok` when it can.
+    fn check_delete(&self, _dir: &Path, _name: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The two-click delete the editors share: the first press arms it and a
+/// second within [`ConfirmDelete::SECS`] confirms. A delete has no undo.
+#[derive(Debug, Default)]
+pub(super) struct ConfirmDelete {
+    /// Seconds left to confirm; 0 when unarmed.
+    left: f32,
+}
+
+impl ConfirmDelete {
+    /// How long a first press waits for the second.
+    pub const SECS: f32 = 3.0;
+
+    /// A press: whether it confirms the delete. One that doesn't arms it.
+    pub fn press(&mut self) -> bool {
+        let confirms = self.is_armed();
+        self.left = if confirms { 0.0 } else { Self::SECS };
+        confirms
+    }
+
+    /// Counts down an unconfirmed press.
+    pub fn tick(&mut self, dt: f32) {
+        self.left = (self.left - dt).max(0.0);
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.left > 0.0
+    }
+
+    /// Forgets a press: another file opened, or the delete was refused.
+    pub fn disarm(&mut self) {
+        self.left = 0.0;
+    }
 }
 
 /// Renames `dir/<old>.lua` to `dir/<new>.lua`: the move of a kind no other
@@ -560,12 +599,22 @@ impl<K: Kind> EditorFiles<K> {
         Ok(moved)
     }
 
-    /// Deletes the open file. The file now at its position is picked, or
-    /// nothing when the folder is left empty. Returns its name.
-    pub fn delete(&mut self) -> Result<String, String> {
+    /// The open file's name, or why it can't be deleted: nothing is open,
+    /// or its kind refuses ([`Kind::check_delete`]).
+    pub fn deletable(&self) -> Result<String, String> {
         let Some(name) = self.open_name().map(str::to_string) else {
             return Err(format!("open {} first", self.a_noun()));
         };
+        let dir = self.dir().expect("an open file has a folder");
+        self.kind.check_delete(dir, &name)?;
+        Ok(name)
+    }
+
+    /// Deletes the open file, unless [`deletable`](Self::deletable)
+    /// refuses. The file now at its position is picked, or nothing when
+    /// the folder is left empty. Returns its name.
+    pub fn delete(&mut self) -> Result<String, String> {
+        let name = self.deletable()?;
         let path = self.path(&name).expect("an open file has a folder");
         std::fs::remove_file(&path).map_err(|e| format!("can't delete {name}: {e}"))?;
         self.pick_name(&name);
@@ -976,6 +1025,66 @@ mod tests {
                 .contains("instruments.bass")
         );
         assert_eq!(files.open_name(), Some("bass"));
+    }
+
+    #[test]
+    fn an_instrument_a_pattern_links_isnt_deleted_and_the_refusal_names_it() {
+        let (dir, mut files) = bass_project();
+        std::fs::write(
+            dir.path().join("patterns/intro.lua"),
+            "return { instruments = { b = require 'instruments.bass' } }\n",
+        )
+        .unwrap();
+        let refused = files.delete().unwrap_err();
+        assert_eq!(
+            refused,
+            "can't delete instruments/bass.lua: linked by patterns intro, verse"
+        );
+        assert_eq!(files.deletable(), Err(refused));
+        assert!(project_file(&dir, "instruments/bass.lua").is_some());
+        assert_eq!(files.open_name(), Some("bass"));
+    }
+
+    #[test]
+    fn an_instrument_only_similar_names_link_is_deleted() {
+        let (dir, mut files) = bass_project();
+        std::fs::write(
+            dir.path().join("patterns/verse.lua"),
+            "return { instruments = { a = require(\"instruments.bass2\"), \
+             b = require(\"instruments.bassline\") } }\n",
+        )
+        .unwrap();
+        assert_eq!(files.delete().as_deref(), Ok("bass"));
+        assert_eq!(project_file(&dir, "instruments/bass.lua"), None);
+    }
+
+    #[test]
+    fn an_instrument_delete_stops_when_a_pattern_cant_be_read() {
+        let (dir, mut files) = bass_project();
+        std::fs::write(dir.path().join("patterns/verse.lua"), "return {}").unwrap();
+        std::fs::write(dir.path().join("patterns/broken.lua"), [0xff, 0xfe]).unwrap();
+        let refused = files.delete().unwrap_err();
+        assert!(
+            refused.starts_with("can't delete instruments/bass.lua: can't read pattern broken"),
+            "{refused}"
+        );
+        assert!(project_file(&dir, "instruments/bass.lua").is_some());
+    }
+
+    #[test]
+    fn a_delete_takes_a_second_press_that_lapses() {
+        let mut confirm = ConfirmDelete::default();
+        assert!(!confirm.press(), "the first press only arms");
+        assert!(confirm.is_armed());
+        assert!(confirm.press(), "the second confirms");
+        assert!(!confirm.is_armed());
+
+        confirm.press();
+        confirm.tick(ConfirmDelete::SECS + 0.1);
+        assert!(!confirm.press(), "lapsed: asked again");
+
+        confirm.disarm();
+        assert!(!confirm.press(), "disarmed: asked again");
     }
 
     #[test]

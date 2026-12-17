@@ -1,6 +1,8 @@
 //! Renaming an instrument file. The one cross-file operation of the instrument editor
 //! (ADR 0014): every pattern file under `patterns/` that links the old name
 //! through `require("instruments.<old>")` is rewritten to the new name.
+//! Deleting one is refused while a pattern file links it
+//! ([`linking_patterns`]).
 
 use super::editor_file::is_file_name;
 use std::path::Path;
@@ -30,6 +32,11 @@ pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> 
     }
     out.push_str(rest);
     changed.then_some(out)
+}
+
+/// Whether `text` links instrument `name` through a `require`.
+fn links_to(text: &str, name: &str) -> bool {
+    rewrite_links(text, name, name).is_some()
 }
 
 /// After the word `require`: where the name `old` sits in a
@@ -103,9 +110,7 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
     // Work out every rewrite before touching anything, so an unreadable
     // pattern file stops the rename before the patch file moves.
     let mut rewrites = Vec::new();
-    for (stem, path) in lua_files(&project_dir.join("patterns")) {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("can't read pattern {stem}: {e}"))?;
+    for (stem, path, text) in pattern_texts(project_dir)? {
         if let Some(text) = rewrite_links(&text, old, new) {
             rewrites.push((stem, path, text));
         }
@@ -121,6 +126,29 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
         renamed.patterns.push(stem);
     }
     Ok(renamed)
+}
+
+/// The pattern files (stems, sorted) under `project_dir` that link
+/// instrument `name`. Fails when a pattern file can't be read, since it
+/// might link it.
+pub(crate) fn linking_patterns(project_dir: &Path, name: &str) -> Result<Vec<String>, String> {
+    Ok(pattern_texts(project_dir)?
+        .into_iter()
+        .filter(|(_, _, text)| links_to(text, name))
+        .map(|(stem, _, _)| stem)
+        .collect())
+}
+
+/// Every pattern file under `project_dir` as (stem, path, text), sorted
+/// by stem, or why one can't be read.
+fn pattern_texts(project_dir: &Path) -> Result<Vec<(String, std::path::PathBuf, String)>, String> {
+    lua_files(&project_dir.join("patterns"))
+        .into_iter()
+        .map(|(stem, path)| match std::fs::read_to_string(&path) {
+            Ok(text) => Ok((stem, path, text)),
+            Err(e) => Err(format!("can't read pattern {stem}: {e}")),
+        })
+        .collect()
 }
 
 /// Every `*.lua` file in `dir` as (stem, path), sorted by stem. A missing
@@ -288,6 +316,33 @@ mod tests {
         );
         assert_eq!(rewritten[1], None);
         assert_eq!(rewritten[2], None);
+    }
+
+    #[test]
+    fn the_patterns_linking_an_instrument_are_found_by_exact_name() {
+        let project = Project::new("linking");
+        project.write(
+            "patterns/a.lua",
+            "return { x = require(\"instruments.bass\") }",
+        );
+        project.write(
+            "patterns/b.lua",
+            "return { x = require(\"instruments.bass2\") }",
+        );
+        project.write(
+            "patterns/c.lua",
+            "return { x = require 'instruments.bass' }",
+        );
+        project.write("patterns/d.lua", "-- instruments.bass\nreturn {}");
+        assert_eq!(linking_patterns(&project.0, "bass").unwrap(), ["a", "c"]);
+        assert_eq!(linking_patterns(&project.0, "bass2").unwrap(), ["b"]);
+        assert!(linking_patterns(&project.0, "lead").unwrap().is_empty());
+        assert!(
+            linking_patterns(&project.0.join("nothing"), "bass")
+                .unwrap()
+                .is_empty(),
+            "no patterns folder links nothing"
+        );
     }
 
     #[test]

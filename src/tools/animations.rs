@@ -24,6 +24,8 @@
 //! toggles loop/once, and its `ren`, `dup` and `del` rename, duplicate and
 //! delete its animation; "+ Add" under the last row adds one, and "New
 //! file" under the list creates an animation file with the next free name.
+//! "Rename" and "Delete" under it rename the open file (keeping its undo
+//! history) and delete it after a second click.
 //! "Reverse" flips the selected animation's frames and "Even out" gives
 //! them one duration at the frame rate picked beside it. Every finished
 //! gesture is written to the file at once, as the instrument editor does, so a
@@ -33,7 +35,7 @@
 //! why, and one changed outside the editor is read again.
 
 use super::anim_doc::{self, AnimationKind, Command};
-use super::editor_file::{EditorFiles, Event};
+use super::editor_file::{ConfirmDelete, EditorFiles, Event};
 use super::encoder::{Entry, TextEntry};
 use super::sheet_view::{self, Cell, Highlight, SheetEvent, SheetView};
 use super::timeline::{self, Hit, Timeline};
@@ -65,9 +67,14 @@ const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
 const LIST_X: f32 = 30.0;
 const LIST_Y: f32 = PANEL_Y + 60.0;
 const LIST_W: f32 = 190.0;
-/// The "New file" button under the file list.
+/// A file button's height: "New file", and "Rename" and "Delete" in the
+/// row under it, below the file list.
 const NEW_FILE_H: f32 = 30.0;
-const LIST_H: f32 = HINT_Y - 10.0 - NEW_FILE_H - 6.0 - LIST_Y;
+const FILE_BUTTON_GAP: f32 = 6.0;
+const LIST_H: f32 = HINT_Y - 10.0 - 2.0 * (NEW_FILE_H + FILE_BUTTON_GAP) - LIST_Y;
+const NEW_FILE_Y: f32 = LIST_Y + LIST_H + FILE_BUTTON_GAP;
+const FILE_ROW_Y: f32 = NEW_FILE_Y + NEW_FILE_H + FILE_BUTTON_GAP;
+const FILE_BUTTON_W: f32 = (LIST_W - FILE_BUTTON_GAP) / 2.0;
 /// The area right of the file list.
 const AREA_X: f32 = LIST_X + LIST_W + 15.0;
 const AREA_R: f32 = PANEL_X + PANEL_W - 10.0;
@@ -138,6 +145,8 @@ enum Naming {
     Add,
     /// Animation `.0`, renamed.
     Rename(usize),
+    /// The open file, renamed.
+    File,
 }
 
 /// A row control right of the mode toggle.
@@ -194,8 +203,10 @@ pub(super) struct State {
     last_press: Option<Press>,
     /// The open animation-event text box, for (animation, frame).
     entry: Option<TextEntry<(usize, usize)>>,
-    /// The open animation-name text box.
+    /// The open animation-name or file-name text box.
     naming: Option<TextEntry<Naming>>,
+    /// The file Delete button's two-click confirmation.
+    delete: ConfirmDelete,
     /// Index into [`FPS_PRESETS`]: the rate "Even out" sets.
     fps_preset: i32,
     /// Commands the raygui controls produced during the draw.
@@ -230,6 +241,7 @@ impl State {
             last_press: None,
             entry: None,
             naming: None,
+            delete: ConfirmDelete::default(),
             fps_preset: DEFAULT_FPS_PRESET,
             pending: Vec::new(),
             toast: None,
@@ -268,6 +280,47 @@ impl State {
             }
             Err(reason) => reason,
         });
+    }
+
+    /// The file Delete button: the first press asks for a second, which
+    /// deletes the open file within [`ConfirmDelete::SECS`] and opens the
+    /// next one. There is no undo.
+    fn press_delete(&mut self) {
+        let name = match self.files.deletable() {
+            Ok(name) => name,
+            Err(reason) => {
+                self.toast = Some(reason);
+                return;
+            }
+        };
+        if !self.delete.press() {
+            self.toast = Some(format!(
+                "click Delete again to delete animations/{name}.lua"
+            ));
+            return;
+        }
+        self.toast = Some(match self.files.delete() {
+            Ok(_) => {
+                self.sync(0.0);
+                format!("deleted animations/{name}.lua")
+            }
+            Err(reason) => reason,
+        });
+    }
+
+    /// Renames the open file to `animations/<new>.lua`, keeping its
+    /// document and undo history. Returns the toast (none when the name is
+    /// unchanged), or why it can't.
+    fn rename_file(&mut self, new: &str) -> Result<Option<String>, String> {
+        let old = self.files.open_name().unwrap_or_default().to_string();
+        if new == old {
+            return Ok(None);
+        }
+        self.files.rename(new)?;
+        Ok(Some(format!(
+            "renamed animations/{old}.lua to {new}.lua\n\
+             fix require(\"animations.{old}\") in game code by hand"
+        )))
     }
 
     /// Why the open document refuses `command`, if it does.
@@ -371,6 +424,10 @@ impl State {
         let event = self.files.poll(dt);
         if event == Event::Nothing {
             return;
+        }
+        if event != Event::Reread {
+            // An armed delete was for the file that was open.
+            self.delete.disarm();
         }
         self.lines = self.file_lines();
         self.flashes.clear();
@@ -485,6 +542,7 @@ pub(super) fn handle_input(
             }));
         }
     }
+    state.delete.tick(dt);
     if state.drag.is_none() {
         state.sync(dt);
     }
@@ -873,12 +931,13 @@ pub(super) fn draw(
         d.gui_disable();
     }
     if d.gui_button(
-        Rectangle::new(LIST_X, LIST_Y + LIST_H + 6.0, LIST_W, NEW_FILE_H),
+        Rectangle::new(LIST_X, NEW_FILE_Y, LIST_W, NEW_FILE_H),
         "New file",
     ) {
         state.create_file();
     }
     d.gui_enable();
+    draw_file_buttons(d, state);
     if state.files.is_open() {
         draw_drawer(d, font, state, texture);
     }
@@ -1043,9 +1102,44 @@ fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
     }
 }
 
-/// The animation-name text box: over the add row when adding, over the
-/// row's name when renaming. Enter commits; a refused name keeps the box
-/// open and says why. Escape or a click away cancels.
+/// "Rename" and "Delete" under "New file", for the open file: a
+/// read-only file can be renamed and deleted too. Delete reads "Delete?"
+/// while it waits for the second click.
+fn draw_file_buttons(d: &mut RaylibDrawHandle, state: &mut State) {
+    let Some(name) = state.files.open_name().map(str::to_string) else {
+        d.gui_disable();
+        d.gui_button(file_button(0), "Rename");
+        d.gui_button(file_button(1), "Delete");
+        d.gui_enable();
+        return;
+    };
+    if d.gui_button(file_button(0), "Rename") {
+        state.naming = Some(TextEntry::new(Naming::File, &name));
+    }
+    let label = if state.delete.is_armed() {
+        "Delete?"
+    } else {
+        "Delete"
+    };
+    if d.gui_button(file_button(1), label) {
+        state.press_delete();
+    }
+}
+
+/// File button `i` (0 Rename, 1 Delete) in the row under "New file".
+fn file_button(i: usize) -> Rectangle {
+    Rectangle::new(
+        LIST_X + i as f32 * (FILE_BUTTON_W + FILE_BUTTON_GAP),
+        FILE_ROW_Y,
+        FILE_BUTTON_W,
+        NEW_FILE_H,
+    )
+}
+
+/// The name text box: over the add row when adding an animation, over the
+/// row's name when renaming one, and over the file buttons when renaming
+/// the file. Enter commits; a refused name keeps the box open and says
+/// why. Escape or a click away cancels.
 fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let Some(mut entry) = state.naming.take() else {
         return;
@@ -1060,6 +1154,7 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             let y = ROWS_Y + row.saturating_sub(state.first_row) as f32 * ROW_H;
             Rectangle::new(AREA_X + 2.0, y + 2.0, LABEL_W + 60.0, 30.0)
         }
+        Naming::File => Rectangle::new(LIST_X, FILE_ROW_Y, LIST_W, NEW_FILE_H),
     };
     let closed = entry.draw(d, bounds);
     // raygui shows no label, so say what the box is for and how to leave it.
@@ -1067,7 +1162,11 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if entry.is_empty() {
         d.draw_text_ex(
             font,
-            "animation name",
+            if entry.key == Naming::File {
+                "file name"
+            } else {
+                "animation name"
+            },
             Vector2::new(bounds.x + 10.0, text_y(SMALL)),
             SMALL,
             0.0,
@@ -1076,16 +1175,16 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
     let hint = match entry.key {
         Naming::Add => "Enter: add  Esc: cancel",
-        Naming::Rename(_) => "Enter: rename  Esc: cancel",
+        Naming::Rename(_) | Naming::File => "Enter: rename  Esc: cancel",
     };
-    d.draw_text_ex(
-        font,
-        hint,
-        Vector2::new(bounds.x + bounds.width + 8.0, text_y(TINY)),
-        TINY,
-        0.0,
-        theme::TEXT_DIM,
-    );
+    // The file box fills the list's width: its hint goes above "New
+    // file", at the foot of the list.
+    let hint_at = if entry.key == Naming::File {
+        Vector2::new(bounds.x + 4.0, NEW_FILE_Y - TINY - 4.0)
+    } else {
+        Vector2::new(bounds.x + bounds.width + 8.0, text_y(TINY))
+    };
+    d.draw_text_ex(font, hint, hint_at, TINY, 0.0, theme::TEXT_DIM);
     match closed {
         None => state.naming = Some(entry),
         Some(Entry::Cancel) => {}
@@ -1094,6 +1193,17 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
             let command = match entry.key {
                 Naming::Add => Command::AddAnimation { name },
                 Naming::Rename(animation) => Command::RenameAnimation { animation, name },
+                Naming::File => {
+                    match state.rename_file(&name) {
+                        Ok(toast) => state.toast = toast.or(state.toast.take()),
+                        // Keep the box open so the name can be fixed.
+                        Err(reason) => {
+                            state.toast = Some(reason);
+                            state.naming = Some(TextEntry::new(Naming::File, &typed));
+                        }
+                    }
+                    return;
+                }
             };
             match state.refusal(&command) {
                 Some(reason) => {
@@ -1612,6 +1722,78 @@ mod tests {
             TIME_X + b.x + b.w - state.timeline.scroll,
             ROWS_Y + ROW_H / 2.0,
         )
+    }
+
+    fn anim_file(dir: &tempfile::TempDir, name: &str) -> Option<String> {
+        std::fs::read_to_string(dir.path().join(format!("animations/{name}.lua"))).ok()
+    }
+
+    #[test]
+    fn renaming_the_file_keeps_its_undo_and_warns_about_game_code() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        state.perform(Command::AddAnimation { name: "run".into() });
+        let toast = state.rename_file("hero").unwrap().unwrap();
+        assert!(toast.contains("animations/walk.lua to hero.lua"), "{toast}");
+        assert!(toast.contains("require(\"animations.walk\")"), "{toast}");
+        assert_eq!(anim_file(&dir, "walk"), None);
+        assert_eq!(state.files.open_name(), Some("hero"));
+
+        state.run(Command::Undo);
+        let undone = anim_file(&dir, "hero").unwrap();
+        assert!(
+            !undone.contains("run"),
+            "undo reaches the renamed file: {undone}"
+        );
+        assert_eq!(state.animations().len(), 1);
+        assert_eq!(state.rename_file("hero"), Ok(None), "unchanged: no toast");
+    }
+
+    #[test]
+    fn renaming_the_file_refuses_a_name_another_file_has_in_any_case() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        std::fs::write(dir.path().join("animations/hero.lua"), WALK).unwrap();
+        let refused = state.rename_file("Hero").unwrap_err();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert!(anim_file(&dir, "walk").is_some());
+        assert!(
+            state.rename_file("Walk").unwrap().is_some(),
+            "only the case changes"
+        );
+    }
+
+    #[test]
+    fn deleting_the_file_takes_a_second_click_and_opens_the_next() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        std::fs::write(dir.path().join("animations/zombie.lua"), WALK).unwrap();
+        state.files.rescan();
+
+        state.press_delete();
+        assert!(
+            anim_file(&dir, "walk").is_some(),
+            "the first click only asks"
+        );
+        assert!(state.toast.take().is_some_and(|t| t.contains("again")));
+
+        state.press_delete();
+        assert_eq!(anim_file(&dir, "walk"), None);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("deleted animations/walk.lua")
+        );
+        assert_eq!(state.files.open_name(), Some("zombie"));
+    }
+
+    #[test]
+    fn an_unconfirmed_file_delete_lapses() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        state.press_delete();
+        state.delete.tick(ConfirmDelete::SECS + 0.1);
+        state.press_delete();
+        assert!(anim_file(&dir, "walk").is_some(), "asked again");
     }
 
     #[test]

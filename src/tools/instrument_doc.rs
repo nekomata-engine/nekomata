@@ -1998,6 +1998,24 @@ impl super::editor_file::Kind for InstrumentKind {
         let project = dir.parent().unwrap_or(dir);
         super::patch_rename::rename(project, old, new)
     }
+    /// Refuses while a pattern file links the instrument, or one can't be
+    /// read: deleting it would leave a dangling `require`.
+    fn check_delete(&self, dir: &std::path::Path, name: &str) -> Result<(), String> {
+        let project = dir.parent().unwrap_or(dir);
+        let refuse = |why: String| Err(format!("can't delete instruments/{name}.lua: {why}"));
+        match super::patch_rename::linking_patterns(project, name) {
+            Err(reason) => refuse(reason),
+            Ok(patterns) if patterns.is_empty() => Ok(()),
+            Ok(patterns) => {
+                let noun = if patterns.len() == 1 {
+                    "pattern"
+                } else {
+                    "patterns"
+                };
+                refuse(format!("linked by {noun} {}", patterns.join(", ")))
+            }
+        }
+    }
 }
 
 /// The document after `command`.

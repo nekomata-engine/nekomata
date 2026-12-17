@@ -1328,8 +1328,8 @@ Tones generated and mixed on the audio thread, with no `.wav` files. Lives in
 its own `synth` namespace (not `sfx`) because a voice can sustain like music as
 readily as it fires a one-shot effect; `examples/jumper.lua` uses it for both a
 bass riff and a sustained pad chord progression. The synth runs independently of
-the `.wav`-backed `sfx.play` pool. See also `examples/synth.lua` (a 3-voice
-instrument). The tools window's [instrument editor](#instrument-editor) shapes
+the `.wav`-backed `sfx.play` pool. See also `examples/presets`, which plays every
+factory preset and a short demo song per genre. The tools window's [instrument editor](#instrument-editor) shapes
 a voice's opts by ear and saves them as an instrument file you `require`.
 
 A voice is started on one of two volume buses, matching the two pause-menu

@@ -5195,10 +5195,8 @@ mod tests {
 
         #[test]
         fn a_reset_after_reloads_rebuilds_modules_from_scratch() {
-            // A reset stops the global synth and pattern registry.
-            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            // A reset stops the global synth and pattern registry; `Dev`
+            // holds the audio test lock.
             let mut dev = Dev::start(&[("main.lua", ENEMY_MAIN), ("enemy.lua", ENEMY)]);
             for n in 2..4 {
                 dev.save("enemy.lua", &enemy_with_speed(n));

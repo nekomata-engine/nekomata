@@ -163,8 +163,8 @@ pub(crate) struct Pattern {
 impl Pattern {
     /// The tempo the pattern has reached at row `row`, before the row's own
     /// `TPO`: the last one above it, else the pattern's `bpm`. Where tracks
-    /// set one on the same row, the one the player picks wins: the last
-    /// track by name, as `pattern.compile` orders them.
+    /// set one on the same row, the rightmost column wins, as in the
+    /// player (`opts.order` gives `pattern.compile` the column order).
     pub(crate) fn tempo_before(&self, row: usize) -> f32 {
         (0..row)
             .rev()
@@ -175,11 +175,10 @@ impl Pattern {
                         let len = track.steps.len().max(1);
                         let row = if self.looping { row % len } else { row };
                         let cmd = track.steps.get(row)?.cmd()?;
-                        (cmd.kind == CommandType::Tpo && cmd.value > 0)
-                            .then_some((&track.name, cmd.value))
+                        (cmd.kind == CommandType::Tpo && cmd.value > 0).then_some(cmd.value)
                     })
-                    .max_by(|a, b| a.0.cmp(b.0))
-                    .map(|(_, bpm)| f32::from(bpm))
+                    .last()
+                    .map(f32::from)
             })
             .unwrap_or(self.bpm)
     }
@@ -239,6 +238,7 @@ pub(crate) fn load_data(data: Data) -> Result<Pattern, String> {
         form,
     };
     let mut links = None;
+    let mut order = None;
     for (key, value) in opts {
         let Data::Str(key) = key else {
             return Err(reason(format!(
@@ -259,6 +259,7 @@ pub(crate) fn load_data(data: Data) -> Result<Pattern, String> {
                 pattern.looping = looping;
             }
             "instruments" => links = Some(read_links(value)?),
+            "order" => order = Some(read_order(value)?),
             _ => return Err(reason(format!("`opts.{key}` isn't a pattern option"))),
         }
     }
@@ -273,6 +274,14 @@ pub(crate) fn load_data(data: Data) -> Result<Pattern, String> {
         return Err(reason(format!(
             "`opts.instruments.{track}` links an instrument for a track the pattern doesn't have"
         )));
+    }
+    let mut tracks = tracks;
+    if let Some(order) = order {
+        let names: Vec<&str> = tracks.iter().map(|(name, _)| name.as_str()).collect();
+        if let Some(problem) = crate::pattern::order_problem(&names, &order) {
+            return Err(reason(problem));
+        }
+        tracks.sort_by_key(|(name, _)| order.iter().position(|n| n == name));
     }
     for (name, steps) in tracks {
         let Some((_, patch)) = links.iter().find(|(track, _)| *track == name) else {
@@ -340,6 +349,22 @@ fn read_links(value: Data) -> Result<Vec<(String, String)>, String> {
                 "`opts.instruments.{track}` isn't require(\"instruments.<name>\")"
             ))),
             _ => Err(reason("instrument names must be strings")),
+        })
+        .collect()
+}
+
+/// `opts.order`: the track names in column order.
+fn read_order(value: Data) -> Result<Vec<String>, String> {
+    let not_names = || reason(crate::pattern::ORDER_NOT_NAMES);
+    let Data::Table(entries) = value else {
+        return Err(not_names());
+    };
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (key, value))| match (key, value) {
+            (Data::Int(n), Data::Str(name)) if n == i as i64 + 1 => Ok(name),
+            _ => Err(not_names()),
         })
         .collect()
 }
@@ -649,6 +674,8 @@ pub(crate) fn save(pattern: &Pattern) -> String {
         format_number(pattern.steps_per_beat)
     ));
     out.push_str(&format!("    loop = {},\n", pattern.looping));
+    let order: Vec<String> = pattern.tracks.iter().map(|t| lua_string(&t.name)).collect();
+    out.push_str(&format!("    order = {{ {} }},\n", order.join(", ")));
     out.push_str("    instruments = {\n");
     for track in &pattern.tracks {
         out.push_str(&format!(
@@ -1694,6 +1721,7 @@ return {
     bpm = 132,
     steps_per_beat = 4,
     loop = true,
+    order = { "lead", "bass" },
     instruments = {
       lead = require("instruments.lead"),
       bass = require("instruments.bass"),
@@ -1726,6 +1754,7 @@ return {
     bpm = 90.5,
     steps_per_beat = 2,
     loop = false,
+    order = { "drums", "bass" },
     instruments = {
       drums = require("instruments.kit"),
       bass = require("instruments.kit"),
@@ -1769,6 +1798,60 @@ return {
         let pattern = load(STRINGS_FILE).unwrap();
         assert_eq!(names(&pattern), ["lead", "bass"]);
         assert_eq!(names(&load(&save(&pattern)).unwrap()), ["lead", "bass"]);
+    }
+
+    #[test]
+    fn opts_order_gives_the_column_order_over_the_tracks_table() {
+        let names =
+            |p: &Pattern| -> Vec<String> { p.tracks.iter().map(|t| t.name.clone()).collect() };
+        let text = STRINGS_FILE.replace(
+            r#"order = { "lead", "bass" }"#,
+            r#"order = { "bass", "lead" }"#,
+        );
+        assert_eq!(names(&load(&text).unwrap()), ["bass", "lead"]);
+        // A file from before `order` keeps the tracks table's order.
+        let text = STRINGS_FILE.replace("    order = { \"lead\", \"bass\" },\n", "");
+        assert_eq!(names(&load(&text).unwrap()), ["lead", "bass"]);
+    }
+
+    #[test]
+    fn an_order_that_does_not_name_every_track_once_loads_read_only() {
+        let order = |list: &str| reason(&STRINGS_FILE.replace(r#"{ "lead", "bass" }"#, list));
+        assert_eq!(
+            order(r#"{ "lead" }"#),
+            "`opts.order` leaves out track 'bass'"
+        );
+        assert_eq!(
+            order(r#"{ "lead", "bass", "lead" }"#),
+            "`opts.order` names track 'lead' twice"
+        );
+        assert_eq!(
+            order(r#"{ "lead", "bass", "hat" }"#),
+            "`opts.order` names 'hat', which isn't a track"
+        );
+        assert_eq!(
+            order(r#"{ "lead", 2 }"#),
+            "`opts.order` must list track names"
+        );
+        assert_eq!(order(r#""lead""#), "`opts.order` must list track names");
+    }
+
+    #[test]
+    fn the_tempo_before_a_row_takes_the_rightmost_columns_tpo() {
+        // `lead` is left of `bass`; both set a tempo on row 1.
+        let text = STRINGS_FILE
+            .replace(
+                r#"lead = "C4, -, E4, &, G#4, -, -, -""#,
+                r#"lead = { "C4", { note = "E4", cmd = "TPO50" }, "G4" }"#,
+            )
+            .replace(
+                r#"bass = "C2, &, -, C2""#,
+                r#"bass = { "C2", { note = "-", cmd = "TPO60" }, "-" }"#,
+            );
+        let pattern = load(&text).unwrap();
+        assert_eq!(pattern.tempo_before(2), 96.0, "bass's 0x60");
+        let swapped = text.replace(r#"{ "lead", "bass" }"#, r#"{ "bass", "lead" }"#);
+        assert_eq!(load(&swapped).unwrap().tempo_before(2), 80.0, "lead's 0x50");
     }
 
     #[test]
@@ -1924,7 +2007,8 @@ return {
                 "      [\"lead \\\"1\\\"\"] = require",
             )
             .replace("    bass = \"", "    [\"end\"] = \"")
-            .replace("      bass = require", "      [\"end\"] = require");
+            .replace("      bass = require", "      [\"end\"] = require")
+            .replace(r#""lead", "bass""#, r#""lead \"1\"", "end""#);
         let pattern = load(&text).unwrap();
         assert_eq!(pattern.tracks[0].name, "lead \"1\"");
         assert_eq!(pattern.tracks[1].name, "end");
@@ -1980,7 +2064,12 @@ return {
             assert_eq!(engine.bpm, doc.bpm);
             assert_eq!(engine.steps_per_beat, doc.steps_per_beat);
             assert_eq!(engine.looping, doc.looping);
-            assert_eq!(engine.tracks.len(), doc.tracks.len());
+            let names = |names: Vec<&str>| names.join(", ");
+            assert_eq!(
+                names(engine.tracks.iter().map(|t| t.name.as_str()).collect()),
+                names(doc.tracks.iter().map(|t| t.name.as_str()).collect()),
+                "the engine's tracks are in column order"
+            );
             for track in &doc.tracks {
                 let compiled = engine
                     .tracks
@@ -2061,6 +2150,7 @@ return {{
     bpm = 132,
     steps_per_beat = 4,
     loop = true,
+    order = {{ "lead", "bass" }},
     instruments = {{
       lead = require("instruments.lead"),
       bass = require("instruments.bass"),
@@ -2431,11 +2521,18 @@ return {{
     /// A pattern file with the given tracks section lines and links, as
     /// the editor writes it (four token entries a line).
     fn tokens_file(tracks: &str, links: &str) -> String {
+        // `opts.order` names the linked tracks in the links' order.
+        let order: Vec<String> = links
+            .lines()
+            .map(|line| format!("\"{}\"", line.trim().split(" = ").next().unwrap()))
+            .collect();
+        let order = order.join(", ");
         format!(
             "-- Pattern file written by the nekomata pattern editor.\n\
              -- Hand edits that aren't plain data are lost when the editor saves.\n\
              return {{\n  tracks = {{\n{tracks}  }},\n  opts = {{\n    bpm = 132,\n    \
-             steps_per_beat = 4,\n    loop = true,\n    instruments = {{\n{links}    }},\n  }},\n}}\n"
+             steps_per_beat = 4,\n    loop = true,\n    order = {{ {order} }},\n    \
+             instruments = {{\n{links}    }},\n  }},\n}}\n"
         )
     }
 

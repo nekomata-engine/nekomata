@@ -2318,6 +2318,25 @@ mod tests {
         }
 
         #[test]
+        fn the_rightmost_tpo_follows_opts_order_not_track_names() {
+            // `a` sorts first but `opts.order` puts it rightmost, so its
+            // 120 bpm beats `b`'s 30.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("E4"), "TPO78"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO1E"), Step::REST],
+                ],
+                false,
+            );
+            playing
+                .pattern
+                .put_in_order(&["b".to_string(), "a".to_string()])
+                .unwrap();
+            let notes = playing.note_ons_timed(STEP + FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
+        }
+
+        #[test]
         fn tpo00_does_nothing() {
             let mut playing = tracks(
                 vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],

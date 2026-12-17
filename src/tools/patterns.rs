@@ -3127,6 +3127,19 @@ mod tests {
         assert_eq!(bass.patch.volume, Some(0.75));
     }
 
+    #[test]
+    fn the_preview_keeps_the_tracks_in_column_order() {
+        // `lead` is left of `bass`, though `bass` sorts first: the player
+        // lets the rightmost column's `TPO` win, so the order matters.
+        let dir = TempDir::new("preview-order");
+        std::fs::write(dir.0.join("lead.lua"), "return {}").unwrap();
+        std::fs::write(dir.0.join("bass.lua"), "return {}").unwrap();
+        let pattern = pattern_doc::load(PATTERN).unwrap();
+        let compiled = compile_preview(&pattern, &dir.0).unwrap();
+        let names: Vec<&str> = compiled.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["lead", "bass"]);
+    }
+
     /// A project holding `patterns/song.lua` with `text`, opened in the
     /// tab without audio.
     fn opened(tag: &str, text: &str) -> (TempDir, State) {

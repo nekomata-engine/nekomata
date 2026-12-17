@@ -151,6 +151,7 @@ return {
     bpm = 84,
     steps_per_beat = 4,
     loop = true,
+    order = { "horn", "harp", "strings_lo", "strings_hi", "choir", "bass", "timpani", "crash" },
     instruments = {
       horn = require("instruments.orch_horn"),
       harp = require("instruments.orch_harp"),

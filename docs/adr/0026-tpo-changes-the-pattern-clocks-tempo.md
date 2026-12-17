@@ -27,7 +27,11 @@ of its step. All tracks keep sharing one clock.
   on their own, so there is no single loop point to reset it at; a `TPO`
   on step 0 makes every pass the same. (A looping pattern's tracks do
   share one wrap for `HOP`s, ADR 0023, but the tempo carries across it.)
-- Two tracks with a `TPO` on the same step: the rightmost wins.
+- Two tracks with a `TPO` on the same step: the rightmost wins. A Lua
+  table forgets the order its keys were written in, so a pattern keeps its
+  column order in `opts.order`, which the pattern editor writes and
+  `pattern.compile` takes as the track order. Without it, tracks go in name
+  order and the last by name wins.
 - `01`–`FF` are whole bpm; `TPO00` does nothing (ADR 0023). A fractional
   or faster tempo stays in the file's `bpm`.
 - Beat-synced LFOs follow the new tempo.

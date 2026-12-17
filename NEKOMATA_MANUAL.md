@@ -327,7 +327,7 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
 
-pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, instruments
+pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, order, instruments
 pattern.play(handle)
 pattern.stop(handle)
 pattern.stop_all()
@@ -2190,6 +2190,13 @@ pattern is rebuilt from it when needed.
     migrate.)
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
     `4`); `opts.loop` repeats forever (default `true`).
+  - `opts.order` lists the track names left to right, such as
+    `{ "bass", "lead" }`: a Lua table forgets the order its keys were
+    written in, so this is the only place it's kept. It matters where tracks
+    disagree: when two set a tempo on the same step, the rightmost wins.
+    Without it the tracks go in name order. An `order` that doesn't name
+    every track exactly once is an error saying what's wrong. The pattern
+    editor always writes it.
 - `pattern.play(handle)` — starts or resumes playback from the current step.
   At most 8 patterns play at once: playing another while 8 play does nothing
   and logs a warning, so stop one first.
@@ -2318,7 +2325,8 @@ Each command:
   every step after it, last as long as the new tempo says. It holds until
   the next `TPO`, through loops, until `pattern.play` starts the pattern
   again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
-  same. When tracks set a tempo on the same step, the rightmost wins.
+  same. When tracks set a tempo on the same step, the rightmost wins: the
+  last in `opts.order`, or by name without one.
   Instruments the pattern starts from then on sync their LFOs to the new
   tempo. For a tempo that isn't a whole bpm, or above 255, use the
   pattern's `bpm`.
@@ -3443,6 +3451,7 @@ return {
     bpm = 120,
     steps_per_beat = 4,
     loop = true,
+    order = { "bass" },
     instruments = {
       bass = require("instruments.bass"),
     },

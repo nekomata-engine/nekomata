@@ -1282,6 +1282,14 @@ mod tests {
         )
     }
 
+    /// A [`slide_pattern`] as the editor saves it now, with `opts.order`.
+    fn in_order(pattern: String) -> String {
+        pattern.replace(
+            "    instruments = {",
+            "    order = { \"lead\", \"bass\" },\n    instruments = {",
+        )
+    }
+
     /// An instrument file as the editor wrote it before the step slide
     /// retired, with its own step-slide time beside `parts`.
     const ACID: &str = "-- Instrument file written by the nekomata instrument editor.
@@ -1340,15 +1348,16 @@ return {
         );
         // A sliding note glides over its instrument's time; a sliding tie
         // becomes `PSL06` on the next note (wrapping round the loop), even
-        // when that note slides itself; `slide = false` just goes.
+        // when that note slides itself; `slide = false` just goes. The
+        // editor's save adds the column order, `opts.order`.
         assert_eq!(
             read(&dir, "patterns/song.lua").unwrap(),
-            slide_pattern(
+            in_order(slide_pattern(
                 r#""C4", { note = "E4", cmd = "PSL03" }, "&", { note = "G4", cmd = "PSL06" },
       "&", { note = "A4", volume = 0.5, cmd = "PSL06" }, "&", "-",
       { note = "C5", volume = 0.5 }, "-", "-", "-","#,
                 r#"{ note = "C2", volume = 0.5, cmd = "PSL06" }, { note = "D2", cmd = "PSL04" }, "&", "&","#,
-            )
+            ))
         );
         assert_eq!(
             read(&dir, "instruments/lead.lua").unwrap(),

@@ -5854,4 +5854,75 @@ mod tests {
             assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmd.is_none()));
         }
     }
+
+    /// `pattern.compile`'s `opts.order`: the tracks' column order, which
+    /// a pattern file can't keep in its `tracks` table (ADR 0026).
+    mod track_order_compile {
+        use crate::api::engine::register_pattern_api;
+        use crate::audio_engine::lock_engine_for_test;
+        use mlua::Lua;
+
+        /// The track names of the pattern `opts` compiles to (tracks
+        /// `bass`, `lead` and `kick`), or compile's error.
+        fn compile(opts: &str) -> Result<Vec<String>, String> {
+            let _guard = lock_engine_for_test();
+            let lua = Lua::new();
+            lua.globals()
+                .set("pattern", lua.create_table().unwrap())
+                .unwrap();
+            register_pattern_api(&lua).unwrap();
+            let src = format!(
+                r#"return pattern.compile(
+                    {{ bass = "A2", lead = "E4", kick = "C2" }},
+                    {{ instruments = {{ bass = {{}}, lead = {{}}, kick = {{}} }}{opts} }})"#
+            );
+            let result = lua.load(src).eval::<u64>();
+            let names = result.map_err(|e| e.to_string()).map(|id| {
+                let handle = crate::pattern::PatternHandle::new(id);
+                let pattern = crate::pattern_registry::compiled(handle).unwrap();
+                pattern.tracks.iter().map(|t| t.name.clone()).collect()
+            });
+            crate::pattern_registry::stop_all();
+            names
+        }
+
+        #[test]
+        fn tracks_follow_opts_order_where_it_disagrees_with_name_order() {
+            assert_eq!(
+                compile(r#", order = { "lead", "kick", "bass" }"#).unwrap(),
+                ["lead", "kick", "bass"]
+            );
+        }
+
+        #[test]
+        fn without_opts_order_tracks_are_in_name_order() {
+            assert_eq!(compile("").unwrap(), ["bass", "kick", "lead"]);
+        }
+
+        #[test]
+        fn an_order_that_does_not_name_every_track_exactly_once_is_refused() {
+            for (order, problem) in [
+                (
+                    r#"{ "lead", "bass" }"#,
+                    "`opts.order` leaves out track 'kick'",
+                ),
+                (
+                    r#"{ "lead", "kick", "bass", "lead" }"#,
+                    "`opts.order` names track 'lead' twice",
+                ),
+                (
+                    r#"{ "lead", "kick", "bass", "hat" }"#,
+                    "`opts.order` names 'hat', which isn't a track",
+                ),
+                (
+                    r#"{ "lead", "kick", 3 }"#,
+                    "`opts.order` must list track names",
+                ),
+                (r#""lead""#, "`opts.order` must list track names"),
+            ] {
+                let err = compile(&format!(", order = {order}")).unwrap_err();
+                assert!(err.contains(problem), "{order}: {err}");
+            }
+        }
+    }
 }

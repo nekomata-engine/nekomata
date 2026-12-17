@@ -198,7 +198,7 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
                     name: name.clone(),
                     steps: phrase.steps.clone(),
                     patch,
-                    changes,
+                    instrument_changes: changes,
                 }],
                 bpm: spec.bpm,
                 steps_per_beat: phrase.steps_per_beat,

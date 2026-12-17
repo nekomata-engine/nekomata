@@ -616,6 +616,57 @@ mod tests {
         assert_eq!(note_volumes(&played), [0.5, 0.25, 0.25]);
     }
 
+    /// A chain of phrase A, `C4, D4` switching to `soft` (volume 0.25) on
+    /// its last step, then phrase B playing `steps` on `blip` (0.5).
+    fn after_soft(steps: Vec<Step>) -> Playing {
+        let mut spec = one_row(60.0, false, &[("C4, D4", 1.0), ("C4", 1.0)]);
+        spec.instruments.insert(
+            "soft".into(),
+            crate::audio_engine::InstrumentOpts {
+                volume: Some(0.25),
+                ..crate::song::tests::blip()
+            },
+        );
+        spec.phrases.get_mut("p0").unwrap().step_instruments = vec![(1, "soft".into())];
+        spec.phrases.get_mut("p1").unwrap().steps = steps;
+        spec.chains
+            .insert("c0".into(), vec!["p0".into(), "p1".into()]);
+        spec.rows = vec![vec![Some("c0".into())]];
+        Playing::of(compile(spec).unwrap())
+    }
+
+    #[test]
+    fn a_tie_opening_a_phrase_scales_the_held_notes_own_instrument() {
+        let held = Step::Tie {
+            volume: Some(0.5),
+            cmd: None,
+        };
+        let mut song = after_soft(vec![held]);
+        let played = song.run(3 * STEP);
+        assert!(
+            played.contains(&Action::SetVolume {
+                voice: 2,
+                volume: 0.125
+            }),
+            "the held soft note at soft's 0.25 × 0.5: {played:?}"
+        );
+    }
+
+    #[test]
+    fn a_glide_opening_a_phrase_on_another_instrument_starts_a_fresh_voice() {
+        let mut song = after_soft(vec![glide("E4")]);
+        let played = song.run(3 * STEP);
+        assert!(
+            played.contains(&Action::NoteOff { voice: 2 }),
+            "the soft note is released: {played:?}"
+        );
+        assert!(
+            !played.iter().any(|a| matches!(a, Action::GlideNote { .. })),
+            "no legato from soft into blip: {played:?}"
+        );
+        assert_eq!(note_volumes(&played), [0.5, 0.25, 0.5]);
+    }
+
     #[test]
     fn tracks_at_two_three_and_four_steps_a_beat_start_their_steps_on_exact_samples() {
         // 70 bpm at 48 kHz: a beat is 41 142.857 samples.

@@ -114,6 +114,17 @@ pub(super) fn note_to_frequency(midi_note: f32) -> f32 {
     A0 * 0.25 * semitones_to_ratio(note)
 }
 
+/// `x` held to `0.0..=1.0`, a value that is no number counting as `0`: a
+/// **send** level or setting, which a NaN would otherwise poison.
+#[inline]
+pub(crate) fn unit(x: f32) -> f32 {
+    if x.is_finite() {
+        x.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// The MIDI note (fractional) of a frequency in Hz: [`note_to_frequency`]'s
 /// inverse, for the mixer's Hz pitches.
 #[inline]

@@ -1125,9 +1125,10 @@ impl Session {
         }
         self.game.link().music.borrow_mut().update();
 
-        // Patterns keep time in the mixer (ADR 0017); this only collects
-        // finished one-shots and frees what the mixer let go of.
+        // Patterns and songs keep time in the mixer (ADR 0017); this only
+        // collects finished one-shots and frees what the mixer let go of.
         let _ = crate::pattern_registry::poll();
+        let _ = crate::song_registry::poll();
 
         // Focus pause: silent (no menu overlay), so the game freezes on
         // its last frame while the window is unfocused and picks up
@@ -3382,9 +3383,9 @@ mod tests {
                 if v ~= nil then table.insert(Present, path) end
               end
               for _, p in ipairs({
-                "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
+                "gfx", "input", "sfx", "music", "synth", "pattern", "song", "effect",
                 "neko", "util", "anim",
-                "input.pressed", "music.play", "synth.sfx", "pattern.play",
+                "input.pressed", "music.play", "synth.sfx", "pattern.play", "song.play",
                 "effect.flash", "neko.menu_item", "neko.save", "neko.load",
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
@@ -3396,7 +3397,7 @@ mod tests {
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let present: Vec<String> = game.frame().lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 29, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 31, "missing from _init: {present:?}");
     }
 
     #[test]
@@ -4839,6 +4840,7 @@ mod tests {
                 let audio = crate::audio_engine::lock_engine_for_test();
                 // Starts from silence, whatever an earlier test left.
                 crate::pattern_registry::stop_all();
+                crate::song_registry::stop_all();
                 crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
                 let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
                     &dir.path().join("main.lua"),
@@ -5036,6 +5038,47 @@ mod tests {
             assert_eq!(dev.reload(), ScriptReload::Reloaded);
 
             assert_eq!(sounding(), (false, true), "pattern and voice after");
+            engine().post(Event::StopAll);
+            let _ = run(4_410);
+        }
+
+        /// A reload stops every **song** as it does every pattern: the
+        /// re-run script compiles them afresh.
+        #[test]
+        fn a_reload_stops_songs() {
+            use crate::audio_engine::{Event, engine};
+            use crate::pattern_registry::tests::run;
+            let main = r#"
+                function _init()
+                  Tune = song.compile({
+                    bpm = 60,
+                    instruments = { lead = { shape = synth.ADSR } },
+                    phrases = { ["01"] = { steps = { "C4" }, instrument = "lead" } },
+                    chains = { ["01"] = { "01" } },
+                    rows = { { "01" } },
+                  })
+                  song.play(Tune)
+                end
+            "#;
+            let mut dev = Dev::start(&[("main.lua", main)]);
+            let tune: u64 = dev.eval("return Tune");
+            let sounding = || {
+                let _ = run(512);
+                engine()
+                    .held_voices()
+                    .iter()
+                    .any(|(owner, _)| *owner == tune)
+            };
+            assert!(sounding(), "the song plays before");
+
+            dev.save("main.lua", &format!("{main}\n-- edited"));
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+
+            assert!(!sounding(), "the song is stopped after");
+            assert!(
+                !dev.eval::<bool>("return song.position(Tune, 0) ~= nil"),
+                "its handle is gone"
+            );
             engine().post(Event::StopAll);
             let _ = run(4_410);
         }

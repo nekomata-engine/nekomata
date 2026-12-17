@@ -961,6 +961,73 @@ function pattern.stop_all() end
 ---@return integer step  current 0-based step index
 function pattern.step(handle) end
 
+---**Songs** (ADR 0028): synth music arranged as rows by up to 8 **tracks**,
+---each cell a **chain**, each chain a list of **phrases**. Each track plays
+---its phrase at the phrase's own `steps_per_beat` against the song's
+---`bpm`, on a clock of its own that starts with the others, so the tracks
+---meet on every beat. Like patterns, songs ride the music bus (the
+---pause-menu Music slider), keep time with the audio rather than the frame
+---rate, and pause with the pause menu. Two-phase: `compile` a song once,
+---then `play` the returned handle.
+---@class Nekomata.Song
+song = {}
+
+---A phrase: one track's steps, with its own step rate and the instrument
+---it plays.
+---@class Nekomata.Phrase
+---@field steps string|(string|Nekomata.Step)[]  a step string or token array, as a pattern track's
+---@field steps_per_beat? number  steps per beat of the song's tempo (default 4)
+---@field instrument string  the name of one of the song's `instruments`
+
+---A chain entry: a phrase's name, or a table naming it.
+---@alias Nekomata.ChainEntry string|{ phrase: string }
+
+---A song's data, the shape a song file holds.
+---@class Nekomata.SongData
+---@field bpm? number  beats per minute (default 120)
+---@field loop? boolean  each track repeats its phrase (default true); without it a track falls silent at its end
+---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
+---@field phrases table<string, Nekomata.Phrase>  phrases by name
+---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the phrases each plays
+---@field rows (string|false)[][]  rows of up to 8 cells, left to right: a chain's name, or `false` (or `""`) for an empty cell
+
+---Compiles a song into a playable handle, checking everything first: an
+---unknown phrase, chain or instrument name, a bad step, or a row of more
+---than 8 tracks raises an error naming what is wrong and where (the phrase
+---and step, the chain and entry, the row and track). A track plays the
+---phrase of its first row's chain's first entry.
+---@param data Nekomata.SongData
+---@return integer handle  pass to `song.play` / `song.stop` / `song.position`
+function song.compile(data) end
+
+---Starts a compiled song from the start of every track; a playing song
+---plays on. No-op on an unknown handle. At most 8 songs play at once:
+---playing another while 8 play does nothing and logs a warning.
+---@param handle integer  a handle from `song.compile`
+function song.play(handle) end
+
+---Stops one song, releases its voices and forgets its handle. No-op on an
+---unknown handle.
+---@param handle integer  a handle from `song.compile`
+function song.stop(handle) end
+
+---Stops every song and releases their voices. Live reload and reset
+---already call it, and every handle is invalid afterwards. A one-shot song
+---(`loop = false`) also forgets its handle once every track is silent.
+function song.stop_all() end
+
+---Where one track of a song is: its row, the entry of that row's chain,
+---and the step of that entry's phrase, all 0-based like `pattern.step`.
+---Returns nothing for an unknown handle, a track with an empty cell, and a
+---one-shot track that has fallen silent. Safe to poll every frame for
+---syncing visuals to the music.
+---@param handle integer  a handle from `song.compile`
+---@param track integer  the track, 0 to 7: a row's cells from the left
+---@return integer? row
+---@return integer? entry
+---@return integer? step
+function song.position(handle, track) end
+
 ---Abstract input actions. Each is a union over a keyboard key, gamepad
 ---buttons, and analog-stick directions. Each key and each gamepad button
 ---fires exactly one action; Start opens the pause menu and is never an

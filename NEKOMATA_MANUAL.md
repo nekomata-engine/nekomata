@@ -204,7 +204,7 @@ The canonical game-state container is `State`, set inside `_init`. Module
 imports kept as globals are `Player = require("player")`. The shipped
 `.luarc.json` enables `lowercase-global`, so any unguarded lowercase assignment
 at file scope is flagged as an accidental missing `local`. Engine API (`gfx`,
-`input`, `sfx`, `music`, `synth`, `pattern`, `effect`, `neko`, `util`, `anim`) stays
+`input`, `sfx`, `music`, `synth`, `pattern`, `song`, `effect`, `neko`, `util`, `anim`) stays
 lowercase and is exempt
 from the lint via `meta/nekomata.lua`.
 
@@ -332,6 +332,14 @@ pattern.play(handle)
 pattern.stop(handle)
 pattern.stop_all()
 pattern.step(handle)          -- current 0-based step, poll to sync visuals
+
+-- Song (rows of chains of phrases, up to 8 tracks, Music bus)
+
+song.compile(data)            -- returns handle; data: bpm, loop, instruments, phrases, chains, rows
+song.play(handle)
+song.stop(handle)
+song.stop_all()
+song.position(handle, track)  -- track 0-7: its 0-based row, entry, step; nothing when silent
 
 -- Input -- actions
 
@@ -2379,6 +2387,101 @@ Each command:
   click; on a rest it shapes the release tail of the note the rest
   released. The next note starts from the instrument's values again. The
   model, the filter type and the low-pass gate stay as the instrument says.
+
+### `song`
+
+Synth music arranged as a **song** (ADR 0028): rows by up to 8 **tracks**,
+where each cell names a **chain** or is empty, a chain is a list of
+**phrases**, and a phrase is one track's steps with its own step rate and
+instrument. A song is written as data, the same shape a song file under
+`songs/` holds. Like patterns, songs play on the **Music** bus, keep time
+with the audio rather than the frame rate, and pause with the pause menu.
+
+The song plays its first row: each track plays the phrase of its chain's
+first entry. Moving on through a chain's entries and down the rows is still
+to come (#303).
+
+```lua
+local TUNE = {
+  bpm = 100,
+  loop = true,
+  instruments = {
+    bass = { model = synth.VA, morph = 1, decay = 120 },
+    lead = { model = synth.VA, shape = synth.ADSR, volume = 0.35 },
+  },
+  phrases = {
+    -- Half-time bass under a lead in triplets.
+    ["01"] = { steps = "A2, -, E2, -", steps_per_beat = 2, instrument = "bass" },
+    ["02"] = {
+      steps = { "A4", "C5", { note = "E5", cmd = "ARP37" }, "&", "-", "G4" },
+      steps_per_beat = 3,
+      instrument = "lead",
+    },
+  },
+  chains = {
+    ["01"] = { "01" },
+    ["02"] = { { phrase = "02" } },
+  },
+  rows = {
+    { "01", "02" },
+  },
+}
+
+TuneStale = true -- a live reload or reset re-runs this file
+
+function _update(dt)
+  if TuneStale then
+    Tune = song.compile(TUNE)
+    song.play(Tune)
+    TuneStale = false
+  end
+end
+
+function _draw()
+  local _, _, step = song.position(Tune, 1)
+  if step then gfx.text("lead step " .. step, 4, 4) end
+end
+```
+
+- `song.compile(data)` — checks a song and returns an integer handle.
+  Everything is checked here, so a mistake shows up while you develop: an
+  unknown phrase, chain or instrument name, a bad step, or a row of more
+  than 8 tracks is an error that names what is wrong and where (`phrase
+  '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
+  track 2: unknown chain '04'`).
+  - `bpm` beats per minute (default `120`); `loop` (default `true`).
+  - `instruments` maps a name to an instrument: the same fields as
+    `synth.sfx` opts, often `require("instruments.<name>")` of an
+    instrument file.
+  - `phrases` maps a name to a phrase: `steps`, a step string or token
+    array taking the same tokens and step tables a pattern track does,
+    step commands (`cmd`) included; `steps_per_beat` (default `4`); and
+    `instrument`, the name of the instrument it plays.
+  - `chains` maps a name to a list of entries, each a phrase's name or
+    `{ phrase = name }`.
+  - `rows` is a list of rows, each a list of up to 8 cells, left to right:
+    a chain's name, or `false` (or `""`) for an empty cell.
+- `song.play(handle)` — starts the song from the start of every track; a
+  playing song plays on. At most 8 songs play at once: playing another
+  while 8 play does nothing and logs a warning.
+- `song.stop(handle)` — stops one song and releases its voices.
+- `song.stop_all()` — stops every song. Live reload and reset already call
+  it, and every handle is dead afterwards, so recompile (as above).
+- `song.position(handle, track)` — where track `track` (0 to 7, a row's
+  cells from the left) is: its row, the entry of that row's chain, and the
+  step of that entry's phrase, all 0-based like `pattern.step`. Nothing
+  for an empty cell, a silent track or a dead handle. Safe to poll each
+  frame to sync visuals.
+
+Each track plays its phrase at the phrase's `steps_per_beat` against the
+song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
+and one at 3 plays triplets. Every track starts on the same sample and
+keeps time on its own, so the tracks meet exactly on every beat. With
+`loop`, each track repeats its phrase on its own length; without it, a
+track falls silent at its end, and the song has ended once every track is
+silent (its handle goes, like a one-shot pattern's). For now a `TPO` step
+command sets only its own track's tempo; it will set the whole song's
+(#303).
 
 ### `music`
 

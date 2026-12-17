@@ -2,15 +2,15 @@
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.PARTICLE,
-  harmonics = 0.5,
-  timbre = 0.9,
-  morph = 0.7,
-  freq = 261.63,
+  harmonics = 0.2,
+  timbre = 1,
+  morph = 0.5,
+  freq = 9000,
   volume = 1,
-  pin = 5000,
-  amp = 1.2,
+  pin = 9000,
+  amp = 1,
   aux = 0,
   mods = {
-    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 2, hold = 0, decay = 200 },
+    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1, hold = 0, decay = 120 },
   },
 }

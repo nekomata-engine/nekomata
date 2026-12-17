@@ -3,11 +3,11 @@
 return {
   model = synth.SPEECH,
   harmonics = 0.5,
-  timbre = 0.5,
-  morph = 0.25,
+  timbre = 0.25,
+  morph = 0,
   freq = 220,
   volume = 1,
-  amp = 1.6,
+  amp = 1.35,
   aux = 0,
   mods = {
     { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 80, decay = 200, sustain = 0.9, release = 300 },

@@ -3,16 +3,16 @@
 return {
   model = synth.FM2,
   harmonics = 0.235,
-  timbre = 0.6,
+  timbre = 0,
   morph = 0.5,
-  freq = 50,
-  volume = 0.66,
-  pin = 50,
+  freq = 52,
+  volume = 0.62,
+  pin = 52,
   amp = 1,
   aux = 0,
   mods = {
-    { shape = synth.DRUM, dest = synth.LEVEL, amount = 1, attack = 0, hold = 0, decay = 220 },
-    { shape = synth.DRUM, dest = synth.TIMBRE, amount = -0.6, attack = 0, hold = 0, decay = 40 },
-    { shape = synth.AHD, dest = synth.PITCH, amount = 24, attack = 0, hold = 0, decay = 50 },
+    { shape = synth.DRUM, dest = synth.LEVEL, amount = 1, attack = 0, hold = 0, decay = 320 },
+    { shape = synth.DRUM, dest = synth.PITCH, amount = 40, attack = 0, hold = 0, decay = 45 },
+    { shape = synth.AHD, dest = synth.TIMBRE, amount = 1, attack = 0, hold = 4, decay = 10 },
   },
 }

@@ -4071,12 +4071,22 @@ mod tests {
         for genre in ["rock", "symphonic", "electro", "ambient"] {
             assert!(demos.iter().any(|d| d == genre), "{genre}: {demos:?}");
         }
+        // Each demo replaces the one before it, and the screen's demo line
+        // reads which one plays from `State`.
         for (i, name) in demos.iter().enumerate() {
-            let playing: bool = lua
-                .load(format!("return PlayDemo({}) ~= nil", i + 1))
+            let (playing, replaced, shown): (bool, bool, bool) = lua
+                .load(format!(
+                    "local before = State.playing
+                     local handle = PlayDemo({0})
+                     return handle ~= nil, handle ~= before,
+                       State.demo == {0} and State.playing == handle",
+                    i + 1
+                ))
                 .eval()
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(playing, "{name} plays");
+            assert!(replaced, "{name} replaces the demo before it");
+            assert!(shown, "{name} is the demo shown as playing");
         }
         // Each demo's instruments are factory presets: the same tables
         // `Presets` loads, never an instrument of its own.

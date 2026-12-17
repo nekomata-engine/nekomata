@@ -4090,6 +4090,28 @@ mod tests {
     }
 
     #[test]
+    fn a_bend_goes_on_on_top_of_an_arpeggios_jumps() {
+        // An `ARP` moves the held voice with 0 ms glides; a `PBN` on it
+        // keeps bending from wherever the arpeggio puts the note.
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 12.0));
+        render_ms(&e, 250); // 3 semitones up
+        e.post(Event::Glide {
+            id: 1,
+            freq_hz: 440.0 * 2f32.powf(4.0 / 12.0),
+            glide_ms: 0.0,
+        });
+        let mono = render_ms(&e, 250);
+        // 4 from the jump, 4.5 bent at 375 ms.
+        assert_near(
+            pitch_hz(&mono[frames(105)..frames(145)]),
+            440.0 * 2f32.powf(8.5 / 12.0),
+            "the jump plus the bend so far",
+        );
+    }
+
+    #[test]
     fn a_negative_bend_moves_down() {
         let e = fresh();
         e.post(Event::NoteOn(sine(1, 440.0, 0.0)));

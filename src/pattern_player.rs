@@ -1902,6 +1902,37 @@ mod tests {
             }
 
             #[test]
+            fn a_bend_or_vibrato_on_a_tie_leaves_the_arpeggio_running() {
+                use crate::audio_engine::PitchMotion;
+                for text in ["PBN10", "PVB44"] {
+                    let actions = timed(vec![
+                        note_with("C4", "ARP47"),
+                        tie_with(text, None),
+                        Step::REST,
+                    ]);
+                    let up4 = semitones("C4", 4.0);
+                    let up7 = semitones("C4", 7.0);
+                    let late: Vec<_> = jumps(&actions)
+                        .into_iter()
+                        .filter(|(n, ..)| *n >= STEP)
+                        .collect();
+                    assert_eq!(late.len(), 6, "{text}: {late:?}");
+                    assert_hz(late[1].2, up4);
+                    assert_hz(late[2].2, up7);
+                    let motions: Vec<_> = actions
+                        .iter()
+                        .filter_map(|(n, a)| match a {
+                            Action::PitchMotion { voice: 1, motion } => Some((*n, *motion)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(motions.len(), 1, "{text}: {motions:?}");
+                    assert_eq!(motions[0].0, STEP);
+                    assert_ne!(motions[0].1, PitchMotion::Reset, "{text}");
+                }
+            }
+
+            #[test]
             fn arp_on_a_tie_arpeggiates_the_held_voice() {
                 let actions = timed(vec![note("E4"), tie_with("ARP0C", None), Step::REST]);
                 assert_eq!(note_on_at(&actions, "E4"), vec![0]);

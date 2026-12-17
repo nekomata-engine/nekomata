@@ -237,6 +237,7 @@ mod tests {
                     steps: parse_step_string(steps).unwrap(),
                     steps_per_beat: *steps_per_beat,
                     instrument: Some("blip".into()),
+                    step_instruments: Vec::new(),
                 },
             );
         }
@@ -518,6 +519,33 @@ mod tests {
             note_volumes(&song.run(4 * STEP)),
             [0.5, 0.25, 0.25, 0.5],
             "blip, then soft carried to the third step, then blip"
+        );
+    }
+
+    #[test]
+    fn the_next_phrase_of_a_chain_starts_on_its_own_instrument() {
+        // Phrase A switches to `soft` on its last step; phrase B, next in
+        // the chain, starts on `blip` all the same.
+        let mut spec = one_row(60.0, true, &[("C4, D4", 1.0), ("E4, F4", 1.0)]);
+        spec.instruments = std::collections::BTreeMap::from([
+            ("blip".into(), crate::song::tests::blip()),
+            (
+                "soft".into(),
+                crate::audio_engine::InstrumentOpts {
+                    volume: Some(0.25),
+                    ..crate::song::tests::blip()
+                },
+            ),
+        ]);
+        spec.phrases.get_mut("p0").unwrap().step_instruments = vec![(1, "soft".into())];
+        spec.chains
+            .insert("c0".into(), vec!["p0".into(), "p1".into()]);
+        spec.rows = vec![vec![Some("c0".into())]];
+        let mut song = Playing::of(compile(spec).unwrap());
+        assert_eq!(
+            note_volumes(&song.run(4 * STEP)),
+            [0.5, 0.25, 0.5, 0.5],
+            "blip, soft, then phrase B on its own blip"
         );
     }
 

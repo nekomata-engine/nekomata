@@ -4041,11 +4041,11 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
-    /// The presets example's genre demos compile headless and play, each
-    /// built only from factory presets.
+    /// The presets example plays a demo per genre: each compiles headless
+    /// and plays only factory presets.
     #[cfg(desktop)]
     #[test]
-    fn the_presets_example_plays_every_genre_demo_from_factory_presets() {
+    fn the_presets_example_plays_a_demo_for_each_genre() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let mut game = load_example("examples/presets/main.lua");
         let lua = &game.frame().lua;
@@ -4055,10 +4055,9 @@ mod tests {
             )
             .eval()
             .unwrap();
-        assert!(
-            demos.iter().any(|d| d == "symphonic"),
-            "a symphonic demo: {demos:?}"
-        );
+        for genre in ["rock", "symphonic"] {
+            assert!(demos.iter().any(|d| d == genre), "{genre}: {demos:?}");
+        }
         for (i, name) in demos.iter().enumerate() {
             let playing: bool = lua
                 .load(format!("return PlayDemo({}) ~= nil", i + 1))

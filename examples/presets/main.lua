@@ -9,16 +9,33 @@
 --   UP / DOWN    : pick a preset
 --   BTN1 (J / A) : play it at its own pitch
 --   BTN2 (K / B) : play it at middle C
---   BTN3 (L / Y) : play the next genre demo; after the last, stop
+--   BTN3 (L / Y) : play the next genre demo (patterns/), then stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too.
 PRESETS = {
   "drums_concert_bass_drum",
+  "drums_crash_bright",
+  "drums_hat_open",
+  "drums_hat_tight",
+  "drums_kick_beater",
+  "drums_snare_room",
+  "drums_tom_floor",
   "bass_contrabass",
+  "bass_finger",
+  "bass_fold",
+  "bass_pick",
   "bass_pizzicato",
+  "lead_drive",
+  "lead_power_chord",
+  "lead_sync_scream",
   "lead_violin",
+  "keys_epiano",
+  "keys_epiano_soft",
+  "keys_organ_church",
+  "keys_organ_drawbar",
   "pad_strings_section",
+  "pluck_palm_mute",
   "orch_brass_section",
   "orch_clarinet",
   "orch_flute",
@@ -39,12 +56,6 @@ PRESETS = {
   "voice_formant_pad",
   "voice_robot",
   "voice_talk",
-}
-
--- One short demo pattern per genre, in patterns/, each playing factory
--- presets only.
-DEMOS = {
-  { name = "symphonic", song = require("patterns.symphonic") },
 }
 
 local MIDDLE_C = 261.63
@@ -68,7 +79,13 @@ function Play(i, freq)
   return synth.sfx(instrument)
 end
 
--- Starts demo `i` in place of the one playing, and returns its handle.
+-- One short demo per genre in patterns/, made only of factory presets.
+DEMOS = {
+  { name = "rock", song = require("patterns.rock") },
+  { name = "symphonic", song = require("patterns.symphonic") },
+}
+
+-- Plays demo `i` alone, stopping the one playing, and returns its handle.
 function PlayDemo(i)
   if Demo then pattern.stop(Demo) end
   local song = DEMOS[i].song
@@ -85,7 +102,7 @@ function _config()
 end
 
 function _init()
-  State = { at = 1, scroll = 0, demo = 0 }
+  State = { at = 1, scroll = 0, demo = #DEMOS + 1 }
 end
 
 function _update()
@@ -95,8 +112,9 @@ function _update()
   if input.pressed(input.BTN1) then Play(State.at) end
   if input.pressed(input.BTN2) then Play(State.at, MIDDLE_C) end
   if input.pressed(input.BTN3) then
-    State.demo = (State.demo + 1) % (#DEMOS + 1)
-    if State.demo > 0 then
+    -- The next demo, or silence after the last.
+    State.demo = State.demo % (#DEMOS + 1) + 1
+    if State.demo <= #DEMOS then
       PlayDemo(State.demo)
     elseif Demo then
       pattern.stop(Demo)
@@ -126,7 +144,5 @@ function _draw()
     end
     gfx.text(name .. ".lua", 8, y, color)
   end
-  local footer = "UP/DOWN pick  BTN1 play  BTN2 at C4  BTN3 demo"
-  if Demo then footer = "demo: " .. DEMOS[State.demo].name .. "  BTN3 next" end
-  gfx.text(footer, 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
+  gfx.text("UP/DOWN pick  BTN1 play  BTN2 at C4  BTN3 demo", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

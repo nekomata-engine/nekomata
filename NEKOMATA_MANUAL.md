@@ -3576,7 +3576,8 @@ In either mode:
 
 - A step's **step command** (see "Step commands") shows under its volume, both
   at half size (`KIL03`), and the Step panel shows the cursor step's command
-  with a line on what its value does. Copy, paste and a steps-per-beat change
+  with a line on what its value does (`RET83`: every 3 ticks, volume +1/16
+  each). Copy, paste and a steps-per-beat change
   carry commands with their steps. Every command edit undoes as one step, and a
   playing pattern plays it from its next step.
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie

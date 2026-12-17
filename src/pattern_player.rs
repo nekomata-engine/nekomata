@@ -467,7 +467,7 @@ fn tick_track(
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
                 if let Some(voice) = state.voice.or(state.released)
-                    && let Some(control) = sound_control(cmd.kind)
+                    && let Some(control) = cmd.kind.sound_control()
                 {
                     (out.emit)(Action::SetSound {
                         voice,
@@ -611,19 +611,6 @@ fn arpeggiate(
             glide_ms: 0.0,
         });
     }
-}
-
-/// The control a sound command sets; `None` for any other type.
-fn sound_control(kind: CommandType) -> Option<SoundControl> {
-    Some(match kind {
-        CommandType::Har => SoundControl::Harmonics,
-        CommandType::Tbr => SoundControl::Timbre,
-        CommandType::Mor => SoundControl::Morph,
-        CommandType::Cut => SoundControl::Cutoff,
-        CommandType::Res => SoundControl::Resonance,
-        CommandType::Aux => SoundControl::Aux,
-        _ => return None,
-    })
 }
 
 /// What a `PBN` or `PVB` asks of the voice at a step of `step_ms`; `None`

@@ -788,7 +788,7 @@ impl State {
         }
         match self.cursor_step().map(|s| s.cmd()) {
             None => ["cmd --".into(), PAST_END.into()],
-            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.kind.help().into()],
+            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.explain()],
             Some(None) => ["cmd --".into(), "type a letter, or ctrl+up/down".into()],
         }
     }
@@ -4064,7 +4064,7 @@ mod tests {
             state.command_lines(),
             [
                 "cmd KIL03".to_string(),
-                "stop the voice dead after xx ticks".into()
+                "stop the voice dead after 3 ticks".into()
             ]
         );
         state.move_cursor((0, 0), false);
@@ -4077,14 +4077,18 @@ mod tests {
     }
 
     #[test]
-    fn every_command_help_line_fits_the_step_panel_at_half_size() {
-        let tiny = |s| {
-            crate::font::bundled_for_measuring()
-                .measure_text(s, TINY, 0.0)
-                .x
-        };
+    fn every_commands_explanation_fits_the_step_panel_at_half_size() {
+        let font = crate::font::bundled_for_measuring();
+        let tiny = |s: &str| font.measure_text(s, TINY, 0.0).x;
         for info in crate::step_command::COMMANDS {
-            assert!(tiny(info.help) <= STEP_W - 6.0, "{}", info.help);
+            for value in 0..=0xFF {
+                let line = StepCommand {
+                    kind: info.kind,
+                    value,
+                }
+                .explain();
+                assert!(tiny(&line) <= STEP_W - 6.0, "{line}");
+            }
         }
     }
 

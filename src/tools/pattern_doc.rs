@@ -485,7 +485,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
                 let Data::Str(text) = value else {
                     return Err(reason(format!(
                         "track `{track}`: step {step_no}: {}",
-                        crate::step_command::not_a_string(kind(&value))
+                        crate::step_command::non_string_error(kind(&value))
                     )));
                 };
                 cmd_text = Some(text);

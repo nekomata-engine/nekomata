@@ -2449,6 +2449,26 @@ mod tests {
     }
 
     #[test]
+    fn a_legato_psl_note_after_a_sound_command_plays_the_instruments_sound_again() {
+        let a4 = psl_note("A4", "TBRFF");
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(true));
+        let timbre = |e: &AudioEngine| {
+            let voices = unsafe { &*e.voices.get() };
+            let v = voices.iter().find(|v| v.active && v.gate).unwrap();
+            let ramp = v.parts[0].sound[SoundControl::Timbre as usize];
+            (ramp.value, ramp.home)
+        };
+        let _ = render_ms(&e, 990);
+        let (moved, home) = timbre(&e);
+        assert_eq!(moved, 1.0, "TBRFF set it");
+        assert_ne!(moved, home);
+        let _ = render_ms(&e, 30); // the glide's start and the ramp back
+        assert_eq!(e.active_owners().len(), 1, "legato: A4's voice moves on");
+        let (now, home) = timbre(&e);
+        assert_eq!(now, home, "back to the instrument's timbre");
+    }
+
+    #[test]
     fn a_psl_note_after_a_decayed_pluck_starts_a_gliding_voice() {
         let a4 = crate::pattern::parse_note_token("A4").unwrap();
         let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(false));

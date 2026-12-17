@@ -2201,8 +2201,10 @@ Each command:
   the new pitch with no new attack: the legato line of a 303. Once that
   voice has ended (a pluck that has died away, or a rest or `OFF` before the
   note), a new voice starts at the old pitch and glides, so short plucks
-  glide too. The glide can run past its step: `PSL0C` takes two steps. The
-  note's own `volume` still applies.
+  glide too. The glide can run past its step: `PSL0C` takes two steps, at
+  the tempo a `TPO` last set. The note's own `volume` still applies, and a
+  legato note starts from the instrument's sound again, undoing a sound
+  command (`HAR` … `AUX`) earlier on that voice.
 - **`PBN xx`** — bend. *Not played yet: it compiles and saves, and the step
   plays as if it weren't there.*
 - **`PVB xy`** — vibrato. *Not played yet: it compiles and saves, and the

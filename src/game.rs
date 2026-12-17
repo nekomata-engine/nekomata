@@ -1237,6 +1237,14 @@ mod tests {
                     "song.compile: phrase '02': unknown instrument 'bass'",
                 ),
                 (
+                    r#"D.phrases["01"].steps[2] = { note = "E4", instrument = "bass" }"#,
+                    "song.compile: phrase '01': step 2: unknown instrument 'bass'",
+                ),
+                (
+                    r#"D.phrases["01"].steps[2] = { note = "E4", instrument = 2 }"#,
+                    "song.compile: phrase '01': step 2: `instrument` must be an instrument's name, got a number",
+                ),
+                (
                     r#"D.chains["01"][2] = "03""#,
                     "song.compile: chain '01': entry 2: unknown phrase '03'",
                 ),
@@ -1260,6 +1268,20 @@ mod tests {
                 let err = error_of(edit);
                 assert!(err.contains(want), "{edit}: {err}");
             }
+        }
+
+        #[test]
+        fn a_step_can_name_one_of_the_songs_instruments() {
+            let _guard = lock_engine_for_test();
+            let tune = compile(
+                &mut game(),
+                r#"
+                D.instruments.bass = { shape = synth.ADSR }
+                D.phrases["01"].steps[2] = { note = "E4", instrument = "bass" }
+                "#,
+            );
+            crate::song_registry::stop_all();
+            assert!(tune.is_ok(), "{tune:?}");
         }
 
         #[test]

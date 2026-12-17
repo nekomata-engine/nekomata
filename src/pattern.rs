@@ -67,15 +67,33 @@ pub struct Track {
     #[allow(dead_code)]
     pub name: String,
     pub steps: Vec<Step>,
+    /// The instrument the track starts on.
     pub patch: crate::audio_engine::InstrumentOpts,
+    /// A phrase's instrument changes (ADR 0028), as (row, instrument) in
+    /// row order: from each change's row on the track plays its
+    /// instrument, until the next. A pattern's tracks have none.
+    pub changes: Vec<(usize, crate::audio_engine::InstrumentOpts)>,
 }
 
 impl Track {
-    /// The volume a voice of this track plays at for `step_volume`: the
-    /// patch volume (1 when the patch sets none) × the step volume
-    /// (ADR 0020).
-    pub fn voice_volume(&self, step_volume: f32) -> f32 {
-        self.patch.volume.unwrap_or(1.0) * step_volume
+    /// Which instrument the track plays at `row`: 0 for [`Track::patch`],
+    /// n for the nth of [`Track::changes`].
+    pub fn instrument_at(&self, row: usize) -> usize {
+        self.changes.partition_point(|(from, _)| *from <= row)
+    }
+
+    /// Instrument `n` of [`Track::instrument_at`]: the starting one for an
+    /// `n` an edit has taken away.
+    pub fn instrument(&self, n: usize) -> &crate::audio_engine::InstrumentOpts {
+        n.checked_sub(1)
+            .and_then(|i| self.changes.get(i))
+            .map_or(&self.patch, |(_, patch)| patch)
+    }
+
+    /// The volume a voice of instrument `n` plays at for `step_volume`:
+    /// its volume (1 when it sets none) × the step volume (ADR 0020).
+    pub fn voice_volume(&self, n: usize, step_volume: f32) -> f32 {
+        self.instrument(n).volume.unwrap_or(1.0) * step_volume
     }
 }
 
@@ -143,7 +161,8 @@ impl Pattern {
         for track in 0..self.tracks.len() {
             let row = self.track_row(track, step_idx);
             if let Some(Step::Pitch(freq, params)) = row.map(|r| self.tracks[track].steps[r]) {
-                notes.push(self.note_on(track, freq, params, owner));
+                let instrument = self.tracks[track].instrument_at(row.unwrap());
+                notes.push(self.note_on(track, instrument, freq, params, owner));
             }
         }
         notes
@@ -169,14 +188,22 @@ impl Pattern {
         }
     }
 
-    /// The note-on for `track` playing `freq` with this step's params. No
-    /// glide: the caller adds one from the track's playback history.
-    pub fn note_on(&self, track: usize, freq: f32, params: StepParams, owner: u64) -> NoteOn {
+    /// The note-on for `track` playing `freq` on its instrument
+    /// `instrument` (see [`Track::instrument_at`]) with this step's params.
+    /// No glide: the caller adds one from the track's playback history.
+    pub fn note_on(
+        &self,
+        track: usize,
+        instrument: usize,
+        freq: f32,
+        params: StepParams,
+        owner: u64,
+    ) -> NoteOn {
         let track = &self.tracks[track];
-        let mut patch = track.patch;
+        let mut patch = *track.instrument(instrument);
         patch.freq_hz = Some(freq);
         if let Some(step_volume) = params.volume {
-            patch.volume = Some(track.voice_volume(step_volume));
+            patch.volume = Some(track.voice_volume(instrument, step_volume));
         }
         NoteOn {
             owner,
@@ -570,6 +597,7 @@ pub fn compile_multi_track_pattern(
             name: track_name.clone(),
             steps,
             patch,
+            changes: Vec::new(),
         });
     }
 
@@ -638,6 +666,7 @@ pub fn compile_multi_track_pattern_with_steps(
             name: track_name.clone(),
             steps: steps.clone(),
             patch,
+            changes: Vec::new(),
         });
     }
 

@@ -24,6 +24,9 @@ pub struct PhraseSpec {
     pub steps_per_beat: f32,
     /// The instrument the phrase starts on; `None` when it names none.
     pub instrument: Option<String>,
+    /// The steps that name an instrument, as (step from 0, its name), in
+    /// step order. A step that names none keeps the one before it.
+    pub step_instruments: Vec<(usize, String)>,
 }
 
 /// A chain entry as written: the phrase it plays, and the semitones that
@@ -165,20 +168,37 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         if phrase.steps.is_empty() {
             return Err(error(format!("phrase '{name}' has no steps")));
         }
-        let Some(instrument) = &phrase.instrument else {
-            return Err(error(format!("phrase '{name}' names no instrument")));
-        };
-        let Some(patch) = spec.instruments.get(instrument) else {
-            return Err(error(format!(
-                "phrase '{name}': unknown instrument '{instrument}'"
-            )));
+        let mut changes = Vec::with_capacity(phrase.step_instruments.len());
+        for (step, instrument) in &phrase.step_instruments {
+            let Some(patch) = spec.instruments.get(instrument) else {
+                return Err(error(format!(
+                    "phrase '{name}': step {}: unknown instrument '{instrument}'",
+                    step + 1
+                )));
+            };
+            changes.push((*step, *patch));
+        }
+        changes.sort_by_key(|(step, _)| *step);
+        // A phrase whose first step names an instrument needs no other to
+        // start on.
+        let patch = match &phrase.instrument {
+            Some(instrument) => *spec.instruments.get(instrument).ok_or_else(|| {
+                error(format!(
+                    "phrase '{name}': unknown instrument '{instrument}'"
+                ))
+            })?,
+            None => match changes.first() {
+                Some((0, patch)) => *patch,
+                _ => return Err(error(format!("phrase '{name}' names no instrument"))),
+            },
         };
         phrases.push(Phrase {
             pattern: Pattern {
                 tracks: vec![Track {
                     name: name.clone(),
                     steps: phrase.steps.clone(),
-                    patch: *patch,
+                    patch,
+                    changes,
                 }],
                 bpm: spec.bpm,
                 steps_per_beat: phrase.steps_per_beat,
@@ -293,6 +313,7 @@ pub(crate) mod tests {
                     steps: parse_step_string(steps).unwrap(),
                     steps_per_beat: *steps_per_beat,
                     instrument: Some("blip".into()),
+                    step_instruments: Vec::new(),
                 },
             );
             spec.chains
@@ -351,6 +372,27 @@ pub(crate) mod tests {
         let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
         spec.phrases.get_mut("p0").unwrap().instrument = Some("leed".into());
         assert_eq!(error_of(spec), "phrase 'p0': unknown instrument 'leed'");
+    }
+
+    #[test]
+    fn an_unknown_instrument_on_a_step_names_its_phrase_and_step() {
+        let mut spec = one_row(120.0, true, &[("C4, D4, E4", 4.0)]);
+        spec.phrases.get_mut("p0").unwrap().step_instruments = vec![(2, "leed".into())];
+        assert_eq!(
+            error_of(spec),
+            "phrase 'p0': step 3: unknown instrument 'leed'"
+        );
+    }
+
+    #[test]
+    fn a_phrase_whose_first_step_names_an_instrument_needs_no_starting_one() {
+        let mut spec = one_row(120.0, true, &[("C4, D4", 4.0)]);
+        let phrase = spec.phrases.get_mut("p0").unwrap();
+        phrase.instrument = None;
+        phrase.step_instruments = vec![(1, "blip".into())];
+        assert_eq!(error_of(spec.clone()), "phrase 'p0' names no instrument");
+        spec.phrases.get_mut("p0").unwrap().step_instruments = vec![(0, "blip".into())];
+        assert!(compile(spec).is_ok());
     }
 
     #[test]

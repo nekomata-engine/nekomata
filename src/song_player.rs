@@ -124,6 +124,7 @@ impl SongPlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pattern::Step;
     use crate::song::compile;
     use crate::song::tests::one_row;
 
@@ -446,6 +447,123 @@ mod tests {
         assert_eq!(song.steps()[..2], [None, None]);
         assert!(song.player.is_finished(), "every track is silent");
         assert!(song.run(STEP).is_empty(), "an ended song plays nothing");
+    }
+
+    /// A one-track song playing `steps`, one a beat, on instrument `blip`
+    /// (volume 0.5), whose steps name instruments as `changes` says: `soft`
+    /// (volume 0.25) or `blip`.
+    fn switching(steps: &str, changes: &[(usize, &str)]) -> Playing {
+        switching_steps(crate::pattern::parse_step_string(steps).unwrap(), changes)
+    }
+
+    /// [`switching`], its steps as written.
+    fn switching_steps(steps: Vec<Step>, changes: &[(usize, &str)]) -> Playing {
+        let mut spec = one_row(60.0, true, &[("C4", 1.0)]);
+        spec.phrases.get_mut("p0").unwrap().steps = steps;
+        spec.instruments.insert(
+            "soft".into(),
+            crate::audio_engine::InstrumentOpts {
+                volume: Some(0.25),
+                ..crate::song::tests::blip()
+            },
+        );
+        spec.phrases.get_mut("p0").unwrap().step_instruments = changes
+            .iter()
+            .map(|(step, name)| (*step, name.to_string()))
+            .collect();
+        let song = compile(spec).unwrap();
+        let player = SongPlayer::new(3, &song);
+        Playing {
+            song,
+            player,
+            voices: 0,
+        }
+    }
+
+    fn note(name: &str) -> Step {
+        crate::pattern::parse_note_token(name).unwrap()
+    }
+
+    /// A `PSL03` into `name`.
+    fn glide(name: &str) -> Step {
+        let Step::Pitch(hz, _) = note(name) else {
+            unreachable!()
+        };
+        let cmd =
+            crate::step_command::StepCommand::parse("PSL03", crate::step_command::StepKind::Note);
+        Step::Pitch(
+            hz,
+            crate::pattern::StepParams {
+                volume: None,
+                cmd: Some(cmd.unwrap()),
+            },
+        )
+    }
+
+    /// The volume of each note started, in order: which instrument it is.
+    fn note_volumes(actions: &[Action]) -> Vec<f32> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::NoteOn { note, .. } | Action::GlideNote { note, .. } => note.patch.volume,
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_step_naming_an_instrument_plays_it_and_the_steps_after_it_keep_it() {
+        let mut song = switching("C4, D4, E4, F4", &[(1, "soft"), (3, "blip")]);
+        assert_eq!(
+            note_volumes(&song.run(4 * STEP)),
+            [0.5, 0.25, 0.25, 0.5],
+            "blip, then soft carried to the third step, then blip"
+        );
+    }
+
+    #[test]
+    fn a_phrase_starts_on_its_own_instrument_however_its_last_pass_ended() {
+        let mut song = switching("C4, D4", &[(1, "soft")]);
+        assert_eq!(
+            note_volumes(&song.run(4 * STEP)),
+            [0.5, 0.25, 0.5, 0.25],
+            "each pass starts on blip, though the last ended on soft"
+        );
+    }
+
+    #[test]
+    fn a_tie_naming_another_instrument_holds_the_note_and_the_next_note_takes_it() {
+        let held = Step::Tie {
+            volume: Some(0.5),
+            cmd: None,
+        };
+        let mut song = switching_steps(vec![note("C4"), held, note("D4")], &[(1, "soft")]);
+        let played = song.run(3 * STEP);
+        assert!(
+            played.contains(&Action::SetVolume {
+                voice: 1,
+                volume: 0.25
+            }),
+            "the held blip note at blip's 0.5 × 0.5: {played:?}"
+        );
+        assert_eq!(note_volumes(&played), [0.5, 0.25]);
+    }
+
+    #[test]
+    fn a_glide_into_another_instrument_starts_a_fresh_voice_from_the_old_pitch() {
+        let mut song = switching_steps(vec![note("C4"), glide("D4"), glide("E4")], &[(1, "soft")]);
+        let played = song.run(3 * STEP);
+        let glides: Vec<_> = played
+            .iter()
+            .filter_map(|a| match a {
+                Action::NoteOn { note, .. } if note.glide.is_some() => Some("fresh"),
+                Action::GlideNote { .. } => Some("legato"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glides, ["fresh", "legato"], "{played:?}");
+        assert!(played.contains(&Action::NoteOff { voice: 1 }));
+        assert_eq!(note_volumes(&played), [0.5, 0.25, 0.25]);
     }
 
     #[test]

@@ -881,6 +881,7 @@ pattern = {}
 ---@field [1]? string  the note, written first instead of as `note`
 ---@field volume? number  step volume, 0 to 1
 ---@field cmd? string  step command: type and two hex digits, `"KIL03"`
+---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
 ---Compiles a multi-track pattern into a playable **sequence handle**.
 ---Tracks share one step clock; differing-length tracks each wrap on
@@ -975,11 +976,12 @@ function pattern.step(handle) end
 song = {}
 
 ---A phrase: one track's steps, with its own step rate and the instrument
----it plays.
+---it starts on. A step table can name another (`instrument = "bass"`),
+---which plays from that step until a step names another.
 ---@class Nekomata.Phrase
 ---@field steps string|(string|Nekomata.Step)[]  a step string or token array, as a pattern track's
 ---@field steps_per_beat? number  steps per beat of the song's tempo (default 4)
----@field instrument string  the name of one of the song's `instruments`
+---@field instrument? string  the name of one of the song's `instruments`; optional when the first step names one
 
 ---A chain entry: a phrase's name, or a table naming it and the semitones
 ---that shift every note of it (`transpose`, default 0).

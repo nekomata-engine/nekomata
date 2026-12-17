@@ -2417,7 +2417,8 @@ local TUNE = {
     -- Half-time bass under a lead in triplets.
     ["01"] = { steps = "A2, -, E2, -", steps_per_beat = 2, instrument = "bass" },
     ["02"] = {
-      steps = { "A4", "C5", { note = "E5", cmd = "ARP37" }, "&", "-", "G4" },
+      -- The last step plays the bass, and so would any after it.
+      steps = { "A4", "C5", { note = "E5", cmd = "ARP37" }, "&", "-", { note = "G4", instrument = "bass" } },
       steps_per_beat = 3,
       instrument = "lead",
     },
@@ -2464,7 +2465,9 @@ end
   - `phrases` maps a name to a phrase: `steps`, a step string or token
     array taking the same tokens and step tables a pattern track does,
     step commands (`cmd`) included; `steps_per_beat` (default `4`); and
-    `instrument`, the name of the instrument it plays.
+    `instrument`, the name of the instrument it starts on. A step table
+    can name one too (`{ note = "C4", instrument = "bass" }`): see "An
+    instrument per step" below.
   - `chains` maps a name to a list of entries, each a phrase's name or
     `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
     shifts every note of the phrase, up or down.
@@ -2493,6 +2496,20 @@ A chain whose phrases step at different rates stays on the beat too: each
 phrase starts exactly where the one before it ended. For now a `TPO` step
 command sets only its own track's tempo, for the rest of that track's
 phrases; it will set the whole song's (#303).
+
+**An instrument per step.** A step table can name one of the song's
+instruments: `{ note = "G4", instrument = "bass" }`. The step plays it, and
+so does every step after it that names none, until a step names another.
+Before the first step that names one, the phrase plays its starting
+`instrument`; a phrase whose first step names one needs no starting one.
+Each time a phrase starts, it starts on its own instrument again,
+whichever its last pass, or the phrase before it, ended on, so a phrase
+sounds the same on its own as in a song. Every note retriggers on its
+instrument as usual: a tie (`"&"`) holds the note before it, on that
+note's instrument, and a `PSL` glides into its note, legato on the same
+instrument and from a fresh voice into another. A rest or tie can name an
+instrument too, for the notes after it. An unknown name is an error naming
+the step (`phrase '02': step 6: unknown instrument 'bas'`).
 
 ### `music`
 

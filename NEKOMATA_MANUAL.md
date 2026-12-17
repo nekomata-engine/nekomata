@@ -3117,10 +3117,10 @@ destination, LFO shape and rate (**HZ** or a beat division).
   `[` and `]` shift the octave. An ADSR note sustains while its key is held.
 - **Ctrl+Z** or **Undo** takes back one change; **Revert to saved** puts back
   the instrument as it was when you opened it.
-- The button left of the knobs opens the **factory presets**: instrument files
-  that ship with nekomata, listed under their categories (drums, bass, lead,
-  keys, pad/strings, pluck, orchestral, FX, voice). Picking one replaces the
-  open instrument with it, locks or not. **New** copies the picked preset's
+- **Presets**, left of the knobs, opens the **factory presets**: instrument
+  files that ship with nekomata, listed under their categories (drums, bass,
+  lead, keys, pad/strings, pluck, orchestral, FX, voice), with the picked one
+  marked. Picking one replaces the open instrument with it, locks or not. **New** copies the picked preset's
   file into your `instruments/` folder under the next free name (`fx_coin_1`)
   and opens it. The copy is yours: a later nekomata that retunes the preset
   leaves it alone. To hear them all, run `examples/presets`, whose

@@ -1214,8 +1214,8 @@ fn picker_entries(
 }
 
 /// The factory preset picker's entries for `library`: each category's
-/// label, then its factory presets, indented, in `library`'s order
-/// (grouped by category).
+/// label in capitals, then its factory presets, indented, in `library`'s
+/// order (grouped by category).
 fn factory_preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
     let mut entries = Vec::new();
     let mut heading = None;
@@ -1223,11 +1223,19 @@ fn factory_preset_entries(library: &[FactoryPreset]) -> Vec<(String, Pick)> {
         let label = preset.category.map_or("other", |c| c.label);
         if heading != Some(label) {
             heading = Some(label);
-            entries.push((label.to_string(), Pick::Heading));
+            entries.push((label.to_uppercase(), Pick::Heading));
         }
         entries.push((format!("  {}", preset.name), Pick::FactoryPreset(i)));
     }
     entries
+}
+
+/// Which of the factory preset picker's `entries` is factory preset
+/// `picked`, the one the picker marks.
+fn factory_preset_current(entries: &[(String, Pick)], picked: usize) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(_, pick)| *pick == Pick::FactoryPreset(picked))
 }
 
 /// An open picker over the screen, listing `entries` ([`picker_entries`])
@@ -1273,15 +1281,16 @@ fn draw_picker(
     state.picker = None;
 }
 
-/// The factory preset button, which opens the factory preset picker, and
-/// New, left of the encoders. Drawn with or without an open instrument:
-/// New works on an empty `instruments/` folder. Picking a factory preset
-/// sets the open instrument to it.
+/// Presets, which opens the factory preset picker (the picked one marked),
+/// and New, left of the encoders. Drawn with or without an open
+/// instrument: New works on an empty `instruments/` folder. Picking a
+/// factory preset sets the open instrument to it. The picker's text sits
+/// left, so its presets indent under their category labels.
 fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {
         d.gui_lock();
     }
-    if d.gui_button(factory_preset_button(), state.picked_factory_preset().name) {
+    if d.gui_button(factory_preset_button(), "Presets") {
         state.picker = Some(Picker::FactoryPresets);
         state.picker_scroll = 0;
     }
@@ -1290,8 +1299,17 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
     }
     d.gui_unlock();
     if state.picker == Some(Picker::FactoryPresets) {
-        let entries = (factory_preset_entries(factory_presets::library()), None);
-        draw_picker(d, state, entries);
+        let entries = factory_preset_entries(factory_presets::library());
+        let current = factory_preset_current(&entries, state.factory_preset);
+        let align = GuiControlProperty::TEXT_ALIGNMENT;
+        let centered = d.gui_get_style(GuiControl::LISTVIEW, align);
+        d.gui_set_style(
+            GuiControl::LISTVIEW,
+            align,
+            GuiTextAlignment::TEXT_ALIGN_LEFT as i32,
+        );
+        draw_picker(d, state, (entries, current));
+        d.gui_set_style(GuiControl::LISTVIEW, align, centered);
     }
 }
 
@@ -1326,10 +1344,10 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "drums",
+                "DRUMS",
                 "  drums_kick",
                 "  drums_snare",
-                "pad/strings",
+                "PAD/STRINGS",
                 "  pad_warm",
                 "FX",
                 "  fx_coin"
@@ -1338,6 +1356,11 @@ mod tests {
         assert_eq!(entries[0].1, Pick::Heading);
         assert_eq!(entries[2].1, Pick::FactoryPreset(1));
         assert_eq!(entries[6].1, Pick::FactoryPreset(3));
+        assert_eq!(
+            factory_preset_current(&entries, 2),
+            Some(4),
+            "the picked factory preset is marked"
+        );
     }
 
     #[test]

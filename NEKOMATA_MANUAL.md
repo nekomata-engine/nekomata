@@ -2152,8 +2152,8 @@ The rules for every command:
   go. An unknown type, anything but two upper-case hex digits, or a type the
   kind of step doesn't allow is an error naming the track and step, so it
   shows up while you develop.
-- **A value that does nothing does nothing.** `DEL00`, `PSL00` and `TPO00`
-  play as if the command weren't there; they're never an error.
+- **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
+  `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're never an error.
 - **What a command sets lasts until the track's next note**: through the ties after
   its note, and from its step on when it's on a tie. The next note starts
   from the instrument's own values again, so a looping pattern sounds the
@@ -2162,10 +2162,19 @@ The rules for every command:
 
 Each command:
 
-- **`ARP xy`** — arpeggio. *Not played yet: it compiles and saves, and the
-  step plays as if it weren't there.*
-- **`RET xy`** — retrigger. *Not played yet: it compiles and saves, and the
-  step plays as if it weren't there.*
+- **`ARP xy`** — arpeggio: the note, then x semitones up, then y up, one a
+  tick, round and round. A step has six ticks, so every step plays the three
+  pitches twice (`ARP37` on a C plays C, E♭, G, C, E♭, G: a minor chord). On
+  a note it goes on through the ties after the note, starting over on each,
+  until the next note or rest; on a tie it arpeggiates the held note from
+  that tie on. `ARP00` on a note plays a plain note, and on a tie it stops an
+  arpeggio and goes back to the note's pitch.
+- **`RET xy`** — retrigger: plays the note again every y ticks, within its
+  step (`RET02` plays it on ticks 0, 2 and 4: a roll). Each time, x moves the
+  step volume: 0–7 lower it by x sixteenths (0 keeps it), 8–F raise it by 1
+  to 8 sixteenths (8 by one, F by eight), stopping at silence and full. With
+  y = 0 the note plays once more, x ticks in, at its own volume (`RET30`: a
+  flam). A rate of 6 or more, or `RET00`, plays a plain note.
 - **`DEL xx`** — waits xx ticks before playing the step. On a note it delays
   the note and the release of the note before it, so the note before rings
   on until then; on a tie it delays the tie's volume change; on a rest it
@@ -2191,8 +2200,10 @@ Each command:
   Instruments the pattern starts from then on sync their LFOs to the new
   tempo. For a tempo that isn't a whole bpm, or above 255, use the
   pattern's `bpm`.
-- **`PIT xx`** — transpose. *Not played yet: it compiles and saves, and the
-  step plays as if it weren't there.*
+- **`PIT xx`** — transposes the note by xx semitones: 00–7F up, 80–FF down,
+  counting back from FF (`PIT07` up a fifth, `PITFF` down a semitone,
+  `PITF4` down an octave). The ties after the note hold the transposed
+  pitch. `PIT00` plays the note as written.
 - **`PSL xx`** — glides into the note over xx ticks, from the pitch the
   track last played: across rests and ties, and on a loop wrap from the end
   of the previous pass. A playback's first note has nothing to glide from and

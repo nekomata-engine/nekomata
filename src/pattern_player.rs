@@ -75,6 +75,22 @@ struct TrackPlayback {
     /// The voice a sound command last moved: a note that continues it
     /// puts its sound back to the instrument's.
     sound_moved: Option<u32>,
+    /// The arpeggio an `ARP` set on the held voice, which goes on through
+    /// the ties after it.
+    arp: Option<Arp>,
+}
+
+/// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
+/// semitones, one per tick.
+#[derive(Debug, Clone, Copy)]
+struct Arp {
+    voice: u32,
+    /// The voice's own pitch, in Hz.
+    base: f32,
+    /// The three offsets in semitones, the first 0.
+    offsets: [u8; 3],
+    /// The offset the voice sounds now.
+    at: u8,
 }
 
 /// The step a track is in: its index in the track, and the step (`None`
@@ -171,6 +187,7 @@ impl PatternPlayer {
         for track in &mut self.tracks {
             track.prev_pitch = None;
             track.legato_to = None;
+            track.arp = None;
         }
     }
 
@@ -274,6 +291,7 @@ fn tick_track(
     out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     let now = state.now;
+    arpeggiate(now, state, tick, out);
     let Some(cmd) = now.step.and_then(|step| step.cmd()) else {
         if tick == 0 {
             play_step(pattern, track, now, state, out);
@@ -343,18 +361,107 @@ fn tick_track(
                 play_step(pattern, track, now, state, out);
             }
         }
+        // From the next tick on, `arpeggiate` steps through the offsets.
+        CommandType::Arp => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+                start_arp(now, cmd.value, state);
+            }
+        }
+        // The note again every y ticks, its volume moved by x each time;
+        // with y = 0, once on tick x.
+        CommandType::Ret => {
+            let (x, y) = (cmd.value >> 4, cmd.value & 0xF);
+            let nth = match y {
+                _ if tick == 0 => Some(0),
+                0 => (x > 0 && tick == x).then_some(0),
+                y => tick.is_multiple_of(y).then_some(tick / y),
+            };
+            if let Some(nth) = nth {
+                let mut step = now.step;
+                if let Some(Step::Pitch(freq, mut params)) = step
+                    && nth > 0
+                {
+                    // x 0-7 lowers by x sixteenths, 8-F raises by 1-8.
+                    let by = if x < 8 {
+                        -f32::from(x)
+                    } else {
+                        f32::from(x - 7)
+                    };
+                    let volume = params.volume.unwrap_or(1.0) + f32::from(nth) * by / 16.0;
+                    params.volume = Some(volume.clamp(0.0, 1.0));
+                    step = Some(Step::Pitch(freq, params));
+                }
+                play_step(pattern, track, TrackStep { step, ..now }, state, out);
+            }
+        }
+        // xx is signed: 80-FF transpose down.
+        CommandType::Pit => {
+            if tick == 0 {
+                let mut now = now;
+                if let Some(Step::Pitch(freq, params)) = now.step {
+                    let by = f32::from(cmd.value as i8);
+                    now.step = Some(Step::Pitch(freq * 2f32.powf(by / 12.0), params));
+                }
+                play_step(pattern, track, now, state, out);
+            }
+        }
         // Not played yet: the step plays as if the command weren't there.
-        CommandType::Arp
-        | CommandType::Ret
-        | CommandType::Cha
-        | CommandType::Hop
-        | CommandType::Pit
-        | CommandType::Pbn
-        | CommandType::Pvb => {
+        CommandType::Cha | CommandType::Hop | CommandType::Pbn | CommandType::Pvb => {
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
         }
+    }
+}
+
+/// Sets the arpeggio an `ARPxy` step starts on the voice it holds, once
+/// the step has played: a note's own pitch, or a tie's held one. `ARP00`
+/// stops one.
+fn start_arp(now: TrackStep, value: u8, state: &mut TrackPlayback) {
+    let base = match now.step {
+        Some(Step::Pitch(freq, _)) => Some(freq),
+        _ => state.prev_pitch,
+    };
+    state.arp = match (state.voice, base) {
+        (Some(voice), Some(base)) if value != 0 => Some(Arp {
+            voice,
+            base,
+            offsets: [0, value >> 4, value & 0xF],
+            at: 0,
+        }),
+        _ => None,
+    };
+}
+
+/// Moves the track's arpeggio, if one plays, to tick `tick`'s pitch. It
+/// goes on through ties until the next note or rest, or until its voice
+/// goes (ADR 0023). A step has six ticks, so every tie starts it over
+/// from the base pitch.
+fn arpeggiate(
+    now: TrackStep,
+    state: &mut TrackPlayback,
+    tick: u8,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    if tick == 0 && !matches!(now.step, Some(Step::Tie { .. })) {
+        state.arp = None;
+    }
+    let Some(arp) = &mut state.arp else {
+        return;
+    };
+    if state.voice != Some(arp.voice) {
+        state.arp = None;
+        return;
+    }
+    let at = arp.offsets[usize::from(tick % 3)];
+    if at != arp.at {
+        arp.at = at;
+        (out.emit)(Action::Glide {
+            voice: arp.voice,
+            freq_hz: arp.base * 2f32.powf(f32::from(at) / 12.0),
+            glide_ms: 0.0,
+        });
     }
 }
 
@@ -1610,6 +1717,254 @@ mod tests {
                     rest_with("AUX40"),
                 ]);
                 assert_eq!(actions, []);
+            }
+        }
+
+        /// `ARP`, `RET` and `PIT`: commands that shape a note's pitch and
+        /// onsets.
+        mod shaping {
+            use super::*;
+
+            fn semitones(name: &str, by: f32) -> f32 {
+                hz(name) * 2f32.powf(by / 12.0)
+            }
+
+            fn assert_hz(got: f32, want: f32) {
+                assert!((got - want).abs() < 0.01, "{got} Hz, want {want} Hz");
+            }
+
+            /// The pitch glides among `actions`: sample, voice, Hz.
+            fn jumps(actions: &[(u64, Action)]) -> Vec<(u64, u32, f32)> {
+                actions
+                    .iter()
+                    .filter_map(|(n, a)| match a {
+                        Action::Glide {
+                            voice,
+                            freq_hz,
+                            glide_ms,
+                        } => {
+                            assert_eq!(*glide_ms, 0.0, "an arpeggio jumps");
+                            Some((*n, *voice, *freq_hz))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn assert_jumps(actions: &[(u64, Action)], want: &[(u64, u32, f32)]) {
+                let got = jumps(actions);
+                assert_eq!(got.len(), want.len(), "{got:?}");
+                for (g, w) in got.iter().zip(want) {
+                    assert_eq!((g.0, g.1), (w.0, w.1), "{got:?}");
+                    assert_hz(g.2, w.2);
+                }
+            }
+
+            /// Each note-on among `actions`: sample, voice, volume.
+            fn onsets(actions: &[(u64, Action)]) -> Vec<(u64, u32, f32)> {
+                actions
+                    .iter()
+                    .filter_map(|(n, a)| match a {
+                        Action::NoteOn { note, voice } => {
+                            Some((*n, *voice, note.patch.volume.unwrap()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            fn note_at(name: &str, volume: f32, text: &str) -> Step {
+                Step::Pitch(
+                    hz(name),
+                    StepParams {
+                        volume: Some(volume),
+                        cmd: cmd(text, StepKind::Note),
+                        ..StepParams::default()
+                    },
+                )
+            }
+
+            #[test]
+            fn arp_on_a_note_steps_through_the_note_x_and_y_one_per_tick() {
+                let actions = timed(vec![note_with("C4", "ARP37"), Step::REST]);
+                let (c, up3, up7) = (hz("C4"), semitones("C4", 3.0), semitones("C4", 7.0));
+                assert_eq!(note_on_at(&actions, "C4"), vec![0]);
+                assert_jumps(
+                    &actions,
+                    &[
+                        (TICK, 1, up3),
+                        (2 * TICK, 1, up7),
+                        (3 * TICK, 1, c),
+                        (4 * TICK, 1, up3),
+                        (5 * TICK, 1, up7),
+                    ],
+                );
+                assert_eq!(actions.last(), Some(&(STEP, Action::NoteOff { voice: 1 })));
+            }
+
+            #[test]
+            fn an_arpeggio_goes_on_through_the_ties_after_its_note() {
+                let actions = timed(vec![note_with("C4", "ARP47"), Step::TIE, Step::REST]);
+                let c = hz("C4");
+                let up4 = semitones("C4", 4.0);
+                let up7 = semitones("C4", 7.0);
+                let pass = |at: u64| {
+                    [
+                        (at, 1, c),
+                        (at + TICK, 1, up4),
+                        (at + 2 * TICK, 1, up7),
+                        (at + 3 * TICK, 1, c),
+                        (at + 4 * TICK, 1, up4),
+                        (at + 5 * TICK, 1, up7),
+                    ]
+                };
+                let mut want = pass(0)[1..].to_vec();
+                want.extend(pass(STEP));
+                assert_jumps(&actions, &want);
+            }
+
+            #[test]
+            fn arp_on_a_tie_arpeggiates_the_held_voice() {
+                let actions = timed(vec![note("E4"), tie_with("ARP0C", None), Step::REST]);
+                assert_eq!(note_on_at(&actions, "E4"), vec![0]);
+                assert_jumps(
+                    &actions,
+                    &[
+                        (STEP + 2 * TICK, 1, semitones("E4", 12.0)),
+                        (STEP + 3 * TICK, 1, hz("E4")),
+                        (STEP + 5 * TICK, 1, semitones("E4", 12.0)),
+                    ],
+                );
+            }
+
+            #[test]
+            fn arp_on_a_tie_after_a_rest_has_no_voice_to_arpeggiate() {
+                let actions = timed(vec![note("E4"), Step::REST, tie_with("ARP37", None)]);
+                assert!(jumps(&actions).is_empty(), "{actions:?}");
+            }
+
+            #[test]
+            fn arp00_on_a_tie_stops_the_arpeggio_on_the_note() {
+                let actions = timed(vec![
+                    note_with("C4", "ARP37"),
+                    tie_with("ARP00", None),
+                    Step::TIE,
+                ]);
+                let after: Vec<_> = jumps(&actions)
+                    .into_iter()
+                    .filter(|(n, ..)| *n >= STEP)
+                    .collect();
+                assert_eq!(after.len(), 1, "{after:?}");
+                assert_eq!((after[0].0, after[0].1), (STEP, 1));
+                assert_hz(after[0].2, hz("C4"));
+            }
+
+            #[test]
+            fn the_next_note_ends_the_arpeggio() {
+                let actions = timed(vec![note_with("C4", "ARP37"), note("E4"), Step::TIE]);
+                assert!(
+                    jumps(&actions).iter().all(|(n, ..)| *n < STEP),
+                    "{actions:?}"
+                );
+            }
+
+            #[test]
+            fn an_arpeggio_stops_when_its_voice_is_released() {
+                let actions = timed(vec![
+                    note("C4"),
+                    tie_with("ARP37", None),
+                    tie_with("OFF02", None),
+                    Step::TIE,
+                ]);
+                let jumps = jumps(&actions);
+                assert_eq!(jumps.len(), 8, "{actions:?}");
+                assert_eq!(jumps[7].0, 2 * STEP + 2 * TICK);
+            }
+
+            #[test]
+            fn ret_retriggers_the_note_every_y_ticks() {
+                let actions = timed(vec![note_with("C4", "RET02"), Step::REST]);
+                assert_eq!(
+                    onsets(&actions),
+                    vec![(0, 1, 0.5), (2 * TICK, 2, 0.5), (4 * TICK, 3, 0.5)]
+                );
+                assert!(actions.contains(&(2 * TICK, Action::NoteOff { voice: 1 })));
+                assert!(actions.contains(&(4 * TICK, Action::NoteOff { voice: 2 })));
+                assert_eq!(actions.last(), Some(&(STEP, Action::NoteOff { voice: 3 })));
+            }
+
+            #[test]
+            fn ret_x_0_to_7_lowers_the_volume_by_x_sixteenths_each_time() {
+                let actions = timed(vec![note_at("C4", 1.0, "RET42"), Step::REST]);
+                // The patch volume is 0.5: each retrigger is 4/16 quieter.
+                assert_eq!(
+                    onsets(&actions),
+                    vec![(0, 1, 0.5), (2 * TICK, 2, 0.375), (4 * TICK, 3, 0.25)]
+                );
+            }
+
+            #[test]
+            fn ret_x_8_to_f_raises_the_volume_and_stops_at_full() {
+                // 8 raises by 1/16, F by 8/16.
+                let actions = timed(vec![note_at("C4", 0.5, "RET81"), Step::REST]);
+                let volumes: Vec<f32> = onsets(&actions).iter().map(|o| o.2).collect();
+                assert_eq!(
+                    volumes,
+                    [8.0, 9.0, 10.0, 11.0, 12.0, 13.0].map(|v| 0.5 * v / 16.0)
+                );
+                let actions = timed(vec![note_at("C4", 0.5, "RETF2"), Step::REST]);
+                let volumes: Vec<f32> = onsets(&actions).iter().map(|o| o.2).collect();
+                assert_eq!(volumes, [0.25, 0.5, 0.5]);
+            }
+
+            #[test]
+            fn ret_with_y_0_retriggers_once_after_x_ticks() {
+                let actions = timed(vec![note_at("C4", 0.5, "RET30"), Step::REST]);
+                assert_eq!(onsets(&actions), vec![(0, 1, 0.25), (3 * TICK, 2, 0.25)]);
+            }
+
+            #[test]
+            fn a_retrigger_that_reaches_the_next_step_does_nothing() {
+                for text in ["RET06", "RET60", "RET00"] {
+                    assert_eq!(
+                        timed(vec![note_with("C4", text), Step::REST]),
+                        timed(vec![note("C4"), Step::REST]),
+                        "{text}"
+                    );
+                }
+            }
+
+            #[test]
+            fn pit_transposes_the_note_up() {
+                let actions = timed(vec![note_with("C4", "PIT07"), Step::REST]);
+                let freqs = freqs(&actions.iter().map(|(_, a)| *a).collect::<Vec<_>>());
+                assert_eq!(freqs.len(), 1);
+                assert_hz(freqs[0], hz("G4"));
+            }
+
+            #[test]
+            fn pit_with_a_negative_value_transposes_down() {
+                for (text, want) in [("PITFF", "B3"), ("PITF4", "C3"), ("PIT80", "C4")] {
+                    let actions = timed(vec![note_with("C4", text), Step::REST]);
+                    let freqs = freqs(&actions.iter().map(|(_, a)| *a).collect::<Vec<_>>());
+                    let want = if text == "PIT80" {
+                        semitones("C4", -128.0)
+                    } else {
+                        hz(want)
+                    };
+                    assert_hz(freqs[0], want);
+                }
+            }
+
+            #[test]
+            fn arp00_and_pit00_play_a_plain_note() {
+                for text in ["ARP00", "PIT00"] {
+                    assert_eq!(
+                        timed(vec![note_with("C4", text), Step::TIE, Step::REST]),
+                        timed(vec![note("C4"), Step::TIE, Step::REST]),
+                        "{text}"
+                    );
+                }
             }
         }
     }

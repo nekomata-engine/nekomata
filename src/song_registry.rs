@@ -9,13 +9,14 @@
 //! stops songs too.
 //!
 //! The mixer can't allocate or free, so what it's handed stays owned here
-//! and is freed once the engine reports it has applied the event that let
-//! go of it.
+//! and is freed through the [`MixerHandoff`] once the engine reports it
+//! has applied the event that let go of it.
 
 use crate::audio_engine::{Event, MAX_SONGS, engine};
+use crate::mixer_handoff::MixerHandoff;
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 lazy_static::lazy_static! {
@@ -40,25 +41,12 @@ struct Live {
     song: *mut Song,
 }
 
-/// Memory the mixer let go of, freed once it has applied the event numbered
-/// `after`. `None` until the events queued before it reach the ring.
-struct Retired {
-    after: Option<usize>,
-    player: *mut SongPlayer,
-    song: *mut Song,
-}
-
 struct SongRegistry {
     entries: HashMap<u64, Entry>,
     next_id: u64,
     /// Which song plays in each mixer slot.
     slots: [Option<u64>; MAX_SONGS],
-    /// Events waiting for room in the ring, oldest first. Never dropped:
-    /// they carry memory the mixer must get or let go of.
-    outbox: VecDeque<Event>,
-    /// The sequence number of the last event this registry got into the ring.
-    last_posted: Option<usize>,
-    retired: Vec<Retired>,
+    mixer: MixerHandoff,
 }
 
 // SAFETY: the raw pointers are the registry's own allocations, shared only
@@ -71,9 +59,7 @@ impl SongRegistry {
             entries: HashMap::new(),
             next_id: FIRST_ID,
             slots: [None; MAX_SONGS],
-            outbox: VecDeque::new(),
-            last_posted: None,
-            retired: Vec::new(),
+            mixer: MixerHandoff::new(),
         }
     }
 
@@ -147,8 +133,7 @@ impl SongRegistry {
             }
             ended.push(id);
         }
-        self.flush();
-        self.free_retired();
+        self.mixer.pump();
         ended
     }
 
@@ -173,52 +158,18 @@ impl SongRegistry {
 
     /// Queues `ev` for the mixer and sends what fits.
     fn post(&mut self, ev: Event) {
-        self.outbox.push_back(ev);
-        self.flush();
-        self.free_retired();
-    }
-
-    fn flush(&mut self) {
-        while let Some(&ev) = self.outbox.front() {
-            let Some(seq) = engine().post_counted(ev) else {
-                return;
-            };
-            self.outbox.pop_front();
-            self.last_posted = Some(seq);
-        }
-        for r in self.retired.iter_mut().filter(|r| r.after.is_none()) {
-            r.after = self.last_posted;
-        }
+        self.mixer.post(ev);
     }
 
     /// Frees what `live` handed the mixer once the mixer is done with it:
     /// after it applies every event sent so far.
     fn retire(&mut self, live: Live) {
-        let after = if self.outbox.is_empty() {
-            self.last_posted
-        } else {
-            None
-        };
-        self.retired.push(Retired {
-            after,
-            player: live.player,
-            song: live.song,
-        });
-    }
-
-    fn free_retired(&mut self) {
-        self.retired.retain(|r| {
-            let done = r.after.is_some_and(|seq| engine().has_applied(seq));
-            if done {
-                // SAFETY: allocated by `Box::into_raw` here, and the mixer
-                // has applied the event that let go of it.
-                unsafe {
-                    drop(Box::from_raw(r.player));
-                    drop(Box::from_raw(r.song));
-                }
-            }
-            !done
-        });
+        // SAFETY: the registry's own boxes, retired once, which the events
+        // posted so far take from the mixer.
+        unsafe {
+            self.mixer.retire(live.player);
+            self.mixer.retire(live.song);
+        }
     }
 }
 

@@ -124,6 +124,7 @@ mod pad_map;
 // Storage + Lua bindings + clear/reset lifecycle live here; the
 // pause module renders the labels.
 mod menu_items;
+mod mixer_handoff;
 
 // game_id is universal: same id namespaces save data on every target,
 // including web localStorage, the macOS CFBundleIdentifier, and any future

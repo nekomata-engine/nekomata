@@ -194,6 +194,19 @@ impl PatternRegistry {
             .unwrap_or(entry.start_step)
     }
 
+    #[cfg(desktop)]
+    fn track_row(&self, handle: PatternHandle, track: &str) -> Option<usize> {
+        let entry = self.entries.get(&handle.id())?;
+        let track = entry.pattern.tracks.iter().position(|t| t.name == track)?;
+        let reported = entry
+            .live
+            .as_ref()
+            .and_then(|live| engine().pattern_row(live.slot, handle.id(), track));
+        // Until the mixer starts a step, the track is where the pattern
+        // starts: no `HOP` has moved it yet.
+        reported.unwrap_or_else(|| entry.pattern.track_row(track, entry.start_step))
+    }
+
     fn set_paused(&mut self, handle: PatternHandle, paused: bool) {
         let id = handle.id();
         if let Some(slot) = self.live_slot(id) {
@@ -333,6 +346,15 @@ pub fn poll() -> Vec<u64> {
 /// once a one-shot ran out. 0 for an unknown handle.
 pub fn current_step(handle: PatternHandle) -> usize {
     PATTERN_REGISTRY.lock().unwrap().current_step(handle)
+}
+
+/// The row the named track of a pattern plays: its own after a `HOP`, the
+/// step a seek put it on until it plays. `None` once a one-shot track has
+/// run out, and for an unknown handle or track. Lets the pattern editor
+/// draw each track's playhead.
+#[cfg(desktop)]
+pub(crate) fn track_row(handle: PatternHandle, track: &str) -> Option<usize> {
+    PATTERN_REGISTRY.lock().unwrap().track_row(handle, track)
 }
 
 /// Pauses or resumes one playing pattern.
@@ -547,6 +569,116 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn note_onsets_after_a_tpo_fall_on_exact_samples_of_its_tempo() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        // 120 bpm, 4 steps a beat: 6 000 samples a step. The rest on step
+        // 1 sets 0xF0 = 240 bpm: 3 000 samples a step from step 1's start.
+        let mut patch = sustaining();
+        patch.parts[0].as_mut().unwrap().shape = Some(0); // AHD: a short blip
+        let a4 = parse_note_token("A4").unwrap();
+        let tpo = Step::Rest {
+            cmd: Some(StepCommand::parse("TPOF0", StepKind::Rest).unwrap()),
+        };
+        let steps = vec![a4, tpo, a4, Step::REST, a4, Step::REST, a4, Step::REST];
+        let tracks = std::collections::BTreeMap::from([("blip".to_string(), steps)]);
+        let patches = std::collections::BTreeMap::from([("blip".to_string(), patch)]);
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(
+                &tracks,
+                120.0,
+                4.0,
+                &patches,
+                false,
+                Bus::Music,
+            )
+            .unwrap(),
+        );
+        assert!(play(h));
+        let mut mix = Vec::new();
+        for frames in [37, 1500, 913, 4096, 7, 2211, 640].iter().cycle() {
+            if mix.len() >= 24_000 {
+                break;
+            }
+            let buf = engine().render_for_test(*frames);
+            mix.extend(buf.chunks(2).map(|f| f[0]));
+        }
+        let first_sound = |from: usize| from + mix[from..].iter().position(|s| *s != 0.0).unwrap();
+        let lead_in = first_sound(0);
+        assert!(lead_in < 4, "step 0 sounds at once");
+        for (step, onset) in [(2, 9_000), (4, 15_000), (6, 21_000)] {
+            assert!(
+                mix[onset - 2000..onset].iter().all(|s| *s == 0.0),
+                "silent before step {step}"
+            );
+            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {step}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn the_current_step_follows_a_tpo() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        // 60 bpm, a step a beat; step 1's 0x78 = 120 bpm halves the steps.
+        let tie = Step::Tie {
+            volume: None,
+            cmd: Some(StepCommand::parse("TPO78", StepKind::Tie).unwrap()),
+        };
+        let steps = vec![parse_note_token("A4").unwrap(), tie, Step::TIE, Step::TIE];
+        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
+        let patches = std::collections::BTreeMap::from([("lead".to_string(), sustaining())]);
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(&tracks, 60.0, 1.0, &patches, false, Bus::Music)
+                .unwrap(),
+        );
+        assert!(play(h));
+        let _ = run(STEP + STEP / 2);
+        assert_eq!(current_step(h), 1, "step 2 starts on the sample after");
+        let _ = run(1);
+        assert_eq!(current_step(h), 2);
+        let _ = run(STEP / 2);
+        assert_eq!(current_step(h), 3);
+        reset();
+    }
+
+    #[test]
+    fn each_track_reports_its_own_row_after_a_hop() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        let note = |name| parse_note_token(name).unwrap();
+        let Step::Pitch(freq, params) = note("D4") else {
+            unreachable!()
+        };
+        let cmd = Some(StepCommand::parse("HOP00", StepKind::Note).unwrap());
+        let hop = Step::Pitch(freq, crate::pattern::StepParams { cmd, ..params });
+        let tracks = std::collections::BTreeMap::from([
+            ("a".to_string(), vec![note("C4"), hop, note("E4")]),
+            ("b".to_string(), vec![note("A2"), note("B2"), note("C3")]),
+        ]);
+        let patches = tracks.keys().map(|n| (n.clone(), sustaining())).collect();
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(&tracks, 60.0, 1.0, &patches, true, Bus::Music)
+                .unwrap(),
+        );
+        let rows = || (track_row(h, "a"), track_row(h, "b"));
+        seek(h, 1);
+        assert_eq!(rows(), (Some(1), Some(1)));
+        assert!(play(h));
+        let _ = run(STEP + STEP / 2);
+        assert_eq!(current_step(h), 2);
+        assert_eq!(rows(), (Some(0), Some(2)));
+        assert_eq!(track_row(h, "c"), None, "no such track");
+        reset();
+    }
+
+    #[test]
     fn pausing_all_patterns_stops_their_clocks() {
         let _guard = lock_engine_for_test();
         reset();
@@ -701,10 +833,11 @@ pub(crate) mod tests {
     }
 
     /// Patterns playing instruments of two parts (ADR 0021): step volume,
-    /// step slide, ties and rests act on the whole instrument.
+    /// a `PSL` glide, ties and rests act on the whole instrument.
     mod instruments {
         use super::*;
         use crate::pattern::{Step, StepParams, compile_multi_track_pattern_with_steps};
+        use crate::step_command::{CommandType, StepCommand};
         use std::collections::BTreeMap;
 
         fn hz(name: &str) -> f32 {
@@ -718,11 +851,15 @@ pub(crate) mod tests {
             Step::Pitch(hz(name), StepParams::default())
         }
 
-        fn slide(name: &str) -> Step {
+        /// `name` gliding in over `ticks` ticks (`PSL`, ADR 0025).
+        fn psl(name: &str, ticks: u8) -> Step {
             Step::Pitch(
                 hz(name),
                 StepParams {
-                    slide: Some(true),
+                    cmd: Some(StepCommand {
+                        kind: CommandType::Psl,
+                        value: ticks,
+                    }),
                     ..Default::default()
                 },
             )
@@ -739,12 +876,11 @@ pub(crate) mod tests {
         }
 
         /// A held sine an octave up and a held saw a fifth down detuned
-        /// 10 cents, gliding over 200 ms.
+        /// 10 cents.
         fn two_parts(volume: f32) -> InstrumentOpts {
             let held = sustaining().parts[0].unwrap();
             InstrumentOpts {
                 volume: Some(volume),
-                slide_ms: Some(200.0),
                 parts: [
                     Some(PartOpts {
                         transpose: Some(12.0),
@@ -840,18 +976,19 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_step_slide_glides_both_unpinned_parts_and_keeps_their_offsets() {
+        fn a_psl_glide_moves_both_unpinned_parts_and_keeps_their_offsets() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), slide("E4")], two_parts(0.5));
+            // Three ticks at 60 bpm, a step a beat: 500 ms.
+            let h = play_steps(vec![note("C4"), psl("E4", 3)], two_parts(0.5));
             let c4 = hz("C4");
             let _ = run(1);
             assert_pitches(h.id(), &[moved(c4, 12.0), moved(c4, -6.9)], "C4");
-            // Half way through the instrument's 200 ms slide, two of the
-            // four semitones from C4 to E4 are left.
-            let _ = run(STEP + STEP / 10);
+            // Half way through the glide, two of the four semitones from
+            // C4 to E4 are left.
+            let _ = run(STEP + STEP / 4 - 1);
             assert_pitches(h.id(), &[moved(c4, 14.0), moved(c4, -4.9)], "mid-glide");
-            let _ = run(STEP / 5);
+            let _ = run(STEP / 4 + STEP / 10);
             let e4 = hz("E4");
             assert_pitches(h.id(), &[moved(e4, 12.0), moved(e4, -6.9)], "E4");
             reset();
@@ -861,30 +998,10 @@ pub(crate) mod tests {
         fn a_pinned_part_does_not_glide() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), slide("E4")], pinned_second());
-            let _ = run(STEP + STEP / 10);
+            let h = play_steps(vec![note("C4"), psl("E4", 3)], pinned_second());
+            let _ = run(STEP + STEP / 4);
             let c4 = hz("C4");
             assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-glide");
-            reset();
-        }
-
-        #[test]
-        fn a_sliding_tie_glides_the_held_instrument_and_the_next_note_continues_it() {
-            let _guard = lock_engine_for_test();
-            reset();
-            let tie = Step::Tie {
-                slide: true,
-                volume: None,
-            };
-            let h = play_steps(vec![note("C4"), tie, note("E4")], pinned_second());
-            let c4 = hz("C4");
-            // The tie glides over its one step: half way, two semitones up.
-            let _ = run(STEP + STEP / 2);
-            let held = assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-tie");
-            let _ = run(STEP);
-            let e4 = hz("E4");
-            let continued = assert_pitches(h.id(), &[moved(e4, 12.0), 1000.0], "E4");
-            assert_eq!(continued, held, "E4 continues the held voice");
             reset();
         }
 
@@ -892,7 +1009,7 @@ pub(crate) mod tests {
         fn a_rest_releases_the_whole_instrument() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), Step::Rest, note("E4")], two_parts(0.5));
+            let h = play_steps(vec![note("C4"), Step::REST, note("E4")], two_parts(0.5));
             let _ = run(1);
             assert_eq!(parts_held(h.id()).len(), 1);
             // Past the rest's start and the parts' 5 ms release.

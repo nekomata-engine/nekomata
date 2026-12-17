@@ -139,8 +139,10 @@ impl Default for Effects {
     }
 }
 
-/// Tiny xorshift32 RNG, for the shake angle and the instrument editor's
-/// Randomize and Mutate. Inlined to avoid pulling in the `rand` crate.
+/// Tiny xorshift32 RNG, for the shake angle, the instrument editor's
+/// Randomize and Mutate, and the pattern player's `CHA` step command.
+/// Inlined to avoid pulling in the `rand` crate.
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Xorshift32(u32);
 
 impl Xorshift32 {
@@ -148,7 +150,8 @@ impl Xorshift32 {
         Self(seed.max(1))
     }
 
-    fn next_u32(&mut self) -> u32 {
+    /// A number in `1..=u32::MAX`: never 0.
+    pub(crate) fn next_u32(&mut self) -> u32 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 17;

@@ -4125,6 +4125,105 @@ mod tests {
         crate::pattern_registry::stop_all();
     }
 
+    /// Both of the glide example's lines compile and glide with `PSL`:
+    /// the plucked line over one tick, the held line over a step from its
+    /// ties (ADR 0025).
+    #[test]
+    fn the_glide_example_glides_each_line_with_psl() {
+        use crate::step_command::CommandType;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/glide.lua");
+        for (line, want) in [(1, vec![1, 1, 1]), (2, vec![6, 6])] {
+            let id: u64 = game
+                .frame()
+                .lua
+                .load(format!(
+                    "State.line = {line} SongStale = true _update(1 / 60) return Song"
+                ))
+                .eval()
+                .unwrap_or_else(|e| panic!("line {line}: {e}"));
+            let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
+                .expect("compiled");
+            let glides: Vec<u8> = song.tracks[0]
+                .steps
+                .iter()
+                .filter_map(|s| s.cmd())
+                .filter(|c| c.kind == CommandType::Psl)
+                .map(|c| c.value)
+                .collect();
+            assert_eq!(glides, want, "line {line}");
+        }
+        let _ = crate::pattern_registry::stop_all();
+    }
+
+    /// The examples that glide with `PSL` (glide's two lines, the band's
+    /// verse and chorus, the presets' electro demo) compile, and each
+    /// sounds when played through a mixer of its own.
+    #[cfg(desktop)]
+    #[test]
+    fn the_psl_examples_compile_and_sound_through_the_mixer() {
+        use crate::audio_engine::{AudioEngine, Event};
+        use crate::pattern_player::PatternPlayer;
+        use crate::step_command::CommandType;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        // Each song as compiled, taken before the next stops it.
+        let compiled = |name: &str, id: u64| {
+            crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
+                .unwrap_or_else(|| panic!("{name} compiled"))
+        };
+        let mut songs = Vec::new();
+        let mut glide = load_example("examples/glide.lua");
+        for (name, line) in [("glide 1", 1), ("glide 2", 2)] {
+            let code = format!("State.line = {line} SongStale = true _update(1 / 60) return Song");
+            let id = glide.frame().lua.load(code).eval().unwrap();
+            songs.push((name, compiled(name, id)));
+        }
+        let mut band = load_example("examples/band/main.lua");
+        for (name, part) in [("verse", 1), ("chorus", 2)] {
+            let code = format!("State.part = {part} SongStale = true _update() return Song");
+            let id = band.frame().lua.load(code).eval().unwrap();
+            songs.push((name, compiled(name, id)));
+        }
+        let mut presets = load_example("examples/presets/main.lua");
+        let electro: u64 = presets
+            .frame()
+            .lua
+            .load(
+                "for i, d in ipairs(Demos) do
+                   if d.name == 'electro' then return PlayDemo(i) end
+                 end",
+            )
+            .eval()
+            .unwrap();
+        songs.push(("electro", compiled("electro", electro)));
+        crate::pattern_registry::stop_all();
+
+        for (name, song) in songs {
+            assert!(
+                song.tracks
+                    .iter()
+                    .flat_map(|t| &t.steps)
+                    .any(|s| s.cmd().is_some_and(|c| c.kind == CommandType::Psl)),
+                "{name} glides with PSL"
+            );
+            let e = AudioEngine::new_for_test();
+            let pattern = Box::into_raw(Box::new(song));
+            let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+            e.post(Event::PatternStart {
+                slot: 0,
+                player,
+                pattern,
+            });
+            // Two seconds: past the first glides of each.
+            let peak = e
+                .render_for_test(96_000)
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.01, "{name} sounds: peak {peak}");
+            // The test leaks the pattern: the registry is what frees it.
+        }
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) play.
@@ -4412,7 +4511,7 @@ mod tests {
             .frame()
             .lua
             .load(
-                "local lead = { volume = 0.5, slide_ms = 30, parts = {
+                "local lead = { volume = 0.5, parts = {
                      { model = synth.VA, transpose = 12 },
                      { model = synth.PARTICLE, pin = 2000, delay = 10 } } }
                  local bass = { model = synth.CHIPTUNE, volume = 0.7 }
@@ -4435,7 +4534,6 @@ mod tests {
             assert_eq!(first.transpose, Some(12.0));
             assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
             assert_eq!(lead.volume, Some(0.5));
-            assert_eq!(lead.slide_ms, Some(30.0), "the instrument's slide time");
         }
         let bass = track(&multi, "bass");
         assert_eq!(bass.volume, Some(0.7));
@@ -5511,8 +5609,9 @@ mod tests {
         }
     }
 
-    /// `pattern.compile`'s per-step `slide` flag (ADR 0016).
-    mod step_slide_compile {
+    /// `pattern.compile`'s step volume, and its refusal of the retired
+    /// step slide (ADR 0025).
+    mod step_params_compile {
         use crate::api::engine::register_pattern_api;
         use crate::audio_engine::lock_engine_for_test;
         use mlua::Lua;
@@ -5547,21 +5646,21 @@ mod tests {
         }
 
         #[test]
-        fn slide_accepts_booleans_and_nil_on_notes_and_ties() {
-            compiles(r#"{ "C4", { note = "E4", slide = true } }"#);
-            compiles(r#"{ "C4", { note = "E4", slide = false } }"#);
-            compiles(r#"{ "C4", { note = "E4" } }"#);
-            compiles(r#"{ "C4", { note = "&", slide = true }, "E4" }"#);
-            compiles(r#"{ "C4", { note = "&", slide = false }, "E4" }"#);
-        }
-
-        #[test]
-        fn a_non_boolean_slide_is_a_compile_error() {
-            for bad in ["0", "1", r#""yes""#, "{}"] {
-                let err = error_of(&format!(r#"{{ {{ note = "E4", slide = {bad} }} }}"#));
+        fn a_step_slide_is_a_compile_error_that_names_nekomata_migrate() {
+            for track in [
+                r#"{ "C4", { note = "E4", slide = true } }"#,
+                r#"{ "C4", { note = "E4", slide = false } }"#,
+                r#"{ "C4", { note = "&", slide = true }, "E4" }"#,
+                r#"{ "C4", { note = "-", slide = true } }"#,
+                r#"{ "C4", { note = "E4", slide = 1 } }"#,
+            ] {
+                let err = error_of(track);
                 assert!(
-                    err.contains("track 'lead'") && err.contains("slide"),
-                    "slide = {bad}: {err}"
+                    err.contains("track 'lead'")
+                        && err.contains("step 2")
+                        && err.contains("PSL")
+                        && err.contains("nekomata migrate"),
+                    "{track}: {err}"
                 );
             }
         }
@@ -5600,34 +5699,230 @@ mod tests {
         fn a_tie_keeps_its_step_volume_and_a_bare_tie_has_none() {
             use crate::pattern::Step;
             let steps = steps_of(
-                r#"{ "C4", { note = "&", volume = 0.5 }, "&", { note = "&", slide = true, volume = 0.25 }, "E4" }"#,
+                r#"{ "C4", { note = "&", volume = 0.5 }, "&", { note = "&", volume = 0.25 }, "E4" }"#,
             );
             assert_eq!(
                 steps[1..4],
                 [
                     Step::Tie {
-                        slide: false,
-                        volume: Some(0.5)
+                        volume: Some(0.5),
+                        cmd: None
                     },
+                    Step::TIE,
                     Step::Tie {
-                        slide: false,
-                        volume: None
-                    },
-                    Step::Tie {
-                        slide: true,
-                        volume: Some(0.25)
+                        volume: Some(0.25),
+                        cmd: None
                     },
                 ]
             );
         }
+    }
+
+    /// `pattern.compile`'s per-step `cmd`: a step command (ADR 0023).
+    mod step_command_compile {
+        use crate::api::engine::register_pattern_api;
+        use crate::audio_engine::lock_engine_for_test;
+        use crate::step_command::{COMMANDS, CommandType, StepCommand};
+        use mlua::Lua;
+
+        fn compile(track: &str) -> mlua::Result<mlua::Value> {
+            let lua = Lua::new();
+            lua.globals()
+                .set("pattern", lua.create_table().unwrap())
+                .unwrap();
+            register_pattern_api(&lua).unwrap();
+            let src = format!(
+                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
+            );
+            let result = lua.load(src).eval::<mlua::Value>();
+            crate::pattern_registry::stop_all();
+            result
+        }
+
+        fn error_of(track: &str) -> String {
+            let _guard = lock_engine_for_test();
+            match compile(track) {
+                Ok(v) => panic!("expected {track} to fail, compiled to {v:?}"),
+                Err(e) => e.to_string(),
+            }
+        }
+
+        fn compiles(track: &str) {
+            let _guard = lock_engine_for_test();
+            if let Err(e) = compile(track) {
+                panic!("expected {track} to compile, got {e}");
+            }
+        }
+
+        /// The steps a Lua token table compiles to.
+        fn steps_of(track: &str) -> Vec<crate::pattern::Step> {
+            let lua = Lua::new();
+            let tbl: mlua::Table = lua.load(format!("return {track}")).eval().unwrap();
+            crate::api::engine::parse_token_table(&tbl, "lead").unwrap()
+        }
+
+        /// Whether ADR 0023's table allows `name` on a note, a tie and a
+        /// rest, written out by hand from the ADR.
+        fn allowed(name: &str) -> [bool; 3] {
+            match name {
+                "ARP" => [true, true, false],
+                "RET" => [true, false, false],
+                "DEL" | "KIL" | "HOP" | "TPO" => [true, true, true],
+                "OFF" => [true, true, false],
+                "CHA" | "PIT" | "PSL" => [true, false, false],
+                "PBN" | "PVB" => [true, true, false],
+                "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" => [true, true, true],
+                other => panic!("{other} isn't in ADR 0023's table"),
+            }
+        }
 
         #[test]
-        fn slide_on_a_rest_is_a_compile_error() {
-            let err = error_of(r#"{ "C4", { note = "-", slide = true } }"#);
-            assert!(
-                err.contains("track 'lead'") && err.contains("rest"),
-                "{err}"
+        fn every_command_compiles_on_the_kinds_of_step_that_allow_it() {
+            assert_eq!(COMMANDS.len(), 18, "ADR 0023 lists 18 types");
+            for info in COMMANDS {
+                let [note, tie, rest] = allowed(info.name);
+                for (token, ok) in [("E4", note), ("&", tie), ("-", rest)] {
+                    let track = format!(
+                        r#"{{ "C4", {{ note = "{token}", cmd = "{}A0" }} }}"#,
+                        info.name
+                    );
+                    if ok {
+                        compiles(&track);
+                    } else {
+                        let err = error_of(&track);
+                        assert!(
+                            err.contains("track 'lead'")
+                                && err.contains("step 2")
+                                && err.contains(info.name),
+                            "{track}: {err}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_malformed_cmd_is_a_compile_error_naming_the_track_and_step() {
+            for bad in [
+                r#""XYZ03""#,
+                r#""KIL3""#,
+                r#""KIL003""#,
+                r#""kil03""#,
+                r#""KIL0g""#,
+                r#""KIL0a""#,
+                r#""""#,
+                "3",
+                "true",
+            ] {
+                let err = error_of(&format!(
+                    r#"{{ "C4", "-", {{ note = "E4", cmd = {bad} }} }}"#
+                ));
+                assert!(
+                    err.contains("track 'lead'") && err.contains("step 3") && err.contains("cmd"),
+                    "cmd = {bad}: {err}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_cmd_that_does_nothing_compiles() {
+            compiles(r#"{ { note = "C4", cmd = "DEL00" }, { note = "E4", cmd = "PSL00" } }"#);
+            compiles(r#"{ { note = "-", cmd = "TPO00" }, { note = "&", cmd = "HOP7F" } }"#);
+        }
+
+        #[test]
+        fn each_kind_of_step_keeps_its_command() {
+            use crate::pattern::Step;
+            let kil = |value| {
+                Some(StepCommand {
+                    kind: CommandType::Kil,
+                    value,
+                })
+            };
+            let steps = steps_of(
+                r#"{ { note = "C4", cmd = "KIL01" }, { note = "&", cmd = "KIL02", volume = 0.5 }, { note = "-", cmd = "KILFF" }, "E4" }"#,
             );
+            assert!(matches!(steps[0], Step::Pitch(_, p) if p.cmd == kil(1)));
+            assert_eq!(
+                steps[1],
+                Step::Tie {
+                    volume: Some(0.5),
+                    cmd: kil(2)
+                }
+            );
+            assert_eq!(steps[2], Step::Rest { cmd: kil(0xFF) });
+            assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmd.is_none()));
+        }
+    }
+
+    /// `pattern.compile`'s `opts.order`: the tracks' column order, which
+    /// a pattern file can't keep in its `tracks` table (ADR 0026).
+    mod track_order_compile {
+        use crate::api::engine::register_pattern_api;
+        use crate::audio_engine::lock_engine_for_test;
+        use mlua::Lua;
+
+        /// The track names of the pattern `opts` compiles to (tracks
+        /// `bass`, `lead` and `kick`), or compile's error.
+        fn compile(opts: &str) -> Result<Vec<String>, String> {
+            let _guard = lock_engine_for_test();
+            let lua = Lua::new();
+            lua.globals()
+                .set("pattern", lua.create_table().unwrap())
+                .unwrap();
+            register_pattern_api(&lua).unwrap();
+            let src = format!(
+                r#"return pattern.compile(
+                    {{ bass = "A2", lead = "E4", kick = "C2" }},
+                    {{ instruments = {{ bass = {{}}, lead = {{}}, kick = {{}} }}{opts} }})"#
+            );
+            let result = lua.load(src).eval::<u64>();
+            let names = result.map_err(|e| e.to_string()).map(|id| {
+                let handle = crate::pattern::PatternHandle::new(id);
+                let pattern = crate::pattern_registry::compiled(handle).unwrap();
+                pattern.tracks.iter().map(|t| t.name.clone()).collect()
+            });
+            crate::pattern_registry::stop_all();
+            names
+        }
+
+        #[test]
+        fn tracks_follow_opts_order_where_it_disagrees_with_name_order() {
+            assert_eq!(
+                compile(r#", order = { "lead", "kick", "bass" }"#).unwrap(),
+                ["lead", "kick", "bass"]
+            );
+        }
+
+        #[test]
+        fn without_opts_order_tracks_are_in_name_order() {
+            assert_eq!(compile("").unwrap(), ["bass", "kick", "lead"]);
+        }
+
+        #[test]
+        fn an_order_that_does_not_name_every_track_exactly_once_is_refused() {
+            for (order, problem) in [
+                (
+                    r#"{ "lead", "bass" }"#,
+                    "`opts.order` leaves out track 'kick'",
+                ),
+                (
+                    r#"{ "lead", "kick", "bass", "lead" }"#,
+                    "`opts.order` names track 'lead' twice",
+                ),
+                (
+                    r#"{ "lead", "kick", "bass", "hat" }"#,
+                    "`opts.order` names 'hat', which isn't a track",
+                ),
+                (
+                    r#"{ "lead", "kick", 3 }"#,
+                    "`opts.order` must list track names",
+                ),
+                (r#""lead""#, "`opts.order` must list track names"),
+            ] {
+                let err = compile(&format!(", order = {order}")).unwrap_err();
+                assert!(err.contains(problem), "{order}: {err}");
+            }
         }
     }
 }

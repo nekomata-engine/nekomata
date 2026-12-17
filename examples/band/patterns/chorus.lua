@@ -19,7 +19,7 @@ return {
       { note = "D5", volume = 0.5 }, "-", { note = "C5", volume = 0.5 }, "-",
       { note = "B4", volume = 0.5 }, "&", { note = "G4", volume = 0.5 }, "-",
       { note = "B4", volume = 0.5 }, "&", { note = "C5", volume = 0.5 }, "-",
-      { note = "D5", volume = 0.5 }, "&", { note = "E5", volume = 0.5, slide = true }, "&",
+      { note = "D5", volume = 0.5 }, "&", { note = "E5", volume = 0.5, cmd = "PSL05" }, "&",
       { note = "&", volume = 1 }, "&", { note = "&", volume = 0.25 }, "-",
     },
     pad = {
@@ -57,6 +57,7 @@ return {
     bpm = 112,
     steps_per_beat = 4,
     loop = true,
+    order = { "bass", "lead", "pad", "kick", "hat" },
     instruments = {
       bass = require("instruments.bass"),
       lead = require("instruments.lead"),

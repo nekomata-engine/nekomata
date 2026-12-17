@@ -635,6 +635,7 @@ pub(crate) fn parse_token_table(
     track_name: &str,
 ) -> LuaResult<Vec<crate::pattern::Step>> {
     use crate::pattern::{Step, StepParams, parse_note_token};
+    use crate::step_command::StepCommand;
 
     let mut steps = Vec::new();
     for pair in token_tbl.pairs::<LuaValue, LuaValue>() {
@@ -682,33 +683,47 @@ pub(crate) fn parse_token_table(
                         )));
                     }
                 };
-                // Strict: mlua reads any non-nil value as `true`, so
-                // `slide = 0` would silently turn the slide on (ADR 0016).
-                let slide = match override_tbl.get::<LuaValue>("slide")? {
+                // The step slide is retired (ADR 0025): `PSL` glides now.
+                if !matches!(override_tbl.get::<LuaValue>("slide")?, LuaValue::Nil) {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: track '{}': step {}: {}",
+                        track_name,
+                        step_no,
+                        crate::pattern::SLIDE_RETIRED
+                    )));
+                }
+
+                // A step command, checked against the kind of step it's on
+                // (ADR 0023).
+                let cmd = match override_tbl.get::<LuaValue>("cmd")? {
                     LuaValue::Nil => None,
-                    LuaValue::Boolean(b) => Some(b),
+                    LuaValue::String(text) => Some(
+                        StepCommand::parse(&text.to_string_lossy(), base_step.kind()).map_err(
+                            |e| {
+                                LuaError::RuntimeError(format!(
+                                    "pattern.compile: track '{}': step {}: {}",
+                                    track_name, step_no, e
+                                ))
+                            },
+                        )?,
+                    ),
                     other => {
                         return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': slide must be true or false, got {}",
+                            "pattern.compile: track '{}': step {}: {}",
                             track_name,
-                            other.type_name()
+                            step_no,
+                            crate::step_command::non_string_error(match other {
+                                LuaValue::Integer(_) | LuaValue::Number(_) => "number",
+                                _ => other.type_name(),
+                            })
                         )));
                     }
                 };
 
                 match base_step {
-                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide }),
-                    Step::Rest if slide == Some(true) => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': a rest can't slide",
-                            track_name
-                        )));
-                    }
-                    Step::Rest => Step::Rest,
-                    Step::Tie { .. } => Step::Tie {
-                        slide: slide == Some(true),
-                        volume,
-                    },
+                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, cmd }),
+                    Step::Rest { .. } => Step::Rest { cmd },
+                    Step::Tie { .. } => Step::Tie { volume, cmd },
                 }
             }
             _ => {
@@ -729,6 +744,14 @@ pub(crate) fn parse_token_table(
     }
 
     Ok(steps)
+}
+
+/// The error for an `opts.order` that isn't a list of track names.
+fn order_not_names() -> LuaError {
+    LuaError::RuntimeError(format!(
+        "pattern.compile: {}",
+        crate::pattern::ORDER_NOT_NAMES
+    ))
 }
 
 pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
@@ -852,7 +875,20 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                     patches.insert(key, parse_patch(Some(patch_tbl))?);
                 }
 
-                if step_tracks.is_empty() {
+                let order = match opts.get::<LuaValue>("order")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Table(list) => Some(
+                        list.sequence_values::<LuaValue>()
+                            .map(|name| match name? {
+                                LuaValue::String(s) => Ok(s.to_string_lossy().to_string()),
+                                _ => Err(order_not_names()),
+                            })
+                            .collect::<LuaResult<Vec<String>>>()?,
+                    ),
+                    _ => return Err(order_not_names()),
+                };
+
+                let compiled = if step_tracks.is_empty() {
                     compile_multi_track_pattern(
                         &string_tracks,
                         bpm,
@@ -875,7 +911,13 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         "pattern.compile: cannot mix step strings and token tables in a single pattern"
                             .to_string(),
                     ));
-                }
+                };
+                compiled.and_then(|mut pattern| {
+                    if let Some(order) = &order {
+                        pattern.put_in_order(order)?;
+                    }
+                    Ok(pattern)
+                })
             }
             _ => Err(crate::pattern::ParseError {
                 message: "pattern.compile: pattern must be a string or table".to_string(),

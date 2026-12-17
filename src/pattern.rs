@@ -1,24 +1,64 @@
+use crate::step_command::{StepCommand, StepKind};
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// Why a step's `slide` is refused (ADR 0025), after the track and step
+/// that carry it: `pattern.compile` and the pattern editor's reader say it.
+pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides into a note now; \
+     run `nekomata migrate` to rewrite a project's pattern files (see NEKOMATA_MANUAL.md, \
+     \"Migrating from the step slide\")";
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StepParams {
     pub volume: Option<f32>,
-    pub slide: Option<bool>,
+    /// The note's step command (ADR 0023).
+    pub cmd: Option<StepCommand>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
     Pitch(f32, StepParams),
-    Rest,
-    /// Holds the previous note. A sliding tie glides the held voice to the
-    /// track's next note over one step (legato, ADR 0016). A step volume
-    /// sets the held voice to its patch volume × the step volume from this
-    /// step on (ADR 0018, ADR 0020).
-    Tie {
-        slide: bool,
-        volume: Option<f32>,
+    /// Releases the track's voice. Its step command can still act: a
+    /// delayed release, a cut tail (ADR 0023).
+    Rest {
+        cmd: Option<StepCommand>,
     },
+    /// Holds the previous note. A step volume sets the held voice to its
+    /// patch volume × the step volume from this step on (ADR 0018, ADR
+    /// 0020).
+    Tie {
+        volume: Option<f32>,
+        cmd: Option<StepCommand>,
+    },
+}
+
+impl Step {
+    /// A rest without a step command.
+    pub const REST: Step = Step::Rest { cmd: None };
+
+    /// A tie without a step volume or a step command.
+    pub const TIE: Step = Step::Tie {
+        volume: None,
+        cmd: None,
+    };
+
+    /// The step's command, if it has one.
+    pub fn cmd(&self) -> Option<StepCommand> {
+        match *self {
+            Step::Pitch(_, StepParams { cmd, .. }) | Step::Rest { cmd } | Step::Tie { cmd, .. } => {
+                cmd
+            }
+        }
+    }
+
+    /// Which kind of step it is, for the commands it allows.
+    pub fn kind(&self) -> StepKind {
+        match self {
+            Step::Pitch(..) => StepKind::Note,
+            Step::Tie { .. } => StepKind::Tie,
+            Step::Rest { .. } => StepKind::Rest,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -44,8 +84,8 @@ pub struct NoteOn {
     pub owner: u64,
     pub patch: crate::audio_engine::InstrumentOpts,
     pub bus: crate::audio_engine::Bus,
-    /// A retriggered glide from the track's previous note (a sliding pitch
-    /// step, ADR 0016); `None` plays the note plain.
+    /// A glide from the track's previous note (a `PSL` step command, ADR
+    /// 0025); `None` plays the note plain.
     pub glide: Option<PitchGlide>,
     /// The pattern's tempo, which its synced LFOs keep.
     pub tempo_bpm: f32,
@@ -59,6 +99,9 @@ pub struct PitchGlide {
     pub ms: f32,
 }
 
+/// A compiled pattern. Its tracks are in column order: `opts.order` when
+/// the pattern has one, else by name. Where tracks disagree (two `TPO`s on
+/// one step), the last track in this order wins.
 #[derive(Debug, Clone)]
 pub struct Pattern {
     pub tracks: Vec<Track>,
@@ -78,6 +121,18 @@ impl Pattern {
         self.step_duration_seconds() * self.max_track_len() as f32
     }
 
+    /// Puts the tracks in `order` (`opts.order`), which must name every
+    /// track exactly once.
+    pub fn put_in_order(&mut self, order: &[String]) -> Result<(), ParseError> {
+        let names: Vec<&str> = self.tracks.iter().map(|t| t.name.as_str()).collect();
+        if let Some(message) = order_problem(&names, order) {
+            return Err(ParseError { message });
+        }
+        self.tracks
+            .sort_by_key(|t| order.iter().position(|name| *name == t.name));
+        Ok(())
+    }
+
     pub fn max_track_len(&self) -> usize {
         self.tracks.iter().map(|t| t.steps.len()).max().unwrap_or(0)
     }
@@ -86,39 +141,32 @@ impl Pattern {
     fn note_ons_at_step(&self, step_idx: usize, owner: u64) -> Vec<NoteOn> {
         let mut notes = Vec::new();
         for track in 0..self.tracks.len() {
-            if let Some(Step::Pitch(freq, params)) = self.track_step(track, step_idx) {
+            let row = self.track_row(track, step_idx);
+            if let Some(Step::Pitch(freq, params)) = row.map(|r| self.tracks[track].steps[r]) {
                 notes.push(self.note_on(track, freq, params, owner));
             }
         }
         notes
     }
 
-    /// The step `track` plays at the shared `step_idx`, or `None` once a
-    /// one-shot track has run out.
-    pub fn track_step(&self, track: usize, step_idx: usize) -> Option<Step> {
+    /// The row of its own that `track` plays at the shared `step_idx`, or `None`
+    /// once a one-shot track has run out.
+    pub fn track_row(&self, track: usize, step_idx: usize) -> Option<usize> {
         let track = &self.tracks[track];
-        self.track_step_index(track, step_idx)
-            .map(|idx| track.steps[idx])
-    }
-
-    /// The pitch of `track`'s next pitch step after `step_idx`, skipping
-    /// ties and wrapping in loop mode. `None` if a rest or the end of a
-    /// one-shot track comes first: a sliding tie there holds (ADR 0016).
-    pub fn next_pitch(&self, track: usize, step_idx: usize) -> Option<f32> {
-        let len = self.max_track_len();
-        for k in 1..=len {
-            let next = if self.looping {
-                (step_idx + k) % len
-            } else {
-                step_idx + k
-            };
-            match self.track_step(track, next)? {
-                Step::Pitch(freq, _) => return Some(freq),
-                Step::Tie { .. } => continue,
-                Step::Rest => return None,
-            }
+        // Differing-length rule: one shared global step index; each track maps
+        // that index to its own timeline. In loop mode, each track wraps on its
+        // own length. In non-loop mode, a shorter track becomes silent once it
+        // reaches the end while longer tracks continue.
+        // A track with no steps (an edit can leave one) plays nothing.
+        if track.steps.is_empty() {
+            None
+        } else if self.looping {
+            Some(step_idx % track.steps.len())
+        } else if step_idx < track.steps.len() {
+            Some(step_idx)
+        } else {
+            None
         }
-        None
     }
 
     /// The note-on for `track` playing `freq` with this step's params. No
@@ -138,23 +186,6 @@ impl Pattern {
             tempo_bpm: self.bpm,
         }
     }
-
-    fn track_step_index(&self, track: &Track, step_idx: usize) -> Option<usize> {
-        // Differing-length rule: one shared global step index; each track maps
-        // that index to its own timeline. In loop mode, each track wraps on its
-        // own length. In non-loop mode, a shorter track becomes silent once it
-        // reaches the end while longer tracks continue.
-        // A track with no steps (an edit can leave one) plays nothing.
-        if track.steps.is_empty() {
-            None
-        } else if self.looping {
-            Some(step_idx % track.steps.len())
-        } else if step_idx < track.steps.len() {
-            Some(step_idx)
-        } else {
-            None
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -172,52 +203,114 @@ impl PatternHandle {
     }
 }
 
+/// Ticks a step has: the unit step commands count time in (ADR 0023).
+pub const TICKS_PER_STEP: u64 = 6;
+
+/// A tick of the pattern clock: tick `tick` (0 to 5) of step `step`,
+/// counted from 0 without wrapping. Tick 0 is the step's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockTick {
+    pub step: u64,
+    pub tick: u8,
+}
+
 /// A pattern's clock: the shared timing source for all its tracks, counted
-/// in output samples, so each step starts on an exact sample whatever the
-/// frame rate, and the clock keeps time while frames stall (ADR 0017). The
-/// mixer ticks it once per sample.
+/// in output samples, so each step and each of its six ticks starts on an
+/// exact sample whatever the frame rate, and the clock keeps time while
+/// frames stall (ADR 0017). The mixer ticks it once per sample.
+///
+/// A `TPO` changes its tempo from the start of a step (ADR 0026): ticks
+/// are then counted from that step, so no rounding builds up into drift
+/// across tempo changes either.
 #[derive(Debug, Clone, Copy)]
 pub struct PatternClock {
-    /// Samples per step. Fractional, and each step's start is worked out
-    /// from step 0, so rounding never accumulates into drift.
+    /// The tempo, in bpm.
+    bpm: f32,
+    steps_per_beat: f32,
+    /// Samples per step at `bpm`. Fractional: each tick's start is worked
+    /// out from `base_tick`'s, rounded once.
     step_samples: f64,
-    /// Samples since step 0 started.
+    /// Samples since the clock started.
     elapsed: u64,
-    /// The next step to start, counted from 0 without wrapping.
-    next_step: u64,
+    /// The next tick to start, counted from step 0's first without
+    /// wrapping: step × 6 + tick.
+    next_tick: u64,
+    /// The first tick of the step the tempo last changed on (or the clock
+    /// last sought to), and the sample it started on.
+    base_tick: u64,
+    base_sample: u64,
 }
 
 impl PatternClock {
     pub fn new(pattern: &Pattern) -> Self {
-        let seconds = pattern.step_duration_seconds() as f64;
         Self {
-            // At least a sample a step, so a step can't be skipped.
-            step_samples: (seconds * crate::synth::SAMPLE_RATE as f64).max(1.0),
+            bpm: pattern.bpm,
+            steps_per_beat: pattern.steps_per_beat,
+            step_samples: step_samples(pattern.bpm, pattern.steps_per_beat),
             elapsed: 0,
-            next_step: 0,
+            next_tick: 0,
+            base_tick: 0,
+            base_sample: 0,
         }
     }
 
-    /// Moves the clock to the start of `step`: the next tick starts it.
-    pub fn seek(&mut self, step: u64) {
-        self.next_step = step;
-        self.elapsed = self.step_start(step);
+    /// The tempo the clock runs at, in bpm.
+    pub fn bpm(&self) -> f32 {
+        self.bpm
     }
 
-    /// Advances one sample. Returns the step that starts on this sample.
-    pub fn tick(&mut self) -> Option<u64> {
-        let started = (self.elapsed >= self.step_start(self.next_step)).then(|| {
-            self.next_step += 1;
-            self.next_step - 1
+    /// Sets the tempo from the start of the step last started: that step's
+    /// remaining ticks and every step after it run at `bpm`.
+    pub fn set_bpm(&mut self, bpm: f32) {
+        // Before the first step after a seek has started, from that step.
+        let step_tick = (self.next_tick.saturating_sub(1) / TICKS_PER_STEP * TICKS_PER_STEP)
+            .max(self.base_tick);
+        self.base_sample = self.tick_start(step_tick);
+        self.base_tick = step_tick;
+        self.bpm = bpm;
+        self.step_samples = step_samples(bpm, self.steps_per_beat);
+    }
+
+    /// Moves the clock to the start of `step`: the next sample starts it.
+    /// The tempo stays.
+    pub fn seek(&mut self, step: u64) {
+        self.next_tick = step * TICKS_PER_STEP;
+        self.base_tick = self.next_tick;
+        self.base_sample = self.elapsed;
+    }
+
+    /// Advances one sample. Returns the tick that starts on this sample,
+    /// if one does: tick 0 is a step's start.
+    pub fn tick(&mut self) -> Option<ClockTick> {
+        let started = (self.elapsed >= self.tick_start(self.next_tick)).then(|| {
+            self.next_tick += 1;
+            ClockTick {
+                step: (self.next_tick - 1) / TICKS_PER_STEP,
+                tick: ((self.next_tick - 1) % TICKS_PER_STEP) as u8,
+            }
         });
         self.elapsed += 1;
         started
     }
 
-    /// The sample `step` starts on.
-    fn step_start(&self, step: u64) -> u64 {
-        (step as f64 * self.step_samples).round() as u64
+    /// The sample tick `n` (step × 6 + tick, at or after `base_tick`)
+    /// starts on: the base step's start plus a step per step since and a
+    /// sixth of a step per tick, rounded once.
+    fn tick_start(&self, n: u64) -> u64 {
+        let since = n - self.base_tick;
+        let steps = (since / TICKS_PER_STEP) as f64;
+        let tick = (since % TICKS_PER_STEP) as f64;
+        self.base_sample
+            + (steps * self.step_samples + tick * self.step_samples / TICKS_PER_STEP as f64).round()
+                as u64
     }
+}
+
+/// Samples in a step at `bpm`: at least a sample a tick, so no tick
+/// shares a sample.
+fn step_samples(bpm: f32, steps_per_beat: f32) -> f64 {
+    let seconds = 60.0 / (f64::from(bpm) * f64::from(steps_per_beat));
+    (seconds * f64::from(crate::synth::SAMPLE_RATE)).max(TICKS_PER_STEP as f64)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,14 +358,11 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     let token = token.trim();
 
     if token == "-" {
-        return Ok(Step::Rest);
+        return Ok(Step::REST);
     }
 
     if token == "&" {
-        return Ok(Step::Tie {
-            slide: false,
-            volume: None,
-        });
+        return Ok(Step::TIE);
     }
 
     if token.is_empty() {
@@ -335,6 +425,26 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
 
     let freq = note_to_freq(letter, accidental, octave);
     Ok(Step::Pitch(freq, StepParams::default()))
+}
+
+/// The error for an `opts.order` that isn't a list of strings.
+pub(crate) const ORDER_NOT_NAMES: &str = "`opts.order` must list track names";
+
+/// What's wrong with `order` (`opts.order`) as the column order of
+/// `tracks`: it must name every track exactly once.
+pub(crate) fn order_problem(tracks: &[&str], order: &[String]) -> Option<String> {
+    for (i, name) in order.iter().enumerate() {
+        if order[..i].contains(name) {
+            return Some(format!("`opts.order` names track '{name}' twice"));
+        }
+        if !tracks.contains(&name.as_str()) {
+            return Some(format!("`opts.order` names '{name}', which isn't a track"));
+        }
+    }
+    let left_out = tracks
+        .iter()
+        .find(|t| !order.iter().any(|name| name == *t))?;
+    Some(format!("`opts.order` leaves out track '{left_out}'"))
 }
 
 pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {
@@ -575,12 +685,12 @@ mod tests {
             }
             _ => panic!("Expected valid note tokens"),
         }
-        assert_eq!(parse_note_token("-"), Ok(Step::Rest));
+        assert_eq!(parse_note_token("-"), Ok(Step::REST));
         assert_eq!(
             parse_note_token("&"),
             Ok(Step::Tie {
-                slide: false,
-                volume: None
+                volume: None,
+                cmd: None
             })
         );
     }
@@ -598,7 +708,7 @@ mod tests {
         let steps = parse_step_string("A4, -, C#4").unwrap();
         assert_eq!(steps.len(), 3);
         assert!(matches!(steps[0], Step::Pitch(..)));
-        assert_eq!(steps[1], Step::Rest);
+        assert_eq!(steps[1], Step::REST);
         assert!(matches!(steps[2], Step::Pitch(..)));
     }
 
@@ -610,24 +720,24 @@ mod tests {
         assert_eq!(
             steps[1],
             Step::Tie {
-                slide: false,
-                volume: None
+                volume: None,
+                cmd: None
             }
         );
         assert_eq!(
             steps[2],
             Step::Tie {
-                slide: false,
-                volume: None
+                volume: None,
+                cmd: None
             }
         );
-        assert_eq!(steps[3], Step::Rest);
+        assert_eq!(steps[3], Step::REST);
         assert!(matches!(steps[4], Step::Pitch(..)));
         assert_eq!(
             steps[5],
             Step::Tie {
-                slide: false,
-                volume: None
+                volume: None,
+                cmd: None
             }
         );
     }
@@ -800,16 +910,72 @@ mod tests {
     /// Runs `clock` for `samples` samples: each step started, with the
     /// sample it started on.
     fn run(clock: &mut PatternClock, samples: u64) -> Vec<(u64, u64)> {
-        (0..samples)
-            .filter_map(|n| clock.tick().map(|step| (n, step)))
+        run_ticks(clock, samples)
+            .into_iter()
+            .filter(|(_, t)| t.tick == 0)
+            .map(|(n, t)| (n, t.step))
             .collect()
+    }
+
+    /// Runs `clock` for `samples` samples: each tick started, with the
+    /// sample it started on.
+    fn run_ticks(clock: &mut PatternClock, samples: u64) -> Vec<(u64, ClockTick)> {
+        (0..samples)
+            .filter_map(|n| clock.tick().map(|tick| (n, tick)))
+            .collect()
+    }
+
+    #[test]
+    fn pattern_clock_starts_six_ticks_a_step_on_their_own_samples() {
+        // 256 bpm, 4 steps a beat: a step is 2812.5 samples at 48 kHz, a
+        // tick 468.75.
+        let pattern =
+            compile_pattern("A4, -, C#4", 256.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let ticks = run_ticks(&mut clock, 3_300);
+        let at = |step, tick| ClockTick { step, tick };
+        assert_eq!(
+            ticks,
+            vec![
+                (0, at(0, 0)),
+                (469, at(0, 1)),
+                (938, at(0, 2)),
+                (1_406, at(0, 3)),
+                (1_875, at(0, 4)),
+                (2_344, at(0, 5)),
+                (2_813, at(1, 0)),
+                (3_281, at(1, 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tick_after_1000_steps_has_not_drifted() {
+        let pattern =
+            compile_pattern("A4, -, C#4", 256.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let ticks = run_ticks(&mut clock, 2_812_970);
+        // Step 1000 starts on 2 812 500; its tick 1 is 468.75 later.
+        assert_eq!(
+            ticks.last(),
+            Some(&(
+                2_812_969,
+                ClockTick {
+                    step: 1000,
+                    tick: 1
+                }
+            ))
+        );
     }
 
     #[test]
     fn pattern_clock_starts_step_zero_on_the_first_sample() {
         let pattern =
             compile_pattern("A4, -, C#4", 120.0, 4.0, default_patch(), false, Bus::Music).unwrap();
-        assert_eq!(PatternClock::new(&pattern).tick(), Some(0));
+        assert_eq!(
+            PatternClock::new(&pattern).tick(),
+            Some(ClockTick { step: 0, tick: 0 })
+        );
     }
 
     #[test]
@@ -867,6 +1033,55 @@ mod tests {
     }
 
     #[test]
+    fn a_tempo_change_counts_its_steps_ticks_and_the_steps_after_from_that_steps_start() {
+        // 60 bpm, one step a beat: a step is 48 000 samples. At 120 bpm
+        // it's 24 000, a tick 4 000.
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
+        let _ = run_ticks(&mut clock, step + 1);
+        clock.set_bpm(120.0);
+        let ticks = run_ticks(&mut clock, 2 * 24_000);
+        let at = |step, tick| ClockTick { step, tick };
+        assert_eq!(ticks[0], (4_000 - 1, at(1, 1)));
+        assert_eq!(ticks[5], (24_000 - 1, at(2, 0)));
+        assert_eq!(ticks[11], (48_000 - 1, at(3, 0)));
+        assert_eq!(clock.bpm(), 120.0);
+    }
+
+    #[test]
+    fn steps_after_a_fractional_tempo_change_have_not_drifted() {
+        // From step 3 at 256 bpm, 4 steps a beat: 2812.5 samples a step.
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let started = run(&mut clock, 3 * 12_000 + 1);
+        assert_eq!(started.last(), Some(&(36_000, 3)));
+        clock.set_bpm(256.0);
+        let started = run(&mut clock, 2_812_501);
+        // Run from the sample after step 3's start.
+        assert_eq!(started[0], (2_813 - 1, 4));
+        assert_eq!(
+            started[999],
+            (2_812_500 - 1, 1003),
+            "no drift after 1000 steps"
+        );
+    }
+
+    #[test]
+    fn a_seek_keeps_the_tempo() {
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let _ = run(&mut clock, 1);
+        clock.set_bpm(120.0);
+        let _ = run(&mut clock, 30_000);
+        clock.seek(0);
+        assert_eq!(run(&mut clock, 24_001), vec![(0, 0), (24_000, 1)]);
+    }
+
+    #[test]
     fn util_note_parity() {
         use crate::api::setup_api_lua55;
         use mlua::prelude::*;
@@ -918,7 +1133,6 @@ mod tests {
             Step::Pitch(freq, params) => {
                 assert!((freq - 440.0).abs() < 0.01);
                 assert!(params.volume.is_none());
-                assert!(params.slide.is_none());
             }
             _ => panic!("Expected Step::Pitch"),
         }
@@ -928,14 +1142,13 @@ mod tests {
     fn step_pitch_with_overrides() {
         let params = StepParams {
             volume: Some(0.8),
-            slide: Some(true),
+            cmd: None,
         };
         let step = Step::Pitch(440.0, params);
         match step {
             Step::Pitch(freq, p) => {
                 assert!((freq - 440.0).abs() < 0.01);
                 assert_eq!(p.volume, Some(0.8));
-                assert_eq!(p.slide, Some(true));
             }
             _ => panic!("Expected Step::Pitch"),
         }
@@ -951,7 +1164,7 @@ mod tests {
                     note_to_freq('A', 0, 2),
                     StepParams {
                         volume: Some(0.2),
-                        slide: None,
+                        cmd: None,
                     },
                 ),
                 Step::Pitch(note_to_freq('C', 0, 3), StepParams::default()),
@@ -965,7 +1178,7 @@ mod tests {
                     note_to_freq('G', 0, 4),
                     StepParams {
                         volume: Some(0.9),
-                        slide: None,
+                        cmd: None,
                     },
                 ),
             ],
@@ -1042,7 +1255,6 @@ mod tests {
             match step {
                 Step::Pitch(_, params) => {
                     assert!(params.volume.is_none());
-                    assert!(params.slide.is_none());
                 }
                 _ => panic!("Step string should only contain pitches"),
             }

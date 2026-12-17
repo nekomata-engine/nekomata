@@ -176,9 +176,11 @@ Run with:
 - `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
   and pattern editors, palette, tile picker, animation editor, save inspector).
   See the **Tools** section below.
-- `nekomata migrate [path]` moves a project's patch files from before
-  instruments into `instruments/` as instrument files. See
-  [Migrating from patches](#migrating-from-patches).
+- `nekomata migrate [path]` brings a project's files up to date: it moves its
+  patch files from before instruments into `instruments/` as instrument files,
+  and turns its patterns' step slides into `PSL` glides. See
+  [Migrating from patches](#migrating-from-patches) and
+  [Migrating from the step slide](#migrating-from-the-step-slide).
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -325,7 +327,7 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Pattern (synth sequences on a shared clock, Music bus)
 
-pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, instruments
+pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, order, instruments
 pattern.play(handle)
 pattern.stop(handle)
 pattern.stop_all()
@@ -1367,8 +1369,8 @@ right slider controls it. All `opts` fields are optional:
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
   `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
-  pattern step's `slide = true` is a different thing: a glide between notes
-  (see `pattern.compile`).
+  pattern's glide between notes is a different thing: the `PSL` step command
+  (see "Step commands").
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
 - `mods` (list): up to four modulators, in place of the envelope and slide
   above (see [Modulators](#modulators) below).
@@ -1434,10 +1436,11 @@ than two parts is an error.
 
 A pattern track plays an instrument too (`opts.instruments` in
 `pattern.compile`).
-Its step volume scales both parts, a rest releases both, and a step slide
-glides every unpinned part, keeping its `transpose` and `detune`. A sliding
-note glides over the instrument's `slide_ms`, set beside `parts`; without one
-it is the first part's `slide_ms`.
+Its step volume scales both parts, a rest releases both, and a `PSL` glide
+moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
+beside `parts` timed the retired step slide, and is an error now (see
+[Migrating from the step slide](#migrating-from-the-step-slide)); a part's own
+`slide_ms` is its slide's window.
 
 #### Reverb
 
@@ -1555,6 +1558,32 @@ Other controls stay at `0.5`. A model plays quieter than the waveform it
 replaces, so set the part's `amp` to the last column and keep the `volume`
 (`nekomata migrate` does this; `amp` goes up to `8`, unlike `volume`). Noise
 never followed the note, so its part is pinned and drops its `slide`.
+
+#### Migrating from the step slide
+
+Before step commands, a pattern step glided with `slide = true` (ADR 0016):
+on a note a retriggered glide over the instrument's `slide_ms`, set beside
+`parts`, and on a tie a legato glide to the next note over one step. The
+`PSL` step command does both now (ADR 0025): see "Step commands". A step with
+`slide`, in a pattern file or a `pattern.compile` table, is an error that
+says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
+
+`nekomata migrate` rewrites the project's pattern files: a sliding note gets
+`PSL` with its instrument's step-slide time in ticks at the file's `bpm` and
+`steps_per_beat` (rounded, `01` to `FF`; a tick is a sixth of a step), and a
+sliding tie becomes `PSL06` on the track's next note, even when that note slid
+too: the tie's one-step glide is what played. A note that already has
+a step command keeps it and loses the glide, with a message. It then removes
+the `slide_ms` beside `parts` from instrument files; a one-part instrument
+written flat keeps its `slide_ms`, the window of its own `slide`. Running it
+again changes nothing.
+
+Patterns written in game code (`pattern.compile` tables) are yours to change
+the same way: replace `{ note = "E4", slide = true }` with `{ note = "E4",
+cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
+onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
+note still sounds and retriggers once it has ended, so a sliding note after a
+note that still sounds now glides without a new attack.
 
 #### Modulators
 
@@ -2132,19 +2161,13 @@ pattern is rebuilt from it when needed.
     `"Db4"`), a rest `"-"` (releases the voice), or a tie `"&"` (holds the
     previous note). A track may instead be an array of tokens, where any
     element can be an override table such as
-    `{ note = "A3", volume = 0.2, slide = true }`. Don't mix step strings and
+    `{ note = "A3", volume = 0.2, cmd = "PSL03" }`. Don't mix step strings and
     token arrays in one pattern.
-  - `slide = true` in an override table makes a glide between notes. On a note
-    it retriggers: the note starts at the pitch the track last played and
-    glides to its own over the instrument's `slide_ms`. On a tie
-    (`{ note = "&", slide = true }`) it is legato: the held note glides to the
-    track's next note over one step, and that note carries on without a new
-    attack, so the instrument needs `shape = synth.ADSR` to still be sounding. The
-    first note a pattern plays has nothing to glide from and plays plain; on a
-    loop wrap it glides from the previous pass, and after a rest from the note
-    before the rest. `slide` must be `true` or `false`, and a rest can't slide.
-    It's separate from the instrument's `slide`, which bends each note away from its
-    own pitch. `examples/glide.lua` plays both kinds.
+  - A glide between notes is the `PSL` step command on the note it glides
+    into (see "Step commands"); `examples/glide.lua` plays a legato and a
+    retriggered line. The step slide (`slide = true`) is retired: a step with
+    `slide` is an error that says to run `nekomata migrate` (see
+    [Migrating from the step slide](#migrating-from-the-step-slide)).
   - `volume` in an override table is the step's volume, a number from 0 to 1
     that scales the track's instrument volume: the step plays at instrument
     volume × step volume, so `1` (or no `volume`) plays at the instrument's
@@ -2155,9 +2178,11 @@ pattern is rebuilt from it when needed.
     (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
     that step on, ramping over about 5 ms; the pitch stays put, so a run of
     ties can fade a long note. A tie with no note to hold (the first step, or
-    after a rest) does nothing. It combines with `slide = true`: the held note
-    both glides and changes volume. A `volume` that isn't a number from 0 to
+    after a rest) does nothing. A `volume` that isn't a number from 0 to
     1 is an error naming the track and step.
+  - `cmd` in an override table is the step's **step command**, such as
+    `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
+    "Step commands" below.
   - `opts.instruments` maps each track name to an instrument: the same
     fields as `synth.sfx` opts, so it can have two `parts` (see
     "Instruments"). Use `shape = synth.ADSR` to let tied notes ring out.
@@ -2165,13 +2190,23 @@ pattern is rebuilt from it when needed.
     migrate.)
   - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
     `4`); `opts.loop` repeats forever (default `true`).
+  - `opts.order` lists the track names left to right, such as
+    `{ "bass", "lead" }`: a Lua table forgets the order its keys were
+    written in, so this is the only place it's kept. It matters where tracks
+    disagree: when two set a tempo on the same step, the rightmost wins.
+    Without it the tracks go in name order. An `order` that doesn't name
+    every track exactly once is an error saying what's wrong. The pattern
+    editor always writes it.
 - `pattern.play(handle)` — starts or resumes playback from the current step.
   At most 8 patterns play at once: playing another while 8 play does nothing
   and logs a warning, so stop one first.
 - `pattern.stop(handle)` — stops one pattern and releases its voices.
 - `pattern.stop_all()` — stops every pattern. Live reload and reset already
   call it, so a pattern never plays on under its edited copy.
-- `pattern.step(handle)` — the current 0-based step, shared by every track.
+- `pattern.step(handle)` — the current 0-based step, shared by every track:
+  the step that last started, even when a `DEL` holds back what it plays or
+  a `HOP` sends a track elsewhere. It wraps with the longest track, in a loop
+  and in a one-shot a `HOP` keeps playing.
   Safe to poll each frame to sync visuals to the beat; `0` when stopped.
 
 All tracks of a pattern share one clock, so they never drift apart. The clock
@@ -2180,6 +2215,170 @@ and a pattern keeps time through a slow frame or a hidden window. The pause
 menu pauses it. Tracks of different lengths wrap on their own length when
 looping, or fall silent past their end when not. `util.note(name)` and `util.midi_to_freq(midi)` expose the
 same pitch math for hand-rolled `synth` scheduling.
+
+#### Step commands
+
+A step can carry one **step command**, as on the Dirtywave M8: three
+upper-case letters for its type and two upper-case hex digits for its value,
+written `cmd = "ARP37"` in a note, tie or rest table. Step strings can't carry
+one; use a token array. The pattern editor shows a step's command after its
+volume.
+
+```lua
+local beat = pattern.compile({
+  lead = {
+    { note = "C4", cmd = "OFF03" }, -- released halfway through its step
+    { note = "E4", cmd = "DEL02" }, -- starts two ticks late
+    "&",
+    { note = "-", cmd = "KIL01" }, -- cuts the release tail a tick in
+  },
+}, { bpm = 100, instruments = { lead = require("instruments.lead") } })
+```
+
+A step has six **ticks**. Commands that count time count in ticks, and each
+tick starts on its exact sample, as steps do. Ticks stop at the next step, so a
+value that reaches it does nothing there (`KIL06` never kills), except that a
+`DEL` of a step or more plays on the last tick, as `DEL05`.
+
+| Cmd | Value | Meaning | Note | Tie | Rest |
+|---|---|---|---|---|---|
+| `ARP` | `xy` | Arpeggio: the note, +x, +y semitones, one per tick | ✓ | ✓ | ✗ |
+| `RET` | `xy` | Retrigger every y ticks; x 0–7 lowers, 8–F raises the volume each time. y = 0: one retrigger after x ticks | ✓ | ✗ | ✗ |
+| `DEL` | `xx` | Delay the step by xx ticks, at most 05 | ✓ | ✓ | ✓ |
+| `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
+| `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
+| `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
+| `HOP` | `xx` | After this step, this track jumps to step xx | ✓ | ✓ | ✓ |
+| `TPO` | `xx` | Pattern tempo in bpm | ✓ | ✓ | ✓ |
+| `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
+| `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
+| `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
+| `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
+| `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
+| `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
+
+The rules for every command:
+
+- **The kind of step decides what's allowed.** ✓ marks where each type may
+  go. An unknown type, anything but two upper-case hex digits, or a type the
+  kind of step doesn't allow is an error naming the track and step, so it
+  shows up while you develop.
+- **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
+  `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
+  never an error.
+- **What a command sets lasts until the track's next note**: through the ties
+  after its note, and from its step on when it's on a tie. The next note starts
+  from the instrument's own values again, so a looping pattern sounds the same
+  every pass, and a step without a command plays exactly as its instrument says.
+
+Each command:
+
+- **`ARP xy`** — arpeggio: the note, then x semitones up, then y up, one a
+  tick, round and round. A step has six ticks, so every step plays the three
+  pitches twice (`ARP37` on a C plays C, E♭, G, C, E♭, G: a minor chord). On
+  a note it goes on through the ties after the note, starting over on each,
+  until the next note or rest; on a tie it arpeggiates the held note from
+  that tie on. `ARP00` on a note plays a plain note, and on a tie it stops an
+  arpeggio and goes back to the note's pitch.
+- **`RET xy`** — retrigger: plays the note again every y ticks, within its
+  step (`RET02` plays it on ticks 0, 2 and 4: a roll). Each time, x moves the
+  step volume: 0–7 lower it by x sixteenths (0 keeps it), 8–F raise it by 1
+  to 8 sixteenths (8 by one, F by eight), stopping at silence and full. A
+  note without a `volume` is already full, so 8–F only raise a note given a
+  lower `volume` (`{ note = "C4", volume = 0.25, cmd = "RETF2" }`). With
+  y = 0 the note plays once more, x ticks in, at its own volume (`RET30`: a
+  flam). A rate of 6 or more, or `RET00`, plays a plain note.
+- **`DEL xx`** — waits xx ticks before playing the step. On a note it delays
+  the note and the release of the note before it, so the note before rings
+  on until then; on a tie it delays the tie's volume change; on a rest it
+  delays the release, so the note before plays longer by part of a step.
+  Delaying a few steps by a tick or two adds swing or flams. A step
+  has six ticks, so `DEL06` to `DELFF` wait five, as `DEL05`: the step
+  always plays.
+- **`KIL xx`** — stops the track's voice dead xx ticks into the step: no
+  release, just a fade of about 5 ms so it doesn't click. On a note or tie it
+  stops the note (`KIL00` on a note stops it as it starts); on a rest, which
+  releases the note before, it cuts that note's release tail short. What the
+  voice already fed the [reverb](#reverb) and [delay](#delay) rings on.
+- **`OFF xx`** — releases the track's voice xx ticks into the step, as a rest
+  would: the instrument plays its release. Use it to play a sustained
+  instrument shorter than a step without a click.
+- **`CHA xx`** — the note plays with chance xx/FF: `CHAFF` always plays, `CHA80`
+  about half the time, `CHA00` never. When it doesn't, the track holds as if the
+  step weren't there: the note before rings on, with no release, and its
+  arpeggio, sound and bend go on as through a tie. The draw is random on every
+  playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
+  and a game's music doesn't repeat exactly. There is no seed.
+- **`HOP xx`** — after this step, this track goes to its step xx (0-based)
+  and plays on from there; the other tracks play on where they are. A `HOP`
+  back to an earlier step loops a short phrase inside a longer pattern. A
+  `HOP` past the track's end does nothing, so shortening a track doesn't
+  break the pattern. When a looping pattern starts over, every track starts
+  over at step 0 with it, unless a `HOP` on the pattern's last step sends it
+  elsewhere. In a one-shot pattern a `HOP` may keep a track, and so the
+  pattern, playing for as long as it loops; the pattern ends once every
+  track has run out. `pattern.step` keeps counting the pattern's shared
+  steps, round and round while a `HOP` keeps a one-shot playing; the
+  editor's playhead shows the row each track plays, where a `HOP` sent it.
+- **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
+  120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
+  every step after it, last as long as the new tempo says. It holds until
+  the next `TPO`, through loops, until `pattern.play` starts the pattern
+  again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
+  same. When tracks set a tempo on the same step, the rightmost wins: the
+  last in `opts.order`, or by name without one.
+  Instruments the pattern starts from then on sync their LFOs to the new
+  tempo. For a tempo that isn't a whole bpm, or above 255, use the
+  pattern's `bpm`.
+- **`PIT xx`** — transposes the note by xx semitones: 00–7F up, 80–FF down,
+  counting back from FF (`PIT07` up a fifth, `PITFF` down a semitone,
+  `PITF4` down an octave). The ties after the note hold the transposed
+  pitch. `PIT00` plays the note as written.
+- **`PSL xx`** — glides into the note over xx ticks, from the pitch the
+  track last played: across rests and ties, and on a loop wrap from the end
+  of the previous pass. A playback's first note has nothing to glide from and
+  plays plain, as does a note after the editor seeks. While the track's voice
+  still sounds (a held or sustaining note, or a tie), the same voice moves to
+  the new pitch with no new attack: the legato line of a 303. Once that
+  voice has ended (a pluck that has died away, or a rest or `OFF` before the
+  note), a new voice starts at the old pitch and glides, so short plucks
+  glide too. The glide can run past its step: `PSL0C` takes two steps, at
+  the tempo a `TPO` last set. The note's own `volume` still applies, and a
+  legato note starts from the instrument's sound again, undoing a sound
+  command (`HAR` … `AUX`) earlier on that voice, and stops a `PBN` bend or
+  `PVB` vibrato, gliding from the bent pitch.
+- **`PBN xx`** — bend. The pitch moves steadily from the step on: `00`–`7F`
+  up, `80`–`FF` down, by xx sixteenths of a semitone a tick (`PBN10` rises a
+  semitone a tick, six a step; `PBNF0` falls as fast; `PBNFF` is the slowest
+  fall). It goes on through the ties after it, up to four octaves away, and
+  the next note starts on its own pitch. On a tie it bends the held note from
+  where it is; a new `PBN` on a later tie changes the rate from there. Bends
+  are counted in ticks, so they follow the tempo. Use it for dives and risers.
+- **`PVB xy`** — vibrato. The pitch swings y eighths of a semitone either
+  side of the note (`PVB_4` half a semitone), a cycle every 64/x ticks
+  (`PVB8_` a cycle every 8 ticks, three every four steps; `PVBF_` is the
+  fastest). It lasts through the ties after it, on top of any bend, until the
+  next note. On a tie it starts on the held note; a later `PVB` changes the
+  speed and depth without restarting the swing. With x or y `0` it does nothing.
+
+  `PBN00` and `PVB00` do nothing: a tie with one leaves the bend or vibrato
+  before it running.
+- **`HAR` `TBR` `MOR` `xx`** — set the model's harmonics, timbre and morph
+  to xx/FF (`00` is 0, `80` about 0.5, `FF` 1), on every part of the
+  instrument. On the chord model `HAR` picks the chord; on the speech model
+  speaking words it picks the word, when the word starts (so on a note, not
+  mid-word on a tie).
+- **`CUT` `RES` `AUX` `xx`** — set the filter's cutoff and resonance and the
+  aux mix the same way. A part without a filter has no cutoff or resonance
+  to move.
+
+  The six sound commands *set* the control, they don't add to it, and the
+  part's modulators still move it from the new value. On a note the value
+  holds for the note and the ties after it; on a tie it changes the held
+  note from that step on, gliding there over about 5 ms so it doesn't
+  click; on a rest it shapes the release tail of the note the rest
+  released. The next note starts from the instrument's values again. The
+  model, the filter type and the low-pass gate stay as the instrument says.
 
 ### `music`
 
@@ -3162,8 +3361,7 @@ its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
 
-- **INST**: the instrument's freq, volume and step-slide time (right-click
-  that knob to go back to the first part's `slide_ms`);
+- **INST**: the instrument's freq and volume;
 - **SEND**: the instrument's [`reverb`](#reverb) and
   [`delay_send`](#delay) levels, shared by both parts. At `0` the file
   writes neither field, so a dry instrument's file doesn't change.
@@ -3253,6 +3451,7 @@ return {
     bpm = 120,
     steps_per_beat = 4,
     loop = true,
+    order = { "bass" },
     instruments = {
       bass = require("instruments.bass"),
     },
@@ -3277,13 +3476,14 @@ the [Instruments](#instrument-editor) tab. An instrument saved there (or edited
 by hand) reloads into
 the pattern playing in the preview.
 
-The tab shows the pattern as a grid: one column per track (notes and step
-volumes) under a header naming the track and its instrument, and a Step panel for the
-cursor's step. A toolbar along the top holds the pattern picker, the PLAY / EDIT
-mode button, the piano's octave, the pattern's `bpm`, steps per beat and LOOP,
-and two editor settings: the edit step (rows the cursor moves down after a note,
-rest or tie is entered) and the step volume new notes get. Only `bpm`, steps per
-beat and LOOP are saved to the file.
+The tab shows the pattern as a grid: one column per track (notes, step volumes
+and step commands) under a header naming the track and its instrument, and a
+Step panel for the cursor's step. Five tracks fit on screen; the grid scrolls
+across to keep the cursor's track in view. A toolbar along the top holds the
+pattern picker, the PLAY / EDIT mode button, the piano's octave, the pattern's
+`bpm`, steps per beat and LOOP, and two editor settings: the edit step (rows the
+cursor moves down after a note, rest or tie is entered) and the step volume new
+notes get. Only `bpm`, steps per beat and LOOP are saved to the file.
 
 Files:
 
@@ -3295,18 +3495,22 @@ Files:
 
 Moving and playing:
 
-- **Arrows** or a click move the cursor. Each track has two cursor parts, the
-  note and the volume (`C-4 │ 80`): **Left** / **Right** step through them, from
-  a track's volume on to the next track's note, and a click picks the part
-  under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
-  steps; **Shift+Left** / **Shift+Right** move a whole track at a time,
-  keeping the part. **Ctrl+A** selects the cursor's track, then every
-  track.
-- The wheel scrolls the grid; over the toolbar it turns the knobs. The knobs
+- **Arrows** or a click move the cursor. Each track has four cursor parts, the
+  note, the volume, and the command column's type and value (`C-4  80  KIL 03`):
+  **Left** / **Right** step through them, from a track's command value on to the
+  next track's note, and a click picks the part under the pointer.
+  **Shift+arrows**, Shift-click or a drag select a block of steps;
+  **Shift+Left** / **Shift+Right** move a whole track at a time, keeping the
+  part. **Ctrl+A** selects the cursor's track, then every track.
+- The wheel scrolls the grid, and **Shift+wheel** scrolls it across the
+  tracks; over the toolbar the wheel turns the knobs. The knobs
   take the same mouse input as the instrument editor's.
 - **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
   from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
-  on the music bus, as the game would.
+  on the music bus, as the game would. Played from a row, or looped from one,
+  it starts at the tempo of the last `TPO` above that row. In a loop, a `HOP`
+  to a row inside it goes there; one to a row outside it does nothing. The
+  playhead marks the row each track plays, its own after a `HOP`.
 - **F1**–**F8** jump to a track; **Shift+F1**–**F8** mute it and
   **Ctrl+F1**–**F8** solo it. Mute and solo only change the preview, never the
   file.
@@ -3327,9 +3531,42 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   the first, so it can't write a rest) and **Escape** cancels. The cursor then
   moves down by the edit step. A typed volume sets only the cursor's step, never the
   selection, and a rest takes none. On the volume part no key plays the piano.
-- **Enter** inserts a step at the cursor and **Delete** deletes it.
-- **Ctrl+Left** / **Ctrl+Right** transpose the selection (or the cursor note)
-  by a semitone, **Ctrl+Up** / **Ctrl+Down** by an octave.
+- On the command type part, letters pick the step's **step command** (see
+  "Step commands") from the types the step allows: each letter narrows the
+  list, and the type left is written at once (`K` is `KIL`, `P` `S` is `PSL`).
+  While several are left the cell shows the letters (`P__`) and the Step panel
+  the types left; **Enter** writes the first, **Backspace** takes a letter
+  back and **Escape** cancels. A letter no allowed type starts with is
+  refused, so a step never takes a command `pattern.compile` would reject
+  (`PSL` on a rest). A new command's value is `00`; a new type keeps the
+  value.
+- On the command value part, two hex digits (`0`–`9`, `A`–`F`) type the value
+  of the cursor step's command, as volumes are typed (`A_`, then **Enter**,
+  **Backspace**, **Escape**); the cursor then moves down by the edit step. A
+  step needs a command type first. On the command parts no key plays the
+  piano.
+- A note, rest or tie typed over a step keeps its command when the new kind
+  of step allows it (as the M8 keeps its FX column); otherwise the command is
+  dropped and a toast says so. **Backspace** over a selection writes plain
+  rests.
+- **Enter** inserts a step at the cursor and **Delete** deletes it. On the
+  command parts **Delete** clears the command of the cursor's step (or of each
+  selected step) instead, and the step stays.
+- **Ctrl+arrows** change what the cursor part holds, in the selection (or at
+  the cursor), as one undo:
+
+  | Part | Ctrl+Left / Ctrl+Right | Ctrl+Up / Ctrl+Down |
+  |---|---|---|
+  | Note | a semitone down / up | an octave up / down |
+  | Volume | step volume −1 / +1 | step volume +10 / −10 |
+  | Command type | — | the next / previous type the step allows |
+  | Command value | value −1 / +1 | value +16 / −16 (`10` in hex) |
+
+  A step volume stays within 0–100; rests take none. A command value stays
+  within `00`–`FF`. On the command type part a step without a command gets
+  the first (**Ctrl+Up**) or last (**Ctrl+Down**) type it allows, value `00`,
+  and the types wrap round; over a selection only the steps with a command
+  change.
 - **Ctrl+E** sets the end of the cursor's track (or each selected track) at the
   cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
   come back when the track grows again, until another pattern opens.
@@ -3337,14 +3574,25 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 - **Ctrl+I** interpolates the step volumes of the selected notes and ties, from
   the first note to the last note or tie, into a ramp. A note followed by ties
   fades: set the last tie's volume, select them, and press **Ctrl+I**.
-- **/** toggles the step slide of the cursor's note or tie, or of every note
-  and tie in the selection (rests are skipped): on, unless they all slide
-  already. A sliding note glides from the track's last note over its instrument's
-  `slide_ms`; a sliding tie glides legato to the next note over one step (see
-  `pattern.compile`). The grid marks a sliding step with a `/`.
+  With the cursor on a command part, **Ctrl+I** interpolates step commands
+  instead: in each track whose first and last selected rows hold commands of
+  one type, the steps between get that type with values evenly spaced between
+  the two ends (`CUT00` … `CUT40` fills `CUT10`, `CUT20`, `CUT30`), so a filter
+  sweep takes one key. Steps that don't take the type (a rest or tie for `PSL`)
+  are skipped; with different types, or no command at either end, nothing
+  changes. A signed value (`PIT`, `PBN`) is spaced as a number up or down, so
+  `PBN04` … `PBNFC` passes through `PBN00`, and each digit of an `xy` value
+  (`ARP`, `RET`, `PVB`) is spaced on its own: `ARP0F` … `ARPF0` fills `ARP88`
+  halfway.
 
 In either mode:
 
+- A step's **step command** (see "Step commands") shows in the column after its
+  volume (`KIL 03`; `--- --` for none), and the Step panel shows the cursor
+  step's command with a line on what its value does (`RET83`: every 3 ticks,
+  volume +1/16 each). Copy, paste and a steps-per-beat change carry commands
+  with their steps. Every command edit undoes as one step, and a playing pattern
+  plays it from its next step.
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
   with a step volume changes the held note's volume). A note at 100 plays at
   its instrument's volume and is saved without a `volume`; the grid shows it as
@@ -3353,8 +3601,6 @@ In either mode:
   notes and ties with a step volume (every note has one, 100 when bare) it adds
   the same change to each; a tie without one follows the note it holds (a
   selection of bare ties alone moves those ties).
-- The Step panel's **slide** box toggles the step slide, as **/** does. Under
-  the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
 - The track headers: click the name to rename the track, **M** and **S** to mute
   and solo, the instrument name to link another instrument, **^** to open it in the

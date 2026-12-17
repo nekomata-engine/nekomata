@@ -87,6 +87,7 @@ return {
     bpm = 120,
     steps_per_beat = 4,
     loop = true,
+    order = { "kick", "snare", "hat", "crash", "bass", "rhythm", "organ", "lead" },
     instruments = {
       kick = require("instruments.drums_kick_beater"),
       snare = require("instruments.drums_snare_room"),

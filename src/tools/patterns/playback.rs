@@ -4,6 +4,7 @@
 
 use super::State;
 use crate::audio_engine::{Bus, InstrumentOpts};
+use crate::step_command::{CommandType, StepCommand};
 use crate::tools::instrument_doc;
 use crate::tools::pattern_doc::{Pattern, Selection, Step};
 use std::collections::BTreeMap;
@@ -16,7 +17,11 @@ impl State {
             self.stop();
             return Some("read-only pattern: see the reason".into());
         }
-        let pattern = self.pattern().cloned();
+        let pattern = self.pattern().map(|pattern| Pattern {
+            // As if it had played down to `from`.
+            bpm: pattern.tempo_before(from),
+            ..pattern.clone()
+        });
         let msg = self.play_pattern(pattern.as_ref(), from);
         self.apply_mutes();
         msg
@@ -70,19 +75,12 @@ impl State {
         }
     }
 
-    /// The grid row playing in each track, while the preview plays.
-    pub(super) fn playhead(&self, track_len: usize, looping: bool) -> Option<usize> {
-        let p = self.playing.as_ref()?;
-        let step = crate::pattern_registry::current_step(*p);
-        if let Some((first, last)) = self.loop_rows {
-            let row = first + step % (last - first + 1);
-            return (row < track_len).then_some(row);
-        }
-        if looping {
-            Some(step % track_len.max(1))
-        } else {
-            (step < track_len).then_some(step)
-        }
+    /// The grid row the named track plays, its own after a `HOP`, while
+    /// the preview plays.
+    pub(super) fn playhead(&self, track: &str) -> Option<usize> {
+        let row = crate::pattern_registry::track_row(self.playing?, track)?;
+        // A loop plays a cut of the rows from its first.
+        Some(self.loop_rows.map_or(row, |(first, _)| first + row))
     }
 
     /// Silences the tracks that aren't audible in the playing preview (and
@@ -130,7 +128,7 @@ impl State {
             let steps = if self.audible(i) {
                 track.engine_steps()
             } else {
-                vec![crate::pattern::Step::Rest; track.steps.len()]
+                vec![crate::pattern::Step::REST; track.steps.len()]
             };
             crate::pattern_registry::set_track_steps(handle, &track.name, steps);
         }
@@ -138,20 +136,36 @@ impl State {
 }
 
 /// The pattern `Ctrl+Space` loops: rows `first..=last` of every track,
-/// looping. A track that ends inside the rows rests through the rest.
+/// looping, at the tempo the pattern has reached at `first`. A track that
+/// ends inside the rows rests through the rest. A `HOP` goes to its row in
+/// the loop; one to a row outside it does nothing.
 pub(super) fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern {
     let mut looped = pattern.clone();
     looped.looping = true;
+    looped.bpm = pattern.tempo_before(first);
     for track in &mut looped.tracks {
         track.steps = (first..=last)
-            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
+            .map(|row| {
+                let step = track.steps.get(row).copied().unwrap_or(Step::REST);
+                match step.cmd() {
+                    Some(cmd) if cmd.kind == CommandType::Hop => {
+                        let to = usize::from(cmd.value);
+                        let cut = (first..=last).contains(&to).then(|| StepCommand {
+                            value: (to - first) as u8,
+                            ..cmd
+                        });
+                        step.with_cmd(cut).unwrap_or(step)
+                    }
+                    _ => step,
+                }
+            })
             .collect();
     }
     looped
 }
 
-/// The engine pattern the preview plays: `pattern` with each track's
-/// linked patch read from `patches_dir`, on the music bus. A link to a
+/// The engine pattern the preview plays: `pattern`, its tracks in column
+/// order, with each track's linked patch read from `patches_dir`, on the music bus. A link to a
 /// patch that's missing or read-only is the reason it can't play.
 pub(super) fn compile_preview(
     pattern: &Pattern,
@@ -171,6 +185,7 @@ pub(super) fn compile_preview(
         patches.insert(track.name.clone(), patch.to_opts());
         steps.insert(track.name.clone(), track.engine_steps());
     }
+    let order: Vec<String> = pattern.tracks.iter().map(|t| t.name.clone()).collect();
     crate::pattern::compile_multi_track_pattern_with_steps(
         &steps,
         pattern.bpm,
@@ -179,5 +194,10 @@ pub(super) fn compile_preview(
         pattern.looping,
         Bus::Music,
     )
+    .and_then(|mut compiled| {
+        // In column order, as `opts.order` gives `pattern.compile`.
+        compiled.put_in_order(&order)?;
+        Ok(compiled)
+    })
     .map_err(|e| format!("can't play: {e}"))
 }

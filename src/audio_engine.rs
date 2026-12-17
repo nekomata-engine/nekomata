@@ -35,7 +35,7 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, DEFAULT_TEMPO_BPM, EnvSpec, Envelope, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModShape, ModSlots, ModSpec, Modulators, lfo_sync_beats,
 };
-use crate::pattern::Pattern;
+use crate::pattern::{NoteOn, Pattern};
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
@@ -102,6 +102,12 @@ pub const RETIRED_WAVEFORMS: [(&str, i32); 5] = [
     ("TRIANGLE", 4),
 ];
 
+/// Why an instrument refuses a `slide_ms` beside its `parts`: it timed the
+/// retired step slide (ADR 0025). A part's own `slide_ms` stays.
+pub const STEP_SLIDE_MS_RETIRED: &str = "`slide_ms` beside `parts` timed the retired step slide; \
+     a `PSL` step command times its glide now. Run `nekomata migrate` in the project to move its \
+     files over, or delete the key (see NEKOMATA_MANUAL.md, \"Migrating from the step slide\")";
+
 /// What to do about a sound written before instruments.
 pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn its patch files \
      into instrument files, and give each part a `model` (see NEKOMATA_MANUAL.md, \"Migrating \
@@ -114,10 +120,6 @@ pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn it
 pub struct InstrumentOpts {
     pub freq_hz: Option<f32>,
     pub volume: Option<f32>,
-    /// How long a pattern's step slide glides, in ms (ADR 0016): the
-    /// `slide_ms` key beside `parts`. Unset, it is the first part's
-    /// `slide_ms`, so a flat one-part table leaves it to its part.
-    pub slide_ms: Option<f32>,
     /// How much of the instrument feeds the reverb send (ADR 0027), shared
     /// by its parts: the `reverb` key, beside `parts` or in a flat table.
     pub reverb: Option<f32>,
@@ -194,20 +196,21 @@ impl InstrumentOpts {
     /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
     /// window, so an instrument means the same thing everywhere. `freq`,
     /// `volume`, `reverb` and `delay_send` are the instrument's, wherever
-    /// they sit, and so is `slide_ms` beside a `parts`
-    /// list, which holds one or two part tables; without one the table
-    /// itself is the only part, and its `slide_ms` is that part's. Missing
+    /// they sit; a `parts` list holds one or two part tables, and without
+    /// one the table itself is the only part. Missing
     /// keys stay `None`; a value of the wrong type, a `freq` that is not
     /// finite, a `model`, `filter` or `shape` that names no model, filter
-    /// type or shape, more than two parts, or a part still naming a
-    /// waveform (`wave`, `param`) is an error.
+    /// type or shape, more than two parts, a part still naming a waveform
+    /// (`wave`, `param`), or a `slide_ms` beside `parts` (the retired step
+    /// slide's time, ADR 0025) is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
-        let mut slide_ms = None;
         match opts.get::<Option<mlua::Table>>("parts")? {
             None => parts[0] = Some(PartOpts::from_lua_table(opts)?),
             Some(list) => {
-                slide_ms = opts.get::<Option<f32>>("slide_ms")?;
+                if opts.contains_key("slide_ms")? {
+                    return Err(mlua::Error::runtime(STEP_SLIDE_MS_RETIRED));
+                }
                 let n = list.raw_len();
                 if n == 0 {
                     return Err(mlua::Error::runtime(
@@ -236,7 +239,6 @@ impl InstrumentOpts {
         Ok(Self {
             freq_hz,
             volume: opts.get::<Option<f32>>("volume")?,
-            slide_ms,
             reverb: opts.get::<Option<f32>>("reverb")?,
             delay_send: opts.get::<Option<f32>>("delay_send")?,
             parts,
@@ -244,8 +246,7 @@ impl InstrumentOpts {
     }
 
     /// Resolves a InstrumentOpts into a fully-defaulted Instrument on `bus`: base
-    /// pitch 440 Hz, volume 1, the step slide time its own `slide_ms` or
-    /// else the first part's (never negative), and each part resolved by
+    /// pitch 440 Hz, volume 1, and each part resolved by
     /// [`PartOpts::resolve`].
     pub fn resolve(self, id: u32, bus: Bus) -> Instrument {
         // The reader refuses a non-finite pitch; one built elsewhere plays
@@ -261,11 +262,6 @@ impl InstrumentOpts {
             owner: 0,
             freq_hz,
             volume: self.volume.unwrap_or(1.0),
-            slide_ms: self
-                .slide_ms
-                .filter(|ms| ms.is_finite())
-                .unwrap_or_else(|| parts.iter().flatten().next().map_or(0.0, |p| p.slide_ms))
-                .max(0.0),
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
             tempo_bpm: DEFAULT_TEMPO_BPM,
@@ -653,12 +649,9 @@ pub struct Instrument {
     pub freq_hz: f32,
     /// Amplitude `0.0..=1.0`, applied on top of every part.
     pub volume: f32,
-    /// The instrument's glide window in ms for a pattern's step slide (ADR
-    /// 0016): its own `slide_ms`, or else its first part's.
-    pub slide_ms: f32,
     /// Glide start, in semitones from `freq_hz`: the unpinned parts start
     /// this far away and ramp to their own pitch over `glide_ms` (a
-    /// pattern's step slide, ADR 0016). Adds to each part's bend. `0`
+    /// `PSL` step command's glide, ADR 0025). Adds to each part's bend. `0`
     /// means no glide.
     pub glide_from_semitones: f32,
     /// Glide window in ms.
@@ -686,6 +679,13 @@ pub struct Part {
     pub mods: ModSlots,
     /// The part's slide window in ms (the flat `slide_ms`, defaulting to
     /// the decay).
+    #[cfg_attr(
+        not(any(desktop, test)),
+        expect(
+            dead_code,
+            reason = "only the desktop instrument editor and migrate read it"
+        )
+    )]
     pub slide_ms: f32,
     /// The Plaits model the part plays, and its controls.
     pub model: ModelSettings,
@@ -707,6 +707,76 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
+/// One of a part's continuous sound controls a pattern can move on a
+/// playing voice (ADR 0024): the model's three, then the tone's three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundControl {
+    Harmonics,
+    Timbre,
+    Morph,
+    Cutoff,
+    Resonance,
+    Aux,
+}
+
+impl SoundControl {
+    /// Every control, in declaration order: [`PartVoice::sound`]'s, which
+    /// [`index`](Self::index) reads.
+    pub const ALL: [Self; 6] = [
+        Self::Harmonics,
+        Self::Timbre,
+        Self::Morph,
+        Self::Cutoff,
+        Self::Resonance,
+        Self::Aux,
+    ];
+
+    /// The control's place in [`ALL`](Self::ALL), and so in a part's
+    /// sound ramps.
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The note-on value `part` gives this control.
+    fn home(self, part: &Part) -> f32 {
+        match self {
+            Self::Harmonics => part.model.harmonics,
+            Self::Timbre => part.model.timbre,
+            Self::Morph => part.model.morph,
+            Self::Cutoff => part.tone.cutoff,
+            Self::Resonance => part.tone.resonance,
+            Self::Aux => part.tone.aux,
+        }
+    }
+}
+
+// `index` counts on `ALL` keeping declaration order.
+const _: () = {
+    let mut i = 0;
+    while i < SoundControl::ALL.len() {
+        assert!(SoundControl::ALL[i].index() == i);
+        i += 1;
+    }
+};
+
+/// How a pattern's pitch command keeps moving a playing voice's pitch
+/// until its next note (ADR 0023), around the note and any glide.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PitchMotion {
+    /// Bend steadily from where the bend is now (`PBN`), up with a
+    /// positive rate, down with a negative one, at most
+    /// [`MAX_BEND_SEMITONES`] either way.
+    Bend { semitones_per_second: f32 },
+    /// Swing the pitch `semitones` either side, `hz` times a second
+    /// (`PVB`); a new one keeps the swing's phase.
+    Vibrato { hz: f32, semitones: f32 },
+    /// No bend and no vibrato: back on the note.
+    Reset,
+}
+
+/// How far a `PBN` bend goes at most, in semitones either way.
+pub const MAX_BEND_SEMITONES: f32 = 48.0;
+
 /// An event from the game thread to the audio thread.
 // A note-on is the big one (its modulator slots); boxing it would allocate
 // per note, and the ring must stay allocation-free, so every slot is sized
@@ -724,6 +794,10 @@ pub enum Event {
     /// Stop this voice (`synth.stop`): drop its gate and cancel any part
     /// still waiting out its delay. A no-op if no live voice matches.
     Stop { id: u32 },
+    /// Stop this voice dead (a pattern's `KIL` step command): it fades out
+    /// over [`VOLUME_RAMP_MS`], so it doesn't click, instead of playing its
+    /// release, then frees its slot. A no-op if no live voice matches.
+    Kill { id: u32 },
     /// Drop the gate on every voice owned by this sequence, cancelling its
     /// delayed parts. A no-op if no live voice matches.
     StopOwner { owner: u64 },
@@ -744,16 +818,38 @@ pub enum Event {
         volume: Option<f32>,
     },
     /// Legato glide: move a held voice from its current pitch to `freq_hz`
-    /// over `glide_ms`, without a new attack (a pattern's sliding tie, ADR
-    /// 0016). Any bend carries on around the new pitch. A no-op if no live
-    /// voice matches.
+    /// over `glide_ms`, without a new attack (an `ARP` step command's step
+    /// to its next note). Any bend carries on around the new pitch. A no-op
+    /// if no live voice matches.
     Glide {
         id: u32,
         freq_hz: f32,
         glide_ms: f32,
     },
+    /// Set the base of one sound control on every part of this voice to
+    /// `value` (`0.0..=1.0`), or with `None` back to the part's own value
+    /// from its note-on (ADR 0024). It ramps over [`VOLUME_RAMP_MS`] on a
+    /// voice that has sounded, and lands at once on one that hasn't; the
+    /// modulators keep adding on top. A non-finite value is ignored. A
+    /// no-op if no live voice matches.
+    SetSound {
+        id: u32,
+        control: SoundControl,
+        value: Option<f32>,
+    },
+    /// Glide into `note` from voice `from` (a pattern's `PSL`, ADR 0025).
+    /// While `from` still sounds, held and not killed, it moves legato:
+    /// it glides from its pitch now to the note's over the note's
+    /// `glide_ms`, takes its volume, and becomes `note.id`, with no new
+    /// attack. Otherwise `from` is released and `note` starts as a
+    /// note-on, gliding from its `glide_from_semitones`.
+    GlideNote { from: u32, note: Instrument },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
+    /// Start or stop a pitch command's bend or vibrato on this voice. A
+    /// non-finite rate, speed or depth is ignored. A no-op if no live voice
+    /// matches.
+    PitchMotion { id: u32, motion: PitchMotion },
     /// Silence the sends' ringing tails at once (a reset, F5). Voices are
     /// left alone: post [`Event::StopAll`] too.
     ClearSends,
@@ -815,6 +911,12 @@ struct Voice {
     delay_send: f32,
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
+    /// Killed: fading out over the volume ramp, then done.
+    killed: bool,
+    /// Not rendered a sample yet: a sound change lands without a ramp.
+    fresh: bool,
+    /// A pitch command's bend and vibrato, on top of the glide.
+    pitch: PitchMover,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
     seq: u64,
     /// The instrument's parts; slots it doesn't use stay inactive.
@@ -863,6 +965,130 @@ struct PartVoice {
     /// Samples left before the part's own gate closes ([`Part::gate_ms`]);
     /// `None` follows the note.
     gate_left: Option<u32>,
+    /// The base of each sound control, in [`SoundControl::ALL`]'s order,
+    /// which a pattern can move after note-on (ADR 0024).
+    sound: [SoundRamp; SoundControl::ALL.len()],
+}
+
+/// The base of one of a part's sound controls: its note-on value, or
+/// where a pattern's sound command moved it, ramping there.
+#[derive(Debug, Clone, Copy)]
+struct SoundRamp {
+    /// The value the note-on gave it.
+    home: f32,
+    /// The base now.
+    value: f32,
+    /// Where the ramp is heading.
+    target: f32,
+    /// How much the ramp moves `value` each sample.
+    step: f32,
+    /// Samples left in the ramp; `0` = not ramping.
+    left: u32,
+}
+
+impl SoundRamp {
+    const fn at(home: f32) -> Self {
+        Self {
+            home,
+            value: home,
+            target: home,
+            step: 0.0,
+            left: 0,
+        }
+    }
+
+    /// Heads for `target` (`None`: home) over `samples`; `0` lands now.
+    fn set(&mut self, target: Option<f32>, samples: u32) {
+        self.target = target.map_or(self.home, |v| v.clamp(0.0, 1.0));
+        self.left = samples;
+        if samples == 0 {
+            self.value = self.target;
+        } else {
+            self.step = (self.target - self.value) / samples as f32;
+        }
+    }
+
+    /// How far the base sits from its note-on value.
+    fn moved_by(&self) -> f32 {
+        self.value - self.home
+    }
+
+    fn advance(&mut self) {
+        if self.left > 0 {
+            self.left -= 1;
+            self.value = if self.left == 0 {
+                self.target
+            } else {
+                self.value + self.step
+            };
+        }
+    }
+}
+
+/// A voice's bend and vibrato from pattern pitch commands (`PBN`, `PVB`):
+/// semitones added to its pitch each sample.
+#[derive(Debug, Clone, Copy)]
+struct PitchMover {
+    /// The bend now, in semitones.
+    bend: f32,
+    /// How much `bend` moves each sample.
+    bend_step: f32,
+    /// The vibrato's place in its cycle, `0..1`.
+    phase: f32,
+    /// How much `phase` moves each sample; `0` = no vibrato.
+    phase_step: f32,
+    /// How far the vibrato swings either side, in semitones.
+    depth: f32,
+}
+
+impl PitchMover {
+    const STILL: Self = Self {
+        bend: 0.0,
+        bend_step: 0.0,
+        phase: 0.0,
+        phase_step: 0.0,
+        depth: 0.0,
+    };
+
+    fn set(&mut self, motion: PitchMotion) {
+        let per_sample = 1.0 / SAMPLE_RATE as f32;
+        match motion {
+            PitchMotion::Bend {
+                semitones_per_second,
+            } if semitones_per_second.is_finite() => {
+                self.bend_step = semitones_per_second * per_sample;
+            }
+            PitchMotion::Vibrato { hz, semitones } if hz.is_finite() && semitones.is_finite() => {
+                self.phase_step = hz * per_sample;
+                self.depth = semitones;
+            }
+            PitchMotion::Reset => *self = Self::STILL,
+            _ => {}
+        }
+    }
+
+    /// The semitones to add now; advances.
+    fn next(&mut self) -> f32 {
+        if self.bend_step == 0.0 && self.phase_step == 0.0 {
+            return self.bend;
+        }
+        let now = self.now();
+        self.bend = (self.bend + self.bend_step).clamp(-MAX_BEND_SEMITONES, MAX_BEND_SEMITONES);
+        self.phase = (self.phase + self.phase_step).fract();
+        now
+    }
+
+    /// The semitones it adds now, without advancing.
+    fn now(&self) -> f32 {
+        self.bend + self.depth * (std::f32::consts::TAU * self.phase).sin()
+    }
+
+    /// Stops: no bend, no vibrato. Returns the semitones it added.
+    fn stop(&mut self) -> f32 {
+        let now = self.now();
+        *self = Self::STILL;
+        now
+    }
 }
 
 impl PartVoice {
@@ -882,6 +1108,7 @@ impl PartVoice {
             sounded: false,
             silent_samples: 0,
             gate_left: None,
+            sound: [const { SoundRamp::at(0.0) }; SoundControl::ALL.len()],
         }
     }
 
@@ -906,6 +1133,7 @@ impl PartVoice {
             gate_left: p
                 .gate_ms
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
+            sound: SoundControl::ALL.map(|control| SoundRamp::at(control.home(p))),
         }
     }
 
@@ -953,24 +1181,31 @@ impl PartVoice {
                     self.model_pending = false;
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
-                let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
-                let (out, aux) = renderer.next_sample(model_gate, || Controls {
+                // The base is the note-on's, unless a sound command moved it.
+                let ramp = |control: SoundControl| self.sound[control.index()];
+                let moved =
+                    |control, dest| (ramp(control).value + mods.offset(dest)).clamp(0.0, 1.0);
+                let (out, aux_out) = renderer.next_sample(model_gate, || Controls {
                     note: hz_to_note(base_hz) + semis,
-                    harmonics: moved(m.harmonics, ModDest::Harmonics),
-                    timbre: moved(m.timbre, ModDest::Timbre),
-                    morph: moved(m.morph, ModDest::Morph),
+                    harmonics: moved(SoundControl::Harmonics, ModDest::Harmonics),
+                    timbre: moved(SoundControl::Timbre, ModDest::Timbre),
+                    morph: moved(SoundControl::Morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
                 let offsets = ToneOffsets {
-                    cutoff: mods.offset(ModDest::Cutoff),
-                    resonance: mods.offset(ModDest::Resonance),
-                    aux: mods.offset(ModDest::Aux),
+                    cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
+                    resonance: mods.offset(ModDest::Resonance)
+                        + ramp(SoundControl::Resonance).moved_by(),
+                    aux: mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by(),
                 };
                 self.tone
-                    .next_sample(out, aux, offsets, || hz_to_note(base_hz) + semis)
+                    .next_sample(out, aux_out, offsets, || hz_to_note(base_hz) + semis)
             }
             _ => 0.0,
         };
+        for ramp in &mut self.sound {
+            ramp.advance();
+        }
         if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, model_gate)) {
             self.active = false;
         }
@@ -1027,6 +1262,9 @@ impl Voice {
             reverb: 0.0,
             delay_send: 0.0,
             gate: false,
+            killed: false,
+            fresh: false,
+            pitch: PitchMover::STILL,
             seq: 0,
             parts: [const { PartVoice::silent() }; MAX_PARTS],
         }
@@ -1054,6 +1292,9 @@ impl Voice {
             reverb: p.reverb,
             delay_send: p.delay_send,
             gate: true,
+            killed: false,
+            fresh: true,
+            pitch: PitchMover::STILL,
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
@@ -1072,13 +1313,14 @@ impl Voice {
             self.glide_from_semitones * (1.0 - self.glide.tick(true))
         } else {
             0.0
-        };
+        } + self.pitch.next();
         let mut raw = 0.0;
         for (i, part) in self.parts.iter_mut().enumerate() {
             let renderer = renderers.as_deref_mut().and_then(|r| r.get_mut(i));
             raw += part.next_sample(self.freq_hz, glide_semis, self.gate, renderer);
         }
         let s = raw * self.volume;
+        self.fresh = false;
         if self.volume_ramp_left > 0 {
             self.volume_ramp_left -= 1;
             self.volume = if self.volume_ramp_left == 0 {
@@ -1087,7 +1329,7 @@ impl Voice {
                 self.volume + self.volume_step
             };
         }
-        if self.parts.iter().all(|p| !p.active) {
+        if self.parts.iter().all(|p| !p.active) || (self.killed && self.volume_ramp_left == 0) {
             self.active = false;
         }
         s
@@ -1102,12 +1344,26 @@ impl Voice {
         if let Some(f) = freq_hz.filter(|f| f.is_finite()) {
             self.freq_hz = f;
         }
-        // A NaN volume would poison the mix until the voice ends.
-        if let Some(v) = volume.filter(|v| v.is_finite()) {
+        // A NaN volume would poison the mix until the voice ends; a killed
+        // voice stays on its way out.
+        if let Some(v) = volume.filter(|v| v.is_finite() && !self.killed) {
             let target = v.clamp(0.0, 1.0);
             self.volume_target = target;
             self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
             self.volume_step = (target - self.volume) / VOLUME_RAMP_SAMPLES as f32;
+        }
+    }
+
+    /// Moves the base of `control` on every part to `value`, or with
+    /// `None` back to each part's note-on value: over [`VOLUME_RAMP_MS`]
+    /// from wherever it is now, or at once if the voice hasn't sounded.
+    fn set_sound(&mut self, control: SoundControl, value: Option<f32>) {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return;
+        }
+        let samples = if self.fresh { 0 } else { VOLUME_RAMP_SAMPLES };
+        for part in &mut self.parts {
+            part.sound[control.index()].set(value, samples);
         }
     }
 
@@ -1146,6 +1402,16 @@ impl Voice {
                 part.active = false;
             }
         }
+    }
+
+    /// Stops the voice dead: no release, just a fade over the volume ramp
+    /// so it doesn't click; `next_sample` frees it at the ramp's end.
+    fn kill(&mut self) {
+        self.release();
+        self.killed = true;
+        self.volume_target = 0.0;
+        self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
+        self.volume_step = -self.volume / VOLUME_RAMP_SAMPLES as f32;
     }
 
     /// Ends the note: drops the gate, sending every sounding part into
@@ -1263,6 +1529,11 @@ impl PatternSlot {
     }
 }
 
+/// The packed row of a track that has run out: the largest [`pack_step`]
+/// keeps.
+#[cfg(desktop)]
+const NO_ROW: usize = 0xFF_FFFF;
+
 /// Packs a pattern's id and step into one atomic word, so a reader never
 /// pairs one pattern's id with another's step.
 fn pack_step(id: u64, step: usize) -> u64 {
@@ -1299,6 +1570,11 @@ pub struct AudioEngine {
     /// Per slot, the playing pattern's id and current step, packed by
     /// [`pack_step`]. Written audio, read game.
     pattern_steps: [AtomicU64; MAX_PATTERNS],
+    /// Per slot, the row each of the pattern editor's tracks plays, packed
+    /// like [`pack_step`] ([`NO_ROW`] for a track that has run out); 0
+    /// until a step starts. Written audio, read game.
+    #[cfg(desktop)]
+    pattern_rows: [[AtomicU64; crate::tools::MAX_TRACKS]; MAX_PATTERNS],
     /// Per slot, the id of a one-shot pattern that finished there, until
     /// the game thread takes it; 0 for none. Written audio, read game.
     pattern_ended: [AtomicU64; MAX_PATTERNS],
@@ -1349,6 +1625,9 @@ impl AudioEngine {
             seq: UnsafeCell::new(0),
             patterns: UnsafeCell::new([PatternSlot::FREE; MAX_PATTERNS]),
             pattern_steps: [const { AtomicU64::new(0) }; MAX_PATTERNS],
+            #[cfg(desktop)]
+            pattern_rows: [const { [const { AtomicU64::new(0) }; crate::tools::MAX_TRACKS] };
+                MAX_PATTERNS],
             pattern_ended: [const { AtomicU64::new(0) }; MAX_PATTERNS],
             patterns_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
@@ -1421,6 +1700,35 @@ impl AudioEngine {
     pub fn pattern_step(&self, slot: usize, id: u64) -> Option<usize> {
         let packed = self.pattern_steps.get(slot)?.load(Ordering::Acquire);
         (packed >> 24 == id).then_some((packed & 0xFF_FFFF) as usize)
+    }
+
+    /// The row track `track` of pattern `id` in `slot` plays, its own after
+    /// a `HOP`, once the mixer has started a step of it: `Some(None)` once
+    /// a one-shot track has run out. `None` until then, and for a track
+    /// past the pattern editor's.
+    #[cfg(desktop)]
+    pub fn pattern_row(&self, slot: usize, id: u64, track: usize) -> Option<Option<usize>> {
+        let packed = self
+            .pattern_rows
+            .get(slot)?
+            .get(track)?
+            .load(Ordering::Acquire);
+        (packed >> 24 == id).then_some(match (packed & 0xFF_FFFF) as usize {
+            NO_ROW => None,
+            row => Some(row),
+        })
+    }
+
+    /// Reports the rows `player`, playing in `slot`, has its tracks in; with
+    /// no player, that none has started a step yet. Audio-thread only.
+    #[cfg(desktop)]
+    fn report_rows(&self, slot: usize, player: Option<&PatternPlayer>) {
+        for (track, row) in self.pattern_rows[slot].iter().enumerate() {
+            let packed = player.map_or(0, |p| {
+                pack_step(p.id(), p.track_row(track).unwrap_or(NO_ROW))
+            });
+            row.store(packed, Ordering::Release);
+        }
     }
 
     /// Takes the id of a one-shot pattern that finished in `slot`. The
@@ -1550,13 +1858,14 @@ impl AudioEngine {
             };
             let pattern = unsafe { &*slot.pattern };
             let id = player.id();
-            let before = player.current_step();
-            player.tick(pattern, &mut || self.next_id(), &mut |action| {
+            let started = player.tick(pattern, &mut || self.next_id(), &mut |action| {
                 apply_voice_event(voices, seq, action_event(action));
             });
-            if player.current_step() != before {
+            if started {
                 self.pattern_steps[i]
                     .store(pack_step(id, player.current_step()), Ordering::Release);
+                #[cfg(desktop)]
+                self.report_rows(i, Some(player));
             }
             if player.is_finished() {
                 apply_voice_event(voices, seq, Event::StopOwner { owner: id });
@@ -1609,6 +1918,8 @@ impl AudioEngine {
                     let p = unsafe { &*player };
                     self.pattern_steps[slot]
                         .store(pack_step(p.id(), p.current_step()), Ordering::Release);
+                    #[cfg(desktop)]
+                    self.report_rows(slot, None);
                 }
             }
             Event::PatternStop { slot, id } => {
@@ -1629,6 +1940,7 @@ impl AudioEngine {
                 if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
                     p.seek(step);
                     self.pattern_steps[slot].store(pack_step(id, step), Ordering::Release);
+                    self.report_rows(slot, None);
                 }
             }
             #[cfg(desktop)]
@@ -1647,18 +1959,7 @@ impl AudioEngine {
 /// The voice event a pattern's [`Action`] stands for.
 fn action_event(action: Action) -> Event {
     match action {
-        Action::NoteOn { note, voice } => {
-            let mut patch = note.patch.resolve(voice, note.bus);
-            // Tag the voice with its pattern so a stop or the pattern's end
-            // releases it; resolve() leaves owner at 0.
-            patch.owner = note.owner;
-            patch.tempo_bpm = note.tempo_bpm;
-            if let Some(glide) = note.glide {
-                patch.glide_from_semitones = glide.from_semitones;
-                patch.glide_ms = glide.ms;
-            }
-            Event::NoteOn(patch)
-        }
+        Action::NoteOn { note, voice } => Event::NoteOn(resolve_note(note, voice)),
         Action::NoteOff { voice } => Event::NoteOff { id: voice },
         Action::Glide {
             voice,
@@ -1674,7 +1975,36 @@ fn action_event(action: Action) -> Event {
             freq_hz: None,
             volume: Some(volume),
         },
+        Action::Kill { voice } => Event::Kill { id: voice },
+        Action::SetSound {
+            voice,
+            control,
+            value,
+        } => Event::SetSound {
+            id: voice,
+            control,
+            value,
+        },
+        Action::PitchMotion { voice, motion } => Event::PitchMotion { id: voice, motion },
+        Action::GlideNote { from, note, voice } => Event::GlideNote {
+            from,
+            note: resolve_note(note, voice),
+        },
     }
+}
+
+/// The instrument a pattern's note plays on `voice`.
+fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
+    let mut patch = note.patch.resolve(voice, note.bus);
+    // Tag the voice with its pattern so a stop or the pattern's end
+    // releases it; resolve() leaves owner at 0.
+    patch.owner = note.owner;
+    patch.tempo_bpm = note.tempo_bpm;
+    if let Some(glide) = note.glide {
+        patch.glide_from_semitones = glide.from_semitones;
+        patch.glide_ms = glide.ms;
+    }
+    patch
 }
 
 /// Applies a voice event (anything but a pattern event) to the voice array.
@@ -1697,6 +2027,13 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
             for v in voices.iter_mut() {
                 if v.active && v.id == id {
                     v.release();
+                }
+            }
+        }
+        Event::Kill { id } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.kill();
                 }
             }
         }
@@ -1735,6 +2072,36 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
                     v.release();
                 }
             }
+        }
+        Event::SetSound { id, control, value } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.set_sound(control, value);
+                }
+            }
+        }
+        Event::PitchMotion { id, motion } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.pitch.set(motion);
+                }
+            }
+        }
+        Event::GlideNote { from, note } => {
+            if let Some(v) = voices.iter_mut().find(|v| v.active && v.id == from) {
+                if v.gate && !v.killed {
+                    // A note stops any bend and vibrato (ADR 0023); the
+                    // glide starts from the bent pitch.
+                    let bent = v.pitch.stop();
+                    v.glide_to(note.freq_hz, note.glide_ms);
+                    v.glide_from_semitones += bent;
+                    v.set_param(None, Some(note.volume));
+                    v.id = note.id;
+                    return;
+                }
+                v.note_off();
+            }
+            apply_voice_event(voices, seq, Event::NoteOn(note));
         }
         // Pattern and send events are the engine's, handled in `apply`.
         _ => {}
@@ -1875,8 +2242,8 @@ impl AudioEngine {
     }
 
     /// Test-only: each active, still-gated voice's owner, id, and the
-    /// pitch in Hz each of its sounding parts is at now, glide included
-    /// (its own pitch modulators aside).
+    /// pitch in Hz each of its sounding parts is at now, glide, bend and
+    /// vibrato included (its own pitch modulators aside).
     pub(crate) fn held_parts(&self) -> Vec<(u64, u32, Vec<f32>)> {
         let voices = unsafe { &*self.voices.get() };
         voices
@@ -1888,7 +2255,7 @@ impl AudioEngine {
                     .iter()
                     .filter(|p| p.active)
                     .map(|p| {
-                        let (hz, semis) = p.placed(v.freq_hz, v.glide_now());
+                        let (hz, semis) = p.placed(v.freq_hz, v.glide_now() + v.pitch.now());
                         hz * 2.0f32.powf(semis / 12.0)
                     })
                     .collect();
@@ -1941,7 +2308,6 @@ mod tests {
             owner: 0,
             freq_hz,
             volume,
-            slide_ms: part.slide_ms,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
             tempo_bpm: DEFAULT_TEMPO_BPM,
@@ -2084,27 +2450,27 @@ mod tests {
         use crate::pattern::{Step, StepParams, parse_note_token};
         use std::collections::BTreeMap;
 
-        // Every kind of step: notes, a sliding note, a sliding tie, a rest.
+        // Every kind of step: notes, a note with a step volume, a tie, a rest.
         let note = |n| parse_note_token(n).unwrap();
-        let slide = |n| match parse_note_token(n).unwrap() {
+        let quiet = |n| match parse_note_token(n).unwrap() {
             Step::Pitch(f, _) => Step::Pitch(
                 f,
                 StepParams {
                     volume: Some(0.7),
-                    slide: Some(true),
+                    cmd: None,
                 },
             ),
             _ => unreachable!(),
         };
         let steps = vec![
             note("C4"),
-            slide("E4"),
+            quiet("E4"),
             Step::Tie {
-                slide: true,
                 volume: None,
+                cmd: None,
             },
             note("G4"),
-            Step::Rest,
+            Step::REST,
         ];
         let mut tracks = BTreeMap::new();
         tracks.insert("lead".to_string(), steps);
@@ -2193,6 +2559,374 @@ mod tests {
         );
         assert_eq!(e.take_pattern_ended(1), Some(2), "the one-shot ran out");
         // The test leaks both patterns: the registry is what frees them.
+    }
+
+    /// A looping one-track pattern of `steps` at 60 bpm, one step a beat,
+    /// playing on its own engine: the engine and the pattern (leaked: the
+    /// registry is what frees patterns).
+    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
+        use std::collections::BTreeMap;
+        let mut tracks = BTreeMap::new();
+        tracks.insert("lead".to_string(), steps);
+        let mut patches = BTreeMap::new();
+        patches.insert("lead".to_string(), patch);
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            60.0,
+            1.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+        let e = fresh();
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+        e
+    }
+
+    /// `name` with the step command `text`.
+    fn psl_note(name: &str, text: &str) -> crate::pattern::Step {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        match parse_note_token(name).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: Some(StepCommand::parse(text, StepKind::Note).unwrap()),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    /// An instrument held until released (ADSR), or a pluck (AHD) that
+    /// ends 30 ms in.
+    fn psl_patch(held: bool) -> InstrumentOpts {
+        InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(0),
+                shape: Some(if held { 1 } else { 0 }),
+                attack_ms: Some(1.0),
+                decay_ms: Some(30.0),
+                sustain: Some(0.8),
+                release_ms: Some(10.0),
+                ..Default::default()
+            }
+            .into()
+        }
+    }
+
+    #[test]
+    fn a_psl_note_glides_a_sustained_tracks_voice_legato() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(true));
+        let _ = render_ms(&e, 1000);
+        // A retrigger would leave A4's voice playing its 10 ms release.
+        assert_eq!(e.active_owners().len(), 1, "A4's voice moves on");
+        let _ = render_ms(&e, 500); // half a second into the glide
+        let held = e.held_parts();
+        assert_eq!(held.len(), 1, "one voice: {held:?}");
+        assert_near(held[0].2[0], 622.25, "halfway from A4 to A5");
+    }
+
+    #[test]
+    fn a_legato_psl_note_after_a_sound_command_plays_the_instruments_sound_again() {
+        let a4 = psl_note("A4", "TBRFF");
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(true));
+        let timbre = |e: &AudioEngine| {
+            let voices = unsafe { &*e.voices.get() };
+            let v = voices.iter().find(|v| v.active && v.gate).unwrap();
+            let ramp = v.parts[0].sound[SoundControl::Timbre.index()];
+            (ramp.value, ramp.home)
+        };
+        let _ = render_ms(&e, 990);
+        let (moved, home) = timbre(&e);
+        assert_eq!(moved, 1.0, "TBRFF set it");
+        assert_ne!(moved, home);
+        let _ = render_ms(&e, 30); // the glide's start and the ramp back
+        assert_eq!(e.active_owners().len(), 1, "legato: A4's voice moves on");
+        let (now, home) = timbre(&e);
+        assert_eq!(now, home, "back to the instrument's timbre");
+    }
+
+    #[test]
+    fn a_psl_note_after_a_decayed_pluck_starts_a_gliding_voice() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(false));
+        let _ = render_ms(&e, 1000);
+        // A legato glide of the ended pluck would be silent.
+        assert!(peak(&render_ms(&e, 10)) > 0.05, "a new voice sounds");
+        let held = e.held_parts();
+        assert_eq!(held.len(), 1, "the new voice: {held:?}");
+        assert_eq!(held[0].1, 2);
+        assert_near(held[0].2[0], 440.0, "starting from A4");
+    }
+
+    #[test]
+    fn playing_psl_neither_allocates_nor_frees() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        // 480 bpm would be kinder to the test's length, but a step at 60
+        // bpm still renders in a few blocks: legato, then retriggered
+        // after the rest, then on the loop wrap.
+        let e = playing_psl(
+            vec![
+                a4,
+                psl_note("E5", "PSL03"),
+                crate::pattern::Step::REST,
+                psl_note("C5", "PSLFF"),
+                psl_note("A4", "PSL00"),
+            ],
+            psl_patch(true),
+        );
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let before = alloc_counter::heap_calls();
+        // Six steps: every kind of glide, and the loop wrapping.
+        for _ in 0..(6 * 48_000 / 4096 + 1) {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+    }
+
+    /// `step` with the step command `text`.
+    fn with_cmd(step: crate::pattern::Step, text: &str) -> crate::pattern::Step {
+        use crate::pattern::{Step, StepParams};
+        let cmd = Some(crate::step_command::StepCommand::parse(text, step.kind()).unwrap());
+        match step {
+            Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
+            Step::Tie { volume, .. } => Step::Tie { volume, cmd },
+            Step::Rest { .. } => Step::Rest { cmd },
+        }
+    }
+
+    /// `tracks` playing on a fresh engine at `bpm`, `steps_per_beat`, each
+    /// on a held instrument. Leaks the pattern: the registry is what frees
+    /// patterns.
+    fn playing_tracks(
+        tracks: std::collections::BTreeMap<String, Vec<crate::pattern::Step>>,
+        bpm: f32,
+        steps_per_beat: f32,
+        looping: bool,
+    ) -> AudioEngine {
+        let patch = InstrumentOpts {
+            volume: Some(0.3),
+            ..PartOpts {
+                model: Some(2),
+                shape: Some(1), // ADSR: held until released
+                attack_ms: Some(1.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.8),
+                release_ms: Some(30.0),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            bpm,
+            steps_per_beat,
+            &patches,
+            looping,
+            Bus::Music,
+        )
+        .unwrap();
+        let e = fresh();
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+        e
+    }
+
+    /// Renders `blocks` blocks of 4096 frames of `e`, checking the mixer
+    /// touches the heap for none of it.
+    fn renders_without_the_heap(e: &AudioEngine, blocks: usize) {
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let before = alloc_counter::heap_calls();
+        for _ in 0..blocks {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+    }
+
+    #[test]
+    fn playing_a_bend_then_a_legato_note_that_stops_it_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // PBN and PVB, then a legato PSL note that stops them, and a KIL.
+        let steps = vec![
+            with_cmd(note("C4"), "PBN10"),
+            with_cmd(Step::TIE, "PVB84"),
+            with_cmd(note("E4"), "PSL03"),
+            with_cmd(Step::TIE, "PBN80"),
+            with_cmd(Step::REST, "KIL00"),
+        ];
+        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples, so about
+        // fifteen steps, the loop wrapping.
+        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, true), 5);
+    }
+
+    #[test]
+    fn playing_tempo_changes_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // TPO on every kind of step, two tracks setting one on the same
+        // step, and the loop wrapping back to a faster tempo.
+        let lead = vec![
+            with_cmd(note("C4"), "TPOF0"),
+            with_cmd(Step::TIE, "TPOC8"),
+            with_cmd(Step::REST, "TPOFF"),
+            with_cmd(note("E4"), "TPO00"),
+        ];
+        let bass = vec![
+            Step::REST,
+            with_cmd(note("C3"), "TPOB4"),
+            Step::REST,
+            Step::REST,
+        ];
+        let tracks = std::collections::BTreeMap::from([
+            ("bass".to_string(), bass),
+            ("lead".to_string(), lead),
+        ]);
+        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer, so
+        // a few passes of the loop.
+        renders_without_the_heap(&playing_tracks(tracks, 240.0, 16.0, true), 4);
+    }
+
+    #[test]
+    fn playing_cha_and_hop_in_a_one_shot_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // A track that skips some notes and loops a phrase by a HOP, one
+        // whose HOP on its last step jumps across the wrap, and a one-shot
+        // track the HOPs outlast.
+        let tracks = std::collections::BTreeMap::from([
+            (
+                "a".to_string(),
+                vec![
+                    with_cmd(note("C4"), "CHA80"),
+                    with_cmd(note("E4"), "CHA40"),
+                    with_cmd(Step::TIE, "HOP09"),
+                    with_cmd(note("G4"), "CHAFF"),
+                    with_cmd(Step::REST, "HOP01"),
+                ],
+            ),
+            (
+                "b".to_string(),
+                vec![
+                    note("C3"),
+                    with_cmd(note("G3"), "CHA80"),
+                    with_cmd(Step::REST, "HOP00"),
+                ],
+            ),
+            ("c".to_string(), vec![note("C5"), note("E5")]),
+        ]);
+        // 480 bpm, 4 steps a beat: about twelve steps, past the one-shot's
+        // length.
+        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, false), 4);
+    }
+    #[test]
+    fn playing_every_step_command_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{COMMANDS, CommandType, StepCommand};
+        use std::collections::BTreeMap;
+
+        // A value that does something for each type.
+        let value = |kind| match kind {
+            CommandType::Arp => 0x37,
+            CommandType::Ret => 0x82,
+            CommandType::Del | CommandType::Off => 0x02,
+            CommandType::Kil => 0x04,
+            CommandType::Cha => 0x80,
+            CommandType::Hop => 0x01,
+            CommandType::Tpo => 0xF0,
+            CommandType::Pit => 0xF4,
+            CommandType::Psl => 0x03,
+            CommandType::Pbn => 0x10,
+            CommandType::Pvb => 0x44,
+            _ => 0x80, // the sound commands
+        };
+        let with = |step: Step, kind: CommandType| {
+            if !kind.allowed_on(step.kind()) {
+                return step;
+            }
+            let cmd = Some(StepCommand {
+                kind,
+                value: value(kind),
+            });
+            match step {
+                Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
+                Step::Tie { .. } => Step::Tie {
+                    volume: Some(0.7),
+                    cmd,
+                },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        };
+        let note = |n| parse_note_token(n).unwrap();
+        // One track per type, the command on each kind of step that allows
+        // it: a note after a held one (so PSL glides legato), a tie, a rest
+        // (whose release sound and KIL commands shape), then a note after
+        // the rest (so PSL starts a new gliding voice).
+        let tracks: BTreeMap<String, Vec<Step>> = COMMANDS
+            .iter()
+            .map(|c| {
+                let steps = vec![
+                    note("C4"),
+                    with(note("E4"), c.kind),
+                    with(Step::TIE, c.kind),
+                    with(Step::REST, c.kind),
+                    with(note("G4"), c.kind),
+                ];
+                (c.name.to_string(), steps)
+            })
+            .collect();
+        // 480 bpm, 4 steps a beat until the TPO track sets 240 bpm.
+        let e = playing_tracks(tracks, 480.0, 4.0, true);
+        let mut buf = vec![0.0f32; 4096 * 2];
+
+        let before = alloc_counter::heap_calls();
+        // A step at 240 bpm is about 2756 samples: three passes or more,
+        // with the loop wrapping, then a seek and a stop.
+        let mut loudest = 0.0f32;
+        for _ in 0..12 {
+            unsafe { e.render(&mut buf, 4096) };
+            loudest = buf.iter().fold(loudest, |m, s| m.max(s.abs()));
+        }
+        e.post(Event::PatternSeek {
+            slot: 0,
+            id: 1,
+            step: 2,
+        });
+        unsafe { e.render(&mut buf, 4096) };
+        e.post(Event::PatternStop { slot: 0, id: 1 });
+        unsafe { e.render(&mut buf, 256) };
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        assert!(loudest > 0.01, "the pattern played: peak {loudest}");
     }
 
     #[test]
@@ -2340,7 +3074,11 @@ mod tests {
             -0.25,
         ));
         want.push(ModSpec::envelope(ModShape::Ahd, ahd, ModDest::Level, 1.0));
-        assert_eq!(p.slide_ms, 30.0, "slide_ms still times a step slide");
+        assert_eq!(
+            p.parts[0].unwrap().slide_ms,
+            30.0,
+            "a flat table's slide_ms is its part's"
+        );
         assert_eq!(first(&mut p).mods, want);
     }
 
@@ -2520,6 +3258,21 @@ mod tests {
     }
 
     #[test]
+    fn an_instrument_level_slide_ms_is_an_error_that_names_nekomata_migrate() {
+        let err = read("return { slide_ms = 60, parts = { { model = 2 } } }").unwrap_err();
+        assert!(
+            err.contains("slide_ms") && err.contains("PSL") && err.contains("nekomata migrate"),
+            "{err}"
+        );
+        let flat = read("return { model = 2, slide = 3, slide_ms = 60 }").unwrap();
+        assert_eq!(
+            flat.parts[0].unwrap().slide_ms,
+            Some(60.0),
+            "a flat table's slide_ms is its part's bend window"
+        );
+    }
+
+    #[test]
     fn a_part_that_is_not_a_table_is_an_error_that_names_it() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua
@@ -2576,7 +3329,6 @@ mod tests {
         assert_eq!(p.bus, Bus::Sfx);
         assert_eq!(p.freq_hz, 440.0);
         assert_eq!(p.volume, 1.0);
-        assert_eq!(p.slide_ms, 120.0, "the first part's slide window");
         assert!(p.parts[1].is_none(), "one part");
         let part = first(&mut p);
         assert_eq!(part.model.model, Model::Va);
@@ -2625,7 +3377,7 @@ mod tests {
 
         assert_eq!(p.bus, Bus::Music); // bus propagates from the entry point
         assert_eq!((p.freq_hz, p.volume), (880.0, 0.5));
-        assert_eq!(p.slide_ms, 150.0);
+        assert_eq!(p.parts[0].unwrap().slide_ms, 150.0);
         let env = EnvSpec {
             attack_ms: 10.0,
             hold_ms: 5.0,
@@ -2840,6 +3592,48 @@ mod tests {
                 "settled at a quarter, window {w}: {after:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_kill_silences_a_voice_within_about_five_ms_without_its_release() {
+        fn levels(mono: &[f32]) -> Vec<f32> {
+            mono.chunks(22)
+                .map(|w| w.iter().fold(0.0f32, |m, s| m.max(s.abs())))
+                .collect()
+        }
+
+        let e = fresh();
+        // Half a second of release, which a kill skips.
+        let slow_release = one_part(
+            3,
+            440.0,
+            0.2,
+            Part {
+                mods: level(
+                    ModShape::Adsr,
+                    EnvSpec {
+                        attack_ms: 1.0,
+                        hold_ms: 0.0,
+                        decay_ms: 1.0,
+                        sustain: 0.8,
+                        release_ms: 500.0,
+                    },
+                ),
+                ..part(square_model())
+            },
+        );
+        e.post(Event::NoteOn(slow_release));
+        let _ = render_ms(&e, 20);
+        let full = levels(&render_ms(&e, 5)).into_iter().fold(0.0f32, f32::max);
+
+        e.post(Event::Kill { id: 3 });
+        let after = levels(&render_ms(&e, 15));
+        assert!(after[0] / full > 0.85, "no click: {:?}", &after[..4]);
+        assert!(
+            after[12..].iter().all(|&l| l == 0.0),
+            "silent from ~6 ms: {after:?}"
+        );
+        assert!(e.active_owners().is_empty(), "the voice is free");
     }
 
     #[test]
@@ -3232,6 +4026,282 @@ mod tests {
         });
         let mono = render_ms(&e, 100);
         assert_near(pitch_hz(&mono[frames(50)..]), 440.0, "untouched voice");
+    }
+
+    fn bend(id: u32, semitones_per_second: f32) -> Event {
+        Event::PitchMotion {
+            id,
+            motion: PitchMotion::Bend {
+                semitones_per_second,
+            },
+        }
+    }
+
+    #[test]
+    fn a_bend_moves_a_held_voice_steadily_until_a_reset() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 12.0));
+        let mono = render_ms(&e, 500);
+        // An octave a second: 3 semitones up at 250 ms, 4.5 at 375 ms.
+        assert_near(
+            pitch_hz(&mono[frames(230)..frames(270)]),
+            523.25,
+            "at 250 ms",
+        );
+        assert_near(
+            pitch_hz(&mono[frames(355)..frames(395)]),
+            570.61,
+            "at 375 ms",
+        );
+        e.post(Event::PitchMotion {
+            id: 1,
+            motion: PitchMotion::Reset,
+        });
+        let mono = render_ms(&e, 100);
+        assert_near(pitch_hz(&mono), 440.0, "back on the note");
+    }
+
+    #[test]
+    fn a_bend_goes_on_on_top_of_an_arpeggios_jumps() {
+        // An `ARP` moves the held voice with 0 ms glides; a `PBN` on it
+        // keeps bending from wherever the arpeggio puts the note.
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 12.0));
+        render_ms(&e, 250); // 3 semitones up
+        e.post(Event::Glide {
+            id: 1,
+            freq_hz: 440.0 * 2f32.powf(4.0 / 12.0),
+            glide_ms: 0.0,
+        });
+        let mono = render_ms(&e, 250);
+        // 4 from the jump, 4.5 bent at 375 ms.
+        assert_near(
+            pitch_hz(&mono[frames(105)..frames(145)]),
+            440.0 * 2f32.powf(8.5 / 12.0),
+            "the jump plus the bend so far",
+        );
+    }
+
+    #[test]
+    fn a_negative_bend_moves_down() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, -12.0));
+        let mono = render_ms(&e, 500);
+        assert_near(
+            pitch_hz(&mono[frames(230)..frames(270)]),
+            369.99,
+            "at 250 ms",
+        );
+    }
+
+    #[test]
+    fn a_new_bend_rate_carries_on_from_where_the_bend_is() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 12.0));
+        render_ms(&e, 500);
+        e.post(bend(1, -12.0));
+        let mono = render_ms(&e, 500);
+        assert_near(pitch_hz(&mono[..frames(40)]), 622.25, "no jump");
+        assert_near(
+            pitch_hz(&mono[frames(460)..]),
+            440.0,
+            "back down after 500 ms",
+        );
+    }
+
+    #[test]
+    fn a_bend_stops_four_octaves_away() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 110.0, 0.0)));
+        e.post(bend(1, 480.0));
+        render_ms(&e, 200);
+        let (_, _, pitches) = &e.held_parts()[0];
+        assert!(
+            (pitches[0] - 110.0 * 16.0).abs() < 1.0,
+            "48 semitones up: {pitches:?}"
+        );
+    }
+
+    #[test]
+    fn a_vibrato_swings_either_side_of_the_note() {
+        // 2 Hz, two semitones either side: up at 125 ms, down at 375 ms.
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(Event::PitchMotion {
+            id: 1,
+            motion: PitchMotion::Vibrato {
+                hz: 2.0,
+                semitones: 2.0,
+            },
+        });
+        let mono = render_ms(&e, 1000);
+        assert_near(pitch_hz(&mono[frames(105)..frames(145)]), 493.88, "the top");
+        assert_near(
+            pitch_hz(&mono[frames(355)..frames(395)]),
+            392.0,
+            "the bottom",
+        );
+        assert_near(pitch_hz(&mono), 440.0, "centred on the note");
+        e.post(Event::PitchMotion {
+            id: 1,
+            motion: PitchMotion::Reset,
+        });
+        let mono = render_ms(&e, 200);
+        assert_near(pitch_hz(&mono[frames(105)..frames(145)]), 440.0, "stopped");
+    }
+
+    #[test]
+    fn a_non_finite_bend_or_vibrato_is_ignored() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, f32::NAN));
+        e.post(Event::PitchMotion {
+            id: 1,
+            motion: PitchMotion::Vibrato {
+                hz: f32::INFINITY,
+                semitones: 1.0,
+            },
+        });
+        let mono = render_ms(&e, 200);
+        assert_near(pitch_hz(&mono[frames(100)..]), 440.0, "untouched voice");
+    }
+
+    /// A `PSL` note at 880 Hz on voice `id`, gliding up from 440 Hz over
+    /// 100 ms, with a slow 50 ms attack so a retrigger shows.
+    fn glided_a5(id: u32) -> Instrument {
+        let mut note = sine(id, 880.0, 50.0);
+        note.glide_from_semitones = -12.0;
+        note.glide_ms = 100.0;
+        note
+    }
+
+    /// The first 10 ms of `mono`'s peak.
+    fn onset_peak(mono: &[f32]) -> f32 {
+        mono[..frames(10)]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_glided_note_moves_a_still_sounding_voice_legato() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 50.0)));
+        let _ = render_ms(&e, 100);
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 250);
+        assert!(
+            onset_peak(&mono) > 0.5,
+            "no new attack: {}",
+            onset_peak(&mono)
+        );
+        assert!(
+            pitch_hz(&mono[..frames(10)]) < 520.0,
+            "starts at the held pitch"
+        );
+        assert_near(pitch_hz(&mono[frames(110)..]), 880.0, "after the glide");
+        let held: Vec<u32> = e.held_parts().iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(held, vec![2], "one voice, the note's from now on");
+    }
+
+    #[test]
+    fn a_legato_glided_note_plays_at_its_own_volume() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        let held = rms(&render_ms(&e, 100)[frames(50)..]);
+        let mut quiet = glided_a5(2);
+        quiet.volume = 0.5;
+        e.post(Event::GlideNote {
+            from: 1,
+            note: quiet,
+        });
+        let mono = render_ms(&e, 250);
+        assert_eq!(e.held_parts().len(), 1, "legato: one voice");
+        let after = rms(&mono[frames(150)..]);
+        assert!(
+            (after / held - 0.5).abs() < 0.05,
+            "half the held level: {after} vs {held}"
+        );
+    }
+
+    #[test]
+    fn a_legato_glided_note_stops_the_bend_gliding_from_the_bent_pitch() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 24.0));
+        let _ = render_ms(&e, 500);
+        // Bent an octave up, to 880 Hz: a glide into A5 holds still.
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 300);
+        assert_near(pitch_hz(&mono[..frames(40)]), 880.0, "from the bent pitch");
+        assert_near(pitch_hz(&mono[frames(200)..]), 880.0, "no bend after it");
+    }
+
+    #[test]
+    fn a_glided_note_after_its_voice_has_ended_starts_a_new_voice_that_glides() {
+        let e = fresh();
+        // A pluck: 20 ms, then silent and done.
+        let pluck = one_part(
+            1,
+            440.0,
+            1.0,
+            Part {
+                mods: level(
+                    ModShape::Ahd,
+                    EnvSpec {
+                        attack_ms: 0.0,
+                        hold_ms: 0.0,
+                        decay_ms: 20.0,
+                        sustain: 0.0,
+                        release_ms: 5.0,
+                    },
+                ),
+                ..part(sine_model())
+            },
+        );
+        e.post(Event::NoteOn(pluck));
+        let _ = render_ms(&e, 200);
+        assert!(e.active_owners().is_empty(), "the pluck has ended");
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 250);
+        assert!(
+            onset_peak(&mono) < 0.3,
+            "a new attack: {}",
+            onset_peak(&mono)
+        );
+        assert!(
+            pitch_hz(&mono[frames(10)..frames(30)]) < 600.0,
+            "starts near the old pitch: {}",
+            pitch_hz(&mono[frames(10)..frames(30)])
+        );
+        assert_near(pitch_hz(&mono[frames(110)..]), 880.0, "after the glide");
+    }
+
+    #[test]
+    fn a_glided_note_after_a_released_voice_retriggers_and_lets_it_go() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        let _ = render_ms(&e, 50);
+        e.post(Event::NoteOff { id: 1 });
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let _ = render_ms(&e, 100);
+        let held: Vec<u32> = e.held_parts().iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(held, vec![2], "only the new voice is held");
     }
 
     #[test]
@@ -4003,7 +5073,7 @@ mod tests {
             "pinned",
         );
 
-        // A step slide's glide into a note leaves a pinned part where it is.
+        // A `PSL` glide into a note leaves a pinned part where it is.
         let e = fresh();
         let mut p = instrument(
             1,
@@ -4400,6 +5470,27 @@ mod tests {
     }
 
     #[test]
+    fn har_picks_the_word_on_the_speech_model() {
+        // A long word, then a short one; the patch picks the long one.
+        let words = format!(
+            "words = {{ '{}', '{}' }}, harmonics = 0.2",
+            word_hex(120.0, 500),
+            word_hex(120.0, 100)
+        );
+        let e = fresh();
+        e.post(Event::NoteOn(speech(1, &words).unwrap()));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Harmonics,
+            value: Some(0.8),
+        });
+        let start = peak(&render_ms(&e, 80));
+        let later = peak(&render_ms(&e, 300)[SAMPLE_RATE as usize / 5..]);
+        assert!(start > 0.05, "the short word sounds: {start}");
+        assert!(later < start * 0.01, "and is over by 300 ms: {later}");
+    }
+
+    #[test]
     fn a_spoken_word_plays_out_its_own_length_and_ends() {
         let e = fresh();
         // A fire-and-forget sfx: nobody stops it.
@@ -4739,8 +5830,8 @@ mod tests {
         let mut steps = vec![Step::Pitch(220.0, StepParams::default())];
         steps.extend(
             [Step::Tie {
-                slide: false,
                 volume: None,
+                cmd: None,
             }; 7],
         );
         let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
@@ -4904,6 +5995,167 @@ mod tests {
                 "{dest:?} by {amount}: {off} from the set control"
             );
         }
+    }
+
+    /// How far into the aux output each 22-sample window of `moved` sits
+    /// (0: all main, 1: all aux), against the same quiet held VA rendered
+    /// with its aux at 0 (`main`) and at 1 (`aux`). The crossfade is
+    /// linear and after the model, so the renders differ only by it.
+    fn aux_fades(moved: &[f32], main: &[f32], aux: &[f32]) -> Vec<f32> {
+        moved
+            .chunks(22)
+            .zip(main.chunks(22).zip(aux.chunks(22)))
+            .map(|(m, (a, b))| {
+                let (mut num, mut den) = (0.0, 0.0);
+                for ((m, a), b) in m.iter().zip(a).zip(b) {
+                    num += (m - a) * (b - a);
+                    den += (b - a) * (b - a);
+                }
+                num / den
+            })
+            .collect()
+    }
+
+    /// The quiet held VA of [`toned_va`] with `mods`, aux at `aux`: its
+    /// first 30 ms, then (with `set`) what a sound change posted then
+    /// makes of the next `ms`.
+    fn held_aux(
+        aux: f32,
+        mods: &[ModSpec],
+        set: Option<Option<f32>>,
+        ms: usize,
+    ) -> (AudioEngine, Vec<f32>) {
+        let e = fresh();
+        let tone = ToneSettings {
+            aux,
+            ..ToneSettings::default()
+        };
+        e.post(Event::NoteOn(with_mods(toned_va(1, tone), mods)));
+        let _ = render_ms(&e, 30);
+        if let Some(value) = set {
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Aux,
+                value,
+            });
+        }
+        let out = render_ms(&e, ms);
+        (e, out)
+    }
+
+    #[test]
+    fn a_sound_change_ramps_over_about_five_ms_instead_of_jumping() {
+        let (_, main) = held_aux(0.0, &[], None, 15);
+        let (_, aux) = held_aux(1.0, &[], None, 15);
+        let (e, moved) = held_aux(0.0, &[], Some(Some(1.0)), 15);
+        let fades = aux_fades(&moved, &main, &aux);
+        // 0.5 ms in: barely moved.
+        assert!(fades[0] < 0.15, "no jump: {:?}", &fades[..4]);
+        // ~2.5 ms in: about halfway.
+        assert!((0.35..0.65).contains(&fades[5]), "mid-ramp: {fades:?}");
+        // From ~6 ms on: there.
+        for (w, fade) in fades.iter().enumerate().skip(12) {
+            assert!((fade - 1.0).abs() < 0.01, "settled, window {w}: {fades:?}");
+        }
+
+        // `None` heads back to the note-on's value, ramped the same way.
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Aux,
+            value: None,
+        });
+        let back = render_ms(&e, 15);
+        let (_, main) = held_aux(0.0, &[], None, 30);
+        let (_, aux) = held_aux(1.0, &[], None, 30);
+        let fades = aux_fades(&back, &main[frames(15)..], &aux[frames(15)..]);
+        assert!(fades[0] > 0.85, "no jump back: {:?}", &fades[..4]);
+        for (w, fade) in fades.iter().enumerate().skip(12) {
+            assert!(fade.abs() < 0.01, "home again, window {w}: {fades:?}");
+        }
+    }
+
+    #[test]
+    fn a_sound_change_on_a_voice_not_yet_sounded_lands_at_once() {
+        // A pattern's note with a sound command: the note-on, then the
+        // change, before the voice renders: as if the patch had it.
+        let e = fresh();
+        let mut p = va(1, 220.0);
+        e.post(Event::NoteOn(p));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Timbre,
+            value: Some(0.8),
+        });
+        let set = render_ms(&e, 50);
+        first(&mut p).model.timbre = 0.8;
+        let e = fresh();
+        e.post(Event::NoteOn(p));
+        assert_eq!(set, render_ms(&e, 50));
+    }
+
+    #[test]
+    fn a_modulator_keeps_moving_on_top_of_a_new_sound_base() {
+        // An LFO swings the aux ±0.25 at 20 Hz around a base the sound
+        // change moves from 0 to 0.5.
+        let lfo = ModSpec::lfo(LfoShape::Sine, LfoRate::Hz(20.0), ModDest::Aux, 0.25);
+        let (_, main) = held_aux(0.0, &[], None, 100);
+        let (_, aux) = held_aux(1.0, &[], None, 100);
+        let (_, moved) = held_aux(0.0, &[lfo], Some(Some(0.5)), 100);
+        let fades = &aux_fades(&moved, &main, &aux)[20..];
+        let lowest = fades.iter().copied().fold(1.0f32, f32::min);
+        let highest = fades.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            (0.2..0.3).contains(&lowest) && (0.7..0.8).contains(&highest),
+            "swings 0.25 to 0.75 around the new base: {lowest}..{highest}"
+        );
+    }
+
+    #[test]
+    fn a_voice_without_a_sound_change_keeps_its_patchs_values() {
+        // A change to another voice leaves this one as its patch says.
+        let (_, plain) = held_aux(0.3, &[], None, 50);
+        let e = fresh();
+        let tone = ToneSettings {
+            aux: 0.3,
+            ..ToneSettings::default()
+        };
+        e.post(Event::NoteOn(toned_va(1, tone)));
+        let _ = render_ms(&e, 30);
+        e.post(Event::SetSound {
+            id: 2,
+            control: SoundControl::Aux,
+            value: Some(1.0),
+        });
+        assert_eq!(render_ms(&e, 50), plain);
+    }
+
+    #[test]
+    fn har_picks_the_chord_on_the_chord_model() {
+        let chords = |harmonics| {
+            let mut p = va(1, 220.0);
+            p.volume = 0.2;
+            first(&mut p).model = ModelSettings {
+                model: Model::Chords,
+                harmonics,
+                ..first(&mut p).model
+            };
+            p
+        };
+        let render = |p| {
+            let e = fresh();
+            e.post(Event::NoteOn(p));
+            render_ms(&e, 100)
+        };
+        let e = fresh();
+        e.post(Event::NoteOn(chords(0.1)));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Harmonics,
+            value: Some(0.9),
+        });
+        let set = render_ms(&e, 100);
+        assert_eq!(set, render(chords(0.9)), "plays the chord HAR picks");
+        assert_ne!(set, render(chords(0.1)), "not the patch's chord");
     }
 
     #[test]
@@ -5242,6 +6494,133 @@ mod tests {
                 "a NaN plays dry"
             );
             assert!(read("{ reverb = 'hall' }").is_err(), "a level is a number");
+        }
+
+        /// A held square feeding both sends.
+        fn sent(id: u32) -> Instrument {
+            Instrument {
+                delay_send: 0.5,
+                ..wet(id, 0.8)
+            }
+        }
+
+        /// The send levels of the live voice `id`.
+        fn send_levels(e: &AudioEngine, id: u32) -> Option<(f32, f32)> {
+            let voices = unsafe { &*e.voices.get() };
+            voices
+                .iter()
+                .find(|v| v.active && v.id == id)
+                .map(|v| (v.reverb, v.delay_send))
+        }
+
+        #[test]
+        fn step_commands_leave_a_voice_feeding_its_sends() {
+            let e = fresh();
+            e.post(Event::NoteOn(sent(1)));
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Timbre,
+                value: Some(0.2),
+            });
+            e.post(Event::PitchMotion {
+                id: 1,
+                motion: PitchMotion::Vibrato {
+                    hz: 5.0,
+                    semitones: 0.5,
+                },
+            });
+            let _ = e.render_for_test(frames(30));
+            assert_eq!(send_levels(&e, 1), Some((0.8, 0.5)), "sound and pitch");
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Timbre,
+                value: None,
+            });
+            // A legato PSL note relabels the voice: it keeps its sends.
+            e.post(Event::GlideNote {
+                from: 1,
+                note: Instrument {
+                    glide_ms: 20.0,
+                    ..sent(2)
+                },
+            });
+            let _ = e.render_for_test(frames(30));
+            assert_eq!(send_levels(&e, 1), None, "relabelled");
+            assert_eq!(send_levels(&e, 2), Some((0.8, 0.5)), "after a legato note");
+        }
+
+        #[test]
+        fn a_killed_voice_falls_silent_but_leaves_its_reverb_ringing() {
+            let e = fresh();
+            e.post(Event::NoteOn(wet(1, 0.8)));
+            let _ = e.render_for_test(frames(50));
+            e.post(Event::Kill { id: 1 });
+            let _ = e.render_for_test(frames(10));
+            assert!(e.held_parts().is_empty(), "the voice is gone");
+            assert!(reverb_ringing(&e), "the room still rings");
+            let tail = e.render_for_test(frames(100));
+            assert!(rms_from(&tail, 0) > 1e-3, "a tail after the kill");
+        }
+
+        #[test]
+        fn step_command_events_with_the_sends_ringing_neither_allocate_nor_free() {
+            let e = fresh();
+            let mut buf = vec![0.0f32; 4096 * 2];
+            let before = alloc_counter::heap_calls();
+            e.post(Event::NoteOn(sent(1)));
+            e.post(Event::NoteOn(sent(2)));
+            for control in SoundControl::ALL {
+                e.post(Event::SetSound {
+                    id: 1,
+                    control,
+                    value: Some(0.7),
+                });
+            }
+            e.post(Event::PitchMotion {
+                id: 2,
+                motion: PitchMotion::Bend {
+                    semitones_per_second: 6.0,
+                },
+            });
+            unsafe { e.render(&mut buf, 4096) };
+            // Legato (1 still sounds), then a retrigger off a killed voice.
+            e.post(Event::GlideNote {
+                from: 1,
+                note: Instrument {
+                    glide_ms: 30.0,
+                    ..sent(3)
+                },
+            });
+            e.post(Event::Kill { id: 2 });
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::GlideNote {
+                from: 2,
+                note: Instrument {
+                    glide_ms: 30.0,
+                    ..sent(4)
+                },
+            });
+            e.post(Event::PitchMotion {
+                id: 3,
+                motion: PitchMotion::Reset,
+            });
+            for control in SoundControl::ALL {
+                e.post(Event::SetSound {
+                    id: 3,
+                    control,
+                    value: None,
+                });
+            }
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            for _ in 0..4 {
+                unsafe { e.render(&mut buf, 4096) };
+            }
+            assert_eq!(
+                alloc_counter::heap_calls(),
+                before,
+                "the mixer touched the heap"
+            );
         }
     }
 

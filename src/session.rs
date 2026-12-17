@@ -4012,10 +4012,107 @@ mod tests {
         crate::pattern_registry::stop_all();
     }
 
+    /// The presets example lists every factory preset by its file name, in
+    /// the library's order, plays each, and stops everything on one button.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_lists_and_plays_every_factory_preset() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let listed: Vec<String> = lua.load("return Presets").eval().unwrap();
+        let library: Vec<&str> = crate::tools::factory_presets::library()
+            .iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(listed, library);
+        let played: usize = lua
+            .load(
+                "_update()
+                 local played = 0
+                 for i = 1, #Presets do
+                   if Play(i) then played = played + 1 end
+                 end
+                 return played",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(played, library.len(), "every preset plays");
+        let (stopped, next_demo): (bool, usize) = lua
+            .load(
+                "PlayDemo(1)
+                 StopAll()
+                 return State.playing == nil, State.demo % (#Demos + 1) + 1",
+            )
+            .eval()
+            .unwrap();
+        assert!(stopped, "StopAll stops the demo");
+        assert_eq!(
+            next_demo, 1,
+            "after StopAll, the demo button starts from the first"
+        );
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+    }
+
+    /// The presets example plays a demo per genre: each compiles headless
+    /// and plays only factory presets.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_plays_a_demo_for_each_genre() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let demos: Vec<String> = lua
+            .load(
+                "local names = {} for i, d in ipairs(Demos) do names[i] = d.name end return names",
+            )
+            .eval()
+            .unwrap();
+        for genre in ["rock", "symphonic", "electro", "ambient"] {
+            assert!(demos.iter().any(|d| d == genre), "{genre}: {demos:?}");
+        }
+        // Each demo replaces the one before it, and the screen's demo line
+        // reads which one plays from `State`.
+        for (i, name) in demos.iter().enumerate() {
+            let (playing, replaced, shown): (bool, bool, bool) = lua
+                .load(format!(
+                    "local before = State.playing
+                     local handle = PlayDemo({0})
+                     return handle ~= nil, handle ~= before,
+                       State.demo == {0} and State.playing == handle",
+                    i + 1
+                ))
+                .eval()
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(playing, "{name} plays");
+            assert!(replaced, "{name} replaces the demo before it");
+            assert!(shown, "{name} is the demo shown as playing");
+        }
+        // Each demo's instruments are factory presets: the same tables
+        // `Presets` loads, never an instrument of its own.
+        let foreign: Vec<String> = lua
+            .load(
+                "local factory = {}
+                 for _, name in ipairs(Presets) do
+                   factory[require('instruments.' .. name)] = true
+                 end
+                 local foreign = {}
+                 for _, d in ipairs(Demos) do
+                   for track, inst in pairs(d.song.opts.instruments) do
+                     if not factory[inst] then foreign[#foreign + 1] = d.name .. '.' .. track end
+                   end
+                 end
+                 return foreign",
+            )
+            .eval()
+            .unwrap();
+        assert!(foreign.is_empty(), "not factory presets: {foreign:?}");
+        crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
-    /// thud and coin jingle one instrument of two parts each) and the
-    /// synth example's models all play.
+    /// thud and coin jingle one instrument of two parts each) play.
     #[test]
     fn the_synth_examples_play_instruments() {
         let _guard = crate::audio_engine::lock_engine_for_test();
@@ -4059,10 +4156,6 @@ mod tests {
              assert(COIN.parts[2].delay and COIN.parts[2].delay > 0)
              assert((COIN.parts[2].attack or 0) < 20)
              synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
-        );
-        play(
-            "examples/synth.lua",
-            "for _, m in ipairs(MODELS) do synth.sfx({ model = m }) end",
         );
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }

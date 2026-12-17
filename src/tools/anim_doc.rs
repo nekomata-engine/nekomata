@@ -388,8 +388,8 @@ impl super::editor_file::Kind for AnimationKind {
     fn save(&self, file: &AnimFile) -> String {
         save(file)
     }
-    fn new_file(&self) -> AnimFile {
-        new_file()
+    fn new_text(&self) -> String {
+        save(&new_file())
     }
     fn stem(&self) -> &str {
         "anim"

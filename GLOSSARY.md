@@ -293,10 +293,12 @@ details, no specs.
 - **Model init** — the starting settings a **model** gives a **part**
   when it is picked in the **instrument editor**: its three controls, its
   **aux output** mix, its **low-pass gate** and its **modulators**, chosen
-  so the model shows what it can do from the first note. The part's
-  placement, filter and level stay as they were. Only the editor applies
-  one: a file that leaves a part's fields out still plays the engine's
-  plain defaults. Every model has one.
+  so the model shows what it can do from the first note. It also clears
+  the part's words (the speech model's init sings vowels) and its flat
+  slide (a pitch modulator). The part's placement, filter and level stay
+  as they were. Only the editor applies one: a file that leaves a part's
+  fields out still plays the engine's plain defaults. Every model has
+  one.
   _Avoid_: init patch, default (what a file that leaves a field out
   plays).
 - **Harmonics choice** — what harmonics picks on a **model** that uses

@@ -159,6 +159,11 @@ See `justfile` for the full list of recipes.
   [Web Build Notes](#web-build-wasm32-unknown-emscripten-notes))
 - `just web-smoke` - load the web build in headless browsers and check that
   audio starts (see [Web smoke test](#web-smoke-test))
+- `just measure-instrument <file> [note]` - render an instrument file
+  headless and print its peak, RMS (and its distance from the VA model
+  init's), and the pitch it plays at `note` and from C2 to C6, measured as
+  the model init tests measure (`src/tools/measure.rs`). For tuning model
+  inits and factory presets by numbers before listening.
 
 ## Adding Lua API bindings
 

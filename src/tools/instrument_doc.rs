@@ -37,7 +37,7 @@
 //! can't disagree about an instrument.
 
 use super::encoder::geometry::{self, Curve, Scale, Snap};
-use super::patch_presets::Preset;
+use super::factory_presets::FactoryPreset;
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts};
 use crate::effect::Xorshift32;
@@ -728,13 +728,6 @@ impl InstrumentDoc {
         })
     }
 
-    /// An instrument of one part with the given model, shape and numeric
-    /// fields; the rest hold the engine's defaults, as in a file that
-    /// leaves them out.
-    pub(crate) fn from_fields(model: Model, shape: ModShape, fields: &[(Field, f32)]) -> Self {
-        InstrumentDoc::from_opts(read_opts(Some(model), Some(shape), fields))
-    }
-
     pub(crate) fn from_opts(opts: InstrumentOpts) -> Self {
         let resolved = opts.resolve(0, Bus::Sfx);
         let part = |i: usize| {
@@ -859,7 +852,7 @@ impl Choices {
 
 /// Whether a resolved part's level holds while the note does: every level
 /// envelope that can end it is ADSR.
-fn holds_while_gated(part: &Part) -> bool {
+pub(crate) fn holds_while_gated(part: &Part) -> bool {
     part.mods.iter().all(|m| match m.kind {
         ModKind::Envelope { shape, .. } => {
             m.dest != ModDest::Level || m.amount < 1.0 || shape == ModShape::Adsr
@@ -1792,7 +1785,10 @@ pub(crate) enum Command {
         snap: bool,
         tick: bool,
     },
-    /// Makes the selected part play a Plaits model.
+    /// Makes the selected part play a Plaits model, with the model's
+    /// model init ([`model_init`](super::model_init)): its controls, aux
+    /// mix, low-pass gate and modulators, and for `synth.SIX_OP` a shipped
+    /// DX7 voice. Placement, filter, amp and the other part stay.
     SetModel(Model),
     /// The DX7 voice the selected part plays when its model is
     /// `synth.SIX_OP`.
@@ -1811,8 +1807,8 @@ pub(crate) enum Command {
     SetPinned(bool),
     /// The shape of the selected part's flat envelope.
     SetShape(ModShape),
-    /// Replaces the whole patch with a preset's, locks or not.
-    Preset(Preset),
+    /// Replaces the whole instrument with a factory preset's, locks or not.
+    FactoryPreset(FactoryPreset),
     /// Sets every unlocked field, the model and the envelope shape, to a
     /// random value drawn from this seed.
     Randomize(u32),
@@ -1945,9 +1941,10 @@ impl Document {
 }
 
 /// Instrument files, as [`editor_file`](super::editor_file) handles them. A new
-/// file starts from `preset` and is named after it (`jump_1`).
+/// file is a copy of the factory preset `factory_preset`'s file, named
+/// after it (`fx_coin_1`).
 pub(crate) struct InstrumentKind {
-    pub preset: Preset,
+    pub factory_preset: FactoryPreset,
     /// The project root, whose `words/` folder the files' word links
     /// point into.
     pub project: Option<std::path::PathBuf>,
@@ -1971,11 +1968,11 @@ impl super::editor_file::Kind for InstrumentKind {
     fn save(&self, patch: &InstrumentDoc) -> String {
         save(patch)
     }
-    fn new_file(&self) -> InstrumentDoc {
-        self.preset.patch()
+    fn new_text(&self) -> String {
+        self.factory_preset.text.to_string()
     }
     fn stem(&self) -> &str {
-        self.preset.name()
+        self.factory_preset.name
     }
     fn open(&self, patch: InstrumentDoc) -> Document {
         Document::new(patch)
@@ -2119,7 +2116,7 @@ fn change(doc: &mut Document, edit: Command) {
             gesture.turning = Some((field, n));
             p.set_at(at, field, scale.value_at(n, snap));
         }
-        Command::SetModel(model) => p.part_mut(at.part).model = model,
+        Command::SetModel(model) => super::model_init::apply(p.part_mut(at.part), model),
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
         Command::AddWord(word) => {
             let words = p.part_mut(at.part).words.get_or_insert_with(Vec::new);
@@ -2208,7 +2205,15 @@ fn change(doc: &mut Document, edit: Command) {
             doc.at = At::default();
         }
         Command::Revert => *p = doc.opened.clone(),
-        Command::Preset(preset) => *p = preset.patch(),
+        Command::FactoryPreset(preset) => {
+            *p = load_in(preset.text, None).unwrap_or_else(|e| {
+                panic!(
+                    "factory preset {} reads, linking no word file, as the \
+                     library test checks: {e}",
+                    preset.name
+                )
+            });
+        }
         Command::Randomize(seed) => randomize(p, at, &doc.locks, seed),
         Command::Mutate(seed) => mutate(p, at, &doc.locks, seed),
         Command::Begin
@@ -2668,7 +2673,7 @@ return {
         };
         write_word(WORD_HEX, 1_000);
         let kind = InstrumentKind {
-            preset: Preset::ALL[0],
+            factory_preset: super::super::factory_presets::library()[0],
             project: Some(dir.path().to_path_buf()),
         };
         let mut files = EditorFiles::new(kind, Some(instruments));
@@ -3231,7 +3236,137 @@ return {
     #[test]
     fn set_model_saves_the_model_by_name() {
         let saved = edit(AHD_FILE, &[Command::SetModel(Model::Fm2)]);
-        assert_eq!(saved, AHD_FILE.replace("synth.VA", "synth.FM2"));
+        assert!(saved.contains("  model = synth.FM2,\n"), "{saved}");
+        assert_eq!(load(&saved).unwrap().first.model, Model::Fm2);
+    }
+
+    /// The fields of a part a model init sets.
+    fn init_fields(p: &PartDoc) -> impl PartialEq + std::fmt::Debug {
+        let gate = p.low_pass_gate.then_some((p.gate_decay, p.gate_color));
+        let dx7 = (p.model == Model::SixOp).then_some(p.dx7);
+        let level = p.plays_default_envelope();
+        (
+            (p.model, p.harmonics, p.timbre, p.morph, p.aux),
+            (gate, dx7, p.words.clone(), p.mods, level),
+        )
+    }
+
+    #[test]
+    fn picking_a_model_gives_the_part_its_model_init_whatever_it_had_before() {
+        for &model in Model::ALL {
+            // A flat envelope with a slide, and a gated, modulated part.
+            let flat = document(AHD_FILE, &[Command::SetModel(model)]);
+            let modulated = document(TWO_PART_FILE, &[Command::SetModel(model)]);
+            assert_eq!(
+                init_fields(&flat.patch().first),
+                init_fields(&modulated.patch().first),
+                "{model:?}"
+            );
+            assert!(!save(flat.patch()).contains("slide ="), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn a_model_that_shapes_its_own_decay_starts_with_no_level_envelope() {
+        for &model in Model::ALL {
+            let doc = document(TWO_PART_FILE, &[Command::SetModel(model)]);
+            let part = &doc.patch().first;
+            let resolved = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
+            let level_envelopes: Vec<ModShape> = resolved
+                .mods
+                .iter()
+                .filter(|m| m.dest == ModDest::Level)
+                .filter_map(|m| match m.kind {
+                    ModKind::Envelope { shape, .. } => Some(shape),
+                    ModKind::Lfo { .. } => None,
+                })
+                .collect();
+            if model.shapes_own_decay() {
+                assert!(part.plays_default_envelope(), "{model:?}: {:?}", part.mods);
+                assert!(resolved.gate_ms.is_some(), "{model:?} rings out by itself");
+            } else {
+                assert_eq!(level_envelopes, [ModShape::Adsr], "{model:?}");
+                assert!(
+                    doc.patch().sustains(),
+                    "{model:?} holds while its note does"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_six_op_model_init_plays_a_shipped_dx7_voice() {
+        let doc = document(TWO_PART_FILE, &[Command::SetModel(Model::SixOp)]);
+        let saved = save(doc.patch());
+        let mut shipped = dx7::SHIPPED
+            .iter()
+            .map(|(name, _)| format!("dx7 = \"{name}\""));
+        assert!(shipped.any(|f| saved.contains(&f)), "{saved}");
+    }
+
+    #[test]
+    fn the_speech_model_init_sings_vowels_that_move_over_the_note() {
+        let project = word_project();
+        // A part that spoke a word before.
+        let text = "return { model = synth.SPEECH, words = { require(\"words.hello\") } }";
+        let mut doc = Document::new(load_in(text, Some(project.path())).unwrap());
+        assert!(doc.patch().first.words.is_some());
+        doc = apply(doc, Command::SetModel(Model::Speech));
+        let part = &doc.patch().first;
+        assert_eq!(part.words, None, "no words: it sings its vowels");
+        // SAM, the middle of the three vowel synths harmonics crossfades.
+        assert!((1.0 / 3.0..=2.0 / 3.0).contains(&part.harmonics));
+        let mods = part.mods.expect("modulators");
+        assert!(
+            mods.iter()
+                .any(|m| m.dest == ModDest::Morph && m.amount != 0.0),
+            "something moves morph through the vowels: {mods:?}"
+        );
+    }
+
+    #[test]
+    fn picking_a_model_keeps_placement_filter_level_and_the_other_part() {
+        let before = load(TWO_PART_FILE).unwrap();
+        let kept = |p: &PartDoc| {
+            (
+                (p.transpose, p.detune, p.pin, p.delay),
+                (p.filter, p.cutoff, p.resonance, p.amp),
+            )
+        };
+        for &model in Model::ALL {
+            for part in [0, 1] {
+                let doc = document(
+                    TWO_PART_FILE,
+                    &[Command::SelectPart(part), Command::SetModel(model)],
+                );
+                let (was, now) = (before.part(part), doc.patch().part(part));
+                assert_eq!(kept(now), kept(was), "{model:?} on part {part}");
+                assert_eq!(now.model, model);
+                assert_eq!(
+                    doc.patch().part(1 - part),
+                    before.part(1 - part),
+                    "{model:?}: the other part"
+                );
+                assert_eq!(
+                    (doc.patch().freq, doc.patch().volume, doc.patch().slide_ms),
+                    (before.freq, before.volume, before.slide_ms)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_undo_restores_the_part_a_model_init_replaced() {
+        for &model in Model::ALL {
+            for part in [0, 1] {
+                let commands = [
+                    Command::SelectPart(part),
+                    Command::SetModel(model),
+                    Command::Undo,
+                ];
+                assert_eq!(edit(TWO_PART_FILE, &commands), TWO_PART_FILE, "{model:?}");
+            }
+        }
     }
 
     #[test]
@@ -3254,18 +3389,18 @@ return {
             turn(Field::Volume, 0.05, false, false),
             Command::End,
         ];
-        let mut commands = vec![Command::SetModel(Model::Fm2)];
+        let mut commands = vec![Command::Set(Field::Harmonics, 0.75)];
         commands.extend(drag);
         assert_eq!(
             edit(AHD_FILE, &commands),
             AHD_FILE
-                .replace("synth.VA", "synth.FM2")
+                .replace("harmonics = 0.5", "harmonics = 0.75")
                 .replace("volume = 0.8", "volume = 0.9")
         );
         commands.push(Command::Undo);
         assert_eq!(
             edit(AHD_FILE, &commands),
-            AHD_FILE.replace("synth.VA", "synth.FM2")
+            AHD_FILE.replace("harmonics = 0.5", "harmonics = 0.75")
         );
         commands.push(Command::Undo);
         assert_eq!(edit(AHD_FILE, &commands), AHD_FILE);
@@ -3434,12 +3569,20 @@ return {
         }
     }
 
+    /// The factory preset `name`.
+    fn factory(name: &str) -> FactoryPreset {
+        *super::super::factory_presets::library()
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("no factory preset {name}"))
+    }
+
     #[test]
     fn randomize_mutate_and_presets_undo_in_one_step() {
         for command in [
             Command::Randomize(5),
             Command::Mutate(5),
-            Command::Preset(Preset::Laser),
+            Command::FactoryPreset(factory("fx_laser")),
         ] {
             assert_eq!(edit(AHD_FILE, &[command, Command::Undo]), AHD_FILE);
         }
@@ -3451,10 +3594,10 @@ return {
             AHD_FILE,
             &[
                 Command::ToggleLock(Lock::Field(Field::Freq)),
-                Command::Preset(Preset::Jump),
+                Command::FactoryPreset(factory("fx_jump")),
             ],
         );
-        assert_eq!(*doc.patch(), Preset::Jump.patch());
+        assert_eq!(*doc.patch(), load(factory("fx_jump").text).unwrap());
     }
 
     #[test]

@@ -732,8 +732,8 @@ impl super::editor_file::Kind for PatternKind {
     fn save(&self, pattern: &Pattern) -> String {
         save(pattern)
     }
-    fn new_file(&self) -> Pattern {
-        new_pattern()
+    fn new_text(&self) -> String {
+        save(&new_pattern())
     }
     fn stem(&self) -> &str {
         "pattern"

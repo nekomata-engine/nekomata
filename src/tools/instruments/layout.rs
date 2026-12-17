@@ -109,8 +109,9 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
     Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
 }
 
-/// The preset picker and New, left of the encoders.
-pub(crate) fn preset_picker() -> Rectangle {
+/// The factory preset button, which opens the factory preset picker,
+/// left of the encoders above New.
+pub(crate) fn factory_preset_button() -> Rectangle {
     Rectangle::new(EDIT_X, KNOB_Y - SIDE_H - 4.0, SIDE_W, SIDE_H)
 }
 
@@ -215,7 +216,7 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("remove part", remove_part()),
         ("source", source_button()),
         ("dx7", dx7_button()),
-        ("preset", preset_picker()),
+        ("factory preset", factory_preset_button()),
         ("new", new_button()),
         ("randomize", randomize_button()),
         ("mutate", mutate_button()),

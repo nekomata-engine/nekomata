@@ -9,13 +9,16 @@ mod audition;
 mod color_palette;
 mod editor_file;
 mod encoder;
+pub(crate) mod factory_presets;
 mod instrument_banks;
 mod instrument_doc;
 mod instruments;
 mod jukebox;
 mod master_volume;
+#[cfg(test)]
+pub(crate) mod measure;
 pub(crate) mod migrate;
-mod patch_presets;
+mod model_init;
 mod patch_rename;
 mod pattern_doc;
 mod patterns;

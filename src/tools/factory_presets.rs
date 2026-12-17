@@ -124,15 +124,23 @@ mod tests {
     const TUNING_CENTS: f32 = 10.0;
     /// How far a preset's loudness may sit from its category's median, in dB.
     const LOUDNESS_DB: f32 = 3.0;
+    /// How many presets each model must appear in, counting either part,
+    /// so that every model has examples of it in use.
+    const MODEL_USES: usize = 2;
     /// Below this RMS a preset is silent, in dBFS.
     const SILENT_DB: f32 = -60.0;
     /// Categories whose presets don't follow the note: the kit pieces, and
     /// sound effects, whose pitch moves (a slide, a second part a fourth
-    /// up) or is noise.
+    /// up) or is noise. A preset there still has to sound, not clip and
+    /// sit at its category's loudness; only the tuning check skips it.
     const UNPITCHED: [&str; 2] = ["drums", "fx"];
     /// Models that play no single pitch: a chord, a swarm of detuned
     /// grains, noise, or the noisy kit pieces. A preset all of whose parts
-    /// play one of these has no note to be in tune with.
+    /// play one of these has no note to be in tune with: the pitch reader
+    /// hears a chord's common root an octave or more down, or nothing. One
+    /// pitched part puts the preset back under the tuning check (a swarm
+    /// over a VA part is checked), so the exemption covers only what can't
+    /// be read; the loudness and clipping checks still apply.
     const NO_SINGLE_PITCH: [Model; 6] = [
         Model::Chords,
         Model::Swarm,
@@ -150,8 +158,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("{}: the editor can't read it: {e}", preset.name))
     }
 
-    /// Whether the tuning check applies: not a drum or a sound effect, no
-    /// part pinned to a fixed pitch, and some part playing a single pitch.
+    /// Whether the tuning check applies: not a drum or a sound effect
+    /// ([`UNPITCHED`]), no part pinned to a fixed pitch, and some part
+    /// playing a single pitch ([`NO_SINGLE_PITCH`]).
     fn pitched(preset: &FactoryPreset, doc: &InstrumentDoc) -> bool {
         let parts = || std::iter::once(&doc.first).chain(doc.second.as_ref());
         let pinned = parts().any(|p| p.pin.is_some());
@@ -168,6 +177,8 @@ mod tests {
         /// For a pitched preset, the pitch read at each of
         /// [`TUNING_NOTES`]; empty for the rest.
         tuning: Vec<(&'static str, f32, Option<f32>)>,
+        /// The model each of its parts plays.
+        models: Vec<Model>,
     }
 
     /// Every preset, read and measured, one thread each.
@@ -186,10 +197,15 @@ mod tests {
                         } else {
                             Vec::new()
                         };
+                        let models = std::iter::once(&doc.first)
+                            .chain(doc.second.as_ref())
+                            .map(|p| p.model)
+                            .collect();
                         Heard {
                             preset,
                             at_c4: measure(&doc, TUNING_NOTES[2].1),
                             tuning,
+                            models,
                         }
                     })
                 })
@@ -222,6 +238,7 @@ mod tests {
             preset,
             at_c4: m,
             tuning,
+            ..
         } in &heard
         {
             let name = preset.name;
@@ -261,6 +278,21 @@ mod tests {
                     )),
                     None => failures.push(format!("{name}: no steady pitch at {note}")),
                 }
+            }
+        }
+        for &model in Model::ALL {
+            let users: Vec<&str> = heard
+                .iter()
+                .filter(|h| h.models.contains(&model))
+                .map(|h| h.preset.name)
+                .collect();
+            if users.len() < MODEL_USES {
+                failures.push(format!(
+                    "{}: in {} preset(s) ({}), wants at least {MODEL_USES}",
+                    model.lua_name(),
+                    users.len(),
+                    users.join(", ")
+                ));
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

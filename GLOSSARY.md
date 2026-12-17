@@ -181,6 +181,18 @@ details, no specs.
   **platform**: a per-**game id** folder on native targets, browser local
   storage on the web.
 
+## Network
+
+- **Network access** — a game's declaration, in its project settings,
+  that it talks to the network. A game without it can't open a
+  **connection**, and its Android **APK** asks for no internet permission.
+- **Connection** — an outgoing WebSocket link from a game to a server,
+  carrying text and binary messages both ways. A game only ever connects
+  out; it never accepts connections. A **reset** closes every
+  connection; **live reload** and every kind of pause leave them open.
+  _Avoid_: socket, websocket (WebSocket names the protocol, not the
+  thing a game holds).
+
 ## Export
 
 - **Bundle** — a single archive (`.neko`) of everything a **project**

@@ -3122,6 +3122,10 @@ selected bank. The banks a part has depend on what it plays:
 
 - **INST**: the instrument's freq, volume and step-slide time (right-click
   that knob to go back to the first part's `slide_ms`);
+- **SEND**: the instrument's [`reverb`](#reverb) and
+  [`delay_send`](#delay) levels, shared by both parts. At `0` the file
+  writes neither field, so a dry instrument's file doesn't change.
+  Randomize and Mutate leave them;
 - **OSC**: the model's harmonics, timbre and morph;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
 - **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
@@ -3149,7 +3153,9 @@ destination, LFO shape and rate (**HZ** or a beat division).
   gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
   (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
 - **Space** plays the instrument, every part, through the same reader as the
-  game (an ADSR instrument sustains while Space is held).
+  game (an ADSR instrument sustains while Space is held). It plays through
+  the reverb and the delay at the instrument's SEND levels, so their tails
+  ring on after the note.
 - The piano plays the instrument at any note without changing its `freq`: **Z**–**M**
   are one octave and **Q**–**U** the next, with the sharps on the row above
   (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).

@@ -23,8 +23,9 @@
 //! writes fewer, `Backspace` takes one back, `Esc` cancels), `Enter` inserts and `Delete`
 //! deletes a step, `/` toggles the step slide (the selection's notes and
 //! ties, or the cursor's; the Step panel's slide toggle too, in play mode
-//! as well), Ctrl+arrows transpose (the selection, or the cursor
-//! note) and Ctrl+E sets the track's end (each selected track's) at the
+//! as well), Ctrl+arrows change what the cursor part holds (the
+//! selection's, or the cursor's: the note part transposes, the volume part
+//! moves the step volume) and Ctrl+E sets the track's end (each selected track's) at the
 //! cursor row (rows past a track's end are shown dim and take the cursor;
 //! steps a shorter end cut off come back when the track grows again, until
 //! another pattern opens), and every change is saved to the file at once. A file
@@ -118,9 +119,10 @@ enum Key {
     Insert,
     /// `Delete`: deletes the cursor step.
     Delete,
-    /// `Ctrl+arrows`: transposes the selected notes, or the cursor note,
-    /// by this many semitones.
-    Transpose(i32),
+    /// `Ctrl+arrows`: changes what the cursor part holds, in the selection
+    /// or at the cursor, by `fine` small steps (`Ctrl+Right` is +1) and
+    /// `coarse` large ones (`Ctrl+Up` is +1); see [`State::nudge`].
+    Nudge { fine: i32, coarse: i32 },
     /// `Ctrl+E`: the cursor row becomes the last step of each selected
     /// track, or the cursor's track.
     SetEnd,
@@ -440,6 +442,7 @@ impl State {
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Slide => return self.toggle_slide(),
+            Key::Nudge { fine, coarse } => return self.nudge(fine, coarse),
             Key::Rest if self.selection().is_some() => {
                 let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
                 return self.run(Command::Fill {
@@ -450,7 +453,7 @@ impl State {
             Key::Piano(midi) => Step::note(midi, self.step_volume),
             Key::Rest => Step::Rest,
             Key::Tie => Step::TIE,
-            Key::Insert | Key::Delete | Key::Transpose(_) | Key::SetEnd => {
+            Key::Insert | Key::Delete | Key::SetEnd => {
                 return self.press_in_place(key);
             }
         };
@@ -513,46 +516,78 @@ impl State {
         self.typing.as_ref().map(|t| format!("{t:_<3}"))
     }
 
-    /// An editing key that leaves the cursor where it is. Transpose and
-    /// set-end act over the selection when there is one, as one gesture
-    /// (one undo).
+    /// `Ctrl+arrows` (edit mode): changes what the cursor part holds by
+    /// `fine` small and `coarse` large steps, over the selection when there
+    /// is one, as one undo. The note part transposes by a semitone and an
+    /// octave, the volume part moves the step volume by 1 and 10. The
+    /// cursor stays where it is.
+    fn nudge(&mut self, fine: i32, coarse: i32) {
+        match self.part {
+            CursorPart::Note => self.transpose(fine + coarse * 12),
+            CursorPart::Volume => self.nudge_volume(fine + coarse * 10),
+        }
+    }
+
+    /// Transposes the selected notes, or the cursor note, by `semitones`,
+    /// as one undo.
+    fn transpose(&mut self, semitones: i32) {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        self.run(Command::Begin);
+        for track in selection.first_track..=selection.last_track {
+            for row in selection.first_row..=selection.last_row {
+                self.run(Command::Transpose {
+                    track,
+                    row,
+                    semitones,
+                });
+            }
+        }
+        self.run(Command::End);
+    }
+
+    /// Moves the step volume of the selected notes (and ties), or the
+    /// cursor's, by `hundredths` (the volume column's units), each kept in
+    /// 0..=100, as one undo. A rest takes none.
+    fn nudge_volume(&mut self, hundredths: i32) {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        if pattern_doc::volume_cells(pattern, selection).is_empty() {
+            self.toast = Some(if self.selection().is_some() {
+                "no notes in the selection".into()
+            } else if self.cursor.1 >= self.track_len(self.cursor.0) {
+                "past the track end: Ctrl+E sets the end".into()
+            } else {
+                "a rest has no volume: write a note".into()
+            });
+            return;
+        }
+        let change = hundredths as f32 / 100.0;
+        self.change_volumes(selection, |volume| volume + change);
+    }
+
+    /// An editing key that leaves the cursor where it is. Set-end acts on
+    /// each selected track when there is a selection, as one gesture (one
+    /// undo).
     fn press_in_place(&mut self, key: Key) {
         let (track, row) = self.cursor;
-        if let Some(selection) = self.selection() {
-            let commands: Vec<Command> = match key {
-                Key::Transpose(semitones) => (selection.first_track..=selection.last_track)
-                    .flat_map(|track| {
-                        (selection.first_row..=selection.last_row).map(move |row| {
-                            Command::Transpose {
-                                track,
-                                row,
-                                semitones,
-                            }
-                        })
-                    })
-                    .collect(),
-                Key::SetEnd => (selection.first_track..=selection.last_track)
-                    .flat_map(|track| self.set_end_commands(track, row))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            if !commands.is_empty() {
-                self.run(Command::Begin);
-                for command in commands {
-                    self.run(command);
-                }
-                self.run(Command::End);
-                return;
+        if let Some(selection) = self.selection()
+            && key == Key::SetEnd
+        {
+            let commands: Vec<Command> = (selection.first_track..=selection.last_track)
+                .flat_map(|track| self.set_end_commands(track, row))
+                .collect();
+            self.run(Command::Begin);
+            for command in commands {
+                self.run(command);
             }
+            self.run(Command::End);
+            return;
         }
         let command = match key {
             Key::Insert => Command::Insert { track, row },
             Key::Delete => Command::Delete { track, row },
-            Key::Transpose(semitones) => Command::Transpose {
-                track,
-                row,
-                semitones,
-            },
             Key::SetEnd => {
                 let commands = self.set_end_commands(track, row);
                 self.run(Command::Begin);
@@ -1772,10 +1807,10 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let across = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
     let rows = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
     if ctrl {
-        // Ctrl+Left/Right transpose by a semitone, Ctrl+Up/Down by an octave.
-        let semitones = across as i32 - rows as i32 * 12;
-        if semitones != 0 {
-            state.press(Key::Transpose(semitones));
+        // Left/Right are the small step, Up/Down the large one (Up adds).
+        let (fine, coarse) = (across as i32, -(rows as i32));
+        if (fine, coarse) != (0, 0) {
+            state.press(Key::Nudge { fine, coarse });
         }
     } else if (across, rows) != (0, 0) {
         state.step_cursor(across, rows, shift);
@@ -2179,7 +2214,7 @@ fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, state: &State, tracks: 
 
 /// The hint line under the grid, by mode: the keys used most. The rest
 /// are in the Step panel's [`KEY_REFERENCE`].
-const HINT_EDIT: &str = "esc: play  bksp: rest  `: tie  /: slide  enter: ins  del: del  ctrl+arrows: transpose  ctrl+z: undo";
+const HINT_EDIT: &str = "esc: play  bksp: rest  `: tie  /: slide  enter: ins  del: del  ctrl+arrows: change  ctrl+z: undo";
 const HINT_PLAY: &str =
     "esc: edit  shift+arrows: select  space: play  shift+space: from cursor  ctrl+z: undo";
 const HINT_SILENT: &str =
@@ -3067,12 +3102,127 @@ mod tests {
     fn ctrl_arrows_transpose_the_cursor_note() {
         let (_dir, mut state) = opened("transpose", PATTERN);
         state.press(Key::ToggleEdit);
-        state.press(Key::Transpose(1));
-        state.press(Key::Transpose(12));
+        state.press(Key::Nudge { fine: 1, coarse: 0 });
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
         assert_eq!(steps(&state, 0)[0], note(73));
         assert_eq!(state.cursor, (0, 0));
         state.press(Key::Undo);
         assert_eq!(steps(&state, 0)[0], note(61));
+        state.press(Key::Nudge {
+            fine: -1,
+            coarse: -1,
+        });
+        assert_eq!(steps(&state, 0)[0], note(48), "down a semitone, an octave");
+    }
+
+    #[test]
+    fn on_the_volume_part_ctrl_arrows_change_the_step_volume_by_1_or_10() {
+        let (dir, mut state) = opened("nudge-volume", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        assert_eq!(state.part, CursorPart::Volume);
+        let volume = |state: &State| match steps(state, 0)[0] {
+            Step::Note { midi, volume, .. } => (midi, volume),
+            step => panic!("{step:?}"),
+        };
+        // A bare note plays at 100.
+        state.press(Key::Nudge {
+            fine: -1,
+            coarse: 0,
+        });
+        assert_eq!(volume(&state), (60, Some(0.99)), "never transposes");
+        state.press(Key::Nudge {
+            fine: 0,
+            coarse: -1,
+        });
+        assert_eq!(volume(&state), (60, Some(0.89)));
+        state.press(Key::Nudge { fine: 1, coarse: 0 });
+        assert_eq!(volume(&state), (60, Some(0.9)));
+        assert_eq!(state.cursor, (0, 0), "the cursor stays");
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", volume = 0.9 }"#));
+        state.press(Key::Undo);
+        assert_eq!(volume(&state), (60, Some(0.89)), "one undo takes one nudge");
+    }
+
+    #[test]
+    fn ctrl_arrows_keep_the_step_volume_in_its_range() {
+        let (_dir, mut state) = opened("nudge-volume-range", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        assert_eq!(steps(&state, 0)[0], note(60), "100 is the top");
+        for _ in 0..11 {
+            state.press(Key::Nudge {
+                fine: 0,
+                coarse: -1,
+            });
+        }
+        assert!(matches!(
+            steps(&state, 0)[0],
+            Step::Note {
+                midi: 60,
+                volume: Some(0.0),
+                ..
+            }
+        ));
+        state.press(Key::Undo);
+        assert!(
+            matches!(
+                steps(&state, 0)[0],
+                Step::Note { midi: 60, volume: Some(v), .. } if v == 0.1
+            ),
+            "a nudge past 0 changed nothing, so undo takes back the last real one"
+        );
+    }
+
+    #[test]
+    fn on_the_volume_part_ctrl_arrows_change_every_selected_volume_as_one_undo() {
+        let (_dir, mut state) = opened("nudge-volume-selection", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.step_cursor(1, 0, false);
+        state.step_cursor(0, 2, true);
+        state.press(Key::Nudge {
+            fine: 0,
+            coarse: -1,
+        });
+        let v = |volume| Step::Note {
+            midi: 0,
+            volume,
+            slide: None,
+        };
+        let volumes: Vec<_> = steps(&state, 0)
+            .into_iter()
+            .map(|step| match step {
+                Step::Note { volume, .. } => v(volume),
+                other => other,
+            })
+            .collect();
+        assert_eq!(volumes, [v(Some(0.9)), Step::Rest, v(Some(0.9)), Step::TIE]);
+        state.press(Key::Undo);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), Step::Rest, note(64), Step::TIE]
+        );
+    }
+
+    #[test]
+    fn a_rest_takes_no_ctrl_arrow_volume_change() {
+        let (_dir, mut state) = opened("nudge-volume-rest", PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor((0, 1), false);
+        state.step_cursor(1, 0, false);
+        state.press(Key::Nudge { fine: 1, coarse: 0 });
+        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("a rest has no volume: write a note")
+        );
+        state.press(Key::Undo);
+        assert_eq!(
+            steps(&state, 0),
+            [note(60), Step::Rest, note(64), Step::TIE],
+            "nothing to undo"
+        );
     }
 
     #[test]
@@ -3518,7 +3668,7 @@ mod tests {
         let (dir, mut state) = opened("transpose-selection", PATTERN);
         state.press(Key::ToggleEdit);
         state.move_cursor((1, 3), true);
-        state.press(Key::Transpose(2));
+        state.press(Key::Nudge { fine: 2, coarse: 0 });
         let n = |midi| Step::Note {
             midi,
             volume: None,

@@ -8,12 +8,12 @@
 --
 --   UP / DOWN    : pick a preset
 --   BTN1 (J / A) : play it at its own pitch
---   BTN2 (K / B) : play it at middle C
+--   BTN2 (K / B) : stop every sound and the demo
 --   BTN3 (L / Y) : play the next genre demo (patterns/), then stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
--- name. A new preset file goes here too. Global, like `Demos`, `Play` and
--- `PlayDemo` below, so the engine's tests can check the list against the
+-- name. A new preset file goes here too. Global, like `Demos`, `Play`,
+-- `PlayDemo` and `StopAll` below, so the engine's tests can check the list against the
 -- factory presets and play each one.
 Presets = {
   "drums_analog_hat",
@@ -104,7 +104,6 @@ Presets = {
   "voice_talk",
 }
 
-local MIDDLE_C = 261.63
 local ROW_H = 10
 local TOP = 20
 
@@ -113,16 +112,9 @@ for i, name in ipairs(Presets) do
   instruments[i] = require("instruments." .. name)
 end
 
--- Plays preset `i`, at `freq` if given, and returns its voice.
-function Play(i, freq)
-  local instrument = instruments[i]
-  if freq then
-    local at = {}
-    for k, v in pairs(instrument) do at[k] = v end
-    at.freq = freq
-    instrument = at
-  end
-  return synth.sfx(instrument)
+-- Plays preset `i` at its own pitch and returns its voice.
+function Play(i)
+  return synth.sfx(instruments[i])
 end
 
 -- One short demo per genre in patterns/, made only of factory presets.
@@ -148,6 +140,14 @@ function PlayDemo(i)
   return State.playing
 end
 
+-- Stops every sound: held presets, ringing ones and the demo. The demo
+-- button then starts again from the first demo.
+function StopAll()
+  stop_demo()
+  synth.stop_all()
+  State.demo = #Demos + 1
+end
+
 -- How many preset rows fit on the screen.
 local function visible_rows()
   return math.floor((neko.GAME_H - TOP - 16) / ROW_H)
@@ -171,7 +171,7 @@ function _update()
   if input.pressed(input.DOWN) then State.at = State.at % n + 1 end
   if input.pressed(input.UP) then State.at = (State.at - 2) % n + 1 end
   if input.pressed(input.BTN1) then Play(State.at) end
-  if input.pressed(input.BTN2) then Play(State.at, MIDDLE_C) end
+  if input.pressed(input.BTN2) then StopAll() end
   if input.pressed(input.BTN3) then
     -- The next demo, or silence after the last.
     State.demo = State.demo % (#Demos + 1) + 1
@@ -203,5 +203,5 @@ function _draw()
     end
     gfx.text(name .. ".lua", 8, y, color)
   end
-  gfx.text("UP/DOWN pick  BTN1 play  BTN2 at C4  BTN3 demo", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
+  gfx.text("UP/DOWN pick  BTN1 play  BTN2 stop  BTN3 demo", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

@@ -4013,7 +4013,7 @@ mod tests {
     }
 
     /// The presets example lists every factory preset by its file name, in
-    /// the library's order, and plays each.
+    /// the library's order, plays each, and stops everything on one button.
     #[cfg(desktop)]
     #[test]
     fn the_presets_example_lists_and_plays_every_factory_preset() {
@@ -4027,18 +4027,30 @@ mod tests {
             .collect();
         assert_eq!(listed, library);
         let played: usize = lua
-            .load(format!(
+            .load(
                 "_update()
                  local played = 0
                  for i = 1, #Presets do
-                   if Play(i) and Play(i, {}) then played = played + 1 end
+                   if Play(i) then played = played + 1 end
                  end
                  return played",
-                crate::tools::measure::C4_HZ
-            ))
+            )
             .eval()
             .unwrap();
         assert_eq!(played, library.len(), "every preset plays");
+        let (stopped, next_demo): (bool, usize) = lua
+            .load(
+                "PlayDemo(1)
+                 StopAll()
+                 return State.playing == nil, State.demo % (#Demos + 1) + 1",
+            )
+            .eval()
+            .unwrap();
+        assert!(stopped, "StopAll stops the demo");
+        assert_eq!(
+            next_demo, 1,
+            "after StopAll, the demo button starts from the first"
+        );
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 

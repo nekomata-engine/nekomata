@@ -579,7 +579,7 @@ fn token(step: Step) -> String {
 /// A step as a token-array entry: a step with a step volume or a step
 /// command is a table (`note`, then `volume`, then `cmd`). A note at 1 is
 /// bare.
-fn token_entry(step: Step) -> String {
+pub(crate) fn token_entry(step: Step) -> String {
     let volume = match step {
         Step::Note { volume, .. } => volume.and_then(note_volume),
         Step::Tie { volume, .. } => volume,
@@ -605,7 +605,7 @@ const TOKENS_PER_LINE: usize = 4;
 
 /// A track name as a table key: bare when it's a Lua name, else
 /// `["..."]`.
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     if restricted_loader::is_lua_name(name) {
         name.to_string()
     } else {
@@ -614,7 +614,7 @@ fn key(name: &str) -> String {
 }
 
 /// `text` as a double-quoted Lua string literal.
-fn lua_string(text: &str) -> String {
+pub(crate) fn lua_string(text: &str) -> String {
     let mut out = String::from("\"");
     for b in text.bytes() {
         match b {

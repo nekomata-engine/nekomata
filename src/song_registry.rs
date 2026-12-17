@@ -257,6 +257,14 @@ pub fn position(id: u64, track: usize) -> Option<TrackPosition> {
     SONG_REGISTRY.lock().unwrap().position(id, track)
 }
 
+/// The song a handle plays, as compiled: lets tests check what
+/// `song.compile` built.
+#[cfg(test)]
+pub(crate) fn compiled(id: u64) -> Option<Song> {
+    let registry = SONG_REGISTRY.lock().unwrap();
+    registry.entries.get(&id).map(|e| e.song.clone())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

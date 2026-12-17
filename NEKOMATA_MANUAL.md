@@ -178,9 +178,11 @@ Run with:
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
-  and turns its patterns' step slides into `PSL` glides. See
-  [Migrating from patches](#migrating-from-patches) and
-  [Migrating from the step slide](#migrating-from-the-step-slide).
+  turns its patterns' step slides into `PSL` glides, and writes a song file
+  for each pattern file. See
+  [Migrating from patches](#migrating-from-patches),
+  [Migrating from the step slide](#migrating-from-the-step-slide) and
+  [Migrating from patterns](#migrating-from-patterns).
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -1592,6 +1594,50 @@ cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
 onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
 note still sounds and retriggers once it has ended, so a sliding note after a
 note that still sounds now glides without a new attack.
+
+#### Migrating from patterns
+
+Songs replace patterns (ADR 0028). `nekomata migrate` writes a song file
+`songs/<name>.lua` for each pattern file `patterns/<name>.lua`, which plays
+it as the pattern did, sample for sample:
+
+- the song has one row, and the pattern's `bpm` and `loop`;
+- each track becomes a phrase of the same name, at the pattern's
+  `steps_per_beat`, starting on the track's instrument, in a chain of the
+  same name holding just that phrase; the row's cells keep the pattern's
+  track order, so the rightmost track's `TPO` still wins a tie;
+- each instrument file the pattern links is linked once, under its file's
+  name.
+
+A looping pattern starts every track over each time its longest track does,
+where a phrase wraps on its own length; and a `HOP` holds in a pattern only
+until it starts over, in a phrase for good. So in a looping pattern a track
+whose length doesn't fit its longest track's a whole number of times, or
+that `HOP`s, becomes a phrase that writes out the steps it played, without
+its `HOP`s. A `HOP` on the last step of a pass that never leads back to the
+first pass has no phrase: that pattern file is left without a song, with
+the reason.
+
+The pattern files stay where they are, since your game still loads them,
+and a song file that already exists is left as it is, so running it again
+changes nothing. Migrate can't rewrite game code: it lists the `.lua` files
+(and lines) that still call `pattern.*`. Play the song instead:
+
+```lua
+-- Before
+local verse = require("patterns.verse")
+Tune = pattern.compile(verse.tracks, verse.opts)
+pattern.play(Tune)
+local step = pattern.step(Tune)
+
+-- After
+Tune = song.compile(require("songs.verse"))
+song.play(Tune)
+local _, _, step = song.position(Tune, 0) -- the first track's step
+```
+
+`pattern.stop` and `pattern.stop_all` become `song.stop` and
+`song.stop_all`. Once nothing calls `pattern.*`, delete `patterns/`.
 
 #### Modulators
 
@@ -3606,7 +3652,9 @@ pattern.play(pattern.compile(Theme.tracks, Theme.opts))
 
 `examples/band` is a small game built this way: two pattern files (a verse
 and a chorus) linking six instrument files, one of them also played as a sound
-effect. Open it with `nekomata tools examples/band` to try both tabs.
+effect. Open it with `nekomata tools examples/band` to try both tabs. The game
+itself plays the songs `nekomata migrate` wrote from them, in `songs/` (see
+[Migrating from patterns](#migrating-from-patterns)).
 
 Each track's instrument is always an instrument file: the editor never edits
 an instrument itself, so to change how a track sounds, open its instrument in

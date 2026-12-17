@@ -264,8 +264,9 @@ pub struct PatternClock {
     next_tick: u64,
     /// The first tick of the step the tempo last changed on (or the clock
     /// last sought or restarted to), and the sample it started on:
-    /// fractional after a restart, so a run of restarts at one tempo
-    /// rounds no error into the next.
+    /// fractional after a restart or a tempo change, so neither rounds an
+    /// error into the steps after it, and a pattern's `TPO` times its
+    /// steps as a song's does (ADR 0028).
     base_tick: u64,
     base_sample: f64,
 }
@@ -294,7 +295,7 @@ impl PatternClock {
         // Before the first step after a seek has started, from that step.
         let step_tick = (self.next_tick.saturating_sub(1) / TICKS_PER_STEP * TICKS_PER_STEP)
             .max(self.base_tick);
-        self.base_sample = self.tick_start(step_tick) as f64;
+        self.base_sample = self.exact_start(step_tick);
         self.base_tick = step_tick;
         self.bpm = bpm;
         self.step_samples = step_samples(bpm, self.steps_per_beat);

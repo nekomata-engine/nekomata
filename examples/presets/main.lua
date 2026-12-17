@@ -10,7 +10,7 @@
 --   BTN1 (J / A) : play it at its own pitch
 --   BTN2 (K / B) : stop every sound and the demo
 --   BTN3 (L / Y) : stop what plays, then play the next genre demo
---                  (patterns/); after the last, stop
+--                  (songs/); after the last, stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too. Global, like `Demos`, `Play`,
@@ -117,25 +117,28 @@ function Play(i)
   return synth.sfx(instruments[i])
 end
 
--- One short demo per genre in patterns/, made only of factory presets.
+-- One short demo per genre in songs/, made only of factory presets.
 Demos = {
-  { name = "rock", song = require("patterns.rock") },
-  { name = "symphonic", song = require("patterns.symphonic") },
-  { name = "electro", song = require("patterns.electro") },
-  { name = "ambient", song = require("patterns.ambient") },
+  { name = "rock", song = require("songs.rock") },
+  { name = "symphonic", song = require("songs.symphonic") },
+  { name = "electro", song = require("songs.electro") },
+  { name = "ambient", song = require("songs.ambient") },
 }
 
--- Each demo's length in steps: its longest track, for the progress bar.
+-- Each demo's length in steps, for the progress bar: its longest phrase,
+-- and the track (from 0) that plays it. Each song is one row of
+-- one-phrase chains.
 for _, demo in ipairs(Demos) do
-  demo.steps = 1
-  for _, track in pairs(demo.song.tracks) do
-    demo.steps = math.max(demo.steps, #track)
+  demo.steps, demo.track = 1, 0
+  for t, chain in ipairs(demo.song.rows[1]) do
+    local phrase = demo.song.phrases[demo.song.chains[chain][1]]
+    if #phrase.steps > demo.steps then demo.steps, demo.track = #phrase.steps, t - 1 end
   end
 end
 
 -- Stops the demo playing, if one is.
 local function stop_demo()
-  if State.playing then pattern.stop(State.playing) end
+  if State.playing then song.stop(State.playing) end
   State.playing = nil
 end
 
@@ -146,9 +149,8 @@ function PlayDemo(i)
   stop_demo()
   synth.stop_all()
   State.demo = i
-  local song = Demos[i].song
-  State.playing = pattern.compile(song.tracks, song.opts)
-  pattern.play(State.playing)
+  State.playing = song.compile(Demos[i].song)
+  song.play(State.playing)
   return State.playing
 end
 
@@ -174,7 +176,7 @@ end
 
 function _init()
   -- at: the picked preset; scroll: the rows above the screen; demo: the
-  -- demo last started (past the last: none); playing: its pattern handle.
+  -- demo last started (past the last: none); playing: its song handle.
   State = { at = 1, scroll = 0, demo = #Demos + 1, playing = nil }
 end
 
@@ -211,7 +213,8 @@ local function draw_demo(y)
   gfx.rect_fill(4, y - 2, neko.GAME_W - 8, ROW_H + 1, gfx.COLOR_DARK_GREEN)
   gfx.text(label, 8, y, gfx.COLOR_WHITE)
   -- The bar fills as the demo plays, and the head blinks on each beat.
-  local step = pattern.step(State.playing) % demo.steps
+  local _, _, step = song.position(State.playing, demo.track)
+  step = step or 0
   local x0, x1 = math.floor(neko.GAME_W / 2), neko.GAME_W - 10
   local head = x0 + math.floor((x1 - x0) * (step + 1) / demo.steps)
   gfx.rect(x0, y, x1 - x0, 6, gfx.COLOR_LIGHT_GRAY)

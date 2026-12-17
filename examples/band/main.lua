@@ -1,18 +1,19 @@
--- Band example: a song kept in pattern files that link instrument files,
--- the files the tools window's Instruments and Patterns tabs make and edit.
+-- Band example: two songs kept in song files that link instrument files.
 --
 --   instruments/  one sound per file: bass, lead, pad, kick, hat, coin
---   patterns/     verse and chorus, each linking its tracks' instruments
+--   songs/        verse and chorus, each one row of a phrase per track,
+--                 linking the tracks' instruments
+--   patterns/     the pattern files `nekomata migrate` wrote the songs from
 --
--- Open them with `nekomata tools examples/band` and edit while this game
--- runs: a saved pattern or instrument plays here at the next live reload.
+-- Open the instruments with `nekomata tools examples/band` and edit while
+-- this game runs: a saved instrument plays here at the next live reload.
 --
 --   BTN1 (J / A) : switch between the verse and the chorus
 --   BTN2 (K / B) : play the coin instrument as a sound effect
 
 local PARTS = {
-  { name = "verse", song = require("patterns.verse") },
-  { name = "chorus", song = require("patterns.chorus") },
+  { name = "verse", song = require("songs.verse") },
+  { name = "chorus", song = require("songs.chorus") },
 }
 local Coin = require("instruments.coin")
 
@@ -26,22 +27,21 @@ local TRACK_COLORS = {
   hat = gfx.COLOR_GREEN,
 }
 
--- Live reload stops every pattern, which leaves the old handle dead; this
+-- Live reload stops every song, which leaves the old handle dead; this
 -- flag asks `_update` to start the part again. The handle lives outside
 -- `State` because it only lasts until the next reload.
 SongStale = true
 
 local function start_song()
-  if Song then pattern.stop(Song) end
-  local song = PARTS[State.part].song
-  Song = pattern.compile(song.tracks, song.opts)
-  pattern.play(Song)
+  if Song then song.stop(Song) end
+  Song = song.compile(PARTS[State.part].song)
+  song.play(Song)
   SongStale = false
 end
 
 function _config()
   return {
-    name = "Band -- instrument and pattern files",
+    name = "Band -- instrument and song files",
     touch_buttons = { input.BTN1, input.BTN2 },
   }
 end
@@ -73,11 +73,16 @@ function _draw()
   local part = PARTS[State.part]
   gfx.text(part.name, 8, 8, gfx.COLOR_WHITE)
 
-  local current = Song and pattern.step(Song) or 0
+  -- Each track is a cell of the song's one row, playing a phrase of its
+  -- own name; its playhead is that cell's position.
+  local cells = {}
+  for t, chain in ipairs(part.song.rows[1]) do cells[chain] = t - 1 end
   local x0, y = 40, 28
   for _, name in ipairs(TRACK_ORDER) do
-    local steps = part.song.tracks[name]
-    if steps then
+    local phrase = part.song.phrases[name]
+    if phrase then
+      local steps = phrase.steps
+      local current = Song and select(3, song.position(Song, cells[name])) or 0
       gfx.text(name, 8, y, gfx.COLOR_LIGHT_GRAY)
       local w = math.floor((neko.GAME_W - x0 - 8) / #steps)
       for i, step in ipairs(steps) do

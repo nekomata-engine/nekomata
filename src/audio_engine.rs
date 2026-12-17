@@ -688,6 +688,30 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
+/// One of a part's continuous sound controls a pattern can move on a
+/// playing voice (ADR 0024): the model's three, then the tone's three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundControl {
+    Harmonics,
+    Timbre,
+    Morph,
+    Cutoff,
+    Resonance,
+    Aux,
+}
+
+impl SoundControl {
+    /// Every control, in [`PartVoice::sound`]'s order.
+    pub const ALL: [Self; 6] = [
+        Self::Harmonics,
+        Self::Timbre,
+        Self::Morph,
+        Self::Cutoff,
+        Self::Resonance,
+        Self::Aux,
+    ];
+}
+
 /// An event from the game thread to the audio thread.
 // A note-on is the big one (its modulator slots); boxing it would allocate
 // per note, and the ring must stay allocation-free, so every slot is sized
@@ -736,6 +760,17 @@ pub enum Event {
         id: u32,
         freq_hz: f32,
         glide_ms: f32,
+    },
+    /// Set the base of one sound control on every part of this voice to
+    /// `value` (`0.0..=1.0`), or with `None` back to the part's own value
+    /// from its note-on (ADR 0024). It ramps over [`VOLUME_RAMP_MS`] on a
+    /// voice that has sounded, and lands at once on one that hasn't; the
+    /// modulators keep adding on top. A non-finite value is ignored. A
+    /// no-op if no live voice matches.
+    SetSound {
+        id: u32,
+        control: SoundControl,
+        value: Option<f32>,
     },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
@@ -792,6 +827,8 @@ struct Voice {
     gate: bool,
     /// Killed: fading out over the volume ramp, then done.
     killed: bool,
+    /// Not rendered a sample yet: a sound change lands without a ramp.
+    fresh: bool,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
     seq: u64,
     /// The instrument's parts; slots it doesn't use stay inactive.
@@ -840,6 +877,64 @@ struct PartVoice {
     /// Samples left before the part's own gate closes ([`Part::gate_ms`]);
     /// `None` follows the note.
     gate_left: Option<u32>,
+    /// The base of each sound control, in [`SoundControl::ALL`]'s order,
+    /// which a pattern can move after note-on (ADR 0024).
+    sound: [SoundRamp; 6],
+}
+
+/// The base of one of a part's sound controls: its note-on value, or
+/// where a pattern's sound command moved it, ramping there.
+#[derive(Debug, Clone, Copy)]
+struct SoundRamp {
+    /// The value the note-on gave it.
+    home: f32,
+    /// The base now.
+    value: f32,
+    /// Where the ramp is heading.
+    target: f32,
+    /// How much the ramp moves `value` each sample.
+    step: f32,
+    /// Samples left in the ramp; `0` = not ramping.
+    left: u32,
+}
+
+impl SoundRamp {
+    const fn at(home: f32) -> Self {
+        Self {
+            home,
+            value: home,
+            target: home,
+            step: 0.0,
+            left: 0,
+        }
+    }
+
+    /// Heads for `target` (`None`: home) over `samples`; `0` lands now.
+    fn set(&mut self, target: Option<f32>, samples: u32) {
+        self.target = target.map_or(self.home, |v| v.clamp(0.0, 1.0));
+        self.left = samples;
+        if samples == 0 {
+            self.value = self.target;
+        } else {
+            self.step = (self.target - self.value) / samples as f32;
+        }
+    }
+
+    /// How far the base sits from its note-on value.
+    fn moved_by(&self) -> f32 {
+        self.value - self.home
+    }
+
+    fn advance(&mut self) {
+        if self.left > 0 {
+            self.left -= 1;
+            self.value = if self.left == 0 {
+                self.target
+            } else {
+                self.value + self.step
+            };
+        }
+    }
 }
 
 impl PartVoice {
@@ -859,6 +954,7 @@ impl PartVoice {
             sounded: false,
             silent_samples: 0,
             gate_left: None,
+            sound: [const { SoundRamp::at(0.0) }; 6],
         }
     }
 
@@ -883,6 +979,15 @@ impl PartVoice {
             gate_left: p
                 .gate_ms
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
+            sound: [
+                p.model.harmonics,
+                p.model.timbre,
+                p.model.morph,
+                p.tone.cutoff,
+                p.tone.resonance,
+                p.tone.aux,
+            ]
+            .map(SoundRamp::at),
         }
     }
 
@@ -930,24 +1035,29 @@ impl PartVoice {
                     self.model_pending = false;
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
+                // The base is the note-on's, unless a sound command moved it.
+                let [h, t, mo, cutoff, resonance, aux] = self.sound;
                 let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
-                let (out, aux) = renderer.next_sample(model_gate, || Controls {
+                let (out, aux_out) = renderer.next_sample(model_gate, || Controls {
                     note: hz_to_note(base_hz) + semis,
-                    harmonics: moved(m.harmonics, ModDest::Harmonics),
-                    timbre: moved(m.timbre, ModDest::Timbre),
-                    morph: moved(m.morph, ModDest::Morph),
+                    harmonics: moved(h.value, ModDest::Harmonics),
+                    timbre: moved(t.value, ModDest::Timbre),
+                    morph: moved(mo.value, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
                 let offsets = ToneOffsets {
-                    cutoff: mods.offset(ModDest::Cutoff),
-                    resonance: mods.offset(ModDest::Resonance),
-                    aux: mods.offset(ModDest::Aux),
+                    cutoff: mods.offset(ModDest::Cutoff) + cutoff.moved_by(),
+                    resonance: mods.offset(ModDest::Resonance) + resonance.moved_by(),
+                    aux: mods.offset(ModDest::Aux) + aux.moved_by(),
                 };
                 self.tone
-                    .next_sample(out, aux, offsets, || hz_to_note(base_hz) + semis)
+                    .next_sample(out, aux_out, offsets, || hz_to_note(base_hz) + semis)
             }
             _ => 0.0,
         };
+        for ramp in &mut self.sound {
+            ramp.advance();
+        }
         if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, model_gate)) {
             self.active = false;
         }
@@ -1003,6 +1113,7 @@ impl Voice {
             bus: Bus::Sfx,
             gate: false,
             killed: false,
+            fresh: false,
             seq: 0,
             parts: [const { PartVoice::silent() }; MAX_PARTS],
         }
@@ -1029,6 +1140,7 @@ impl Voice {
             bus: p.bus,
             gate: true,
             killed: false,
+            fresh: true,
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
@@ -1054,6 +1166,7 @@ impl Voice {
             raw += part.next_sample(self.freq_hz, glide_semis, self.gate, renderer);
         }
         let s = raw * self.volume;
+        self.fresh = false;
         if self.volume_ramp_left > 0 {
             self.volume_ramp_left -= 1;
             self.volume = if self.volume_ramp_left == 0 {
@@ -1084,6 +1197,19 @@ impl Voice {
             self.volume_target = target;
             self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
             self.volume_step = (target - self.volume) / VOLUME_RAMP_SAMPLES as f32;
+        }
+    }
+
+    /// Moves the base of `control` on every part to `value`, or with
+    /// `None` back to each part's note-on value: over [`VOLUME_RAMP_MS`]
+    /// from wherever it is now, or at once if the voice hasn't sounded.
+    fn set_sound(&mut self, control: SoundControl, value: Option<f32>) {
+        if value.is_some_and(|v| !v.is_finite()) {
+            return;
+        }
+        let samples = if self.fresh { 0 } else { VOLUME_RAMP_SAMPLES };
+        for part in &mut self.parts {
+            part.sound[control as usize].set(value, samples);
         }
     }
 
@@ -1604,6 +1730,15 @@ fn action_event(action: Action) -> Event {
             volume: Some(volume),
         },
         Action::Kill { voice } => Event::Kill { id: voice },
+        Action::SetSound {
+            voice,
+            control,
+            value,
+        } => Event::SetSound {
+            id: voice,
+            control,
+            value,
+        },
     }
 }
 
@@ -1670,6 +1805,13 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
             for v in voices.iter_mut() {
                 if v.active {
                     v.release();
+                }
+            }
+        }
+        Event::SetSound { id, control, value } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.set_sound(control, value);
                 }
             }
         }
@@ -2193,6 +2335,176 @@ mod tests {
 
         let before = alloc_counter::heap_calls();
         // About twelve steps: every command, and the loop wrapping.
+        for _ in 0..4 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
+    fn playing_sound_step_commands_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        use std::collections::BTreeMap;
+
+        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
+        let note = |n, text| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        };
+        let tie = |text| Step::Tie {
+            slide: false,
+            volume: None,
+            cmd: cmd(text, StepKind::Tie),
+        };
+        let rest = |text| Step::Rest {
+            cmd: cmd(text, StepKind::Rest),
+        };
+        // Each sound command on a note, a tie and a rest.
+        let steps = vec![
+            note("C4", "HAR20"),
+            tie("TBR80"),
+            rest("MORFF"),
+            note("E4", "CUT40"),
+            tie("RES90"),
+            rest("AUX60"),
+            note("G4", "AUX10"),
+            tie("HARC0"),
+            rest("CUT10"),
+            note("C5", "MOR00"),
+            tie("CUTA0"),
+            rest("RES30"),
+        ];
+        let mut tracks = BTreeMap::new();
+        tracks.insert("lead".to_string(), steps);
+        let mut patches = BTreeMap::new();
+        patches.insert(
+            "lead".to_string(),
+            InstrumentOpts {
+                volume: Some(0.5),
+                ..PartOpts {
+                    model: Some(2),
+                    shape: Some(1), // ADSR: held until released
+                    attack_ms: Some(1.0),
+                    decay_ms: Some(10.0),
+                    sustain: Some(0.8),
+                    release_ms: Some(50.0),
+                    filter: Some(0),
+                    ..Default::default()
+                }
+                .into()
+            },
+        );
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            480.0,
+            4.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // About fifteen steps: every command, and the loop wrapping.
+        for _ in 0..5 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
+    fn playing_tempo_changes_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        use std::collections::BTreeMap;
+
+        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
+        let note = |n, text| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        };
+        // TPO on every kind of step, two tracks setting one on the same
+        // step, and the loop wrapping back to a faster tempo.
+        let lead = vec![
+            note("C4", "TPOF0"),
+            Step::Tie {
+                slide: false,
+                volume: None,
+                cmd: cmd("TPOC8", StepKind::Tie),
+            },
+            Step::Rest {
+                cmd: cmd("TPOFF", StepKind::Rest),
+            },
+            note("E4", "TPO00"),
+        ];
+        let bass = vec![Step::REST, note("C3", "TPOB4"), Step::REST, Step::REST];
+        let tracks = BTreeMap::from([("bass".to_string(), bass), ("lead".to_string(), lead)]);
+        let patch = InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(2),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = BTreeMap::from([("bass".to_string(), patch), ("lead".to_string(), patch)]);
+        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            240.0,
+            16.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // A few passes of the loop.
         for _ in 0..4 {
             unsafe { e.render(&mut buf, 4096) };
         }
@@ -4528,6 +4840,27 @@ mod tests {
     }
 
     #[test]
+    fn har_picks_the_word_on_the_speech_model() {
+        // A long word, then a short one; the patch picks the long one.
+        let words = format!(
+            "words = {{ '{}', '{}' }}, harmonics = 0.2",
+            word_hex(120.0, 500),
+            word_hex(120.0, 100)
+        );
+        let e = fresh();
+        e.post(Event::NoteOn(speech(1, &words).unwrap()));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Harmonics,
+            value: Some(0.8),
+        });
+        let start = peak(&render_ms(&e, 80));
+        let later = peak(&render_ms(&e, 300)[SAMPLE_RATE as usize / 5..]);
+        assert!(start > 0.05, "the short word sounds: {start}");
+        assert!(later < start * 0.01, "and is over by 300 ms: {later}");
+    }
+
+    #[test]
     fn a_spoken_word_plays_out_its_own_length_and_ends() {
         let e = fresh();
         // A fire-and-forget sfx: nobody stops it.
@@ -5033,6 +5366,167 @@ mod tests {
                 "{dest:?} by {amount}: {off} from the set control"
             );
         }
+    }
+
+    /// How far into the aux output each 22-sample window of `moved` sits
+    /// (0: all main, 1: all aux), against the same quiet held VA rendered
+    /// with its aux at 0 (`main`) and at 1 (`aux`). The crossfade is
+    /// linear and after the model, so the renders differ only by it.
+    fn aux_fades(moved: &[f32], main: &[f32], aux: &[f32]) -> Vec<f32> {
+        moved
+            .chunks(22)
+            .zip(main.chunks(22).zip(aux.chunks(22)))
+            .map(|(m, (a, b))| {
+                let (mut num, mut den) = (0.0, 0.0);
+                for ((m, a), b) in m.iter().zip(a).zip(b) {
+                    num += (m - a) * (b - a);
+                    den += (b - a) * (b - a);
+                }
+                num / den
+            })
+            .collect()
+    }
+
+    /// The quiet held VA of [`toned_va`] with `mods`, aux at `aux`: its
+    /// first 30 ms, then (with `set`) what a sound change posted then
+    /// makes of the next `ms`.
+    fn held_aux(
+        aux: f32,
+        mods: &[ModSpec],
+        set: Option<Option<f32>>,
+        ms: usize,
+    ) -> (AudioEngine, Vec<f32>) {
+        let e = fresh();
+        let tone = ToneSettings {
+            aux,
+            ..ToneSettings::default()
+        };
+        e.post(Event::NoteOn(with_mods(toned_va(1, tone), mods)));
+        let _ = render_ms(&e, 30);
+        if let Some(value) = set {
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Aux,
+                value,
+            });
+        }
+        let out = render_ms(&e, ms);
+        (e, out)
+    }
+
+    #[test]
+    fn a_sound_change_ramps_over_about_five_ms_instead_of_jumping() {
+        let (_, main) = held_aux(0.0, &[], None, 15);
+        let (_, aux) = held_aux(1.0, &[], None, 15);
+        let (e, moved) = held_aux(0.0, &[], Some(Some(1.0)), 15);
+        let fades = aux_fades(&moved, &main, &aux);
+        // 0.5 ms in: barely moved.
+        assert!(fades[0] < 0.15, "no jump: {:?}", &fades[..4]);
+        // ~2.5 ms in: about halfway.
+        assert!((0.35..0.65).contains(&fades[5]), "mid-ramp: {fades:?}");
+        // From ~6 ms on: there.
+        for (w, fade) in fades.iter().enumerate().skip(12) {
+            assert!((fade - 1.0).abs() < 0.01, "settled, window {w}: {fades:?}");
+        }
+
+        // `None` heads back to the note-on's value, ramped the same way.
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Aux,
+            value: None,
+        });
+        let back = render_ms(&e, 15);
+        let (_, main) = held_aux(0.0, &[], None, 30);
+        let (_, aux) = held_aux(1.0, &[], None, 30);
+        let fades = aux_fades(&back, &main[frames(15)..], &aux[frames(15)..]);
+        assert!(fades[0] > 0.85, "no jump back: {:?}", &fades[..4]);
+        for (w, fade) in fades.iter().enumerate().skip(12) {
+            assert!(fade.abs() < 0.01, "home again, window {w}: {fades:?}");
+        }
+    }
+
+    #[test]
+    fn a_sound_change_on_a_voice_not_yet_sounded_lands_at_once() {
+        // A pattern's note with a sound command: the note-on, then the
+        // change, before the voice renders: as if the patch had it.
+        let e = fresh();
+        let mut p = va(1, 220.0);
+        e.post(Event::NoteOn(p));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Timbre,
+            value: Some(0.8),
+        });
+        let set = render_ms(&e, 50);
+        first(&mut p).model.timbre = 0.8;
+        let e = fresh();
+        e.post(Event::NoteOn(p));
+        assert_eq!(set, render_ms(&e, 50));
+    }
+
+    #[test]
+    fn a_modulator_keeps_moving_on_top_of_a_new_sound_base() {
+        // An LFO swings the aux ±0.25 at 20 Hz around a base the sound
+        // change moves from 0 to 0.5.
+        let lfo = ModSpec::lfo(LfoShape::Sine, LfoRate::Hz(20.0), ModDest::Aux, 0.25);
+        let (_, main) = held_aux(0.0, &[], None, 100);
+        let (_, aux) = held_aux(1.0, &[], None, 100);
+        let (_, moved) = held_aux(0.0, &[lfo], Some(Some(0.5)), 100);
+        let fades = &aux_fades(&moved, &main, &aux)[20..];
+        let lowest = fades.iter().copied().fold(1.0f32, f32::min);
+        let highest = fades.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            (0.2..0.3).contains(&lowest) && (0.7..0.8).contains(&highest),
+            "swings 0.25 to 0.75 around the new base: {lowest}..{highest}"
+        );
+    }
+
+    #[test]
+    fn a_voice_without_a_sound_change_keeps_its_patchs_values() {
+        // A change to another voice leaves this one as its patch says.
+        let (_, plain) = held_aux(0.3, &[], None, 50);
+        let e = fresh();
+        let tone = ToneSettings {
+            aux: 0.3,
+            ..ToneSettings::default()
+        };
+        e.post(Event::NoteOn(toned_va(1, tone)));
+        let _ = render_ms(&e, 30);
+        e.post(Event::SetSound {
+            id: 2,
+            control: SoundControl::Aux,
+            value: Some(1.0),
+        });
+        assert_eq!(render_ms(&e, 50), plain);
+    }
+
+    #[test]
+    fn har_picks_the_chord_on_the_chord_model() {
+        let chords = |harmonics| {
+            let mut p = va(1, 220.0);
+            p.volume = 0.2;
+            first(&mut p).model = ModelSettings {
+                model: Model::Chords,
+                harmonics,
+                ..first(&mut p).model
+            };
+            p
+        };
+        let render = |p| {
+            let e = fresh();
+            e.post(Event::NoteOn(p));
+            render_ms(&e, 100)
+        };
+        let e = fresh();
+        e.post(Event::NoteOn(chords(0.1)));
+        e.post(Event::SetSound {
+            id: 1,
+            control: SoundControl::Harmonics,
+            value: Some(0.9),
+        });
+        let set = render_ms(&e, 100);
+        assert_eq!(set, render(chords(0.9)), "plays the chord HAR picks");
+        assert_ne!(set, render(chords(0.1)), "not the patch's chord");
     }
 
     #[test]

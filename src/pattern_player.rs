@@ -13,6 +13,7 @@
 //! remember past its step goes in [`TrackPlayback`], a field (or a small
 //! struct of them) per command.
 
+use crate::audio_engine::SoundControl;
 use crate::effect::Xorshift32;
 use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 use crate::step_command::CommandType;
@@ -44,6 +45,13 @@ pub enum Action {
     SetVolume { voice: u32, volume: f32 },
     /// Stop `voice` dead, release and all: a `KIL` step command.
     Kill { voice: u32 },
+    /// Set one sound control of `voice` to `value` on every part, or back
+    /// to the part's own value with `None`: a sound step command (ADR 0024).
+    SetSound {
+        voice: u32,
+        control: SoundControl,
+        value: Option<f32>,
+    },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -63,6 +71,9 @@ struct TrackPlayback {
     legato_to: Option<f32>,
     /// The step the track is in, which its ticks act on.
     now: TrackStep,
+    /// The voice a sound command last moved: a note that continues it
+    /// puts its sound back to the instrument's.
+    sound_moved: Option<u32>,
     /// Where `HOP`s have sent the track.
     hop: Hop,
     /// The track's dice for `CHA`.
@@ -170,15 +181,22 @@ pub struct PatternPlayer {
     finished: bool,
 }
 
-/// Where a track's steps sound: the owner its voices carry, fresh voice
-/// ids, and the actions out.
+/// Where a track's steps sound: the owner its voices carry, the tempo
+/// their synced LFOs take, fresh voice ids, and the actions out.
 struct Out<'a, N, E> {
     owner: u64,
+    tempo_bpm: f32,
     next_voice: &'a mut N,
     emit: &'a mut E,
 }
 
 impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+    /// A step's length in ms at the current tempo, which a `TPO` may have
+    /// changed from the pattern's.
+    fn step_ms(&self, pattern: &Pattern) -> f32 {
+        60_000.0 / (self.tempo_bpm * pattern.steps_per_beat)
+    }
+
     /// Releases the track's voice, if it holds one.
     fn release(&mut self, state: &mut TrackPlayback) {
         if let Some(voice) = state.voice.take() {
@@ -271,6 +289,7 @@ impl PatternPlayer {
         };
         let mut out = Out {
             owner: self.id,
+            tempo_bpm: self.clock.bpm(),
             next_voice,
             emit,
         };
@@ -308,6 +327,20 @@ impl PatternPlayer {
             if track < pattern.tracks.len() {
                 state.now = state.hop.step_at(pattern, track, step);
                 playing |= state.now.step.is_some();
+            }
+        }
+        // A `TPO` sets the tempo before any track plays, so the step's
+        // notes all take it; the rightmost wins.
+        if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
+            .iter()
+            .rev()
+            .find_map(|state| step_tempo(state.now))
+        {
+            self.clock.set_bpm(bpm);
+            out.tempo_bpm = bpm;
+        }
+        for (track, state) in self.tracks.iter_mut().enumerate() {
+            if track < pattern.tracks.len() {
                 tick_track(pattern, track, state, 0, out);
             }
         }
@@ -316,6 +349,12 @@ impl PatternPlayer {
         self.current_step = if playing { step } else { step.min(len) };
         self.finished = !pattern.looping && !playing;
     }
+}
+
+/// The tempo a step's `TPO` sets, in bpm: none for `TPO00`.
+fn step_tempo(now: TrackStep) -> Option<f32> {
+    let cmd = now.step?.cmd()?;
+    (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
 /// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: the one place
@@ -363,6 +402,37 @@ fn tick_track(
                 out.release(state);
             }
         }
+        // The note it starts, the voice a tie holds, or the one a rest
+        // released takes the value; the next note's fresh voice starts
+        // from the instrument's again (ADR 0024).
+        CommandType::Har
+        | CommandType::Tbr
+        | CommandType::Mor
+        | CommandType::Cut
+        | CommandType::Res
+        | CommandType::Aux => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+                if let Some(voice) = state.voice.or(state.released)
+                    && let Some(control) = sound_control(cmd.kind)
+                {
+                    (out.emit)(Action::SetSound {
+                        voice,
+                        control,
+                        value: Some(f32::from(cmd.value) / 255.0),
+                    });
+                    state.sound_moved = Some(voice);
+                }
+            }
+        }
+        // The step plays at its start, at the tempo `start_step` has
+        // already set from it: the clock has to know before any track
+        // plays (ADR 0026).
+        CommandType::Tpo => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+            }
+        }
         // A step the dice skip isn't there: the track holds.
         CommandType::Cha => {
             if tick == 0 && state.chance.plays(cmd.value) {
@@ -382,21 +452,48 @@ fn tick_track(
         // Not played yet: the step plays as if the command weren't there.
         CommandType::Arp
         | CommandType::Ret
-        | CommandType::Tpo
         | CommandType::Pit
         | CommandType::Psl
         | CommandType::Pbn
-        | CommandType::Pvb
-        | CommandType::Har
-        | CommandType::Tbr
-        | CommandType::Mor
-        | CommandType::Cut
-        | CommandType::Res
-        | CommandType::Aux => {
+        | CommandType::Pvb => {
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
         }
+    }
+}
+
+/// The control a sound command sets; `None` for any other type.
+fn sound_control(kind: CommandType) -> Option<SoundControl> {
+    Some(match kind {
+        CommandType::Har => SoundControl::Harmonics,
+        CommandType::Tbr => SoundControl::Timbre,
+        CommandType::Mor => SoundControl::Morph,
+        CommandType::Cut => SoundControl::Cutoff,
+        CommandType::Res => SoundControl::Resonance,
+        CommandType::Aux => SoundControl::Aux,
+        _ => return None,
+    })
+}
+
+/// Puts every sound control of `voice` back to its instrument's value if
+/// a sound command moved it: a note that continues a held voice instead
+/// of starting a fresh one starts from the instrument's sound all the same
+/// (ADR 0023).
+fn reset_sound(
+    voice: u32,
+    state: &mut TrackPlayback,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    if state.sound_moved.take() != Some(voice) {
+        return;
+    }
+    for control in SoundControl::ALL {
+        (out.emit)(Action::SetSound {
+            voice,
+            control,
+            value: None,
+        });
     }
 }
 
@@ -415,6 +512,7 @@ fn play_step(
                 && let Some(voice) = state.voice
             {
                 // A sliding tie already glided the held voice here.
+                reset_sound(voice, state, out);
                 if let Some(step_volume) = params.volume {
                     let volume = pattern.tracks[track].voice_volume(step_volume);
                     (out.emit)(Action::SetVolume { voice, volume });
@@ -422,6 +520,7 @@ fn play_step(
             } else {
                 out.release(state);
                 let mut note = pattern.note_on(track, freq, params, out.owner);
+                note.tempo_bpm = out.tempo_bpm;
                 if params.slide == Some(true)
                     && let Some(prev) = state.prev_pitch
                 {
@@ -447,10 +546,11 @@ fn play_step(
                 && state.legato_to.is_none()
                 && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, now.idx))
             {
+                let glide_ms = out.step_ms(pattern);
                 (out.emit)(Action::Glide {
                     voice,
                     freq_hz: to,
-                    glide_ms: pattern.step_duration_seconds() * 1000.0,
+                    glide_ms,
                 });
                 state.legato_to = Some(to);
             }
@@ -1279,13 +1379,346 @@ mod tests {
                 ]),
             );
         }
+
+        /// Sound commands (ADR 0024): `HAR` `TBR` `MOR` `CUT` `RES` `AUX`.
+        mod sound {
+            use super::*;
+            use crate::audio_engine::SoundControl;
+
+            fn set(voice: u32, control: SoundControl, value: u8) -> Action {
+                Action::SetSound {
+                    voice,
+                    control,
+                    value: Some(f32::from(value) / 255.0),
+                }
+            }
+
+            #[test]
+            fn each_sound_command_sets_its_control_on_the_note_it_starts() {
+                for (text, control) in [
+                    ("HAR10", SoundControl::Harmonics),
+                    ("TBR80", SoundControl::Timbre),
+                    ("MORFF", SoundControl::Morph),
+                    ("CUT00", SoundControl::Cutoff),
+                    ("RES40", SoundControl::Resonance),
+                    ("AUXC0", SoundControl::Aux),
+                ] {
+                    let actions = timed(vec![note_with("C4", text)]);
+                    let value = u8::from_str_radix(&text[3..], 16).unwrap();
+                    assert!(
+                        matches!(actions[0], (0, Action::NoteOn { voice: 1, .. })),
+                        "{actions:?}"
+                    );
+                    assert_eq!(actions[1], (0, set(1, control, value)), "{text}");
+                }
+            }
+
+            #[test]
+            fn tbr80_sets_timbre_to_about_a_half() {
+                let actions = timed(vec![note_with("C4", "TBR80")]);
+                let Action::SetSound {
+                    value: Some(value), ..
+                } = actions[1].1
+                else {
+                    panic!("{actions:?}");
+                };
+                assert!((value - 0.5).abs() < 0.01, "{value}");
+            }
+
+            #[test]
+            fn on_a_tie_it_changes_the_held_voice_from_that_step() {
+                let actions = timed(vec![note("C4"), tie_with("CUT20", None), Step::TIE]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, set(1, SoundControl::Cutoff, 0x20)),
+                        (3 * STEP, Action::NoteOff { voice: 1 }),
+                    ],
+                    "the tie after it changes nothing more"
+                );
+            }
+
+            #[test]
+            fn on_a_rest_it_shapes_the_release_of_the_note_the_rest_released() {
+                let actions = timed(vec![note("C4"), rest_with("RESF0")]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, Action::NoteOff { voice: 1 }),
+                        (STEP, set(1, SoundControl::Resonance, 0xF0)),
+                    ]
+                );
+            }
+
+            #[test]
+            fn the_next_note_starts_from_the_instruments_values() {
+                let actions = timed(vec![note_with("C4", "MOR33"), Step::TIE, note("E4")]);
+                assert_eq!(
+                    actions[2..],
+                    [
+                        (2 * STEP, Action::NoteOff { voice: 1 }),
+                        (2 * STEP, actions[3].1),
+                        (3 * STEP, Action::NoteOff { voice: 2 }),
+                    ],
+                    "a fresh voice, nothing set on it"
+                );
+                assert!(matches!(actions[3].1, Action::NoteOn { voice: 2, .. }));
+            }
+
+            #[test]
+            fn a_note_that_continues_a_held_voice_resets_its_sound() {
+                // A sliding tie glides the voice into the note, which
+                // continues it rather than starting a fresh one.
+                let actions = timed(vec![
+                    note("C4"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: cmd("TBR10", StepKind::Tie),
+                    },
+                    note("E4"),
+                ]);
+                let resets: Vec<_> = actions
+                    .iter()
+                    .filter(|(n, a)| *n == 2 * STEP && matches!(a, Action::SetSound { .. }))
+                    .map(|(_, a)| *a)
+                    .collect();
+                assert_eq!(
+                    resets,
+                    SoundControl::ALL
+                        .map(|control| Action::SetSound {
+                            voice: 1,
+                            control,
+                            value: None
+                        })
+                        .to_vec()
+                );
+            }
+
+            #[test]
+            fn a_tie_or_rest_with_no_voice_sets_nothing() {
+                let actions = timed(vec![
+                    Step::REST,
+                    tie_with("HAR40", None),
+                    rest_with("AUX40"),
+                ]);
+                assert_eq!(actions, []);
+            }
+        }
+    }
+
+    /// `TPO`: the pattern's tempo from the start of its step (ADR 0026).
+    mod tempo_command {
+        use super::*;
+        use crate::step_command::StepCommand;
+
+        /// A step at 120 bpm, one step a beat: half a 60 bpm one.
+        const FAST: u64 = STEP / 2;
+
+        fn with(step: Step, text: &str) -> Step {
+            let kind = step.kind();
+            let cmd = Some(StepCommand::parse(text, kind).unwrap());
+            match step {
+                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
+                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        }
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        /// Tracks named `a`, `b`, … left to right, at 60 bpm, one step a beat.
+        fn tracks(tracks: Vec<Vec<Step>>, looping: bool) -> Playing {
+            let names = ["a", "b", "c"].map(String::from);
+            let steps: BTreeMap<_, _> = names.iter().cloned().zip(tracks).collect();
+            let patches = steps.keys().map(|n| (n.clone(), default_patch())).collect();
+            Playing::new(
+                crate::pattern::compile_multi_track_pattern_with_steps(
+                    &steps,
+                    60.0,
+                    1.0,
+                    &patches,
+                    looping,
+                    Bus::Music,
+                )
+                .unwrap(),
+            )
+        }
+
+        impl Playing {
+            /// Runs `samples` samples: the samples (from now) notes start
+            /// on, with their pitch and the tempo their synced LFOs take.
+            fn note_ons_timed(&mut self, samples: u64) -> Vec<(u64, f32, f32)> {
+                let mut out = Vec::new();
+                let voices = &mut self.voices;
+                for n in 0..samples {
+                    self.player.tick(
+                        &self.pattern,
+                        &mut || {
+                            *voices += 1;
+                            *voices
+                        },
+                        &mut |a| {
+                            if let Action::NoteOn { note, .. } = a {
+                                out.push((n, note.patch.freq_hz.unwrap(), note.tempo_bpm));
+                            }
+                        },
+                    );
+                }
+                out
+            }
+        }
+
+        fn starts(notes: &[(u64, f32, f32)]) -> Vec<u64> {
+            notes.iter().map(|(n, ..)| *n).collect()
+        }
+
+        #[test]
+        fn steps_after_a_tpo_start_at_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST, STEP + 2 * FAST]);
+        }
+
+        #[test]
+        fn a_tpo_on_a_tie_or_a_rest_sets_the_tempo_too() {
+            for step in [Step::TIE, Step::REST] {
+                let mut playing = tracks(
+                    vec![vec![
+                        note("C4"),
+                        with(step, "TPO78"),
+                        note("G4"),
+                        note("C5"),
+                    ]],
+                    false,
+                );
+                let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+                assert_eq!(starts(&notes), vec![0, STEP + FAST, STEP + 2 * FAST]);
+            }
+        }
+
+        #[test]
+        fn the_rightmost_tpo_on_a_step_wins() {
+            // 0x78 is 120 bpm, 0x1E 30 bpm: a step of two seconds.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("E4"), "TPO1E"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
+        }
+
+        #[test]
+        fn tpo00_does_nothing() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],
+                false,
+            );
+            let notes = playing.note_ons_timed(2 * STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, 2 * STEP]);
+        }
+
+        #[test]
+        fn the_tempo_holds_when_the_pattern_loops() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let notes = playing.note_ons_timed(STEP + 3 * FAST + 1);
+            assert_eq!(
+                starts(&notes),
+                vec![0, STEP, STEP + FAST, STEP + 2 * FAST, STEP + 3 * FAST]
+            );
+        }
+
+        #[test]
+        fn a_replay_starts_at_the_files_bpm() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let _ = playing.note_ons_timed(2 * STEP);
+            playing.player = PatternPlayer::new(7, &playing.pattern, 0);
+            let notes = playing.note_ons_timed(STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP]);
+        }
+
+        #[test]
+        fn notes_from_the_tpos_step_on_take_its_tempo_for_their_synced_lfos() {
+            // The left track's note starts before the right track's TPO is
+            // read, on the same sample: it still takes the new tempo.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), note("E4"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let tempos: Vec<f32> = playing
+                .note_ons_timed(STEP + FAST + 1)
+                .iter()
+                .map(|(_, _, bpm)| *bpm)
+                .collect();
+            assert_eq!(tempos, vec![60.0, 120.0, 120.0]);
+        }
+
+        #[test]
+        fn the_current_step_stays_right_across_a_tempo_change() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let _ = playing.run(STEP + FAST);
+            assert_eq!(playing.player.current_step(), 1, "step 2 not started yet");
+            let _ = playing.run(1);
+            assert_eq!(playing.player.current_step(), 2);
+            let _ = playing.run(FAST);
+            assert_eq!(playing.player.current_step(), 3);
+        }
+
+        #[test]
+        fn a_sliding_tie_after_a_tpo_glides_over_a_step_of_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    with(note("C4"), "TPO78"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: None,
+                    },
+                    note("E4"),
+                ]],
+                false,
+            );
+            let glides: Vec<_> = playing
+                .run(3 * FAST)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::Glide { glide_ms, .. } => Some(glide_ms),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(glides, vec![500.0], "a step at 120 bpm, not 60");
+        }
     }
 
     /// `CHA` and `HOP`: whether a step plays, and which step a track plays
     /// next (ADR 0023).
     mod sequencer_commands {
         use super::*;
-        use crate::step_command::{StepCommand, StepKind};
+        use crate::step_command::StepCommand;
 
         fn note(name: &str) -> Step {
             parse_note_token(name).unwrap()

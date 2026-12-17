@@ -27,6 +27,22 @@ return function(raw)
 end
 "##;
 
+/// Builder behind [`fallible_at_caller`]: `raw` returns a [`Caught`], so
+/// `err` first and then the call's values. A non-nil `err` is raised at
+/// level 2; `finish` is tail-called, so level 2 is the wrapper's caller.
+const FALLIBLE_AT_CALLER_LUA: &str = r##"
+local error = error
+local function finish(err, ...)
+  if err ~= nil then error(err, 2) end
+  return ...
+end
+return function(raw)
+  return function(...)
+    return finish(raw(...))
+  end
+end
+"##;
+
 /// Installs `_neko_fallible`. Call once before any API registration so
 /// [`fallible`] can find it.
 pub fn install_wrap_helper(lua: &Lua) -> LuaResult<()> {
@@ -43,6 +59,49 @@ pub fn install_wrap_helper(lua: &Lua) -> LuaResult<()> {
 pub fn fallible(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
     let helper: LuaFunction = lua.globals().get("_neko_fallible")?;
     helper.call(raw)
+}
+
+/// Wraps `raw`, whose body returns [`caught`]'s result, so its error is
+/// raised from Lua at the game's calling line with the same message,
+/// instead of returned to mlua as a Rust `Err` (which aborts on Windows
+/// MSVC, #103). Only for a function handed straight to [`wrap`]: its
+/// validator tail-calls this wrapper, so the caller is the game.
+pub fn fallible_at_caller(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
+    const CACHE: &str = "nekomata.fallible_at_caller";
+    let builder = match lua.named_registry_value::<Option<LuaFunction>>(CACHE)? {
+        Some(f) => f,
+        None => {
+            let f: LuaFunction = lua
+                .load(FALLIBLE_AT_CALLER_LUA)
+                .set_name("=nekomata/fallible.lua")
+                .eval()?;
+            lua.set_named_registry_value(CACHE, &f)?;
+            f
+        }
+    };
+    builder.call(raw)
+}
+
+/// A callback body's `Result` in the shape [`fallible_at_caller`] reads:
+/// `nil` then the values on success, the error's message alone on failure.
+pub struct Caught<T>(LuaResult<T>);
+
+impl<T: IntoLuaMulti> IntoLuaMulti for Caught<T> {
+    fn into_lua_multi(self, lua: &Lua) -> LuaResult<LuaMultiValue> {
+        match self.0 {
+            Ok(v) => {
+                let mut values = v.into_lua_multi(lua)?;
+                values.push_front(LuaValue::Nil);
+                Ok(values)
+            }
+            Err(e) => (e.to_string(),).into_lua_multi(lua),
+        }
+    }
+}
+
+/// Returns `result` from a callback as a [`Caught`], never as an `Err`.
+pub fn caught<T>(result: LuaResult<T>) -> LuaResult<Caught<T>> {
+    Ok(Caught(result))
 }
 
 /// Lua source of the builder for `gfx.camera`'s pairing check: both of
@@ -567,7 +626,8 @@ pub fn register_data_api(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
     )?;
 
     let to_json =
-        lua.create_function(|lua, value: LuaValue| crate::save::lua_to_json(lua, value))?;
+        lua.create_function(|lua, value: LuaValue| caught(crate::save::lua_to_json(lua, value)))?;
+    let to_json = fallible_at_caller(lua, to_json)?;
     neko.set("to_json", wrap(lua, to_json, "neko.to_json", &["table"])?)?;
 
     Ok(())
@@ -600,10 +660,15 @@ pub fn register_shader_api(lua: &Lua, mgr: &Rc<RefCell<ShaderManager>>) -> LuaRe
     let m = Rc::clone(mgr);
     let shader_uniform = lua.create_function(move |_, (name, value): (LuaString, LuaValue)| {
         let name = name.to_string_lossy();
-        let v = parse_uniform(&value).map_err(mlua::Error::external)?;
-        m.borrow_mut().queue_uniform(name, v);
-        Ok(())
+        caught(
+            parse_uniform(&value)
+                .map_err(mlua::Error::external)
+                .map(|v| {
+                    m.borrow_mut().queue_uniform(name, v);
+                }),
+        )
     })?;
+    let shader_uniform = fallible_at_caller(lua, shader_uniform)?;
     gfx.set(
         "shader_uniform",
         wrap(

@@ -6,7 +6,7 @@
 //! drawing closures live in the session, which re-registers them against
 //! the render target each frame.
 
-use super::{fallible, wrap};
+use super::{caught, fallible, fallible_at_caller, wrap};
 use crate::assets::{MusicLibrary, SfxLibrary};
 use crate::effect::Effects;
 use crate::images::ImageIndex;
@@ -129,12 +129,13 @@ fn set_left_or_right<R: IntoLuaMulti + 'static>(
 ) -> LuaResult<()> {
     let s = Rc::clone(&bridge.state);
     let f = lua.create_function(move |_, n: f64| {
-        read(&s.get(), n).ok_or_else(|| {
+        caught(read(&s.get(), n).ok_or_else(|| {
             LuaError::RuntimeError(format!(
                 "bad argument #1 to 'input.{name}' (1 or 2 expected, got {n})"
             ))
-        })
+        }))
     })?;
+    let f = fallible_at_caller(lua, f)?;
     input.set(name, wrap(lua, f, &format!("input.{name}"), &["number"])?)
 }
 
@@ -554,19 +555,27 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     let synth_tbl: LuaTable = lua.globals().get("synth")?;
 
     let sfx = lua.create_function(|_, opts: LuaTable| {
-        let id = engine().next_id();
-        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Sfx);
-        engine().post(Event::NoteOn(patch));
-        Ok(id)
+        caught(
+            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+                let id = engine().next_id();
+                engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
+                id
+            }),
+        )
     })?;
+    let sfx = fallible_at_caller(lua, sfx)?;
     synth_tbl.set("sfx", wrap(lua, sfx, "synth.sfx", &["table"])?)?;
 
     let music = lua.create_function(|_, opts: LuaTable| {
-        let id = engine().next_id();
-        let patch = crate::audio_engine::PatchOpts::from_lua_table(&opts)?.resolve(id, Bus::Music);
-        engine().post(Event::NoteOn(patch));
-        Ok(id)
+        caught(
+            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+                let id = engine().next_id();
+                engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
+                id
+            }),
+        )
     })?;
+    let music = fallible_at_caller(lua, music)?;
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
 
     let stop = lua.create_function(|_, id: u32| {
@@ -732,7 +741,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
 
     let pattern_tbl: LuaTable = lua.globals().get("pattern")?;
 
-    let compile = lua.create_function(|_, (pattern, opts): (LuaValue, LuaTable)| {
+    fn compile_pattern_call(pattern: LuaValue, opts: LuaTable) -> LuaResult<u64> {
         let bpm: f32 = opts.get::<Option<f32>>("bpm")?.unwrap_or(120.0);
         let steps_per_beat: f32 = opts.get::<Option<f32>>("steps_per_beat")?.unwrap_or(4.0);
         let looping: bool = opts.get::<Option<bool>>("loop")?.unwrap_or(true);
@@ -741,25 +750,26 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
         // direct synth.sfx() calls instead of sequences.
         let bus = Bus::Music;
 
-        let parse_patch = |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
-            match patch_tbl_opt {
-                Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
-                None => Ok(crate::audio_engine::PatchOpts {
-                    wave: Some(0),
-                    freq_hz: None,
-                    volume: Some(0.5),
-                    param: None,
-                    shape: None,
-                    attack_ms: Some(4.0),
-                    hold_ms: Some(0.0),
-                    decay_ms: Some(100.0),
-                    sustain: Some(0.0),
-                    release_ms: Some(10.0),
-                    slide_semitones: None,
-                    slide_ms: None,
-                })
-            }
-        };
+        let parse_patch =
+            |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
+                match patch_tbl_opt {
+                    Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
+                    None => Ok(crate::audio_engine::PatchOpts {
+                        wave: Some(0),
+                        freq_hz: None,
+                        volume: Some(0.5),
+                        param: None,
+                        shape: None,
+                        attack_ms: Some(4.0),
+                        hold_ms: Some(0.0),
+                        decay_ms: Some(100.0),
+                        sustain: Some(0.0),
+                        release_ms: Some(10.0),
+                        slide_semitones: None,
+                        slide_ms: None,
+                    }),
+                }
+            };
 
         let compiled = match pattern {
             LuaValue::String(s) => {
@@ -865,7 +875,11 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
             }
             Err(e) => Err(LuaError::RuntimeError(e.to_string())),
         }
+    }
+    let compile = lua.create_function(|_, (pattern, opts): (LuaValue, LuaTable)| {
+        caught(compile_pattern_call(pattern, opts))
     })?;
+    let compile = fallible_at_caller(lua, compile)?;
     pattern_tbl.set(
         "compile",
         wrap(lua, compile, "pattern.compile", &["any", "table"])?,
@@ -913,19 +927,23 @@ pub(crate) fn register_save_api(lua: &Lua, game_id: crate::game_id::GameId) -> L
 
     let id_for_save = game_id.clone();
     let save = lua.create_function(move |lua, value: mlua::Value| {
-        let json = crate::save::lua_to_json(lua, value)?;
-        crate::save::write_save(&id_for_save, &json)
-            .map_err(|e| mlua::Error::external(format!("neko.save: write: {e}")))?;
-        Ok(())
+        caught(crate::save::lua_to_json(lua, value).and_then(|json| {
+            crate::save::write_save(&id_for_save, &json)
+                .map_err(|e| mlua::Error::external(format!("neko.save: write: {e}")))
+        }))
     })?;
+    let save = fallible_at_caller(lua, save)?;
     neko.set("save", wrap(lua, save, "neko.save", &["table"])?)?;
 
     let id_for_load = game_id;
-    let load = lua.create_function(move |lua, ()| match crate::save::read_save(&id_for_load) {
-        Ok(None) => Ok(mlua::Value::Nil),
-        Ok(Some(s)) => crate::save::json_to_lua(lua, &s),
-        Err(e) => Err(mlua::Error::external(format!("neko.load: read: {e}"))),
+    let load = lua.create_function(move |lua, ()| {
+        caught(match crate::save::read_save(&id_for_load) {
+            Ok(None) => Ok(mlua::Value::Nil),
+            Ok(Some(s)) => crate::save::json_to_lua(lua, &s),
+            Err(e) => Err(mlua::Error::external(format!("neko.load: read: {e}"))),
+        })
     })?;
+    let load = fallible_at_caller(lua, load)?;
     neko.set("load", wrap(lua, load, "neko.load", &[])?)?;
 
     Ok(())

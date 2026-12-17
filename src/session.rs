@@ -3209,6 +3209,42 @@ mod tests {
         game
     }
 
+    /// A bad `synth.sfx` / `synth.music` table is a Lua error the game
+    /// can catch, naming the game's line, not a Rust `Err` (which aborts
+    /// on Windows MSVC, #103).
+    #[test]
+    fn a_bad_synth_table_is_a_catchable_error_at_the_games_line() {
+        let main = "function _init()\n\
+                    \x20 local ok, err = pcall(function()\n\
+                    \x20   local id = synth.sfx({ wave = 'square' })\n\
+                    \x20   return id\n\
+                    \x20 end)\n\
+                    \x20 Sfx = { ok, tostring(err) }\n\
+                    \x20 ok, err = pcall(function()\n\
+                    \x20   local id = synth.music({ freq = {} })\n\
+                    \x20   return id\n\
+                    \x20 end)\n\
+                    \x20 Music = { ok, tostring(err) }\n\
+                    end\n";
+        let mut game =
+            build_game_for(&project(&[("main.lua", main)]), false, headless_link).unwrap();
+        assert!(game.last_error().is_none(), "{:?}", game.last_error());
+        for (global, line) in [("Sfx", 3), ("Music", 8)] {
+            let (ok, err): (bool, String) = game
+                .frame()
+                .lua
+                .load(format!("return {global}[1], {global}[2]"))
+                .eval()
+                .unwrap();
+            assert!(!ok, "{global} succeeded");
+            assert!(
+                err.starts_with(&format!("main.lua:{line}: ")),
+                "{global}: {err}"
+            );
+            assert!(err.contains("error converting Lua"), "{global}: {err}");
+        }
+    }
+
     /// A game measuring "hello" in the engine font (monogram: 6 px
     /// advance per glyph, 12 px line height), from `_init`.
     fn measure_hello(call: &str) -> (i32, i32) {

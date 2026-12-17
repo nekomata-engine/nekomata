@@ -1738,6 +1738,24 @@ impl AudioEngine {
         e.render_for_test(frames).into_iter().step_by(2).collect()
     }
 
+    /// Test-only: the first `frames` frames of `patch` played alone on an
+    /// engine of its own, its note released after `held` frames: the left
+    /// channel.
+    pub(crate) fn render_released_for_test(
+        patch: Instrument,
+        held: usize,
+        frames: usize,
+    ) -> Vec<f32> {
+        let e = Box::new(AudioEngine::new());
+        e.install_part_renderers_for_test();
+        let id = patch.id;
+        e.post(Event::NoteOn(patch));
+        let mut out = e.render_for_test(held.min(frames));
+        e.post(Event::NoteOff { id });
+        out.extend(e.render_for_test(frames.saturating_sub(held)));
+        out.into_iter().step_by(2).collect()
+    }
+
     /// Test-only: each active, still-gated voice's owner and base pitch.
     pub(crate) fn held_voices(&self) -> Vec<(u64, f32)> {
         let voices = unsafe { &*self.voices.get() };

@@ -223,6 +223,17 @@ impl Reverb {
         self.ringing
     }
 
+    /// The reverb's settings.
+    #[cfg(test)]
+    pub fn settings(&self) -> ReverbSettings {
+        self.settings
+    }
+
+    /// Takes new settings; a ringing tail carries on under them.
+    pub fn set_settings(&mut self, settings: ReverbSettings) {
+        self.settings = settings;
+    }
+
     /// Silences the tail at once (a reset). Doesn't allocate.
     pub fn clear(&mut self) {
         self.buffer.fill(0.0);

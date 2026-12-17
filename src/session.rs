@@ -381,6 +381,9 @@ struct Session {
     /// detection. None when the project has no palette.png (or the
     /// backend has no mtimes, e.g. bundled games).
     palette_mtime: Option<SystemTime>,
+    /// The project's `sends.lua` as the synth mixer last got it, for
+    /// live reload.
+    sends: crate::sends::SendsFile,
     /// Whether the **debug overlay** is showing (toggled with backtick).
     show_debug: bool,
     /// One-shot guard for the display/scaling diagnostic, logged on an
@@ -530,6 +533,8 @@ impl Session {
             thread,
             rl,
         } = boot.expect("Game::build calls the link callback before returning Ok");
+        // The mixer is attached by now (in the link callback).
+        let sends = crate::sends::SendsFile::load(vfs.as_ref(), crate::audio_engine::engine());
 
         Ok(Self {
             rt,
@@ -540,6 +545,7 @@ impl Session {
             screen_px_used: std::cell::Cell::new(false),
             audio,
             palette_mtime,
+            sends,
             show_debug: false,
             display_logged: false,
             // Android always has a touch screen, so its overlay shows from
@@ -1274,6 +1280,13 @@ impl Session {
                 crate::palette::set_active(crate::palette::Palette::pico8());
                 crate::msg::info!("palette.png removed, restoring default palette");
             }
+        }
+
+        if self
+            .sends
+            .reload_if_changed(self.vfs.as_ref(), crate::audio_engine::engine())
+        {
+            crate::msg::info!("reloaded {}", crate::sends::FILE);
         }
 
         if let Some(a) = self.audio

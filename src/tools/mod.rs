@@ -170,6 +170,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     if let Some(a) = audio {
         audition::attach_mixer(a);
     }
+    // The preview plays through the project's sends, as the game does.
+    let mut sends = vfs
+        .as_ref()
+        .map(|v| crate::sends::SendsFile::load(v, crate::audio_engine::engine()));
 
     let mut sfx = match (&audio, &vfs) {
         (Some(a), Some(v)) => SfxLibrary::load(a, v),
@@ -272,6 +276,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 state.color_palette.reload(Some(v));
                 crate::msg::info!("tools reloaded palette.png");
             }
+        }
+        if let (Some(v), Some(sends)) = (vfs.as_ref(), sends.as_mut())
+            && sends.reload_if_changed(v, crate::audio_engine::engine())
+        {
+            crate::msg::info!("tools reloaded {}", crate::sends::FILE);
         }
 
         // While a tab takes typed text, its keys are its own: no tab

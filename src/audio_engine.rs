@@ -765,6 +765,9 @@ pub enum Event {
     /// Silence the sends' ringing tails at once (a reset, F5). Voices are
     /// left alone: post [`Event::StopAll`] too.
     ClearSends,
+    /// Give the sends new settings (a project's `sends.lua`, loaded or
+    /// saved). Tails already ringing keep going under them.
+    SetSends(crate::sends::Sends),
     /// Start playing a pattern in mixer slot `slot`. The mixer uses both
     /// pointers until a stop or the pattern's end lets go of them; the
     /// pattern registry owns them and frees them once the mixer has.
@@ -1469,13 +1472,24 @@ impl AudioEngine {
         let slots = unsafe { &mut *self.patterns.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
             // The sends are the render's, not the voices'.
-            if let Event::ClearSends = ev {
-                if let Some(r) = reverb.as_deref_mut() {
-                    r.clear();
+            match ev {
+                Event::ClearSends => {
+                    if let Some(r) = reverb.as_deref_mut() {
+                        r.clear();
+                    }
+                    if let Some(d) = delay.as_deref_mut() {
+                        d.clear();
+                    }
                 }
-                if let Some(d) = delay.as_deref_mut() {
-                    d.clear();
+                Event::SetSends(sends) => {
+                    if let Some(r) = reverb.as_deref_mut() {
+                        r.set_settings(sends.reverb);
+                    }
+                    if let Some(d) = delay.as_deref_mut() {
+                        d.set_settings(sends.delay);
+                    }
                 }
+                _ => {}
             }
             unsafe { self.apply(voices, seq, slots, ev) };
             // Published after the event is applied: whatever it let go of
@@ -1802,6 +1816,24 @@ impl AudioEngine {
         // SAFETY: tests render an engine only on the thread that holds it
         // (the global one under ENGINE_TEST_LOCK), so none renders now.
         unsafe { self.install_part_renderers() };
+    }
+
+    /// Test-only: an engine of its own, its voices given their part
+    /// renderers.
+    pub(crate) fn new_for_test() -> Box<Self> {
+        let e = Box::new(AudioEngine::new());
+        e.install_part_renderers_for_test();
+        e
+    }
+
+    /// Test-only: the sends' settings, as of the last render.
+    pub(crate) fn sends_for_test(&self) -> crate::sends::Sends {
+        // SAFETY: tests render an engine only on the thread that holds it.
+        let (reverb, delay) = unsafe { (&*self.reverb.get(), &*self.delay.get()) };
+        crate::sends::Sends {
+            reverb: reverb.as_ref().expect("renderers installed").settings(),
+            delay: delay.as_ref().expect("renderers installed").settings(),
+        }
     }
 
     /// Test-only: renders `frames` frames as the audio thread would, and
@@ -5502,6 +5534,72 @@ mod tests {
             assert!(
                 read("{ delay_send = 'echo' }").is_err(),
                 "a level is a number"
+            );
+        }
+    }
+
+    mod set_sends {
+        use super::*;
+        use crate::plaits::{DelaySettings, ReverbSettings};
+        use crate::sends::Sends;
+
+        fn rms(x: &[f32]) -> f32 {
+            (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
+        }
+
+        /// The sends at their defaults but for the reverb's and the
+        /// delay's return levels.
+        fn levels(reverb: f32, delay: f32) -> Sends {
+            Sends {
+                reverb: ReverbSettings {
+                    level: reverb,
+                    ..ReverbSettings::default()
+                },
+                delay: DelaySettings {
+                    level: delay,
+                    ..DelaySettings::default()
+                },
+            }
+        }
+
+        /// Plays a 50 ms note through both sends and renders on until
+        /// only their tails ring, then gives the sends `settings` and
+        /// renders `ms` more: those last frames.
+        fn tail_under(settings: Sends, ms: usize) -> Vec<f32> {
+            let e = fresh();
+            e.post(Event::NoteOn(Instrument {
+                reverb: 0.8,
+                delay_send: 0.8,
+                ..patch(1, 0.2)
+            }));
+            e.render_for_test(frames(50));
+            e.post(Event::NoteOff { id: 1 });
+            // The voice has ended by 20 ms after its release.
+            e.render_for_test(frames(30));
+            e.post(Event::SetSends(settings));
+            e.render_for_test(frames(ms))
+        }
+
+        #[test]
+        fn new_settings_reach_ringing_tails_without_clearing_them() {
+            // The reverb's tail alone, before the first echo comes back...
+            let before = tail_under(levels(0.5, 0.5), 100);
+            let after = tail_under(levels(1.0, 0.5), 100);
+            assert!(rms(&before) > 1e-3, "the reverb rings on");
+            let ratio = rms(&after) / rms(&before);
+            assert!(
+                (1.9..2.1).contains(&ratio),
+                "twice the level, twice as loud: {ratio}"
+            );
+
+            // ...and the delay's echo, with the reverb muted.
+            let before = tail_under(levels(0.0, 0.5), 400);
+            let after = tail_under(levels(0.0, 1.0), 400);
+            assert!(rms(&before) > 1e-3, "the delay echoes on");
+            let ratio = rms(&after) / rms(&before);
+            assert!(
+                (1.9..2.1).contains(&ratio),
+                "twice the level, twice as loud: {ratio}"
             );
         }
     }

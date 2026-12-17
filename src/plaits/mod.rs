@@ -95,12 +95,14 @@ mod reference_tests;
 #[cfg(desktop)]
 pub(crate) use chord_bank::{CHORD_NAMES, chord_at, chord_centre};
 pub use delay::Delay;
-#[cfg(test)]
-pub(crate) use delay::DelaySettings;
+pub(crate) use delay::{
+    DelaySettings, MAX_TIME_MS as DELAY_MAX_TIME_MS, MIN_TIME_MS as DELAY_MIN_TIME_MS,
+};
 pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
 pub use reverb::Reverb;
+pub(crate) use reverb::ReverbSettings;
 pub(crate) use six_op::dx7;
 #[cfg(any(desktop, test))]
 pub(crate) use speech::lpc_encoder;

@@ -65,7 +65,6 @@ use geometry::Grid;
 use instrument_watch::InstrumentWatch;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
 use sola_raylib::prelude::*;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use toolbar::Toolbar;
 
@@ -187,11 +186,6 @@ pub(super) struct State {
     /// The pattern a steps per beat turn started on: the grid it converts
     /// from, and what it counts lost notes against.
     regrid_start: Option<Pattern>,
-    /// Each track's steps as the editor last saw them at their longest, by
-    /// track name: what `Ctrl+E` cut off lies past the track's end, and
-    /// lengthening brings it back. Renaming a track moves its shadow.
-    /// Editor state, never saved; forgotten when another pattern opens.
-    shadows: HashMap<String, Vec<Step>>,
     /// The text box a double-click opened over a knob.
     entry: Option<TextEntry<Knob>>,
     toast: Option<String>,
@@ -337,7 +331,6 @@ impl State {
             turning: None,
             selection_drag: None,
             regrid_start: None,
-            shadows: HashMap::new(),
             entry: None,
             toast: None,
             muted: [false; pattern_doc::MAX_TRACKS],
@@ -532,7 +525,7 @@ impl State {
                     })
                     .collect(),
                 Key::SetEnd => (selection.first_track..=selection.last_track)
-                    .flat_map(|track| self.set_end_commands(track, row))
+                    .map(|track| Command::SetEnd { track, row })
                     .collect(),
                 _ => Vec::new(),
             };
@@ -553,39 +546,10 @@ impl State {
                 row,
                 semitones,
             },
-            Key::SetEnd => {
-                let commands = self.set_end_commands(track, row);
-                self.run(Command::Begin);
-                for command in commands {
-                    self.run(command);
-                }
-                return self.run(Command::End);
-            }
+            Key::SetEnd => Command::SetEnd { track, row },
             _ => return,
         };
         self.run(command);
-    }
-
-    /// The commands that end track `track` at `row`: shortening keeps the
-    /// cut steps in the track's shadow, lengthening refills the new rows
-    /// from it (rests past what it holds).
-    fn set_end_commands(&mut self, track: usize, row: usize) -> Vec<Command> {
-        let Some(t) = self.pattern().and_then(|p| p.tracks.get(track)) else {
-            return Vec::new();
-        };
-        let (name, steps) = (t.name.clone(), t.steps.clone());
-        let len = (row + 1).min(pattern_doc::MAX_ROWS);
-        let shadow = self.shadows.entry(name).or_default();
-        // The shadow is the track as it is now, then what lies past its end.
-        let tail = shadow.get(steps.len()..).unwrap_or_default().to_vec();
-        *shadow = steps.iter().copied().chain(tail).collect();
-        let restored = (steps.len()..len).filter_map(|row| match shadow.get(row) {
-            Some(&step) if step != Step::Rest => Some(Command::Set { track, row, step }),
-            _ => None,
-        });
-        std::iter::once(Command::SetEnd { track, row })
-            .chain(restored)
-            .collect()
     }
 
     /// The step count of track `track` (0 without one).
@@ -1094,7 +1058,6 @@ impl State {
             // An armed delete was for the file that was open.
             self.delete.disarm();
             self.stop();
-            self.shadows.clear();
             self.anchor = None;
             self.dragging = false;
             self.cursor = (0, 0);
@@ -1245,30 +1208,16 @@ impl State {
         if let Some(problem) = pattern_doc::track_name_problem(pattern, track, name) {
             return Some(problem);
         }
-        let old = pattern.tracks[track].name.clone();
         self.run(Command::RenameTrack {
             track,
             name: name.to_string(),
         });
-        // The cut steps go with the track, and the name holds no others.
-        let shadow = self.shadows.remove(&old);
-        self.shadows.remove(name);
-        if let Some(shadow) = shadow {
-            self.shadows.insert(name.to_string(), shadow);
-        }
         None
     }
 
     /// Removes track `track`. Mute and solo start over: they're by column.
     fn remove_track(&mut self, track: usize) {
         let before = self.track_count();
-        if let Some(name) = self
-            .pattern()
-            .and_then(|p| p.tracks.get(track))
-            .map(|t| t.name.clone())
-        {
-            self.shadows.remove(&name);
-        }
         self.run(Command::RemoveTrack { track });
         if self.track_count() < before {
             self.clear_mutes();
@@ -3152,6 +3101,37 @@ mod tests {
         state.cursor = (1, 3);
         state.press(Key::SetEnd);
         assert_eq!(steps(&state, 1)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead, "the cut steps come back");
+    }
+
+    #[test]
+    fn the_cut_steps_come_back_after_an_undone_rename() {
+        let (_dir, mut state) = opened("end-undo-rename", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        assert_eq!(state.rename_track(0, "melody"), None);
+        state.press(Key::Undo);
+        assert_eq!(state.pattern().unwrap().tracks[0].name, "lead");
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead, "the cut steps come back");
+    }
+
+    #[test]
+    fn the_cut_steps_come_back_after_an_undone_removal() {
+        let (_dir, mut state) = opened("end-undo-remove", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        state.remove_track(0);
+        state.press(Key::Undo);
         state.cursor = (0, 3);
         state.press(Key::SetEnd);
         assert_eq!(steps(&state, 0), lead, "the cut steps come back");

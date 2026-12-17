@@ -171,13 +171,13 @@ impl Pattern {
             .find_map(|row| {
                 self.tracks
                     .iter()
-                    .filter_map(|track| {
+                    .rev()
+                    .find_map(|track| {
                         let len = track.steps.len().max(1);
                         let row = if self.looping { row % len } else { row };
                         let cmd = track.steps.get(row)?.cmd()?;
                         (cmd.kind == CommandType::Tpo && cmd.value > 0).then_some(cmd.value)
                     })
-                    .last()
                     .map(f32::from)
             })
             .unwrap_or(self.bpm)

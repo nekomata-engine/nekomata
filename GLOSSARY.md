@@ -139,7 +139,8 @@ details, no specs.
 
 - **Effect** — an engine-level "juice" primitive: **hitstop**, **screen
   shake**, **flash**, or **slow-mo**, each running for a duration in real
-  time.
+  time. Distinct from a **step command**, which changes how a **pattern**
+  **step** plays.
 - **Hitstop** — a brief freeze of game logic (drawing continues) to sell
   an impact.
 - **Screen shake** — a random per-frame jolt of the presented **render
@@ -269,8 +270,12 @@ details, no specs.
   by the **instrument editor**.
   _Avoid_: tracker, sequencer.
 - **Cursor part** — in the **pattern editor**, the part of a grid cell
-  the cursor is on: a track's note or its **step volume**. Left/Right step
-  through them; digits typed on the volume part write the step volume.
+  the cursor is on: a track's note, its **step volume**, or its **step
+  command**'s type or value. Left/Right step through them; digits typed on
+  the volume part write the step volume.
+- **Command column** — in the **pattern editor**, the part of a track's
+  column, after the **step volume**, that shows each step's **step
+  command**. One per track.
 - **Edit step** — in the **pattern editor**, how many **steps** the
   cursor moves down after a note, rest, tie or typed **step volume** is
   entered. Adjustable;
@@ -385,9 +390,18 @@ details, no specs.
   step volume, so 1 (and a step without one) plays at the instrument's
   level and turning the instrument down turns every step down with it. On
   a pitch step it holds for that note; on a **tie** it changes the held
-  voice's level from that step on (ramped over ~5 ms). The only per-step
-  instrument value.
+  voice's level from that step on (ramped over ~5 ms).
   _Avoid_: parameter lock, p-lock, override, velocity.
+- **Step command** — a **step**'s instruction for how it plays, beyond
+  its pitch and **step volume**: a three-letter type and a two-digit hex
+  value (`ARP37`, `TBR80`). At most one per step. Some move notes in time
+  or pitch; some set the playing **voice**'s **model** controls or filter,
+  over the **instrument**'s own values.
+  _Avoid_: effect, FX, step FX (an **effect** is hitstop, shake, flash or
+  slow-mo), parameter lock, p-lock.
+- **Tick** — a sixth of a **step**: the unit **step commands** count time
+  in (a delay, a retrigger, an arpeggio's rate).
+  _Avoid_: frame (one tick of a **session**), sub-step.
 - **Step slide** — the per-step `slide = true` flag that makes a
   **glide**. On a pitch **step** it retriggers: a new voice starts at the
   track's previous note and glides to its own over the **instrument**'s

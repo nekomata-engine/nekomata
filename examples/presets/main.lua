@@ -14,6 +14,7 @@
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too.
 PRESETS = {
+  "drums_concert_bass_drum",
   "drums_crash_bright",
   "drums_grain_hat",
   "drums_hat_open",
@@ -24,10 +25,12 @@ PRESETS = {
   "drums_soft_kick",
   "drums_tom_floor",
   "drums_wood_tap",
+  "bass_contrabass",
   "bass_finger",
   "bass_fold",
   "bass_fold_swell",
   "bass_pick",
+  "bass_pizzicato",
   "bass_soft_round",
   "lead_air_whistle",
   "lead_drive",
@@ -35,6 +38,7 @@ PRESETS = {
   "lead_hollow_pulse",
   "lead_power_chord",
   "lead_sync_scream",
+  "lead_violin",
   "keys_bell",
   "keys_epiano",
   "keys_epiano_soft",
@@ -47,16 +51,32 @@ PRESETS = {
   "pad_glass",
   "pad_rain",
   "pad_shimmer",
+  "pad_strings_section",
   "pad_terrain",
   "pad_warm",
   "pad_wind",
   "pluck_mallet",
   "pluck_palm_mute",
+  "orch_brass_section",
+  "orch_clarinet",
+  "orch_flute",
+  "orch_harp",
+  "orch_horn",
+  "orch_oboe",
+  "orch_reverse_crash",
+  "orch_string_choir",
+  "orch_strings_staccato",
+  "orch_timpani",
   "fx_blip",
   "fx_coin",
   "fx_hit",
   "fx_jump",
   "fx_laser",
+  "voice_aah",
+  "voice_choir",
+  "voice_formant_pad",
+  "voice_robot",
+  "voice_talk",
 }
 
 local MIDDLE_C = 261.63
@@ -83,6 +103,7 @@ end
 -- One short demo per genre in patterns/, made only of factory presets.
 DEMOS = {
   { name = "rock", song = require("patterns.rock") },
+  { name = "symphonic", song = require("patterns.symphonic") },
   { name = "ambient", song = require("patterns.ambient") },
 }
 

@@ -4048,29 +4048,42 @@ mod tests {
     fn the_presets_example_plays_a_demo_for_each_genre() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let mut game = load_example("examples/presets/main.lua");
-        let names: Vec<String> = game
-            .frame()
-            .lua
+        let lua = &game.frame().lua;
+        let demos: Vec<String> = lua
             .load(
-                "local names = {}
-                 for i, demo in ipairs(DEMOS) do
-                   for track, instrument in pairs(demo.song.opts.instruments) do
-                     local factory = false
-                     for _, name in ipairs(PRESETS) do
-                       if require('instruments.' .. name) == instrument then factory = true end
-                     end
-                     assert(factory, demo.name .. ': ' .. track .. ' is no factory preset')
-                   end
-                   assert(PlayDemo(i), demo.name .. ' compiles and plays')
-                   names[i] = demo.name
-                 end
-                 return names",
+                "local names = {} for i, d in ipairs(DEMOS) do names[i] = d.name end return names",
             )
             .eval()
             .unwrap();
-        for genre in ["rock", "ambient"] {
-            assert!(names.contains(&genre.to_string()), "{genre}: {names:?}");
+        for genre in ["rock", "symphonic", "ambient"] {
+            assert!(demos.iter().any(|d| d == genre), "{genre}: {demos:?}");
         }
+        for (i, name) in demos.iter().enumerate() {
+            let playing: bool = lua
+                .load(format!("return PlayDemo({}) ~= nil", i + 1))
+                .eval()
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(playing, "{name} plays");
+        }
+        // Each demo's instruments are factory presets: the same tables
+        // `PRESETS` loads, never an instrument of its own.
+        let foreign: Vec<String> = lua
+            .load(
+                "local factory = {}
+                 for _, name in ipairs(PRESETS) do
+                   factory[require('instruments.' .. name)] = true
+                 end
+                 local foreign = {}
+                 for _, d in ipairs(DEMOS) do
+                   for track, inst in pairs(d.song.opts.instruments) do
+                     if not factory[inst] then foreign[#foreign + 1] = d.name .. '.' .. track end
+                   end
+                 end
+                 return foreign",
+            )
+            .eval()
+            .unwrap();
+        assert!(foreign.is_empty(), "not factory presets: {foreign:?}");
         crate::pattern_registry::stop_all();
     }
 

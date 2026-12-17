@@ -285,6 +285,24 @@ details, no specs.
   **instrument**, a **part** at a time, and auditioning it at any pitch.
   It reads and writes **instrument files**.
   _Avoid_: patch editor (retired with patches, ADR 0021).
+- **Model init** — the starting settings a **model** gives a **part**
+  when it is picked in the **instrument editor**: its three controls, its
+  **aux output** mix, its **low-pass gate** and its **modulators**, chosen
+  so the model shows what it can do from the first note. The part's
+  placement, filter and level stay as they were. Only the editor applies
+  one: a file that leaves a part's fields out still plays the engine's
+  plain defaults. Every model has one.
+  _Avoid_: init patch, default (what a file that leaves a field out
+  plays).
+- **Factory preset** (ADR 0022) — an **instrument file** shipped with the
+  engine, in a category (drums, bass, lead, keys, pad/strings, pluck,
+  orchestral, FX, voice), that the **instrument editor** copies into a
+  **project**'s `instruments/` to start a new instrument from. The copy
+  is the project's own: a game never links to a factory preset, so a new
+  engine version never changes how a game sounds.
+  _Avoid_: bare "preset" (an **instrument** is not a preset), template,
+  category preset (the nine one-part starting points of before factory
+  presets).
 - **Instrument file** (ADR 0021) — a **module** under the **project**'s
   `instruments/` folder holding one **instrument**, named after the file,
   linked as `require("instruments.<name>")`. Carries no **bus**: the game

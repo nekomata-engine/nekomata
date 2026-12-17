@@ -3,8 +3,11 @@
 //! summed and enveloped by the callback mixer (`audio_engine`). Pure f32 math,
 //! no filesystem or native toolchain, so it works on web unchanged.
 
-/// Output sample rate, Hz. Matches raylib's device rate (no resampling).
-pub const SAMPLE_RATE: u32 = 44_100;
+/// Output sample rate, Hz. The synth renders inside raylib's audio callback,
+/// which runs at the device rate, so the device is pinned to this rate at
+/// build time (sola-raylib's `audio_48khz` feature); miniaudio
+/// resamples to the hardware's own rate.
+pub const SAMPLE_RATE: u32 = 48_000;
 
 /// Waveform selector. Integer reprs mirror the Lua `sfx.*` constants
 /// (`SINE=0 .. TRIANGLE=4`).

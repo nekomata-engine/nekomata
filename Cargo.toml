@@ -65,7 +65,10 @@ serde_json = "1"
 # Used for SHA-256 verification of downloaded templates against published
 # sidecars and game_id hash fallback.
 sha2 = "0.11"
-sola-raylib = { version = "6.4.1", features = ["noscreenshot"] }
+# `audio_48khz` opens the audio device at 48 kHz on every target instead
+# of the hardware's own rate: the synth renders in raylib's audio callback
+# at `synth::SAMPLE_RATE`, so the two must agree. Needs the fork below.
+sola-raylib = { version = "6.4.1", features = ["noscreenshot", "audio_48khz"] }
 # Runtime PNG chunk parser. The engine reads the embedded zTXt glyph
 # metadata from `font.png` at startup, so `png` has to compile on every
 # target (including wasm). The bake-side encode path is only used by
@@ -176,12 +179,13 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# Until upstream raylib clamps the touch point count in its web touch
-# callback (EmscriptenTouchCallback), use nekomata-engine's sola-raylib
-# fork, whose raylib submodule carries that fix. Without it, lifting a
-# finger while more than 8 are down on the web reads past the end of
-# raylib's touch arrays and reports a phantom touch point (#73). Drop
-# this once a sola-raylib release ships a raylib with the fix.
+# nekomata-engine's sola-raylib fork carries two changes upstream lacks:
+# - Its raylib submodule clamps the touch point count in the web touch
+#   callback (EmscriptenTouchCallback). Without it, lifting a finger while
+#   more than 8 are down on the web reads past the end of raylib's touch
+#   arrays and reports a phantom touch point (#73).
+# - The `audio_48khz` feature, which pins raylib's AUDIO_DEVICE_SAMPLE_RATE.
+# Drop this once a sola-raylib release ships both.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

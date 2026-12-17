@@ -404,7 +404,7 @@ pub(crate) mod tests {
     use crate::pattern::{compile_pattern, midi_to_freq};
 
     /// Samples in one step at 60 bpm, one step a beat.
-    const STEP: usize = 44_100;
+    const STEP: usize = crate::synth::SAMPLE_RATE as usize;
 
     /// Renders `frames` frames of the global engine in buffer-sized chunks,
     /// polling between them as the game loop would. Returns the mix (left
@@ -495,13 +495,16 @@ pub(crate) mod tests {
     fn note_onsets_fall_on_exact_step_boundaries_whatever_the_frame_lengths() {
         let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         reset();
-        // 120 bpm, 4 steps a beat: 5512.5 samples a step. A rest between
-        // notes lets each fade to silence before the next starts.
+        // 110 bpm, 4 steps a beat: a fractional number of samples a step
+        // (6545.45 at 48 kHz). A rest between notes lets each fade to
+        // silence before the next starts.
+        let step = f64::from(60.0f32 / (110.0 * 4.0)) * f64::from(crate::synth::SAMPLE_RATE);
+        assert_ne!(step.fract(), 0.0, "pick a tempo with fractional steps");
         let mut patch = sustaining();
         patch.shape = Some(0); // AHD: a short blip
         let pattern = compile_pattern(
             "A4, -, A4, -, A4, -, A4, -",
-            120.0,
+            110.0,
             4.0,
             patch,
             false,
@@ -518,7 +521,7 @@ pub(crate) mod tests {
             .cycle()
             .enumerate()
         {
-            if mix.len() >= 8 * 5513 {
+            if mix.len() >= 8 * step.ceil() as usize {
                 break;
             }
             let buf = engine().render_for_test(*frames);
@@ -532,13 +535,13 @@ pub(crate) mod tests {
         let first_sound = |from: usize| from + mix[from..].iter().position(|s| *s != 0.0).unwrap();
         let lead_in = first_sound(0);
         assert!(lead_in < 4, "step 0 sounds at once");
-        for step in [2usize, 4, 6] {
-            let onset = (step as f64 * 5512.5).round() as usize;
+        for n in [2usize, 4, 6] {
+            let onset = (n as f64 * step).round() as usize;
             assert!(
                 mix[onset - 2000..onset].iter().all(|s| *s == 0.0),
-                "silent before step {step}"
+                "silent before step {n}"
             );
-            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {step}");
+            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {n}");
         }
         reset();
     }

@@ -4324,6 +4324,26 @@ mod tests {
     }
 
     #[test]
+    fn a_legato_glided_note_plays_at_its_own_volume() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        let held = rms(&render_ms(&e, 100)[frames(50)..]);
+        let mut quiet = glided_a5(2);
+        quiet.volume = 0.5;
+        e.post(Event::GlideNote {
+            from: 1,
+            note: quiet,
+        });
+        let mono = render_ms(&e, 250);
+        assert_eq!(e.held_parts().len(), 1, "legato: one voice");
+        let after = rms(&mono[frames(150)..]);
+        assert!(
+            (after / held - 0.5).abs() < 0.05,
+            "half the held level: {after} vs {held}"
+        );
+    }
+
+    #[test]
     fn a_legato_glided_note_stops_the_bend_gliding_from_the_bent_pitch() {
         let e = fresh();
         e.post(Event::NoteOn(sine(1, 440.0, 0.0)));

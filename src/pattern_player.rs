@@ -1298,6 +1298,33 @@ mod tests {
                 assert_eq!(note.patch.volume, Some(0.45), "patch 0.5 × step 0.9");
                 assert_eq!(at(&actions, 2 * STEP), vec![Action::NoteOff { voice }]);
             }
+
+            #[test]
+            fn a_legato_note_takes_its_own_step_volume_not_the_ties_before_it() {
+                // The tie quietens the held voice; the note gliding on from
+                // it plays at its own (default) step volume again.
+                let actions = timed(vec![
+                    note("C4"),
+                    Step::Tie {
+                        volume: Some(0.5),
+                        cmd: None,
+                    },
+                    note_with("E4", "PSL03"),
+                ]);
+                assert!(
+                    actions.contains(&(
+                        STEP,
+                        Action::SetVolume {
+                            voice: 1,
+                            volume: 0.25
+                        }
+                    )),
+                    "{actions:?}"
+                );
+                let (from, note, _) = glide_note_at(&actions, 2 * STEP);
+                assert_eq!(from, 1, "it continues the held voice");
+                assert_eq!(note.patch.volume, Some(0.5), "patch 0.5 × step 1");
+            }
         }
 
         #[test]

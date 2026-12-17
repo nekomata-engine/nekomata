@@ -1,7 +1,8 @@
 //! Per-model benchmark (`just bench-plaits`): what one part of each model
 //! costs per second of audio, while it sounds and while a long decay fades
-//! to silence, and what the reverb send costs fed and ringing out. The second number guards the denormal flushing: a model
-//! whose tail sinks into subnormal floats renders it several times slower.
+//! to silence, and what each send (reverb, delay) costs fed and ringing
+//! out. The second number guards the denormal flushing: a model whose
+//! tail sinks into subnormal floats renders it several times slower.
 //!
 //! An `#[ignore]` test, run in release builds only:
 //! `cargo test --release --lib bench_plaits_models -- --ignored --nocapture`.
@@ -68,15 +69,18 @@ pub(crate) fn report() {
             decay / 10.0,
         );
     }
-    reverb();
+    let mut reverb = Box::new(super::Reverb::new());
+    send("reverb send", |input| reverb.next(input));
+    let mut delay = Box::new(super::Delay::new());
+    send("delay send", |input| delay.next(input));
 }
 
-/// Prints the reverb send's cost per second of audio, in the models'
-/// columns: fed throughout, and unfed while its tail fades to silence
-/// (after which it does no work).
-fn reverb() {
+/// Prints a send's cost per second of audio, in the models' columns: fed
+/// throughout, and unfed while its tail fades to silence (after which it
+/// does no work). `next` feeds it one sample and returns its stereo
+/// return.
+fn send(name: &str, mut next: impl FnMut(f32) -> (f32, f32)) {
     let frames = SECONDS * SAMPLE_RATE as usize;
-    let mut reverb = Box::new(super::Reverb::new());
     let mut run = |feed: bool| {
         let start = Instant::now();
         let mut sink = 0.0f32;
@@ -87,7 +91,7 @@ fn reverb() {
             } else {
                 0.0
             };
-            let (l, r) = reverb.next(input);
+            let (l, r) = next(input);
             sink += l + r;
         }
         std::hint::black_box(sink);
@@ -97,7 +101,7 @@ fn reverb() {
     let tail = run(false);
     println!(
         "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
-        "reverb send",
+        name,
         fed,
         tail,
         fed / 10.0,

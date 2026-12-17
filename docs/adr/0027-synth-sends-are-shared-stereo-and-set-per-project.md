@@ -23,8 +23,11 @@ every synth voice, as the M8's are.
 
 - **Fed by synth voices only.** Sampled sound effects and streamed music
   play through raylib, outside the synth mixer, and don't reach them.
-- **Per-voice levels.** An instrument carries `reverb` and `delay` levels
-  (0–1, default 0, so existing files stay dry), shared by both its parts.
+- **Per-voice levels.** An instrument carries `reverb` and `delay_send`
+  levels (0–1, default 0, so existing files stay dry), shared by both its
+  parts. Not `delay`: that is already a part's start offset in ms, and a
+  flat one-part instrument file couldn't tell the two apart (amended in
+  #306).
   The `SRV` and `SDL` step commands override them for one step.
 - **Post-fader.** A voice feeds the sends after its Sfx or Music slider,
   so a muted bus leaves no tail.

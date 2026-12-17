@@ -306,7 +306,7 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: freq, volume, reverb, and one part's fields or parts = { part, part }
+-- opts: freq, volume, reverb, delay_send, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
@@ -1457,6 +1457,25 @@ a wet voice sounds wide. The tail rings on after the note ends, and a reset
 (F5) silences it. Only synth voices reach the reverb: sampled sound effects
 and streamed music play dry. An instrument without `reverb` plays as it did.
 The room's decay, tone and level are the engine's for now.
+
+#### Delay
+
+Beside the room, every synth voice can echo through one shared **delay**.
+An instrument's `delay_send` (number, `0..1`, default `0`) is how much of it
+feeds the delay, shared by both its parts, set where `reverb` is:
+
+```lua
+synth.sfx({ model = synth.MODAL, delay_send = 0.5 })
+synth.music({ reverb = 0.3, delay_send = 0.4, parts = { { model = synth.VA } } })
+```
+
+It is `delay_send`, not `delay`: a part's `delay` is how many ms after the
+note-on it starts. The echoes come back every 300 ms, each quieter and
+darker than the one before, and bounce from left to right. Like the reverb,
+the delay is fed after the voice's `volume` and bus slider, rings on after
+the note ends, is silenced by a reset (F5), and only hears synth voices. The
+two are side by side: the echoes don't go through the room. The echo time,
+feedback, tone, width and level are the engine's for now.
 
 #### Migrating from patches
 

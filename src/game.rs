@@ -1246,6 +1246,35 @@ mod tests {
             assert!(after.iter().all(|s| *s == 0.0), "the tail survives a reset");
         }
 
+        #[test]
+        fn a_reset_clears_the_delays_echoes() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            engine().post(Event::StopAll);
+            engine().post(Event::ClearSends);
+            crate::pattern_registry::stop_all();
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = build(&vfs);
+            let id: u32 = game
+                .frame()
+                .lua
+                .load("return synth.sfx({ model = synth.VA, delay_send = 1 })")
+                .eval()
+                .unwrap();
+            engine().render_for_test(4_800);
+            engine().post(Event::Stop { id });
+            // The note has ended; its first echo comes back 300 ms (the
+            // default time) after it began.
+            engine().render_for_test(9_600);
+            let echo = engine().render_for_test(4_800);
+            assert!(echo.iter().any(|s| *s != 0.0), "the delay echoes");
+
+            assert!(game.reset());
+
+            let after = engine().render_for_test(48_000);
+            assert!(after.iter().all(|s| *s == 0.0), "an echo survives a reset");
+        }
+
         /// A reset whose fresh build fails (here, the saved script now
         /// clobbers the `input` table the engine registers into) leaves the
         /// running game as it was and says why.

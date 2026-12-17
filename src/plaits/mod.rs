@@ -52,6 +52,7 @@ mod chiptune;
 mod chord_bank;
 mod chords;
 mod cosine_oscillator;
+mod delay;
 mod delay_line;
 mod diffuser;
 mod dsp;
@@ -93,6 +94,9 @@ mod reference_tests;
 
 #[cfg(desktop)]
 pub(crate) use chord_bank::{CHORD_NAMES, chord_at, chord_centre};
+pub use delay::Delay;
+#[cfg(test)]
+pub(crate) use delay::DelaySettings;
 pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;

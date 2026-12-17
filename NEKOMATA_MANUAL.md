@@ -2197,7 +2197,8 @@ pattern is rebuilt from it when needed.
   call it, so a pattern never plays on under its edited copy.
 - `pattern.step(handle)` — the current 0-based step, shared by every track:
   the step that last started, even when a `DEL` holds back what it plays or
-  a `HOP` sends a track elsewhere.
+  a `HOP` sends a track elsewhere. It wraps with the longest track, in a loop
+  and in a one-shot a `HOP` keeps playing.
   Safe to poll each frame to sync visuals to the beat; `0` when stopped.
 
 All tracks of a pattern share one clock, so they never drift apart. The clock
@@ -2305,8 +2306,9 @@ Each command:
   over at step 0 with it, unless a `HOP` on the pattern's last step sends it
   elsewhere. In a one-shot pattern a `HOP` may keep a track, and so the
   pattern, playing for as long as it loops; the pattern ends once every
-  track has run out. `pattern.step` and the editor's playhead keep counting
-  the pattern's shared steps, not where a `HOP` sent a track.
+  track has run out. `pattern.step` keeps counting the pattern's shared
+  steps, round and round while a `HOP` keeps a one-shot playing; the
+  editor's playhead shows the row each track plays, where a `HOP` sent it.
 - **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
   120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
   every step after it, last as long as the new tempo says. It holds until
@@ -3492,7 +3494,10 @@ Moving and playing:
   take the same mouse input as the instrument editor's.
 - **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
   from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
-  on the music bus, as the game would.
+  on the music bus, as the game would. Played from a row, or looped from one,
+  it starts at the tempo of the last `TPO` above that row. In a loop, a `HOP`
+  to a row inside it goes there; one to a row outside it does nothing. The
+  playhead marks the row each track plays, its own after a `HOP`.
 - **F1**–**F8** jump to a track; **Shift+F1**–**F8** mute it and
   **Ctrl+F1**–**F8** solo it. Mute and solo only change the preview, never the
   file.

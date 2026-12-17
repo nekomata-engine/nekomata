@@ -1507,6 +1507,11 @@ impl PatternSlot {
     }
 }
 
+/// The packed row of a track that has run out: the largest [`pack_step`]
+/// keeps.
+#[cfg(desktop)]
+const NO_ROW: usize = 0xFF_FFFF;
+
 /// Packs a pattern's id and step into one atomic word, so a reader never
 /// pairs one pattern's id with another's step.
 fn pack_step(id: u64, step: usize) -> u64 {
@@ -1543,6 +1548,11 @@ pub struct AudioEngine {
     /// Per slot, the playing pattern's id and current step, packed by
     /// [`pack_step`]. Written audio, read game.
     pattern_steps: [AtomicU64; MAX_PATTERNS],
+    /// Per slot, the row each of the pattern editor's tracks plays, packed
+    /// like [`pack_step`] ([`NO_ROW`] for a track that has run out); 0
+    /// until a step starts. Written audio, read game.
+    #[cfg(desktop)]
+    pattern_rows: [[AtomicU64; crate::tools::MAX_TRACKS]; MAX_PATTERNS],
     /// Per slot, the id of a one-shot pattern that finished there, until
     /// the game thread takes it; 0 for none. Written audio, read game.
     pattern_ended: [AtomicU64; MAX_PATTERNS],
@@ -1593,6 +1603,9 @@ impl AudioEngine {
             seq: UnsafeCell::new(0),
             patterns: UnsafeCell::new([PatternSlot::FREE; MAX_PATTERNS]),
             pattern_steps: [const { AtomicU64::new(0) }; MAX_PATTERNS],
+            #[cfg(desktop)]
+            pattern_rows: [const { [const { AtomicU64::new(0) }; crate::tools::MAX_TRACKS] };
+                MAX_PATTERNS],
             pattern_ended: [const { AtomicU64::new(0) }; MAX_PATTERNS],
             patterns_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
@@ -1665,6 +1678,35 @@ impl AudioEngine {
     pub fn pattern_step(&self, slot: usize, id: u64) -> Option<usize> {
         let packed = self.pattern_steps.get(slot)?.load(Ordering::Acquire);
         (packed >> 24 == id).then_some((packed & 0xFF_FFFF) as usize)
+    }
+
+    /// The row track `track` of pattern `id` in `slot` plays, its own after
+    /// a `HOP`, once the mixer has started a step of it: `Some(None)` once
+    /// a one-shot track has run out. `None` until then, and for a track
+    /// past the pattern editor's.
+    #[cfg(desktop)]
+    pub fn pattern_row(&self, slot: usize, id: u64, track: usize) -> Option<Option<usize>> {
+        let packed = self
+            .pattern_rows
+            .get(slot)?
+            .get(track)?
+            .load(Ordering::Acquire);
+        (packed >> 24 == id).then_some(match (packed & 0xFF_FFFF) as usize {
+            NO_ROW => None,
+            row => Some(row),
+        })
+    }
+
+    /// Reports the rows `player`, playing in `slot`, has its tracks in; with
+    /// no player, that none has started a step yet. Audio-thread only.
+    #[cfg(desktop)]
+    fn report_rows(&self, slot: usize, player: Option<&PatternPlayer>) {
+        for (track, row) in self.pattern_rows[slot].iter().enumerate() {
+            let packed = player.map_or(0, |p| {
+                pack_step(p.id(), p.track_row(track).unwrap_or(NO_ROW))
+            });
+            row.store(packed, Ordering::Release);
+        }
     }
 
     /// Takes the id of a one-shot pattern that finished in `slot`. The
@@ -1794,13 +1836,14 @@ impl AudioEngine {
             };
             let pattern = unsafe { &*slot.pattern };
             let id = player.id();
-            let before = player.current_step();
-            player.tick(pattern, &mut || self.next_id(), &mut |action| {
+            let started = player.tick(pattern, &mut || self.next_id(), &mut |action| {
                 apply_voice_event(voices, seq, action_event(action));
             });
-            if player.current_step() != before {
+            if started {
                 self.pattern_steps[i]
                     .store(pack_step(id, player.current_step()), Ordering::Release);
+                #[cfg(desktop)]
+                self.report_rows(i, Some(player));
             }
             if player.is_finished() {
                 apply_voice_event(voices, seq, Event::StopOwner { owner: id });
@@ -1853,6 +1896,8 @@ impl AudioEngine {
                     let p = unsafe { &*player };
                     self.pattern_steps[slot]
                         .store(pack_step(p.id(), p.current_step()), Ordering::Release);
+                    #[cfg(desktop)]
+                    self.report_rows(slot, None);
                 }
             }
             Event::PatternStop { slot, id } => {
@@ -1873,6 +1918,7 @@ impl AudioEngine {
                 if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
                     p.seek(step);
                     self.pattern_steps[slot].store(pack_step(id, step), Ordering::Release);
+                    self.report_rows(slot, None);
                 }
             }
             #[cfg(desktop)]

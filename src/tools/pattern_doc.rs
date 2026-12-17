@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
-use crate::step_command::{StepCommand, StepKind};
+use crate::step_command::{CommandType, StepCommand, StepKind};
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
@@ -158,6 +158,31 @@ pub(crate) struct Pattern {
     pub looping: bool,
     /// How the file writes its tracks.
     pub form: Form,
+}
+
+impl Pattern {
+    /// The tempo the pattern has reached at row `row`, before the row's own
+    /// `TPO`: the last one above it, else the pattern's `bpm`. Where tracks
+    /// set one on the same row, the one the player picks wins: the last
+    /// track by name, as `pattern.compile` orders them.
+    pub(crate) fn tempo_before(&self, row: usize) -> f32 {
+        (0..row)
+            .rev()
+            .find_map(|row| {
+                self.tracks
+                    .iter()
+                    .filter_map(|track| {
+                        let len = track.steps.len().max(1);
+                        let row = if self.looping { row % len } else { row };
+                        let cmd = track.steps.get(row)?.cmd()?;
+                        (cmd.kind == CommandType::Tpo && cmd.value > 0)
+                            .then_some((&track.name, cmd.value))
+                    })
+                    .max_by(|a, b| a.0.cmp(b.0))
+                    .map(|(_, bpm)| f32::from(bpm))
+            })
+            .unwrap_or(self.bpm)
+    }
 }
 
 /// How a pattern file writes its tracks. `pattern.compile` refuses a

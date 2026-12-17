@@ -23,9 +23,10 @@ of its step. All tracks keep sharing one clock.
   0: the clock keeps the sample and step where the tempo last changed. No
   drift builds up, as before.
 - The tempo holds until the next `TPO` or until `pattern.play` starts the
-  pattern fresh from its file's `bpm`. Tracks wrap on their own, so there
-  is no single loop point to reset it at; a `TPO` on step 0 makes every
-  pass the same.
+  pattern fresh from its file's `bpm`. Tracks of different lengths wrap
+  on their own, so there is no single loop point to reset it at; a `TPO`
+  on step 0 makes every pass the same. (A looping pattern's tracks do
+  share one wrap for `HOP`s, ADR 0023, but the tempo carries across it.)
 - Two tracks with a `TPO` on the same step: the rightmost wins.
 - `01`–`FF` are whole bpm; `TPO00` does nothing (ADR 0023). A fractional
   or faster tempo stays in the file's `bpm`.
@@ -39,3 +40,10 @@ of its step. All tracks keep sharing one clock.
   A separate design, which `TPO` doesn't block.
 - **Reset the tempo when the pattern loops.** Undefined with tracks of
   different lengths.
+
+## Consequences
+
+- A seek (the pattern editor playing from a row) keeps the tempo the
+  pattern has. The editor starts its preview at the tempo of the last
+  `TPO` above the row it plays from, as if the pattern had played down to
+  it.

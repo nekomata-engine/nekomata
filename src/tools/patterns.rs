@@ -2679,7 +2679,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             );
         }
 
-        let playhead = state.playhead(track.steps.len(), pattern.looping);
+        let playhead = state.playhead(&track.name);
         for row in shown.clone() {
             let r = GRID.cell_rect(t, row, state.first_row);
             // Past the track's end: dim, empty, still a place for the cursor.
@@ -4305,6 +4305,43 @@ mod tests {
         assert_eq!(looped.tracks[1].patch, "bass");
     }
 
+    /// Two tracks with a `TPO` on bass's row 1 and `HOP`s on lead's rows 2
+    /// and 3.
+    const TEMPO_AND_HOPS: &str = r#"return {
+  tracks = {
+    lead = { "C4", "D4", { note = "E4", cmd = "HOP01" }, { note = "F4", cmd = "HOP00" } },
+    bass = { "C2", { note = "D2", cmd = "TPO78" }, "E2", "F2" },
+  },
+  opts = { bpm = 100, instruments = { lead = require("instruments.lead"), bass = require("instruments.bass") } },
+}"#;
+
+    #[test]
+    fn a_selection_loop_takes_the_tempo_above_it_and_hops_within_its_rows() {
+        use crate::step_command::{CommandType, StepCommand};
+        let pattern = pattern_doc::load(TEMPO_AND_HOPS).unwrap();
+        let looped = loop_rows(&pattern, 1, 3);
+        assert_eq!(looped.bpm, 100.0, "row 1's own TPO plays in the loop");
+        let hop = |value| {
+            Some(StepCommand {
+                kind: CommandType::Hop,
+                value,
+            })
+        };
+        let lead = &looped.tracks[0].steps;
+        assert_eq!(
+            lead[1].cmd(),
+            hop(0),
+            "row 2's HOP to row 1: the loop's first row"
+        );
+        assert_eq!(
+            lead[2].cmd(),
+            None,
+            "row 3's HOP to row 0, outside the loop, does nothing"
+        );
+        assert_eq!(loop_rows(&pattern, 2, 3).bpm, 120.0, "the TPO above");
+        assert_eq!(loop_rows(&pattern, 0, 3).bpm, 100.0, "no TPO above row 0");
+    }
+
     /// A project with `patterns/song.lua` (one `lead` track) and its patch.
     fn song_project(tag: &str) -> TempDir {
         let dir = TempDir::new(tag);
@@ -4334,6 +4371,26 @@ mod tests {
             .find(|t| t.name == "lead")?
             .patch
             .volume
+    }
+
+    #[test]
+    fn playing_from_a_row_takes_the_tempo_of_the_last_tpo_above_it() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let dir = song_project("tempo-from-row");
+        std::fs::write(dir.0.join("patterns/song.lua"), TEMPO_AND_HOPS).unwrap();
+        std::fs::write(dir.0.join("instruments/bass.lua"), "return {}").unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        let bpm = |state: &State| crate::pattern_registry::compiled(state.playing?).map(|p| p.bpm);
+        assert_eq!(state.play(1), None);
+        assert_eq!(
+            bpm(&state),
+            Some(100.0),
+            "row 1 sets its own tempo as it plays"
+        );
+        assert_eq!(state.play(2), None);
+        assert_eq!(bpm(&state), Some(120.0));
+        state.stop();
+        crate::pattern_registry::stop_all();
     }
 
     #[test]

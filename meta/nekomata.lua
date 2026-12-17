@@ -949,7 +949,8 @@ function pattern.stop(handle) end
 function pattern.stop_all() end
 
 ---Returns the current shared step index of a playing sequence (0-based,
----wraps with the longest track in loop mode). Safe to poll every frame
+---wraps with the longest track in loop mode, and in a one-shot a `HOP`
+---keeps playing). Safe to poll every frame
 ---for syncing visuals to the beat. Returns 0 for an unknown or stopped
 ---handle.
 ---@param handle integer  a handle from `pattern.compile`

@@ -194,6 +194,19 @@ impl PatternRegistry {
             .unwrap_or(entry.start_step)
     }
 
+    #[cfg(desktop)]
+    fn track_row(&self, handle: PatternHandle, track: &str) -> Option<usize> {
+        let entry = self.entries.get(&handle.id())?;
+        let track = entry.pattern.tracks.iter().position(|t| t.name == track)?;
+        let reported = entry
+            .live
+            .as_ref()
+            .and_then(|live| engine().pattern_row(live.slot, handle.id(), track));
+        // Until the mixer starts a step, the track is where the pattern
+        // starts: no `HOP` has moved it yet.
+        reported.unwrap_or_else(|| entry.pattern.track_row(track, entry.start_step))
+    }
+
     fn set_paused(&mut self, handle: PatternHandle, paused: bool) {
         let id = handle.id();
         if let Some(slot) = self.live_slot(id) {
@@ -333,6 +346,15 @@ pub fn poll() -> Vec<u64> {
 /// once a one-shot ran out. 0 for an unknown handle.
 pub fn current_step(handle: PatternHandle) -> usize {
     PATTERN_REGISTRY.lock().unwrap().current_step(handle)
+}
+
+/// The row the named track of a pattern plays: its own after a `HOP`, the
+/// step a seek put it on until it plays. `None` once a one-shot track has
+/// run out, and for an unknown handle or track. Lets the pattern editor
+/// draw each track's playhead.
+#[cfg(desktop)]
+pub(crate) fn track_row(handle: PatternHandle, track: &str) -> Option<usize> {
+    PATTERN_REGISTRY.lock().unwrap().track_row(handle, track)
 }
 
 /// Pauses or resumes one playing pattern.
@@ -621,6 +643,38 @@ pub(crate) mod tests {
         assert_eq!(current_step(h), 2);
         let _ = run(STEP / 2);
         assert_eq!(current_step(h), 3);
+        reset();
+    }
+
+    #[test]
+    fn each_track_reports_its_own_row_after_a_hop() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        let note = |name| parse_note_token(name).unwrap();
+        let Step::Pitch(freq, params) = note("D4") else {
+            unreachable!()
+        };
+        let cmd = Some(StepCommand::parse("HOP00", StepKind::Note).unwrap());
+        let hop = Step::Pitch(freq, crate::pattern::StepParams { cmd, ..params });
+        let tracks = std::collections::BTreeMap::from([
+            ("a".to_string(), vec![note("C4"), hop, note("E4")]),
+            ("b".to_string(), vec![note("A2"), note("B2"), note("C3")]),
+        ]);
+        let patches = tracks.keys().map(|n| (n.clone(), sustaining())).collect();
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(&tracks, 60.0, 1.0, &patches, true, Bus::Music)
+                .unwrap(),
+        );
+        let rows = || (track_row(h, "a"), track_row(h, "b"));
+        seek(h, 1);
+        assert_eq!(rows(), (Some(1), Some(1)));
+        assert!(play(h));
+        let _ = run(STEP + STEP / 2);
+        assert_eq!(current_step(h), 2);
+        assert_eq!(rows(), (Some(0), Some(2)));
+        assert_eq!(track_row(h, "c"), None, "no such track");
         reset();
     }
 

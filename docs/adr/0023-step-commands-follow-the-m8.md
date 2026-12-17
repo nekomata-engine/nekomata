@@ -98,5 +98,10 @@ released.
   playback; only tests can seed them.
 - After a `HOP` a track counts its own steps, but a looping pattern
   starting over brings every track back to step 0 (unless a `HOP` on the
-  last step sends it elsewhere), so each pass plays the same.
-  `pattern.step` keeps counting the shared steps.
+  last step sends it elsewhere), so each pass plays the same. This reset
+  on the wrap was added during implementation and approved by the spec
+  owner.
+- `pattern.step` keeps counting the shared steps; in a one-shot a `HOP`
+  keeps playing it wraps with the longest track, so it never runs past the
+  end. The pattern editor's playhead shows each track's own row, where a
+  `HOP` sent it.

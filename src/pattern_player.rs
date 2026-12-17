@@ -15,9 +15,11 @@
 //! command must remember past its step goes in [`TrackPlayback`], a field
 //! (or a small struct of them) per command.
 
-use crate::audio_engine::{PitchMotion, SoundControl};
+use crate::audio_engine::{InstrumentOpts, PitchMotion, SoundControl};
 use crate::effect::Xorshift32;
-use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP};
+use crate::pattern::{
+    InstrumentIndex, NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP, voice_volume,
+};
 use crate::step_command::{CommandType, StepCommand};
 
 /// What a step asks of the voices.
@@ -88,10 +90,11 @@ struct TrackPlayback {
     chance: Chance,
     /// The step is a `CHA` the dice skipped: the track holds through it.
     skipping: bool,
-    /// The instrument of the track's last note (see
-    /// [`crate::pattern::Track::instrument_at`]): a tie's step volume
-    /// scales its volume.
-    instrument: usize,
+    /// The instrument the track's last note started its voice on, itself
+    /// rather than an index into the phrase's instruments, so it still
+    /// holds when a song moves on to the next phrase: a tie's step volume
+    /// scales its volume, and a `PSL` glides legato only within it.
+    instrument: Option<InstrumentOpts>,
 }
 
 /// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
@@ -359,8 +362,8 @@ impl PatternPlayer {
     /// Plays on into `pattern` from the step about to start, which is its
     /// step 0: at the clock's tempo and `pattern`'s step rate, without a
     /// sample's drift (see [`PatternClock::restart`]). Unlike a seek, held
-    /// voices, the last pitch and an arpeggio go on, so a tie or a `PSL`
-    /// on step 0 continues from before. `pattern` has as many tracks as
+    /// voices, the last pitch, the held voice's instrument and an arpeggio
+    /// go on, so a tie or a `PSL` on step 0 continues from before. `pattern` has as many tracks as
     /// the one before. Doesn't allocate.
     pub fn continue_into(&mut self, pattern: &Pattern) {
         self.clock.restart(pattern.steps_per_beat);
@@ -773,13 +776,13 @@ fn glide_into_note(
         return play_step(pattern, track, step, state, out);
     };
     let instrument = instrument_now(pattern, track, state);
+    let patch = *pattern.tracks[track].instrument(instrument);
     // A legato glide keeps the held voice's sound: into another instrument
     // the glide starts a fresh voice from the old pitch instead.
-    let notes = &pattern.tracks[track];
-    if notes.instrument(instrument) != notes.instrument(state.instrument) {
+    if state.instrument != Some(patch) {
         out.release(state);
     }
-    state.instrument = instrument;
+    state.instrument = Some(patch);
     let mut note = pattern.note_on(track, instrument, freq, params, out.owner);
     note.tempo_bpm = out.tempo_bpm;
     note.glide = Some(PitchGlide {
@@ -815,11 +818,10 @@ fn glide_into_note(
 }
 
 /// The instrument `track` plays at the row it is in (ADR 0028).
-fn instrument_now(pattern: &Pattern, track: usize, state: &TrackPlayback) -> usize {
-    state
-        .now
-        .row
-        .map_or(0, |row| pattern.tracks[track].instrument_at(row))
+fn instrument_now(pattern: &Pattern, track: usize, state: &TrackPlayback) -> InstrumentIndex {
+    state.now.row.map_or_else(InstrumentIndex::default, |row| {
+        pattern.tracks[track].instrument_at(row)
+    })
 }
 
 /// Plays one track's step: what it sounds, holds or releases, given what
@@ -834,8 +836,9 @@ fn play_step(
     match step {
         Some(Step::Pitch(freq, params)) => {
             out.release(state);
-            state.instrument = instrument_now(pattern, track, state);
-            let mut note = pattern.note_on(track, state.instrument, freq, params, out.owner);
+            let instrument = instrument_now(pattern, track, state);
+            state.instrument = Some(*pattern.tracks[track].instrument(instrument));
+            let mut note = pattern.note_on(track, instrument, freq, params, out.owner);
             note.tempo_bpm = out.tempo_bpm;
             let voice = (out.next_voice)();
             state.voice = Some(voice);
@@ -843,8 +846,10 @@ fn play_step(
             state.prev_pitch = Some(freq);
         }
         Some(Step::Tie { volume, .. }) => {
-            if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
-                let volume = pattern.tracks[track].voice_volume(state.instrument, step_volume);
+            if let (Some(voice), Some(instrument), Some(step_volume)) =
+                (state.voice, state.instrument, volume)
+            {
+                let volume = voice_volume(&instrument, step_volume);
                 (out.emit)(Action::SetVolume { voice, volume });
             }
         }

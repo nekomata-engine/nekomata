@@ -1632,9 +1632,10 @@ pub struct AudioEngine {
     /// Per slot, the id of a one-shot song that ended there, until the game
     /// thread takes it; 0 for none. Written audio, read game.
     song_ended: [AtomicU64; MAX_SONGS],
-    /// While true, every pattern's and song's clock stands still (the pause menu, the
-    /// app in the background). Written by any thread, read audio.
-    patterns_paused: AtomicBool,
+    /// While true, music sequencing pauses: every pattern's and song's
+    /// clock stands still (the pause menu, the app in the background).
+    /// Written by any thread, read audio.
+    sequencing_paused: AtomicBool,
     /// How many ring events the mixer has applied, counted like the ring's
     /// cursors. Once it passes an event's sequence number the mixer is done
     /// with whatever that event let go of. Written audio, read game.
@@ -1686,7 +1687,7 @@ impl AudioEngine {
             songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
             song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
             song_ended: [const { AtomicU64::new(0) }; MAX_SONGS],
-            patterns_paused: AtomicBool::new(false),
+            sequencing_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
             sfx_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             music_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
@@ -1729,10 +1730,11 @@ impl AudioEngine {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    /// Stops or restarts every pattern's and song's clock. Safe from any
-    /// thread.
-    pub fn set_patterns_paused(&self, paused: bool) {
-        self.patterns_paused.store(paused, Ordering::Relaxed);
+    /// Pauses or resumes music sequencing: every pattern's and song's clock
+    /// (the pause menu, the app in the background). Lock-free, so safe from
+    /// any thread.
+    pub fn set_sequencing_paused(&self, paused: bool) {
+        self.sequencing_paused.store(paused, Ordering::Relaxed);
     }
 
     /// Posts an event from the game thread. Returns `false` if the ring was
@@ -1888,7 +1890,7 @@ impl AudioEngine {
 
         let sfx_vol = f32::from_bits(self.sfx_vol_bits.load(Ordering::Relaxed));
         let music_vol = f32::from_bits(self.music_vol_bits.load(Ordering::Relaxed));
-        let clocks_run = !self.patterns_paused.load(Ordering::Relaxed);
+        let clocks_run = !self.sequencing_paused.load(Ordering::Relaxed);
         let patterns_run = clocks_run && slots.iter().any(|s| !s.player.is_null());
         let songs_run = clocks_run && songs.iter().any(|s| !s.player.is_null());
         // Defensive: never index past the buffer. By contract `buf` is
@@ -1999,10 +2001,10 @@ impl AudioEngine {
             };
             let song = unsafe { &*slot.song };
             let id = player.id();
-            let started = player.tick(song, &mut || self.next_id(), &mut |action| {
+            let moved = player.tick(song, &mut || self.next_id(), &mut |action| {
                 apply_voice_event(voices, seq, action_event(action));
             });
-            if started {
+            if moved {
                 self.report_positions(i, player);
             }
             if player.is_finished() {

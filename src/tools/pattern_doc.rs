@@ -19,8 +19,9 @@ const HEADER: &str = "\
 pub(crate) const DEFAULT_BPM: f32 = 120.0;
 pub(crate) const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
 
-/// The most tracks a pattern holds: the grid shows them side by side.
-pub(crate) const MAX_TRACKS: usize = 8;
+/// The most tracks a pattern holds: the grid shows them side by side. As
+/// many as a song has, so every pattern migrates to one.
+pub(crate) const MAX_TRACKS: usize = crate::song::MAX_TRACKS;
 
 /// The notes the editor writes, as MIDI numbers: C0 to B8.
 pub(crate) const LOWEST_NOTE: i32 = 12;
@@ -601,10 +602,10 @@ pub(crate) fn token_entry(step: Step) -> String {
 }
 
 /// How many token-array entries a line holds.
-const TOKENS_PER_LINE: usize = 4;
+pub(crate) const TOKENS_PER_LINE: usize = 4;
 
-/// A track name as a table key: bare when it's a Lua name, else
-/// `["..."]`.
+/// A name (a track's, an instrument's, a phrase's or a chain's) as a
+/// table key: bare when it's a Lua name, else `["..."]`.
 pub(crate) fn key(name: &str) -> String {
     if restricted_loader::is_lua_name(name) {
         name.to_string()

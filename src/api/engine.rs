@@ -1147,7 +1147,7 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let compile = lua.create_function(|_, data: LuaTable| {
         caught(read_song(&data).and_then(|spec| {
             crate::song::compile(spec)
-                .map(crate::song_registry::add)
+                .map(|song| crate::song_registry::add(song).id())
                 .map_err(|e| LuaError::RuntimeError(format!("song.compile: {e}")))
         }))
     })?;
@@ -1155,14 +1155,14 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     song_tbl.set("compile", wrap(lua, compile, "song.compile", &["table"])?)?;
 
     let play = lua.create_function(|_, id: u64| {
-        crate::song_registry::play(id);
+        crate::song_registry::play(crate::song::SongHandle::new(id));
         Ok(())
     })?;
     song_tbl.set("play", wrap(lua, play, "song.play", &["u64"])?)?;
 
     let stop = lua.create_function(|_, id: u64| {
         // The mixer releases its voices.
-        crate::song_registry::stop(id);
+        crate::song_registry::stop(crate::song::SongHandle::new(id));
         Ok(())
     })?;
     song_tbl.set("stop", wrap(lua, stop, "song.stop", &["u64"])?)?;
@@ -1175,10 +1175,12 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
 
     // Nothing at all for a silent track, so `if song.position(s, t)` reads.
     let position = lua.create_function(|lua, (id, track): (u64, u64)| {
-        Ok(match crate::song_registry::position(id, track as usize) {
-            Some(at) => (at.row, at.entry, at.step).into_lua_multi(lua)?,
-            None => LuaMultiValue::new(),
-        })
+        Ok(
+            match crate::song_registry::position(crate::song::SongHandle::new(id), track as usize) {
+                Some(at) => (at.row, at.entry, at.step).into_lua_multi(lua)?,
+                None => LuaMultiValue::new(),
+            },
+        )
     })?;
     song_tbl.set(
         "position",

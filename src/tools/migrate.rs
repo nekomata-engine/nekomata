@@ -212,15 +212,15 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
 /// track order. Each instrument the pattern links is linked once, under
 /// its file's name.
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
-    use super::pattern_doc::{key, lua_string, token_entry};
+    use super::pattern_doc::{TOKENS_PER_LINE, key, lua_string, token_entry};
     let mut pattern = super::pattern_doc::load(pattern_text)?;
     if pattern.looping {
         let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
         for track in &mut pattern.tracks {
-            match one_pass(&track.steps, passes.unwrap_or(0)) {
-                Ok(Some(steps)) => track.steps = steps,
-                Ok(None) => {}
-                Err(()) => {
+            match passes_until_back(&track.steps, passes.unwrap_or(0)) {
+                Passes::WrittenOut(steps) => track.steps = steps,
+                Passes::OwnSteps => {}
+                Passes::NeverBack => {
                     return Err(format!(
                         "track `{}` HOPs from its last step into steps no phrase can loop; \
                          write its song by hand",
@@ -259,7 +259,7 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             lua_string(&track.patch)
         ));
         out.push_str("      steps = {\n");
-        for line in track.steps.chunks(4) {
+        for line in track.steps.chunks(TOKENS_PER_LINE) {
             let entries: Vec<String> = line.iter().map(|s| token_entry(*s)).collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }
@@ -283,21 +283,28 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The steps a looping pattern's track plays, written out as a phrase:
-/// `None` when its own steps already are (it has no `HOP` and fits the
-/// pattern's `pass` a whole number of times), or `Err` when no phrase
-/// plays them. A looping pattern starts every track over each `pass`
-/// steps (its longest track's length), which a phrase, wrapping on its
-/// own length, doesn't; and a `HOP` holds there only until the pattern
-/// starts over, but in a phrase for good. So the phrase plays out each
-/// pass in turn until the track is back where it started, its `HOP`
-/// steps losing their command. A `HOP` on a pass's last step can lead
-/// into a cycle that never comes back to the first pass: that is the
-/// `Err`.
-fn one_pass(
-    steps: &[super::pattern_doc::Step],
-    pass: usize,
-) -> Result<Option<Vec<super::pattern_doc::Step>>, ()> {
+/// How a looping pattern's track is written out as a phrase: see
+/// [`passes_until_back`].
+#[derive(Debug)]
+enum Passes {
+    /// Its own steps already are the phrase.
+    OwnSteps,
+    /// Every pass it plays, in turn, until it is back where it started.
+    WrittenOut(Vec<super::pattern_doc::Step>),
+    /// A `HOP` leads into a cycle that never comes back to the first
+    /// pass: no phrase plays it.
+    NeverBack,
+}
+
+/// The steps a looping pattern's track plays, written out as a phrase. A
+/// looping pattern starts every track over each `pass` steps (its longest
+/// track's length), which a phrase, wrapping on its own length, doesn't;
+/// and a `HOP` holds there only until the pattern starts over, but in a
+/// phrase for good. So the phrase plays out each pass in turn until the
+/// track is back where it started, its `HOP` steps losing their command.
+/// A track with no `HOP` that fits `pass` a whole number of times keeps
+/// its own steps.
+fn passes_until_back(steps: &[super::pattern_doc::Step], pass: usize) -> Passes {
     use crate::step_command::CommandType;
     let len = steps.len();
     let hop_to = |row: usize| {
@@ -309,7 +316,7 @@ fn one_pass(
     };
     let hops = (0..len).any(|row| hop_to(row).is_some());
     if len == 0 || (!hops && pass.is_multiple_of(len)) {
-        return Ok(None);
+        return Passes::OwnSteps;
     }
     // As `pattern_player`'s `Hop::step_at` plays them: a pass starts on
     // the track's first step unless a `HOP` on the last step of the pass
@@ -333,11 +340,11 @@ fn one_pass(
             break;
         }
         if starts.contains(&to) {
-            return Err(());
+            return Passes::NeverBack;
         }
         starts.push(to);
     }
-    Ok(Some(
+    Passes::WrittenOut(
         rows.into_iter()
             .map(|row| match hop_to(row) {
                 Some(_) => steps[row]
@@ -346,7 +353,7 @@ fn one_pass(
                 None => steps[row],
             })
             .collect(),
-    ))
+    )
 }
 
 /// `data` as a Lua value in `lua`.
@@ -527,37 +534,7 @@ fn write_songs(dir: &Path, report: &mut Report) -> Result<(), String> {
 /// The lines of Lua source `text` (from 1) that use the `pattern`
 /// namespace (`pattern.<name>`), outside strings and comments.
 fn pattern_call_lines(text: &str) -> Vec<usize> {
-    const WORD: &str = "pattern.";
-    let mut lines = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let bytes = line.as_bytes();
-        let mut quote = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            match quote {
-                Some(q) => {
-                    if b == b'\\' {
-                        i += 1;
-                    } else if b == q {
-                        quote = None;
-                    }
-                }
-                None if b == b'"' || b == b'\'' => quote = Some(b),
-                None if line[i..].starts_with("--") => break,
-                None if line[i..].starts_with(WORD)
-                    && !line[..i].ends_with(|c: char| is_ident_char(c) || c == '.' || c == ':')
-                    && line[i + WORD.len()..].starts_with(is_ident_char) =>
-                {
-                    lines.push(n + 1);
-                    break;
-                }
-                None => {}
-            }
-            i += 1;
-        }
-    }
-    lines
+    crate::preprocess::namespace_lines(text.as_bytes(), "pattern")
 }
 
 /// The step slide's move to `PSL` (ADR 0025): each pattern file's slides
@@ -1813,14 +1790,35 @@ return {
     /// game's own `pattern.compile` and `song.compile`, and played from the
     /// start on a mixer of its own.
     fn pattern_and_song_in(
-        mut bundle: crate::bundle::Bundle,
+        bundle: crate::bundle::Bundle,
         name: &str,
+        frames: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        played(
+            bundle,
+            "",
+            &format!(
+                "local p, s = require('patterns.{name}'), require('songs.{name}')
+                 return pattern.compile(p.tracks, p.opts), song.compile(s)"
+            ),
+            frames,
+        )
+    }
+
+    /// `frames` stereo frames of the pattern and of the song that Lua
+    /// `compile` returns the handles of, run in the project `bundle` with
+    /// `main` as its main script, each played from the start on a mixer
+    /// of its own.
+    fn played(
+        mut bundle: crate::bundle::Bundle,
+        main: &str,
+        compile: &str,
         frames: usize,
     ) -> (Vec<f32>, Vec<f32>) {
         use crate::audio_engine::{AudioEngine, Event};
         use crate::game::{EngineLink, Game};
         let _guard = crate::audio_engine::lock_engine_for_test();
-        bundle.insert("main.lua", Vec::new());
+        bundle.insert("main.lua", main.as_bytes().to_vec());
         let vfs: std::rc::Rc<dyn crate::vfs::VirtualFs> =
             std::rc::Rc::new(crate::vfs::BundleBacked::new(bundle));
         let mut game = Game::build(&vfs, false, crate::config::declared_lua_vm(&vfs), |_| {
@@ -1831,18 +1829,17 @@ return {
             )))
         })
         .unwrap();
+        assert_eq!(game.last_error(), None, "the main script runs");
         let (p, s): (u64, u64) = game
             .frame()
             .lua
-            .load(format!(
-                "local p, s = require('patterns.{name}'), require('songs.{name}')
-                 return pattern.compile(p.tracks, p.opts), song.compile(s)"
-            ))
+            .load(compile)
             .eval()
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            .unwrap_or_else(|e| panic!("{compile}: {e}"));
         let compiled_pattern =
             crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(p)).unwrap();
-        let compiled_song = crate::song_registry::compiled(s).unwrap();
+        let compiled_song =
+            crate::song_registry::compiled(crate::song::SongHandle::new(s)).unwrap();
         let _ = crate::pattern_registry::stop_all();
         crate::song_registry::stop_all();
 
@@ -1928,6 +1925,66 @@ return {
         }
     }
 
+    /// Builds the pattern an example played before songs from the tables
+    /// of the song Lua `update` (calling into its `_update`) compiles, as
+    /// the example called `pattern.compile`: a track per chain of the
+    /// song's one row, named after it, playing the chain's one phrase on
+    /// that phrase's instrument. Returns it and the song.
+    fn as_it_was(update: &str) -> String {
+        format!(
+            "local spec
+local compile = song.compile
+song.compile = function(s) spec = s return compile(s) end
+{update}
+song.compile = compile
+assert(#spec.rows == 1, 'one row')
+local tracks, instruments, steps_per_beat = {{}}, {{}}, nil
+for _, chain in ipairs(spec.rows[1]) do
+  assert(#spec.chains[chain] == 1, 'a chain of one phrase')
+  local phrase = spec.phrases[spec.chains[chain][1]]
+  assert(steps_per_beat == nil or steps_per_beat == phrase.steps_per_beat)
+  steps_per_beat = phrase.steps_per_beat
+  tracks[chain] = phrase.steps
+  instruments[chain] = spec.instruments[phrase.instrument]
+end
+return pattern.compile(tracks, {{
+  bpm = spec.bpm,
+  steps_per_beat = steps_per_beat,
+  loop = spec.loop,
+  instruments = instruments,
+}}), song.compile(spec)"
+        )
+    }
+
+    /// The jumper and glide examples were moved to songs by hand: each
+    /// song plays as the pattern the example built from the same notes
+    /// and instruments did.
+    #[test]
+    fn the_hand_ported_examples_songs_play_as_their_patterns_did() {
+        let example =
+            |file: &str| std::fs::read_to_string(Path::new("examples").join(file)).unwrap();
+        let (a, b) = played(
+            crate::bundle::Bundle::new(),
+            &example("jumper.lua"),
+            &as_it_was("_update(1 / 60)"),
+            4 * SAMPLE_RATE as usize,
+        );
+        assert!(a.iter().any(|s| s.abs() > 0.01), "jumper sounds");
+        assert_eq!(first_difference(&a, &b), None, "jumper");
+
+        // Glide's two lines: plucked and held glides.
+        for line in [1, 2] {
+            let (a, b) = played(
+                crate::bundle::Bundle::new(),
+                &example("glide.lua"),
+                &as_it_was(&format!("State.line = {line}\nSongStale = true\n_update()")),
+                4 * SAMPLE_RATE as usize,
+            );
+            assert!(a.iter().any(|s| s.abs() > 0.01), "glide line {line} sounds");
+            assert_eq!(first_difference(&a, &b), None, "glide line {line}");
+        }
+    }
+
     #[test]
     fn migrating_writes_a_song_for_each_pattern_file_once_and_keeps_the_pattern() {
         let main = "-- pattern.play(Song) once played it\n\
@@ -1970,6 +2027,16 @@ return {
         assert!(again.songs.is_empty(), "a song once written stays");
         assert_eq!(read(&dir, "songs/duet.lua"), Some(song_text(DUET).unwrap()));
         assert_eq!(again.pattern_callers, report.pattern_callers);
+    }
+
+    #[test]
+    fn pattern_calls_inside_long_strings_and_long_comments_are_not_listed() {
+        let text = "local help = [[\n  pattern.play(Song)\n]]\n\
+                    --[==[\n  pattern.stop(Song)\n]] still a comment\n]==]\n\
+                    local s = [=[ pattern.x ]=] pattern.play(Song)\n\
+                    local t = { pattern = 1 } local u = t.pattern.v\n\
+                    pattern.stop(Song)\n";
+        assert_eq!(pattern_call_lines(text), [8, 10]);
     }
 
     #[test]

@@ -418,7 +418,7 @@ details, no specs.
 - **Phrase** — one track's worth of **steps** of any length, with its own
   step rate (steps per beat of the **song**'s tempo) and a starting
   **instrument** that any step can change. The unit of note writing.
-  (ADR 0028.)
+  (ADR 0028)
   _Avoid_: pattern (the multi-track unit it replaces), clip, sequence.
 - **Step** — one slot in a track's sequence: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,

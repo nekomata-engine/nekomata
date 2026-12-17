@@ -92,8 +92,10 @@ impl SongPlayer {
     }
 
     /// Advances one output sample on every track, sending what to sound to
-    /// `emit`; `next_voice` hands out fresh voice ids. True when a step
-    /// started on any track, so a position moved. Doesn't allocate.
+    /// `emit`; `next_voice` hands out fresh voice ids. True when a position
+    /// moved: a step started on a track, or a track fell silent (which a
+    /// track running out does on the sample its next step would start).
+    /// Doesn't allocate.
     pub fn tick(
         &mut self,
         song: &Song,
@@ -107,10 +109,12 @@ impl SongPlayer {
         // to start are known: a `TPO` on one sets the song's tempo on every
         // track before any plays (ADR 0028). The rightmost wins a tie.
         let mut tempo = None;
+        let mut moved = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
                 *slot = None;
+                moved = true;
                 continue;
             };
             if t.player.runs_out_next(&phrase.pattern)
@@ -127,19 +131,19 @@ impl SongPlayer {
                 t.player.retime(bpm, at);
             }
         }
-        let mut started = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(phrase) = song.phrase_at(track, t.row, t.entry) else {
                 continue;
             };
-            started |= t.player.tick(&phrase.pattern, next_voice, emit);
+            moved |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
                 *slot = None;
+                moved = true;
             }
         }
         self.finished = self.tracks.iter().all(Option::is_none);
-        started
+        moved
     }
 }
 
@@ -614,6 +618,57 @@ mod tests {
         assert_eq!(glides, ["fresh", "legato"], "{played:?}");
         assert!(played.contains(&Action::NoteOff { voice: 1 }));
         assert_eq!(note_volumes(&played), [0.5, 0.25, 0.25]);
+    }
+
+    /// A chain of phrase A, `C4, D4` switching to `soft` (volume 0.25) on
+    /// its last step, then phrase B playing `steps` on `blip` (0.5).
+    fn after_soft(steps: Vec<Step>) -> Playing {
+        let mut spec = one_row(60.0, false, &[("C4, D4", 1.0), ("C4", 1.0)]);
+        spec.instruments.insert(
+            "soft".into(),
+            crate::audio_engine::InstrumentOpts {
+                volume: Some(0.25),
+                ..crate::song::tests::blip()
+            },
+        );
+        spec.phrases.get_mut("p0").unwrap().step_instruments = vec![(1, "soft".into())];
+        spec.phrases.get_mut("p1").unwrap().steps = steps;
+        spec.chains
+            .insert("c0".into(), vec!["p0".into(), "p1".into()]);
+        spec.rows = vec![vec![Some("c0".into())]];
+        Playing::of(compile(spec).unwrap())
+    }
+
+    #[test]
+    fn a_tie_opening_a_phrase_scales_the_held_notes_own_instrument() {
+        let held = Step::Tie {
+            volume: Some(0.5),
+            cmd: None,
+        };
+        let mut song = after_soft(vec![held]);
+        let played = song.run(3 * STEP);
+        assert!(
+            played.contains(&Action::SetVolume {
+                voice: 2,
+                volume: 0.125
+            }),
+            "the held soft note at soft's 0.25 × 0.5: {played:?}"
+        );
+    }
+
+    #[test]
+    fn a_glide_opening_a_phrase_on_another_instrument_starts_a_fresh_voice() {
+        let mut song = after_soft(vec![glide("E4")]);
+        let played = song.run(3 * STEP);
+        assert!(
+            played.contains(&Action::NoteOff { voice: 2 }),
+            "the soft note is released: {played:?}"
+        );
+        assert!(
+            !played.iter().any(|a| matches!(a, Action::GlideNote { .. })),
+            "no legato from soft into blip: {played:?}"
+        );
+        assert_eq!(note_volumes(&played), [0.5, 0.25, 0.5]);
     }
 
     #[test]

@@ -4,25 +4,24 @@
 //! sounds the steps on the audio thread (ADR 0017, ADR 0028). A stop is an
 //! event through the audio engine's ring; each track's position and a
 //! one-shot's end come back from atomics the mixer publishes. The pause
-//! menu's clock switch (`pattern_registry::set_paused_all`) stops songs too.
+//! menu's and the background's pause of music sequencing
+//! ([`AudioEngine::set_sequencing_paused`](crate::audio_engine::AudioEngine::set_sequencing_paused))
+//! stops songs too.
 //!
 //! The mixer can't allocate or free, so what it's handed stays owned here
-//! and is freed once the engine reports it has applied the event that let
-//! go of it.
+//! and is freed through the [`MixerHandoff`] once the engine reports it
+//! has applied the event that let go of it.
 
 use crate::audio_engine::{Event, MAX_SONGS, engine};
-use crate::song::{MAX_TRACKS, Song};
+use crate::mixer_handoff::MixerHandoff;
+use crate::song::{MAX_TRACKS, Song, SongHandle};
 use crate::song_player::{SongPlayer, TrackPosition};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 lazy_static::lazy_static! {
     static ref SONG_REGISTRY: Mutex<SongRegistry> = Mutex::new(SongRegistry::new());
 }
-
-/// Song handles count up from here, so a song's voices never share an
-/// owner with a pattern's (whose handles count up from 1).
-const FIRST_ID: u64 = 1 << 32;
 
 /// A compiled song.
 struct Entry {
@@ -38,25 +37,12 @@ struct Live {
     song: *mut Song,
 }
 
-/// Memory the mixer let go of, freed once it has applied the event numbered
-/// `after`. `None` until the events queued before it reach the ring.
-struct Retired {
-    after: Option<usize>,
-    player: *mut SongPlayer,
-    song: *mut Song,
-}
-
 struct SongRegistry {
     entries: HashMap<u64, Entry>,
     next_id: u64,
     /// Which song plays in each mixer slot.
     slots: [Option<u64>; MAX_SONGS],
-    /// Events waiting for room in the ring, oldest first. Never dropped:
-    /// they carry memory the mixer must get or let go of.
-    outbox: VecDeque<Event>,
-    /// The sequence number of the last event this registry got into the ring.
-    last_posted: Option<usize>,
-    retired: Vec<Retired>,
+    mixer: MixerHandoff,
 }
 
 // SAFETY: the raw pointers are the registry's own allocations, shared only
@@ -67,22 +53,21 @@ impl SongRegistry {
     fn new() -> Self {
         Self {
             entries: HashMap::new(),
-            next_id: FIRST_ID,
+            next_id: SongHandle::FIRST_ID,
             slots: [None; MAX_SONGS],
-            outbox: VecDeque::new(),
-            last_posted: None,
-            retired: Vec::new(),
+            mixer: MixerHandoff::new(),
         }
     }
 
-    fn add(&mut self, song: Song) -> u64 {
+    fn add(&mut self, song: Song) -> SongHandle {
         let id = self.next_id;
         self.next_id += 1;
         self.entries.insert(id, Entry { song, live: None });
-        id
+        SongHandle::new(id)
     }
 
-    fn play(&mut self, id: u64) -> bool {
+    fn play(&mut self, handle: SongHandle) -> bool {
+        let id = handle.id();
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
@@ -101,7 +86,8 @@ impl SongRegistry {
         true
     }
 
-    fn stop(&mut self, id: u64) -> bool {
+    fn stop(&mut self, handle: SongHandle) -> bool {
+        let id = handle.id();
         let Some(entry) = self.entries.remove(&id) else {
             return false;
         };
@@ -119,13 +105,13 @@ impl SongRegistry {
     fn stop_all(&mut self) {
         let ids: Vec<u64> = self.entries.keys().copied().collect();
         for id in ids {
-            self.stop(id);
+            self.stop(SongHandle::new(id));
         }
     }
 
     /// Takes the one-shot songs the mixer ended, forgetting them, and frees
     /// what the mixer has let go of.
-    fn poll(&mut self) -> Vec<u64> {
+    fn poll(&mut self) -> Vec<SongHandle> {
         let mut ended = Vec::new();
         for slot in 0..MAX_SONGS {
             let Some(id) = engine().take_song_ended(slot) else {
@@ -143,14 +129,14 @@ impl SongRegistry {
             {
                 self.retire(live);
             }
-            ended.push(id);
+            ended.push(SongHandle::new(id));
         }
-        self.flush();
-        self.free_retired();
+        self.mixer.pump();
         ended
     }
 
-    fn position(&self, id: u64, track: usize) -> Option<TrackPosition> {
+    fn position(&self, handle: SongHandle, track: usize) -> Option<TrackPosition> {
+        let id = handle.id();
         let entry = self.entries.get(&id)?;
         if track >= MAX_TRACKS {
             return None;
@@ -171,71 +157,37 @@ impl SongRegistry {
 
     /// Queues `ev` for the mixer and sends what fits.
     fn post(&mut self, ev: Event) {
-        self.outbox.push_back(ev);
-        self.flush();
-        self.free_retired();
-    }
-
-    fn flush(&mut self) {
-        while let Some(&ev) = self.outbox.front() {
-            let Some(seq) = engine().post_counted(ev) else {
-                return;
-            };
-            self.outbox.pop_front();
-            self.last_posted = Some(seq);
-        }
-        for r in self.retired.iter_mut().filter(|r| r.after.is_none()) {
-            r.after = self.last_posted;
-        }
+        self.mixer.post(ev);
     }
 
     /// Frees what `live` handed the mixer once the mixer is done with it:
     /// after it applies every event sent so far.
     fn retire(&mut self, live: Live) {
-        let after = if self.outbox.is_empty() {
-            self.last_posted
-        } else {
-            None
-        };
-        self.retired.push(Retired {
-            after,
-            player: live.player,
-            song: live.song,
-        });
-    }
-
-    fn free_retired(&mut self) {
-        self.retired.retain(|r| {
-            let done = r.after.is_some_and(|seq| engine().has_applied(seq));
-            if done {
-                // SAFETY: allocated by `Box::into_raw` here, and the mixer
-                // has applied the event that let go of it.
-                unsafe {
-                    drop(Box::from_raw(r.player));
-                    drop(Box::from_raw(r.song));
-                }
-            }
-            !done
-        });
+        // SAFETY: the registry's own boxes, retired once, which the events
+        // posted so far take from the mixer.
+        unsafe {
+            self.mixer.retire(live.player);
+            self.mixer.retire(live.song);
+        }
     }
 }
 
 /// Registers a compiled song and returns its handle. It doesn't play until
 /// [`play`].
-pub fn add(song: Song) -> u64 {
+pub fn add(song: Song) -> SongHandle {
     SONG_REGISTRY.lock().unwrap().add(song)
 }
 
 /// Starts a song from the start of every track; a playing song plays on.
 /// False on an unknown handle, or when [`MAX_SONGS`] songs already play.
-pub fn play(id: u64) -> bool {
-    SONG_REGISTRY.lock().unwrap().play(id)
+pub fn play(handle: SongHandle) -> bool {
+    SONG_REGISTRY.lock().unwrap().play(handle)
 }
 
 /// Stops a song and forgets its handle. The mixer releases its voices.
 /// False on an unknown handle.
-pub fn stop(id: u64) -> bool {
-    SONG_REGISTRY.lock().unwrap().stop(id)
+pub fn stop(handle: SongHandle) -> bool {
+    SONG_REGISTRY.lock().unwrap().stop(handle)
 }
 
 /// Stops every song and forgets every handle: a reset and a live reload
@@ -247,29 +199,28 @@ pub fn stop_all() {
 /// Call once a frame: returns the one-shot songs that ended since (their
 /// handles are gone), and frees what the mixer let go of. Timing doesn't
 /// depend on it.
-pub fn poll() -> Vec<u64> {
+pub fn poll() -> Vec<SongHandle> {
     SONG_REGISTRY.lock().unwrap().poll()
 }
 
 /// Where `track` (0 to 7) of a song is: `None` for an unknown handle, a
 /// track with no chain, and a one-shot track that has fallen silent.
-pub fn position(id: u64, track: usize) -> Option<TrackPosition> {
-    SONG_REGISTRY.lock().unwrap().position(id, track)
+pub fn position(handle: SongHandle, track: usize) -> Option<TrackPosition> {
+    SONG_REGISTRY.lock().unwrap().position(handle, track)
 }
 
 /// The song a handle plays, as compiled: lets tests check what
 /// `song.compile` built.
 #[cfg(test)]
-pub(crate) fn compiled(id: u64) -> Option<Song> {
+pub(crate) fn compiled(handle: SongHandle) -> Option<Song> {
     let registry = SONG_REGISTRY.lock().unwrap();
-    registry.entries.get(&id).map(|e| e.song.clone())
+    registry.entries.get(&handle.id()).map(|e| e.song.clone())
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::audio_engine::lock_engine_for_test;
-    use crate::pattern_registry::set_paused_all;
     use crate::song::compile;
     use crate::song::tests::one_row;
 
@@ -278,7 +229,7 @@ pub(crate) mod tests {
 
     /// Renders `frames` frames of the global engine in buffer-sized chunks,
     /// polling between them as the game loop would. The songs that ended.
-    fn run(frames: usize) -> Vec<u64> {
+    fn run(frames: usize) -> Vec<SongHandle> {
         let mut ended = Vec::new();
         let mut left = frames;
         while left > 0 {
@@ -291,23 +242,23 @@ pub(crate) mod tests {
     }
 
     /// How many voices song `id` holds.
-    fn held(id: u64) -> usize {
+    fn held(handle: SongHandle) -> usize {
         engine()
             .held_voices()
             .into_iter()
-            .filter(|(owner, _)| *owner == id)
+            .filter(|(owner, _)| *owner == handle.id())
             .count()
     }
 
     fn reset() {
         engine().install_part_renderers_for_test();
         stop_all();
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP / 4);
     }
 
     /// A one-row song at 60 bpm whose notes hold until released.
-    fn song(tracks: &[(&str, f32)], looping: bool) -> u64 {
+    fn song(tracks: &[(&str, f32)], looping: bool) -> SongHandle {
         let mut spec = one_row(60.0, looping, tracks);
         let blip = spec.instruments.get_mut("blip").unwrap();
         let part = blip.parts[0].as_mut().unwrap();
@@ -316,8 +267,8 @@ pub(crate) mod tests {
         add(compile(spec).unwrap())
     }
 
-    fn step_of(id: u64, track: usize) -> Option<usize> {
-        position(id, track).map(|at| at.step)
+    fn step_of(handle: SongHandle, track: usize) -> Option<usize> {
+        position(handle, track).map(|at| at.step)
     }
 
     #[test]
@@ -371,6 +322,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_track_falling_silent_between_the_other_tracks_steps_reports_it_at_once() {
+        let _guard = lock_engine_for_test();
+        reset();
+        // Track 0 runs out half a beat in, mid-way through track 1's step.
+        let s = song(&[("C4", 2.0), ("E4, F4", 1.0)], false);
+        assert!(play(s));
+        let _ = run(STEP / 4);
+        assert_eq!((step_of(s, 0), step_of(s, 1)), (Some(0), Some(0)));
+        let _ = run(STEP / 2);
+        assert_eq!((step_of(s, 0), step_of(s, 1)), (None, Some(0)));
+        reset();
+    }
+
+    #[test]
     fn at_most_eight_songs_play_and_a_ninth_fails() {
         let _guard = lock_engine_for_test();
         reset();
@@ -392,10 +357,10 @@ pub(crate) mod tests {
         let s = song(&[("C4, D4, E4", 1.0)], true);
         assert!(play(s));
         let _ = run(STEP / 2);
-        set_paused_all(true);
+        engine().set_sequencing_paused(true);
         let _ = run(3 * STEP);
         assert_eq!(step_of(s, 0), Some(0), "the clock stood still");
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP);
         assert_eq!(step_of(s, 0), Some(1));
         reset();

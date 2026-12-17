@@ -16,11 +16,12 @@ static BACKGROUNDED: AtomicBool = AtomicBool::new(false);
 /// Set when the app comes back, until the game thread takes it.
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
-/// The app left the screen: silence synth voices and patterns now.
+/// The app left the screen: silence synth voices and pause music
+/// sequencing (patterns and songs) now.
 pub fn enter() {
     if !BACKGROUNDED.swap(true, Ordering::SeqCst) {
         crate::audio_engine::engine().set_paused(true);
-        crate::pattern_registry::set_paused_all(true);
+        crate::audio_engine::engine().set_sequencing_paused(true);
         crate::msg::info!("lifecycle: background pause");
     }
 }

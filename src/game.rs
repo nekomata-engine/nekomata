@@ -1178,7 +1178,6 @@ mod tests {
         out
     }
 
-    /// **Reset** and pause-menu **menu items**, driven through the Game.
     /// The `song` namespace as a game sees it (ADR 0028).
     mod songs {
         use super::*;
@@ -1212,6 +1211,24 @@ mod tests {
 
         fn game() -> Game {
             build(&project(&[("main.lua", "function _init() end")]))
+        }
+
+        /// Plays song `tune` through `song.play`.
+        fn play(game: &mut Game, tune: u64) {
+            game.frame()
+                .lua
+                .load(format!("song.play({tune})"))
+                .exec()
+                .unwrap();
+        }
+
+        /// What `song.position` returns for `track` of song `tune`.
+        fn position(game: &mut Game, tune: u64, track: u32) -> Vec<u64> {
+            game.frame()
+                .lua
+                .load(format!("return {{ song.position({tune}, {track}) }}"))
+                .eval()
+                .unwrap()
         }
 
         fn error_of(edit: &str) -> String {
@@ -1291,27 +1308,20 @@ mod tests {
             crate::song_registry::stop_all();
             let mut game = game();
             let tune = compile(&mut game, "").unwrap();
-            let position = |game: &mut Game, track: u32| -> Vec<u64> {
-                game.frame()
-                    .lua
-                    .load(format!("return {{ song.position({tune}, {track}) }}"))
-                    .eval()
-                    .unwrap()
-            };
-            game.frame()
-                .lua
-                .load(format!("song.play({tune})"))
-                .exec()
-                .unwrap();
+            play(&mut game, tune);
             // A beat and a half: track 0 steps twice a beat, track 2 once.
             let _ = engine().render_for_test(48_000 + 24_000 + 100);
             assert_eq!(
-                position(&mut game, 0),
+                position(&mut game, tune, 0),
                 [0, 0, 1],
                 "the fourth step of two: wrapped"
             );
-            assert_eq!(position(&mut game, 1), Vec::<u64>::new(), "an empty cell");
-            assert_eq!(position(&mut game, 2), [0, 0, 1]);
+            assert_eq!(
+                position(&mut game, tune, 1),
+                Vec::<u64>::new(),
+                "an empty cell"
+            );
+            assert_eq!(position(&mut game, tune, 2), [0, 0, 1]);
             crate::song_registry::stop_all();
             let _ = engine().render_for_test(512);
         }
@@ -1332,26 +1342,15 @@ mod tests {
                 "#,
             )
             .unwrap();
-            let position = |game: &mut Game, track: u32| -> Vec<u64> {
-                game.frame()
-                    .lua
-                    .load(format!("return {{ song.position({tune}, {track}) }}"))
-                    .eval()
-                    .unwrap()
-            };
-            game.frame()
-                .lua
-                .load(format!("song.play({tune})"))
-                .exec()
-                .unwrap();
+            play(&mut game, tune);
             let _ = engine().render_for_test(2 * 48_000 + 24_000 + 100);
-            assert_eq!(position(&mut game, 0), [1, 0, 1], "row 2, entry 1");
-            assert_eq!(position(&mut game, 2), [0, 0, 2], "still on row 1");
+            assert_eq!(position(&mut game, tune, 0), [1, 0, 1], "row 2, entry 1");
+            assert_eq!(position(&mut game, tune, 2), [0, 0, 2], "still on row 1");
             let _ = engine().render_for_test(48_000);
-            assert_eq!(position(&mut game, 0), [1, 1, 1]);
-            assert_eq!(position(&mut game, 2), [1, 0, 0]);
+            assert_eq!(position(&mut game, tune, 0), [1, 1, 1]);
+            assert_eq!(position(&mut game, tune, 2), [1, 0, 0]);
             let _ = engine().render_for_test(48_000);
-            assert_eq!(position(&mut game, 0), [0, 0, 1], "back to row 1");
+            assert_eq!(position(&mut game, tune, 0), [0, 0, 1], "back to row 1");
             crate::song_registry::stop_all();
             let _ = engine().render_for_test(512);
         }
@@ -1363,11 +1362,7 @@ mod tests {
             crate::song_registry::stop_all();
             let mut game = game();
             let tune = compile(&mut game, "").unwrap();
-            game.frame()
-                .lua
-                .load(format!("song.play({tune})"))
-                .exec()
-                .unwrap();
+            play(&mut game, tune);
             let _ = engine().render_for_test(512);
             let sounding = || {
                 engine()
@@ -1381,11 +1376,15 @@ mod tests {
 
             let _ = engine().render_for_test(512);
             assert!(!sounding(), "the song survives a reset");
-            assert_eq!(crate::song_registry::position(tune, 0), None);
+            assert_eq!(
+                crate::song_registry::position(crate::song::SongHandle::new(tune), 0),
+                None
+            );
             engine().post(Event::StopAll);
         }
     }
 
+    /// **Reset** and pause-menu **menu items**, driven through the Game.
     mod reset_and_menu_items {
         use super::*;
         use crate::audio_engine::{Event, engine, lock_engine_for_test};

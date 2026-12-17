@@ -8,13 +8,14 @@
 //!
 //! The mixer can't allocate or free, so what it's handed stays owned here.
 //! Whatever it lets go of (a stopped or finished pattern, a pattern copy a
-//! swap replaced) is freed once the engine reports it has applied the event
-//! that let go of it.
+//! swap replaced) is freed through the [`MixerHandoff`] once the engine
+//! reports it has applied the event that let go of it.
 
 use crate::audio_engine::{Event, MAX_PATTERNS, engine};
+use crate::mixer_handoff::MixerHandoff;
 use crate::pattern::{Pattern, PatternHandle};
 use crate::pattern_player::PatternPlayer;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 lazy_static::lazy_static! {
@@ -39,25 +40,12 @@ struct Live {
     pattern: *mut Pattern,
 }
 
-/// Memory the mixer let go of, freed once it has applied the event numbered
-/// `after`. `None` until the events queued before it reach the ring.
-struct Retired {
-    after: Option<usize>,
-    player: Option<*mut PatternPlayer>,
-    pattern: *mut Pattern,
-}
-
 struct PatternRegistry {
     entries: HashMap<u64, Entry>,
     next_id: u64,
     /// Which pattern plays in each mixer slot.
     slots: [Option<u64>; MAX_PATTERNS],
-    /// Events waiting for room in the ring, oldest first. Pattern events
-    /// are never dropped: they carry memory the mixer must get or let go of.
-    outbox: VecDeque<Event>,
-    /// The sequence number of the last event this registry got into the ring.
-    last_posted: Option<usize>,
-    retired: Vec<Retired>,
+    mixer: MixerHandoff,
 }
 
 // SAFETY: the raw pointers are the registry's own allocations, shared only
@@ -70,9 +58,7 @@ impl PatternRegistry {
             entries: HashMap::new(),
             next_id: 1,
             slots: [None; MAX_PATTERNS],
-            outbox: VecDeque::new(),
-            last_posted: None,
-            retired: Vec::new(),
+            mixer: MixerHandoff::new(),
         }
     }
 
@@ -178,8 +164,7 @@ impl PatternRegistry {
             }
             ended.push(id);
         }
-        self.flush();
-        self.free_retired();
+        self.mixer.pump();
         ended
     }
 
@@ -261,54 +246,21 @@ impl PatternRegistry {
 
     /// Queues `ev` for the mixer and sends what fits.
     fn post(&mut self, ev: Event) {
-        self.outbox.push_back(ev);
-        self.flush();
-        self.free_retired();
+        self.mixer.post(ev);
     }
 
-    fn flush(&mut self) {
-        while let Some(&ev) = self.outbox.front() {
-            let Some(seq) = engine().post_counted(ev) else {
-                return;
-            };
-            self.outbox.pop_front();
-            self.last_posted = Some(seq);
-        }
-        for r in self.retired.iter_mut().filter(|r| r.after.is_none()) {
-            r.after = self.last_posted;
-        }
-    }
-
-    /// Frees `player` and `pattern` once the mixer is done with them: after
-    /// it applies every event sent so far.
+    /// Frees `player` (if given) and `pattern` once the mixer is done with
+    /// them: after it applies every event sent so far. Both came from
+    /// `Box::into_raw` here, and the mixer has been told to let go.
     fn retire(&mut self, player: Option<*mut PatternPlayer>, pattern: *mut Pattern) {
-        let after = if self.outbox.is_empty() {
-            self.last_posted
-        } else {
-            None
-        };
-        self.retired.push(Retired {
-            after,
-            player,
-            pattern,
-        });
-    }
-
-    fn free_retired(&mut self) {
-        self.retired.retain(|r| {
-            let done = r.after.is_some_and(|seq| engine().has_applied(seq));
-            if done {
-                // SAFETY: allocated by `Box::into_raw` here, and the mixer
-                // has applied the event that let go of it.
-                unsafe {
-                    if let Some(player) = r.player {
-                        drop(Box::from_raw(player));
-                    }
-                    drop(Box::from_raw(r.pattern));
-                }
+        // SAFETY: the registry's own boxes, retired once, which the events
+        // posted so far take from the mixer.
+        unsafe {
+            if let Some(player) = player {
+                self.mixer.retire(player);
             }
-            !done
-        });
+            self.mixer.retire(pattern);
+        }
     }
 }
 
@@ -361,12 +313,6 @@ pub(crate) fn track_row(handle: PatternHandle, track: &str) -> Option<usize> {
 #[allow(dead_code)]
 pub fn set_paused(handle: PatternHandle, paused: bool) {
     PATTERN_REGISTRY.lock().unwrap().set_paused(handle, paused)
-}
-
-/// Stops or restarts every pattern's and every song's clock (the pause
-/// menu, the app in the background). Lock-free, so any thread may call it.
-pub fn set_paused_all(paused: bool) {
-    engine().set_patterns_paused(paused);
 }
 
 /// Moves a pattern to the start of `step`: that step plays next, at once
@@ -461,7 +407,7 @@ pub(crate) mod tests {
         // Every part plays a model: give the global engine's voices theirs.
         engine().install_part_renderers_for_test();
         let _ = stop_all();
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         // Let the mixer take the stops and the voices fade.
         let _ = run(STEP / 4);
     }
@@ -685,10 +631,10 @@ pub(crate) mod tests {
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
         let _ = run(STEP / 2);
-        set_paused_all(true);
+        engine().set_sequencing_paused(true);
         let _ = run(3 * STEP);
         assert_eq!(current_step(h), 0);
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP / 2 + 1);
         assert_eq!(current_step(h), 1, "it picks up where it stopped");
         reset();

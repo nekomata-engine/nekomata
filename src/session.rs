@@ -1106,22 +1106,22 @@ impl Session {
             Some(true) => {
                 self.game.link().music.borrow_mut().pause();
                 crate::audio_engine::engine().set_paused(true);
-                crate::pattern_registry::set_paused_all(true);
+                crate::audio_engine::engine().set_sequencing_paused(true);
             }
             Some(false) => {
                 self.game.link().music.borrow_mut().resume();
                 crate::audio_engine::engine().set_paused(false);
-                crate::pattern_registry::set_paused_all(false);
+                crate::audio_engine::engine().set_sequencing_paused(false);
             }
             None => {}
         }
-        // Background pause: the UI thread silenced synth and patterns
+        // Background pause: the UI thread silenced synth and sequencing
         // when the app left the screen. Back on screen, they resume here,
         // unless the pause menu is holding them.
         #[cfg(android)]
         if crate::android::background::take_returned() && !self.pause.open {
             crate::audio_engine::engine().set_paused(false);
-            crate::pattern_registry::set_paused_all(false);
+            crate::audio_engine::engine().set_sequencing_paused(false);
         }
         self.game.link().music.borrow_mut().update();
 
@@ -4143,7 +4143,8 @@ mod tests {
                 ))
                 .eval()
                 .unwrap_or_else(|e| panic!("line {line}: {e}"));
-            let song = crate::song_registry::compiled(id).expect("compiled");
+            let song =
+                crate::song_registry::compiled(crate::song::SongHandle::new(id)).expect("compiled");
             let glides: Vec<u8> = song.phrases[0].pattern.tracks[0]
                 .steps
                 .iter()
@@ -4168,7 +4169,8 @@ mod tests {
         let _guard = crate::audio_engine::lock_engine_for_test();
         // Each song as compiled, taken before the next stops it.
         let compiled = |name: &str, id: u64| {
-            crate::song_registry::compiled(id).unwrap_or_else(|| panic!("{name} compiled"))
+            crate::song_registry::compiled(crate::song::SongHandle::new(id))
+                .unwrap_or_else(|| panic!("{name} compiled"))
         };
         let mut songs = Vec::new();
         let mut glide = load_example("examples/glide.lua");

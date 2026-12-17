@@ -1,7 +1,7 @@
 -- Presets example: every factory preset, by its file name. The files in
 -- instruments/ are the engine's factory presets, their only copy: the
--- instrument editor's preset picker lists them, and its New copies one into
--- your project as `<name>_1`.
+-- instrument editor's factory preset picker lists them, and its New copies
+-- one into your project as `<name>_1`.
 --
 -- Open them with `nekomata tools examples/presets`; a saved edit plays here
 -- at the next live reload.
@@ -12,8 +12,10 @@
 --   BTN3 (L / Y) : play the next genre demo (patterns/), then stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
--- name. A new preset file goes here too.
-PRESETS = {
+-- name. A new preset file goes here too. Global, like `Demos`, `Play` and
+-- `PlayDemo` below, so the engine's tests can check the list against the
+-- factory presets and play each one.
+Presets = {
   "drums_analog_hat",
   "drums_analog_hat_open",
   "drums_analog_kick",
@@ -107,7 +109,7 @@ local ROW_H = 10
 local TOP = 20
 
 local instruments = {}
-for i, name in ipairs(PRESETS) do
+for i, name in ipairs(Presets) do
   instruments[i] = require("instruments." .. name)
 end
 
@@ -124,20 +126,31 @@ function Play(i, freq)
 end
 
 -- One short demo per genre in patterns/, made only of factory presets.
-DEMOS = {
+Demos = {
   { name = "rock", song = require("patterns.rock") },
   { name = "symphonic", song = require("patterns.symphonic") },
   { name = "electro", song = require("patterns.electro") },
   { name = "ambient", song = require("patterns.ambient") },
 }
 
+-- Stops the demo playing, if one is.
+local function stop_demo()
+  if State.playing then pattern.stop(State.playing) end
+  State.playing = nil
+end
+
 -- Plays demo `i` alone, stopping the one playing, and returns its handle.
 function PlayDemo(i)
-  if Demo then pattern.stop(Demo) end
-  local song = DEMOS[i].song
-  Demo = pattern.compile(song.tracks, song.opts)
-  pattern.play(Demo)
-  return Demo
+  stop_demo()
+  local song = Demos[i].song
+  State.playing = pattern.compile(song.tracks, song.opts)
+  pattern.play(State.playing)
+  return State.playing
+end
+
+-- How many preset rows fit on the screen.
+local function visible_rows()
+  return math.floor((neko.GAME_H - TOP - 16) / ROW_H)
 end
 
 function _config()
@@ -148,28 +161,29 @@ function _config()
 end
 
 function _init()
-  State = { at = 1, scroll = 0, demo = #DEMOS + 1 }
+  -- at: the picked preset; scroll: the rows above the screen; demo: the
+  -- demo last started (past the last: none); playing: its pattern handle.
+  State = { at = 1, scroll = 0, demo = #Demos + 1, playing = nil }
 end
 
 function _update()
-  local n = #PRESETS
+  local n = #Presets
   if input.pressed(input.DOWN) then State.at = State.at % n + 1 end
   if input.pressed(input.UP) then State.at = (State.at - 2) % n + 1 end
   if input.pressed(input.BTN1) then Play(State.at) end
   if input.pressed(input.BTN2) then Play(State.at, MIDDLE_C) end
   if input.pressed(input.BTN3) then
     -- The next demo, or silence after the last.
-    State.demo = State.demo % (#DEMOS + 1) + 1
-    if State.demo <= #DEMOS then
+    State.demo = State.demo % (#Demos + 1) + 1
+    if State.demo <= #Demos then
       PlayDemo(State.demo)
-    elseif Demo then
-      pattern.stop(Demo)
-      Demo = nil
+    else
+      stop_demo()
     end
   end
 
   -- Keep the picked row on screen.
-  local rows = math.floor((neko.GAME_H - TOP - 16) / ROW_H)
+  local rows = visible_rows()
   if State.at <= State.scroll then State.scroll = State.at - 1 end
   if State.at > State.scroll + rows then State.scroll = State.at - rows end
 end
@@ -177,10 +191,9 @@ end
 function _draw()
   gfx.clear(gfx.COLOR_DARK_BLUE)
   gfx.text("factory presets: instruments/<name>.lua", 8, 6, gfx.COLOR_WHITE)
-  local rows = math.floor((neko.GAME_H - TOP - 16) / ROW_H)
-  for row = 1, rows do
+  for row = 1, visible_rows() do
     local i = State.scroll + row
-    local name = PRESETS[i]
+    local name = Presets[i]
     if not name then break end
     local y = TOP + (row - 1) * ROW_H
     local color = gfx.COLOR_LIGHT_GRAY

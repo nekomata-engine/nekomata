@@ -11,18 +11,23 @@
 //! - A **sustained** instrument is held for [`RELEASE_MS`], then released,
 //!   in a render of [`SUSTAINED_MS`]; its RMS is over the whole render.
 //! - A **one-shot** (a model that shapes its own decay, a low-pass gate,
-//!   or a level envelope that ends by itself) gets the same note-off, in a
-//!   render of up to [`ONE_SHOT_MS`], and its RMS is over its own decay:
-//!   from the note-on until it falls [`DECAY_FLOOR_DB`] below its loudest.
+//!   or a level envelope that ends by itself) is rendered for up to
+//!   [`ONE_SHOT_MS`], and its RMS is over its own decay: from the note-on
+//!   until it falls [`DECAY_FLOOR_DB`] below its loudest. It is never
+//!   released, as a game's `synth.sfx` plays it, so a long string or bell
+//!   rings out whole, unless some part of it holds while its note does (a
+//!   pad under a struck part): that part is released at [`RELEASE_MS`],
+//!   as a pattern's note would end it, rather than held for the whole
+//!   render.
 //!
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
 //! peak of 1 or more is a sound that would clip.
 
-use super::instrument_doc::InstrumentDoc;
-use crate::audio_engine::{AudioEngine, Bus};
+use super::instrument_doc::{InstrumentDoc, holds_while_gated};
+use crate::audio_engine::{AudioEngine, Bus, Part};
 use crate::synth::SAMPLE_RATE;
 
-/// When a measured note is released, in ms.
+/// When a sustained note is released, in ms.
 pub(crate) const RELEASE_MS: usize = 500;
 /// How long a sustained instrument is rendered, in ms.
 pub(crate) const SUSTAINED_MS: usize = 1000;
@@ -30,8 +35,20 @@ pub(crate) const SUSTAINED_MS: usize = 1000;
 pub(crate) const ONE_SHOT_MS: usize = 4000;
 /// How far below its loudest a one-shot's decay is measured to, in dB.
 pub(crate) const DECAY_FLOOR_DB: f32 = -40.0;
-/// Middle C, the note the model inits are measured at.
+/// Middle C, the note the model inits and factory presets are measured at.
 pub(crate) const C4_HZ: f32 = 261.625_58;
+/// The Cs a tuning check plays, C2 to C6, as (name, Hz).
+pub(crate) const TUNING_NOTES: [(&str, f32); 5] = [
+    ("C2", C4_HZ / 4.0),
+    ("C3", C4_HZ / 2.0),
+    ("C4", C4_HZ),
+    ("C5", C4_HZ * 2.0),
+    ("C6", C4_HZ * 4.0),
+];
+/// How far from its reference an instrument's loudness may sit, in dB:
+/// a model init from the VA init's, a factory preset from its category's
+/// median.
+pub(crate) const LOUDNESS_TOLERANCE_DB: f32 = 3.0;
 
 /// What [`measure`] reads off an instrument.
 #[derive(Debug, Clone, Copy)]
@@ -62,31 +79,44 @@ fn frames(ms: usize) -> usize {
 /// something other than a held envelope.
 pub(crate) fn is_one_shot(doc: &InstrumentDoc) -> bool {
     let resolved = doc.to_opts().resolve(1, Bus::Sfx);
-    !doc.sustains()
-        || resolved
-            .parts
-            .iter()
-            .flatten()
-            .any(|p| p.model.shapes_own_decay() || p.tone.low_pass_gate.is_some())
+    !doc.sustains() || resolved.parts.iter().flatten().any(rings_out)
 }
 
-/// `doc` played at `hz` alone, its note released at [`RELEASE_MS`]: the
-/// mono samples as the mixer outputs them.
+/// Whether a resolved part rings out by itself: its model shapes its own
+/// decay, or a low-pass gate closes on it.
+fn rings_out(part: &Part) -> bool {
+    part.model.shapes_own_decay() || part.tone.low_pass_gate.is_some()
+}
+
+/// Whether some part of `doc` holds while its note does and doesn't ring
+/// out by itself: the part a note-off ends.
+fn holds_a_part(doc: &InstrumentDoc) -> bool {
+    let resolved = doc.to_opts().resolve(1, Bus::Sfx);
+    resolved
+        .parts
+        .iter()
+        .flatten()
+        .any(|p| !rings_out(p) && holds_while_gated(p))
+}
+
+/// `doc` played at `hz` alone, released as the module doc says: the mono
+/// samples as the mixer outputs them.
 pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
+    let played = InstrumentDoc {
+        freq: hz,
+        ..doc.clone()
+    };
+    let instrument = played.to_opts().resolve(1, Bus::Sfx);
     let ms = if is_one_shot(doc) {
         ONE_SHOT_MS
     } else {
         SUSTAINED_MS
     };
-    let played = InstrumentDoc {
-        freq: hz,
-        ..doc.clone()
-    };
-    AudioEngine::render_released_for_test(
-        played.to_opts().resolve(1, Bus::Sfx),
-        frames(RELEASE_MS),
-        frames(ms),
-    )
+    if holds_a_part(doc) {
+        AudioEngine::render_released_for_test(instrument, frames(RELEASE_MS), frames(ms))
+    } else {
+        AudioEngine::render_alone_for_test(instrument, frames(ms))
+    }
 }
 
 /// Measures `doc` played at `hz` (see the module doc).
@@ -197,6 +227,32 @@ mod tests {
     }
 
     #[test]
+    fn a_struck_model_is_measured_over_the_decay_a_game_hears() {
+        // A long string: rings well past half a second.
+        let text = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.8, morph = 0.9 }";
+        let doc = super::super::instrument_doc::load(text).unwrap();
+        let m = measure(&doc, C4_HZ);
+        assert!(m.one_shot);
+        // As `synth.sfx` plays it: struck, never released by the game.
+        let played = InstrumentDoc {
+            freq: C4_HZ,
+            ..doc.clone()
+        };
+        let heard = AudioEngine::render_alone_for_test(
+            played.to_opts().resolve(1, Bus::Sfx),
+            frames(ONE_SHOT_MS),
+        );
+        let heard_ms = decay_end(&heard) as f32 * 1000.0 / SAMPLE_RATE as f32;
+        // Past a note-off at RELEASE_MS and its release.
+        assert!(heard_ms > 2000.0, "the string rings {heard_ms:.0} ms");
+        assert!(
+            (m.span_ms - heard_ms).abs() <= 20.0,
+            "measured over {:.0} ms, a game hears {heard_ms:.0} ms",
+            m.span_ms
+        );
+    }
+
+    #[test]
     fn the_pitch_detector_reads_a_tone_to_within_a_cent() {
         for hz in [65.41, 261.63, 1046.5] {
             let got = pitch_hz(&sine(hz, 16_000)).unwrap();
@@ -266,14 +322,7 @@ mod tests {
             db(m.rms) - db(reference.rms),
             pitch(&m, hz),
         );
-        for (name, midi) in [
-            ("C2", 36.0),
-            ("C3", 48.0),
-            ("C4", 60.0),
-            ("C5", 72.0),
-            ("C6", 84.0),
-        ] {
-            let want = 440.0 * 2f32.powf((midi - 69.0) / 12.0);
+        for (name, want) in TUNING_NOTES {
             out.push_str(&format!("  {name} {}\n", pitch(&measure(doc, want), want)));
         }
         out

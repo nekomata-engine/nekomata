@@ -33,19 +33,33 @@ fn main() {
 fn write_factory_presets() {
     let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let dir = Path::new(&root).join(PRESETS_DIR);
-    let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lua"))
-                .filter_map(|p| {
-                    let name = p.file_stem()?.to_str()?.to_string();
-                    Some((name, p.to_str()?.to_string()))
-                })
-                .collect()
+    // The instrument editor needs factory presets: a build from a source
+    // tree missing the folder, or with it empty, fails here rather than
+    // embed none.
+    let entries = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("the factory presets' folder {}: {e}", dir.display()));
+    let mut files: Vec<(String, String)> = entries
+        .map(|e| {
+            e.unwrap_or_else(|e| panic!("listing {}: {e}", dir.display()))
+                .path()
         })
-        .unwrap_or_default();
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lua"))
+        .map(|p| {
+            let utf8 = |s: Option<&str>| {
+                s.unwrap_or_else(|| panic!("{} isn't a UTF-8 path", p.display()))
+                    .to_string()
+            };
+            (
+                utf8(p.file_stem().and_then(|s| s.to_str())),
+                utf8(p.to_str()),
+            )
+        })
+        .collect();
+    assert!(
+        !files.is_empty(),
+        "the factory presets' folder {} holds no .lua file",
+        dir.display()
+    );
     files.sort();
     let mut out = String::from("&[\n");
     for (name, path) in files {

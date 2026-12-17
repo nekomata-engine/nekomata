@@ -4020,21 +4020,22 @@ mod tests {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let mut game = load_example("examples/presets/main.lua");
         let lua = &game.frame().lua;
-        let listed: Vec<String> = lua.load("return PRESETS").eval().unwrap();
+        let listed: Vec<String> = lua.load("return Presets").eval().unwrap();
         let library: Vec<&str> = crate::tools::factory_presets::library()
             .iter()
             .map(|p| p.name)
             .collect();
         assert_eq!(listed, library);
         let played: usize = lua
-            .load(
+            .load(format!(
                 "_update()
                  local played = 0
-                 for i = 1, #PRESETS do
-                   if Play(i) and Play(i, 261.63) then played = played + 1 end
+                 for i = 1, #Presets do
+                   if Play(i) and Play(i, {}) then played = played + 1 end
                  end
                  return played",
-            )
+                crate::tools::measure::C4_HZ
+            ))
             .eval()
             .unwrap();
         assert_eq!(played, library.len(), "every preset plays");
@@ -4051,7 +4052,7 @@ mod tests {
         let lua = &game.frame().lua;
         let demos: Vec<String> = lua
             .load(
-                "local names = {} for i, d in ipairs(DEMOS) do names[i] = d.name end return names",
+                "local names = {} for i, d in ipairs(Demos) do names[i] = d.name end return names",
             )
             .eval()
             .unwrap();
@@ -4066,15 +4067,15 @@ mod tests {
             assert!(playing, "{name} plays");
         }
         // Each demo's instruments are factory presets: the same tables
-        // `PRESETS` loads, never an instrument of its own.
+        // `Presets` loads, never an instrument of its own.
         let foreign: Vec<String> = lua
             .load(
                 "local factory = {}
-                 for _, name in ipairs(PRESETS) do
+                 for _, name in ipairs(Presets) do
                    factory[require('instruments.' .. name)] = true
                  end
                  local foreign = {}
-                 for _, d in ipairs(DEMOS) do
+                 for _, d in ipairs(Demos) do
                    for track, inst in pairs(d.song.opts.instruments) do
                      if not factory[inst] then foreign[#foreign + 1] = d.name .. '.' .. track end
                    end

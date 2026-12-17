@@ -14,28 +14,48 @@
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too.
 PRESETS = {
+  "drums_concert_bass_drum",
   "drums_crash_bright",
   "drums_hat_open",
   "drums_hat_tight",
   "drums_kick_beater",
   "drums_snare_room",
   "drums_tom_floor",
+  "bass_contrabass",
   "bass_finger",
   "bass_fold",
   "bass_pick",
+  "bass_pizzicato",
   "lead_drive",
   "lead_power_chord",
   "lead_sync_scream",
+  "lead_violin",
   "keys_epiano",
   "keys_epiano_soft",
   "keys_organ_church",
   "keys_organ_drawbar",
+  "pad_strings_section",
   "pluck_palm_mute",
+  "orch_brass_section",
+  "orch_clarinet",
+  "orch_flute",
+  "orch_harp",
+  "orch_horn",
+  "orch_oboe",
+  "orch_reverse_crash",
+  "orch_string_choir",
+  "orch_strings_staccato",
+  "orch_timpani",
   "fx_blip",
   "fx_coin",
   "fx_hit",
   "fx_jump",
   "fx_laser",
+  "voice_aah",
+  "voice_choir",
+  "voice_formant_pad",
+  "voice_robot",
+  "voice_talk",
 }
 
 local MIDDLE_C = 261.63
@@ -62,6 +82,7 @@ end
 -- One short demo per genre in patterns/, made only of factory presets.
 DEMOS = {
   { name = "rock", song = require("patterns.rock") },
+  { name = "symphonic", song = require("patterns.symphonic") },
 }
 
 -- Plays demo `i` alone, stopping the one playing, and returns its handle.

@@ -136,6 +136,7 @@ my_game/
   sprites.png        -- optional: 16×16 sprite sheet (PNG with alpha)
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
+  sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
   enemies.lua        -- optional: require "enemies"
   data/
     level.json       -- optional: JSON data, loadable with `neko.read_json("level.json")
@@ -308,7 +309,7 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: freq, volume, and one part's fields or parts = { part, part }
+-- opts: freq, volume, reverb, delay_send, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
@@ -1440,6 +1441,85 @@ moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
 beside `parts` timed the retired step slide, and is an error now (see
 [Migrating from the step slide](#migrating-from-the-step-slide)); a part's own
 `slide_ms` is its slide's window.
+
+#### Reverb
+
+Every synth voice can play in one shared room: the synth's **reverb**, Mutable
+Instruments' reverb from Rings and Elements. An instrument's `reverb` (number,
+`0..1`, default `0`) is how much of it feeds the room, shared by both its
+parts; set it beside `parts`, or among a one-part table's fields:
+
+```lua
+synth.sfx({ model = synth.STRING, reverb = 0.4 })
+synth.music({ reverb = 0.6, parts = { { model = synth.VA }, { model = synth.FM2 } } })
+```
+
+The voice feeds the room after its `volume` and its bus slider, so the
+pause menu's SFX or Music slider at zero leaves no tail either. The dry mix
+stays mono; the room returns different tails on the left and the right, so
+a wet voice sounds wide. The tail rings on after the note ends, and a reset
+(F5) silences it. Only synth voices reach the reverb: sampled sound effects
+and streamed music play dry. An instrument without `reverb` plays as it did.
+The room's decay, tone and level are the project's
+[sends settings](#sends-settings).
+
+#### Delay
+
+Beside the room, every synth voice can echo through one shared **delay**.
+An instrument's `delay_send` (number, `0..1`, default `0`) is how much of it
+feeds the delay, shared by both its parts, set where `reverb` is:
+
+```lua
+synth.sfx({ model = synth.MODAL, delay_send = 0.5 })
+synth.music({ reverb = 0.3, delay_send = 0.4, parts = { { model = synth.VA } } })
+```
+
+It is `delay_send`, not `delay`: a part's `delay` is how many ms after the
+note-on it starts. The echoes come back every 300 ms by default, each quieter and
+darker than the one before, and bounce from left to right. Like the reverb,
+the delay is fed after the voice's `volume` and bus slider, rings on after
+the note ends, is silenced by a reset (F5), and only hears synth voices. The
+two are side by side: the echoes don't go through the room. The echo time,
+feedback, tone, width and level are the project's
+[sends settings](#sends-settings).
+
+#### Sends settings
+
+The reverb and the delay are set once for the whole project, in an optional
+`sends.lua` at its root. It returns a table of plain values; every key is
+optional, and a missing one keeps its default:
+
+```lua
+return {
+  reverb = {
+    decay = 0.5, -- 0..1: a short room to a long hall
+    tone = 0.5,  -- 0..1: dark to bright
+    level = 0.5, -- 0..1: how loud the room returns
+  },
+  delay = {
+    time = 300,     -- 1..2000 ms between echoes
+    feedback = 0.4, -- 0..1: one echo to a long trail
+    tone = 0.5,     -- 0..1: how bright the echoes stay
+    width = 1,      -- 0..1: echoes in the middle to full ping-pong
+    level = 0.5,    -- 0..1: how loud the echoes return
+  },
+}
+```
+
+The values above are the defaults, which apply when the project has no
+`sends.lua`. The file runs with no standard library and must return a table.
+If it doesn't (a syntax error, say), a warning names the problem and every
+setting keeps its default; a value out of its range or no number, and a key
+the file doesn't know, each get a warning too, and the default stands for that
+value.
+
+A game can't change the sends: there is no Lua call for them, so a game has
+one space for its whole run. `sends.lua` ships in an export like any other
+project file. In `nekomata dev`, saving it applies the new settings at once
+without re-running your script or stopping patterns, and tails already ringing
+carry on; a delay time change glides the echoes to the new time, bending
+their pitch on the way, rather than clicking. The tools window reads the same
+file, so the instrument editor's preview sounds as the game does.
 
 #### Migrating from patches
 
@@ -3179,11 +3259,12 @@ bar left to right:
 | 5   | Tiles       | [Tiles](#tiles)                         |
 | 6   | Anim        | [Animation editor](#animation-editor)   |
 | 7   | Saves       | [Saves](#saves)                         |
+| 8   | Sends       | [Sends](#sends)                         |
 
 The number keys don't switch tabs from Instruments or Patterns, where they are
 the piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instruments or Anim (a file or animation name, a
-knob's exact value or an animation event name); there Escape cancels the
+switch tabs while text is being typed in Instruments, Anim or Sends (a file or animation
+name, a knob's exact value or an animation event name); there Escape cancels the
 typing. Escape otherwise
 quits the tools window, except in Patterns, which uses it to switch between
 play and edit mode.
@@ -3193,10 +3274,10 @@ knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png` or `palette.png`, or add, edit or remove an instrument, pattern or
+`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, pattern or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instruments, Patterns and Anim) save every finished change to its
+The editor tabs (Instruments, Patterns, Anim and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -3266,6 +3347,10 @@ and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
 
 - **INST**: the instrument's freq and volume;
+- **SEND**: the instrument's [`reverb`](#reverb) and
+  [`delay_send`](#delay) levels, shared by both parts. At `0` the file
+  writes neither field, so a dry instrument's file doesn't change.
+  Randomize and Mutate leave them;
 - **OSC**: the model's harmonics, timbre and morph;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
 - **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
@@ -3293,7 +3378,10 @@ destination, LFO shape and rate (**HZ** or a beat division).
   gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
   (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
 - **Space** plays the instrument, every part, through the same reader as the
-  game (an ADSR instrument sustains while Space is held).
+  game (an ADSR instrument sustains while Space is held). It plays through
+  the reverb and the delay at the instrument's SEND levels, set as the
+  project's [`sends.lua`](#sends-settings) sets them, so their tails ring on
+  after the note.
 - The piano plays the instrument at any note without changing its `freq`: **Z**–**M**
   are one octave and **Q**–**U** the next, with the sharps on the row above
   (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).
@@ -3594,6 +3682,24 @@ editor.
 - **Clear** deletes the save file. The next `neko.load()` returns `nil`.
 - **Open in File Manager** reveals the containing directory in the OS default
   file manager (`xdg-open` on Linux, `open` on macOS, `explorer` on Windows).
+
+### Sends
+
+Edits the project's [`sends.lua`](#sends-settings): one knob for each setting
+of the reverb (**decay**, **tone**, **level**) and of the delay (**time**,
+**feedback**, **tone**, **width**, **level**), each showing its value. The tab
+opens with the project's settings, or the defaults when it has no `sends.lua`;
+the file is written on the first change. A problem the reader finds in the
+file (a value out of range, an unknown key) is listed under the knobs.
+
+The knobs work as the instrument editor's: drag or scroll to turn, Ctrl for
+fine steps, Shift to snap, double-click to type an exact value, right-click to
+reset to the default. **Ctrl+Z** undoes. Every finished change is saved at
+once, and a game running in `nekomata dev` and the instrument editor's preview
+pick up the new settings as soon as it is.
+
+The tab plays nothing itself: to hear the sends, preview an instrument whose
+**reverb** or **delay_send** level is turned up in the instrument editor.
 
 ### Bring Your Own Tools
 

@@ -732,6 +732,8 @@ synth.NOTCH = 3
 ---@class Nekomata.SynthOpts: Nekomata.SynthPart
 ---@field freq?   number  the note in Hz (default 440)
 ---@field volume? number  `0..1` over every part (default 1)
+---@field reverb? number  `0..1`: how much of the voice feeds the synth's shared reverb, after its volume and bus slider (default 0, dry)
+---@field delay_send? number  `0..1`: how much of the voice feeds the synth's shared delay, after its volume and bus slider (default 0, dry). Not a part's `delay`, its start offset
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.

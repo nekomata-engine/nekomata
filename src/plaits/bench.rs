@@ -1,7 +1,8 @@
 //! Per-model benchmark (`just bench-plaits`): what one part of each model
 //! costs per second of audio, while it sounds and while a long decay fades
-//! to silence. The second number guards the denormal flushing: a model
-//! whose tail sinks into subnormal floats renders it several times slower.
+//! to silence, and what each send (reverb, delay) costs fed and ringing
+//! out. The second number guards the denormal flushing: a model whose
+//! tail sinks into subnormal floats renders it several times slower.
 //!
 //! An `#[ignore]` test, run in release builds only:
 //! `cargo test --release --lib bench_plaits_models -- --ignored --nocapture`.
@@ -68,4 +69,42 @@ pub(crate) fn report() {
             decay / 10.0,
         );
     }
+    let mut reverb = Box::new(super::Reverb::new());
+    send("reverb send", |input| reverb.next(input));
+    let mut delay = Box::new(super::Delay::new());
+    send("delay send", |input| delay.next(input));
+}
+
+/// Prints a send's cost per second of audio, in the models' columns: fed
+/// throughout, and unfed while its tail fades to silence (after which it
+/// does no work). `next` feeds it one sample and returns its stereo
+/// return.
+fn send(name: &str, mut next: impl FnMut(f32) -> (f32, f32)) {
+    let frames = SECONDS * SAMPLE_RATE as usize;
+    let mut run = |feed: bool| {
+        let start = Instant::now();
+        let mut sink = 0.0f32;
+        for i in 0..frames {
+            // A full-scale square at 100 Hz.
+            let input = if feed {
+                if (i / 240) % 2 == 0 { 1.0 } else { -1.0 }
+            } else {
+                0.0
+            };
+            let (l, r) = next(input);
+            sink += l + r;
+        }
+        std::hint::black_box(sink);
+        start.elapsed().as_secs_f64() * 1000.0 / SECONDS as f64
+    };
+    let fed = run(true);
+    let tail = run(false);
+    println!(
+        "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
+        name,
+        fed,
+        tail,
+        fed / 10.0,
+        tail / 10.0,
+    );
 }

@@ -140,7 +140,7 @@ pub(crate) fn mutate_button() -> Rectangle {
 
 /// The most banks a part has (a gated model part with a flat ADSR).
 #[cfg(test)]
-const MAX_BANKS: usize = 8;
+const MAX_BANKS: usize = 9;
 
 /// The button of the part's `i`th bank.
 pub(crate) fn bank_button(i: usize) -> Rectangle {

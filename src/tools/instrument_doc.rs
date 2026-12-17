@@ -8,9 +8,9 @@
 //! { ... }`, plain data with constants written by `synth.*` name, and no
 //! bus (the game picks it). It is the table `synth.sfx` reads. An
 //! instrument of one part is written flat: the part's fields, with the
-//! instrument's `freq` and `volume` right after the part's source. An
-//! instrument of two parts writes `freq` and `volume` first, then `parts`,
-//! a list of the two part tables.
+//! instrument's `freq`, `volume` and (when not zero) `reverb` and
+//! `delay_send` right after the part's source. An instrument of two parts
+//! writes those first, then `parts`, a list of the two part tables.
 //!
 //! A part's fields, in this order, each only when it applies:
 //!
@@ -62,6 +62,10 @@ const HEADER: &str = "\
 pub(crate) enum Field {
     Freq,
     Volume,
+    /// How much of the instrument feeds the reverb send, `0.0..=1.0`.
+    Reverb,
+    /// How much of the instrument feeds the delay send, `0.0..=1.0`.
+    DelaySend,
     Attack,
     Hold,
     Decay,
@@ -132,9 +136,11 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 29] = [
+    pub(crate) const ALL: [Field; 31] = [
         Field::Freq,
         Field::Volume,
+        Field::Reverb,
+        Field::DelaySend,
         Field::Attack,
         Field::Hold,
         Field::Decay,
@@ -170,6 +176,8 @@ impl Field {
         match self {
             Field::Freq => "freq",
             Field::Volume => "volume",
+            Field::Reverb => "reverb",
+            Field::DelaySend => "delay_send",
             Field::Attack => "attack",
             Field::Hold => "hold",
             Field::Decay => "decay",
@@ -214,6 +222,8 @@ impl Field {
         };
         match self {
             Field::Volume
+            | Field::Reverb
+            | Field::DelaySend
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -285,6 +295,8 @@ impl Field {
     pub(crate) fn limits(self) -> (f32, f32) {
         match self {
             Field::Volume
+            | Field::Reverb
+            | Field::DelaySend
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -369,6 +381,8 @@ impl Field {
             Field::ModAmount => format!("{v:+.2}"),
             Field::ModRate => format!("{v:.2}Hz"),
             Field::Volume
+            | Field::Reverb
+            | Field::DelaySend
             | Field::Sustain
             | Field::Harmonics
             | Field::Timbre
@@ -390,6 +404,8 @@ impl Field {
         match self {
             Field::Freq => rgb(0x4d, 0xd0, 0xe1),
             Field::Volume => rgb(0xf5, 0xf5, 0xf5),
+            Field::Reverb => rgb(0x8f, 0xa8, 0xd8),
+            Field::DelaySend => rgb(0xa8, 0xd8, 0x8f),
             Field::Attack => rgb(0x4a, 0x8c, 0xff),
             Field::Hold => rgb(0xb3, 0x8c, 0xff),
             Field::Decay => rgb(0x3e, 0xcf, 0x6e),
@@ -438,6 +454,12 @@ pub(crate) struct InstrumentDoc {
     pub freq: f32,
     /// Amplitude `0.0..=1.0`, on top of every part.
     pub volume: f32,
+    /// How much of the instrument feeds the reverb send, `0.0..=1.0`
+    /// (ADR 0027); saved only when not zero.
+    pub reverb: f32,
+    /// How much of the instrument feeds the delay send, `0.0..=1.0`;
+    /// saved only when not zero.
+    pub delay_send: f32,
     pub first: PartDoc,
     pub second: Option<PartDoc>,
 }
@@ -511,6 +533,8 @@ impl InstrumentDoc {
         match field {
             Field::Freq => self.freq,
             Field::Volume => self.volume,
+            Field::Reverb => self.reverb,
+            Field::DelaySend => self.delay_send,
             Field::Attack => p.attack,
             Field::Hold => p.hold,
             Field::Decay => p.decay,
@@ -597,12 +621,16 @@ impl InstrumentDoc {
             value = choices.centre(choices.index(value));
         }
         let v = ((value * per_unit).round() / per_unit).max(lo);
-        if field == Field::Freq {
-            self.freq = v;
-            return;
-        }
-        if field == Field::Volume {
-            self.volume = v;
+        // The instrument's own levels, beside its parts.
+        let own = match field {
+            Field::Freq => Some(&mut self.freq),
+            Field::Volume => Some(&mut self.volume),
+            Field::Reverb => Some(&mut self.reverb),
+            Field::DelaySend => Some(&mut self.delay_send),
+            _ => None,
+        };
+        if let Some(own) = own {
+            *own = v;
             return;
         }
         if let Some(m) = self
@@ -644,7 +672,7 @@ impl InstrumentDoc {
             Field::Aux => &mut p.aux,
             Field::GateDecay => &mut p.gate_decay,
             Field::GateColor => &mut p.gate_color,
-            Field::Freq | Field::Volume | Field::Pin => {
+            Field::Freq | Field::Volume | Field::Reverb | Field::DelaySend | Field::Pin => {
                 unreachable!("set above")
             }
             // Set above, if the selected slot holds a modulator.
@@ -722,6 +750,8 @@ impl InstrumentDoc {
         InstrumentDoc {
             freq: resolved.freq_hz,
             volume: resolved.volume,
+            reverb: resolved.reverb,
+            delay_send: resolved.delay_send,
             first,
             second: part(1),
         }
@@ -729,17 +759,24 @@ impl InstrumentDoc {
 
     /// The file's fields, in file order (see the module doc).
     fn entries(&self) -> Vec<(&'static str, Value)> {
-        let head = [
+        let mut head = vec![
             ("freq", Value::Num(self.freq)),
             ("volume", Value::Num(self.volume)),
         ];
+        // A dry instrument writes neither send.
+        if self.reverb != 0.0 {
+            head.push(("reverb", Value::Num(self.reverb)));
+        }
+        if self.delay_send != 0.0 {
+            head.push(("delay_send", Value::Num(self.delay_send)));
+        }
         if self.second.is_none() {
             let mut entries = self.first.source();
             entries.extend(head);
             entries.extend(self.first.rest());
             return entries;
         }
-        let mut entries = head.to_vec();
+        let mut entries = head;
         let parts = self
             .parts()
             .map(|p| {
@@ -1386,7 +1423,7 @@ fn part_key(key: &str) -> Option<Kind> {
 /// The kind of a key beside `parts`.
 fn instrument_key(key: &str) -> Option<Kind> {
     match key {
-        "freq" | "volume" => Some(Kind::Number),
+        "freq" | "volume" | "reverb" | "delay_send" => Some(Kind::Number),
         "parts" => Some(Kind::Parts),
         _ => None,
     }
@@ -1447,7 +1484,7 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDo
                 entries,
                 "",
                 &|key| match key {
-                    "freq" | "volume" => Some(Kind::Number),
+                    "freq" | "volume" | "reverb" | "delay_send" => Some(Kind::Number),
                     _ => part_key(key),
                 },
                 &|key| format!("`{key}` isn't an instrument field"),
@@ -4048,5 +4085,145 @@ return {
                 "rate = 1, dest = synth.CUTOFF, amount = 1",
             );
         assert_eq!(saved, expected);
+    }
+
+    /// The instrument's reverb and delay sends (ADR 0027): two levels of the
+    /// instrument, not of a part, saved right after `volume`.
+    mod sends {
+        use super::*;
+
+        /// [`AHD_FILE`] with both sends up.
+        fn wet_ahd() -> String {
+            AHD_FILE.replace(
+                "  volume = 0.8,\n",
+                "  volume = 0.8,\n  reverb = 0.3,\n  delay_send = 0.25,\n",
+            )
+        }
+
+        #[test]
+        fn a_flat_file_with_both_sends_opens_and_saves_unchanged() {
+            let text = wet_ahd();
+            let doc = load(&text).unwrap();
+            assert_eq!(doc.get(Field::Reverb), 0.3);
+            assert_eq!(doc.get(Field::DelaySend), 0.25);
+            assert_eq!(save(&doc), text);
+        }
+
+        #[test]
+        fn a_two_part_file_with_both_sends_opens_and_saves_unchanged() {
+            let text = TWO_PART_FILE.replace(
+                "  volume = 0.8,\n",
+                "  volume = 0.8,\n  reverb = 1,\n  delay_send = 0.5,\n",
+            );
+            let doc = load(&text).unwrap();
+            assert_eq!(doc.get(Field::Reverb), 1.0);
+            assert_eq!(doc.get(Field::DelaySend), 0.5);
+            assert_eq!(save(&doc), text);
+        }
+
+        #[test]
+        fn a_send_in_a_part_beside_parts_is_refused() {
+            let text = TWO_PART_FILE.replace("      transpose = 7,\n", "      reverb = 0.5,\n");
+            assert!(load(&text).is_err());
+        }
+
+        #[test]
+        fn a_dry_instrument_saves_neither_send() {
+            let doc = load(AHD_FILE).unwrap();
+            assert_eq!(doc.get(Field::Reverb), 0.0);
+            assert_eq!(doc.get(Field::DelaySend), 0.0);
+            assert_eq!(save(&doc), AHD_FILE);
+            assert!(!save(&InstrumentDoc::default()).contains("reverb"));
+            assert!(!save(&InstrumentDoc::default()).contains("delay_send"));
+        }
+
+        #[test]
+        fn turning_both_knobs_up_saves_both_sends_after_volume() {
+            let saved = edit(
+                AHD_FILE,
+                &[
+                    Command::Set(Field::Reverb, 0.3),
+                    Command::Set(Field::DelaySend, 0.25),
+                ],
+            );
+            assert_eq!(saved, wet_ahd());
+            let turned = edit(AHD_FILE, &[turn(Field::Reverb, 0.1, false, false)]);
+            assert_eq!(
+                turned,
+                AHD_FILE.replace("  volume = 0.8,\n", "  volume = 0.8,\n  reverb = 0.1,\n")
+            );
+        }
+
+        #[test]
+        fn a_send_stays_between_zero_and_one() {
+            let saved = edit(
+                AHD_FILE,
+                &[
+                    Command::Set(Field::Reverb, 3.0),
+                    Command::Set(Field::DelaySend, -1.0),
+                ],
+            );
+            assert_eq!(
+                saved,
+                AHD_FILE.replace("  volume = 0.8,\n", "  volume = 0.8,\n  reverb = 1,\n")
+            );
+        }
+
+        #[test]
+        fn turning_both_sends_back_to_zero_leaves_the_file_dry() {
+            let text = wet_ahd();
+            let set = edit(
+                &text,
+                &[
+                    Command::Set(Field::Reverb, 0.0),
+                    Command::Set(Field::DelaySend, 0.0),
+                ],
+            );
+            assert_eq!(set, AHD_FILE);
+            let reset = edit(
+                &text,
+                &[
+                    Command::Reset(Field::Reverb),
+                    Command::Reset(Field::DelaySend),
+                ],
+            );
+            assert_eq!(reset, AHD_FILE);
+        }
+
+        #[test]
+        fn undo_takes_back_each_send_knob() {
+            let mut doc = Document::new(load(AHD_FILE).unwrap());
+            doc = apply(doc, Command::Set(Field::Reverb, 0.3));
+            doc = apply(doc, Command::Set(Field::DelaySend, 0.25));
+            assert_eq!(save(doc.patch()), wet_ahd());
+            doc = apply(doc, Command::Undo);
+            assert_eq!(
+                save(doc.patch()),
+                AHD_FILE.replace("  volume = 0.8,\n", "  volume = 0.8,\n  reverb = 0.3,\n")
+            );
+            doc = apply(doc, Command::Undo);
+            assert_eq!(save(doc.patch()), AHD_FILE);
+            assert!(!doc.can_undo());
+        }
+
+        #[test]
+        fn the_preview_plays_the_knobs_send_levels() {
+            let mut doc = Document::new(load(AHD_FILE).unwrap());
+            doc = apply(doc, Command::Set(Field::Reverb, 0.3));
+            doc = apply(doc, Command::Set(Field::DelaySend, 0.25));
+            let voice = doc.patch().to_opts().resolve(1, Bus::Sfx);
+            assert_eq!(voice.reverb, 0.3);
+            assert_eq!(voice.delay_send, 0.25);
+        }
+
+        #[test]
+        fn randomize_and_mutate_leave_the_sends() {
+            let text = wet_ahd();
+            for command in [Command::Randomize(7), Command::Mutate(7)] {
+                let doc = apply(Document::new(load(&text).unwrap()), command);
+                assert_eq!(doc.patch().reverb, 0.3);
+                assert_eq!(doc.patch().delay_send, 0.25);
+            }
+        }
     }
 }

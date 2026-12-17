@@ -13,8 +13,8 @@
 use super::editor_file::Fingerprint;
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::instrument_doc::format_number;
-use crate::plaits::{DELAY_MAX_TIME_MS, DELAY_MIN_TIME_MS};
-use crate::sends::Sends;
+use crate::plaits::DELAY_MAX_TIME_MS;
+use crate::sends::{SETTINGS, Section, Sends, Setting};
 use std::path::{Path, PathBuf};
 
 /// The first lines of every `sends.lua` the tab writes.
@@ -49,24 +49,20 @@ impl Knob {
         Knob::DelayLevel,
     ];
 
-    /// The file's section holding the setting: `reverb` or `delay`.
-    pub(crate) fn section(self) -> &'static str {
-        match self {
-            Knob::ReverbDecay | Knob::ReverbTone | Knob::ReverbLevel => "reverb",
-            _ => "delay",
-        }
+    /// The setting the knob turns: its row of the reader's table, which
+    /// lists the settings in [`Knob::ALL`]'s order.
+    fn setting(self) -> &'static Setting {
+        &SETTINGS[self as usize]
+    }
+
+    /// The file's section holding the setting.
+    pub(crate) fn section(self) -> Section {
+        self.setting().section
     }
 
     /// The setting's key in its section.
     pub(crate) fn key(self) -> &'static str {
-        match self {
-            Knob::ReverbDecay => "decay",
-            Knob::DelayTime => "time",
-            Knob::DelayFeedback => "feedback",
-            Knob::DelayWidth => "width",
-            Knob::ReverbTone | Knob::DelayTone => "tone",
-            Knob::ReverbLevel | Knob::DelayLevel => "level",
-        }
+        self.setting().key
     }
 
     /// How the knob's sweep maps onto the setting: a 0-1 setting evenly in
@@ -89,14 +85,6 @@ impl Knob {
         }
     }
 
-    /// The setting's range, as the reader takes it.
-    fn limits(self) -> (f32, f32) {
-        match self {
-            Knob::DelayTime => (DELAY_MIN_TIME_MS, DELAY_MAX_TIME_MS),
-            _ => (0.0, 1.0),
-        }
-    }
-
     /// The setting's value when the file doesn't set it.
     pub(crate) fn default_value(self) -> f32 {
         self.get(&Sends::default())
@@ -110,42 +98,20 @@ impl Knob {
         }
     }
 
-    /// A typed value, `None` when it's no number.
-    pub(crate) fn parse(self, text: &str) -> Option<f32> {
-        text.trim().parse::<f32>().ok().filter(|v| v.is_finite())
-    }
-
     /// The setting's value in `sends`.
     pub(crate) fn get(self, sends: &Sends) -> f32 {
-        let (r, d) = (&sends.reverb, &sends.delay);
-        match self {
-            Knob::ReverbDecay => r.decay,
-            Knob::ReverbTone => r.tone,
-            Knob::ReverbLevel => r.level,
-            Knob::DelayTime => d.time_ms,
-            Knob::DelayFeedback => d.feedback,
-            Knob::DelayTone => d.tone,
-            Knob::DelayWidth => d.width,
-            Knob::DelayLevel => d.level,
-        }
+        self.setting().get(sends)
     }
 
     /// Sets the setting in `sends` to `v`, kept inside its range.
     fn set(self, sends: &mut Sends, v: f32) {
-        let (min, max) = self.limits();
-        let (r, d) = (&mut sends.reverb, &mut sends.delay);
-        let field = match self {
-            Knob::ReverbDecay => &mut r.decay,
-            Knob::ReverbTone => &mut r.tone,
-            Knob::ReverbLevel => &mut r.level,
-            Knob::DelayTime => &mut d.time_ms,
-            Knob::DelayFeedback => &mut d.feedback,
-            Knob::DelayTone => &mut d.tone,
-            Knob::DelayWidth => &mut d.width,
-            Knob::DelayLevel => &mut d.level,
-        };
-        *field = v.clamp(min, max);
+        self.setting().set(sends, v);
     }
+}
+
+/// A value typed into a knob's text box, `None` when it's no number.
+pub(crate) fn parse_value(text: &str) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 /// An edit to the sends, from the tab's knobs and keys.
@@ -367,13 +333,14 @@ impl SendsEditor {
 /// The text of a `sends.lua` setting `sends`: every setting, by section.
 pub(crate) fn write(sends: &Sends) -> String {
     let mut text = format!("{HEADER}return {{\n");
-    for section in ["reverb", "delay"] {
-        let fields: Vec<String> = Knob::ALL
+    for section in Section::ALL {
+        let fields: Vec<String> = SETTINGS
             .iter()
-            .filter(|k| k.section() == section)
-            .map(|k| format!("{} = {}", k.key(), format_number(k.get(sends))))
+            .filter(|s| s.section == section)
+            .map(|s| format!("{} = {}", s.key, format_number(s.get(sends))))
             .collect();
-        text.push_str(&format!("  {section} = {{ {} }},\n", fields.join(", ")));
+        let key = section.key();
+        text.push_str(&format!("  {key} = {{ {} }},\n", fields.join(", ")));
     }
     text.push_str("}\n");
     text
@@ -486,10 +453,31 @@ mod tests {
 
     #[test]
     fn typed_text_parses_as_a_number_or_not_at_all() {
-        assert_eq!(Knob::DelayTime.parse(" 450 "), Some(450.0));
-        assert_eq!(Knob::ReverbLevel.parse("0.3"), Some(0.3));
-        assert_eq!(Knob::ReverbLevel.parse("loud"), None);
-        assert_eq!(Knob::ReverbLevel.parse("nan"), None);
+        assert_eq!(parse_value(" 450 "), Some(450.0));
+        assert_eq!(parse_value("0.3"), Some(0.3));
+        assert_eq!(parse_value("loud"), None);
+        assert_eq!(parse_value("nan"), None);
+    }
+
+    #[test]
+    fn each_knob_turns_the_setting_of_its_name() {
+        let names: Vec<String> = Knob::ALL
+            .iter()
+            .map(|k| format!("{}.{}", k.section().key(), k.key()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "reverb.decay",
+                "reverb.tone",
+                "reverb.level",
+                "delay.time",
+                "delay.feedback",
+                "delay.tone",
+                "delay.width",
+                "delay.level",
+            ]
+        );
     }
 
     #[test]

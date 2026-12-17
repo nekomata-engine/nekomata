@@ -635,20 +635,16 @@ impl InstrumentDoc {
             value = choices.centre(choices.index(value));
         }
         let v = ((value * per_unit).round() / per_unit).max(lo);
-        if field == Field::Freq {
-            self.freq = v;
-            return;
-        }
-        if field == Field::Volume {
-            self.volume = v;
-            return;
-        }
-        if field == Field::Reverb {
-            self.reverb = v;
-            return;
-        }
-        if field == Field::DelaySend {
-            self.delay_send = v;
+        // The instrument's own levels, beside its parts.
+        let own = match field {
+            Field::Freq => Some(&mut self.freq),
+            Field::Volume => Some(&mut self.volume),
+            Field::Reverb => Some(&mut self.reverb),
+            Field::DelaySend => Some(&mut self.delay_send),
+            _ => None,
+        };
+        if let Some(own) = own {
+            *own = v;
             return;
         }
         if field == Field::StepSlideMs {

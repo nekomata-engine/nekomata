@@ -124,6 +124,8 @@ impl Bank {
     pub(crate) fn element(self) -> Element {
         match self {
             Bank::Osc | Bank::Tone | Bank::Gate => Element::Source,
+            // The sends have no drawing of their own; their levels act on
+            // the note as it plays and rings out, which the envelope shows.
             Bank::Send | Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
             Bank::Inst | Bank::Place | Bank::Pitch => Element::PitchCurve,
         }

@@ -63,48 +63,77 @@ pub(crate) fn read_project(vfs: &dyn VirtualFs) -> Sends {
     sends
 }
 
+/// A section of the file: the settings of one send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
+    Reverb,
+    Delay,
+}
+
+impl Section {
+    /// Every section, in the file's order.
+    pub(crate) const ALL: [Section; 2] = [Section::Reverb, Section::Delay];
+
+    /// The section's key in the file.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Section::Reverb => "reverb",
+            Section::Delay => "delay",
+        }
+    }
+}
+
 /// A setting a section of the file may set: its key, its range, and
 /// where it goes in [`Sends`].
-struct Setting {
-    key: &'static str,
-    min: f32,
-    max: f32,
+pub(crate) struct Setting {
+    pub(crate) section: Section,
+    pub(crate) key: &'static str,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
     field: fn(&mut Sends) -> &mut f32,
 }
 
-/// The `reverb` section's settings.
-const REVERB: [Setting; 3] = [
-    unit("decay", |s| &mut s.reverb.decay),
-    unit("tone", |s| &mut s.reverb.tone),
-    unit("level", |s| &mut s.reverb.level),
-];
+impl Setting {
+    /// The setting's value in `sends`.
+    pub(crate) fn get(&self, sends: &Sends) -> f32 {
+        let mut sends = *sends;
+        *(self.field)(&mut sends)
+    }
 
-/// The `delay` section's settings.
-const DELAY: [Setting; 5] = [
+    /// Sets the setting in `sends` to `v`, kept inside its range.
+    pub(crate) fn set(&self, sends: &mut Sends, v: f32) {
+        *(self.field)(sends) = v.clamp(self.min, self.max);
+    }
+}
+
+/// Every setting, by section, in the file's order.
+pub(crate) const SETTINGS: [Setting; 8] = [
+    unit(Section::Reverb, "decay", |s| &mut s.reverb.decay),
+    unit(Section::Reverb, "tone", |s| &mut s.reverb.tone),
+    unit(Section::Reverb, "level", |s| &mut s.reverb.level),
     Setting {
+        section: Section::Delay,
         key: "time",
         min: crate::plaits::DELAY_MIN_TIME_MS,
         max: crate::plaits::DELAY_MAX_TIME_MS,
         field: |s| &mut s.delay.time_ms,
     },
-    unit("feedback", |s| &mut s.delay.feedback),
-    unit("tone", |s| &mut s.delay.tone),
-    unit("width", |s| &mut s.delay.width),
-    unit("level", |s| &mut s.delay.level),
+    unit(Section::Delay, "feedback", |s| &mut s.delay.feedback),
+    unit(Section::Delay, "tone", |s| &mut s.delay.tone),
+    unit(Section::Delay, "width", |s| &mut s.delay.width),
+    unit(Section::Delay, "level", |s| &mut s.delay.level),
 ];
 
 /// A setting ranging `0..=1`.
-const fn unit(key: &'static str, field: fn(&mut Sends) -> &mut f32) -> Setting {
+const fn unit(section: Section, key: &'static str, field: fn(&mut Sends) -> &mut f32) -> Setting {
     Setting {
+        section,
         key,
         min: 0.0,
         max: 1.0,
         field,
     }
 }
-
-/// The file's sections, by key.
-const SECTIONS: [(&str, &[Setting]); 2] = [("reverb", &REVERB), ("delay", &DELAY)];
 
 /// Lua instructions the file may run before it counts as stuck, in
 /// steps of [`HOOK_STEP`].
@@ -160,52 +189,55 @@ fn read_into(text: &str, sends: &mut Sends, warnings: &mut Vec<String>) -> Resul
     for pair in root.pairs::<mlua::Value, mlua::Value>() {
         let (key, value) = pair.map_err(|e| e.to_string())?;
         let name = key_name(&key);
-        let Some((_, settings)) = SECTIONS.iter().find(|(s, _)| *s == name) else {
+        let Some(&section) = Section::ALL.iter().find(|s| s.key() == name) else {
             warnings.push(format!("{FILE}: unknown key `{name}`, ignored"));
             continue;
         };
-        let mlua::Value::Table(section) = value else {
+        let mlua::Value::Table(table) = value else {
             warnings.push(format!(
                 "{FILE}: `{name}` isn't a table; using its defaults"
             ));
             continue;
         };
-        read_section(name.as_str(), &section, settings, sends, warnings)?;
+        read_section(section, &table, sends, warnings)?;
     }
     Ok(())
 }
 
 /// Reads one section's `table` into `sends`.
 fn read_section(
-    section: &str,
+    section: Section,
     table: &mlua::Table,
-    settings: &[Setting],
     sends: &mut Sends,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
+    let section_key = section.key();
     for pair in table.pairs::<mlua::Value, mlua::Value>() {
         let (key, value) = pair.map_err(|e| e.to_string())?;
         let name = key_name(&key);
-        let Some(setting) = settings.iter().find(|s| s.key == name) else {
-            warnings.push(format!("{FILE}: unknown key `{section}.{name}`, ignored"));
+        let setting = SETTINGS
+            .iter()
+            .find(|s| s.section == section && s.key == name);
+        let Some(setting) = setting else {
+            warnings.push(format!(
+                "{FILE}: unknown key `{section_key}.{name}`, ignored"
+            ));
             continue;
         };
-        let field = (setting.field)(sends);
         let (min, max) = (setting.min, setting.max);
         let number = match value {
             mlua::Value::Integer(i) => Some(i as f32),
             mlua::Value::Number(n) => Some(n as f32),
             _ => None,
         };
+        let kept = setting.get(sends);
         match number {
-            Some(v) if (min..=max).contains(&v) => *field = v,
+            Some(v) if (min..=max).contains(&v) => setting.set(sends, v),
             Some(v) => warnings.push(format!(
-                "{FILE}: `{section}.{name}` is {v}, outside {min}-{max}; using {}",
-                *field
+                "{FILE}: `{section_key}.{name}` is {v}, outside {min}-{max}; using {kept}"
             )),
             None => warnings.push(format!(
-                "{FILE}: `{section}.{name}` is no number; using {}",
-                *field
+                "{FILE}: `{section_key}.{name}` is no number; using {kept}"
             )),
         }
     }

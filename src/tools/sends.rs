@@ -7,8 +7,10 @@
 //! into its commands and draws it.
 
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::sends_doc::{Command, Knob, SendsEditor};
+use super::instrument_doc::Field;
+use super::sends_doc::{Command, Knob, SendsEditor, parse_value};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
+use crate::sends::Section;
 use sola_raylib::prelude::*;
 use std::path::Path;
 
@@ -74,10 +76,9 @@ fn knob_layout() -> [(Knob, Vector2); 8] {
 /// A knob's colour: the instrument editor's colour for the level that
 /// feeds the same send.
 fn color(knob: Knob) -> Color {
-    let rgb = |r, g, b| Color { r, g, b, a: 0xff };
     match knob.section() {
-        "reverb" => rgb(0x8f, 0xa8, 0xd8),
-        _ => rgb(0xa8, 0xd8, 0x8f),
+        Section::Reverb => Field::Reverb.color(),
+        Section::Delay => Field::DelaySend.color(),
     }
 }
 
@@ -160,7 +161,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     let enabled = doc.read_only().is_none();
     for (i, (knob, c)) in layout.iter().enumerate() {
         if i == 0 || layout[i - 1].0.section() != knob.section() {
-            let title = knob.section().to_uppercase();
+            let title = knob.section().key().to_uppercase();
             let at = Vector2::new(c.x - KNOB_RADIUS, c.y - KNOB_RADIUS - 50.0);
             text(d, &title, at, theme::TEXT_DIM);
         }
@@ -213,7 +214,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     };
     let knob = entry.key;
     state.entry = None;
-    match knob.parse(&typed) {
+    match parse_value(&typed) {
         Some(v) => state.run(Command::Set(knob, v)),
         None => Some(format!("`{}` isn't a {} value", typed.trim(), knob.key())),
     }

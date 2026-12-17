@@ -3136,6 +3136,9 @@ destination, LFO shape and rate (**HZ** or a beat division).
   to the new name; `require("instruments.<old>")` calls in your game code are
   not, and the toast
   reminds you to fix them by hand.
+- **Delete**, left of **Undo**, deletes the instrument file after a second
+  click. While a pattern file links the instrument, it refuses and names those
+  patterns: point their tracks at another instrument first.
 
 Every change is saved to the file as soon as it's finished. Edits are silent,
 except that Randomize and Mutate play what they rolled. A file that isn't plain
@@ -3310,7 +3313,11 @@ The **Anim** tab (ADR 0015). It edits the
 animations, built from cells of `sprites.png`. The list on the left shows the
 files and opens the first; pick another (click it, or **PgUp** / **PgDn**) to
 open it. **New file**
-under the list creates the next free `anim_<n>`.
+under the list creates the next free `anim_<n>`. **Rename** under it renames the
+open file (**Enter** renames, **Escape** cancels), and **Ctrl+Z** still undoes
+what you did before; `require("animations.<old>")` calls in your game code are
+not changed, and the toast reminds you to fix them by hand. **Delete** deletes
+the open file after a second click.
 
 The tab has three parts:
 

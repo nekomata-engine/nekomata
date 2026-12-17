@@ -24,6 +24,8 @@
 //! instrument data opens read-only with its reason, and an edit says so.
 //! Ctrl+R renames the open file, keeping its undo history, and rewrites
 //! the pattern files that link it ([`patch_rename`](super::patch_rename)).
+//! Delete, left of Undo, deletes it after a second click, unless a
+//! pattern file links it: then it says which, and nothing is deleted.
 //! The two-octave [`piano`] plays the instrument at any note without
 //! changing its `freq`; an ADSR note sustains while its key is held.
 //!
@@ -41,7 +43,7 @@ mod layout;
 mod screen;
 
 use super::audition;
-use super::editor_file::{self, EditorFiles, Event};
+use super::editor_file::{self, ConfirmDelete, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::factory_presets::{self, FactoryPreset};
 use super::instrument_banks::{self, Selection, View};
@@ -146,6 +148,10 @@ pub(super) struct State {
     factory_preset: usize,
     /// Whether New was clicked this frame.
     new_instrument: bool,
+    /// Whether Delete was clicked this frame.
+    delete_clicked: bool,
+    /// Delete's two-click confirmation.
+    delete: ConfirmDelete,
     /// Mixed into each Randomize / Mutate seed so two clicks in the same
     /// clock tick still differ.
     rolls: u32,
@@ -188,6 +194,8 @@ impl State {
             piano_voices: Vec::new(),
             factory_preset: 0,
             new_instrument: false,
+            delete_clicked: false,
+            delete: ConfirmDelete::default(),
             rolls: 0,
             renamed: None,
         }
@@ -233,6 +241,35 @@ impl State {
         }
     }
 
+    /// Delete: refused at once, saying why, while a pattern file links the
+    /// open instrument; otherwise the first press asks for a second, which
+    /// deletes the file within [`ConfirmDelete::SECS`] and opens the next
+    /// one. There is no undo.
+    fn press_delete(&mut self) {
+        let name = match self.files.deletable() {
+            Ok(name) => name,
+            Err(reason) => {
+                self.delete.disarm();
+                self.toast = Some(reason);
+                return;
+            }
+        };
+        if !self.delete.press() {
+            self.toast = Some(format!(
+                "click Delete again to delete instruments/{name}.lua"
+            ));
+            return;
+        }
+        // Checked again: a pattern may have linked it since the first press.
+        match self.files.delete() {
+            Ok(_) => {
+                self.sync(0.0);
+                self.toast = Some(format!("deleted instruments/{name}.lua"));
+            }
+            Err(reason) => self.toast = Some(reason),
+        }
+    }
+
     /// True while a rename or an encoder value is being typed, or a
     /// picker is open: the tools window then leaves letter and number
     /// keys (and Escape) to this tab.
@@ -260,7 +297,12 @@ impl State {
     /// file, or re-reads it when it changed outside the editor. A new
     /// document: no gesture, text box or picker carries over.
     fn sync(&mut self, dt: f32) {
-        if matches!(self.files.poll(dt), Event::Opened | Event::Reread) {
+        let event = self.files.poll(dt);
+        if matches!(event, Event::Opened | Event::Closed) {
+            // An armed delete was for the file that was open.
+            self.delete.disarm();
+        }
+        if matches!(event, Event::Opened | Event::Reread) {
             self.encoders = Encoders::new();
             self.entry = None;
             self.picker = None;
@@ -335,6 +377,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             }));
         }
     }
+    state.delete.tick(dt);
     state.sync(dt);
 
     if !typing {
@@ -693,6 +736,9 @@ pub(super) fn after_draw(state: &mut State) {
     if std::mem::take(&mut state.new_instrument) {
         state.toast = Some(state.create_instrument());
     }
+    if std::mem::take(&mut state.delete_clicked) {
+        state.press_delete();
+    }
     state.sync(0.0);
 }
 
@@ -746,6 +792,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
                 None => text(d, name, x, y, theme::TEXT),
             }
+            draw_delete(d, state);
             match state.files.opened() {
                 None => {}
                 Some(Err(read_only)) => {
@@ -1281,6 +1328,23 @@ fn draw_picker(
     state.picker = None;
 }
 
+/// Delete, left of Undo: drawn for a read-only file too, which can be
+/// deleted. It reads "Delete?" while it waits for the second click.
+fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.picker.is_some() || state.renaming.is_some() {
+        d.gui_lock();
+    }
+    let label = if state.delete.is_armed() {
+        "Delete?"
+    } else {
+        "Delete"
+    };
+    if d.gui_button(delete_button(), label) {
+        state.delete_clicked = true;
+    }
+    d.gui_unlock();
+}
+
 /// Presets, which opens the factory preset picker (the picked one marked),
 /// and New, left of the encoders. Drawn with or without an open
 /// instrument: New works on an empty `instruments/` folder. Picking a
@@ -1316,6 +1380,75 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with instruments `bass` and `lead`, `bass` open, and
+    /// `patterns/verse.lua` linking `lead`.
+    fn project() -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("instruments")).unwrap();
+        std::fs::create_dir_all(p.join("patterns")).unwrap();
+        for name in ["bass", "lead"] {
+            std::fs::write(
+                p.join(format!("instruments/{name}.lua")),
+                "return { volume = 0.5 }",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            p.join("patterns/verse.lua"),
+            "return { instruments = { l = require(\"instruments.lead\") } }\n",
+        )
+        .unwrap();
+        let mut state = State::new(Some(p), false);
+        state.select("bass");
+        (dir, state)
+    }
+
+    fn exists(dir: &tempfile::TempDir, name: &str) -> bool {
+        dir.path().join(format!("instruments/{name}.lua")).exists()
+    }
+
+    #[test]
+    fn deleting_an_instrument_takes_a_second_click_and_opens_the_next() {
+        let (dir, mut state) = project();
+        state.press_delete();
+        assert!(exists(&dir, "bass"), "the first click only asks");
+        assert!(state.toast.take().is_some_and(|t| t.contains("again")));
+
+        state.press_delete();
+        assert!(!exists(&dir, "bass"));
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("deleted instruments/bass.lua")
+        );
+        assert_eq!(state.files.open_name(), Some("lead"));
+    }
+
+    #[test]
+    fn an_instrument_a_pattern_links_is_refused_at_the_first_click() {
+        let (dir, mut state) = project();
+        state.select("lead");
+        state.press_delete();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("can't delete instruments/lead.lua: linked by pattern verse")
+        );
+        assert!(!state.delete.is_armed(), "nothing to confirm");
+        state.press_delete();
+        assert!(exists(&dir, "lead"));
+    }
+
+    #[test]
+    fn opening_another_instrument_disarms_delete() {
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("patterns/verse.lua"), "return {}").unwrap();
+        state.press_delete();
+        state.select("lead");
+        state.press_delete();
+        assert!(exists(&dir, "lead"), "the armed click was for bass");
+        assert!(exists(&dir, "bass"));
+    }
 
     fn part(text: &str) -> PartDoc {
         instrument_doc::load(text).unwrap().first

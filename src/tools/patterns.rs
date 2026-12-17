@@ -206,9 +206,8 @@ pub(super) struct State {
     open_patch: Option<String>,
     /// Whether the empty state's New pattern button was clicked.
     new_pattern_clicked: bool,
-    /// Seconds left to confirm a delete with a second click; 0 when none
-    /// was asked for.
-    delete_armed: f32,
+    /// The delete button's two-click confirmation.
+    delete: editor_file::ConfirmDelete,
     /// Whether the pattern picker's list is open.
     picker_open: bool,
 }
@@ -231,9 +230,6 @@ fn toolbar_metrics() -> toolbar::Metrics {
         knob_text: Knob::HEADER.map(|k| width(k.label()).max(width("240.5"))),
     }
 }
-
-/// How long a first click on delete waits for the second.
-const DELETE_CONFIRM_SECS: f32 = 3.0;
 
 /// The step Shift snaps a selection's volume change to: the snap of the
 /// step volume knob over one note.
@@ -350,7 +346,7 @@ impl State {
             menu: None,
             open_patch: None,
             new_pattern_clicked: false,
-            delete_armed: 0.0,
+            delete: editor_file::ConfirmDelete::default(),
             picker_open: false,
         };
         state.sync(0.0);
@@ -1095,6 +1091,8 @@ impl State {
             self.typing = None;
         }
         if other_file {
+            // An armed delete was for the file that was open.
+            self.delete.disarm();
             self.stop();
             self.shadows.clear();
             self.anchor = None;
@@ -1145,18 +1143,16 @@ impl State {
     }
 
     /// The delete button: the first click asks for a second, which deletes
-    /// the open pattern's file within [`DELETE_CONFIRM_SECS`] and opens
+    /// the open pattern's file within [`editor_file::ConfirmDelete::SECS`] and opens
     /// the next pattern. There is no undo.
     fn press_delete(&mut self) {
         let Some(name) = self.files.open_name().map(str::to_string) else {
             return;
         };
-        if self.delete_armed <= 0.0 {
-            self.delete_armed = DELETE_CONFIRM_SECS;
+        if !self.delete.press() {
             self.toast = Some(format!("click x again to delete patterns/{name}.lua"));
             return;
         }
-        self.delete_armed = 0.0;
         self.stop();
         if let Err(reason) = self.files.delete() {
             self.toast = Some(reason);
@@ -1203,7 +1199,7 @@ impl State {
 
     /// Counts down an unconfirmed delete.
     fn tick_delete(&mut self, dt: f32) {
-        self.delete_armed = (self.delete_armed - dt).max(0.0);
+        self.delete.tick(dt);
     }
 
     /// Renames the open pattern's file to `patterns/<new>.lua`, keeping it
@@ -2241,8 +2237,8 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
     let over = |d: &RaylibDrawHandle, r: Rectangle| hovered(d, state, r);
 
-    let delete = if state.delete_armed > 0.0 { "?" } else { "x" };
-    let delete_look = if state.delete_armed > 0.0 {
+    let delete = if state.delete.is_armed() { "?" } else { "x" };
+    let delete_look = if state.delete.is_armed() {
         Look::Danger
     } else {
         Look::Plain
@@ -3792,7 +3788,7 @@ mod tests {
         let mut state = State::new(Some(&dir.0), false);
         state.create_pattern();
         state.press_delete();
-        state.tick_delete(DELETE_CONFIRM_SECS + 0.1);
+        state.tick_delete(editor_file::ConfirmDelete::SECS + 0.1);
         state.press_delete();
         assert!(
             read(&dir, "patterns/pattern_1.lua").is_some(),

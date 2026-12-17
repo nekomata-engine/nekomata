@@ -2,7 +2,7 @@
 //! the layout is tested without a window. Top to bottom in the editing
 //! area right of the file list:
 //!
-//! - the name row: the file name, Undo and Revert;
+//! - the name row: the file name, Delete, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
@@ -107,6 +107,11 @@ pub(crate) fn picker() -> Rectangle {
 pub(crate) fn knob_center(slot: usize) -> Vector2 {
     let mid = EDIT_X + EDIT_W / 2.0;
     Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
+}
+
+/// Delete, on the name row left of Undo.
+pub(crate) fn delete_button() -> Rectangle {
+    Rectangle::new(EDIT_X + EDIT_W - 450.0, ROW_Y - 6.0, 110.0, SIDE_H)
 }
 
 /// The factory preset button, which opens the factory preset picker,

@@ -4446,12 +4446,10 @@ mod tests {
             /// the clock says.
             fn save_at(&self, path: &str, src: &str, secs: u64) {
                 write(&self.dir, path, src);
-                fs::File::options()
-                    .write(true)
-                    .open(self.dir.path().join(path))
-                    .unwrap()
-                    .set_modified(self.epoch + std::time::Duration::from_secs(secs))
-                    .unwrap();
+                crate::vfs::touch(
+                    &self.dir.path().join(path),
+                    self.epoch + std::time::Duration::from_secs(secs),
+                );
             }
 
             /// One frame's live reload check.
@@ -4499,12 +4497,7 @@ mod tests {
 
             write(&dir, "main.lua", "Runs = (Runs or 0) + 10");
             let later = SystemTime::now() + std::time::Duration::from_secs(3600);
-            fs::File::options()
-                .write(true)
-                .open(dir.path().join("main.lua"))
-                .unwrap()
-                .set_modified(later)
-                .unwrap();
+            crate::vfs::touch(&dir.path().join("main.lua"), later);
 
             assert_eq!(game.poll_reload(), ScriptReload::Nothing);
             let runs: i32 = game.lua().load("return Runs").eval().unwrap();
@@ -5007,12 +5000,7 @@ mod tests {
             write(&dir, "main.lua", "Hp = 3");
             write(&dir, "scratch.lua", "this is not lua");
             let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
-            fs::File::options()
-                .write(true)
-                .open(dir.path().join("scratch.lua"))
-                .unwrap()
-                .set_modified(long_ago)
-                .unwrap();
+            crate::vfs::touch(&dir.path().join("scratch.lua"), long_ago);
             let mut dev = Dev::start_in(dir);
 
             dev.save("main.lua", "Hp = 5");

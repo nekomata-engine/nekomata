@@ -256,6 +256,13 @@ impl Game {
         images.len()
     }
 
+    /// Whether **live reload** is on: the game was built in dev mode from
+    /// a VFS that can reload (not a **bundle** or a **web build**). The
+    /// session reloads changed assets only when it is.
+    pub(crate) fn live_reload(&self) -> bool {
+        self.reload.is_some()
+    }
+
     /// The latest script error, as the error overlay shows it.
     pub(crate) fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
@@ -1007,6 +1014,27 @@ mod tests {
         }
         let runs: i32 = game.lua().load("return Runs").eval().unwrap();
         assert_eq!(runs, 1);
+    }
+
+    /// The session reloads assets only when the game says live reload is
+    /// on: in dev mode, from files on disk.
+    #[cfg(desktop)]
+    #[test]
+    fn live_reload_is_on_only_in_dev_mode_from_files_on_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        let on_disk: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            &dir.path().join("main.lua"),
+        ));
+        let bundle = project(&[("main.lua", "")]);
+        let built = |vfs: &Rc<dyn VirtualFs>, dev| {
+            Game::build(vfs, dev, LuaVm::Lua55, headless_link)
+                .unwrap()
+                .live_reload()
+        };
+        assert!(built(&on_disk, true));
+        assert!(!built(&on_disk, false), "outside dev mode");
+        assert!(!built(&bundle, true), "from a bundle");
     }
 
     #[test]

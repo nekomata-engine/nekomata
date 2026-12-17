@@ -479,10 +479,6 @@ struct Session {
     dev: bool,
 
     vfs: Rc<dyn VirtualFs>,
-    /// Whether sprites, images, the palette, sounds, music and the shader
-    /// reload when their files change: in dev mode, on a VFS that can
-    /// reload. The game decides the same for its scripts and `data/`.
-    reload_assets: bool,
 
     /// Verbose-mode per-frame sampler. Pushes one entry per `frame()`
     /// call and flushes a summary line once a second when
@@ -585,7 +581,6 @@ impl Session {
             should_quit: false,
             dev,
             game,
-            reload_assets: dev && vfs.supports_reload(),
             vfs,
             diag: crate::diag::Sampler::new(),
             thread,
@@ -940,10 +935,11 @@ impl Session {
         // CLI output alone.
         self.gamepad_probe.poll(&self.rl);
 
-        // The game checks its own scripts and `data/`, and does nothing
-        // outside dev mode or on a bundle.
+        // The game checks its own scripts and `data/`; sprites, images, the
+        // palette, sounds, music and the shader reload here, when the game
+        // says live reload is on.
         let _ = self.game.poll_reload();
-        if self.reload_assets {
+        if self.game.live_reload() {
             self.maybe_reload_assets();
         }
         self.apply_lua_fullscreen_request();

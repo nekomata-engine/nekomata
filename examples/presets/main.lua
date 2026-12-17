@@ -9,21 +9,37 @@
 --   UP / DOWN    : pick a preset
 --   BTN1 (J / A) : play it at its own pitch
 --   BTN2 (K / B) : play it at middle C
---   BTN3 (L / Y) : play the next demo pattern; after the last, stop
+--   BTN3 (L / Y) : play the next genre demo (patterns/), then stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too.
 PRESETS = {
+  "drums_crash_bright",
   "drums_grain_hat",
+  "drums_hat_open",
+  "drums_hat_tight",
+  "drums_kick_beater",
   "drums_shaker",
+  "drums_snare_room",
   "drums_soft_kick",
+  "drums_tom_floor",
   "drums_wood_tap",
+  "bass_finger",
+  "bass_fold",
   "bass_fold_swell",
+  "bass_pick",
   "bass_soft_round",
   "lead_air_whistle",
+  "lead_drive",
   "lead_glass_pd",
   "lead_hollow_pulse",
+  "lead_power_chord",
+  "lead_sync_scream",
   "keys_bell",
+  "keys_epiano",
+  "keys_epiano_soft",
+  "keys_organ_church",
+  "keys_organ_drawbar",
   "pad_bell_glass",
   "pad_chord",
   "pad_drone",
@@ -35,17 +51,12 @@ PRESETS = {
   "pad_warm",
   "pad_wind",
   "pluck_mallet",
+  "pluck_palm_mute",
   "fx_blip",
   "fx_coin",
   "fx_hit",
   "fx_jump",
   "fx_laser",
-}
-
--- Demo patterns, each played only by factory presets: a pattern's
--- instruments are the same tables `instruments` holds.
-DEMOS = {
-  { name = "ambient", song = require("patterns.ambient") },
 }
 
 local MIDDLE_C = 261.63
@@ -69,14 +80,19 @@ function Play(i, freq)
   return synth.sfx(instrument)
 end
 
--- Plays demo `i`, stopping the one playing; no demo `i` just stops.
+-- One short demo per genre in patterns/, made only of factory presets.
+DEMOS = {
+  { name = "rock", song = require("patterns.rock") },
+  { name = "ambient", song = require("patterns.ambient") },
+}
+
+-- Plays demo `i` alone, stopping the one playing, and returns its handle.
 function PlayDemo(i)
-  if Song then pattern.stop(Song) end
-  Song = nil
-  local demo = DEMOS[i]
-  if not demo then return end
-  Song = pattern.compile(demo.song.tracks, demo.song.opts)
-  pattern.play(Song)
+  if Demo then pattern.stop(Demo) end
+  local song = DEMOS[i].song
+  Demo = pattern.compile(song.tracks, song.opts)
+  pattern.play(Demo)
+  return Demo
 end
 
 function _config()
@@ -87,7 +103,7 @@ function _config()
 end
 
 function _init()
-  State = { at = 1, scroll = 0, demo = 0 }
+  State = { at = 1, scroll = 0, demo = #DEMOS + 1 }
 end
 
 function _update()
@@ -97,12 +113,18 @@ function _update()
   if input.pressed(input.BTN1) then Play(State.at) end
   if input.pressed(input.BTN2) then Play(State.at, MIDDLE_C) end
   if input.pressed(input.BTN3) then
-    State.demo = (State.demo + 1) % (#DEMOS + 1)
-    PlayDemo(State.demo)
+    -- The next demo, or silence after the last.
+    State.demo = State.demo % (#DEMOS + 1) + 1
+    if State.demo <= #DEMOS then
+      PlayDemo(State.demo)
+    elseif Demo then
+      pattern.stop(Demo)
+      Demo = nil
+    end
   end
 
   -- Keep the picked row on screen.
-  local rows = math.floor((neko.GAME_H - TOP - 26) / ROW_H)
+  local rows = math.floor((neko.GAME_H - TOP - 16) / ROW_H)
   if State.at <= State.scroll then State.scroll = State.at - 1 end
   if State.at > State.scroll + rows then State.scroll = State.at - rows end
 end
@@ -110,7 +132,7 @@ end
 function _draw()
   gfx.clear(gfx.COLOR_DARK_BLUE)
   gfx.text("factory presets: instruments/<name>.lua", 8, 6, gfx.COLOR_WHITE)
-  local rows = math.floor((neko.GAME_H - TOP - 26) / ROW_H)
+  local rows = math.floor((neko.GAME_H - TOP - 16) / ROW_H)
   for row = 1, rows do
     local i = State.scroll + row
     local name = PRESETS[i]
@@ -123,7 +145,5 @@ function _draw()
     end
     gfx.text(name .. ".lua", 8, y, color)
   end
-  local demo = DEMOS[State.demo]
-  gfx.text("demo: " .. (demo and demo.name or "off"), 8, neko.GAME_H - 24, gfx.COLOR_LIGHT_GRAY)
   gfx.text("UP/DOWN pick  BTN1 play  BTN2 at C4  BTN3 demo", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

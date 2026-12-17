@@ -4041,15 +4041,16 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
-    /// Each of the presets example's demo patterns compiles and plays, its
-    /// tracks all played by factory presets.
+    /// The presets example plays a demo per genre: each compiles headless
+    /// and plays only factory presets.
     #[cfg(desktop)]
     #[test]
-    fn the_presets_examples_demo_patterns_play_factory_presets() {
+    fn the_presets_example_plays_a_demo_for_each_genre() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let mut game = load_example("examples/presets/main.lua");
-        let lua = &game.frame().lua;
-        let demos: Vec<String> = lua
+        let names: Vec<String> = game
+            .frame()
+            .lua
             .load(
                 "local names = {}
                  for i, demo in ipairs(DEMOS) do
@@ -4060,16 +4061,17 @@ mod tests {
                      end
                      assert(factory, demo.name .. ': ' .. track .. ' is no factory preset')
                    end
-                   PlayDemo(i)
-                   assert(Song ~= nil, demo.name .. ' plays')
-                   names[#names + 1] = demo.name
+                   assert(PlayDemo(i), demo.name .. ' compiles and plays')
+                   names[i] = demo.name
                  end
                  return names",
             )
             .eval()
             .unwrap();
-        assert!(demos.contains(&"ambient".to_string()), "{demos:?}");
-        let _ = crate::pattern_registry::stop_all();
+        for genre in ["rock", "ambient"] {
+            assert!(names.contains(&genre.to_string()), "{genre}: {names:?}");
+        }
+        crate::pattern_registry::stop_all();
     }
 
     /// The examples that play synth sounds play instruments: each starts

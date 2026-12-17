@@ -1,0 +1,98 @@
+# 22. Factory presets are copied from one embedded folder, never linked
+
+Date: 2026-12-17
+
+## Status
+
+Accepted. Builds on ADR 0021 (instruments) and ADR 0014 (editor files
+linked by `require`). Replaces the instrument editor's nine category
+presets.
+
+## Context
+
+The instrument editor starts a new instrument from one of nine category
+presets (coin, jump, laser, hit, blip, drum, bass, lead, pad). They are
+one-part values hard-coded in Rust, the sfxr-style ideas of before
+instruments, mapped to the nearest model by the waveform each used to
+play. Most of the 22 models appear in none of them, and nothing shows what
+two parts, the low-pass gate or an LFO can do.
+
+The engine should instead ship a library of about 80 instruments, built
+by sound design rather than mapped from old waveforms. They come in nine
+categories (drums, bass, lead, keys, pad/strings, pluck, orchestral, FX,
+voice), and together they must cover four genres with a full arrangement
+each: symphonic, rock, electro and ambient. To check that by ear, an
+example game plays each genre from the library alone.
+
+That raises three questions: what form a factory preset takes, how a game
+gets one, and how the example game plays the same sounds the editor offers
+without a second copy drifting from the first.
+
+## Decision
+
+**Factory presets are ordinary instrument files in
+`examples/presets/instruments/`, the only copy, which the engine embeds at
+build time. The instrument editor copies one into a project; a game never
+links to one.**
+
+- **Instrument files, not engine values.** A factory preset is written
+  in the same format a project's instrument files use, and read by the
+  same reader. What the library holds is what a game author can write,
+  and a reader change that breaks a preset fails the build's tests.
+- **One copy, owned by the example.** `examples/presets` plays the
+  factory presets as its own instrument files, linked by `require` like
+  any project's (ADR 0014). The engine embeds that folder, so editing a
+  file there changes the engine's library: the example is load-bearing.
+- **Copied, never linked.** New in the instrument editor copies a factory
+  preset into the project's `instruments/` under a numbered name
+  (`bass_acid_1`). From then on the file is the project's: the game
+  links it, the bundle ships it, and a newer engine with a retuned preset
+  leaves the game's sound alone. No `require` path reaches the engine's
+  copy.
+- **Flat names, category first.** `bass_acid.lua`, `orch_timpani.lua`,
+  `fx_coin.lua`. A table in the engine gives the categories' order and
+  labels, and the picker groups by the prefix. Subfolders would make the
+  copy's name a path, which an editor file's name can't hold.
+- **Genre is a check, not a tag.** The four genres decide what the
+  library must contain; no file records a genre. Tags can be added later
+  without changing a file.
+- **Our own sound data only.** DX7 voices in factory presets are written
+  for nekomata, not taken from Yamaha's banks (ADR 0021); no TI words; no
+  product names in file names (`keys_epiano`, not a brand).
+- **Dry, and no new DSP.** Factory presets use what an instrument can do
+  today. With no send effects in V1 (ADR 0021), space comes from detuned
+  second parts and slow modulation, and drive from the waveshaping and VA
+  models. Reverb and delay are a separate follow-up.
+- **Checked by a test and by ear.** One headless test over the folder
+  checks that every factory preset sounds, peaks below full scale, follows
+  the note within ±10 cents from C2 to C6 (unless pinned or a drum), sits
+  within ±3 dB RMS of its category's median, and that every model appears
+  in at least two. A maintainer listens to every preset and the four genre
+  demos before the library is done.
+
+Factory presets are distinct from **model inits**: a model init is the
+starting settings a model gives one part when it's picked in the editor,
+applied by the editor alone and never stored as a file.
+
+## Considered options
+
+- **Keep presets as Rust values.** Today's form. Not in the format authors
+  write, so they can drift from what the reader accepts, and a game can't
+  play them without a copy.
+- **Let games `require` factory presets from the engine.** No copy at all,
+  but a game's sound would change with each engine version that retunes a
+  preset, and a project could no longer be read without the engine that
+  made it.
+- **Engine assets plus a copy in the example.** Keeps the engine's files
+  apart from an example, but two copies of 80 files need a test to stop
+  them drifting, and every edit has to happen twice.
+- **Folders per category.** Reads well in the repo, but the copy's
+  `require` name would become a path.
+
+## Consequences
+
+- `examples/presets` replaces `examples/synth.lua` as the place to hear
+  what the models do.
+- Changing a factory preset is an engine change: it lands in the
+  changelog and passes the folder's test.
+- A project made before a preset was retuned keeps its copy as it was.

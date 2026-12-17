@@ -4267,6 +4267,61 @@ mod tests {
     }
 
     #[test]
+    fn mixing_every_model_neither_allocates_nor_frees() {
+        let e = fresh();
+        // Built before counting: reading words registers them, on the game
+        // thread, as `synth.sfx` does.
+        let spoken = speech(1, &format!("words = {{ '{}' }}", word_hex(120.0, 300))).unwrap();
+        // Each model as two parts, the second a fifth up, 5 ms late and
+        // through a gated low-pass, so the whole part chain runs.
+        let two_parts = |id: u32, model: Model| {
+            let mut p = va(id, 110.0);
+            first(&mut p).model = ModelSettings {
+                model,
+                harmonics: 0.5,
+                timbre: 0.5,
+                morph: 0.5,
+                ..first(&mut p).model
+            };
+            p.parts[1] = Some(Part {
+                transpose: 7.0,
+                delay_ms: 5.0,
+                tone: ToneSettings {
+                    filter: Some(FilterType::LowPass),
+                    resonance: 0.5,
+                    ..gate(0.5, 0.5)
+                },
+                ..p.parts[0].unwrap()
+            });
+            p
+        };
+        let mut buf = vec![0.0f32; 2048 * 2];
+        let mut silent = Vec::new();
+
+        let before = alloc_counter::heap_calls();
+        for (i, &model) in Model::ALL.iter().enumerate() {
+            // More models than voice slots: the later ones steal.
+            e.post(Event::NoteOn(two_parts(i as u32 + 2, model)));
+            unsafe { e.render(&mut buf, 2048) };
+            if buf.iter().all(|s| *s == 0.0) {
+                silent.push(model);
+            }
+        }
+        e.post(Event::NoteOn(spoken));
+        unsafe { e.render(&mut buf, 2048) };
+        let words_sounded = buf.iter().any(|s| *s != 0.0);
+        e.post(Event::StopAll);
+        for _ in 0..8 {
+            unsafe { e.render(&mut buf, 2048) };
+        }
+        let calls = alloc_counter::heap_calls() - before;
+
+        assert_eq!(calls, 0, "the mixer touched the heap");
+        assert!(silent.is_empty(), "these models made no sound: {silent:?}");
+        assert!(words_sounded, "the spoken word made no sound");
+    }
+
+    #[test]
     fn words_that_are_not_lpc_words_are_an_error() {
         let truncated = word_hex(120.0, 100);
         let truncated = &truncated[..truncated.len() - 2];

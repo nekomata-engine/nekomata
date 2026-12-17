@@ -1,0 +1,307 @@
+//! A **song** (ADR 0028): rows by up to 8 **tracks**, each cell a
+//! **chain** or empty; a chain is a list of **phrases**, and a phrase is one
+//! track's steps with its own `steps_per_beat` and a starting instrument.
+//!
+//! [`compile`] turns a [`SongSpec`] (what `song.compile` read from Lua, or
+//! what a song file holds) into a [`Song`], resolving every name and
+//! refusing what can't play, each error naming its place. A compiled phrase
+//! is a one-track [`Pattern`] at the song's tempo and the phrase's step
+//! rate, so a track plays it through the pattern clock and step playback
+//! (ADR 0017, ADR 0023): see `song_player`.
+
+use crate::audio_engine::{Bus, InstrumentOpts};
+use crate::pattern::{ParseError, Pattern, Step, Track};
+use std::collections::BTreeMap;
+
+/// The most tracks a song has: the cells of one row.
+pub const MAX_TRACKS: usize = 8;
+
+/// A phrase as written: its steps, step rate and starting instrument's
+/// name.
+#[derive(Debug, Clone)]
+pub struct PhraseSpec {
+    pub steps: Vec<Step>,
+    pub steps_per_beat: f32,
+    /// The instrument the phrase starts on; `None` when it names none.
+    pub instrument: Option<String>,
+}
+
+/// A song as written, its parts linked by name.
+#[derive(Debug, Clone)]
+pub struct SongSpec {
+    pub bpm: f32,
+    pub looping: bool,
+    pub instruments: BTreeMap<String, InstrumentOpts>,
+    pub phrases: BTreeMap<String, PhraseSpec>,
+    /// Each chain's entries: the names of the phrases it plays, in order.
+    pub chains: BTreeMap<String, Vec<String>>,
+    /// Each row's cells, left to right: a chain's name or empty.
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+/// A compiled phrase: a one-track pattern at the song's tempo and the
+/// phrase's own step rate, playing its starting instrument.
+#[derive(Debug, Clone)]
+pub struct Phrase {
+    pub pattern: Pattern,
+}
+
+/// A compiled chain: the phrases it plays, as indexes into
+/// [`Song::phrases`].
+#[derive(Debug, Clone)]
+pub struct Chain {
+    pub entries: Vec<usize>,
+}
+
+/// A compiled song. Every name is resolved: a row's cells index
+/// [`Song::chains`], a chain's entries [`Song::phrases`].
+#[derive(Debug, Clone)]
+pub struct Song {
+    pub phrases: Vec<Phrase>,
+    pub chains: Vec<Chain>,
+    pub rows: Vec<[Option<usize>; MAX_TRACKS]>,
+}
+
+impl Song {
+    /// The phrase `track` plays at `row`, chain entry `entry`: `None` for
+    /// an empty cell, or a row or entry the song doesn't have.
+    pub fn phrase_at(&self, track: usize, row: usize, entry: usize) -> Option<&Phrase> {
+        let chain = (*self.rows.get(row)?.get(track)?)?;
+        let phrase = *self.chains[chain].entries.get(entry)?;
+        Some(&self.phrases[phrase])
+    }
+}
+
+/// A tempo or step rate a clock can run at: NaN and infinity aren't.
+fn positive(x: f32) -> bool {
+    x.is_finite() && x > 0.0
+}
+
+fn error(message: String) -> ParseError {
+    ParseError { message }
+}
+
+/// Compiles `spec`, checking everything: each error names what is wrong and
+/// where (rows, tracks and entries counted from 1, as written in Lua).
+pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
+    if !positive(spec.bpm) {
+        return Err(error("bpm must be positive".into()));
+    }
+    let phrase_index: BTreeMap<&str, usize> = spec
+        .phrases
+        .keys()
+        .enumerate()
+        .map(|(i, name)| (name.as_str(), i))
+        .collect();
+    let mut phrases = Vec::with_capacity(spec.phrases.len());
+    for (name, phrase) in &spec.phrases {
+        if !positive(phrase.steps_per_beat) {
+            return Err(error(format!(
+                "phrase '{name}': steps_per_beat must be positive"
+            )));
+        }
+        if phrase.steps.is_empty() {
+            return Err(error(format!("phrase '{name}' has no steps")));
+        }
+        let Some(instrument) = &phrase.instrument else {
+            return Err(error(format!("phrase '{name}' names no instrument")));
+        };
+        let Some(patch) = spec.instruments.get(instrument) else {
+            return Err(error(format!(
+                "phrase '{name}': unknown instrument '{instrument}'"
+            )));
+        };
+        phrases.push(Phrase {
+            pattern: Pattern {
+                tracks: vec![Track {
+                    name: name.clone(),
+                    steps: phrase.steps.clone(),
+                    patch: *patch,
+                }],
+                bpm: spec.bpm,
+                steps_per_beat: phrase.steps_per_beat,
+                looping: spec.looping,
+                bus: Bus::Music,
+            },
+        });
+    }
+    let chain_index: BTreeMap<&str, usize> = spec
+        .chains
+        .keys()
+        .enumerate()
+        .map(|(i, name)| (name.as_str(), i))
+        .collect();
+    let mut chains = Vec::with_capacity(spec.chains.len());
+    for (name, entries) in &spec.chains {
+        if entries.is_empty() {
+            return Err(error(format!("chain '{name}' has no entries")));
+        }
+        let entries = entries
+            .iter()
+            .enumerate()
+            .map(|(i, phrase)| {
+                phrase_index.get(phrase.as_str()).copied().ok_or_else(|| {
+                    error(format!(
+                        "chain '{name}': entry {}: unknown phrase '{phrase}'",
+                        i + 1
+                    ))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        chains.push(Chain { entries });
+    }
+    if spec.rows.is_empty() {
+        return Err(error("a song needs at least one row".into()));
+    }
+    let mut rows = Vec::with_capacity(spec.rows.len());
+    for (r, cells) in spec.rows.iter().enumerate() {
+        if cells.len() > MAX_TRACKS {
+            return Err(error(format!(
+                "row {} has {} tracks; a song has at most {MAX_TRACKS}",
+                r + 1,
+                cells.len()
+            )));
+        }
+        let mut row = [None; MAX_TRACKS];
+        for (t, cell) in cells.iter().enumerate() {
+            if let Some(chain) = cell {
+                row[t] = Some(chain_index.get(chain.as_str()).copied().ok_or_else(|| {
+                    error(format!(
+                        "row {}, track {}: unknown chain '{chain}'",
+                        r + 1,
+                        t + 1
+                    ))
+                })?);
+            }
+        }
+        rows.push(row);
+    }
+    Ok(Song {
+        phrases,
+        chains,
+        rows,
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::audio_engine::PartOpts;
+    use crate::pattern::parse_step_string;
+
+    pub(crate) fn blip() -> InstrumentOpts {
+        InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(0),
+                attack_ms: Some(1.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.0),
+                release_ms: Some(5.0),
+                ..Default::default()
+            }
+            .into()
+        }
+    }
+
+    /// A one-row song: track `t` plays chain `c<t>`, whose one phrase
+    /// `p<t>` plays `steps` at `steps_per_beat`, on instrument `blip`.
+    pub(crate) fn one_row(bpm: f32, looping: bool, tracks: &[(&str, f32)]) -> SongSpec {
+        let mut spec = SongSpec {
+            bpm,
+            looping,
+            instruments: BTreeMap::from([("blip".to_string(), blip())]),
+            phrases: BTreeMap::new(),
+            chains: BTreeMap::new(),
+            rows: vec![vec![]],
+        };
+        for (t, (steps, steps_per_beat)) in tracks.iter().enumerate() {
+            spec.phrases.insert(
+                format!("p{t}"),
+                PhraseSpec {
+                    steps: parse_step_string(steps).unwrap(),
+                    steps_per_beat: *steps_per_beat,
+                    instrument: Some("blip".into()),
+                },
+            );
+            spec.chains.insert(format!("c{t}"), vec![format!("p{t}")]);
+            spec.rows[0].push(Some(format!("c{t}")));
+        }
+        spec
+    }
+
+    fn error_of(spec: SongSpec) -> String {
+        match compile(spec) {
+            Ok(_) => panic!("expected the song to be refused"),
+            Err(e) => e.message,
+        }
+    }
+
+    #[test]
+    fn a_one_row_song_places_each_tracks_phrase_at_its_own_step_rate() {
+        let song = compile(one_row(90.0, true, &[("C4, D4", 2.0), ("E4", 3.0)])).unwrap();
+        let bass = song.phrase_at(0, 0, 0).unwrap();
+        assert_eq!(bass.pattern.steps_per_beat, 2.0);
+        assert_eq!(bass.pattern.bpm, 90.0);
+        assert_eq!(bass.pattern.tracks[0].steps.len(), 2);
+        assert_eq!(song.phrase_at(1, 0, 0).unwrap().pattern.steps_per_beat, 3.0);
+        assert!(song.phrase_at(2, 0, 0).is_none(), "an empty cell");
+    }
+
+    #[test]
+    fn an_unknown_phrase_names_its_chain_and_entry() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.chains
+            .insert("c0".into(), vec!["p0".into(), "verse".into()]);
+        assert_eq!(
+            error_of(spec),
+            "chain 'c0': entry 2: unknown phrase 'verse'"
+        );
+    }
+
+    #[test]
+    fn an_unknown_chain_names_its_row_and_track() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.rows[0].push(Some("drums".into()));
+        assert_eq!(error_of(spec), "row 1, track 2: unknown chain 'drums'");
+    }
+
+    #[test]
+    fn an_unknown_instrument_names_its_phrase() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.phrases.get_mut("p0").unwrap().instrument = Some("leed".into());
+        assert_eq!(error_of(spec), "phrase 'p0': unknown instrument 'leed'");
+    }
+
+    #[test]
+    fn a_phrase_without_an_instrument_is_refused() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.phrases.get_mut("p0").unwrap().instrument = None;
+        assert_eq!(error_of(spec), "phrase 'p0' names no instrument");
+    }
+
+    #[test]
+    fn a_row_of_more_than_eight_tracks_is_refused() {
+        let spec = one_row(120.0, true, &[("C4", 4.0); 9]);
+        assert_eq!(error_of(spec), "row 1 has 9 tracks; a song has at most 8");
+    }
+
+    #[test]
+    fn a_bad_tempo_or_step_rate_or_empty_part_is_refused() {
+        assert_eq!(
+            error_of(one_row(0.0, true, &[("C4", 4.0)])),
+            "bpm must be positive"
+        );
+        assert_eq!(
+            error_of(one_row(120.0, true, &[("C4", 0.0)])),
+            "phrase 'p0': steps_per_beat must be positive"
+        );
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.chains.insert("c0".into(), vec![]);
+        assert_eq!(error_of(spec), "chain 'c0' has no entries");
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.rows.clear();
+        assert_eq!(error_of(spec), "a song needs at least one row");
+    }
+}

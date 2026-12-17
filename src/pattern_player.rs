@@ -186,13 +186,6 @@ fn fresh_seed(id: u64) -> u32 {
 /// the next step, not this one.
 #[derive(Debug, Default, Clone, Copy)]
 struct TrackStep {
-    #[cfg_attr(
-        not(any(desktop, test)),
-        expect(
-            dead_code,
-            reason = "only the desktop pattern editor shows each track's row"
-        )
-    )]
     row: Option<usize>,
     step: Option<Step>,
 }
@@ -278,13 +271,6 @@ impl PatternPlayer {
 
     /// The row `track` plays, its own after a `HOP`: `None` once a one-shot
     /// track has run out, and for a track the pattern doesn't have.
-    #[cfg_attr(
-        not(any(desktop, test)),
-        expect(
-            dead_code,
-            reason = "only the desktop pattern editor shows each track's row"
-        )
-    )]
     pub fn track_row(&self, track: usize) -> Option<usize> {
         self.tracks.get(track)?.now.row
     }

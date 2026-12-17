@@ -531,6 +531,7 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
 
     let pattern = lua.create_table()?;
     lua.globals().set("pattern", pattern)?;
+    lua.globals().set("song", lua.create_table()?)?;
 
     // `gfx` / `input` are top-level globals (see above). The `nekomata` table is
     // reserved for engine-level info: runtime constants, current frame stats,

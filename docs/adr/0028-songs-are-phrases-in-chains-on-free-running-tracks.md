@@ -6,7 +6,7 @@ Date: 2026-12-17
 
 Accepted. Amends ADR 0013 (pikutracker's model), ADR 0014 (pattern
 files) and ADR 0026 (what `TPO` sets). Decided in the design Q&A on
-#303; not built yet.
+#303; being built: `song.*` plays a song's first row (#319).
 
 ## Context
 

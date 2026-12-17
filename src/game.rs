@@ -12,8 +12,8 @@
 use crate::api::engine::{
     InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
     register_input_api, register_music_api, register_nekomata_measure_text, register_pattern_api,
-    register_quit_api, register_save_api, register_sfx_api, register_sprite_batch_api,
-    register_synth_api,
+    register_quit_api, register_save_api, register_sfx_api, register_song_api,
+    register_sprite_batch_api, register_synth_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
 use crate::assets::{
@@ -289,10 +289,10 @@ impl Game {
 
 /// **Reset** and pause-menu **menu items**.
 impl Game {
-    /// **Reset**: stops every sounding **voice** and playing **pattern**
-    /// (no voice id survives to stop them later), silences the **sends'**
-    /// tails, clears **menu items**,
-    /// running **effects** and **debug overlay** rows, then builds a fresh
+    /// **Reset**: stops every sounding **voice**, playing **pattern** and
+    /// playing **song** (no voice id survives to stop them later), silences
+    /// the **sends'** tails, clears **menu items**, running **effects** and
+    /// **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
     /// or upvalue from the previous run survives, and runs `_init` again.
     /// Everything behind the link (input, save id, audio, shader) carries
@@ -306,6 +306,7 @@ impl Game {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
         crate::audio_engine::engine().post(crate::audio_engine::Event::ClearSends);
         crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
         crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
@@ -452,10 +453,11 @@ impl Game {
     /// Every `.lua` file changed since the last *successful* reload is
     /// compiled first, and a compile error skips the reload, so a
     /// half-typed save is never half-applied. A successful reload clears
-    /// the last error and stops every playing **pattern** (sounding
-    /// **voices** keep playing: the game still holds their ids); a skipped
-    /// or failed one becomes the last error. Either way the change counts
-    /// as checked, so a broken save isn't retried until the next one.
+    /// the last error and stops every playing **pattern** and **song**
+    /// (sounding **voices** keep playing: the game still holds their ids);
+    /// a skipped or failed one becomes the last error. Either way the
+    /// change counts as checked, so a broken save isn't retried until the
+    /// next one.
     pub(crate) fn poll_reload(&mut self) -> ScriptReload {
         let Some(clock) = &mut self.reload else {
             return ScriptReload::Nothing;
@@ -488,6 +490,7 @@ impl Game {
                 clock.lua_reloaded = lua_now;
                 self.last_error = None;
                 crate::pattern_registry::stop_all();
+                crate::song_registry::stop_all();
             }
             failed => {
                 let msg = failed.to_string();
@@ -640,6 +643,7 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     register_music_api(lua, &link.music).map_err(ctx("music.* API"))?;
     register_synth_api(lua).map_err(ctx("synth.* API"))?;
     register_pattern_api(lua).map_err(ctx("pattern API"))?;
+    register_song_api(lua).map_err(ctx("song API"))?;
     register_shader_api(lua, &link.shader).map_err(ctx("gfx.shader_* API"))?;
     register_effect_api(lua, &link.effects).map_err(ctx("effect.* API"))?;
     crate::menu_items::register_api(lua, &link.menu_items).map_err(ctx("neko.menu_item"))?;
@@ -1175,6 +1179,147 @@ mod tests {
     }
 
     /// **Reset** and pause-menu **menu items**, driven through the Game.
+    /// The `song` namespace as a game sees it (ADR 0028).
+    mod songs {
+        use super::*;
+        use crate::audio_engine::{Event, engine, lock_engine_for_test};
+
+        /// A song's data, with `edit` run on it first (Lua statements on
+        /// `D`), compiled: the handle or the error.
+        fn compile(game: &mut Game, edit: &str) -> Result<u64, String> {
+            let src = format!(
+                r#"
+                D = {{
+                  bpm = 60,
+                  instruments = {{ lead = {{ shape = synth.ADSR }} }},
+                  phrases = {{
+                    ["01"] = {{ steps = {{ "C4", "E4" }}, steps_per_beat = 2, instrument = "lead" }},
+                    ["02"] = {{ steps = "G4, -, -", steps_per_beat = 1, instrument = "lead" }},
+                  }},
+                  chains = {{ ["01"] = {{ "01" }}, ["02"] = {{ {{ phrase = "02" }} }} }},
+                  rows = {{ {{ "01", false, "02" }} }},
+                }}
+                {edit}
+                return song.compile(D)
+                "#
+            );
+            game.frame()
+                .lua
+                .load(src)
+                .eval::<u64>()
+                .map_err(|e| e.to_string())
+        }
+
+        fn game() -> Game {
+            build(&project(&[("main.lua", "function _init() end")]))
+        }
+
+        fn error_of(edit: &str) -> String {
+            let _guard = lock_engine_for_test();
+            let err = compile(&mut game(), edit).expect_err(edit);
+            crate::song_registry::stop_all();
+            err
+        }
+
+        #[test]
+        fn each_compile_error_names_what_is_wrong_and_where() {
+            for (edit, want) in [
+                (
+                    r#"D.phrases["01"].steps[2] = "H4""#,
+                    "song.compile: phrase '01': step 2: Invalid note: 'H4'",
+                ),
+                (
+                    r#"D.phrases["01"].steps[2] = { note = "C4", cmd = "ZZZ01" }"#,
+                    "song.compile: phrase '01': step 2: ",
+                ),
+                (
+                    r#"D.phrases["02"].instrument = "bass""#,
+                    "song.compile: phrase '02': unknown instrument 'bass'",
+                ),
+                (
+                    r#"D.chains["01"][2] = "03""#,
+                    "song.compile: chain '01': entry 2: unknown phrase '03'",
+                ),
+                (
+                    r#"D.rows[2] = { "01", "04" }"#,
+                    "song.compile: row 2, track 2: unknown chain '04'",
+                ),
+                (
+                    r#"D.rows[1][9] = "01""#,
+                    "song.compile: row 1 has 9 tracks; a song has at most 8",
+                ),
+                (
+                    r#"D.rows[1][2] = 5"#,
+                    "song.compile: row 1, track 2: a cell is a chain's name or empty, got a number",
+                ),
+            ] {
+                let err = error_of(edit);
+                assert!(err.contains(want), "{edit}: {err}");
+            }
+        }
+
+        #[test]
+        fn position_reports_each_tracks_row_entry_and_step() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            let tune = compile(&mut game, "").unwrap();
+            let position = |game: &mut Game, track: u32| -> Vec<u64> {
+                game.frame()
+                    .lua
+                    .load(format!("return {{ song.position({tune}, {track}) }}"))
+                    .eval()
+                    .unwrap()
+            };
+            game.frame()
+                .lua
+                .load(format!("song.play({tune})"))
+                .exec()
+                .unwrap();
+            // A beat and a half: track 0 steps twice a beat, track 2 once.
+            let _ = engine().render_for_test(48_000 + 24_000 + 100);
+            assert_eq!(
+                position(&mut game, 0),
+                [0, 0, 1],
+                "the fourth step of two: wrapped"
+            );
+            assert_eq!(position(&mut game, 1), Vec::<u64>::new(), "an empty cell");
+            assert_eq!(position(&mut game, 2), [0, 0, 1]);
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+        }
+
+        #[test]
+        fn a_reset_stops_every_song() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            let tune = compile(&mut game, "").unwrap();
+            game.frame()
+                .lua
+                .load(format!("song.play({tune})"))
+                .exec()
+                .unwrap();
+            let _ = engine().render_for_test(512);
+            let sounding = || {
+                engine()
+                    .held_voices()
+                    .iter()
+                    .any(|(owner, _)| *owner == tune)
+            };
+            assert!(sounding(), "the song plays");
+
+            assert!(game.reset());
+
+            let _ = engine().render_for_test(512);
+            assert!(!sounding(), "the song survives a reset");
+            assert_eq!(crate::song_registry::position(tune, 0), None);
+            engine().post(Event::StopAll);
+        }
+    }
+
     mod reset_and_menu_items {
         use super::*;
         use crate::audio_engine::{Event, engine, lock_engine_for_test};
@@ -1537,7 +1682,7 @@ mod tests {
                   sfx.play("jump")
                   Apis = {}
                   for _, t in ipairs({
-                    "gfx", "input", "sfx", "music", "synth", "pattern", "effect",
+                    "gfx", "input", "sfx", "music", "synth", "pattern", "song", "effect",
                     "neko", "util", "anim",
                   }) do
                     if type(_G[t]) == "table" then table.insert(Apis, t) end
@@ -1549,7 +1694,7 @@ mod tests {
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
             let apis: Vec<String> = game.frame().lua.load("return Apis").eval().unwrap();
-            assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
+            assert_eq!(apis.len(), 11, "missing after reset: {apis:?}");
         }
 
         const MENU: &str = r#"

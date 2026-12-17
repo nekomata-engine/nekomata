@@ -363,8 +363,8 @@ pub fn set_paused(handle: PatternHandle, paused: bool) {
     PATTERN_REGISTRY.lock().unwrap().set_paused(handle, paused)
 }
 
-/// Stops or restarts every pattern's clock (the pause menu, the app in the
-/// background). Lock-free, so any thread may call it.
+/// Stops or restarts every pattern's and every song's clock (the pause
+/// menu, the app in the background). Lock-free, so any thread may call it.
 pub fn set_paused_all(paused: bool) {
     engine().set_patterns_paused(paused);
 }

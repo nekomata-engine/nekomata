@@ -90,6 +90,8 @@ pub(crate) mod bench;
 #[cfg(test)]
 mod reference_tests;
 
+#[cfg(desktop)]
+pub(crate) use chord_bank::{CHORD_NAMES, chord_at, chord_centre};
 pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;

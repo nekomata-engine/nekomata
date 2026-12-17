@@ -294,6 +294,16 @@ details, no specs.
   plain defaults. Every model has one.
   _Avoid_: init patch, default (what a file that leaves a field out
   plays).
+- **Harmonics choice** — what harmonics picks on a **model** that uses
+  it to choose rather than to shape the sound: one of Plaits' 11 chords
+  on the chord models (`synth.CHORDS`, `synth.STRING_MACHINE`,
+  `synth.CHIPTUNE`), one of a speech **part**'s **word files** when it
+  lists words. The **instrument editor** turns harmonics one choice at a
+  time, with no fine steps, shows the choice's name (`m7`, `hello`)
+  instead of the number, and stores the middle of the choice's share of
+  harmonics, so the file keeps a plain 0 to 1 harmonics a **modulator**
+  can still sweep.
+  _Avoid_: chord index, harmonics step.
 - **Factory preset** (ADR 0022) — an **instrument file** shipped with the
   engine, in a category (drums, bass, lead, keys, pad/strings, pluck,
   orchestral, FX, voice), that the **instrument editor** copies into a

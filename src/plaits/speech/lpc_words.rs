@@ -50,10 +50,21 @@ impl WordBank {
     /// The first and last frame of the word `address` (`0.0..=1.0`) picks,
     /// the words sharing the range equally. Plaits' `GetWordBoundaries`.
     pub(super) fn word_boundaries(&self, address: f32) -> (usize, usize) {
-        let num_words = self.words.len();
-        let word = ((address * num_words as f32) as usize).min(num_words - 1);
+        let word = word_at(address, self.words.len());
         (self.boundaries[word], self.boundaries[word + 1] - 1)
     }
+}
+
+/// The word of `num_words` (at least one) that `address` (`0.0..=1.0`,
+/// a speech part's harmonics) picks, the words sharing the range equally.
+pub(crate) fn word_at(address: f32, num_words: usize) -> usize {
+    ((address * num_words as f32) as usize).min(num_words - 1)
+}
+
+/// The address in the middle of word `index`'s share of the range.
+#[cfg(desktop)]
+pub(crate) fn word_centre(index: usize, num_words: usize) -> f32 {
+    (index as f32 + 0.5) / num_words as f32
 }
 
 /// Which word bank a note-on plays. Small and `Copy`, so it crosses the

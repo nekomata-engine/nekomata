@@ -156,7 +156,13 @@ pub(super) fn draw(
     let title = Vector2::new(SCREEN.x + 20.0, SCREEN.y + 8.0);
     match shown {
         Some(field) => {
-            let s = format!("{} {}", field.key(), field.format(patch.get_at(at, field)));
+            // A chord or a word reads as its name alone.
+            let choice = (field == Field::Harmonics)
+                .then(|| part.harmonics_choice())
+                .flatten();
+            let s = choice.unwrap_or_else(|| {
+                format!("{} {}", field.key(), field.format(patch.get_at(at, field)))
+            });
             d.draw_text_ex(font, &s, title, SMALL, 0.0, field.color());
         }
         None => {

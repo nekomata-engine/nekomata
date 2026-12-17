@@ -2186,8 +2186,16 @@ Each command:
   plays as if it weren't there.*
 - **`PIT xx`** — transpose. *Not played yet: it compiles and saves, and the
   step plays as if it weren't there.*
-- **`PSL xx`** — glide. *Not played yet: it compiles and saves, and the step
-  plays as if it weren't there.*
+- **`PSL xx`** — glides into the note over xx ticks, from the pitch the
+  track last played: across rests and ties, and on a loop wrap from the end
+  of the previous pass. A playback's first note has nothing to glide from and
+  plays plain, as does a note after the editor seeks. While the track's voice
+  still sounds (a held or sustaining note, or a tie), the same voice moves to
+  the new pitch with no new attack: the legato line of a 303. Once that
+  voice has ended (a pluck that has died away, or a rest or `OFF` before the
+  note), a new voice starts at the old pitch and glides, so short plucks
+  glide too. The glide can run past its step: `PSL0C` takes two steps. The
+  note's own `volume` still applies.
 - **`PBN xx`** — bend. *Not played yet: it compiles and saves, and the step
   plays as if it weren't there.*
 - **`PVB xy`** — vibrato. *Not played yet: it compiles and saves, and the

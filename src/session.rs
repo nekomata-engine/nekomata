@@ -1,5 +1,10 @@
-//! The interactive game session: runs the raylib event loop, drives the
-//! Lua VM, handles live reload (if `dev` is true), and renders.
+//! The interactive game session: runs the raylib event loop, calls the
+//! **Game**'s `_update` / `_draw` each frame, and renders. The Game
+//! ([`crate::game`]) owns the Lua state, script **live reload**, **reset**
+//! and **menu items**; the session asks it to poll for a reload or reset,
+//! and reloads the assets that need the GPU or audio device (sprites,
+//! images, palette, sounds, music, shader) when the Game says live reload
+//! is on.
 //!
 //! State lives on a `Session` struct so we can drive frames identically on
 //! native (a `while session.frame() {}` loop) and on emscripten (handing

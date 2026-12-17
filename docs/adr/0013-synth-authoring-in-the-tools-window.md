@@ -4,7 +4,8 @@ Date: 2026-12-13
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0028: songs take the M8's Song → Chain →
+Phrase structure for nekomata's own reasons, without PICO-8's model.
 
 ## Context
 

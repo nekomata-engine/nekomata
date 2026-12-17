@@ -4,7 +4,8 @@ Date: 2026-12-17
 
 ## Status
 
-Accepted. Amends ADR 0017.
+Accepted. Amends ADR 0017. Amended by ADR 0028: `TPO` sets the song's
+tempo, and patterns give way to phrases in songs.
 
 ## Context
 

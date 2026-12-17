@@ -407,16 +407,16 @@ details, no specs.
   names a **chain** or is empty. Each track moves down its own column at
   its own pace, so tracks need not be on the same row; a track loops back
   to its first row at an empty one, or falls silent there in a one-shot
-  song. Holds the tempo every track plays at. (#303; not built yet.)
+  song. Holds the tempo every track plays at. (ADR 0028; not built yet.)
   _Avoid_: arrangement, tune, sequence.
 - **Chain** — an ordered list of **phrases**, each entry with an optional
   transpose: the unit a **song** cell plays, so a run of phrases can be
-  reused and transposed as one. (#303; not built yet.)
+  reused and transposed as one. (ADR 0028; not built yet.)
   _Avoid_: phrase list, pattern list.
 - **Phrase** — one track's worth of **steps** of any length, with its own
   step rate (steps per beat of the **song**'s tempo) and a starting
   **instrument** that any step can change. The unit of note writing.
-  (#303; not built yet.)
+  (ADR 0028; not built yet.)
   _Avoid_: pattern (the multi-track unit it replaces), clip, sequence.
 - **Step** — one slot in a track's sequence: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,

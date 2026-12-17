@@ -8,6 +8,8 @@ Accepted. Amended by ADR 0021: patch files became **instrument files**
 under `instruments/`, and a pattern file links them as
 `require("instruments.<name>")` under the key `instruments`. The
 decision is otherwise unchanged; see Consequences.
+Amended by ADR 0028: phrases live inside song files, which link their
+instruments the same way; pattern files go away.
 
 ## Context
 

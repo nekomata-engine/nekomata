@@ -4041,6 +4041,30 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// The presets example plays a demo per genre: each compiles headless
+    /// and plays only factory presets.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_plays_a_demo_for_each_genre() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let names: Vec<String> = game
+            .frame()
+            .lua
+            .load(
+                "local names = {}
+                 for i, demo in ipairs(DEMOS) do
+                   assert(PlayDemo(i), demo.name .. ' compiles and plays')
+                   names[i] = demo.name
+                 end
+                 return names",
+            )
+            .eval()
+            .unwrap();
+        assert!(names.contains(&"rock".to_string()), "{names:?}");
+        crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) and the

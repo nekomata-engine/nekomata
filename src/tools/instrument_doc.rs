@@ -1458,9 +1458,7 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDo
     let Data::Table(entries) = data else {
         return Err("it doesn't return a table".into());
     };
-    let parts = entries
-        .iter()
-        .any(|(k, _)| matches!(k, Data::Str(k) if k == "parts"));
+    let parts = entries.iter().any(|(k, _)| k.is_key("parts"));
     let mut cx = LoadCx {
         project,
         part: 0,
@@ -1749,12 +1747,8 @@ fn kind(data: &Data) -> &'static str {
 }
 
 fn number(key: &str, value: &Data) -> Result<f32, String> {
-    let v = match value {
-        Data::Int(i) => *i as f64,
-        Data::Num(n) => *n,
-        other => {
-            return Err(format!("`{key}` is a {}, not a number", kind(other)));
-        }
+    let Some(v) = value.float() else {
+        return Err(format!("`{key}` is a {}, not a number", kind(value)));
     };
     // A hold may be endless (`synth.FOREVER`).
     let forever = key == "hold" && v == f64::INFINITY;

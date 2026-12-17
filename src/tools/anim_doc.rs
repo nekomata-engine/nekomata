@@ -4,7 +4,7 @@
 //! one back into file text.
 
 use super::restricted_loader::{self, Data};
-use crate::anim::{Animation, AnimationFrame, Mode, Number};
+use crate::anim::{Animation, AnimationFrame, Mode};
 
 /// An animation file's named animations, in file order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -141,13 +141,13 @@ fn frame(at: &str, value: Data) -> Result<AnimationFrame, String> {
         match k.as_str() {
             "spr" => {
                 spr = Some(
-                    AnimationFrame::spr_from(number(&value))
+                    AnimationFrame::spr_from(value.number())
                         .map_err(|rule| format!("`{at}.spr` {rule}"))?,
                 );
             }
             "ms" => {
                 ms = Some(
-                    AnimationFrame::ms_from(number(&value))
+                    AnimationFrame::ms_from(value.number())
                         .map_err(|rule| format!("`{at}.ms` {rule}"))?,
                 );
             }
@@ -165,15 +165,6 @@ fn frame(at: &str, value: Data) -> Result<AnimationFrame, String> {
         ms: ms.ok_or_else(|| format!("`{at}` has no ms"))?,
         event,
     })
-}
-
-/// `value` if it is a number.
-fn number(value: &Data) -> Option<Number> {
-    match *value {
-        Data::Int(i) => Some(Number::Integer(i)),
-        Data::Num(n) => Some(Number::Float(n)),
-        _ => None,
-    }
 }
 
 fn kind(data: &Data) -> &'static str {

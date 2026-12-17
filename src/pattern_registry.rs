@@ -399,7 +399,7 @@ pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::audio_engine::ENGINE_TEST_LOCK as TEST_GUARD;
+    use crate::audio_engine::lock_engine_for_test;
     use crate::audio_engine::{Bus, PatchOpts};
     use crate::pattern::{compile_pattern, midi_to_freq};
 
@@ -467,7 +467,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_compiled_pattern_is_silent_until_it_plays() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4", true);
         assert!(held_after(h.id(), STEP / 2).is_empty());
@@ -478,7 +478,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_playing_pattern_keeps_time_with_no_polling() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4, G4", true);
         assert!(play(h));
@@ -493,7 +493,7 @@ pub(crate) mod tests {
 
     #[test]
     fn note_onsets_fall_on_exact_step_boundaries_whatever_the_frame_lengths() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         // 110 bpm, 4 steps a beat: a fractional number of samples a step
         // (6545.45 at 48 kHz). A rest between notes lets each fade to
@@ -548,7 +548,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pausing_all_patterns_stops_their_clocks() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -564,7 +564,7 @@ pub(crate) mod tests {
 
     #[test]
     fn pausing_one_pattern_leaves_the_others_playing() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let a = compile("A4, C4, E4", true);
         let b = compile("A4, C4, E4", true);
@@ -581,7 +581,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_releases_one_pattern_and_forgets_its_handle() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let a = compile("A4, C4", true);
         let b = compile("E4, G4", true);
@@ -598,7 +598,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_one_shot_ends_and_its_handle_goes() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4", false);
         assert!(play(h));
@@ -615,7 +615,7 @@ pub(crate) mod tests {
 
     #[test]
     fn at_most_eight_patterns_play_and_a_ninth_fails() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let playing: Vec<_> = (0..MAX_PATTERNS).map(|_| compile("A4, C4", true)).collect();
         assert!(playing.iter().all(|&h| play(h)));
@@ -633,7 +633,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pattern_sought_to_a_step_plays_from_that_step() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4, G4", true);
         seek(h, 2);
@@ -650,7 +650,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_swapped_track_patch_sounds_from_the_next_note_without_stopping() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -670,7 +670,7 @@ pub(crate) mod tests {
 
     #[test]
     fn new_steps_reach_a_playing_pattern_at_its_next_step() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
@@ -684,7 +684,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stop_all_before_recompile_leaves_only_the_new_pattern() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let old = compile("A4, C4, E4", true);
         assert!(play(old));
@@ -702,7 +702,7 @@ pub(crate) mod tests {
 
     #[test]
     fn unknown_handles_get_sane_defaults() {
-        let _guard = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         reset();
         let unknown = PatternHandle::new(u64::MAX >> 30);
         assert_eq!(current_step(unknown), 0);

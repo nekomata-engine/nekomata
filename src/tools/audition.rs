@@ -41,12 +41,12 @@ pub(super) fn note_off(id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{ENGINE_TEST_LOCK, Event, engine};
+    use crate::audio_engine::{Event, engine, lock_engine_for_test};
     use crate::tools::patch_doc;
 
     #[test]
     fn auditioning_a_patch_produces_a_sounding_voice() {
-        let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_engine_for_test();
         engine().post(Event::StopOwner {
             owner: AUDITION_OWNER,
         });

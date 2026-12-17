@@ -1063,7 +1063,7 @@ mod tests {
     /// **Reset** and pause-menu **menu items**, driven through the Game.
     mod reset_and_menu_items {
         use super::*;
-        use crate::audio_engine::{ENGINE_TEST_LOCK, Event, engine};
+        use crate::audio_engine::{Event, engine, lock_engine_for_test};
         use crate::pattern::PatternHandle;
 
         /// Starts a held synth voice and a looping pattern, the way a game
@@ -1080,7 +1080,7 @@ mod tests {
 
         #[test]
         fn a_reset_stops_every_voice_and_pattern() {
-            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             engine().post(Event::StopAll);
             let _ = crate::pattern_registry::stop_all();
             let _ = engine().active_owners();
@@ -1111,10 +1111,7 @@ mod tests {
         #[cfg(desktop)]
         #[test]
         fn a_reset_that_fails_to_build_keeps_the_old_game_running() {
-            // A reset stops the global synth and pattern registry.
-            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _audio = crate::audio_engine::lock_engine_for_test();
             let dir = tempfile::TempDir::new().unwrap();
             let main = dir.path().join("main.lua");
             std::fs::write(
@@ -1146,10 +1143,7 @@ mod tests {
 
         #[test]
         fn a_reset_reruns_init_in_a_fresh_lua_state() {
-            // A reset stops the global synth and pattern registry.
-            let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _audio = crate::audio_engine::lock_engine_for_test();
             let vfs = project(&[("main.lua", "function _init() Inits = (Inits or 0) + 1 end")]);
             let mut game = build(&vfs);
             game.lua().load("Leftover = true").exec().unwrap();
@@ -1213,8 +1207,7 @@ mod tests {
         /// the warnings the reset logged.
         #[cfg(desktop)]
         fn reset_warnings(before: &str, after: &str) -> Vec<String> {
-            // A reset stops the global synth and pattern registry.
-            let _audio = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _audio = lock_engine_for_test();
             let dir = tempfile::TempDir::new().unwrap();
             let mut game = build(&config_project(&dir, before));
             write_config(&dir, after);

@@ -3115,9 +3115,7 @@ mod tests {
 
     #[test]
     fn an_outside_change_keeps_the_cursor_and_preview_but_another_pattern_resets_them() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let dir = song_project("reread-keeps");
         std::fs::write(dir.0.join("patterns/other.lua"), PATTERN).unwrap();
         let mut state = State::new(Some(&dir.0), true);
@@ -3606,9 +3604,7 @@ mod tests {
 
     #[test]
     fn a_saved_patch_reloads_into_the_playing_pattern() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let dir = song_project("reload");
         let mut state = State::new(Some(&dir.0), true);
         assert_eq!(state.play(0), None);
@@ -3627,9 +3623,7 @@ mod tests {
 
     #[test]
     fn a_patch_that_stops_loading_is_an_error_until_it_is_fixed() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let dir = song_project("broken");
         let mut state = State::new(Some(&dir.0), true);
         assert_eq!(state.play(0), None);
@@ -3817,9 +3811,7 @@ mod tests {
 
     #[test]
     fn muted_tracks_are_silent_in_the_preview() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let dir = song_project("mute-preview");
         let mut state = State::new(Some(&dir.0), true);
         let lead_steps = |state: &State| {
@@ -3855,9 +3847,7 @@ mod tests {
 
     #[test]
     fn edits_reach_the_playing_preview_and_muted_tracks_stay_silent() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let dir = song_project("live-edit");
         let mut state = State::new(Some(&dir.0), true);
         let lead_steps = |state: &State| {
@@ -3895,9 +3885,7 @@ mod tests {
 
     #[test]
     fn a_note_written_on_a_rest_while_playing_sounds_on_its_next_pass() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         crate::pattern_registry::stop_all();
         let dir = song_project("live-note");
         let mut state = State::new(Some(&dir.0), true);

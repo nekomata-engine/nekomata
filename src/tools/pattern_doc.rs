@@ -1796,9 +1796,7 @@ return {
     /// `patches` as stub patch files, and compiles it with the real
     /// `pattern.compile`.
     fn compile_in_engine(text: &str, patches: &[(&str, &str)]) -> crate::pattern::Pattern {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let lua = mlua::Lua::new();
         crate::api::setup_api_lua55(&lua);
         crate::api::engine::register_pattern_api(&lua).unwrap();

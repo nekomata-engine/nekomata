@@ -3368,10 +3368,7 @@ mod tests {
 
     #[test]
     fn image_functions_are_present_before_init_and_after_reset() {
-        // A reset stops the global synth and pattern registry.
-        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let vfs = project_with(
             &[(
                 "main.lua",
@@ -3937,9 +3934,7 @@ mod tests {
     /// verse, then switches to the chorus.
     #[test]
     fn the_band_example_plays_its_pattern_files() {
-        let _guard = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::audio_engine::lock_engine_for_test();
         let game = load_example("examples/band/main.lua");
         let (verse, chorus): (bool, bool) = game
             .lua()
@@ -4185,10 +4180,7 @@ mod tests {
 
     #[test]
     fn reset_clears_debug_rows_and_keeps_neko_debug() {
-        // A reset stops the global synth and pattern registry.
-        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let vfs = project(&[(
             "main.lua",
             r#"
@@ -4257,10 +4249,7 @@ mod tests {
 
     #[test]
     fn reset_rebuilds_script_state_from_scratch() {
-        // A reset stops the global synth and pattern registry.
-        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let vfs = stateful_project();
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         game.lua()
@@ -4283,10 +4272,7 @@ mod tests {
 
     #[test]
     fn reset_clears_menu_items_and_effects() {
-        // A reset stops the global synth and pattern registry.
-        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let vfs = stateful_project();
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         game.lua().load("effect.hitstop(10)").exec().unwrap();
@@ -4370,10 +4356,7 @@ mod tests {
 
     #[test]
     fn reset_registers_every_api_again() {
-        // A reset stops the global synth and pattern registry.
-        let _audio = crate::audio_engine::ENGINE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let vfs = project(&[(
             "main.lua",
             r#"
@@ -4435,9 +4418,7 @@ mod tests {
 
             /// Builds the game from a project already written to `dir`.
             fn start_in(dir: TempDir) -> Self {
-                let audio = crate::audio_engine::ENGINE_TEST_LOCK
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let audio = crate::audio_engine::lock_engine_for_test();
                 // Starts from silence, whatever an earlier test left.
                 let _ = crate::pattern_registry::stop_all();
                 crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
@@ -5214,7 +5195,7 @@ mod tests {
     /// `pattern.compile`'s per-step `slide` flag (ADR 0016).
     mod step_slide_compile {
         use crate::api::engine::register_pattern_api;
-        use crate::audio_engine::ENGINE_TEST_LOCK;
+        use crate::audio_engine::lock_engine_for_test;
         use mlua::Lua;
 
         fn compile(track: &str) -> mlua::Result<mlua::Value> {
@@ -5232,7 +5213,7 @@ mod tests {
         }
 
         fn error_of(track: &str) -> String {
-            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             match compile(track) {
                 Ok(v) => panic!("expected {track} to fail, compiled to {v:?}"),
                 Err(e) => e.to_string(),
@@ -5240,7 +5221,7 @@ mod tests {
         }
 
         fn compiles(track: &str) {
-            let _guard = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock_engine_for_test();
             if let Err(e) = compile(track) {
                 panic!("expected {track} to compile, got {e}");
             }

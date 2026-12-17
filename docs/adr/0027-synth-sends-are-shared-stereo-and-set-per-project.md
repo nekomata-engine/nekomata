@@ -23,8 +23,11 @@ every synth voice, as the M8's are.
 
 - **Fed by synth voices only.** Sampled sound effects and streamed music
   play through raylib, outside the synth mixer, and don't reach them.
-- **Per-voice levels.** An instrument carries `reverb` and `delay` levels
-  (0–1, default 0, so existing files stay dry), shared by both its parts.
+- **Per-voice levels.** An instrument carries `reverb` and `delay_send`
+  levels (0–1, default 0, so existing files stay dry), shared by both its
+  parts. Not `delay`: that is already a part's start offset in ms, and a
+  flat one-part instrument file couldn't tell the two apart (amended in
+  #306).
   The `SRV` and `SDL` step commands override them for one step.
 - **Post-fader.** A voice feeds the sends after its Sfx or Music slider,
   so a muted bus leaves no tail.
@@ -41,7 +44,8 @@ every synth voice, as the M8's are.
 - **Delay time in milliseconds.** Each pattern keeps its own clock and a
   sound effect has none, so there is no one tempo to lock to.
 - **Algorithms.** The reverb is Mutable Instruments' (Rings/Elements),
-  built on the same `fx_engine` that `diffuser.rs` ports part of; the
+  built on the same `fx_engine` as `diffuser.rs` (one port,
+  `fx_engine.rs`, serves both); the
   delay is a stereo delay with a low-pass in its feedback path.
 - **Cost.** A send skips its work while nothing feeds it and its tail has
   died out. Both join the per-model benchmark and are measured on web and

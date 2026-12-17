@@ -355,26 +355,24 @@ pub(crate) fn for_each_data_file<F: FnMut(&std::fs::DirEntry, &str)>(dir: &Path,
     }
 }
 
-/// Whether `rel` (relative to the project root) is the
-/// `meta/nekomata.lua` LSP stub `nekomata init` ships. **Live reload**
-/// ignores it, so editing it doesn't trigger a no-op reload (it's never
-/// executable per `is_meta_chunk`). Name-specific, not directory-wide.
+/// Whether `rel` (relative to the project root) is a `.lua` file the game
+/// never runs, which a script's **live reload** ignores: the
+/// `meta/nekomata.lua` LSP stub `nekomata init` ships (never executable
+/// per `is_meta_chunk`), and the `sends.lua` settings, which reload on
+/// their own without re-running the script or stopping patterns.
+/// Name-specific, not directory-wide.
 #[cfg(not(android))]
-fn is_nekomata_meta_stub(rel: &Path) -> bool {
-    rel == Path::new("meta").join("nekomata.lua")
+fn is_not_a_script(rel: &Path) -> bool {
+    rel == Path::new("meta").join("nekomata.lua") || rel == Path::new(crate::sends::FILE)
 }
 
 /// Newest mtime across reload-relevant `.lua` files under `root`,
-/// skipping the meta stub (`is_nekomata_meta_stub`).
+/// skipping those the game never runs (`is_not_a_script`).
 #[cfg(not(android))]
 fn freshest_lua_mtime_under(root: &Path) -> Option<SystemTime> {
     let mut newest: Option<SystemTime> = None;
     for_each_lua_file(root, |entry| {
-        if entry
-            .path()
-            .strip_prefix(root)
-            .is_ok_and(is_nekomata_meta_stub)
-        {
+        if entry.path().strip_prefix(root).is_ok_and(is_not_a_script) {
             return;
         }
         let Ok(t) = entry.metadata().and_then(|m| m.modified()) else {
@@ -721,7 +719,7 @@ impl VirtualFs for FsBacked {
             let Ok(rel) = path.strip_prefix(&self.root) else {
                 return;
             };
-            if is_nekomata_meta_stub(rel) {
+            if is_not_a_script(rel) {
                 return;
             }
             let Ok(t) = entry.metadata().and_then(|m| m.modified()) else {

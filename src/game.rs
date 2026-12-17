@@ -290,7 +290,8 @@ impl Game {
 /// **Reset** and pause-menu **menu items**.
 impl Game {
     /// **Reset**: stops every sounding **voice** and playing **pattern**
-    /// (no voice id survives to stop them later), clears **menu items**,
+    /// (no voice id survives to stop them later), silences the **sends'**
+    /// tails, clears **menu items**,
     /// running **effects** and **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
     /// or upvalue from the previous run survives, and runs `_init` again.
@@ -303,6 +304,7 @@ impl Game {
     /// last error. The pause menu is the caller's to close.
     pub(crate) fn reset(&mut self) -> bool {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+        crate::audio_engine::engine().post(crate::audio_engine::Event::ClearSends);
         crate::pattern_registry::stop_all();
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
@@ -1215,6 +1217,62 @@ mod tests {
                 crate::pattern_registry::compiled(PatternHandle::new(song)).is_none(),
                 "patterns survive a reset"
             );
+        }
+
+        #[test]
+        fn a_reset_clears_a_ringing_reverb_tail() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            engine().post(Event::StopAll);
+            crate::pattern_registry::stop_all();
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = build(&vfs);
+            let id: u32 = game
+                .frame()
+                .lua
+                .load("return synth.sfx({ model = synth.VA, reverb = 1 })")
+                .eval()
+                .unwrap();
+            engine().render_for_test(4_800);
+            engine().post(Event::Stop { id });
+            // The note has ended; its tail rings on.
+            engine().render_for_test(2_400);
+            let tail = engine().render_for_test(2_400);
+            assert!(tail.iter().any(|s| *s != 0.0), "the reverb rings");
+
+            assert!(game.reset());
+
+            let after = engine().render_for_test(2_400);
+            assert!(after.iter().all(|s| *s == 0.0), "the tail survives a reset");
+        }
+
+        #[test]
+        fn a_reset_clears_the_delays_echoes() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            engine().post(Event::StopAll);
+            engine().post(Event::ClearSends);
+            crate::pattern_registry::stop_all();
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = build(&vfs);
+            let id: u32 = game
+                .frame()
+                .lua
+                .load("return synth.sfx({ model = synth.VA, delay_send = 1 })")
+                .eval()
+                .unwrap();
+            engine().render_for_test(4_800);
+            engine().post(Event::Stop { id });
+            // The note has ended; its first echo comes back 300 ms (the
+            // default time) after it began.
+            engine().render_for_test(9_600);
+            let echo = engine().render_for_test(4_800);
+            assert!(echo.iter().any(|s| *s != 0.0), "the delay echoes");
+
+            assert!(game.reset());
+
+            let after = engine().render_for_test(48_000);
+            assert!(after.iter().all(|s| *s == 0.0), "an echo survives a reset");
         }
 
         /// A reset whose fresh build fails (here, the saved script now

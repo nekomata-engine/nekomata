@@ -100,7 +100,7 @@ struct Arp {
     /// The three offsets in semitones, the first 0.
     offsets: [u8; 3],
     /// The offset the voice sounds now.
-    at: u8,
+    sounding: u8,
 }
 
 /// Where `HOP`s have sent a track: from a `HOP`'s target on it plays its
@@ -111,21 +111,21 @@ struct Hop {
     to: Option<usize>,
     /// The track's own step since a `HOP`; `None` while it follows the
     /// shared step.
-    at: Option<usize>,
+    own_step: Option<usize>,
 }
 
 impl Hop {
     /// The step `track` plays when the pattern starts shared step `step`
     /// (wrapped in loop mode), moving on from the one before.
     fn step_at(&mut self, pattern: &Pattern, track: usize, step: usize) -> TrackStep {
-        self.at = match self.to.take() {
+        self.own_step = match self.to.take() {
             Some(to) => Some(to),
             // A looping pattern starting over brings every track back to
             // its shared step, so each pass plays the same.
             None if pattern.looping && step == 0 => None,
-            None => self.at.map(|at| at + 1),
+            None => self.own_step.map(|at| at + 1),
         };
-        let Some(at) = self.at else {
+        let Some(at) = self.own_step else {
             let row = pattern.track_row(track, step);
             return TrackStep {
                 row,
@@ -139,7 +139,7 @@ impl Hop {
         } else {
             at.min(steps.len())
         };
-        self.at = Some(at);
+        self.own_step = Some(at);
         let step = steps.get(at).copied();
         TrackStep {
             row: step.is_some().then_some(at),
@@ -209,14 +209,14 @@ pub struct PatternPlayer {
 
 /// Where a track's steps sound: the owner its voices carry, the tempo
 /// their synced LFOs take, fresh voice ids, and the actions out.
-struct Out<'a, N, E> {
+struct Emitter<'a, N, E> {
     owner: u64,
     tempo_bpm: f32,
     next_voice: &'a mut N,
     emit: &'a mut E,
 }
 
-impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+impl<N: FnMut() -> u32, E: FnMut(Action)> Emitter<'_, N, E> {
     /// A step's length in ms at the current tempo, which a `TPO` may have
     /// changed from the pattern's.
     fn step_ms(&self, pattern: &Pattern) -> f32 {
@@ -251,19 +251,14 @@ impl PatternPlayer {
         player
     }
 
-    /// Seeds every track's `CHA` dice from `seed`.
+    /// Seeds every track's `CHA` dice from `seed`. Tests seed them to draw
+    /// the same steps every time; games and the editor get a fresh draw
+    /// every playback.
     fn seed_tracks(&mut self, seed: u32) {
         let mut seeds = Xorshift32::new(seed);
         for track in &mut self.tracks {
             track.chance = Chance(Xorshift32::new(seeds.next_u32()));
         }
-    }
-
-    /// Makes `CHA` draw the same steps for the same `seed`: tests only;
-    /// games and the editor get a fresh draw every playback.
-    #[cfg(test)]
-    fn seed_chance(&mut self, seed: u32) {
-        self.seed_tracks(seed);
     }
 
     pub fn id(&self) -> u64 {
@@ -320,7 +315,7 @@ impl PatternPlayer {
         let Some(at) = self.clock.tick() else {
             return false;
         };
-        let mut out = Out {
+        let mut out = Emitter {
             owner: self.id,
             tempo_bpm: self.clock.bpm(),
             next_voice,
@@ -343,7 +338,7 @@ impl PatternPlayer {
         &mut self,
         pattern: &Pattern,
         step: usize,
-        out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+        out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
     ) {
         let len = pattern.max_track_len();
         if len == 0 {
@@ -404,7 +399,7 @@ fn tick_track(
     track: usize,
     state: &mut TrackPlayback,
     tick: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     let now = state.now.step;
     // A `CHA` step the dice skip isn't there: the track holds, as through
@@ -578,7 +573,7 @@ fn start_arp(step: Option<Step>, value: u8, state: &mut TrackPlayback) {
             voice,
             base,
             offsets: [0, value >> 4, value & 0xF],
-            at: 0,
+            sounding: 0,
         }),
         _ => None,
     };
@@ -592,7 +587,7 @@ fn arpeggiate(
     step: Option<Step>,
     state: &mut TrackPlayback,
     tick: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     if tick == 0 && !matches!(step, Some(Step::Tie { .. })) {
         state.arp = None;
@@ -604,12 +599,12 @@ fn arpeggiate(
         state.arp = None;
         return;
     }
-    let at = arp.offsets[usize::from(tick % 3)];
-    if at != arp.at {
-        arp.at = at;
+    let offset = arp.offsets[usize::from(tick % 3)];
+    if offset != arp.sounding {
+        arp.sounding = offset;
         (out.emit)(Action::Glide {
             voice: arp.voice,
-            freq_hz: arp.base * 2f32.powf(f32::from(at) / 12.0),
+            freq_hz: arp.base * 2f32.powf(f32::from(offset) / 12.0),
             glide_ms: 0.0,
         });
     }
@@ -642,7 +637,7 @@ fn pitch_motion(step_ms: f32, cmd: StepCommand) -> Option<PitchMotion> {
 fn reset_pitch(
     voice: u32,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     if state.pitch_moved.take() == Some(voice) {
         (out.emit)(Action::PitchMotion {
@@ -659,7 +654,7 @@ fn reset_pitch(
 fn reset_sound(
     voice: u32,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     if state.sound_moved.take() != Some(voice) {
         return;
@@ -684,7 +679,7 @@ fn glide_into_note(
     step: Option<Step>,
     state: &mut TrackPlayback,
     ticks: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     let (Some(Step::Pitch(freq, params)), Some(prev), true) = (step, state.prev_pitch, ticks > 0)
     else {
@@ -695,7 +690,7 @@ fn glide_into_note(
     note.glide = Some(PitchGlide {
         from_semitones: 12.0 * (prev / freq).log2(),
         // Ticks at the current tempo, which a `TPO` may have changed.
-        ms: f32::from(ticks) * out.step_ms(pattern) / crate::pattern::TICKS_PER_STEP as f32,
+        ms: f32::from(ticks) * out.step_ms(pattern) / TICKS_PER_STEP as f32,
     });
     let voice = (out.next_voice)();
     match state.voice.replace(voice) {
@@ -731,7 +726,7 @@ fn play_step(
     track: usize,
     step: Option<Step>,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     match step {
         Some(Step::Pitch(freq, params)) => {
@@ -2459,7 +2454,7 @@ mod tests {
         /// seeded with `seed`.
         fn chance_plays(text: &str, steps: usize, seed: u32) -> Vec<bool> {
             let mut playing = tracks(vec![vec![with(note("C4"), text)]], true);
-            playing.player.seed_chance(seed);
+            playing.player.seed_tracks(seed);
             heard(&mut playing, steps)
                 .iter()
                 .map(|f| !f.is_empty())

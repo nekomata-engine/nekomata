@@ -720,7 +720,8 @@ pub enum SoundControl {
 }
 
 impl SoundControl {
-    /// Every control, in [`PartVoice::sound`]'s order.
+    /// Every control, in declaration order: [`PartVoice::sound`]'s, which
+    /// [`index`](Self::index) reads.
     pub const ALL: [Self; 6] = [
         Self::Harmonics,
         Self::Timbre,
@@ -729,7 +730,34 @@ impl SoundControl {
         Self::Resonance,
         Self::Aux,
     ];
+
+    /// The control's place in [`ALL`](Self::ALL), and so in a part's
+    /// sound ramps.
+    const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The note-on value `part` gives this control.
+    fn home(self, part: &Part) -> f32 {
+        match self {
+            Self::Harmonics => part.model.harmonics,
+            Self::Timbre => part.model.timbre,
+            Self::Morph => part.model.morph,
+            Self::Cutoff => part.tone.cutoff,
+            Self::Resonance => part.tone.resonance,
+            Self::Aux => part.tone.aux,
+        }
+    }
 }
+
+// `index` counts on `ALL` keeping declaration order.
+const _: () = {
+    let mut i = 0;
+    while i < SoundControl::ALL.len() {
+        assert!(SoundControl::ALL[i].index() == i);
+        i += 1;
+    }
+};
 
 /// How a pattern's pitch command keeps moving a playing voice's pitch
 /// until its next note (ADR 0023), around the note and any glide.
@@ -939,7 +967,7 @@ struct PartVoice {
     gate_left: Option<u32>,
     /// The base of each sound control, in [`SoundControl::ALL`]'s order,
     /// which a pattern can move after note-on (ADR 0024).
-    sound: [SoundRamp; 6],
+    sound: [SoundRamp; SoundControl::ALL.len()],
 }
 
 /// The base of one of a part's sound controls: its note-on value, or
@@ -1080,7 +1108,7 @@ impl PartVoice {
             sounded: false,
             silent_samples: 0,
             gate_left: None,
-            sound: [const { SoundRamp::at(0.0) }; 6],
+            sound: [const { SoundRamp::at(0.0) }; SoundControl::ALL.len()],
         }
     }
 
@@ -1105,15 +1133,7 @@ impl PartVoice {
             gate_left: p
                 .gate_ms
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
-            sound: [
-                p.model.harmonics,
-                p.model.timbre,
-                p.model.morph,
-                p.tone.cutoff,
-                p.tone.resonance,
-                p.tone.aux,
-            ]
-            .map(SoundRamp::at),
+            sound: SoundControl::ALL.map(|control| SoundRamp::at(control.home(p))),
         }
     }
 
@@ -1162,19 +1182,21 @@ impl PartVoice {
                 }
                 // Plaits takes pitch in semitones, so the bend adds on.
                 // The base is the note-on's, unless a sound command moved it.
-                let [h, t, mo, cutoff, resonance, aux] = self.sound;
-                let moved = |base: f32, dest| (base + mods.offset(dest)).clamp(0.0, 1.0);
+                let ramp = |control: SoundControl| self.sound[control.index()];
+                let moved =
+                    |control, dest| (ramp(control).value + mods.offset(dest)).clamp(0.0, 1.0);
                 let (out, aux_out) = renderer.next_sample(model_gate, || Controls {
                     note: hz_to_note(base_hz) + semis,
-                    harmonics: moved(h.value, ModDest::Harmonics),
-                    timbre: moved(t.value, ModDest::Timbre),
-                    morph: moved(mo.value, ModDest::Morph),
+                    harmonics: moved(SoundControl::Harmonics, ModDest::Harmonics),
+                    timbre: moved(SoundControl::Timbre, ModDest::Timbre),
+                    morph: moved(SoundControl::Morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
                 let offsets = ToneOffsets {
-                    cutoff: mods.offset(ModDest::Cutoff) + cutoff.moved_by(),
-                    resonance: mods.offset(ModDest::Resonance) + resonance.moved_by(),
-                    aux: mods.offset(ModDest::Aux) + aux.moved_by(),
+                    cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
+                    resonance: mods.offset(ModDest::Resonance)
+                        + ramp(SoundControl::Resonance).moved_by(),
+                    aux: mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by(),
                 };
                 self.tone
                     .next_sample(out, aux_out, offsets, || hz_to_note(base_hz) + semis)
@@ -1341,7 +1363,7 @@ impl Voice {
         }
         let samples = if self.fresh { 0 } else { VOLUME_RAMP_SAMPLES };
         for part in &mut self.parts {
-            part.sound[control as usize].set(value, samples);
+            part.sound[control.index()].set(value, samples);
         }
     }
 
@@ -2539,95 +2561,6 @@ mod tests {
         // The test leaks both patterns: the registry is what frees them.
     }
 
-    #[test]
-    fn playing_tick_timed_step_commands_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::{StepCommand, StepKind};
-        use std::collections::BTreeMap;
-
-        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
-        let note = |n, text| match parse_note_token(n).unwrap() {
-            Step::Pitch(f, _) => Step::Pitch(
-                f,
-                StepParams {
-                    cmd: cmd(text, StepKind::Note),
-                    ..StepParams::default()
-                },
-            ),
-            _ => unreachable!(),
-        };
-        let tie = |text| Step::Tie {
-            volume: Some(0.5),
-            cmd: cmd(text, StepKind::Tie),
-        };
-        let rest = |text| Step::Rest {
-            cmd: cmd(text, StepKind::Rest),
-        };
-        // DEL, KIL and OFF on every kind of step that allows them.
-        let steps = vec![
-            note("C4", "DEL02"),
-            tie("DEL01"),
-            rest("DEL03"),
-            note("E4", "KIL04"),
-            note("G4", "OFF02"),
-            tie("KIL01"),
-            note("C5", "OFF01"),
-            tie("OFF03"),
-            rest("KIL02"),
-        ];
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
-        patches.insert(
-            "lead".to_string(),
-            InstrumentOpts {
-                volume: Some(0.5),
-                ..PartOpts {
-                    model: Some(2),
-                    shape: Some(1), // ADSR: held until released
-                    attack_ms: Some(1.0),
-                    decay_ms: Some(10.0),
-                    sustain: Some(0.8),
-                    release_ms: Some(50.0),
-                    ..Default::default()
-                }
-                .into()
-            },
-        );
-        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
-
-        let before = alloc_counter::heap_calls();
-        // About twelve steps: every command, and the loop wrapping.
-        for _ in 0..4 {
-            unsafe { e.render(&mut buf, 4096) };
-        }
-        assert_eq!(
-            alloc_counter::heap_calls(),
-            before,
-            "the mixer touched the heap"
-        );
-        // The test leaks the pattern: the registry is what frees it.
-    }
-
     /// A looping one-track pattern of `steps` at 60 bpm, one step a beat,
     /// playing on its own engine: the engine and the pattern (leaked: the
     /// registry is what frees patterns).
@@ -2711,7 +2644,7 @@ mod tests {
         let timbre = |e: &AudioEngine| {
             let voices = unsafe { &*e.voices.get() };
             let v = voices.iter().find(|v| v.active && v.gate).unwrap();
-            let ramp = v.parts[0].sound[SoundControl::Timbre as usize];
+            let ramp = v.parts[0].sound[SoundControl::Timbre.index()];
             (ramp.value, ramp.home)
         };
         let _ = render_ms(&e, 990);
@@ -2766,424 +2699,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn playing_sound_step_commands_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::{StepCommand, StepKind};
-        use std::collections::BTreeMap;
-
-        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
-        let note = |n, text| match parse_note_token(n).unwrap() {
-            Step::Pitch(f, _) => Step::Pitch(
-                f,
-                StepParams {
-                    cmd: cmd(text, StepKind::Note),
-                    ..StepParams::default()
-                },
-            ),
-            _ => unreachable!(),
-        };
-        let tie = |text| Step::Tie {
-            volume: None,
-            cmd: cmd(text, StepKind::Tie),
-        };
-        let rest = |text| Step::Rest {
-            cmd: cmd(text, StepKind::Rest),
-        };
-        // Each sound command on a note, a tie and a rest.
-        let steps = vec![
-            note("C4", "HAR20"),
-            tie("TBR80"),
-            rest("MORFF"),
-            note("E4", "CUT40"),
-            tie("RES90"),
-            rest("AUX60"),
-            note("G4", "AUX10"),
-            tie("HARC0"),
-            rest("CUT10"),
-            note("C5", "MOR00"),
-            tie("CUTA0"),
-            rest("RES30"),
-        ];
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
-        patches.insert(
-            "lead".to_string(),
-            InstrumentOpts {
-                volume: Some(0.5),
-                ..PartOpts {
-                    model: Some(2),
-                    shape: Some(1), // ADSR: held until released
-                    attack_ms: Some(1.0),
-                    decay_ms: Some(10.0),
-                    sustain: Some(0.8),
-                    release_ms: Some(50.0),
-                    filter: Some(0),
-                    ..Default::default()
-                }
-                .into()
-            },
-        );
-        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
-
-        let before = alloc_counter::heap_calls();
-        // About fifteen steps: every command, and the loop wrapping.
-        for _ in 0..5 {
-            unsafe { e.render(&mut buf, 4096) };
+    /// `step` with the step command `text`.
+    fn with_cmd(step: crate::pattern::Step, text: &str) -> crate::pattern::Step {
+        use crate::pattern::{Step, StepParams};
+        let cmd = Some(crate::step_command::StepCommand::parse(text, step.kind()).unwrap());
+        match step {
+            Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
+            Step::Tie { volume, .. } => Step::Tie { volume, cmd },
+            Step::Rest { .. } => Step::Rest { cmd },
         }
-        assert_eq!(
-            alloc_counter::heap_calls(),
-            before,
-            "the mixer touched the heap"
-        );
-        // The test leaks the pattern: the registry is what frees it.
     }
 
-    #[test]
-    fn playing_pitch_step_commands_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::{StepCommand, StepKind};
-        use std::collections::BTreeMap;
-
-        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
-        let note = |n, text| match parse_note_token(n).unwrap() {
-            Step::Pitch(f, _) => Step::Pitch(
-                f,
-                StepParams {
-                    cmd: cmd(text, StepKind::Note),
-                    ..StepParams::default()
-                },
-            ),
-            _ => unreachable!(),
-        };
-        let tie = |text| Step::Tie {
-            volume: None,
-            cmd: cmd(text, StepKind::Tie),
-        };
-        let rest = |text| Step::Rest {
-            cmd: cmd(text, StepKind::Rest),
-        };
-        // PBN and PVB on notes and ties, up, down, and reset by a legato
-        // `PSL` note.
-        let steps = vec![
-            note("C4", "PBN10"),
-            tie("PVB84"),
-            tie("PBNF0"),
-            note("E4", "PSL03"),
-            tie("PVBF2"),
-            tie("PBN80"),
-            rest("KIL00"),
-            note("G4", "PBN7F"),
-            tie("PBN00"),
-        ];
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
-        patches.insert(
-            "lead".to_string(),
-            InstrumentOpts {
-                volume: Some(0.5),
-                ..PartOpts {
-                    model: Some(2),
-                    shape: Some(1), // ADSR: held until released
-                    attack_ms: Some(1.0),
-                    decay_ms: Some(10.0),
-                    sustain: Some(0.8),
-                    release_ms: Some(50.0),
-                    ..Default::default()
-                }
-                .into()
-            },
-        );
-        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
-
-        let before = alloc_counter::heap_calls();
-        // About fifteen steps: every command, and the loop wrapping.
-        for _ in 0..5 {
-            unsafe { e.render(&mut buf, 4096) };
-        }
-        assert_eq!(
-            alloc_counter::heap_calls(),
-            before,
-            "the mixer touched the heap"
-        );
-        // The test leaks the pattern: the registry is what frees it.
-    }
-
-    #[test]
-    fn playing_tempo_changes_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::{StepCommand, StepKind};
-        use std::collections::BTreeMap;
-
-        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
-        let note = |n, text| match parse_note_token(n).unwrap() {
-            Step::Pitch(f, _) => Step::Pitch(
-                f,
-                StepParams {
-                    cmd: cmd(text, StepKind::Note),
-                    ..StepParams::default()
-                },
-            ),
-            _ => unreachable!(),
-        };
-        // TPO on every kind of step, two tracks setting one on the same
-        // step, and the loop wrapping back to a faster tempo.
-        let lead = vec![
-            note("C4", "TPOF0"),
-            Step::Tie {
-                volume: None,
-                cmd: cmd("TPOC8", StepKind::Tie),
-            },
-            Step::Rest {
-                cmd: cmd("TPOFF", StepKind::Rest),
-            },
-            note("E4", "TPO00"),
-        ];
-        let bass = vec![Step::REST, note("C3", "TPOB4"), Step::REST, Step::REST];
-        let tracks = BTreeMap::from([("bass".to_string(), bass), ("lead".to_string(), lead)]);
+    /// `tracks` playing on a fresh engine at `bpm`, `steps_per_beat`, each
+    /// on a held instrument. Leaks the pattern: the registry is what frees
+    /// patterns.
+    fn playing_tracks(
+        tracks: std::collections::BTreeMap<String, Vec<crate::pattern::Step>>,
+        bpm: f32,
+        steps_per_beat: f32,
+        looping: bool,
+    ) -> AudioEngine {
         let patch = InstrumentOpts {
-            volume: Some(0.5),
-            ..PartOpts {
-                model: Some(2),
-                ..Default::default()
-            }
-            .into()
-        };
-        let patches = BTreeMap::from([("bass".to_string(), patch), ("lead".to_string(), patch)]);
-        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            240.0,
-            16.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
-
-        let before = alloc_counter::heap_calls();
-        // A few passes of the loop.
-        for _ in 0..4 {
-            unsafe { e.render(&mut buf, 4096) };
-        }
-        assert_eq!(
-            alloc_counter::heap_calls(),
-            before,
-            "the mixer touched the heap"
-        );
-        // The test leaks the pattern: the registry is what frees it.
-    }
-
-    #[test]
-    fn playing_arp_ret_and_pit_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::{StepCommand, StepKind};
-        use std::collections::BTreeMap;
-
-        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
-        let note = |n, text| match parse_note_token(n).unwrap() {
-            Step::Pitch(f, _) => Step::Pitch(
-                f,
-                StepParams {
-                    cmd: cmd(text, StepKind::Note),
-                    ..StepParams::default()
-                },
-            ),
-            _ => unreachable!(),
-        };
-        let tie = |text| Step::Tie {
-            volume: Some(0.5),
-            cmd: cmd(text, StepKind::Tie),
-        };
-        let rest = |text| Step::Rest {
-            cmd: cmd(text, StepKind::Rest),
-        };
-        // ARP on a note and a tie, an arpeggio through a tie, RET with and
-        // without a ramp and once, PIT up and down.
-        let steps = vec![
-            note("C4", "ARP37"),
-            tie("ARP00"),
-            note("E4", "RET82"),
-            note("G4", "RET30"),
-            tie("ARP4C"),
-            Step::Tie {
-                volume: None,
-                cmd: None,
-            },
-            note("C5", "RET41"),
-            note("D4", "PIT07"),
-            note("A4", "PITF4"),
-            rest("DEL01"),
-        ];
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
-        patches.insert(
-            "lead".to_string(),
-            InstrumentOpts {
-                volume: Some(0.5),
-                ..PartOpts {
-                    model: Some(2),
-                    shape: Some(1), // ADSR: held until released
-                    attack_ms: Some(1.0),
-                    decay_ms: Some(10.0),
-                    sustain: Some(0.8),
-                    release_ms: Some(50.0),
-                    ..Default::default()
-                }
-                .into()
-            },
-        );
-        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
-
-        let before = alloc_counter::heap_calls();
-        // About twelve steps: every command, and the loop wrapping.
-        for _ in 0..4 {
-            unsafe { e.render(&mut buf, 4096) };
-        }
-        assert_eq!(
-            alloc_counter::heap_calls(),
-            before,
-            "the mixer touched the heap"
-        );
-        // The test leaks the pattern: the registry is what frees it.
-    }
-
-    #[test]
-    fn playing_cha_and_hop_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
-        use crate::step_command::StepCommand;
-        use std::collections::BTreeMap;
-
-        let with = |step: Step, text| {
-            let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
-            match step {
-                Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
-                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
-                Step::Rest { .. } => Step::Rest { cmd },
-            }
-        };
-        let note = |n| parse_note_token(n).unwrap();
-        // A track that skips some notes and loops a phrase by a HOP, one
-        // whose HOP on its last step jumps across the wrap, and a one-shot
-        // track the HOPs outlast.
-        let mut tracks = BTreeMap::new();
-        tracks.insert(
-            "a".to_string(),
-            vec![
-                with(note("C4"), "CHA80"),
-                with(note("E4"), "CHA40"),
-                with(Step::TIE, "HOP09"),
-                with(note("G4"), "CHAFF"),
-                with(Step::REST, "HOP01"),
-            ],
-        );
-        tracks.insert(
-            "b".to_string(),
-            vec![
-                note("C3"),
-                with(note("G3"), "CHA80"),
-                with(Step::REST, "HOP00"),
-            ],
-        );
-        tracks.insert("c".to_string(), vec![note("C5"), note("E5")]);
-        let patch = InstrumentOpts {
-            volume: Some(0.5),
+            volume: Some(0.3),
             ..PartOpts {
                 model: Some(2),
                 shape: Some(1), // ADSR: held until released
                 attack_ms: Some(1.0),
                 decay_ms: Some(10.0),
                 sustain: Some(0.8),
-                release_ms: Some(50.0),
+                release_ms: Some(30.0),
                 ..Default::default()
             }
             .into()
         };
         let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
-        // 480 bpm, 4 steps a beat: a step is about 1378 samples. One-shot:
-        // the HOPs keep it playing.
         let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
             &tracks,
-            480.0,
-            4.0,
+            bpm,
+            steps_per_beat,
             &patches,
-            false,
+            looping,
             Bus::Music,
         )
         .unwrap();
-
         let e = fresh();
-        let mut buf = vec![0.0f32; 4096 * 2];
         let pattern = Box::into_raw(Box::new(pattern));
         let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
         e.post(Event::PatternStart {
@@ -3191,10 +2750,15 @@ mod tests {
             player,
             pattern,
         });
+        e
+    }
 
+    /// Renders `blocks` blocks of 4096 frames of `e`, checking the mixer
+    /// touches the heap for none of it.
+    fn renders_without_the_heap(e: &AudioEngine, blocks: usize) {
+        let mut buf = vec![0.0f32; 4096 * 2];
         let before = alloc_counter::heap_calls();
-        // About twelve steps: past the one-shot's length, HOPs and all.
-        for _ in 0..4 {
+        for _ in 0..blocks {
             unsafe { e.render(&mut buf, 4096) };
         }
         assert_eq!(
@@ -3202,9 +2766,85 @@ mod tests {
             before,
             "the mixer touched the heap"
         );
-        // The test leaks the pattern: the registry is what frees it.
     }
 
+    #[test]
+    fn playing_a_bend_then_a_legato_note_that_stops_it_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // PBN and PVB, then a legato PSL note that stops them, and a KIL.
+        let steps = vec![
+            with_cmd(note("C4"), "PBN10"),
+            with_cmd(Step::TIE, "PVB84"),
+            with_cmd(note("E4"), "PSL03"),
+            with_cmd(Step::TIE, "PBN80"),
+            with_cmd(Step::REST, "KIL00"),
+        ];
+        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples, so about
+        // fifteen steps, the loop wrapping.
+        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, true), 5);
+    }
+
+    #[test]
+    fn playing_tempo_changes_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // TPO on every kind of step, two tracks setting one on the same
+        // step, and the loop wrapping back to a faster tempo.
+        let lead = vec![
+            with_cmd(note("C4"), "TPOF0"),
+            with_cmd(Step::TIE, "TPOC8"),
+            with_cmd(Step::REST, "TPOFF"),
+            with_cmd(note("E4"), "TPO00"),
+        ];
+        let bass = vec![
+            Step::REST,
+            with_cmd(note("C3"), "TPOB4"),
+            Step::REST,
+            Step::REST,
+        ];
+        let tracks = std::collections::BTreeMap::from([
+            ("bass".to_string(), bass),
+            ("lead".to_string(), lead),
+        ]);
+        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer, so
+        // a few passes of the loop.
+        renders_without_the_heap(&playing_tracks(tracks, 240.0, 16.0, true), 4);
+    }
+
+    #[test]
+    fn playing_cha_and_hop_in_a_one_shot_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, parse_note_token};
+        let note = |n| parse_note_token(n).unwrap();
+        // A track that skips some notes and loops a phrase by a HOP, one
+        // whose HOP on its last step jumps across the wrap, and a one-shot
+        // track the HOPs outlast.
+        let tracks = std::collections::BTreeMap::from([
+            (
+                "a".to_string(),
+                vec![
+                    with_cmd(note("C4"), "CHA80"),
+                    with_cmd(note("E4"), "CHA40"),
+                    with_cmd(Step::TIE, "HOP09"),
+                    with_cmd(note("G4"), "CHAFF"),
+                    with_cmd(Step::REST, "HOP01"),
+                ],
+            ),
+            (
+                "b".to_string(),
+                vec![
+                    note("C3"),
+                    with_cmd(note("G3"), "CHA80"),
+                    with_cmd(Step::REST, "HOP00"),
+                ],
+            ),
+            ("c".to_string(), vec![note("C5"), note("E5")]),
+        ]);
+        // 480 bpm, 4 steps a beat: about twelve steps, past the one-shot's
+        // length.
+        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, false), 4);
+    }
     #[test]
     fn playing_every_step_command_neither_allocates_nor_frees() {
         use crate::pattern::{Step, StepParams, parse_note_token};
@@ -3261,40 +2901,9 @@ mod tests {
                 (c.name.to_string(), steps)
             })
             .collect();
-        let patch = InstrumentOpts {
-            volume: Some(0.3),
-            ..PartOpts {
-                model: Some(2),
-                shape: Some(1), // ADSR: held until released
-                attack_ms: Some(1.0),
-                decay_ms: Some(10.0),
-                sustain: Some(0.8),
-                release_ms: Some(30.0),
-                ..Default::default()
-            }
-            .into()
-        };
-        let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
         // 480 bpm, 4 steps a beat until the TPO track sets 240 bpm.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-
-        let e = fresh();
+        let e = playing_tracks(tracks, 480.0, 4.0, true);
         let mut buf = vec![0.0f32; 4096 * 2];
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
 
         let before = alloc_counter::heap_calls();
         // A step at 240 bpm is about 2756 samples: three passes or more,
@@ -3318,7 +2927,6 @@ mod tests {
             "the mixer touched the heap"
         );
         assert!(loudest > 0.01, "the pattern played: peak {loudest}");
-        // The test leaks the pattern: the registry is what frees it.
     }
 
     #[test]

@@ -2229,14 +2229,14 @@ local beat = pattern.compile({
 
 A step has six **ticks**. Commands that count time count in ticks, and each
 tick starts on its exact sample, as steps do. Ticks stop at the next step, so a
-value that reaches it does nothing there: `DEL06` never plays its step and
-`KIL06` never kills.
+value that reaches it does nothing there (`KIL06` never kills), except that a
+`DEL` of a step or more plays on the last tick, as `DEL05`.
 
 | Cmd | Value | Meaning | Note | Tie | Rest |
 |---|---|---|---|---|---|
 | `ARP` | `xy` | Arpeggio: the note, +x, +y semitones, one per tick | ✓ | ✓ | ✗ |
 | `RET` | `xy` | Retrigger every y ticks; x 0–7 lowers, 8–F raises the volume each time. y = 0: one retrigger after x ticks | ✓ | ✗ | ✗ |
-| `DEL` | `xx` | Delay the step by xx ticks | ✓ | ✓ | ✓ |
+| `DEL` | `xx` | Delay the step by xx ticks, at most 05 | ✓ | ✓ | ✓ |
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
@@ -2283,7 +2283,9 @@ Each command:
   the note and the release of the note before it, so the note before rings
   on until then; on a tie it delays the tie's volume change; on a rest it
   delays the release, so the note before plays longer by part of a step.
-  Delaying a few steps by a tick or two adds swing or flams.
+  Delaying a few steps by a tick or two adds swing or flams. A step
+  has six ticks, so `DEL06` to `DELFF` wait five, as `DEL05`: the step
+  always plays.
 - **`KIL xx`** — stops the track's voice dead xx ticks into the step: no
   release, just a fade of about 5 ms so it doesn't click. On a note or tie it
   stops the note (`KIL00` on a note stops it as it starts); on a rest, which

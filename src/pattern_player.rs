@@ -389,11 +389,14 @@ fn step_tempo(step: Option<Step>) -> Option<f32> {
     (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
+/// The last of a step's ticks.
+const LAST_TICK: u8 = TICKS_PER_STEP as u8 - 1;
+
 /// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: where a step
 /// command acts (ADR 0023), apart from a `TPO`, which `start_step` reads
 /// first. A step without one plays on its start. Ticks stop at the next
-/// step, so a tick value reaching it does nothing: a `DEL06` step never
-/// plays, a `KIL06` never kills.
+/// step, so a tick value reaching it does nothing (a `KIL06` never kills),
+/// except a `DEL`'s, which plays on the last tick.
 fn tick_track(
     pattern: &Pattern,
     track: usize,
@@ -421,9 +424,10 @@ fn tick_track(
     };
     match cmd.kind {
         // The whole step waits: on a note or tie the release before it
-        // too, on a rest its release.
+        // too, on a rest its release. A step or more waits to the last
+        // tick, so the step always plays.
         CommandType::Del => {
-            if tick == cmd.value {
+            if tick == cmd.value.min(LAST_TICK) {
                 play_step(pattern, track, now, state, out);
             }
         }
@@ -1384,10 +1388,13 @@ mod tests {
         }
 
         #[test]
-        fn a_delay_that_reaches_the_next_step_never_plays() {
-            let actions = timed(vec![note("C4"), note_with("E4", "DEL06"), Step::REST]);
-            assert!(note_on_at(&actions, "E4").is_empty(), "{actions:?}");
-            assert_eq!(actions[1..], [(2 * STEP, Action::NoteOff { voice: 1 })]);
+        fn a_delay_of_a_step_or_more_plays_on_the_last_tick() {
+            let del05 = timed(vec![note("C4"), note_with("E4", "DEL05"), Step::REST]);
+            assert_eq!(note_on_at(&del05, "E4"), vec![STEP + 5 * TICK]);
+            for text in ["DEL06", "DELFF"] {
+                let actions = timed(vec![note("C4"), note_with("E4", text), Step::REST]);
+                assert_eq!(actions, del05, "{text}");
+            }
         }
 
         #[test]

@@ -1,0 +1,1049 @@
+//! The Lua engine bindings: the `input`, `sfx`, `music`, `synth`,
+//! `pattern`, `effect`, save, image and other APIs whose closures share
+//! engine handles (input snapshot, audio libraries, effects, image
+//! index). They are registered once per game Lua state, outside any
+//! frame, so `_init` and every callback can call them. The `_draw`-time
+//! drawing closures live in the session, which re-registers them against
+//! the render target each frame.
+
+use super::{caught, fallible, fallible_at_caller, wrap};
+use crate::assets::{MusicLibrary, SfxLibrary};
+use crate::effect::Effects;
+use crate::images::ImageIndex;
+use crate::input;
+use mlua::prelude::*;
+use sola_raylib::prelude::*;
+use std::rc::Rc;
+
+/// Argument tuple for `gfx.spr_batch_ex`: `(idx, positions, flip_x,
+/// flip_y, rotation_rad, tint_idx, alpha)`.
+pub(crate) type SprBatchExArgs = (i32, LuaTable, bool, bool, f32, i32, f32);
+
+/// The body shared by every `gfx.spr_batch` / `gfx.spr_batch_ex`
+/// registration: copies `positions` into `buf`, calls `draw` for each
+/// point when the table is valid, and leaves `buf` empty. Returns the
+/// `(nil, err)` pair [`fallible`] expects, `err` naming the call `name`.
+pub(crate) fn sprite_batch(
+    name: &str,
+    positions: &LuaTable,
+    buf: &mut Vec<LuaValue>,
+    mut draw: impl FnMut(f32, f32),
+) -> LuaResult<(LuaValue, Option<String>)> {
+    crate::sprite_batch::read_positions(positions, buf)?;
+    let err = match crate::sprite_batch::points(name, buf) {
+        Err(e) => Some(e),
+        Ok(points) => {
+            points.for_each(|(x, y)| draw(x, y));
+            None
+        }
+    };
+    buf.clear();
+    Ok((LuaValue::Nil, err))
+}
+
+/// Installs `neko.measure_text(text, scale?, spacing?)` once at
+/// session creation. `scale` defaults to 1 and `spacing` (the **letter
+/// spacing**) to 0; it measures exactly what `gfx.text_ex` draws. The
+/// closure captures a `&'static Font` so it's not tied to a per-frame
+/// `lua.scope`; user Lua can call it from `_init` for layout-time
+/// pre-measurement, or from `_update` / `_draw` for dynamic strings.
+/// Returns two values: width and height in pixels.
+pub(crate) fn register_nekomata_measure_text(lua: &Lua, font: &'static Font) -> LuaResult<()> {
+    let neko: LuaTable = lua.globals().get("neko")?;
+    let measure = lua.create_function(
+        move |_, (s, scale, spacing): (LuaString, Option<f32>, Option<f32>)| {
+            // `LuaString` + `to_string_lossy` instead of `s: String`: a
+            // Lua string containing non-UTF-8 bytes (e.g. `string.char(200)`)
+            // would otherwise fail mlua's FromLua conversion at the FFI
+            // boundary, and that Err path crashes on Windows MSVC
+            // (longjmp through Rust frames) like the wrap helper guards
+            // against. Replacement chars render visibly so the issue is
+            // discoverable rather than silent.
+            let s = s.to_string_lossy();
+            let size = crate::font::text_size(
+                font.base_size(),
+                scale.unwrap_or(1.0),
+                spacing.unwrap_or(0.0),
+            );
+            let m = font.measure_text(&s, size.font_size, size.spacing);
+            Ok((m.x as i32, m.y as i32))
+        },
+    )?;
+    neko.set(
+        "measure_text",
+        wrap(
+            lua,
+            measure,
+            "neko.measure_text",
+            &["string", "number?", "number?"],
+        )?,
+    )?;
+    Ok(())
+}
+
+/// Shared cells that bridge the Lua `input.*` closures to raylib state.
+/// All four are `Rc`s so they can be captured by individual closures
+/// while the session also retains them for the per-frame
+/// sample/apply step. `Cell` is enough because Lua is single-threaded
+/// and the values are `Copy`. Bundled into a struct so the session
+/// only holds one field instead of four.
+#[derive(Clone)]
+pub(crate) struct InputBridge {
+    /// Latest input snapshot. Refreshed at the top of every frame so
+    /// `_update` and `_draw` see the same values.
+    pub(crate) state: Rc<std::cell::Cell<input::InputState>>,
+    /// Last visibility the user requested via `input.set_mouse_visible`.
+    /// Read by `input.mouse_visible` so it reflects the latest
+    /// request even before the session has applied it to raylib.
+    pub(crate) cursor_visible: Rc<std::cell::Cell<bool>>,
+    /// Set by `input.set_mouse_visible(v)` and consumed by the session
+    /// at frame start. Deferring lets the closure stay safe (no
+    /// `&mut RaylibHandle`) while still toggling actual raylib state
+    /// before the first draw call sees the new visibility.
+    pub(crate) pending_cursor: Rc<std::cell::Cell<Option<bool>>>,
+}
+
+impl InputBridge {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Rc::new(std::cell::Cell::new(input::InputState::default())),
+            cursor_visible: Rc::new(std::cell::Cell::new(true)),
+            pending_cursor: Rc::new(std::cell::Cell::new(None)),
+        }
+    }
+}
+
+/// Installs the full `input.*` Lua surface (queries plus cursor
+/// toggles) once at session startup. Closures read from / write to the
+/// shared cells in `InputBridge`, so they're callable from `_init`,
+/// `_update`, and `_draw` without per-frame `lua.scope` rewiring.
+/// Registers `input.<name>(n)` for a stick or trigger: `read` picks
+/// `n` = 1 (left) or 2 (right) from the snapshot, and any other `n`
+/// raises a bad-argument error.
+fn set_left_or_right<R: IntoLuaMulti + 'static>(
+    lua: &Lua,
+    input: &LuaTable,
+    bridge: &InputBridge,
+    name: &'static str,
+    read: fn(&input::InputState, f64) -> Option<R>,
+) -> LuaResult<()> {
+    let s = Rc::clone(&bridge.state);
+    let f = lua.create_function(move |_, n: f64| {
+        caught(read(&s.get(), n).ok_or_else(|| {
+            LuaError::RuntimeError(format!(
+                "bad argument #1 to 'input.{name}' (1 or 2 expected, got {n})"
+            ))
+        }))
+    })?;
+    let f = fallible_at_caller(lua, f)?;
+    input.set(name, wrap(lua, f, &format!("input.{name}"), &["number"])?)
+}
+
+pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<()> {
+    let input: LuaTable = lua.globals().get("input")?;
+
+    let s = Rc::clone(&bridge.state);
+    let pressed = lua.create_function(move |_, action: u32| Ok(s.get().action_pressed(action)))?;
+    input.set("pressed", wrap(lua, pressed, "input.pressed", &["u32"])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let held = lua.create_function(move |_, action: u32| Ok(s.get().action_down(action)))?;
+    input.set("held", wrap(lua, held, "input.held", &["u32"])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let released =
+        lua.create_function(move |_, action: u32| Ok(s.get().action_released(action)))?;
+    input.set("released", wrap(lua, released, "input.released", &["u32"])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let mapping_for = lua.create_function(move |_, action: u32| {
+        Ok(s.get().mapping_for(action).map(str::to_string))
+    })?;
+    input.set(
+        "mapping_for",
+        wrap(lua, mapping_for, "input.mapping_for", &["u32"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let last_source = lua.create_function(move |_, ()| Ok(s.get().last_source().as_str()))?;
+    input.set(
+        "last_source",
+        wrap(lua, last_source, "input.last_source", &[])?,
+    )?;
+
+    set_left_or_right(lua, &input, bridge, "stick", input::InputState::stick)?;
+    set_left_or_right(lua, &input, bridge, "trigger", input::InputState::trigger)?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse = lua.create_function(move |_, ()| Ok(s.get().mouse_position()))?;
+    input.set("mouse", wrap(lua, mouse, "input.mouse", &[])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse_over = lua.create_function(move |_, (x, y, w, h): (f32, f32, f32, f32)| {
+        Ok(s.get().mouse_over(x, y, w, h))
+    })?;
+    input.set(
+        "mouse_over",
+        wrap(
+            lua,
+            mouse_over,
+            "input.mouse_over",
+            &["number", "number", "number", "number"],
+        )?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse_held =
+        lua.create_function(move |_, button: u32| Ok(s.get().mouse_button_down(button)))?;
+    input.set(
+        "mouse_held",
+        wrap(lua, mouse_held, "input.mouse_held", &["u32"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse_pressed =
+        lua.create_function(move |_, button: u32| Ok(s.get().mouse_button_pressed(button)))?;
+    input.set(
+        "mouse_pressed",
+        wrap(lua, mouse_pressed, "input.mouse_pressed", &["u32"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse_released =
+        lua.create_function(move |_, button: u32| Ok(s.get().mouse_button_released(button)))?;
+    input.set(
+        "mouse_released",
+        wrap(lua, mouse_released, "input.mouse_released", &["u32"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let mouse_scroll = lua.create_function(move |_, ()| Ok(s.get().mouse_scroll()))?;
+    input.set(
+        "mouse_scroll",
+        wrap(lua, mouse_scroll, "input.mouse_scroll", &[])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let key_held = lua.create_function(move |_, key: u32| Ok(s.get().key_held(key)))?;
+    input.set("key_held", wrap(lua, key_held, "input.key_held", &["u32"])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let key_pressed = lua.create_function(move |_, key: u32| Ok(s.get().key_pressed(key)))?;
+    input.set(
+        "key_pressed",
+        wrap(lua, key_pressed, "input.key_pressed", &["u32"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let key_released = lua.create_function(move |_, key: u32| Ok(s.get().key_released(key)))?;
+    input.set(
+        "key_released",
+        wrap(lua, key_released, "input.key_released", &["u32"])?,
+    )?;
+
+    // Touch indices are plain numbers rather than `u32`, so an index
+    // outside 1..MAX_TOUCHES (negative included) reads as no touch
+    // instead of raising.
+    let s = Rc::clone(&bridge.state);
+    let touch = lua.create_function(move |lua, i: f64| match s.get().touch(i) {
+        Some(pos) => pos.into_lua_multi(lua),
+        None => Ok(LuaMultiValue::from_iter([LuaValue::Nil])),
+    })?;
+    input.set("touch", wrap(lua, touch, "input.touch", &["number"])?)?;
+
+    let s = Rc::clone(&bridge.state);
+    let touch_held = lua.create_function(move |_, i: f64| Ok(s.get().touch_held(i)))?;
+    input.set(
+        "touch_held",
+        wrap(lua, touch_held, "input.touch_held", &["number"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let touch_pressed = lua.create_function(move |_, i: f64| Ok(s.get().touch_pressed(i)))?;
+    input.set(
+        "touch_pressed",
+        wrap(lua, touch_pressed, "input.touch_pressed", &["number"])?,
+    )?;
+
+    let s = Rc::clone(&bridge.state);
+    let touch_released = lua.create_function(move |_, i: f64| Ok(s.get().touch_released(i)))?;
+    input.set(
+        "touch_released",
+        wrap(lua, touch_released, "input.touch_released", &["number"])?,
+    )?;
+
+    let cv = Rc::clone(&bridge.cursor_visible);
+    let pc = Rc::clone(&bridge.pending_cursor);
+    let set_visible = lua.create_function(move |_, visible: bool| {
+        cv.set(visible);
+        pc.set(Some(visible));
+        Ok(())
+    })?;
+    input.set(
+        "set_mouse_visible",
+        wrap(lua, set_visible, "input.set_mouse_visible", &["boolean"])?,
+    )?;
+
+    let cv = Rc::clone(&bridge.cursor_visible);
+    let is_visible = lua.create_function(move |_, ()| Ok(cv.get()))?;
+    input.set(
+        "mouse_visible",
+        wrap(lua, is_visible, "input.mouse_visible", &[])?,
+    )?;
+
+    Ok(())
+}
+
+/// Installs `neko.toggle_fullscreen` and `neko.is_fullscreen`. The
+/// shared `Rc<Cell<bool>>` mirrors `settings.fullscreen` so Lua reads
+/// stay cheap and so a Lua-triggered toggle can defer the real flip
+/// until the next frame start (the Lua closure has no `&mut`
+/// RaylibHandle). The session compares the mirror against
+/// `settings.fullscreen` once per frame and calls
+/// `toggle_fullscreen()` on divergence.
+pub(crate) fn register_fullscreen_api(
+    lua: &Lua,
+    state: &Rc<std::cell::Cell<bool>>,
+) -> LuaResult<()> {
+    let neko: LuaTable = lua.globals().get("neko")?;
+
+    let s = Rc::clone(state);
+    let toggle = lua.create_function(move |_, ()| {
+        let next = !s.get();
+        s.set(next);
+        Ok(next)
+    })?;
+    neko.set(
+        "toggle_fullscreen",
+        wrap(lua, toggle, "neko.toggle_fullscreen", &[])?,
+    )?;
+
+    let s = Rc::clone(state);
+    let is_fullscreen = lua.create_function(move |_, ()| Ok(s.get()))?;
+    neko.set(
+        "is_fullscreen",
+        wrap(lua, is_fullscreen, "neko.is_fullscreen", &[])?,
+    )?;
+
+    Ok(())
+}
+
+/// Installs `neko.quit`. The Lua closure flips a shared
+/// `Rc<Cell<bool>>` that the frame guard ORs with `should_quit` on the
+/// next iteration, breaking out of the main loop the same way the
+/// pause-menu Quit row and Shift+Esc do. On web the flag still flips
+/// but the emscripten main loop owns lifetime, so the canvas freezes
+/// on the last frame rather than tearing down the page; games that
+/// need different behavior on web should gate with `neko.PLATFORM`.
+pub(crate) fn register_quit_api(lua: &Lua, flag: &Rc<std::cell::Cell<bool>>) -> LuaResult<()> {
+    let neko: LuaTable = lua.globals().get("neko")?;
+    let f = Rc::clone(flag);
+    let quit = lua.create_function(move |_, ()| {
+        f.set(true);
+        Ok(())
+    })?;
+    neko.set("quit", wrap(lua, quit, "neko.quit", &[])?)?;
+    Ok(())
+}
+
+/// Installs `effect.hitstop` / `screen_shake` / `flash` / `slow_mo`
+/// / `stop` once at session startup. Closures share an
+/// `Rc<RefCell<Effects>>` with the session so writes from any
+/// callback (`_init`, `_update`, `_draw`) land in the same per-frame
+/// state.
+pub(crate) fn register_effect_api(
+    lua: &Lua,
+    effects: &Rc<std::cell::RefCell<Effects>>,
+) -> LuaResult<()> {
+    let effect = lua.create_table()?;
+
+    let e = Rc::clone(effects);
+    let hitstop = lua.create_function(move |_, time: f32| {
+        e.borrow_mut().hitstop(time);
+        Ok(())
+    })?;
+    effect.set(
+        "hitstop",
+        wrap(lua, hitstop, "effect.hitstop", &["number"])?,
+    )?;
+
+    let e = Rc::clone(effects);
+    let screen_shake = lua.create_function(move |_, (time, intensity): (f32, f32)| {
+        e.borrow_mut().screen_shake(time, intensity);
+        Ok(())
+    })?;
+    effect.set(
+        "screen_shake",
+        wrap(
+            lua,
+            screen_shake,
+            "effect.screen_shake",
+            &["number", "number"],
+        )?,
+    )?;
+
+    let e = Rc::clone(effects);
+    let flash = lua.create_function(move |_, (time, color_index): (f32, i32)| {
+        e.borrow_mut().flash(time, color_index);
+        Ok(())
+    })?;
+    effect.set(
+        "flash",
+        wrap(lua, flash, "effect.flash", &["number", "i32"])?,
+    )?;
+
+    let e = Rc::clone(effects);
+    let slow_mo = lua.create_function(move |_, (time, scale): (f32, f32)| {
+        e.borrow_mut().slow_mo(time, scale);
+        Ok(())
+    })?;
+    effect.set(
+        "slow_mo",
+        wrap(lua, slow_mo, "effect.slow_mo", &["number", "number"])?,
+    )?;
+
+    let e = Rc::clone(effects);
+    let stop = lua.create_function(move |_, ()| {
+        e.borrow_mut().reset();
+        Ok(())
+    })?;
+    effect.set("stop", wrap(lua, stop, "effect.stop", &[])?)?;
+
+    lua.globals().set("effect", effect)?;
+    Ok(())
+}
+
+/// Installs `sfx.play` / `play_ex` / `stop` / `stop_all` / `is_playing`
+/// against a shared `SfxLibrary`.
+/// The closures borrow the library on each call, so they work from
+/// `_init`, `_update`, `_draw` or any other callback, and see the sounds
+/// a live reload swaps in.
+pub(crate) fn register_sfx_api(
+    lua: &Lua,
+    sfx: &Rc<std::cell::RefCell<SfxLibrary<'static>>>,
+) -> LuaResult<()> {
+    let sfx_tbl: LuaTable = lua.globals().get("sfx")?;
+
+    let s = Rc::clone(sfx);
+    let play = lua.create_function(move |_, name: LuaString| {
+        s.borrow().play(&name.to_string_lossy());
+        Ok(())
+    })?;
+    sfx_tbl.set("play", wrap(lua, play, "sfx.play", &["string"])?)?;
+
+    let s = Rc::clone(sfx);
+    let play_ex = lua.create_function(
+        move |_, (name, volume, pitch, pan): (LuaString, f32, f32, f32)| {
+            s.borrow()
+                .play_with(&name.to_string_lossy(), volume, pitch, pan);
+            Ok(())
+        },
+    )?;
+    sfx_tbl.set(
+        "play_ex",
+        wrap(
+            lua,
+            play_ex,
+            "sfx.play_ex",
+            &["string", "number", "number", "number"],
+        )?,
+    )?;
+
+    let s = Rc::clone(sfx);
+    let stop = lua.create_function(move |_, name: LuaString| {
+        s.borrow().stop(&name.to_string_lossy());
+        Ok(())
+    })?;
+    sfx_tbl.set("stop", wrap(lua, stop, "sfx.stop", &["string"])?)?;
+
+    let s = Rc::clone(sfx);
+    let stop_all = lua.create_function(move |_, ()| {
+        s.borrow().stop_all();
+        Ok(())
+    })?;
+    sfx_tbl.set("stop_all", wrap(lua, stop_all, "sfx.stop_all", &[])?)?;
+
+    let s = Rc::clone(sfx);
+    let is_playing = lua.create_function(move |_, name: LuaString| {
+        Ok(s.borrow().is_playing(&name.to_string_lossy()))
+    })?;
+    sfx_tbl.set(
+        "is_playing",
+        wrap(lua, is_playing, "sfx.is_playing", &["string"])?,
+    )?;
+    Ok(())
+}
+
+/// Installs `music.play` / `music.loop` / `music.stop` once at session
+/// startup against a shared `MusicLibrary`. The closures `borrow_mut`
+/// the library on each call, so they can be invoked from `_init` (e.g.
+/// to start a title track before the first frame), `_update`, or any
+/// other callback. Lua is single-threaded and no Lua callback recurses
+/// into another, so the runtime borrow check stays satisfied.
+pub(crate) fn register_music_api(
+    lua: &Lua,
+    music: &Rc<std::cell::RefCell<MusicLibrary<'static>>>,
+) -> LuaResult<()> {
+    let music_tbl: LuaTable = lua.globals().get("music")?;
+
+    let m = Rc::clone(music);
+    let play = lua.create_function(move |_, name: LuaString| {
+        let name = name.to_string_lossy();
+        m.borrow_mut().play(&name);
+        Ok(())
+    })?;
+    music_tbl.set("play", wrap(lua, play, "music.play", &["string"])?)?;
+
+    let m = Rc::clone(music);
+    let loop_ = lua.create_function(move |_, name: LuaString| {
+        let name = name.to_string_lossy();
+        m.borrow_mut().loop_(&name);
+        Ok(())
+    })?;
+    music_tbl.set("loop", wrap(lua, loop_, "music.loop", &["string"])?)?;
+
+    let m = Rc::clone(music);
+    let stop = lua.create_function(move |_, ()| {
+        m.borrow_mut().stop();
+        Ok(())
+    })?;
+    music_tbl.set("stop", wrap(lua, stop, "music.stop", &[])?)?;
+
+    let m = Rc::clone(music);
+    let play_ex = lua.create_function(
+        move |_, (name, volume, pitch, pan, looping): (LuaString, f32, f32, f32, bool)| {
+            let name = name.to_string_lossy();
+            m.borrow_mut().play_with(&name, volume, pitch, pan, looping);
+            Ok(())
+        },
+    )?;
+    music_tbl.set(
+        "play_ex",
+        wrap(
+            lua,
+            play_ex,
+            "music.play_ex",
+            &["string", "number", "number", "number", "boolean"],
+        )?,
+    )?;
+
+    let m = Rc::clone(music);
+    let mutate = lua.create_function(move |_, (v, p, pan): (f32, f32, f32)| {
+        m.borrow_mut().mutate(v, p, pan);
+        Ok(())
+    })?;
+    music_tbl.set(
+        "mutate",
+        wrap(lua, mutate, "music.mutate", &["number", "number", "number"])?,
+    )?;
+
+    Ok(())
+}
+
+/// Installs the synthesized-sound API at session startup. The closures post
+/// events to the `'static` `audio_engine`, so they're callable from any of
+/// `_init`/`_update`/`_draw` with no per-frame borrow to scope. A voice is
+/// started on one of two volume buses by the entry point used:
+/// `synth.sfx(opts) -> id` (rides the Sfx slider) or `synth.music(opts) -> id`
+/// (rides the Music slider); both take the same options and return a voice id
+/// (AHD/DRUM one-shot, ADSR sustains until stop). The id-based controls are
+/// bus-agnostic: `synth.stop(id)`, `synth.stop_all()`, `synth.set_freq`,
+/// `synth.set_volume`.
+pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
+    use crate::audio_engine::{Bus, Event, engine};
+
+    let synth_tbl: LuaTable = lua.globals().get("synth")?;
+
+    let sfx = lua.create_function(|_, opts: LuaTable| {
+        caught(
+            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+                let id = engine().next_id();
+                engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
+                id
+            }),
+        )
+    })?;
+    let sfx = fallible_at_caller(lua, sfx)?;
+    synth_tbl.set("sfx", wrap(lua, sfx, "synth.sfx", &["table"])?)?;
+
+    let music = lua.create_function(|_, opts: LuaTable| {
+        caught(
+            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+                let id = engine().next_id();
+                engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
+                id
+            }),
+        )
+    })?;
+    let music = fallible_at_caller(lua, music)?;
+    synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
+
+    let stop = lua.create_function(|_, id: u32| {
+        engine().post(Event::NoteOff { id });
+        Ok(())
+    })?;
+    synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;
+
+    let stop_all = lua.create_function(|_, ()| {
+        engine().post(Event::StopAll);
+        Ok(())
+    })?;
+    synth_tbl.set("stop_all", wrap(lua, stop_all, "synth.stop_all", &[])?)?;
+
+    // Live-update a sounding voice. freq glides click-free; volume swells.
+    let set_freq = lua.create_function(|_, (id, freq_hz): (u32, f32)| {
+        engine().post(Event::SetParam {
+            id,
+            freq_hz: Some(freq_hz),
+            volume: None,
+        });
+        Ok(())
+    })?;
+    synth_tbl.set(
+        "set_freq",
+        wrap(lua, set_freq, "synth.set_freq", &["u32", "number"])?,
+    )?;
+
+    let set_volume = lua.create_function(|_, (id, volume): (u32, f32)| {
+        engine().post(Event::SetParam {
+            id,
+            freq_hz: None,
+            volume: Some(volume),
+        });
+        Ok(())
+    })?;
+    synth_tbl.set(
+        "set_volume",
+        wrap(lua, set_volume, "synth.set_volume", &["u32", "number"])?,
+    )?;
+
+    Ok(())
+}
+
+/// Installs the `pattern` namespace API for pattern-based sequencing.
+///
+/// - `pattern.compile(pattern, opts) -> handle` parses a single step string or
+///   a table of named track step strings and returns a handle for playback.
+///   Raises on invalid input.
+/// - `pattern.play(handle)` starts playback of a compiled pattern.
+/// - `pattern.stop(handle)` stops one pattern and releases its voices.
+/// - `pattern.stop_all()` stops every pattern and releases their voices.
+/// - `pattern.step(handle) -> n` returns the current shared step index for a
+///   playing pattern, safe to poll every frame.
+pub(crate) fn parse_token_table(
+    token_tbl: &LuaTable,
+    track_name: &str,
+) -> LuaResult<Vec<crate::pattern::Step>> {
+    use crate::pattern::{Step, StepParams, parse_note_token};
+
+    let mut steps = Vec::new();
+    for pair in token_tbl.pairs::<LuaValue, LuaValue>() {
+        let (_idx, val) = pair?;
+        let step = match val {
+            LuaValue::String(s) => {
+                let token = s.to_string_lossy();
+                parse_note_token(&token).map_err(|e| {
+                    LuaError::RuntimeError(format!(
+                        "pattern.compile: track '{}': {}",
+                        track_name, e
+                    ))
+                })?
+            }
+            LuaValue::Table(override_tbl) => {
+                let note_token: String = override_tbl.get("note").map_err(|e| {
+                    LuaError::RuntimeError(format!(
+                        "pattern.compile: track '{}': token-override table missing 'note' field: {}",
+                        track_name, e
+                    ))
+                })?;
+                let base_step = parse_note_token(&note_token).map_err(|e| {
+                    LuaError::RuntimeError(format!(
+                        "pattern.compile: track '{}': {}",
+                        track_name, e
+                    ))
+                })?;
+
+                // A step volume scales the patch volume, so only 0..=1 is
+                // meaningful (ADR 0020).
+                let step_no = steps.len() + 1;
+                let volume = match override_tbl.get::<LuaValue>("volume")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Integer(n) if (0..=1).contains(&n) => Some(n as f32),
+                    LuaValue::Number(n) if (0.0..=1.0).contains(&n) => Some(n as f32),
+                    other => {
+                        let got = match other {
+                            LuaValue::Integer(n) => n.to_string(),
+                            LuaValue::Number(n) => n.to_string(),
+                            _ => format!("a {}", other.type_name()),
+                        };
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': step {}: volume must be a number from 0 to 1, got {}",
+                            track_name, step_no, got
+                        )));
+                    }
+                };
+                // Strict: mlua reads any non-nil value as `true`, so
+                // `slide = 0` would silently turn the slide on (ADR 0016).
+                let slide = match override_tbl.get::<LuaValue>("slide")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Boolean(b) => Some(b),
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': slide must be true or false, got {}",
+                            track_name,
+                            other.type_name()
+                        )));
+                    }
+                };
+
+                match base_step {
+                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide }),
+                    Step::Rest if slide == Some(true) => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': a rest can't slide",
+                            track_name
+                        )));
+                    }
+                    Step::Rest => Step::Rest,
+                    Step::Tie { .. } => Step::Tie {
+                        slide: slide == Some(true),
+                        volume,
+                    },
+                }
+            }
+            _ => {
+                return Err(LuaError::RuntimeError(format!(
+                    "pattern.compile: track '{}': token must be a string or override table",
+                    track_name
+                )));
+            }
+        };
+        steps.push(step);
+    }
+
+    if steps.is_empty() {
+        return Err(LuaError::RuntimeError(format!(
+            "pattern.compile: track '{}' token table is empty",
+            track_name
+        )));
+    }
+
+    Ok(steps)
+}
+
+pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
+    use std::collections::BTreeMap;
+
+    use crate::audio_engine::Bus;
+    use crate::pattern::{
+        compile_multi_track_pattern, compile_multi_track_pattern_with_steps, compile_pattern,
+    };
+
+    let pattern_tbl: LuaTable = lua.globals().get("pattern")?;
+
+    fn compile_pattern_call(pattern: LuaValue, opts: LuaTable) -> LuaResult<u64> {
+        let bpm: f32 = opts.get::<Option<f32>>("bpm")?.unwrap_or(120.0);
+        let steps_per_beat: f32 = opts.get::<Option<f32>>("steps_per_beat")?.unwrap_or(4.0);
+        let looping: bool = opts.get::<Option<bool>>("loop")?.unwrap_or(true);
+
+        // Sequences always ride the music bus. For sfx-style event sounds, use
+        // direct synth.sfx() calls instead of sequences.
+        let bus = Bus::Music;
+
+        let parse_patch =
+            |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
+                match patch_tbl_opt {
+                    Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
+                    None => Ok(crate::audio_engine::PatchOpts {
+                        wave: Some(0),
+                        freq_hz: None,
+                        volume: Some(0.5),
+                        param: None,
+                        shape: None,
+                        attack_ms: Some(4.0),
+                        hold_ms: Some(0.0),
+                        decay_ms: Some(100.0),
+                        sustain: Some(0.0),
+                        release_ms: Some(10.0),
+                        slide_semitones: None,
+                        slide_ms: None,
+                    }),
+                }
+            };
+
+        let compiled = match pattern {
+            LuaValue::String(s) => {
+                let pattern_string = s.to_string_lossy();
+                let patch_tbl_opt: Option<LuaTable> = opts.get("patch")?;
+                let patch = parse_patch(patch_tbl_opt)?;
+                compile_pattern(&pattern_string, bpm, steps_per_beat, patch, looping, bus)
+            }
+            LuaValue::Table(track_tbl) => {
+                let mut string_tracks = BTreeMap::new();
+                let mut step_tracks = BTreeMap::new();
+                for pair in track_tbl.pairs::<LuaValue, LuaValue>() {
+                    let (k, v) = pair?;
+                    let key = match k {
+                        LuaValue::String(s) => s.to_string_lossy().to_string(),
+                        _ => {
+                            return Err(LuaError::RuntimeError(
+                                "pattern.compile: track names must be strings".to_string(),
+                            ));
+                        }
+                    };
+                    match v {
+                        LuaValue::String(s) => {
+                            string_tracks.insert(key, s.to_string_lossy().to_string());
+                        }
+                        LuaValue::Table(token_tbl) => {
+                            let steps = parse_token_table(&token_tbl, &key)?;
+                            step_tracks.insert(key, steps);
+                        }
+                        _ => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "pattern.compile: track '{}' must be a step string or token table",
+                                key
+                            )));
+                        }
+                    }
+                }
+
+                let patches_tbl: Option<LuaTable> = opts.get("patches")?;
+                let patches_tbl = patches_tbl.ok_or_else(|| {
+                    LuaError::RuntimeError(
+                        "pattern.compile: multi-track patterns require opts.patches".to_string(),
+                    )
+                })?;
+
+                let mut patches = BTreeMap::new();
+                for pair in patches_tbl.pairs::<LuaValue, LuaValue>() {
+                    let (k, v) = pair?;
+                    let key = match k {
+                        LuaValue::String(s) => s.to_string_lossy().to_string(),
+                        _ => {
+                            return Err(LuaError::RuntimeError(
+                                "pattern.compile: patch names must be strings".to_string(),
+                            ));
+                        }
+                    };
+                    let patch_tbl = match v {
+                        LuaValue::Table(t) => t,
+                        _ => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "pattern.compile: patch '{}' must be a table",
+                                key
+                            )));
+                        }
+                    };
+                    patches.insert(key, parse_patch(Some(patch_tbl))?);
+                }
+
+                if step_tracks.is_empty() {
+                    compile_multi_track_pattern(
+                        &string_tracks,
+                        bpm,
+                        steps_per_beat,
+                        &patches,
+                        looping,
+                        bus,
+                    )
+                } else if string_tracks.is_empty() {
+                    compile_multi_track_pattern_with_steps(
+                        &step_tracks,
+                        bpm,
+                        steps_per_beat,
+                        &patches,
+                        looping,
+                        bus,
+                    )
+                } else {
+                    return Err(LuaError::RuntimeError(
+                        "pattern.compile: cannot mix step strings and token tables in a single pattern"
+                            .to_string(),
+                    ));
+                }
+            }
+            _ => Err(crate::pattern::ParseError {
+                message: "pattern.compile: pattern must be a string or table".to_string(),
+            }),
+        };
+
+        match compiled {
+            Ok(pattern) => {
+                let handle = crate::pattern_registry::compile_and_add(pattern);
+                Ok(handle.id())
+            }
+            Err(e) => Err(LuaError::RuntimeError(e.to_string())),
+        }
+    }
+    let compile = lua.create_function(|_, (pattern, opts): (LuaValue, LuaTable)| {
+        caught(compile_pattern_call(pattern, opts))
+    })?;
+    let compile = fallible_at_caller(lua, compile)?;
+    pattern_tbl.set(
+        "compile",
+        wrap(lua, compile, "pattern.compile", &["any", "table"])?,
+    )?;
+
+    let play = lua.create_function(|_, id: u64| {
+        let handle = crate::pattern::PatternHandle::new(id);
+        crate::pattern_registry::play(handle);
+        Ok(())
+    })?;
+    pattern_tbl.set("play", wrap(lua, play, "pattern.play", &["u64"])?)?;
+
+    let stop = lua.create_function(|_, id: u64| {
+        let handle = crate::pattern::PatternHandle::new(id);
+        // The mixer releases its voices (ADR 0017).
+        let _ = crate::pattern_registry::stop(handle);
+        Ok(())
+    })?;
+    pattern_tbl.set("stop", wrap(lua, stop, "pattern.stop", &["u64"])?)?;
+
+    let stop_all = lua.create_function(|_, ()| {
+        let _ = crate::pattern_registry::stop_all();
+        Ok(())
+    })?;
+    pattern_tbl.set("stop_all", wrap(lua, stop_all, "pattern.stop_all", &[])?)?;
+
+    let step = lua.create_function(|_, id: u64| {
+        let handle = crate::pattern::PatternHandle::new(id);
+        Ok(crate::pattern_registry::current_step(handle) as u64)
+    })?;
+    pattern_tbl.set("step", wrap(lua, step, "pattern.step", &["u64"])?)?;
+
+    Ok(())
+}
+
+/// Installs `neko.save(t)` and `neko.load()` against the resolved
+/// `game_id`. Resolution happens once at session creation via
+/// `GameId::resolve` (preferring `_config().game_id`, falling back to
+/// the project name, then a bundle-hash sentinel), so games that don't
+/// set `game_id` still get stable per-game persistence instead of an
+/// error. The closures each take their own `GameId` clone because
+/// mlua requires `'static` captures.
+pub(crate) fn register_save_api(lua: &Lua, game_id: crate::game_id::GameId) -> LuaResult<()> {
+    let neko: LuaTable = lua.globals().get("neko")?;
+
+    let id_for_save = game_id.clone();
+    let save = lua.create_function(move |lua, value: mlua::Value| {
+        caught(crate::save::lua_to_json(lua, value).and_then(|json| {
+            crate::save::write_save(&id_for_save, &json)
+                .map_err(|e| mlua::Error::external(format!("neko.save: write: {e}")))
+        }))
+    })?;
+    let save = fallible_at_caller(lua, save)?;
+    neko.set("save", wrap(lua, save, "neko.save", &["table"])?)?;
+
+    let id_for_load = game_id;
+    let load = lua.create_function(move |lua, ()| {
+        caught(match crate::save::read_save(&id_for_load) {
+            Ok(None) => Ok(mlua::Value::Nil),
+            Ok(Some(s)) => crate::save::json_to_lua(lua, &s),
+            Err(e) => Err(mlua::Error::external(format!("neko.load: read: {e}"))),
+        })
+    })?;
+    let load = fallible_at_caller(lua, load)?;
+    neko.set("load", wrap(lua, load, "neko.load", &[])?)?;
+
+    Ok(())
+}
+
+/// Registers `gfx.img_size` / `gfx.has_img`, which answer from the
+/// image index, plus the four `gfx.img*` draw calls as no-ops. The draw
+/// calls only draw inside `_draw`, which re-registers them against the
+/// render target each frame; elsewhere (`_init`, the game builder) they
+/// do nothing, like drawing a missing image.
+pub(crate) fn register_image_api(
+    lua: &Lua,
+    images: &Rc<std::cell::RefCell<ImageIndex>>,
+) -> LuaResult<()> {
+    let gfx: LuaTable = lua.globals().get("gfx")?;
+    let index = images.clone();
+    let img_size = lua.create_function(move |_, name: LuaString| {
+        Ok(match index.borrow().size(&name.to_string_lossy()) {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        })
+    })?;
+    gfx.set(
+        "img_size",
+        wrap(lua, img_size, "gfx.img_size", GFX_IMG_SIZE_ARGS)?,
+    )?;
+    let index = images.clone();
+    let has_img = lua.create_function(move |_, name: LuaString| {
+        Ok(index.borrow().size(&name.to_string_lossy()).is_some())
+    })?;
+    gfx.set(
+        "has_img",
+        wrap(lua, has_img, "gfx.has_img", GFX_IMG_SIZE_ARGS)?,
+    )?;
+    let noop = lua.create_function(|_, _: LuaMultiValue| Ok(()))?;
+    gfx.set("img", wrap(lua, noop.clone(), "gfx.img", GFX_IMG_ARGS)?)?;
+    gfx.set(
+        "img_ex",
+        wrap(lua, noop.clone(), "gfx.img_ex", GFX_IMG_EX_ARGS)?,
+    )?;
+    gfx.set(
+        "img_sspr",
+        wrap(lua, noop.clone(), "gfx.img_sspr", GFX_IMG_SSPR_ARGS)?,
+    )?;
+    gfx.set(
+        "img_sspr_ex",
+        wrap(lua, noop, "gfx.img_sspr_ex", GFX_IMG_SSPR_EX_ARGS)?,
+    )?;
+    Ok(())
+}
+
+/// Registers `gfx.spr_batch` and `gfx.spr_batch_ex` for outside
+/// `_draw`, where they draw nothing (`_draw` re-registers them against
+/// the render target each frame). It still checks `positions`, so a
+/// bad table raises the same error wherever it is called.
+pub(crate) fn register_sprite_batch_api(lua: &Lua) -> LuaResult<()> {
+    let gfx: LuaTable = lua.globals().get("gfx")?;
+    let spr_batch = lua.create_function(|_, (_idx, positions): (i32, LuaTable)| {
+        sprite_batch("gfx.spr_batch", &positions, &mut Vec::new(), |_, _| {})
+    })?;
+    let spr_batch = fallible(lua, spr_batch)?;
+    gfx.set(
+        "spr_batch",
+        wrap(lua, spr_batch, "gfx.spr_batch", GFX_SPR_BATCH_ARGS)?,
+    )?;
+    let spr_batch_ex = lua.create_function(|_, args: SprBatchExArgs| {
+        sprite_batch("gfx.spr_batch_ex", &args.1, &mut Vec::new(), |_, _| {})
+    })?;
+    let spr_batch_ex = fallible(lua, spr_batch_ex)?;
+    gfx.set(
+        "spr_batch_ex",
+        wrap(lua, spr_batch_ex, "gfx.spr_batch_ex", GFX_SPR_BATCH_EX_ARGS)?,
+    )
+}
+
+/// `wrap` argument types for `gfx.spr_batch(index, positions)`.
+pub(crate) const GFX_SPR_BATCH_ARGS: &[&str] = &["i32", "table"];
+/// `wrap` argument types for `gfx.spr_batch_ex(index, positions, flip_x,
+/// flip_y, rotation, tint, alpha)`: all seven required, per the `_ex`
+/// convention.
+pub(crate) const GFX_SPR_BATCH_EX_ARGS: &[&str] = &[
+    "i32", "table", "boolean", "boolean", "number", "i32", "number",
+];
+/// `wrap` argument types for `gfx.img_size(name)` / `gfx.has_img(name)`.
+pub(crate) const GFX_IMG_SIZE_ARGS: &[&str] = &["string"];
+/// `wrap` argument types for `gfx.img(name, x, y, alpha?)`.
+pub(crate) const GFX_IMG_ARGS: &[&str] = &["string", "number", "number", "number?"];
+/// `wrap` argument types for `gfx.img_ex(name, x, y, flip_x, flip_y,
+/// rotation, tint, alpha)`.
+pub(crate) const GFX_IMG_EX_ARGS: &[&str] = &[
+    "string", "number", "number", "boolean", "boolean", "number", "i32", "number",
+];
+/// `wrap` argument types for `gfx.img_sspr(name, sx, sy, sw, sh, dx, dy,
+/// alpha?)`.
+pub(crate) const GFX_IMG_SSPR_ARGS: &[&str] = &[
+    "string", "number", "number", "number", "number", "number", "number", "number?",
+];
+/// `wrap` argument types for `gfx.img_sspr_ex(name, sx, sy, sw, sh, dx,
+/// dy, dw, dh, flip_x, flip_y, rotation, tint, alpha)`.
+pub(crate) const GFX_IMG_SSPR_EX_ARGS: &[&str] = &[
+    "string", "number", "number", "number", "number", "number", "number", "number", "number",
+    "boolean", "boolean", "number", "i32", "number",
+];

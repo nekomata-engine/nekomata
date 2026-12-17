@@ -607,12 +607,10 @@ mod tests {
 
     /// Sets the file's modification time, as a write in another tick would.
     fn touch(dir: &tempfile::TempDir, name: &str, secs: u64) {
-        let file = std::fs::File::options()
-            .write(true)
-            .open(dir.path().join(format!("{name}.lua")))
-            .unwrap();
-        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
-            .unwrap();
+        crate::vfs::touch(
+            &dir.path().join(format!("{name}.lua")),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(secs),
+        );
     }
 
     fn mtime(dir: &tempfile::TempDir, name: &str) -> SystemTime {
@@ -706,11 +704,7 @@ mod tests {
         let (dir, mut files) = patterns(&[("song", &empty())]);
         let before = mtime(&dir, "song");
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.5)).unwrap();
-        let file = std::fs::File::options()
-            .write(true)
-            .open(dir.path().join("song.lua"))
-            .unwrap();
-        file.set_modified(before).unwrap();
+        crate::vfs::touch(&dir.path().join("song.lua"), before);
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(bpm(&files), 75.5);
     }

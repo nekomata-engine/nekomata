@@ -875,6 +875,7 @@ pub(crate) mod tests {
             let tie = Step::Tie {
                 slide: true,
                 volume: None,
+                cmd: None,
             };
             let h = play_steps(vec![note("C4"), tie, note("E4")], pinned_second());
             let c4 = hz("C4");
@@ -892,7 +893,7 @@ pub(crate) mod tests {
         fn a_rest_releases_the_whole_instrument() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), Step::Rest, note("E4")], two_parts(0.5));
+            let h = play_steps(vec![note("C4"), Step::REST, note("E4")], two_parts(0.5));
             let _ = run(1);
             assert_eq!(parts_held(h.id()).len(), 1);
             // Past the rest's start and the parts' 5 ms release.

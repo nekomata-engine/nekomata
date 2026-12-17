@@ -705,6 +705,10 @@ pub enum Event {
     /// Stop this voice (`synth.stop`): drop its gate and cancel any part
     /// still waiting out its delay. A no-op if no live voice matches.
     Stop { id: u32 },
+    /// Stop this voice dead (a pattern's `KIL` step command): it fades out
+    /// over [`VOLUME_RAMP_MS`], so it doesn't click, instead of playing its
+    /// release, then frees its slot. A no-op if no live voice matches.
+    Kill { id: u32 },
     /// Drop the gate on every voice owned by this sequence, cancelling its
     /// delayed parts. A no-op if no live voice matches.
     StopOwner { owner: u64 },
@@ -786,6 +790,8 @@ struct Voice {
     bus: Bus,
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
+    /// Killed: fading out over the volume ramp, then done.
+    killed: bool,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
     seq: u64,
     /// The instrument's parts; slots it doesn't use stay inactive.
@@ -996,6 +1002,7 @@ impl Voice {
             volume_ramp_left: 0,
             bus: Bus::Sfx,
             gate: false,
+            killed: false,
             seq: 0,
             parts: [const { PartVoice::silent() }; MAX_PARTS],
         }
@@ -1021,6 +1028,7 @@ impl Voice {
             volume_ramp_left: 0,
             bus: p.bus,
             gate: true,
+            killed: false,
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
@@ -1054,7 +1062,7 @@ impl Voice {
                 self.volume + self.volume_step
             };
         }
-        if self.parts.iter().all(|p| !p.active) {
+        if self.parts.iter().all(|p| !p.active) || (self.killed && self.volume_ramp_left == 0) {
             self.active = false;
         }
         s
@@ -1069,8 +1077,9 @@ impl Voice {
         if let Some(f) = freq_hz.filter(|f| f.is_finite()) {
             self.freq_hz = f;
         }
-        // A NaN volume would poison the mix until the voice ends.
-        if let Some(v) = volume.filter(|v| v.is_finite()) {
+        // A NaN volume would poison the mix until the voice ends; a killed
+        // voice stays on its way out.
+        if let Some(v) = volume.filter(|v| v.is_finite() && !self.killed) {
             let target = v.clamp(0.0, 1.0);
             self.volume_target = target;
             self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
@@ -1113,6 +1122,16 @@ impl Voice {
                 part.active = false;
             }
         }
+    }
+
+    /// Stops the voice dead: no release, just a fade over the volume ramp
+    /// so it doesn't click; `next_sample` frees it at the ramp's end.
+    fn kill(&mut self) {
+        self.release();
+        self.killed = true;
+        self.volume_target = 0.0;
+        self.volume_ramp_left = VOLUME_RAMP_SAMPLES;
+        self.volume_step = -self.volume / VOLUME_RAMP_SAMPLES as f32;
     }
 
     /// Ends the note: drops the gate, sending every sounding part into
@@ -1584,6 +1603,7 @@ fn action_event(action: Action) -> Event {
             freq_hz: None,
             volume: Some(volume),
         },
+        Action::Kill { voice } => Event::Kill { id: voice },
     }
 }
 
@@ -1607,6 +1627,13 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
             for v in voices.iter_mut() {
                 if v.active && v.id == id {
                     v.release();
+                }
+            }
+        }
+        Event::Kill { id } => {
+            for v in voices.iter_mut() {
+                if v.active && v.id == id {
+                    v.kill();
                 }
             }
         }
@@ -1982,6 +2009,7 @@ mod tests {
                 StepParams {
                     volume: Some(0.7),
                     slide: Some(true),
+                    cmd: None,
                 },
             ),
             _ => unreachable!(),
@@ -1992,9 +2020,10 @@ mod tests {
             Step::Tie {
                 slide: true,
                 volume: None,
+                cmd: None,
             },
             note("G4"),
-            Step::Rest,
+            Step::REST,
         ];
         let mut tracks = BTreeMap::new();
         tracks.insert("lead".to_string(), steps);
@@ -2083,6 +2112,96 @@ mod tests {
         );
         assert_eq!(e.take_pattern_ended(1), Some(2), "the one-shot ran out");
         // The test leaks both patterns: the registry is what frees them.
+    }
+
+    #[test]
+    fn playing_tick_timed_step_commands_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        use std::collections::BTreeMap;
+
+        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
+        let note = |n, text| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        };
+        let tie = |text| Step::Tie {
+            slide: false,
+            volume: Some(0.5),
+            cmd: cmd(text, StepKind::Tie),
+        };
+        let rest = |text| Step::Rest {
+            cmd: cmd(text, StepKind::Rest),
+        };
+        // DEL, KIL and OFF on every kind of step that allows them.
+        let steps = vec![
+            note("C4", "DEL02"),
+            tie("DEL01"),
+            rest("DEL03"),
+            note("E4", "KIL04"),
+            note("G4", "OFF02"),
+            tie("KIL01"),
+            note("C5", "OFF01"),
+            tie("OFF03"),
+            rest("KIL02"),
+        ];
+        let mut tracks = BTreeMap::new();
+        tracks.insert("lead".to_string(), steps);
+        let mut patches = BTreeMap::new();
+        patches.insert(
+            "lead".to_string(),
+            InstrumentOpts {
+                volume: Some(0.5),
+                ..PartOpts {
+                    model: Some(2),
+                    shape: Some(1), // ADSR: held until released
+                    attack_ms: Some(1.0),
+                    decay_ms: Some(10.0),
+                    sustain: Some(0.8),
+                    release_ms: Some(50.0),
+                    ..Default::default()
+                }
+                .into()
+            },
+        );
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            480.0,
+            4.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // About twelve steps: every command, and the loop wrapping.
+        for _ in 0..4 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
     }
 
     #[test]
@@ -2730,6 +2849,48 @@ mod tests {
                 "settled at a quarter, window {w}: {after:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_kill_silences_a_voice_within_about_five_ms_without_its_release() {
+        fn levels(mono: &[f32]) -> Vec<f32> {
+            mono.chunks(22)
+                .map(|w| w.iter().fold(0.0f32, |m, s| m.max(s.abs())))
+                .collect()
+        }
+
+        let e = fresh();
+        // Half a second of release, which a kill skips.
+        let slow_release = one_part(
+            3,
+            440.0,
+            0.2,
+            Part {
+                mods: level(
+                    ModShape::Adsr,
+                    EnvSpec {
+                        attack_ms: 1.0,
+                        hold_ms: 0.0,
+                        decay_ms: 1.0,
+                        sustain: 0.8,
+                        release_ms: 500.0,
+                    },
+                ),
+                ..part(square_model())
+            },
+        );
+        e.post(Event::NoteOn(slow_release));
+        let _ = render_ms(&e, 20);
+        let full = levels(&render_ms(&e, 5)).into_iter().fold(0.0f32, f32::max);
+
+        e.post(Event::Kill { id: 3 });
+        let after = levels(&render_ms(&e, 15));
+        assert!(after[0] / full > 0.85, "no click: {:?}", &after[..4]);
+        assert!(
+            after[12..].iter().all(|&l| l == 0.0),
+            "silent from ~6 ms: {after:?}"
+        );
+        assert!(e.active_owners().is_empty(), "the voice is free");
     }
 
     #[test]
@@ -4621,6 +4782,7 @@ mod tests {
             [Step::Tie {
                 slide: false,
                 volume: None,
+                cmd: None,
             }; 7],
         );
         let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);

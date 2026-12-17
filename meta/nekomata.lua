@@ -873,6 +873,13 @@ function music.mutate(volume, pitch, pan) end
 ---@class Nekomata.Pattern
 pattern = {}
 
+---One step of a pattern track's token array, as a table.
+---@class Nekomata.Step
+---@field note string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
+---@field volume? number  step volume, 0 to 1
+---@field slide? boolean  glide into this note, or legato from a tie
+---@field cmd? string  step command: type and two hex digits, `"KIL03"`
+
 ---Compiles a multi-track pattern into a playable **sequence handle**.
 ---Tracks share one step clock; differing-length tracks each wrap on
 ---their own length (loop mode) or fall silent past their end (one-shot).
@@ -882,7 +889,7 @@ pattern = {}
 ---`"-"` (release the voice), or a tie `"&"` (hold the previous note).
 ---A track may instead be a token array (`{ "A3", "&", ... }`), whose
 ---elements may be per-step override tables (`{ note = "A3", volume =
----0.2, slide = true }`).
+---0.2, cmd = "KIL03" }`, a `Nekomata.Step`).
 ---
 ---`slide = true` makes a **glide**, and where it sits picks the kind:
 ---on a note it retriggers, starting at the pitch the track last played
@@ -903,6 +910,15 @@ pattern = {}
 ---so ties can fade a long note. A tie with nothing to hold does nothing,
 ---and it combines with `slide = true`.
 ---
+---`cmd` is the step's **step command**: three upper-case letters and two
+---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
+---table (`{ note = "-", cmd = "KIL03" }`). A step has six **ticks**:
+---`DEL` delays the step by that many ticks (on a rest, its release), `KIL`
+---stops the voice dead (on a rest, its releasing tail) and `OFF` releases
+---it. An unknown type, anything but two hex digits, or a type the kind of
+---step doesn't allow is an error naming the track and step; the manual's
+---"Step commands" lists every type. Step strings can't carry one.
+---
 ---Every track needs a matching entry in `opts.instruments`: the
 ---**instrument** the track plays (the same fields as `synth.sfx` opts,
 ---`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
@@ -913,7 +929,7 @@ pattern = {}
 ---ties ring out. Sequences always ride the music bus (the pause-menu Music
 ---slider). The `patches` key of before instruments is an error that says
 ---how to migrate.
----@param tracks table<string, string|table>  track name -> step string or token array
+---@param tracks table<string, string|(string|Nekomata.Step)[]>  track name -> step string or token array
 ---@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, instruments: table<string, Nekomata.SynthOpts> }
 ---  `bpm` beats per minute; `steps_per_beat` steps per beat (default 4);
 ---  `loop` repeat forever (default true); `instruments` an instrument per

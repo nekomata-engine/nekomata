@@ -2078,6 +2078,9 @@ pattern is rebuilt from it when needed.
     after a rest) does nothing. It combines with `slide = true`: the held note
     both glides and changes volume. A `volume` that isn't a number from 0 to
     1 is an error naming the track and step.
+  - `cmd` in an override table is the step's **step command**, such as
+    `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
+    "Step commands" below.
   - `opts.instruments` maps each track name to an instrument: the same
     fields as `synth.sfx` opts, so it can have two `parts` (see
     "Instruments"). Use `shape = synth.ADSR` to let tied notes ring out.
@@ -2091,7 +2094,8 @@ pattern is rebuilt from it when needed.
 - `pattern.stop(handle)` — stops one pattern and releases its voices.
 - `pattern.stop_all()` — stops every pattern. Live reload and reset already
   call it, so a pattern never plays on under its edited copy.
-- `pattern.step(handle)` — the current 0-based step, shared by every track.
+- `pattern.step(handle)` — the current 0-based step, shared by every track:
+  the step that last started, even when a `DEL` holds back what it plays.
   Safe to poll each frame to sync visuals to the beat; `0` when stopped.
 
 All tracks of a pattern share one clock, so they never drift apart. The clock
@@ -2100,6 +2104,100 @@ and a pattern keeps time through a slow frame or a hidden window. The pause
 menu pauses it. Tracks of different lengths wrap on their own length when
 looping, or fall silent past their end when not. `util.note(name)` and `util.midi_to_freq(midi)` expose the
 same pitch math for hand-rolled `synth` scheduling.
+
+#### Step commands
+
+A step can carry one **step command**, as on the Dirtywave M8: three
+upper-case letters for its type and two upper-case hex digits for its value,
+written `cmd = "ARP37"` in a note, tie or rest table. Step strings can't carry
+one; use a token array. The pattern editor shows a step's command after its
+volume.
+
+```lua
+local beat = pattern.compile({
+  lead = {
+    { note = "C4", cmd = "OFF03" }, -- released halfway through its step
+    { note = "E4", cmd = "DEL02" }, -- starts two ticks late
+    "&",
+    { note = "-", cmd = "KIL01" }, -- cuts the release tail a tick in
+  },
+}, { bpm = 100, instruments = { lead = require("instruments.lead") } })
+```
+
+A step has six **ticks**. Commands that count time count in ticks, and each
+tick starts on its exact sample, as steps do. Ticks stop at the next step, so a
+value that reaches it does nothing there: `DEL06` never plays its step and
+`KIL06` never kills.
+
+| Cmd | Value | Meaning | Note | Tie | Rest |
+|---|---|---|---|---|---|
+| `ARP` | `xy` | Arpeggio: the note, +x, +y semitones, one per tick | ✓ | ✓ | ✗ |
+| `RET` | `xy` | Retrigger every y ticks; x 0–7 lowers, 8–F raises the volume each time. y = 0: one retrigger after x ticks | ✓ | ✗ | ✗ |
+| `DEL` | `xx` | Delay the step by xx ticks | ✓ | ✓ | ✓ |
+| `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
+| `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
+| `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
+| `HOP` | `xx` | After this step, this track jumps to step xx | ✓ | ✓ | ✓ |
+| `TPO` | `xx` | Pattern tempo in bpm | ✓ | ✓ | ✓ |
+| `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
+| `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
+| `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
+| `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
+| `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
+| `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
+
+The rules for every command:
+
+- **The kind of step decides what's allowed.** ✓ marks where each type may
+  go. An unknown type, anything but two upper-case hex digits, or a type the
+  kind of step doesn't allow is an error naming the track and step, so it
+  shows up while you develop.
+- **A value that does nothing does nothing.** `DEL00`, `PSL00` and `TPO00`
+  play as if the command weren't there; they're never an error.
+- **What a command sets lasts until the track's next note**: through the ties after
+  its note, and from its step on when it's on a tie. The next note starts
+  from the instrument's own values again, so a looping pattern sounds the
+  same every pass, and a step without a command plays exactly as its
+  instrument says.
+
+Each command:
+
+- **`ARP xy`** — arpeggio. *Not played yet: it compiles and saves, and the
+  step plays as if it weren't there.*
+- **`RET xy`** — retrigger. *Not played yet: it compiles and saves, and the
+  step plays as if it weren't there.*
+- **`DEL xx`** — waits xx ticks before playing the step. On a note it delays
+  the note and the release of the note before it, so the note before rings
+  on until then; on a tie it delays the tie's volume change; on a rest it
+  delays the release, so the note before plays longer by part of a step.
+  Delaying a few steps by a tick or two adds swing or flams.
+- **`KIL xx`** — stops the track's voice dead xx ticks into the step: no
+  release, just a fade of about 5 ms so it doesn't click. On a note or tie it
+  stops the note (`KIL00` on a note stops it as it starts); on a rest, which
+  releases the note before, it cuts that note's release tail short.
+- **`OFF xx`** — releases the track's voice xx ticks into the step, as a rest
+  would: the instrument plays its release. Use it to play a sustained
+  instrument shorter than a step without a click.
+- **`CHA xx`** — chance. *Not played yet: it compiles and saves, and the
+  step plays as if it weren't there.*
+- **`HOP xx`** — jump. *Not played yet: it compiles and saves, and the step
+  plays as if it weren't there.*
+- **`TPO xx`** — tempo. *Not played yet: it compiles and saves, and the step
+  plays as if it weren't there.*
+- **`PIT xx`** — transpose. *Not played yet: it compiles and saves, and the
+  step plays as if it weren't there.*
+- **`PSL xx`** — glide. *Not played yet: it compiles and saves, and the step
+  plays as if it weren't there.*
+- **`PBN xx`** — bend. *Not played yet: it compiles and saves, and the step
+  plays as if it weren't there.*
+- **`PVB xy`** — vibrato. *Not played yet: it compiles and saves, and the
+  step plays as if it weren't there.*
+- **`HAR` `TBR` `MOR` `xx`** — the model's harmonics, timbre and morph. *Not
+  played yet: they compile and save, and the step plays as if they weren't
+  there.*
+- **`CUT` `RES` `AUX` `xx`** — the filter's cutoff and resonance and the aux
+  mix. *Not played yet: they compile and save, and the step plays as if they
+  weren't there.*
 
 ### `music`
 
@@ -3264,6 +3362,10 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 
 In either mode:
 
+- A step's **step command** (see "Step commands") shows under its volume, both
+  at half size (`KIL03`). The editor keeps the commands a file has, and copies,
+  pastes and moves them with their steps, but can't change them yet: typing a
+  note, rest or tie over a step replaces its command too.
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
   with a step volume changes the held note's volume). A note at 100 plays at
   its instrument's volume and is saved without a `volume`; the grid shows it as

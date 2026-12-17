@@ -70,6 +70,8 @@ use std::path::{Path, PathBuf};
 use toolbar::Toolbar;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+/// Half of [`SMALL`]: two lines fit a grid row.
+const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
 
 /// The header row: picker, marks and the option encoders.
 const HEADER_Y: f32 = PANEL_Y + 34.0;
@@ -440,11 +442,11 @@ impl State {
                 let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
                 return self.run(Command::Fill {
                     selection,
-                    step: Step::Rest,
+                    step: Step::REST,
                 });
             }
             Key::Piano(midi) => Step::note(midi, self.step_volume),
-            Key::Rest => Step::Rest,
+            Key::Rest => Step::REST,
             Key::Tie => Step::TIE,
             Key::Insert | Key::Delete | Key::SetEnd => {
                 return self.press_in_place(key);
@@ -471,7 +473,9 @@ impl State {
             .and_then(|t| t.steps.get(row));
         match step {
             None => self.toast = Some("past the track end: Ctrl+E sets the end".into()),
-            Some(Step::Rest) => self.toast = Some("a rest has no volume: write a note".into()),
+            Some(Step::Rest { .. }) => {
+                self.toast = Some("a rest has no volume: write a note".into())
+            }
             Some(_) => {
                 let typed = self.typing.get_or_insert_default();
                 typed.push(char::from(b'0' + digit));
@@ -769,7 +773,7 @@ impl State {
             .and_then(|p| p.tracks.get(track))
             .and_then(|t| t.steps.get(row));
         match step {
-            None | Some(Step::Rest) => "no step volume".into(),
+            None | Some(Step::Rest { .. }) => "no step volume".into(),
             // A bare note plays at 1; a bare tie follows the note it holds.
             Some(step) => match step.plays_volume() {
                 Some(v) => format!("step vol {}", Knob::StepVolume.format(v)),
@@ -909,7 +913,7 @@ impl State {
         let (track, row) = self.volume_cell();
         let track = self.pattern()?.tracks.get(track)?;
         match track.steps.get(row)? {
-            Step::Rest => None,
+            Step::Rest { .. } => None,
             _ => Some(pattern_doc::plays_at(track, row)),
         }
     }
@@ -2385,7 +2389,9 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
 const SLIDE_MARK_X: f32 = 46.0;
 
 /// One cell: the note column (with its slide mark), then the volume
-/// column, or the volume being typed there (`typed`).
+/// column, or the volume being typed there (`typed`). A step with a step
+/// command shows it under its volume, both at half size, so a track's
+/// column keeps its width.
 fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&str>, r: Rectangle) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
@@ -2394,17 +2400,31 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&s
         text(d, font, "/", r.x + SLIDE_MARK_X, r.y, theme::ACCENT);
     }
     let volume_x = r.x + VOLUME_X;
-    let draw_volume = |d: &mut RaylibDrawHandle| match typed {
-        Some(typed) => text(d, font, typed, volume_x, r.y, theme::ACCENT),
-        None => text(d, font, &grid_volume(step), volume_x, r.y, theme::TEXT_DIM),
+    let size = if step.cmd().is_some() { TINY } else { SMALL };
+    let draw_volume = |d: &mut RaylibDrawHandle| {
+        let (volume, color) = match typed {
+            Some(typed) => (typed.to_string(), theme::ACCENT),
+            None => (grid_volume(step), theme::TEXT_DIM),
+        };
+        d.draw_text_ex(font, &volume, Vector2::new(volume_x, r.y), size, 0.0, color);
     };
+    if let Some(cmd) = step.cmd() {
+        d.draw_text_ex(
+            font,
+            &cmd.to_string(),
+            Vector2::new(volume_x, r.y + TINY),
+            TINY,
+            0.0,
+            theme::TEXT,
+        );
+    }
     match step {
         Step::Note { midi, .. } => {
             text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
             draw_volume(d);
         }
         // A dim `···`.
-        Step::Rest => {
+        Step::Rest { .. } => {
             for i in 0..3 {
                 d.draw_rectangle_rec(
                     Rectangle::new(note_x + 4.0 + i as f32 * 10.0, mid_y, 2.0, 2.0),
@@ -2516,7 +2536,7 @@ const DETAIL_LINE_H: f32 = 24.0;
 fn step_what(step: Option<Step>, sustains: Option<bool>) -> String {
     match step {
         Some(Step::Note { midi, .. }) => pattern_doc::note_name(midi),
-        Some(Step::Rest) => "rest".into(),
+        Some(Step::Rest { .. }) => "rest".into(),
         Some(tie @ Step::Tie { .. }) if tie.slides() && sustains == Some(false) => {
             "tie: may be silent".into()
         }
@@ -2533,7 +2553,7 @@ fn slide_help(step: Option<Step>) -> &'static [&'static str] {
     match step {
         Some(Step::Note { .. }) => &["slide: glide from the", "last note, slide_ms"],
         Some(Step::Tie { .. }) => &["slide: legato glide", "to next note, 1 step"],
-        Some(Step::Rest) => &["rests have no slide"],
+        Some(Step::Rest { .. }) => &["rests have no slide"],
         None => &[],
     }
 }
@@ -2608,6 +2628,17 @@ mod tests {
         crate::font::bundled_for_measuring()
             .measure_text(s, SMALL, 0.0)
             .x
+    }
+
+    #[test]
+    fn a_step_command_and_its_volume_fit_the_cell_at_half_size() {
+        let tiny = |s| {
+            crate::font::bundled_for_measuring()
+                .measure_text(s, TINY, 0.0)
+                .x
+        };
+        assert!(VOLUME_X + tiny("ARP37").max(tiny("100")) <= GRID.col_w);
+        const { assert!(2.0 * TINY <= GRID.row_h, "volume over command") };
     }
 
     #[test]
@@ -2727,6 +2758,7 @@ mod tests {
     #[test]
     fn the_volume_column_shows_hundredths_or_dashes() {
         let tie = |volume| Step::Tie {
+            cmd: None,
             volume,
             slide: None,
         };
@@ -2806,7 +2838,8 @@ mod tests {
             Step::Note {
                 midi: 64,
                 volume: None,
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
         assert_eq!(state.cursor, (0, 1));
@@ -2825,7 +2858,7 @@ mod tests {
         state.press(Key::ToggleEdit);
         state.press(Key::Rest);
         state.press(Key::Tie);
-        assert_eq!(steps(&state, 0)[..2], [Step::Rest, Step::TIE]);
+        assert_eq!(steps(&state, 0)[..2], [Step::REST, Step::TIE]);
         assert_eq!(state.cursor, (0, 2));
     }
 
@@ -2848,7 +2881,7 @@ mod tests {
                 .take()
                 .is_some_and(|t| t.contains("notes and ties"))
         );
-        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(steps(&state, 0)[1], Step::REST);
     }
 
     #[test]
@@ -2865,7 +2898,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [true, false, true, true]
         );
-        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(steps(&state, 0)[1], Step::REST);
         assert_eq!(state.slide_state(), Some(true));
         state.press(Key::Undo);
         assert_eq!(
@@ -2893,6 +2926,7 @@ mod tests {
         let tie = Some(Step::Tie {
             volume: None,
             slide: Some(true),
+            cmd: None,
         });
         assert_eq!(step_what(tie, Some(false)), "tie: may be silent");
         assert_eq!(step_what(tie, Some(true)), "tie");
@@ -2914,9 +2948,10 @@ mod tests {
                 midi: 60,
                 volume: None,
                 slide: None,
+                cmd: None,
             }),
             Some(Step::TIE),
-            Some(Step::Rest),
+            Some(Step::REST),
         ];
         for step in steps {
             for line in slide_help(Some(step).flatten()) {
@@ -2946,13 +2981,14 @@ mod tests {
         state.press(Key::Piano(64));
         state.press(Key::Tie);
         state.press(Key::Undo);
-        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(steps(&state, 0)[1], Step::REST);
         assert_eq!(
             steps(&state, 0)[0],
             Step::Note {
                 midi: 64,
                 volume: None,
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
         assert_eq!(
@@ -3010,6 +3046,7 @@ mod tests {
 
     fn note(midi: i32) -> Step {
         Step::Note {
+            cmd: None,
             midi,
             volume: None,
             slide: None,
@@ -3028,14 +3065,14 @@ mod tests {
         state.press(Key::Insert);
         assert_eq!(
             steps(&state, 0),
-            [note(60), Step::TIE, Step::Rest, note(64)]
+            [note(60), Step::TIE, Step::REST, note(64)]
         );
         assert_eq!(state.cursor, (0, 1));
         state.press(Key::Delete);
         state.press(Key::Delete);
         assert_eq!(
             steps(&state, 0),
-            [note(60), note(64), Step::Rest, Step::Rest]
+            [note(60), note(64), Step::REST, Step::REST]
         );
         assert_eq!(state.cursor, (0, 1));
         assert_eq!(
@@ -3132,6 +3169,7 @@ mod tests {
             coarse: -1,
         });
         let v = |volume| Step::Note {
+            cmd: None,
             midi: 0,
             volume,
             slide: None,
@@ -3143,11 +3181,11 @@ mod tests {
                 other => other,
             })
             .collect();
-        assert_eq!(volumes, [v(Some(0.9)), Step::Rest, v(Some(0.9)), Step::TIE]);
+        assert_eq!(volumes, [v(Some(0.9)), Step::REST, v(Some(0.9)), Step::TIE]);
         state.press(Key::Undo);
         assert_eq!(
             steps(&state, 0),
-            [note(60), Step::Rest, note(64), Step::TIE]
+            [note(60), Step::REST, note(64), Step::TIE]
         );
     }
 
@@ -3158,7 +3196,7 @@ mod tests {
         state.move_cursor((0, 1), false);
         state.step_cursor(1, 0, false);
         state.press(Key::Nudge { fine: 1, coarse: 0 });
-        assert_eq!(steps(&state, 0)[1], Step::Rest);
+        assert_eq!(steps(&state, 0)[1], Step::REST);
         assert_eq!(
             state.toast.take().as_deref(),
             Some("a rest has no volume: write a note")
@@ -3166,7 +3204,7 @@ mod tests {
         state.press(Key::Undo);
         assert_eq!(
             steps(&state, 0),
-            [note(60), Step::Rest, note(64), Step::TIE],
+            [note(60), Step::REST, note(64), Step::TIE],
             "nothing to undo"
         );
     }
@@ -3179,10 +3217,10 @@ mod tests {
         state.step_cursor(0, 2, false);
         assert_eq!(state.cursor, (1, 2), "the cursor goes past a track's end");
         state.press(Key::SetEnd);
-        assert_eq!(steps(&state, 1), [note(36), Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 1), [note(36), Step::REST, Step::REST]);
         state.cursor = (0, 1);
         state.press(Key::SetEnd);
-        assert_eq!(steps(&state, 0), [note(60), Step::Rest]);
+        assert_eq!(steps(&state, 0), [note(60), Step::REST]);
         state.press(Key::Undo);
         assert_eq!(steps(&state, 0).len(), 4);
         assert_eq!(
@@ -3203,7 +3241,7 @@ mod tests {
         state.cursor = (0, 5);
         state.press(Key::SetEnd);
         let mut longer = lead.clone();
-        longer.extend([Step::Rest, Step::Rest]);
+        longer.extend([Step::REST, Step::REST]);
         assert_eq!(steps(&state, 0), longer, "cut steps back, then rests");
         // One undo per Ctrl+E.
         state.press(Key::Undo);
@@ -3247,7 +3285,7 @@ mod tests {
         assert_eq!(state.rename_track(1, "lead"), None);
         state.cursor = (1, 3);
         state.press(Key::SetEnd);
-        assert_eq!(steps(&state, 1)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 1)[1..], [Step::REST, Step::REST, Step::REST]);
         state.cursor = (0, 3);
         state.press(Key::SetEnd);
         assert_eq!(steps(&state, 0), lead, "the cut steps come back");
@@ -3315,7 +3353,7 @@ mod tests {
         state.press(Key::ToggleEdit);
         state.cursor = (0, 3);
         state.press(Key::SetEnd);
-        assert_eq!(steps(&state, 0)[1..], [Step::Rest, Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 0)[1..], [Step::REST, Step::REST, Step::REST]);
     }
 
     #[test]
@@ -3368,7 +3406,8 @@ mod tests {
             Step::Note {
                 midi: 67,
                 volume: None,
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
     }
@@ -3394,7 +3433,8 @@ mod tests {
             Step::Note {
                 midi: 64,
                 volume: Some(0.5),
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
         assert!(on_disk(&dir).contains(r#"{ note = "E4", volume = 0.5 }"#));
@@ -3622,20 +3662,22 @@ mod tests {
             midi: 60,
             volume: None,
             slide: None,
+            cmd: None,
         };
         let e4 = Step::Note {
             midi: 64,
             volume: None,
             slide: None,
+            cmd: None,
         };
         // Rows 0-2 land on rows 1-3; the third is clipped at the track's end.
-        assert_eq!(steps(&state, 0), [c4, c4, Step::Rest, e4]);
+        assert_eq!(steps(&state, 0), [c4, c4, Step::REST, e4]);
         assert_eq!(
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
         state.press(Key::Undo);
-        assert_eq!(steps(&state, 0), [c4, Step::Rest, e4, Step::TIE]);
+        assert_eq!(steps(&state, 0), [c4, Step::REST, e4, Step::TIE]);
     }
 
     #[test]
@@ -3645,14 +3687,15 @@ mod tests {
         state.move_cursor((0, 2), false);
         state.move_cursor((0, 3), true);
         state.press(Key::Rest);
-        assert_eq!(steps(&state, 0)[2..], [Step::Rest, Step::Rest]);
+        assert_eq!(steps(&state, 0)[2..], [Step::REST, Step::REST]);
         assert_eq!(state.cursor, (0, 3), "the cursor stays");
         assert_eq!(
             steps(&state, 1),
             [Step::Note {
                 midi: 36,
                 volume: None,
-                slide: None
+                slide: None,
+                cmd: None
             }]
         );
         assert!(state.selection().is_some(), "the selection stays");
@@ -3665,19 +3708,20 @@ mod tests {
         state.move_cursor((1, 3), true);
         state.press(Key::Nudge { fine: 2, coarse: 0 });
         let n = |midi| Step::Note {
+            cmd: None,
             midi,
             volume: None,
             slide: None,
         };
         // Rests, ties and rows past bass's end stay as they are.
-        assert_eq!(steps(&state, 0), [n(62), Step::Rest, n(66), Step::TIE]);
+        assert_eq!(steps(&state, 0), [n(62), Step::REST, n(66), Step::TIE]);
         assert_eq!(steps(&state, 1), [n(38)]);
         assert_eq!(
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
         state.press(Key::Undo);
-        assert_eq!(steps(&state, 0), [n(60), Step::Rest, n(64), Step::TIE]);
+        assert_eq!(steps(&state, 0), [n(60), Step::REST, n(64), Step::TIE]);
         assert_eq!(steps(&state, 1), [n(36)]);
     }
 
@@ -3703,7 +3747,7 @@ mod tests {
         state.move_cursor((1, 5), true);
         assert_eq!(state.cursor, (1, 5));
         state.press(Key::Rest);
-        assert_eq!(steps(&state, 1), [Step::Rest], "no track grows");
+        assert_eq!(steps(&state, 1), [Step::REST], "no track grows");
     }
 
     #[test]
@@ -3715,10 +3759,11 @@ mod tests {
             midi: 64,
             volume: None,
             slide: None,
+            cmd: None,
         };
-        assert_eq!(looped.tracks[0].steps, [Step::Rest, e4]);
+        assert_eq!(looped.tracks[0].steps, [Step::REST, e4]);
         // bass ends before row 1: it rests through the loop.
-        assert_eq!(looped.tracks[1].steps, [Step::Rest, Step::Rest]);
+        assert_eq!(looped.tracks[1].steps, [Step::REST, Step::REST]);
         assert_eq!(looped.tracks[1].patch, "bass");
     }
 
@@ -4053,7 +4098,7 @@ mod tests {
             let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
             compiled.tracks[0].steps.clone()
         };
-        let rests = vec![crate::pattern::Step::Rest; 4];
+        let rests = vec![crate::pattern::Step::REST; 4];
         state.toggle_mute(0);
         assert_eq!(state.play(0), None);
         assert_eq!(lead_steps(&state), rests);
@@ -4071,7 +4116,7 @@ mod tests {
         state.toggle_mute(0);
         state.move_cursor((0, 1), false);
         assert_eq!(state.play_loop(), None);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST]);
         state.toggle_mute(0);
         let looped = loop_rows(state.pattern().unwrap(), 1, 1);
         assert_eq!(lead_steps(&state), looped.tracks[0].engine_steps());
@@ -4092,7 +4137,7 @@ mod tests {
         assert_eq!(state.play(0), None);
         state.press(Key::ToggleEdit);
         state.press(Key::Rest);
-        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::Rest);
+        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::REST);
         state.press(Key::Undo);
         assert_eq!(
             lead_steps(&state),
@@ -4105,14 +4150,14 @@ mod tests {
         state.move_cursor((0, 1), false);
         state.press(Key::Tie);
         assert_eq!(steps(&state, 0)[1], Step::TIE);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest; 4]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST; 4]);
 
         // A loop plays its own rows of the edited pattern.
         state.toggle_mute(0);
         state.move_cursor((0, 2), false);
         assert_eq!(state.play_loop(), None);
         state.press(Key::Rest);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST]);
 
         state.stop();
         crate::pattern_registry::stop_all();
@@ -4153,14 +4198,14 @@ mod tests {
         state.patch_renamed("lead", "melody", &renamed.patterns);
         state.sync(0.0);
         assert_eq!(state.pattern().unwrap().tracks[0].patch, "melody");
-        assert_eq!(steps(&state, 0)[0], Step::Rest, "the edit is still there");
+        assert_eq!(steps(&state, 0)[0], Step::REST, "the edit is still there");
         assert_eq!(
             pattern_doc::load(&on_disk(&dir)).unwrap(),
             *state.pattern().unwrap()
         );
         // Undo takes back the edit, but never the new link.
         state.press(Key::Undo);
-        assert_ne!(steps(&state, 0)[0], Step::Rest);
+        assert_ne!(steps(&state, 0)[0], Step::REST);
         assert!(on_disk(&dir).contains("require(\"instruments.melody\")"));
         assert!(!on_disk(&dir).contains("instruments.lead"));
     }
@@ -4199,7 +4244,7 @@ mod tests {
     fn volume(state: &State, row: usize) -> Option<f32> {
         match steps(state, 0)[row] {
             Step::Note { volume, .. } | Step::Tie { volume, .. } => volume,
-            Step::Rest => panic!("row {row} is a rest"),
+            Step::Rest { .. } => panic!("row {row} is a rest"),
         }
     }
 

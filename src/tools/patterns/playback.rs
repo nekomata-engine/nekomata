@@ -130,7 +130,7 @@ impl State {
             let steps = if self.audible(i) {
                 track.engine_steps()
             } else {
-                vec![crate::pattern::Step::Rest; track.steps.len()]
+                vec![crate::pattern::Step::REST; track.steps.len()]
             };
             crate::pattern_registry::set_track_steps(handle, &track.name, steps);
         }
@@ -144,7 +144,7 @@ pub(super) fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern
     looped.looping = true;
     for track in &mut looped.tracks {
         track.steps = (first..=last)
-            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
+            .map(|row| track.steps.get(row).copied().unwrap_or(Step::REST))
             .collect();
     }
     looped

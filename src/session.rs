@@ -4089,8 +4089,7 @@ mod tests {
 
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
-    /// thud and coin jingle one instrument of two parts each) and the
-    /// synth example's models all play.
+    /// thud and coin jingle one instrument of two parts each) play.
     #[test]
     fn the_synth_examples_play_instruments() {
         let _guard = crate::audio_engine::lock_engine_for_test();
@@ -4134,10 +4133,6 @@ mod tests {
              assert(COIN.parts[2].delay and COIN.parts[2].delay > 0)
              assert((COIN.parts[2].attack or 0) < 20)
              synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
-        );
-        play(
-            "examples/synth.lua",
-            "for _, m in ipairs(MODELS) do synth.sfx({ model = m }) end",
         );
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }

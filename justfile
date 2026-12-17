@@ -372,7 +372,7 @@ examples:
     just example input_test
     just example spr
     just example sound
-    just example synth
+    just example presets
     just example jumper
     just example multifile
     just example operators

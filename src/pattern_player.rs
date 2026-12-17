@@ -110,6 +110,12 @@ struct Out<'a, N, E> {
 }
 
 impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+    /// A step's length in ms at the current tempo, which a `TPO` may have
+    /// changed from the pattern's.
+    fn step_ms(&self, pattern: &Pattern) -> f32 {
+        60_000.0 / (self.tempo_bpm * pattern.steps_per_beat)
+    }
+
     /// Releases the track's voice, if it holds one.
     fn release(&mut self, state: &mut TrackPlayback) {
         if let Some(voice) = state.voice.take() {
@@ -429,10 +435,11 @@ fn play_step(
                 && state.legato_to.is_none()
                 && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, now.idx))
             {
+                let glide_ms = out.step_ms(pattern);
                 (out.emit)(Action::Glide {
                     voice,
                     freq_hz: to,
-                    glide_ms: pattern.step_duration_seconds() * 1000.0,
+                    glide_ms,
                 });
                 state.legato_to = Some(to);
             }
@@ -1568,6 +1575,31 @@ mod tests {
             assert_eq!(playing.player.current_step(), 2);
             let _ = playing.run(FAST);
             assert_eq!(playing.player.current_step(), 3);
+        }
+
+        #[test]
+        fn a_sliding_tie_after_a_tpo_glides_over_a_step_of_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    with(note("C4"), "TPO78"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: None,
+                    },
+                    note("E4"),
+                ]],
+                false,
+            );
+            let glides: Vec<_> = playing
+                .run(3 * FAST)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::Glide { glide_ms, .. } => Some(glide_ms),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(glides, vec![500.0], "a step at 120 bpm, not 60");
         }
     }
 }

@@ -89,6 +89,8 @@ struct TrackPlayback {
     hop: Hop,
     /// The track's dice for `CHA`.
     chance: Chance,
+    /// The step is a `CHA` the dice skipped: the track holds through it.
+    skipping: bool,
 }
 
 /// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
@@ -394,6 +396,21 @@ fn tick_track(
     out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     let now = state.now;
+    // A `CHA` step the dice skip isn't there: the track holds, as through
+    // a tie, so an arpeggio, sound or bend on its voice goes on.
+    if tick == 0 {
+        state.skipping = now
+            .step
+            .and_then(|step| step.cmd())
+            .is_some_and(|cmd| cmd.kind == CommandType::Cha && !state.chance.plays(cmd.value));
+    }
+    if state.skipping {
+        let held = TrackStep {
+            step: Some(Step::TIE),
+            ..now
+        };
+        return arpeggiate(held, state, tick, out);
+    }
     arpeggiate(now, state, tick, out);
     let Some(cmd) = now.step.and_then(|step| step.cmd()) else {
         if tick == 0 {
@@ -522,9 +539,9 @@ fn tick_track(
                 play_step(pattern, track, now, state, out);
             }
         }
-        // A step the dice skip isn't there: the track holds.
+        // The dice have already rolled at the top: this step plays.
         CommandType::Cha => {
-            if tick == 0 && state.chance.plays(cmd.value) {
+            if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
         }
@@ -2181,6 +2198,90 @@ mod tests {
                         "{text}"
                     );
                 }
+            }
+        }
+
+        /// What a skipped `CHA` holds and a `HOP` doesn't change.
+        mod chance_and_hop {
+            use super::*;
+
+            #[test]
+            fn a_skipped_cha_note_lets_the_arpeggio_run_on() {
+                let actions = timed(vec![
+                    note_with("C4", "ARP47"),
+                    note_with("E4", "CHA00"),
+                    Step::REST,
+                ]);
+                let jumps: Vec<_> = actions
+                    .iter()
+                    .filter(|(n, a)| {
+                        (STEP..2 * STEP).contains(n) && matches!(a, Action::Glide { voice: 1, .. })
+                    })
+                    .collect();
+                assert_eq!(jumps.len(), 6, "a jump every tick: {actions:?}");
+                assert!(note_on_at(&actions, "E4").is_empty(), "the dice skip E4");
+            }
+
+            #[test]
+            fn a_skipped_cha_note_leaves_the_sound_and_bend_alone() {
+                for text in ["TBR10", "PBN10", "PVB44"] {
+                    let actions = timed(vec![note_with("C4", text), note_with("E4", "CHA00")]);
+                    let at_step: Vec<_> = actions.iter().filter(|(n, _)| *n == STEP).collect();
+                    assert!(at_step.is_empty(), "{text}: the voice holds: {actions:?}");
+                }
+            }
+
+            #[test]
+            fn the_note_a_hop_lands_on_still_ends_the_arpeggio() {
+                let actions = timed(vec![
+                    note("E4"),
+                    note_with("C4", "ARP47"),
+                    tie_with("HOP00", None),
+                    Step::TIE,
+                ]);
+                // The HOP plays step 0, E4, after the tie.
+                assert_eq!(note_on_at(&actions, "E4"), [0, 3 * STEP]);
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|(n, a)| *n >= 3 * STEP && matches!(a, Action::Glide { .. })),
+                    "{actions:?}"
+                );
+            }
+
+            #[test]
+            fn a_legato_note_a_hop_lands_on_still_resets_the_sound() {
+                use crate::audio_engine::SoundControl;
+                let actions = timed(vec![
+                    note_with("E4", "PSL03"),
+                    note_with("C4", "TBR10"),
+                    tie_with("HOP00", None),
+                    Step::TIE,
+                ]);
+                let at_hop: Vec<_> = actions
+                    .iter()
+                    .filter(|(n, _)| *n == 3 * STEP)
+                    .map(|(_, a)| *a)
+                    .collect();
+                assert!(
+                    matches!(
+                        at_hop[0],
+                        Action::GlideNote {
+                            from: 2,
+                            voice: 3,
+                            ..
+                        }
+                    ),
+                    "{at_hop:?}"
+                );
+                assert_eq!(
+                    at_hop[1..],
+                    SoundControl::ALL.map(|control| Action::SetSound {
+                        voice: 3,
+                        control,
+                        value: None
+                    })
+                );
             }
         }
 

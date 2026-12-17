@@ -2192,7 +2192,7 @@ Each command:
 - **`CHA xx`** — the note plays with chance xx/FF: `CHAFF` always plays,
   `CHA80` about half the time, `CHA00` never. When it doesn't, the track
   holds as if the step weren't there: the note before rings on, with no
-  release. The draw is random on every playback, so a looping hi-hat line
+  release, and its arpeggio, sound and bend go on as through a tie. The draw is random on every playback, so a looping hi-hat line
   with a few `CHA` steps varies by itself, and a game's music doesn't repeat
   exactly. There is no seed.
 - **`HOP xx`** — after this step, this track goes to its step xx (0-based)

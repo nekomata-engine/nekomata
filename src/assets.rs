@@ -174,10 +174,10 @@ pub fn install_require(lua: &Lua, vfs: Rc<dyn VirtualFs>) -> LuaResult<()> {
                         }
                     };
                     let loader = keep_identity(lua, &name, loader)?;
-                    Ok(LuaMultiValue::from_vec(vec![
-                        LuaValue::Function(loader),
-                        LuaValue::String(lua.create_string(&chunk_name)?),
-                    ]))
+                    // No loader data: Lua 5.4's `require` returns it as a
+                    // second result, which a list ending in a `require`
+                    // (`words = { require("words.a") }`) would keep.
+                    Ok(LuaMultiValue::from_vec(vec![LuaValue::Function(loader)]))
                 }
                 None => {
                     let msg = format!("\n\tno module '{name}' in nekomata vfs");
@@ -1400,6 +1400,27 @@ mod tests {
         install_require(&lua, vfs.clone()).unwrap();
         load_script(&lua, vfs.as_ref()).unwrap();
         assert_eq!(lua.globals().get::<i32>("result").unwrap(), 7);
+    }
+
+    /// A list ending in a `require` holds just the modules, as a speech
+    /// part's `words = { require("words.a"), require("words.b") }` needs:
+    /// no file name trails the last one.
+    #[test]
+    fn a_list_of_requires_holds_only_the_modules() {
+        let lua = Lua::new();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("main.lua"),
+            "result = #{ require 'a', require 'b' }",
+        )
+        .unwrap();
+        fs::write(root.join("a.lua"), "return 'a'").unwrap();
+        fs::write(root.join("b.lua"), "return 'b'").unwrap();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(&root.join("main.lua")));
+        install_require(&lua, vfs.clone()).unwrap();
+        load_script(&lua, vfs.as_ref()).unwrap();
+        assert_eq!(lua.globals().get::<i32>("result").unwrap(), 2);
     }
 
     #[test]

@@ -362,7 +362,7 @@ pub(crate) fn seek(handle: PatternHandle, step: usize) {
 pub(crate) fn set_track_patch(
     handle: PatternHandle,
     track: &str,
-    patch: crate::audio_engine::PatchOpts,
+    patch: crate::audio_engine::InstrumentOpts,
 ) -> bool {
     PATTERN_REGISTRY
         .lock()
@@ -400,7 +400,7 @@ pub(crate) fn compiled(handle: PatternHandle) -> Option<Pattern> {
 pub(crate) mod tests {
     use super::*;
     use crate::audio_engine::lock_engine_for_test;
-    use crate::audio_engine::{Bus, PatchOpts};
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use crate::pattern::{compile_pattern, midi_to_freq};
 
     /// Samples in one step at 60 bpm, one step a beat.
@@ -436,26 +436,28 @@ pub(crate) mod tests {
     }
 
     fn reset() {
+        // Every part plays a model: give the global engine's voices theirs.
+        engine().install_part_renderers_for_test();
         let _ = stop_all();
         set_paused_all(false);
         // Let the mixer take the stops and the voices fade.
         let _ = run(STEP / 4);
     }
 
-    fn sustaining() -> PatchOpts {
-        PatchOpts {
-            wave: Some(0),
-            freq_hz: None,
+    fn sustaining() -> InstrumentOpts {
+        InstrumentOpts {
             volume: Some(0.5),
-            param: None,
-            shape: Some(1), // ADSR: held until released
-            attack_ms: Some(1.0),
-            hold_ms: Some(0.0),
-            decay_ms: Some(10.0),
-            sustain: Some(0.8),
-            release_ms: Some(5.0),
-            slide_semitones: None,
-            slide_ms: None,
+            ..PartOpts {
+                model: Some(0),
+                shape: Some(1), // ADSR: held until released
+                attack_ms: Some(1.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.8),
+                release_ms: Some(5.0),
+                ..Default::default()
+            }
+            .into()
         }
     }
 
@@ -495,16 +497,14 @@ pub(crate) mod tests {
     fn note_onsets_fall_on_exact_step_boundaries_whatever_the_frame_lengths() {
         let _guard = lock_engine_for_test();
         reset();
-        // 110 bpm, 4 steps a beat: a fractional number of samples a step
-        // (6545.45 at 48 kHz). A rest between notes lets each fade to
-        // silence before the next starts.
-        let step = f64::from(60.0f32 / (110.0 * 4.0)) * f64::from(crate::synth::SAMPLE_RATE);
-        assert_ne!(step.fract(), 0.0, "pick a tempo with fractional steps");
+        // 120 bpm, 4 steps a beat: an eighth of a second a step. A rest
+        // between notes lets each fade to silence before the next starts.
+        let step_samples = STEP as f64 / 8.0;
         let mut patch = sustaining();
-        patch.shape = Some(0); // AHD: a short blip
+        patch.parts[0].as_mut().unwrap().shape = Some(0); // AHD: a short blip
         let pattern = compile_pattern(
             "A4, -, A4, -, A4, -, A4, -",
-            110.0,
+            120.0,
             4.0,
             patch,
             false,
@@ -521,7 +521,7 @@ pub(crate) mod tests {
             .cycle()
             .enumerate()
         {
-            if mix.len() >= 8 * step.ceil() as usize {
+            if mix.len() >= 8 * (step_samples.ceil() as usize) {
                 break;
             }
             let buf = engine().render_for_test(*frames);
@@ -535,13 +535,13 @@ pub(crate) mod tests {
         let first_sound = |from: usize| from + mix[from..].iter().position(|s| *s != 0.0).unwrap();
         let lead_in = first_sound(0);
         assert!(lead_in < 4, "step 0 sounds at once");
-        for n in [2usize, 4, 6] {
-            let onset = (n as f64 * step).round() as usize;
+        for step in [2usize, 4, 6] {
+            let onset = (step as f64 * step_samples).round() as usize;
             assert!(
                 mix[onset - 2000..onset].iter().all(|s| *s == 0.0),
-                "silent before step {n}"
+                "silent before step {step}"
             );
-            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {n}");
+            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {step}");
         }
         reset();
     }
@@ -656,7 +656,7 @@ pub(crate) mod tests {
         assert!(play(h));
         let _ = run(STEP / 2);
         let track = compiled(h).unwrap().tracks[0].name.clone();
-        let detuned = PatchOpts {
+        let detuned = InstrumentOpts {
             volume: Some(0.9),
             ..sustaining()
         };
@@ -698,6 +698,216 @@ pub(crate) mod tests {
         assert_eq!(current_step(old), 0);
         assert_eq!(current_step(new), 1);
         reset();
+    }
+
+    /// Patterns playing instruments of two parts (ADR 0021): step volume,
+    /// step slide, ties and rests act on the whole instrument.
+    mod instruments {
+        use super::*;
+        use crate::pattern::{Step, StepParams, compile_multi_track_pattern_with_steps};
+        use std::collections::BTreeMap;
+
+        fn hz(name: &str) -> f32 {
+            match crate::pattern::parse_note_token(name).unwrap() {
+                Step::Pitch(f, _) => f,
+                s => panic!("{name} is not a note: {s:?}"),
+            }
+        }
+
+        fn note(name: &str) -> Step {
+            Step::Pitch(hz(name), StepParams::default())
+        }
+
+        fn slide(name: &str) -> Step {
+            Step::Pitch(
+                hz(name),
+                StepParams {
+                    slide: Some(true),
+                    ..Default::default()
+                },
+            )
+        }
+
+        fn loud(name: &str, volume: f32) -> Step {
+            Step::Pitch(
+                hz(name),
+                StepParams {
+                    volume: Some(volume),
+                    ..Default::default()
+                },
+            )
+        }
+
+        /// A held sine an octave up and a held saw a fifth down detuned
+        /// 10 cents, gliding over 200 ms.
+        fn two_parts(volume: f32) -> InstrumentOpts {
+            let held = sustaining().parts[0].unwrap();
+            InstrumentOpts {
+                volume: Some(volume),
+                slide_ms: Some(200.0),
+                parts: [
+                    Some(PartOpts {
+                        transpose: Some(12.0),
+                        ..held
+                    }),
+                    Some(PartOpts {
+                        model: Some(2),
+                        transpose: Some(-7.0),
+                        detune: Some(10.0),
+                        ..held
+                    }),
+                ],
+                ..Default::default()
+            }
+        }
+
+        /// `two_parts` with its second part pinned to 1 kHz.
+        fn pinned_second() -> InstrumentOpts {
+            let mut patch = two_parts(0.5);
+            patch.parts[1].as_mut().unwrap().pin_hz = Some(1000.0);
+            patch
+        }
+
+        fn play_steps(steps: Vec<Step>, patch: InstrumentOpts) -> PatternHandle {
+            let mut tracks = BTreeMap::new();
+            tracks.insert("lead".to_string(), steps);
+            let mut patches = BTreeMap::new();
+            patches.insert("lead".to_string(), patch);
+            let pattern = compile_multi_track_pattern_with_steps(
+                &tracks,
+                60.0,
+                1.0,
+                &patches,
+                false,
+                Bus::Music,
+            )
+            .unwrap();
+            let h = compile_and_add(pattern);
+            assert!(play(h));
+            h
+        }
+
+        /// Pattern `id`'s held voices: each one's id and the pitch of each
+        /// of its sounding parts.
+        fn parts_held(id: u64) -> Vec<(u32, Vec<f32>)> {
+            engine()
+                .held_parts()
+                .into_iter()
+                .filter(|(owner, _, _)| *owner == id)
+                .map(|(_, voice, parts)| (voice, parts))
+                .collect()
+        }
+
+        /// Asserts pattern `id` holds one voice whose parts sound at
+        /// `want`; returns its voice id.
+        fn assert_pitches(id: u64, want: &[f32], what: &str) -> u32 {
+            let got = parts_held(id);
+            assert_eq!(got.len(), 1, "{what}: one voice, got {got:?}");
+            let (voice, parts) = &got[0];
+            let ok = parts.len() == want.len()
+                && parts
+                    .iter()
+                    .zip(want)
+                    .all(|(g, w)| (g - w).abs() < w * 0.001);
+            assert!(ok, "{what}: parts at {parts:?} Hz, want {want:?}");
+            *voice
+        }
+
+        /// `semis` semitones from `hz`.
+        fn moved(hz: f32, semis: f32) -> f32 {
+            hz * 2f32.powf(semis / 12.0)
+        }
+
+        #[test]
+        fn a_step_volume_scales_both_parts_of_an_instrument() {
+            let _guard = lock_engine_for_test();
+            reset();
+            // ADR 0020: instrument volume 0.8 x step volume 0.5 plays as
+            // an instrument at 0.4 does.
+            let h = play_steps(vec![loud("C4", 0.5)], two_parts(0.8));
+            let (scaled, _) = run(STEP / 2);
+            assert!(stop(h));
+            reset();
+            let h = play_steps(vec![note("C4")], two_parts(0.4));
+            let (want, _) = run(STEP / 2);
+            assert!(stop(h));
+            assert!(want.iter().any(|s| s.abs() > 0.05), "it sounds");
+            assert!(
+                scaled.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6),
+                "both parts scale with the step volume"
+            );
+            reset();
+        }
+
+        #[test]
+        fn a_step_slide_glides_both_unpinned_parts_and_keeps_their_offsets() {
+            let _guard = lock_engine_for_test();
+            reset();
+            let h = play_steps(vec![note("C4"), slide("E4")], two_parts(0.5));
+            let c4 = hz("C4");
+            let _ = run(1);
+            assert_pitches(h.id(), &[moved(c4, 12.0), moved(c4, -6.9)], "C4");
+            // Half way through the instrument's 200 ms slide, two of the
+            // four semitones from C4 to E4 are left.
+            let _ = run(STEP + STEP / 10);
+            assert_pitches(h.id(), &[moved(c4, 14.0), moved(c4, -4.9)], "mid-glide");
+            let _ = run(STEP / 5);
+            let e4 = hz("E4");
+            assert_pitches(h.id(), &[moved(e4, 12.0), moved(e4, -6.9)], "E4");
+            reset();
+        }
+
+        #[test]
+        fn a_pinned_part_does_not_glide() {
+            let _guard = lock_engine_for_test();
+            reset();
+            let h = play_steps(vec![note("C4"), slide("E4")], pinned_second());
+            let _ = run(STEP + STEP / 10);
+            let c4 = hz("C4");
+            assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-glide");
+            reset();
+        }
+
+        #[test]
+        fn a_sliding_tie_glides_the_held_instrument_and_the_next_note_continues_it() {
+            let _guard = lock_engine_for_test();
+            reset();
+            let tie = Step::Tie {
+                slide: true,
+                volume: None,
+            };
+            let h = play_steps(vec![note("C4"), tie, note("E4")], pinned_second());
+            let c4 = hz("C4");
+            // The tie glides over its one step: half way, two semitones up.
+            let _ = run(STEP + STEP / 2);
+            let held = assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-tie");
+            let _ = run(STEP);
+            let e4 = hz("E4");
+            let continued = assert_pitches(h.id(), &[moved(e4, 12.0), 1000.0], "E4");
+            assert_eq!(continued, held, "E4 continues the held voice");
+            reset();
+        }
+
+        #[test]
+        fn a_rest_releases_the_whole_instrument() {
+            let _guard = lock_engine_for_test();
+            reset();
+            let h = play_steps(vec![note("C4"), Step::Rest, note("E4")], two_parts(0.5));
+            let _ = run(1);
+            assert_eq!(parts_held(h.id()).len(), 1);
+            // Past the rest's start and the parts' 5 ms release.
+            let (mix, _) = run(STEP + STEP / 10);
+            assert!(parts_held(h.id()).is_empty(), "released");
+            assert!(
+                mix[STEP + STEP / 20..].iter().all(|s| *s == 0.0),
+                "both parts are silent"
+            );
+            assert!(
+                !engine().active_owners().contains(&h.id()),
+                "the voice is free"
+            );
+            reset();
+        }
     }
 
     #[test]

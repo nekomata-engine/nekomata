@@ -40,6 +40,14 @@ name = "nekomata-jit"
 path = "src/main_jit.rs"
 required-features = ["luajit"]
 
+# The synth benchmarks as a program, for targets the test harness doesn't
+# build for (web, Android): `cargo build --release --features synth-bench
+# --bin nekomata-synth-bench`.
+[[bin]]
+name = "nekomata-synth-bench"
+path = "src/main_synth_bench.rs"
+required-features = ["synth-bench"]
+
 [features]
 # The Lua VM the engine links (ADR 0012). Exactly one: `lua55` is the
 # default; `luajit` (vendored LuaJIT 2.1) builds `nekomata-jit` and needs
@@ -55,8 +63,15 @@ gles = ["sola-raylib/opengl_es_20"]
 # property asks, to check crash reports on a device. Never in a game's
 # library; `just build-android --crash-test` turns it on (DEVELOPING.md).
 android-crash-test = []
+# Builds `nekomata-synth-bench`: the Plaits per-model benchmark and the
+# voice budget check, headless, for the web build (under node) and Android
+# (`just bench-web`, `just bench-android`). Never in a game's runtime.
+synth-bench = []
 
 [dependencies]
+# Views a Plaits part's float work buffer as the 16-bit samples of the
+# particle model's diffuser, without unsafe code.
+bytemuck = "1"
 clap = { version = "4", features = ["derive"] }
 lazy_static = "1"
 # The Lua VM (`lua55` or `luajit`) comes from this crate's features above.

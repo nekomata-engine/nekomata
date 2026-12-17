@@ -268,6 +268,82 @@ bench-catmark:
     cargo test --release --lib bench_catmark -- --ignored --nocapture --test-threads=1
     cargo test --release --no-default-features --features luajit --lib bench_catmark -- --ignored --nocapture --test-threads=1
 
+# Headless benchmark of each Plaits model: its cost per second of audio while it sounds and while a long decay fades to silence. No window. Release build; the models are Rust only, so one Lua flavor covers them.
+bench-plaits:
+    cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1
+
+# Headless voice budget check: whether the mixer renders 16 voices of two parts of the most expensive model, and 16 decaying voices fading to silence, under half of real time per audio buffer. Fails over budget. No window. Release build.
+bench-voices:
+    cargo test --release --lib bench_voice_budget -- --ignored --nocapture --test-threads=1
+
+# The Plaits benchmark and the voice budget check in the web build: wasm, release, run under node. No browser, no window. Needs emsdk (DEVELOPING.md "Measuring the synth on web and Android").
+bench-web:
+    scripts/bench_web.sh
+
+# The Plaits benchmark and the voice budget check on the one Android device or emulator adb sees, run from an adb shell. No app, no window. Needs the NDK (DEVELOPING.md "Measuring the synth on web and Android").
+bench-android:
+    scripts/bench_android.sh
+
+[doc("""
+Re-record the Plaits reference recordings in tests/fixtures/plaits/ from
+Plaits' own C++ code, which src/plaits/ is tested against. `eurorack` is a
+pichenettes/eurorack checkout with its stmlib submodule (the fixtures were
+recorded from eurorack f4cfa76, stmlib e3bd7c9). Needs a C++ compiler.
+Each line records one fixture: keep it in step with the `REFERENCES` table
+in src/plaits/reference_tests.rs. The 6-op FM lines play nekomata-made DX7
+voices from tests/fixtures/plaits/dx7_bank.syx, which the cargo line writes.
+""")]
+plaits-fixtures eurorack:
+    make -C scripts/plaits-ref EURORACK={{ absolute_path(eurorack) }}
+    scripts/plaits-ref/plaits-ref --model 8 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a3.f32
+    scripts/plaits-ref/plaits-ref --model 8 --note 45 --harmonics 0.85 --timbre 0.9 --morph 0.75 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_a2_sync.f32
+    scripts/plaits-ref/plaits-ref --model 9 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/waveshaping_a3.f32
+    scripts/plaits-ref/plaits-ref --model 9 --note 45 --harmonics 0.8 --timbre 0.9 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/waveshaping_a2_folded.f32
+    scripts/plaits-ref/plaits-ref --model 10 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/fm2_a3.f32
+    scripts/plaits-ref/plaits-ref --model 10 --note 45 --harmonics 0.7 --timbre 0.8 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/fm2_a2_feedback.f32
+    scripts/plaits-ref/plaits-ref --model 11 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/formant_a3.f32
+    scripts/plaits-ref/plaits-ref --model 11 --note 45 --harmonics 0.7 --timbre 0.3 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/formant_a2.f32
+    scripts/plaits-ref/plaits-ref --model 12 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/additive_a3.f32
+    scripts/plaits-ref/plaits-ref --model 12 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/additive_a2_bumps.f32
+    scripts/plaits-ref/plaits-ref --model 13 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wavetable_a3.f32
+    scripts/plaits-ref/plaits-ref --model 13 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wavetable_a2_quantized.f32
+    scripts/plaits-ref/plaits-ref --model 14 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/chords_a3.f32
+    scripts/plaits-ref/plaits-ref --model 14 --note 45 --harmonics 0.8 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/chords_a2_wavetable.f32
+    # Speech: nekomata's harmonics spans Plaits' lower third (naive, SAM, LPC
+    # phonemes), so each line passes a third of the REFERENCES harmonics.
+    scripts/plaits-ref/plaits-ref --model 15 --note 57 --harmonics 0.125 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a3_naive_sam.f32
+    scripts/plaits-ref/plaits-ref --model 15 --note 50 --harmonics 0.25 --timbre 0.3 --morph 0.7 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_d3_sam_lpc.f32
+    scripts/plaits-ref/plaits-ref --model 15 --note 45 --harmonics 0.33333334 --timbre 0.5 --morph 0.5 --trigger gate --gate-off-ms 100 --ms 200 -o tests/fixtures/plaits/speech_a2_lpc.f32
+    scripts/plaits-ref/plaits-ref --model 16 --note 57 --harmonics 0.6 --timbre 0.5 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/swarm_a3.f32
+    scripts/plaits-ref/plaits-ref --model 17 --note 60 --harmonics 0.3 --timbre 0.7 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/filtered_noise_c4.f32
+    scripts/plaits-ref/plaits-ref --model 18 --note 60 --harmonics 0.5 --timbre 0.6 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/particle_diffused.f32
+    scripts/plaits-ref/plaits-ref --model 18 --note 72 --harmonics 0.3 --timbre 0.4 --morph 0.8 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/particle_resonant.f32
+    scripts/plaits-ref/plaits-ref --model 19 --note 45 --harmonics 0.1 --timbre 0.5 --morph 0.6 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/string_bridge_a2.f32
+    scripts/plaits-ref/plaits-ref --model 19 --note 52 --harmonics 0.9 --timbre 0.7 --morph 0.97 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/string_dispersion_e3.f32
+    scripts/plaits-ref/plaits-ref --model 20 --note 48 --harmonics 0.4 --timbre 0.6 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/modal_c3.f32
+    scripts/plaits-ref/plaits-ref --model 21 --note 36 --harmonics 0.7 --timbre 0.5 --morph 0.6 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/bass_drum_c2.f32
+    scripts/plaits-ref/plaits-ref --model 22 --note 50 --harmonics 0.5 --timbre 0.4 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/snare_808.f32
+    scripts/plaits-ref/plaits-ref --model 22 --note 55 --harmonics 0.3 --timbre 0.85 --morph 0.7 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/snare_extra_modes.f32
+    scripts/plaits-ref/plaits-ref --model 23 --note 72 --harmonics 0.4 --timbre 0.6 --morph 0.5 --trigger gate --gate-off-ms 50 --ms 100 -o tests/fixtures/plaits/hi_hat_c5.f32
+    scripts/plaits-ref/plaits-ref --model 0 --note 45 --harmonics 0.2 --timbre 0.55 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_vcf_a2.f32
+    scripts/plaits-ref/plaits-ref --model 0 --note 52 --harmonics 0.85 --timbre 0.4 --morph 0.9 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/va_vcf_e3_resonant.f32
+    scripts/plaits-ref/plaits-ref --model 1 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/pd_a3.f32
+    scripts/plaits-ref/plaits-ref --model 1 --note 48 --harmonics 0.75 --timbre 0.9 --morph 0.85 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/pd_c3_pulse.f32
+    scripts/plaits-ref/plaits-ref --model 5 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wave_terrain_a3.f32
+    scripts/plaits-ref/plaits-ref --model 5 --note 36 --harmonics 0.9 --timbre 0.95 --morph 0.97 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wave_terrain_c2_wavetable.f32
+    scripts/plaits-ref/plaits-ref --model 5 --note 55 --harmonics 0.72 --timbre 0.8 --morph 0.1 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wave_terrain_g3_wavetable.f32
+    scripts/plaits-ref/plaits-ref --model 5 --note 40 --harmonics 0.02 --timbre 0.9 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/wave_terrain_e2_folds.f32
+    scripts/plaits-ref/plaits-ref --model 7 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger none --ms 100 -o tests/fixtures/plaits/chiptune_a3.f32
+    scripts/plaits-ref/plaits-ref --model 7 --note 48 --harmonics 0.8 --timbre 0.85 --morph 0.9 --trigger none --ms 100 -o tests/fixtures/plaits/chiptune_c3_inverted.f32
+    scripts/plaits-ref/plaits-ref --model 6 --note 57 --harmonics 0.3 --timbre 0.6 --morph 0.4 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_a3.f32
+    scripts/plaits-ref/plaits-ref --model 6 --note 36 --harmonics 0.75 --timbre 0.15 --morph 0.85 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_c2_organ.f32
+    scripts/plaits-ref/plaits-ref --model 6 --note 84 --harmonics 0.95 --timbre 0.9 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 100 -o tests/fixtures/plaits/string_machine_c6_high.f32
+    cargo test --lib write_dx7_reference_bank -- --ignored
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 0 --note 60 --harmonics 0.9 --accent 0.9 --timbre 0.5 --morph 0.5 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_e_piano.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 3 --note 52 --harmonics 0.2 --accent 0.2 --timbre 0.7 --morph 0.3 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_brass_soft.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 4 --note 64 --harmonics 0.6 --accent 0.6 --timbre 0.4 --morph 0.6 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_alg4.f32
+    scripts/plaits-ref/plaits-ref --model 2 --syx tests/fixtures/plaits/dx7_bank.syx --patch 5 --note 45 --harmonics 1.0 --accent 1.0 --timbre 0.55 --morph 0.45 --trigger gate --gate-off-ms 100 --ms 150 -o tests/fixtures/plaits/six_op_alg6.f32
+
 # Benchmark catmark on one Lua VM: `just catmark` (lua55) or `just catmark luajit` (nekomata-jit). Release build, verbose per-second frame stats; see the header of examples/catmark.lua.
 catmark vm="lua55":
     #!/usr/bin/env bash

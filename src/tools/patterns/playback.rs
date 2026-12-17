@@ -3,8 +3,8 @@
 //! soloed tracks applied, and the playhead it shows.
 
 use super::State;
-use crate::audio_engine::{Bus, PatchOpts};
-use crate::tools::patch_doc;
+use crate::audio_engine::{Bus, InstrumentOpts};
+use crate::tools::instrument_doc;
 use crate::tools::pattern_doc::{Pattern, Selection, Step};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -161,13 +161,13 @@ pub(super) fn compile_preview(
         return Err("the pattern has no tracks yet".into());
     }
     let mut steps = BTreeMap::new();
-    let mut patches: BTreeMap<String, PatchOpts> = BTreeMap::new();
+    let mut patches: BTreeMap<String, InstrumentOpts> = BTreeMap::new();
     for track in &pattern.tracks {
         let path = patches_dir.join(format!("{}.lua", track.patch));
         let text = std::fs::read_to_string(&path)
-            .map_err(|_| format!("can't play: patch `{}` is missing", track.patch))?;
-        let patch = patch_doc::load(&text)
-            .map_err(|r| format!("can't play: patch `{}` is read-only: {r}", track.patch))?;
+            .map_err(|_| format!("can't play: instrument `{}` is missing", track.patch))?;
+        let patch = instrument_doc::load_in(&text, patches_dir.parent())
+            .map_err(|r| format!("can't play: instrument `{}` is read-only: {r}", track.patch))?;
         patches.insert(track.name.clone(), patch.to_opts());
         steps.insert(track.name.clone(), track.engine_steps());
     }

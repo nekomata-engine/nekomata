@@ -27,7 +27,7 @@ pub struct Track {
     #[allow(dead_code)]
     pub name: String,
     pub steps: Vec<Step>,
-    pub patch: crate::audio_engine::PatchOpts,
+    pub patch: crate::audio_engine::InstrumentOpts,
 }
 
 impl Track {
@@ -42,11 +42,13 @@ impl Track {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoteOn {
     pub owner: u64,
-    pub patch: crate::audio_engine::PatchOpts,
+    pub patch: crate::audio_engine::InstrumentOpts,
     pub bus: crate::audio_engine::Bus,
     /// A retriggered glide from the track's previous note (a sliding pitch
     /// step, ADR 0016); `None` plays the note plain.
     pub glide: Option<PitchGlide>,
+    /// The pattern's tempo, which its synced LFOs keep.
+    pub tempo_bpm: f32,
 }
 
 /// Where a retriggered note's pitch starts, relative to its own, and how
@@ -133,6 +135,7 @@ impl Pattern {
             patch,
             bus: self.bus,
             glide: None,
+            tempo_bpm: self.bpm,
         }
     }
 
@@ -358,7 +361,7 @@ pub fn compile_pattern(
     step_string: &str,
     bpm: f32,
     steps_per_beat: f32,
-    patch: crate::audio_engine::PatchOpts,
+    patch: crate::audio_engine::InstrumentOpts,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -375,7 +378,7 @@ pub fn compile_multi_track_pattern(
     track_steps: &BTreeMap<String, String>,
     bpm: f32,
     steps_per_beat: f32,
-    patches: &BTreeMap<String, crate::audio_engine::PatchOpts>,
+    patches: &BTreeMap<String, crate::audio_engine::InstrumentOpts>,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -399,15 +402,15 @@ pub fn compile_multi_track_pattern(
     for track_name in track_steps.keys() {
         if !patches.contains_key(track_name) {
             return Err(ParseError {
-                message: format!("missing patch for track '{track_name}'"),
+                message: format!("missing instrument for track '{track_name}'"),
             });
         }
     }
 
-    for patch_name in patches.keys() {
-        if !track_steps.contains_key(patch_name) {
+    for instrument_name in patches.keys() {
+        if !track_steps.contains_key(instrument_name) {
             return Err(ParseError {
-                message: format!("patch references unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{instrument_name}'"),
             });
         }
     }
@@ -444,7 +447,7 @@ pub fn compile_multi_track_pattern_with_steps(
     track_steps: &BTreeMap<String, Vec<Step>>,
     bpm: f32,
     steps_per_beat: f32,
-    patches: &BTreeMap<String, crate::audio_engine::PatchOpts>,
+    patches: &BTreeMap<String, crate::audio_engine::InstrumentOpts>,
     looping: bool,
     bus: crate::audio_engine::Bus,
 ) -> Result<Pattern, ParseError> {
@@ -468,15 +471,15 @@ pub fn compile_multi_track_pattern_with_steps(
     for track_name in track_steps.keys() {
         if !patches.contains_key(track_name) {
             return Err(ParseError {
-                message: format!("missing patch for track '{track_name}'"),
+                message: format!("missing instrument for track '{track_name}'"),
             });
         }
     }
 
-    for patch_name in patches.keys() {
-        if !track_steps.contains_key(patch_name) {
+    for instrument_name in patches.keys() {
+        if !track_steps.contains_key(instrument_name) {
             return Err(ParseError {
-                message: format!("patch references unknown track '{patch_name}'"),
+                message: format!("instrument names unknown track '{instrument_name}'"),
             });
         }
     }
@@ -510,24 +513,22 @@ pub fn compile_multi_track_pattern_with_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, PatchOpts};
-    use crate::synth::SAMPLE_RATE;
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use std::collections::BTreeMap;
 
-    fn default_patch() -> PatchOpts {
-        PatchOpts {
-            wave: Some(0),
-            freq_hz: None,
+    fn default_patch() -> InstrumentOpts {
+        InstrumentOpts {
             volume: Some(0.5),
-            param: None,
-            shape: None,
-            attack_ms: Some(4.0),
-            hold_ms: Some(0.0),
-            decay_ms: Some(100.0),
-            sustain: Some(0.0),
-            release_ms: Some(10.0),
-            slide_semitones: None,
-            slide_ms: None,
+            ..PartOpts {
+                model: Some(0),
+                attack_ms: Some(4.0),
+                hold_ms: Some(0.0),
+                decay_ms: Some(100.0),
+                sustain: Some(0.0),
+                release_ms: Some(10.0),
+                ..Default::default()
+            }
+            .into()
         }
     }
 
@@ -720,7 +721,7 @@ mod tests {
 
         let err = compile_multi_track_pattern(&tracks, 120.0, 4.0, &patches, true, Bus::Music)
             .unwrap_err();
-        assert!(err.message.contains("missing patch for track 'lead'"));
+        assert!(err.message.contains("missing instrument for track 'lead'"));
     }
 
     #[test]
@@ -736,7 +737,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.message
-                .contains("patch references unknown track 'leed'")
+                .contains("instrument names unknown track 'leed'")
         );
     }
 
@@ -814,33 +815,42 @@ mod tests {
     #[test]
     fn pattern_clock_starts_each_step_a_step_length_of_samples_later() {
         // 60 bpm, one step a beat: a step is one second.
-        let second = u64::from(SAMPLE_RATE);
         let pattern =
             compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), false, Bus::Music).unwrap();
         let mut clock = PatternClock::new(&pattern);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
         assert_eq!(
-            run(&mut clock, 3 * second + 1),
-            vec![(0, 0), (second, 1), (2 * second, 2), (3 * second, 3)]
+            run(&mut clock, 3 * step + 1),
+            vec![(0, 0), (step, 1), (2 * step, 2), (3 * step, 3)]
+        );
+    }
+
+    #[test]
+    fn pattern_clock_keeps_its_tempo_on_a_48_khz_device() {
+        // 120 bpm, one step a beat: a step is half a second, 24 000
+        // frames of 48 kHz output.
+        let pattern =
+            compile_pattern("A4, -, C#4", 120.0, 1.0, default_patch(), false, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        assert_eq!(
+            run(&mut clock, 2 * 24_000 + 1),
+            vec![(0, 0), (24_000, 1), (48_000, 2)]
         );
     }
 
     #[test]
     fn pattern_clock_rounds_fractional_steps_without_drifting() {
-        // 120 bpm, 7 steps a beat: a step is a fractional number of samples
-        // (3428.57 at 48 kHz).
-        // The clock's own math: f32 step seconds, widened.
-        let step = f64::from(60.0f32 / (120.0 * 7.0)) * f64::from(SAMPLE_RATE);
-        assert_ne!(step.fract(), 0.0, "pick a tempo with fractional steps");
-        let start = |n: u64| (n as f64 * step).round() as u64;
+        // 256 bpm, 4 steps a beat: a step is 60/1024 s, 2812.5 samples at
+        // 48 kHz.
         let pattern =
-            compile_pattern("A4, -, C#4", 120.0, 7.0, default_patch(), true, Bus::Music).unwrap();
+            compile_pattern("A4, -, C#4", 256.0, 4.0, default_patch(), true, Bus::Music).unwrap();
         let mut clock = PatternClock::new(&pattern);
-        let started = run(&mut clock, start(1000) + 1);
-        assert_eq!(started[1], (start(1), 1));
-        assert_eq!(started[2], (start(2), 2));
+        let started = run(&mut clock, 2_812_501);
+        assert_eq!(started[1], (2_813, 1));
+        assert_eq!(started[2], (5_625, 2));
         assert_eq!(
             started[1000],
-            (start(1000), 1000),
+            (2_812_500, 1000),
             "no drift after 1000 steps"
         );
     }
@@ -852,8 +862,8 @@ mod tests {
         let mut clock = PatternClock::new(&pattern);
         let _ = run(&mut clock, 100);
         clock.seek(2);
-        let second = u64::from(SAMPLE_RATE);
-        assert_eq!(run(&mut clock, second + 1), vec![(0, 2), (second, 3)]);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
+        assert_eq!(run(&mut clock, step + 1), vec![(0, 2), (step, 3)]);
     }
 
     #[test]

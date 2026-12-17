@@ -3216,7 +3216,7 @@ mod tests {
     fn a_bad_synth_table_is_a_catchable_error_at_the_games_line() {
         let main = "function _init()\n\
                     \x20 local ok, err = pcall(function()\n\
-                    \x20   local id = synth.sfx({ wave = 'square' })\n\
+                    \x20   local id = synth.sfx({ volume = {} })\n\
                     \x20   return id\n\
                     \x20 end)\n\
                     \x20 Sfx = { ok, tostring(err) }\n\
@@ -4012,6 +4012,330 @@ mod tests {
         crate::pattern_registry::stop_all();
     }
 
+    /// The examples that play synth sounds play instruments: each starts
+    /// its song or drone headless, and jumper's sound effects (the land
+    /// thud and coin jingle one instrument of two parts each) and the
+    /// synth example's models all play.
+    #[test]
+    fn the_synth_examples_play_instruments() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        for script in ["examples/jumper.lua", "examples/glide.lua"] {
+            let mut game = load_example(script);
+            let started: bool = game
+                .frame()
+                .lua
+                .load("_update(1 / 60) return Song ~= nil and not SongStale")
+                .eval()
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+            assert!(started, "{script} starts its song");
+            let _ = crate::pattern_registry::stop_all();
+        }
+        let mut sound = load_example("examples/sound/main.lua");
+        let drone: Option<u32> = sound.frame().lua.load("return State.drone").eval().unwrap();
+        assert!(drone.is_some(), "the sound example's drone plays");
+
+        // Each example's top-level locals are in scope at the end of its
+        // chunk: play them from there.
+        let play = |script: &str, tail: &str| {
+            let mut game = load_example(script);
+            let src = std::fs::read_to_string(script).unwrap();
+            // The examples use compound operators, which the engine's
+            // preprocessor expands before loading.
+            let src = crate::preprocess::preprocess(
+                format!("{src}\n{tail}").as_bytes(),
+                crate::lua_vm::LuaVm::Lua55,
+            )
+            .unwrap();
+            game.frame()
+                .lua
+                .load(src.as_slice())
+                .exec()
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+        };
+        play(
+            "examples/jumper.lua",
+            "assert(#LAND.parts == 2 and #COIN.parts == 2)
+             -- The coin's second blip starts late by its part delay.
+             assert(COIN.parts[2].delay and COIN.parts[2].delay > 0)
+             assert((COIN.parts[2].attack or 0) < 20)
+             synth.sfx(JUMP) synth.sfx(LAND) synth.sfx(COIN)",
+        );
+        play(
+            "examples/synth.lua",
+            "for _, m in ipairs(MODELS) do synth.sfx({ model = m }) end",
+        );
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+    }
+
+    /// A pattern names its tracks' sounds `instruments`; the key patches
+    /// had is an error that says how to move on.
+    #[test]
+    fn pattern_compile_refuses_the_retired_patches_key_and_says_how_to_migrate() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut compile = |key: &str| {
+            game.frame()
+                .lua
+                .load(format!(
+                    "return pattern.compile({{ lead = 'C4' }}, {{ {key} = {{ lead = {{}} }} }})"
+                ))
+                .eval::<mlua::Value>()
+        };
+        assert!(compile("instruments").is_ok());
+        let err = compile("patches").unwrap_err().to_string();
+        assert!(
+            err.contains("`opts.patches` is now `opts.instruments`")
+                && err.contains("nekomata migrate"),
+            "{err}"
+        );
+        let _ = crate::pattern_registry::stop_all();
+    }
+
+    /// The waveform constants are gone; reading one says how to move on,
+    /// and the other `synth` names still read as they did.
+    #[test]
+    fn a_retired_waveform_constant_is_an_error_that_says_how_to_migrate() {
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        for name in ["SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE"] {
+            let err = game
+                .frame()
+                .lua
+                .load(format!("return synth.{name}"))
+                .eval::<mlua::Value>()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("synth.{name}")) && err.contains("nekomata migrate"),
+                "{err}"
+            );
+        }
+        let (va, missing): (i32, mlua::Value) = game
+            .frame()
+            .lua
+            .load("return synth.VA, synth.NOT_A_THING")
+            .eval()
+            .unwrap();
+        assert_eq!((va, missing), (0, mlua::Value::Nil));
+    }
+
+    /// `synth.sfx` plays a Plaits model from a flat table, as one voice
+    /// that its id stops.
+    #[test]
+    fn synth_sfx_plays_a_model_as_one_voice() {
+        use crate::audio_engine::{Event, engine};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        engine().install_part_renderers_for_test();
+        // Let voices other tests left finish.
+        engine().post(Event::StopAll);
+        engine().render_for_test(48_000);
+        assert!(engine().active_owners().is_empty());
+
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let id: u32 = game
+            .frame()
+            .lua
+            .load(
+                "assert(synth.VA, 'synth.VA is defined')
+                 assert(synth.LOWPASS == 0 and synth.HIGHPASS == 1 and synth.BANDPASS == 2
+                        and synth.NOTCH == 3, 'filter types are defined')
+                 return synth.sfx({ model = synth.VA, harmonics = 0.2, timbre = 0.7,
+                                    morph = 0.3, freq = 220, shape = synth.ADSR })",
+            )
+            .eval()
+            .unwrap();
+        let mix = engine().render_for_test(4_800);
+        let peak = mix.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.1, "the model sounds: peak {peak}");
+        assert_eq!(engine().active_owners().len(), 1, "one voice");
+
+        game.frame()
+            .lua
+            .load(format!("synth.stop({id})"))
+            .exec()
+            .unwrap();
+        engine().render_for_test(4_800);
+        assert!(engine().active_owners().is_empty(), "its id stopped it");
+
+        let err = game
+            .frame()
+            .lua
+            .load("synth.sfx({ model = 99 })")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown synth model 99"), "{err}");
+    }
+
+    #[test]
+    fn synth_sfx_plays_a_two_part_instrument_as_one_voice() {
+        use crate::audio_engine::{Event, engine};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        engine().install_part_renderers_for_test();
+        // Let voices other tests left finish.
+        engine().post(Event::StopAll);
+        engine().render_for_test(48_000);
+        assert!(engine().active_owners().is_empty());
+
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let id: u32 = game
+            .frame()
+            .lua
+            .load(
+                "return synth.sfx({ freq = 220, parts = {
+                    { model = synth.VA, shape = synth.ADSR },
+                    { model = synth.PARTICLE, shape = synth.ADSR, pin = 2000, delay = 30 } } })",
+            )
+            .eval()
+            .unwrap();
+        let mix = engine().render_for_test(4_800);
+        let peak = mix.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 0.1, "it sounds: peak {peak}");
+        assert_eq!(engine().active_owners().len(), 1, "one voice");
+
+        game.frame()
+            .lua
+            .load(format!("synth.stop({id})"))
+            .exec()
+            .unwrap();
+        engine().render_for_test(4_800);
+        assert!(
+            engine().active_owners().is_empty(),
+            "its id stopped both parts"
+        );
+
+        let err = game
+            .frame()
+            .lua
+            .load("synth.sfx({ parts = { {}, {}, {} } })")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most two parts"), "{err}");
+    }
+
+    /// A pattern file links a two-part instrument file, one of whose parts
+    /// links a word file, and `pattern.compile` plays it.
+    #[test]
+    fn pattern_compile_plays_the_instrument_files_a_pattern_file_links() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let vfs = project(&[
+            ("main.lua", ""),
+            ("words/hello.lua", "return \"a7e832cccd6cdffce6378707\"\n"),
+            (
+                "instruments/duo.lua",
+                "return {
+  freq = 220,
+  volume = 0.5,
+  parts = {
+    {
+      model = synth.SPEECH,
+      harmonics = 0.5,
+      timbre = 0.5,
+      morph = 0.5,
+      words = { require(\"words.hello\") },
+      amp = 1,
+      aux = 0,
+      shape = synth.AHD,
+      attack = 4,
+      hold = 0,
+      decay = 120,
+    },
+    {
+      model = synth.HI_HAT,
+      harmonics = 0.5,
+      timbre = 0.5,
+      morph = 0.5,
+      pin = 8000,
+      delay = 15,
+      amp = 0.4,
+      aux = 0,
+      mods = {
+        { lfo = synth.LFO_SINE, sync = synth.SYNC_1_8, dest = synth.CUTOFF, amount = 0.5 },
+      },
+    },
+  },
+}
+",
+            ),
+            (
+                "patterns/song.lua",
+                "return {
+  tracks = { duo = { \"C4\", \"E4\" } },
+  opts = { bpm = 120, instruments = { duo = require(\"instruments.duo\") } },
+}
+",
+            ),
+        ]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let handle: u64 = game
+            .frame()
+            .lua
+            .load(
+                "local song = require('patterns.song')
+                 return pattern.compile(song.tracks, song.opts)",
+            )
+            .eval()
+            .unwrap();
+        let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(handle))
+            .expect("compiled");
+        let duo = song.tracks[0].patch;
+        assert_eq!((duo.freq_hz, duo.volume), (Some(220.0), Some(0.5)));
+        let [speech, hat] = duo.parts.map(Option::unwrap);
+        assert!(speech.words.is_some(), "the word file's word");
+        assert_eq!(
+            (hat.pin_hz, hat.delay_ms, hat.amp),
+            (Some(8000.0), Some(15.0), Some(0.4))
+        );
+        assert!(hat.mods.is_some());
+    }
+
+    /// `pattern.compile` takes an instrument for each track, and a flat
+    /// patch table as an instrument of one part.
+    #[test]
+    fn pattern_compile_plays_an_instrument_on_each_track() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let (multi, single): (u64, u64) = game
+            .frame()
+            .lua
+            .load(
+                "local lead = { volume = 0.5, slide_ms = 30, parts = {
+                     { model = synth.VA, transpose = 12 },
+                     { model = synth.PARTICLE, pin = 2000, delay = 10 } } }
+                 local bass = { model = synth.CHIPTUNE, volume = 0.7 }
+                 local multi = pattern.compile({ lead = 'C4, E4', bass = 'C2' },
+                     { instruments = { lead = lead, bass = bass } })
+                 local single = pattern.compile('C4', { instrument = lead })
+                 return multi, single",
+            )
+            .eval()
+            .unwrap();
+        let multi = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(multi))
+            .expect("compiled");
+        let single = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(single))
+            .expect("compiled");
+        let track = |p: &crate::pattern::Pattern, name: &str| {
+            p.tracks.iter().find(|t| t.name == name).unwrap().patch
+        };
+        for lead in [track(&multi, "lead"), single.tracks[0].patch] {
+            let [first, second] = lead.parts.map(Option::unwrap);
+            assert_eq!(first.transpose, Some(12.0));
+            assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
+            assert_eq!(lead.volume, Some(0.5));
+            assert_eq!(lead.slide_ms, Some(30.0), "the instrument's slide time");
+        }
+        let bass = track(&multi, "bass");
+        assert_eq!(bass.volume, Some(0.7));
+        assert_eq!(bass.parts[0].unwrap().model, Some(21), "one part");
+        assert!(bass.parts[1].is_none());
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     #[test]
     fn build_game_records_script_errors_instead_of_failing() {
         let vfs = project(&[("main.lua", r#"function _init() error("boom") end"#)]);
@@ -4486,7 +4810,7 @@ mod tests {
                 function _init()
                   Voice = synth.sfx({ shape = synth.ADSR, freq = 440 })
                   Song = pattern.compile({ lead = "C4" },
-                    { bpm = 60, patches = { lead = { shape = synth.ADSR } } })
+                    { bpm = 60, instruments = { lead = { shape = synth.ADSR } } })
                   pattern.play(Song)
                 end
             "#;
@@ -5092,7 +5416,7 @@ mod tests {
                 .unwrap();
             register_pattern_api(&lua).unwrap();
             let src = format!(
-                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, patches = {{ lead = {{}} }} }})"
+                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
             );
             let result = lua.load(src).eval::<mlua::Value>();
             crate::pattern_registry::stop_all();

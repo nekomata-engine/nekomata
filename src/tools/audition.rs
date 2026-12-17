@@ -4,7 +4,7 @@
 //! Auditioning ignores the game's saved volume settings: the tools process
 //! never reads them, and [`attach_mixer`] sets both synth buses to full.
 
-use super::patch_doc::PatchDoc;
+use super::instrument_doc::InstrumentDoc;
 use crate::audio_engine::{Bus, Event, engine};
 use sola_raylib::prelude::RaylibAudio;
 
@@ -25,7 +25,7 @@ pub(super) fn attach_mixer(audio: &'static RaylibAudio) {
 
 /// Starts `doc` at its own pitch and returns the voice id. AHD and DRUM
 /// voices end by themselves; an ADSR voice sustains until [`note_off`].
-pub(super) fn note_on(doc: &PatchDoc) -> u32 {
+pub(super) fn note_on(doc: &InstrumentDoc) -> u32 {
     let id = engine().next_id();
     let mut patch = doc.to_opts().resolve(id, Bus::Sfx);
     patch.owner = AUDITION_OWNER;
@@ -42,7 +42,7 @@ pub(super) fn note_off(id: u32) {
 mod tests {
     use super::*;
     use crate::audio_engine::{Event, engine, lock_engine_for_test};
-    use crate::tools::patch_doc;
+    use crate::tools::instrument_doc;
 
     #[test]
     fn auditioning_a_patch_produces_a_sounding_voice() {
@@ -53,7 +53,7 @@ mod tests {
         let _ = engine().active_owners();
 
         // ADSR so the voice is still sounding when the test looks.
-        let doc = patch_doc::load("return { shape = synth.ADSR, sustain = 0.8 }").unwrap();
+        let doc = instrument_doc::load("return { shape = synth.ADSR, sustain = 0.8 }").unwrap();
         note_on(&doc);
 
         let owners = engine().active_owners();
@@ -61,6 +61,36 @@ mod tests {
             owners.contains(&AUDITION_OWNER),
             "audition must start a voice in the callback mixer (owners {owners:?})"
         );
+        engine().post(Event::StopOwner {
+            owner: AUDITION_OWNER,
+        });
+    }
+
+    #[test]
+    fn a_two_part_adsr_instrument_holds_at_a_piano_note_until_released() {
+        let _guard = lock_engine_for_test();
+        engine().post(Event::StopOwner {
+            owner: AUDITION_OWNER,
+        });
+        let _ = engine().active_owners();
+
+        let doc = instrument_doc::load(
+            "return { parts = { \
+             { model = synth.VA, mods = { { shape = synth.ADSR, sustain = 0.8 } } }, \
+             { model = synth.WAVESHAPING, transpose = 12, shape = synth.ADSR, sustain = 0.8 } } }",
+        )
+        .unwrap();
+        assert!(doc.sustains(), "every part's level holds while gated");
+        // A piano key: the instrument at another pitch, `freq` unchanged.
+        let id = note_on(&InstrumentDoc {
+            freq: 261.63,
+            ..doc.clone()
+        });
+        for _ in 0..20 {
+            let _ = engine().active_owners();
+        }
+        assert!(engine().active_owners().contains(&AUDITION_OWNER));
+        note_off(id);
         engine().post(Event::StopOwner {
             owner: AUDITION_OWNER,
         });

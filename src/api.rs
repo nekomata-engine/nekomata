@@ -7,7 +7,6 @@ use crate::input::{ACTION_NAMES, KEY_TABLE, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGH
 use crate::lua_vm::LuaVm;
 use crate::modulator::ModShape;
 use crate::shader::{ShaderManager, ShaderValue};
-use crate::synth::Waveform;
 use crate::vfs::VirtualFs;
 use mlua::prelude::*;
 use std::cell::RefCell;
@@ -60,6 +59,21 @@ pub fn fallible(lua: &Lua, raw: LuaFunction) -> LuaResult<LuaFunction> {
     let helper: LuaFunction = lua.globals().get("_neko_fallible")?;
     helper.call(raw)
 }
+
+/// Lua source of the builder for `synth`'s `__index`: reading a retired
+/// waveform constant (a name in `retired`) raises at the game's line with
+/// the migration `hint`; any other missing key reads as nil.
+const RETIRED_WAVEFORM_INDEX_LUA: &str = r##"
+local error = error
+return function(retired, hint)
+  return function(_, key)
+    if retired[key] then
+      error("synth." .. key .. " is gone: waveforms became models (ADR 0021); " .. hint, 2)
+    end
+    return nil
+  end
+end
+"##;
 
 /// Wraps `raw`, whose body returns [`caught`]'s result, so its error is
 /// raised from Lua at the game's calling line with the same message,
@@ -387,6 +401,32 @@ pub fn install_print(lua: &Lua, sink: impl Fn(&str) + 'static) -> LuaResult<()> 
     lua.globals().set("print", print)
 }
 
+/// Every `synth.<NAME>` constant, as (name, value): the one list both the
+/// `synth` table and the tools window's restricted loader read, so an
+/// instrument file can use any constant a game can.
+///
+/// - Envelope shapes (AHD, ADSR, DRUM): `ModShape::from_i32`. AHD/DRUM
+///   self-terminate; ADSR sustains until `synth.stop(id)`.
+/// - Modulator destinations (LEVEL, PITCH, ...): `ModDest::from_lua_value`.
+/// - LFO shapes (LFO_SINE, ...) and the beat divisions a synced LFO cycles
+///   in (SYNC_1_4, ...): `LfoShape::from_lua_value`, `lfo_sync_beats`.
+/// - Plaits models (VA, ...): `plaits::Model::from_i32`.
+/// - Filter types (LOWPASS, ...): `plaits::FilterType::from_i32`.
+pub(crate) fn synth_constants() -> impl Iterator<Item = (&'static str, i32)> {
+    use crate::modulator::{LFO_SYNC_CONSTS, LfoShape, ModDest};
+    use crate::plaits::{FilterType, Model};
+    let shapes = ModShape::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let dests = ModDest::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let lfos = LfoShape::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let syncs = LFO_SYNC_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    shapes
+        .chain(dests)
+        .chain(lfos)
+        .chain(syncs)
+        .chain(Model::LUA_CONSTS.iter().copied())
+        .chain(FilterType::LUA_CONSTS.iter().copied())
+}
+
 /// [`setup_api`] for a test of the engine API itself: a `lua55` game,
 /// outside dev mode.
 #[cfg(test)]
@@ -462,20 +502,31 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     let music = lua.create_table()?;
     lua.globals().set("music", music)?;
 
-    // Synthesized sound namespace. Waveform selectors (SINE, SAW, SQUARE,
-    // NOISE, TRIANGLE) mirror the engine's enum idiom and match
-    // crate::synth::Waveform::from_i32. Envelope shapes (AHD, ADSR, DRUM)
-    // match crate::modulator::ModShape::from_i32. AHD/DRUM self-terminate;
-    // ADSR sustains until synth.stop(id). Play/stop closures registered in
-    // the session.
+    // Synthesized sound namespace: its constants, from the one list the
+    // tools window's restricted loader also reads. Play/stop closures are
+    // registered in the session.
     let synth = lua.create_table()?;
-    for (name, value, _) in Waveform::LUA_CONSTS {
-        synth.set(*name, *value)?;
+    for (name, value) in synth_constants() {
+        synth.set(name, value)?;
     }
-    // AHD/DRUM self-terminate; ADSR sustains until synth.stop(id).
-    for (name, value, _) in ModShape::LUA_CONSTS {
-        synth.set(*name, *value)?;
+    let (forever, ms) = crate::modulator::FOREVER;
+    synth.set(forever, f64::from(ms))?;
+    // A waveform constant from before instruments (ADR 0021) is an error
+    // that says how to migrate, rather than a nil that plays nothing.
+    // The metamethod is Lua code so the error is raised by Lua's `error`,
+    // never a Rust `Err` out of a raw callback (#103).
+    let names = lua.create_table()?;
+    for (name, _) in crate::audio_engine::RETIRED_WAVEFORMS {
+        names.set(name, true)?;
     }
+    let builder: LuaFunction = lua
+        .load(RETIRED_WAVEFORM_INDEX_LUA)
+        .set_name("=nekomata/synth.lua")
+        .eval()?;
+    let index: LuaFunction = builder.call((names, crate::audio_engine::MIGRATE_HINT))?;
+    let retired = lua.create_table()?;
+    retired.set("__index", index)?;
+    synth.set_metatable(Some(retired))?;
     lua.globals().set("synth", synth)?;
 
     let pattern = lua.create_table()?;
@@ -813,11 +864,11 @@ mod tests {
         assert!(input.get::<u32>("MOUSE_RIGHT").is_ok());
         assert!(input.get::<u32>("MOUSE_MIDDLE").is_ok());
 
-        // synth exposes waveform constants at static-setup time, but its
+        // synth exposes its constants at static-setup time, but its
         // play/stop closures live in the session loop (per-frame scope), as do
         // sfx's and music's, so those are nil here.
-        assert_eq!(synth.get::<i32>("SINE").unwrap(), 0);
-        assert_eq!(synth.get::<i32>("NOISE").unwrap(), 3);
+        assert_eq!(synth.get::<i32>("VA").unwrap(), 0);
+        assert_eq!(synth.get::<i32>("ADSR").unwrap(), 1);
         assert!(synth.get::<LuaValue>("play").unwrap().is_nil());
         assert!(sfx.get::<LuaValue>("play").unwrap().is_nil());
         assert!(music.get::<LuaValue>("play").unwrap().is_nil());
@@ -2737,6 +2788,11 @@ mod tests {
 
         let mut found_waveforms = std::collections::HashMap::new();
         let mut found_shapes = std::collections::HashMap::new();
+        let mut found_models = std::collections::HashMap::new();
+        let model_names: Vec<&str> = crate::plaits::Model::LUA_CONSTS
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
 
         for line in content.lines() {
             if let Some((key, val)) = line
@@ -2752,20 +2808,16 @@ mod tests {
                     found_waveforms.insert(key.to_string(), val);
                 } else if shape_names.contains(&key) {
                     found_shapes.insert(key.to_string(), val);
+                } else if model_names.contains(&key) {
+                    found_models.insert(key.to_string(), val);
                 }
             }
         }
 
-        for (name, value, _) in Waveform::LUA_CONSTS {
+        for (name, _) in crate::audio_engine::RETIRED_WAVEFORMS {
             assert!(
-                found_waveforms.contains_key(*name),
-                "meta/nekomata.lua missing synth.{} = ...",
-                name
-            );
-            assert_eq!(
-                found_waveforms[*name], *value,
-                "synth.{} mismatch: meta/nekomata.lua says {}, Rust says {}",
-                name, found_waveforms[*name], value
+                !found_waveforms.contains_key(name),
+                "meta/nekomata.lua still declares the retired synth.{name}"
             );
         }
 
@@ -2782,16 +2834,94 @@ mod tests {
             );
         }
 
-        assert_eq!(
-            found_waveforms.len(),
-            Waveform::LUA_CONSTS.len(),
-            "extra waveforms in meta/nekomata.lua not in Waveform::LUA_CONSTS"
-        );
+        for (name, value) in crate::plaits::Model::LUA_CONSTS {
+            assert_eq!(
+                found_models.get(*name),
+                Some(value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+
+        let declared = |name: &str| {
+            content.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix(&format!("synth.{name} = "))
+                    .and_then(|v| v.parse::<i32>().ok())
+            })
+        };
+        for (name, value, _) in crate::modulator::ModDest::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value, _) in crate::modulator::LfoShape::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value, _) in crate::modulator::LFO_SYNC_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+
         assert_eq!(
             found_shapes.len(),
             ModShape::LUA_CONSTS.len(),
             "extra shapes in meta/nekomata.lua not in ModShape::LUA_CONSTS"
         );
+    }
+
+    /// A retired waveform constant raises from Lua (never a Rust `Err`
+    /// out of a raw callback, #103) at the game's line, naming the
+    /// migration; an unknown key still reads as nil.
+    #[test]
+    fn retired_waveform_constant_raises_from_lua_at_the_calling_line() {
+        let lua = Lua::new();
+        setup_api(&lua, false, LuaVm::Lua55).unwrap();
+        let index: LuaFunction = lua
+            .load("return getmetatable(synth).__index")
+            .eval()
+            .unwrap();
+        assert_eq!(
+            index.info().what,
+            "Lua",
+            "the __index metamethod must be Lua code"
+        );
+        let err = lua
+            .load("local _ = 0\nlocal w = synth.SAW")
+            .set_name("=main.lua")
+            .exec()
+            .expect_err("synth.SAW must raise")
+            .to_string();
+        assert!(err.contains("main.lua:2: synth.SAW is gone"), "{err}");
+        assert!(err.contains("nekomata migrate"), "{err}");
+        let unknown: bool = lua.load("return synth.NOT_A_THING == nil").eval().unwrap();
+        assert!(unknown);
+    }
+
+    #[test]
+    fn synth_forever_is_an_endless_hold() {
+        let lua = Lua::new();
+        setup_api(&lua, false, LuaVm::Lua55).unwrap();
+        let forever: bool = lua
+            .load("return synth.FOREVER == math.huge")
+            .eval()
+            .unwrap();
+        assert!(forever);
     }
 
     /// `gfx.camera` takes two numbers or none. One argument or a

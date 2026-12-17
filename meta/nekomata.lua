@@ -449,38 +449,291 @@ function sfx.is_playing(name) end
 ---player's volume sliders attenuate the right sounds; both take the same
 ---`opts` and return a voice id.
 ---
----Waveform selectors:
----
----- SINE:     pure tone; `param` = phase offset
----- SAW:      bright/buzzy; `param` = peak offset (skew)
----- SQUARE:   hollow/chiptune; `param` = pulse width (`0.5` = even square)
----- NOISE:    hiss/percussion; `param` = softness (low-pass darkening)
----- TRIANGLE: soft/rounded; `param` = phase offset
+---Every part plays a model (below). The waveform constants of before
+---instruments (`synth.SINE`, `SAW`, `SQUARE`, `NOISE`, `TRIANGLE`) are
+---gone: reading one is an error that says how to migrate (`nekomata
+---migrate`, and NEKOMATA_MANUAL.md, "Migrating from patches").
 ---
 ---Envelope (amplitude) shapes:
 ---
 ---- AHD:  Attack→Hold→Decay to zero; a *timed* one-shot (self-terminating)
 ---- ADSR: Attack→Decay→Sustain (held) →Release; sustains until `synth.stop`
 ---- DRUM: punchy percussive one-shot (fast attack, curved decay)
+---
+---Modulator destinations, for a `mods` entry's `dest`: the part parameter
+---the modulator moves, by up to its `amount`:
+---
+---- LEVEL:     the level, scaled by `1 - amount + amount * envelope`
+---  (amount `0..1`); several multiply
+---- PITCH:     the pitch, by `amount` semitones
+---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
+---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
+---
+---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
+---note-on and swings the destination by up to `amount` either way (aimed
+---at LEVEL, it dips the level from full by up to `amount`):
+---
+---- LFO_TRIANGLE:  up, down past the note, back
+---- LFO_SINE:      as the triangle, smooth
+---- LFO_RAMP_UP:   rises over the cycle, then jumps back
+---- LFO_RAMP_DOWN: falls over the cycle, then jumps back
+---- LFO_SQUARE:    up for half the cycle, down for the other half
+---
+---Beat divisions, for an LFO's `sync`: how long its cycle lasts, as a note
+---value in 4/4 at the tempo it plays at (a pattern's `bpm`, or 120 bpm for
+---`synth.sfx` and `synth.music`, which have no pattern clock). `SYNC_1_4`
+---is one beat; a `T` is a triplet:
+---
+---- SYNC_4_1, SYNC_2_1, SYNC_1_1: four bars, two bars, one bar
+---- SYNC_1_2, SYNC_1_4, SYNC_1_8, SYNC_1_16, SYNC_1_32
+---- SYNC_1_4T, SYNC_1_8T, SYNC_1_16T
+---
+---Models, for a part's `model` (default VA): each is a synthesis method
+---from Mutable Instruments Plaits, shaped by `harmonics`, `timbre` and
+---`morph` (each `0..1`):
+---
+---- VA: virtual analog, two classic oscillators. `harmonics` detunes the
+---  second one (unison at `0.5`, up to fifths and octaves either side),
+---  `timbre` widens and then hard-syncs a square mixed in, `morph` takes
+---  the second one from a triangle through notched saws, fading it out
+---  toward `1`
+---- WAVESHAPING: a triangle bent by a waveshaper, then folded. `harmonics`
+---  picks the waveshaper's curve, `timbre` folds harder, `morph` skews the
+---  triangle toward a ramp
+---- FM2: two-operator FM, a sine bending another sine's phase. `harmonics`
+---  sets the frequency ratio (it settles on musical ones), `timbre` the
+---  depth, `morph` feedback (rougher below `0.5`, noisier above)
+---- FORMANT: short sine bursts restarted every cycle, like a vowel or a
+---  resonant filter. `timbre` sets the formant, `harmonics` a second
+---  formant's ratio, `morph` the bursts' shape
+---- ADDITIVE: 24 sine harmonics around a peak. `timbre` moves the peak up
+---  the series, `morph` narrows it, `harmonics` adds ripples
+---- WAVETABLE: a grid of single-cycle waves. `timbre` and `morph` pick a
+---  column and a row, `harmonics` a bank (its top half snaps between waves)
+---- CHORDS: a four-note chord. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the sound, from organ to strings to wavetables
+---- SPEECH: vowels. `harmonics` moves from filter formants to 8-bit SAM to
+---  LPC (which starts each note on a consonant), `morph` picks the vowel,
+---  `timbre` shifts the formants. Given `words`, it speaks one instead:
+---  `harmonics` picks the word, `morph` how much of its recorded intonation
+---  plays (`freq = 100` is the pitch it was recorded at); it shapes its own
+---  loudness
+---- SWARM: eight sawtooth voices in short grains around the note.
+---  `harmonics` scatters their pitches (unison at `0`), `timbre` sets how
+---  often grains start, `morph` goes from short separate blips to long
+---  overlapping glides. Aux plays sines instead of saws
+---- FILTERED_NOISE: noise through a resonant filter tuned to the note.
+---  `harmonics` sweeps the filter from low-pass through band-pass to
+---  high-pass, `timbre` takes the noise from slow random steps to hiss,
+---  `morph` adds resonance until it whistles. Aux is two band-passes,
+---  the second up to two octaves off, set by `harmonics`
+---- PARTICLE: random clicks ringing resonant filters near the note.
+---  `harmonics` scatters the filters' pitches, `timbre` sets how dense the
+---  clicks are, `morph` smears them into a wash below `0.5` and makes the
+---  filters ring above it. Aux is the bare clicks
+---- STRING: a plucked string, struck on every note-on. `harmonics` goes
+---  from a buzzing bridge through a plain string to a stiff, bell-like
+---  one, `timbre` brightens the pluck, `morph` lengthens the decay (rings
+---  on near `1`). Aux is the noise burst that plucks it
+---- MODAL: a struck bar, plate or bell, struck on every note-on.
+---  `harmonics` stretches its partials from bar to bell, `timbre`
+---  brightens the strike, `morph` lengthens the decay. Aux is the strike
+---- BASS_DRUM: an 808-style kick, struck on every note-on. `harmonics`
+---  adds a pitch punch, then overdrive past `0.5`; `timbre` brightens it,
+---  `morph` lengthens the decay. Aux is a 909-style kick
+---- SNARE: an 808-style snare, struck on every note-on. `harmonics` mixes
+---  from drum body to snare noise, `timbre` brightens the body, `morph`
+---  lengthens the decay. Aux is a 909-style snare
+---- HI_HAT: an 808-style hi-hat, struck on every note-on. `harmonics`
+---  blends in plain noise, `timbre` brightens it, `morph` opens it from
+---  closed to open. Aux is a ring-modulated, harder-cut variant
+---- VA_VCF: virtual analog through a resonant low-pass filter. `timbre`
+---  opens the filter; `harmonics` adds resonance away from `0.5`, with a
+---  steeper slope below it; `morph` goes from saw (`0`) to square
+---  (`0.5`), then to a thin pulse and back, a sub-octave mixing in near
+---  either end. Aux is the filter's high-pass
+---- PHASE_DISTORTION: a sine whose phase is bent by a second oscillator,
+---  in the manner of Casio's CZ synths. `harmonics` tunes the bending
+---  oscillator, `timbre` sets how far it bends (from a pure sine to a
+---  bright, resonant sweep), `morph` skews its shape. Aux lets the bending
+---  oscillator run free for a metallic, FM-like tone
+---- WAVE_TERRAIN: a point circling over a landscape, its height read as
+---  the sound. `harmonics` picks the landscape (five smooth ones, then
+---  three built from wavetables), `timbre` the circle's size (from a soft
+---  tone to a rich one), `morph` slides the circle sideways. Aux is a
+---  brighter, folded reading
+---- STRING_MACHINE: a 1970s string ensemble, a chord of organ-style voices
+---  through a filter and a chorus. `harmonics` picks the chord, `morph`
+---  the stops (saws, string-like, to squares, organ-like), `timbre` the
+---  brightness, with the chorus deepening away from `0.5`. Main and aux
+---  are the chorus's two channels
+---- CHIPTUNE: a chord of hard-synced squares, the sound of a game
+---  console's sound chip. `harmonics` picks the chord, `timbre` its
+---  inversion, `morph` the squares' sync, from thin pulses through plain
+---  squares to buzzy. Aux is a stepped-triangle bass an octave down
+---- SIX_OP: 6-op FM, a DX7 voice (`dx7`). `harmonics` is the note's velocity,
+---  which the voice turns into operator levels as it was designed to;
+---  `timbre` brightens (above `0.5`) or darkens it; `morph` lengthens
+---  (below `0.5`) or shortens its envelopes. It shapes its own decay
+---
+---Filter types, for a model's `filter`:
+---
+---- LOWPASS:  keeps what is below `cutoff` (darker as it falls)
+---- HIGHPASS: keeps what is above `cutoff` (thinner as it rises)
+---- BANDPASS: keeps a band around `cutoff`, narrower with `resonance`
+---- NOTCH:    drops a band around `cutoff`, narrower with `resonance`
 ---@class Nekomata.Synth
----@field SINE     integer  0
----@field SAW      integer  1
----@field SQUARE   integer  2
----@field NOISE    integer  3
----@field TRIANGLE integer  4
 ---@field AHD      integer  0
 ---@field ADSR     integer  1
 ---@field DRUM     integer  2
+---@field FOREVER  number   math.huge: an envelope `hold` that never ends
+---@field LEVEL     integer  0
+---@field PITCH     integer  1
+---@field HARMONICS integer  2
+---@field TIMBRE    integer  3
+---@field MORPH     integer  4
+---@field CUTOFF    integer  5
+---@field RESONANCE integer  6
+---@field AUX       integer  7
+---@field LFO_TRIANGLE  integer  0
+---@field LFO_SINE      integer  1
+---@field LFO_RAMP_UP   integer  2
+---@field LFO_RAMP_DOWN integer  3
+---@field LFO_SQUARE    integer  4
+---@field SYNC_4_1   integer  0
+---@field SYNC_2_1   integer  1
+---@field SYNC_1_1   integer  2
+---@field SYNC_1_2   integer  3
+---@field SYNC_1_4   integer  4
+---@field SYNC_1_8   integer  5
+---@field SYNC_1_16  integer  6
+---@field SYNC_1_32  integer  7
+---@field SYNC_1_4T  integer  8
+---@field SYNC_1_8T  integer  9
+---@field SYNC_1_16T integer  10
+---@field VA       integer  0
+---@field WAVESHAPING integer  1
+---@field FM2      integer  2
+---@field FORMANT  integer  3
+---@field ADDITIVE integer  4
+---@field WAVETABLE integer  5
+---@field CHORDS   integer  6
+---@field SPEECH   integer  7
+---@field SWARM    integer  8
+---@field FILTERED_NOISE integer  9
+---@field PARTICLE integer  10
+---@field STRING   integer  11
+---@field MODAL    integer  12
+---@field BASS_DRUM integer  13
+---@field SNARE    integer  14
+---@field HI_HAT   integer  15
+---@field VA_VCF   integer  16
+---@field PHASE_DISTORTION integer  17
+---@field WAVE_TERRAIN integer  19
+---@field STRING_MACHINE integer  20
+---@field CHIPTUNE integer  21
+---@field SIX_OP   integer  18
+---@field LOWPASS  integer  0
+---@field HIGHPASS integer  1
+---@field BANDPASS integer  2
+---@field NOTCH    integer  3
 synth = {}
 
-synth.SINE = 0
-synth.SAW = 1
-synth.SQUARE = 2
-synth.NOISE = 3
-synth.TRIANGLE = 4
 synth.AHD = 0
 synth.ADSR = 1
 synth.DRUM = 2
+---An envelope `hold` that never ends (`math.huge` ms): a pitch ramp that
+---stays where it got to, and saves as such in an instrument file.
+synth.FOREVER = math.huge
+synth.LEVEL = 0
+synth.PITCH = 1
+synth.HARMONICS = 2
+synth.TIMBRE = 3
+synth.MORPH = 4
+synth.CUTOFF = 5
+synth.RESONANCE = 6
+synth.AUX = 7
+synth.LFO_TRIANGLE = 0
+synth.LFO_SINE = 1
+synth.LFO_RAMP_UP = 2
+synth.LFO_RAMP_DOWN = 3
+synth.LFO_SQUARE = 4
+synth.SYNC_4_1 = 0
+synth.SYNC_2_1 = 1
+synth.SYNC_1_1 = 2
+synth.SYNC_1_2 = 3
+synth.SYNC_1_4 = 4
+synth.SYNC_1_8 = 5
+synth.SYNC_1_16 = 6
+synth.SYNC_1_32 = 7
+synth.SYNC_1_4T = 8
+synth.SYNC_1_8T = 9
+synth.SYNC_1_16T = 10
+synth.VA = 0
+synth.WAVESHAPING = 1
+synth.FM2 = 2
+synth.FORMANT = 3
+synth.ADDITIVE = 4
+synth.WAVETABLE = 5
+synth.CHORDS = 6
+synth.SPEECH = 7
+synth.SWARM = 8
+synth.FILTERED_NOISE = 9
+synth.PARTICLE = 10
+synth.STRING = 11
+synth.MODAL = 12
+synth.BASS_DRUM = 13
+synth.SNARE = 14
+synth.HI_HAT = 15
+synth.VA_VCF = 16
+synth.PHASE_DISTORTION = 17
+synth.WAVE_TERRAIN = 19
+synth.STRING_MACHINE = 20
+synth.CHIPTUNE = 21
+synth.SIX_OP = 18
+synth.LOWPASS = 0
+synth.HIGHPASS = 1
+synth.BANDPASS = 2
+synth.NOTCH = 3
+
+---One part of an instrument: its model, its tone, its envelope and slide,
+---and where it sits against the note. See `synth.sfx` for the sound fields.
+---@class Nekomata.SynthPart
+---@field model?     integer  a `synth.*` model (default VA)
+---@field harmonics? number   model control `0..1` (default 0.5)
+---@field timbre?    number   model control `0..1` (default 0.5)
+---@field morph?     number   model control `0..1` (default 0.5)
+---@field dx7?       string   a DX7 voice for `synth.SIX_OP` (see `synth.sfx`)
+---@field words?     string[] up to 32 word files for `synth.SPEECH`, each `require("words.<name>")` of a file `nekomata word` wrote (see `synth.sfx`)
+---@field filter?    integer  a `synth.LOWPASS/HIGHPASS/BANDPASS/NOTCH` filter type (default none)
+---@field cutoff?    number   filter cutoff `0..1`, 16 Hz to 16 kHz (default 1)
+---@field resonance? number   filter resonance `0..1` (default 0)
+---@field amp?       number   the part's level `0..8` (default 1); above 1 makes up a quiet model
+---@field aux?       number   crossfade from the model's main output (0) to its aux output (1) (default 0)
+---@field low_pass_gate? boolean  close filter and level together over `gate_decay` on each note-on (default false)
+---@field gate_decay? number  low-pass gate decay `0..1` (default 0.5)
+---@field gate_color? number  low-pass gate colour `0..1` (default 0.5)
+---@field shape?     integer  a `synth.AHD/ADSR/DRUM` envelope (default AHD)
+---@field attack?    number   ms
+---@field hold?      number   ms
+---@field decay?     number   ms
+---@field sustain?   number   ADSR level `0..1` (default 1)
+---@field release?   number   ms
+---@field slide?     number   pitch bend in semitones, reached over `slide_ms`
+---@field slide_ms?  number   slide window in ms (defaults to `decay`)
+---@field transpose? number   semitones from the note (default 0)
+---@field detune?    number   cents from the note (default 0)
+---@field pin?       number   a fixed pitch in Hz, played whatever the note
+---@field delay?     number   ms after the note-on before the part starts
+---@field mods?      { shape?: integer, lfo?: integer, rate?: number, sync?: integer, dest?: integer, amount?: number, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number }[]  up to four modulators (envelopes, or LFOs with `lfo` set), replacing the flat envelope and slide
+
+---An instrument: up to two parts sounding together as one voice. Without
+---`parts`, the table's own part fields make its one part.
+---@class Nekomata.SynthOpts: Nekomata.SynthPart
+---@field freq?   number  the note in Hz (default 440)
+---@field volume? number  `0..1` over every part (default 1)
+---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
+---@field slide_ms? number  beside `parts`: how long a pattern's step slide glides, in ms (default the first part's `slide_ms`)
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -488,15 +741,50 @@ synth.DRUM = 2
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
----(shared across both buses); a 17th steals the quietest.
----@param opts { wave?: integer, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
----  `wave` a `synth.*` waveform (default SINE); `freq` Hz (default 440);
----  `volume` `0..1` (default 1); `param` `0..1` waveform shape (default
----  0.5); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD); `attack`
+---(shared across both buses); a 17th steals the quietest. A voice plays one
+---instrument: up to two parts listed under `parts`, each placed by
+---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
+---cancels a part still waiting out its delay.
+---@param opts Nekomata.SynthOpts
+---  `model` a `synth.*` model (default `synth.VA`), shaped by
+---  `harmonics`, `timbre` and `morph` (`0..1`, default 0.5); a part
+---  with the retired `wave` or `param` is an error that says how to
+---  migrate. `dx7` the DX7 voice `synth.SIX_OP` plays: `"e_piano"` (default),
+---  `"bell"`, `"bass"`, `"brass"`, or the hex digits `nekomata dx7 file.syx`
+---  prints for a voice of yours; `words` the words `synth.SPEECH` speaks,
+---  each `require("words.<name>")` of a word file `nekomata word file.wav
+---  -o words/<name>.lua` wrote, `harmonics` picking one. A model's tone,
+---  every control `0..1`:
+---  `filter` a `synth.*` filter type (default none) with `cutoff` (16 Hz at
+---  0 to 16 kHz at 1, default 1) and `resonance` (default 0); `amp` its
+---  level (default 1, up to 8 to make a quiet model louder); `aux` crossfades to the model's aux output (default
+---  0, the main one); `low_pass_gate = true` closes filter and level after
+---  each note over `gate_decay`, brighter with `gate_color` (each default
+---  0.5): given no envelope, the gate alone shapes the level and the voice
+---  ends once it closes; models that shape their own decay skip the gate.
+---  `freq` Hz (default 440);
+---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
+---  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
+---  envelope plays at full level, releases its note after a second and
+---  ends once it falls silent; give it an ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR
 ---  level (default 1); `slide` pitch bend in semitones (+up/-down) reached
 ---  over `slide_ms` then held (default 0; `slide_ms` defaults to `decay`):
 ---  the arcade jump/coin/laser knob.
+---  `mods` up to four modulators, each an envelope or an LFO aimed at a
+---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
+---  `CUTOFF/RESONANCE/AUX` destination (default LEVEL) and `amount`
+---  (default 1). An envelope takes `shape` (default AHD) and its times in
+---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
+---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat
+---  division locked to the pattern's tempo (120 bpm outside a pattern). They replace the envelope and slide
+---  the flat fields describe, so don't mix the two. ADSR modulators, and
+---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
+---  aimed elsewhere runs its course. A `hold` of `synth.FOREVER` holds forever.
+---  The voice ends when a LEVEL envelope at amount 1 runs out; with none
+---  (a LEVEL envelope below amount 1, a level LFO, no level modulator) it
+---  is a held note: it plays until `synth.stop`, then fades over 5 ms. An
+---  LFO never ends a voice.
 ---@return integer id  pass to `synth.stop`
 function synth.sfx(opts) end
 
@@ -507,7 +795,7 @@ function synth.sfx(opts) end
 ---for sustained tones); see `synth.sfx` for the field reference. Hold the id to
 ---`synth.stop` or `synth.set_freq` the voice (e.g. retune a pad on a chord
 ---change).
----@param opts { wave?: integer, freq?: number, volume?: number, param?: number, shape?: integer, attack?: number, hold?: number, decay?: number, sustain?: number, release?: number, slide?: number, slide_ms?: number }
+---@param opts Nekomata.SynthOpts
 ---@return integer id  pass to `synth.stop`
 function synth.music(opts) end
 
@@ -598,33 +886,39 @@ pattern = {}
 ---
 ---`slide = true` makes a **glide**, and where it sits picks the kind:
 ---on a note it retriggers, starting at the pitch the track last played
----and gliding to its own over the patch's `slide_ms`; on a tie
+---and gliding to its own over the instrument's `slide_ms`; on a tie
 ---(`{ note = "&", slide = true }`) it is legato, gliding the held note to
 ---the track's next note over one step, and that note carries on without
----a new attack (needs a sustaining patch, `synth.ADSR`). The first note a
+---a new attack (needs a sustaining instrument, `synth.ADSR`). The first note a
 ---pattern plays has nothing to glide from, so it plays plain; a loop
 ---wrap glides from the previous pass. `slide` must be `true` or `false`
----and can't go on a rest. This is not the patch's `slide`, which bends
+---and can't go on a rest. This is not the instrument's `slide`, which bends
 ---every note away from its own pitch.
 ---
 ---`volume` is the step's volume, from 0 to 1 (anything else is an
----error): the step plays at its patch volume × the step volume, so `1`
----or no `volume` plays at the patch's level. On a note it holds for that
+---error): the step plays at its instrument volume × the step volume, so `1`
+---or no `volume` plays at the instrument's level. On a note it holds for that
 ---note; on a tie (`{ note = "&", volume = 0.2 }`) it changes the held
 ---note's volume from that step on (ramped over ~5 ms, pitch untouched),
 ---so ties can fade a long note. A tie with nothing to hold does nothing,
 ---and it combines with `slide = true`.
 ---
----Every track needs a matching entry in `opts.patches`; a patch is the
----synth voice shape (the same fields as `synth.sfx` opts, including a
----`shape` field: `synth.AHD` / `synth.ADSR` / `synth.DRUM`, default AHD).
----Set `shape = synth.ADSR` to sustain a patch across rest steps so ties
----ring out. Sequences always ride the music bus (the pause-menu Music slider).
+---Every track needs a matching entry in `opts.instruments`: the
+---**instrument** the track plays (the same fields as `synth.sfx` opts,
+---`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
+---`synth.DRUM`, default AHD). Step volume and slide act on the whole
+---instrument: a glide moves every unpinned part and keeps its
+---`transpose` and `detune`, over the instrument's `slide_ms`.
+---Set `shape = synth.ADSR` to sustain an instrument across rest steps so
+---ties ring out. Sequences always ride the music bus (the pause-menu Music
+---slider). The `patches` key of before instruments is an error that says
+---how to migrate.
 ---@param tracks table<string, string|table>  track name -> step string or token array
----@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, patches: table<string, table> }
+---@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, instruments: table<string, Nekomata.SynthOpts> }
 ---  `bpm` beats per minute; `steps_per_beat` steps per beat (default 4);
----  `loop` repeat forever (default true); `patches` a synth patch per
----  track name (`synth.sfx` opts fields).
+---  `loop` repeat forever (default true); `instruments` an instrument per
+---  track name (`synth.sfx` opts fields), each often
+---  `require("instruments.<name>")` of an instrument file.
 ---@return integer handle  pass to `pattern.play` / `pattern.stop` / `pattern.step`
 function pattern.compile(tracks, opts) end
 

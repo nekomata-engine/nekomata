@@ -87,6 +87,10 @@ The accepted-licenses list lives in `about.toml`. If a new dep brings in a
 license that's not in the list, cargo-about errors; add the SPDX ID after
 eyeballing the terms, or replace the dep.
 
+Code ported into nekomata's own source from another project (the Plaits port in
+`src/plaits/`) isn't a crate, so cargo-about can't see it: its notice is written
+into the template, `about.md.hbs`, under "Ported code".
+
 ## Docs
 
 Documentation is written in Markdown. It's formatted with `deno fmt`, but it's
@@ -274,6 +278,36 @@ calls emscripten's abort as the game first connects audio to the speakers, and
 NEKO_SMOKE_FAULT=abort scripts/web_smoke_test.sh   # fails: the wasm aborted
 NEKO_SMOKE_FAULT=silent scripts/web_smoke_test.sh  # fails: no audio signal
 ```
+
+### Measuring the synth on web and Android
+
+Two headless benchmarks guard the synth's cost (ADR 0021), with no window
+and no audio device:
+
+- `just bench-plaits`: what one part of each Plaits model costs per second
+  of audio, sounding and decaying to silence.
+- `just bench-voices`: the voice budget check. It renders the mixer one
+  480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
+  with 16 voices of two parts of each model in turn (filtered, three
+  envelopes and an LFO each, a new note stealing a voice every 60 ms), then
+  16 voices of string, modal and drums struck once and fading to silence. It
+  fails when a scenario's mean render time per buffer reaches half the
+  buffer's duration (2x headroom).
+
+Render cost is the proxy for dropout-free playback: nothing here plays a
+sound. The same two run on the other targets through `nekomata-synth-bench`,
+a program built only with the `synth-bench` feature (the library's tests
+don't build there), which exits non-zero over budget:
+
+- `just bench-web` builds it for wasm in release, with the web runtime's
+  codegen and link flags minus the browser-only ones, and runs it under node
+  (V8, the engine Chromium runs the wasm on).
+- `just bench-android` builds it for the ABI of the one device or emulator
+  `adb` sees, pushes it to `/data/local/tmp` and runs it from a shell there.
+  An emulator runs x86_64 on the host's CPU, so only a real phone (arm64)
+  measures what a player hears; measure on one before a release. A headless
+  emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot
+  -no-boot-anim -gpu swiftshader_indirect`.
 
 ## CI (`.github/workflows/ci.yml`)
 

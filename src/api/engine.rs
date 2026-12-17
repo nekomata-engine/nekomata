@@ -556,7 +556,7 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let sfx = lua.create_function(|_, opts: LuaTable| {
         caught(
-            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
                 let id = engine().next_id();
                 engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
                 id
@@ -568,7 +568,7 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
 
     let music = lua.create_function(|_, opts: LuaTable| {
         caught(
-            crate::audio_engine::PatchOpts::from_lua_table(&opts).map(|opts| {
+            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
                 let id = engine().next_id();
                 engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
                 id
@@ -579,7 +579,7 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
 
     let stop = lua.create_function(|_, id: u32| {
-        engine().post(Event::NoteOff { id });
+        engine().post(Event::Stop { id });
         Ok(())
     })?;
     synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;
@@ -751,22 +751,23 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
         let bus = Bus::Music;
 
         let parse_patch =
-            |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::PatchOpts> {
+            |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::InstrumentOpts> {
                 match patch_tbl_opt {
-                    Some(t) => crate::audio_engine::PatchOpts::from_lua_table(&t),
-                    None => Ok(crate::audio_engine::PatchOpts {
-                        wave: Some(0),
-                        freq_hz: None,
+                    Some(t) => crate::audio_engine::InstrumentOpts::from_lua_table(&t),
+                    None => Ok(crate::audio_engine::InstrumentOpts {
                         volume: Some(0.5),
-                        param: None,
-                        shape: None,
-                        attack_ms: Some(4.0),
-                        hold_ms: Some(0.0),
-                        decay_ms: Some(100.0),
-                        sustain: Some(0.0),
-                        release_ms: Some(10.0),
-                        slide_semitones: None,
-                        slide_ms: None,
+                        // A sine: two-operator FM without modulation.
+                        ..crate::audio_engine::PartOpts {
+                            model: Some(crate::plaits::Model::Fm2 as i32),
+                            timbre: Some(0.0),
+                            attack_ms: Some(4.0),
+                            hold_ms: Some(0.0),
+                            decay_ms: Some(100.0),
+                            sustain: Some(0.0),
+                            release_ms: Some(10.0),
+                            ..Default::default()
+                        }
+                        .into()
                     }),
                 }
             };
@@ -774,7 +775,13 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
         let compiled = match pattern {
             LuaValue::String(s) => {
                 let pattern_string = s.to_string_lossy();
-                let patch_tbl_opt: Option<LuaTable> = opts.get("patch")?;
+                if opts.contains_key("patch")? {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: `opts.patch` is now `opts.instrument`; {}",
+                        crate::audio_engine::MIGRATE_HINT
+                    )));
+                }
+                let patch_tbl_opt: Option<LuaTable> = opts.get("instrument")?;
                 let patch = parse_patch(patch_tbl_opt)?;
                 compile_pattern(&pattern_string, bpm, steps_per_beat, patch, looping, bus)
             }
@@ -808,10 +815,17 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                     }
                 }
 
-                let patches_tbl: Option<LuaTable> = opts.get("patches")?;
+                if opts.contains_key("patches")? {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: `opts.patches` is now `opts.instruments`; {}",
+                        crate::audio_engine::MIGRATE_HINT
+                    )));
+                }
+                let patches_tbl: Option<LuaTable> = opts.get("instruments")?;
                 let patches_tbl = patches_tbl.ok_or_else(|| {
                     LuaError::RuntimeError(
-                        "pattern.compile: multi-track patterns require opts.patches".to_string(),
+                        "pattern.compile: multi-track patterns require opts.instruments"
+                            .to_string(),
                     )
                 })?;
 
@@ -822,7 +836,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         LuaValue::String(s) => s.to_string_lossy().to_string(),
                         _ => {
                             return Err(LuaError::RuntimeError(
-                                "pattern.compile: patch names must be strings".to_string(),
+                                "pattern.compile: instrument names must be strings".to_string(),
                             ));
                         }
                     };
@@ -830,7 +844,7 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         LuaValue::Table(t) => t,
                         _ => {
                             return Err(LuaError::RuntimeError(format!(
-                                "pattern.compile: patch '{}' must be a table",
+                                "pattern.compile: instrument '{}' must be a table",
                                 key
                             )));
                         }

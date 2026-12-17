@@ -1,6 +1,19 @@
-//! Amplitude envelopes for the callback mixer. Pure DSP (no heap, no locks, no
-//! panic), ticked per sample on the audio thread. One [`Envelope`] per voice;
-//! [`Envelope::tick`] returns the current gain `0.0..=1.0` to scale the sample.
+//! Modulators for the callback mixer. Pure DSP (no heap, no locks, no
+//! panic), ticked per sample on the audio thread.
+//!
+//! A part has [`MOD_SLOTS`] modulator slots ([`ModSlots`], resolved and
+//! `Copy`, so a note-on carries them). Each slot aims a contour at one part
+//! parameter ([`ModDest`]) with an amount. At note-on the slots become a
+//! running [`Modulators`], whose [`tick`](Modulators::tick) gives the
+//! part's level and its parameter offsets for the sample. A slot is an
+//! [`Envelope`] or an LFO ([`ModKind`]).
+//!
+//! [`Envelope::tick`] returns the current contour `0.0..=1.0`. An LFO
+//! repeats a [`LfoShape`] swinging `-1.0..=1.0` (`0.0..=1.0` aimed at the
+//! level, so it dips from full) at a rate in Hz or a beat division
+//! ([`LfoRate`]). A synced LFO keeps the tempo its note-on carries: its
+//! pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect. An LFO never
+//! ends its part.
 //!
 //! Three shapes:
 //!
@@ -11,8 +24,13 @@
 //! - DRUM: percussive one-shot, fast attack, curved decay to zero. AHD but
 //!   punchier.
 //!
-//! All shapes honor an early gate drop: it cuts to release from the current
-//! level, so a stopped voice fades instead of clicking.
+//! An envelope that follows the gate honours an early gate drop: it cuts to
+//! release from the current level, so a stopped voice fades instead of
+//! clicking. ADSR envelopes, and every envelope aimed at the level, follow
+//! the gate; an AHD or DRUM envelope aimed at anything else runs its course
+//! (a pitch sweep finishes after note-off). A hold of [`FOREVER`]
+//! (`synth.FOREVER`, `math.huge` ms) holds forever, so `AHD` with an
+//! infinite hold is a ramp that stays up.
 //!
 //! Times are authored in ms and converted to sample counts at construction, so
 //! `tick` does only integer compares and a couple of multiplies.
@@ -40,21 +58,13 @@ impl ModShape {
     /// Maps the Lua integer constant to a variant; out-of-range falls back to
     /// `Ahd` (a safe self-terminating default).
     pub fn from_i32(v: i32) -> Self {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
-            .unwrap_or(ModShape::Ahd)
+        Self::from_lua_value(v).unwrap_or(ModShape::Ahd)
     }
 
     /// The variant for a Lua constant's value, or `None` when no constant
     /// has it (unlike [`Self::from_i32`], which falls back).
-    #[cfg(desktop)]
     pub(crate) fn from_lua_value(v: i32) -> Option<Self> {
-        Self::LUA_CONSTS
-            .iter()
-            .find(|(_, n, _)| *n == v)
-            .map(|(_, _, s)| *s)
+        by_lua_value(Self::LUA_CONSTS, v)
     }
 
     /// The variant's Lua constant: its name under `synth.` and its value.
@@ -208,7 +218,8 @@ impl Envelope {
     /// Moves to the next stage when the current one's duration elapses.
     /// Called after the gain for the current `t` has been emitted.
     fn advance(&mut self) {
-        self.t += 1;
+        // Saturates: an infinite hold or a long sustain never overflows.
+        self.t = self.t.saturating_add(1);
         match self.stage {
             Stage::Attack => {
                 if self.t >= self.attack {
@@ -220,7 +231,7 @@ impl Envelope {
                 }
             }
             Stage::Hold => {
-                if self.t >= self.hold {
+                if self.hold != ENDLESS && self.t >= self.hold {
                     self.goto(Stage::Decay);
                 }
             }
@@ -260,6 +271,14 @@ impl Envelope {
 }
 
 /// Converts milliseconds to a whole sample count at the engine rate.
+/// The name of the Lua constant for an endless hold, `synth.FOREVER`, and
+/// its value in ms: `math.huge`.
+pub const FOREVER: (&str, f32) = ("FOREVER", f32::INFINITY);
+
+/// A stage length that never runs out: what a hold of [`FOREVER`] (or a
+/// day or more) becomes.
+const ENDLESS: u32 = u32::MAX;
+
 /// Negative inputs clamp to `0` (instant).
 fn ms_to_samples(ms: f32) -> u32 {
     if ms <= 0.0 {
@@ -289,9 +308,578 @@ fn ramp_down(t: u32, len: u32) -> f32 {
     }
 }
 
+/// Envelope times in ms and a sustain level, as authored.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvSpec {
+    pub attack_ms: f32,
+    pub hold_ms: f32,
+    pub decay_ms: f32,
+    pub sustain: f32,
+    pub release_ms: f32,
+}
+
+impl EnvSpec {
+    /// Default AHD shape: attack 4ms, hold 0ms, decay 120ms (percussive blip),
+    /// sustain 1.0, release 30ms.
+    pub fn default_ahd() -> Self {
+        Self {
+            attack_ms: 4.0,
+            hold_ms: 0.0,
+            decay_ms: 120.0,
+            sustain: 1.0,
+            release_ms: 30.0,
+        }
+    }
+
+    /// The envelope whose times `get` reads by their Lua key (`attack`,
+    /// `hold`, `decay`, `sustain`, `release`), each it leaves unset as
+    /// [`Self::default_ahd`] has it. The one place a flat envelope, a
+    /// `mods` entry and a migrated patch take their defaults.
+    pub fn read<E>(mut get: impl FnMut(&'static str) -> Result<Option<f32>, E>) -> Result<Self, E> {
+        let d = Self::default_ahd();
+        Ok(Self {
+            attack_ms: get("attack")?.unwrap_or(d.attack_ms),
+            hold_ms: get("hold")?.unwrap_or(d.hold_ms),
+            decay_ms: get("decay")?.unwrap_or(d.decay_ms),
+            sustain: get("sustain")?.unwrap_or(d.sustain),
+            release_ms: get("release")?.unwrap_or(d.release_ms),
+        })
+    }
+
+    /// [`Self::read`] from times that are already at hand.
+    pub fn with_defaults(mut get: impl FnMut(&'static str) -> Option<f32>) -> Self {
+        match Self::read(|key| Ok::<_, std::convert::Infallible>(get(key))) {
+            Ok(env) => env,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Default for a model that shapes its own decay (an ADSR): full
+    /// level at once, held while the note is, so the model's own decay is
+    /// what you hear; a note-off fades it over a second, long enough not
+    /// to cut a drum's tail and short enough to stop a string that rings
+    /// on.
+    pub fn self_shaped() -> Self {
+        Self {
+            attack_ms: 0.0,
+            hold_ms: 0.0,
+            decay_ms: 0.0,
+            sustain: 1.0,
+            release_ms: 1000.0,
+        }
+    }
+}
+
+/// Modulator slots a part has.
+pub const MOD_SLOTS: usize = 4;
+
+/// The part parameter a modulator moves. Integer reprs mirror the Lua
+/// constants. A new destination joins here, with a Lua constant, an amount
+/// range, and a reader of [`ModValues::offset`] where the part renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModDest {
+    /// The part's level: scaled by `1 - amount + amount * contour`, amount
+    /// `0..=1`. Several level modulators multiply.
+    Level,
+    /// The part's pitch, by `amount * contour` semitones.
+    Pitch,
+    /// A model control, offset by `amount * contour` (amount `-1..=1`) and
+    /// clamped to `0..=1`.
+    Harmonics,
+    /// As [`ModDest::Harmonics`].
+    Timbre,
+    /// As [`ModDest::Harmonics`].
+    Morph,
+    /// A tone control: the filter's cutoff, as [`ModDest::Harmonics`].
+    Cutoff,
+    /// The filter's resonance, as [`ModDest::Harmonics`].
+    Resonance,
+    /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
+    Aux,
+}
+
+impl ModDest {
+    /// Every destination: (Lua name, Lua value, variant).
+    pub const LUA_CONSTS: &'static [(&'static str, i32, ModDest)] = &[
+        ("LEVEL", 0, ModDest::Level),
+        ("PITCH", 1, ModDest::Pitch),
+        ("HARMONICS", 2, ModDest::Harmonics),
+        ("TIMBRE", 3, ModDest::Timbre),
+        ("MORPH", 4, ModDest::Morph),
+        ("CUTOFF", 5, ModDest::Cutoff),
+        ("RESONANCE", 6, ModDest::Resonance),
+        ("AUX", 7, ModDest::Aux),
+    ];
+
+    /// How many destinations there are.
+    const COUNT: usize = Self::LUA_CONSTS.len();
+
+    /// The variant for a Lua constant's value, or `None` when no
+    /// destination has it.
+    pub fn from_lua_value(v: i32) -> Option<Self> {
+        by_lua_value(Self::LUA_CONSTS, v)
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The range an amount aimed here is clamped to.
+    pub(crate) fn amount_range(self) -> (f32, f32) {
+        match self {
+            ModDest::Level => (0.0, 1.0),
+            ModDest::Pitch => (-120.0, 120.0),
+            ModDest::Harmonics
+            | ModDest::Timbre
+            | ModDest::Morph
+            | ModDest::Cutoff
+            | ModDest::Resonance
+            | ModDest::Aux => (-1.0, 1.0),
+        }
+    }
+}
+
+/// What a modulator slot plays: its contour and how it is timed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModKind {
+    /// An AHD, ADSR or DRUM envelope, timed in ms.
+    Envelope { shape: ModShape, env: EnvSpec },
+    /// An LFO repeating `shape` at `rate`.
+    Lfo { shape: LfoShape, rate: LfoRate },
+}
+
+/// The contour an LFO repeats. Integer reprs mirror the Lua constants.
+/// Every shape starts its cycle at the note-on and swings `-1..=1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LfoShape {
+    /// Rises from 0 to 1, falls to -1, rises back to 0.
+    Triangle,
+    /// A sine starting at 0, rising.
+    Sine,
+    /// Rises from -1 to 1, then jumps back.
+    RampUp,
+    /// Falls from 1 to -1, then jumps back.
+    RampDown,
+    /// 1 for the first half of the cycle, -1 for the second.
+    Square,
+}
+
+impl LfoShape {
+    /// Every shape: (Lua name, Lua value, variant).
+    pub const LUA_CONSTS: &'static [(&'static str, i32, LfoShape)] = &[
+        ("LFO_TRIANGLE", 0, LfoShape::Triangle),
+        ("LFO_SINE", 1, LfoShape::Sine),
+        ("LFO_RAMP_UP", 2, LfoShape::RampUp),
+        ("LFO_RAMP_DOWN", 3, LfoShape::RampDown),
+        ("LFO_SQUARE", 4, LfoShape::Square),
+    ];
+
+    /// The variant for a Lua constant's value, or `None` when no shape
+    /// has it.
+    pub fn from_lua_value(v: i32) -> Option<Self> {
+        by_lua_value(Self::LUA_CONSTS, v)
+    }
+
+    /// The contour at `phase` (`0..1` through the cycle).
+    pub(crate) fn at(self, phase: f32) -> f32 {
+        match self {
+            LfoShape::Triangle => {
+                if phase < 0.25 {
+                    4.0 * phase
+                } else if phase < 0.75 {
+                    2.0 - 4.0 * phase
+                } else {
+                    4.0 * phase - 4.0
+                }
+            }
+            LfoShape::Sine => (std::f32::consts::TAU * phase).sin(),
+            LfoShape::RampUp => 2.0 * phase - 1.0,
+            LfoShape::RampDown => 1.0 - 2.0 * phase,
+            LfoShape::Square => {
+                if phase < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            }
+        }
+    }
+}
+
+/// How fast an LFO cycles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LfoRate {
+    /// Cycles a second.
+    Hz(f32),
+    /// Beats a cycle lasts, synced to the tempo the note plays at: its
+    /// pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect.
+    Beats(f32),
+}
+
+/// The tempo a synced LFO keeps when its note has no pattern clock (a
+/// sound effect).
+pub const DEFAULT_TEMPO_BPM: f32 = 120.0;
+
+/// The rate an LFO takes when its slot sets none, in Hz.
+pub const DEFAULT_LFO_HZ: f32 = 1.0;
+
+/// The beat divisions a synced LFO's cycle can last, named as note values
+/// in 4/4 (`SYNC_1_4` is a quarter note: one beat; a `T` is a triplet):
+/// (Lua name, Lua value, beats).
+pub const LFO_SYNC_CONSTS: &[(&str, i32, f32)] = &[
+    ("SYNC_4_1", 0, 16.0),
+    ("SYNC_2_1", 1, 8.0),
+    ("SYNC_1_1", 2, 4.0),
+    ("SYNC_1_2", 3, 2.0),
+    ("SYNC_1_4", 4, 1.0),
+    ("SYNC_1_8", 5, 0.5),
+    ("SYNC_1_16", 6, 0.25),
+    ("SYNC_1_32", 7, 0.125),
+    ("SYNC_1_4T", 8, 2.0 / 3.0),
+    ("SYNC_1_8T", 9, 1.0 / 3.0),
+    ("SYNC_1_16T", 10, 1.0 / 6.0),
+];
+
+/// The beats a `synth.SYNC_*` value's cycle lasts, or `None` when no
+/// constant has it.
+pub fn lfo_sync_beats(v: i32) -> Option<f32> {
+    by_lua_value(LFO_SYNC_CONSTS, v)
+}
+
+/// What a `(Lua name, Lua value, what)` table holds for the Lua value `v`,
+/// or `None` when no entry has it.
+fn by_lua_value<T: Copy>(consts: &[(&str, i32, T)], v: i32) -> Option<T> {
+    consts.iter().find(|(_, n, _)| *n == v).map(|(_, _, t)| *t)
+}
+
+/// Fastest LFO rate, in Hz.
+const MAX_LFO_HZ: f32 = 1000.0;
+
+/// A running LFO: its shape and where it is in its cycle.
+#[derive(Debug, Clone, Copy)]
+struct Lfo {
+    shape: LfoShape,
+    /// Through the cycle, `0..1`. `f64`, so a synced LFO stays on the
+    /// beat over a long note.
+    phase: f64,
+    /// How far each sample moves `phase`.
+    step: f64,
+}
+
+impl Lfo {
+    /// Starts an LFO at the top of its cycle; a synced one cycles at
+    /// `tempo_bpm`. A rate that isn't a number stands still.
+    fn new(shape: LfoShape, rate: LfoRate, tempo_bpm: f32) -> Self {
+        let hz = match rate {
+            LfoRate::Hz(hz) => f64::from(hz),
+            LfoRate::Beats(beats) => f64::from(tempo_bpm) / 60.0 / f64::from(beats),
+        };
+        let hz = if hz.is_nan() {
+            0.0
+        } else {
+            hz.clamp(0.0, f64::from(MAX_LFO_HZ))
+        };
+        Self {
+            shape,
+            phase: 0.0,
+            step: hz / f64::from(SAMPLE_RATE),
+        }
+    }
+
+    /// The contour for this sample, `-1..=1`, then advances.
+    fn tick(&mut self) -> f32 {
+        let c = self.shape.at(self.phase as f32);
+        self.phase += self.step;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        }
+        c
+    }
+}
+
+/// What a running modulator slot plays.
+#[derive(Debug, Clone, Copy)]
+enum Contour {
+    Envelope(Envelope),
+    Lfo(Lfo),
+}
+
+/// One resolved modulator slot: a contour aimed at a destination.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModSpec {
+    pub kind: ModKind,
+    pub dest: ModDest,
+    /// How far the contour moves the destination.
+    pub amount: f32,
+}
+
+impl ModSpec {
+    /// An envelope aimed at `dest`, moving it by up to `amount`, clamped
+    /// to the destination's range (a NaN reads as `0`).
+    pub fn envelope(shape: ModShape, env: EnvSpec, dest: ModDest, amount: f32) -> Self {
+        let (lo, hi) = dest.amount_range();
+        let amount = if amount.is_nan() { 0.0 } else { amount };
+        Self {
+            kind: ModKind::Envelope { shape, env },
+            dest,
+            amount: amount.clamp(lo, hi),
+        }
+    }
+
+    /// An LFO aimed at `dest`, swinging it by up to `amount` either way,
+    /// clamped to the destination's range (a NaN reads as `0`). Aimed at
+    /// the level, it dips the level from full by up to `amount`.
+    pub fn lfo(shape: LfoShape, rate: LfoRate, dest: ModDest, amount: f32) -> Self {
+        Self {
+            kind: ModKind::Lfo { shape, rate },
+            ..Self::envelope(ModShape::Ahd, EnvSpec::default_ahd(), dest, amount)
+        }
+    }
+}
+
+/// A part's modulator slots, filled in order. `Copy`, so it rides a
+/// note-on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ModSlots([Option<ModSpec>; MOD_SLOTS]);
+
+impl ModSlots {
+    /// The slots a flat patch's envelope and slide fill: the envelope aimed
+    /// at the level at full amount, then, if the slide moves (`slide_ms >
+    /// 0`, `slide_semitones != 0`), an AHD ramp of `slide_ms` with an
+    /// infinite hold aimed at the pitch, which holds through note-off.
+    pub fn flat(shape: ModShape, env: EnvSpec, slide_semitones: f32, slide_ms: f32) -> Self {
+        let mut slots = Self::default();
+        slots.push(ModSpec::envelope(shape, env, ModDest::Level, 1.0));
+        if slide_ms > 0.0 && slide_semitones != 0.0 {
+            slots.push(ModSpec::envelope(
+                ModShape::Ahd,
+                EnvSpec {
+                    attack_ms: slide_ms,
+                    hold_ms: f32::INFINITY,
+                    decay_ms: 0.0,
+                    sustain: 0.0,
+                    release_ms: 0.0,
+                },
+                ModDest::Pitch,
+                slide_semitones,
+            ));
+        }
+        slots
+    }
+
+    /// The filled slots, in order.
+    #[cfg(any(desktop, test))]
+    pub fn iter(&self) -> impl Iterator<Item = &ModSpec> {
+        self.0.iter().flatten()
+    }
+
+    /// Fills the next free slot; `false` (and no change) when all
+    /// [`MOD_SLOTS`] are taken.
+    pub fn push(&mut self, m: ModSpec) -> bool {
+        match self.0.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => {
+                *slot = Some(m);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How many slots are filled.
+    #[cfg(any(desktop, test))]
+    pub fn count(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// The modulator in filled slot `i`, to change in place.
+    #[cfg(any(desktop, test))]
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut ModSpec> {
+        self.0.iter_mut().flatten().nth(i)
+    }
+
+    /// Empties filled slot `i`; the slots after it move up.
+    #[cfg(any(desktop, test))]
+    pub fn remove(&mut self, i: usize) {
+        let mut kept: Vec<ModSpec> = self.iter().copied().collect();
+        if i < kept.len() {
+            kept.remove(i);
+            *self = Self::default();
+            for m in kept {
+                self.push(m);
+            }
+        }
+    }
+}
+
+/// One running modulator slot.
+#[derive(Debug, Clone, Copy)]
+struct Modulator {
+    contour: Contour,
+    /// Whether a gate drop releases it (see the module doc).
+    follows_gate: bool,
+    dest: ModDest,
+    amount: f32,
+}
+
+impl Modulator {
+    /// Whether this slot running out silences the part for good.
+    fn ends_part(&self) -> bool {
+        matches!(self.contour, Contour::Envelope(_))
+            && self.dest == ModDest::Level
+            && self.amount >= 1.0
+    }
+
+    /// Whether its contour has run out (an LFO never does).
+    fn is_done(&self) -> bool {
+        match &self.contour {
+            Contour::Envelope(env) => env.is_done(),
+            Contour::Lfo(_) => false,
+        }
+    }
+
+    /// The contour for this sample, then advances: an envelope's `0..=1`
+    /// or an LFO's `-1..=1`, but `0..=1` for an LFO aimed at the level,
+    /// so it dips from full.
+    fn tick(&mut self, gate: bool) -> f32 {
+        match &mut self.contour {
+            Contour::Envelope(env) => env.tick(gate || !self.follows_gate),
+            Contour::Lfo(lfo) => {
+                let c = lfo.tick();
+                if self.dest == ModDest::Level {
+                    0.5 + 0.5 * c
+                } else {
+                    c
+                }
+            }
+        }
+    }
+}
+
+/// What a part's modulators say for one sample.
+#[derive(Debug, Clone, Copy)]
+pub struct ModValues {
+    /// The part's level, `0..=1`.
+    pub level: f32,
+    offsets: [f32; ModDest::COUNT],
+}
+
+impl ModValues {
+    /// The summed offset for `dest` (semitones for pitch); `0` for
+    /// [`ModDest::Level`], which [`level`](Self::level) carries.
+    pub fn offset(&self, dest: ModDest) -> f32 {
+        self.offsets[dest.index()]
+    }
+}
+
+/// How long a part with no full-amount level envelope takes to fade out
+/// after note-off.
+const UNSHAPED_RELEASE_MS: f32 = 5.0;
+
+/// A part's running modulators. A part's lifetime follows its level: it
+/// ends once a level envelope at full amount has run out (its level is
+/// then zero for good). A part with no such envelope plays until note-off,
+/// then fades out over [`UNSHAPED_RELEASE_MS`].
+#[derive(Debug, Clone, Copy)]
+pub struct Modulators {
+    slots: [Option<Modulator>; MOD_SLOTS],
+    /// The note-off fade of a part no level envelope ends.
+    fade: Option<Envelope>,
+    /// The level from the most recent tick.
+    level: f32,
+}
+
+impl Modulators {
+    /// Finished modulators for an inactive voice slot.
+    pub const fn silent() -> Self {
+        Self {
+            slots: [None; MOD_SLOTS],
+            fade: Some(Envelope::silent()),
+            level: 0.0,
+        }
+    }
+
+    /// Starts every slot from the top, as a note-on does; synced LFOs
+    /// cycle at `tempo_bpm`.
+    pub fn new(slots: &ModSlots, tempo_bpm: f32) -> Self {
+        let mut running = [None; MOD_SLOTS];
+        for (r, m) in running.iter_mut().zip(slots.0.iter()) {
+            *r = m.map(|m| match m.kind {
+                ModKind::Envelope { shape, env } => Modulator {
+                    contour: Contour::Envelope(Envelope::new(
+                        shape,
+                        env.attack_ms,
+                        env.hold_ms,
+                        env.decay_ms,
+                        env.sustain,
+                        env.release_ms,
+                    )),
+                    follows_gate: shape == ModShape::Adsr || m.dest == ModDest::Level,
+                    dest: m.dest,
+                    amount: m.amount,
+                },
+                ModKind::Lfo { shape, rate } => Modulator {
+                    contour: Contour::Lfo(Lfo::new(shape, rate, tempo_bpm)),
+                    follows_gate: false,
+                    dest: m.dest,
+                    amount: m.amount,
+                },
+            });
+        }
+        let ends_itself = running.iter().flatten().any(Modulator::ends_part);
+        Self {
+            slots: running,
+            fade: (!ends_itself)
+                .then(|| Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.0, 1.0, UNSHAPED_RELEASE_MS)),
+            level: 0.0,
+        }
+    }
+
+    /// Advances every slot one sample; `gate` is whether the note is held.
+    pub fn tick(&mut self, gate: bool) -> ModValues {
+        let mut level = 1.0;
+        let mut offsets = [0.0; ModDest::COUNT];
+        for m in self.slots.iter_mut().flatten() {
+            let c = m.tick(gate);
+            if m.dest == ModDest::Level {
+                level *= 1.0 - m.amount + m.amount * c;
+            } else {
+                offsets[m.dest.index()] += m.amount * c;
+            }
+        }
+        if let Some(fade) = &mut self.fade {
+            level *= fade.tick(gate);
+        }
+        self.level = level;
+        ModValues { level, offsets }
+    }
+
+    /// The level from the most recent tick (`0` before the first); the
+    /// mixer steals the quietest voice.
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
+    /// True once the part is silent for good.
+    pub fn is_done(&self) -> bool {
+        match &self.fade {
+            Some(fade) => fade.is_done(),
+            None => self
+                .slots
+                .iter()
+                .flatten()
+                .any(|m| m.ends_part() && m.is_done()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Samples in `ms` milliseconds.
+    fn ms(ms: u32) -> u32 {
+        ms * SAMPLE_RATE / 1000
+    }
 
     fn run(env: &mut Envelope, gate: bool, n: u32) -> f32 {
         let mut g = 0.0;
@@ -299,6 +887,16 @@ mod tests {
             g = env.tick(gate);
         }
         g
+    }
+
+    #[test]
+    fn an_infinite_hold_never_ends_even_once_its_sample_count_saturates() {
+        let mut env = Envelope::new(ModShape::Ahd, 0.0, f32::INFINITY, 10.0, 0.0, 0.0);
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        // Past where a sample count saturates (a day at 48 kHz).
+        env.t = u32::MAX - 1;
+        assert_eq!(run(&mut env, true, ms(100)), 1.0);
+        assert!(!env.is_done());
     }
 
     #[test]
@@ -312,29 +910,28 @@ mod tests {
     #[test]
     fn ahd_rises_holds_then_decays_to_zero_ignoring_gate() {
         // 10ms attack, 10ms hold, 10ms decay.
-        let stage = ms_to_samples(10.0);
         let mut env = Envelope::new(ModShape::Ahd, 10.0, 10.0, 10.0, 0.0, 0.0);
         // Attack: first sample near 0, climbing.
         let first = env.tick(true);
         assert!(first < 0.1);
         // Reach the hold plateau (gate held, but AHD ignores it anyway).
-        let peak = run(&mut env, true, stage);
+        let peak = run(&mut env, true, ms(10));
         assert!((peak - 1.0).abs() < 0.02);
         // Through hold + decay it returns to zero and reports done.
-        run(&mut env, true, stage + stage + 2);
+        run(&mut env, true, ms(20) + 2);
         assert!(env.is_done());
         assert_eq!(env.tick(true), 0.0);
     }
 
     #[test]
     fn ahd_decays_to_zero_even_with_a_nonzero_sustain_field() {
-        // Regression: AHD/DRUM ignore `sustain`, so a Patch carrying the
+        // Regression: AHD/DRUM ignore `sustain`, so a Instrument carrying the
         // ADSR default (1.0) must not pin them at full amplitude and then
         // hard-cut to silence (an audible click). Decay must reach ~0.
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 0.0, 20.0, 1.0, 0.0);
-        run(&mut env, true, ms_to_samples(1.0)); // through the 1ms attack
+        run(&mut env, true, ms(1)); // through the 1ms attack
         let near_start = env.tick(true);
-        let near_end = run(&mut env, true, ms_to_samples(23.0)); // past the 20ms decay
+        let near_end = run(&mut env, true, ms(23)); // past the 20ms decay
         assert!(near_end < near_start, "decay must descend, not hold flat");
         assert!(near_end < 0.05, "decay must reach ~0, was {near_end}");
         assert!(env.is_done());
@@ -344,7 +941,7 @@ mod tests {
     fn ahd_self_terminates_even_while_gated() {
         let mut env = Envelope::new(ModShape::Ahd, 1.0, 1.0, 1.0, 0.0, 0.0);
         // Hold the gate the whole time; AHD must still finish on its own.
-        run(&mut env, true, SAMPLE_RATE);
+        run(&mut env, true, ms(1000));
         assert!(env.is_done());
     }
 
@@ -353,14 +950,14 @@ mod tests {
         // 5ms A, (no hold), 5ms D to 0.5 sustain, 5ms R.
         let mut env = Envelope::new(ModShape::Adsr, 5.0, 0.0, 5.0, 0.5, 5.0);
         // After attack+decay, gated -> parks at sustain indefinitely.
-        let s = run(&mut env, true, 2 * ms_to_samples(5.0) + 10);
+        let s = run(&mut env, true, ms(10) + 10);
         assert!((s - 0.5).abs() < 0.02);
         // Still gated far later -> still sustaining, not done.
-        let s2 = run(&mut env, true, SAMPLE_RATE);
+        let s2 = run(&mut env, true, ms(1000));
         assert!((s2 - 0.5).abs() < 0.02);
         assert!(!env.is_done());
         // Drop the gate -> release from sustain to zero.
-        run(&mut env, false, ms_to_samples(5.0) + 2);
+        run(&mut env, false, ms(5) + 2);
         assert!(env.is_done());
     }
 
@@ -369,13 +966,13 @@ mod tests {
         // Long attack; drop the gate partway up so we release from a
         // partial level, not from 1.0.
         let mut env = Envelope::new(ModShape::Adsr, 100.0, 0.0, 10.0, 0.8, 10.0);
-        let mid = run(&mut env, true, ms_to_samples(50.0)); // ~50ms into a 100ms attack
+        let mid = run(&mut env, true, ms(50)); // ~50ms into a 100ms attack
         assert!(mid > 0.3 && mid < 0.7, "mid level was {mid}");
         // One ungated tick enters release; the gain should not jump up.
         let after = env.tick(false);
         assert!(after <= mid + 0.01, "release jumped: {mid} -> {after}");
         // And it winds down to done.
-        run(&mut env, false, ms_to_samples(10.0) + 2);
+        run(&mut env, false, ms(10) + 2);
         assert!(env.is_done());
     }
 
@@ -384,10 +981,10 @@ mod tests {
         // DRUM uses a squared decay: at the midpoint of decay it should be
         // below the 0.5 a linear decay would give (faster initial fall).
         let mut env = Envelope::new(ModShape::Drum, 0.0, 0.0, 100.0, 0.0, 0.0);
-        let half = run(&mut env, true, ms_to_samples(50.0)); // ~50ms into 100ms decay
+        let half = run(&mut env, true, ms(50)); // ~50ms into 100ms decay
         assert!(half < 0.45, "drum midpoint {half} not below linear 0.5");
         assert!(half > 0.0);
-        run(&mut env, true, ms_to_samples(55.0));
+        run(&mut env, true, ms(52));
         assert!(env.is_done());
     }
 
@@ -408,12 +1005,59 @@ mod tests {
         let mut env = Envelope::ramp_hold(10.0);
         let first = env.tick(true);
         assert!(first < 0.1, "starts near 0");
-        let mid = run(&mut env, true, ms_to_samples(5.0)); // ~halfway up the ramp
+        let mid = run(&mut env, true, ms(5)); // ~halfway up the ramp
         assert!(mid > 0.4 && mid < 0.6, "ramps linearly: {mid}");
         // Held gated (as the mixer ticks it), it stays at full indefinitely.
-        let held = run(&mut env, true, SAMPLE_RATE);
+        let held = run(&mut env, true, ms(1000));
         assert!((held - 1.0).abs() < 1e-3, "holds at full: {held}");
         assert!(!env.is_done());
+    }
+
+    #[test]
+    fn each_lfo_shape_traces_its_contour_through_a_cycle() {
+        // A 1 Hz LFO at the pitch, amount 1: its offset at each eighth of
+        // the cycle, and again a cycle later.
+        let eighths = |shape| {
+            let mut slots = ModSlots::default();
+            slots.push(ModSpec::lfo(shape, LfoRate::Hz(1.0), ModDest::Pitch, 1.0));
+            let mut mods = Modulators::new(&slots, DEFAULT_TEMPO_BPM);
+            let mut out = Vec::new();
+            for i in 0..SAMPLE_RATE * 2 {
+                let v = mods.tick(true).offset(ModDest::Pitch);
+                if i % (SAMPLE_RATE / 8) == 0 {
+                    out.push(v);
+                }
+            }
+            out
+        };
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        for (shape, cycle) in [
+            (
+                LfoShape::Triangle,
+                [0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0, -0.5],
+            ),
+            (LfoShape::Sine, [0.0, s, 1.0, s, 0.0, -s, -1.0, -s]),
+            (
+                LfoShape::RampUp,
+                [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75],
+            ),
+            (
+                LfoShape::RampDown,
+                [1.0, 0.75, 0.5, 0.25, 0.0, -0.25, -0.5, -0.75],
+            ),
+            (
+                LfoShape::Square,
+                [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0],
+            ),
+        ] {
+            let got = eighths(shape);
+            for (i, (g, w)) in got.iter().zip(cycle.iter().cycle()).enumerate() {
+                assert!(
+                    (g - w).abs() < 0.01,
+                    "{shape:?} at eighth {i}: {g}, want {w}"
+                );
+            }
+        }
     }
 
     #[test]

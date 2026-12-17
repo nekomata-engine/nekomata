@@ -6,9 +6,11 @@
 --   LEFT / RIGHT : walk
 --   BTN1 (J / A) : jump
 --
--- Land on platforms, grab the coins. Every sound is synthesized live:
---   jump  : square, slides UP   -> classic "boing"
---   land  : square slide DOWN + a noise burst -> a short thud
+-- Land on platforms, grab the coins. Every sound is synthesized live, each
+-- an instrument: one or two parts, each playing a model (synth.VA set to a
+-- square or a saw, synth.PARTICLE pinned high for noise):
+--   jump  : a square that slides UP   -> classic "boing"
+--   land  : a square sliding DOWN with a noise burst -> a short thud
 --   coin  : two quick blips a fifth apart -> pickup jingle
 --   bass  : a step-sequenced square riff
 --   pad   : a sustained saw chord progression (Am -> Em)
@@ -30,21 +32,41 @@ local function join(t, sep)
   return table.concat(t, sep)
 end
 
--- One-shot synth sfx. Each is a single synth.sfx call; `slide` is what gives
--- them their arcade shape.
+-- One-shot synth sfx, one instrument each; `slide` is what gives them their
+-- arcade shape. synth.VA at `morph = 1` (and `harmonics` and `timbre` at
+-- their 0.5 default) is a plain square.
+local JUMP = { model = synth.VA, morph = 1, freq = 220, slide = 18, slide_ms = 90, decay = 110 }
+
+-- Two parts sounding as one voice: the square's thud, and a burst of
+-- noise pinned at 8.7 kHz whatever the note.
+local LAND = {
+  freq = 100,
+  parts = {
+    { model = synth.VA, morph = 1, amp = 0.8, slide = -12, slide_ms = 70, decay = 80 },
+    { model = synth.PARTICLE, harmonics = 0, timbre = 1, pin = 8706, amp = 0.42 },
+  },
+}
+
+-- Two blips: the root, then a fifth up (7.02 semitones) starting 60 ms
+-- later -> a little jingle.
+local COIN = {
+  freq = 880,
+  parts = {
+    { model = synth.VA, morph = 1, decay = 70 },
+    { model = synth.VA, morph = 1, transpose = 7.02, delay = 60, slide = 7, slide_ms = 60, decay = 90 },
+  },
+}
+
 local function sfx_jump()
-  synth.sfx({ wave = synth.SQUARE, freq = 220, slide = 18, slide_ms = 90, volume = 0.35, decay = 110 })
+  synth.sfx(JUMP)
 end
 
 local function sfx_land()
-  synth.sfx({ wave = synth.SQUARE, freq = 100, slide = -12, slide_ms = 70, volume = 0.2, decay = 80 })
-  synth.sfx({ wave = synth.NOISE, freq = 180, volume = 0.25 })
+  synth.sfx(LAND)
 end
 
 local function sfx_coin()
-  -- Two blips: root, then a fifth up a moment later -> a little jingle.
-  synth.sfx({ wave = synth.SQUARE, freq = 880, slide = 0, volume = 0.3, decay = 70 })
-  synth.sfx({ wave = synth.SQUARE, freq = 1320, slide = 7, slide_ms = 60, volume = 0.3, attack = 60, decay = 90 })
+  synth.sfx(COIN)
 end
 
 -- Per-instrument activity meters. Each one spikes to 1 when its instrument
@@ -88,10 +110,12 @@ end
 
 local PAD_PARTS = { pad_part(1), pad_part(2), pad_part(3) }
 
--- Shared patch for all three pad voices.
-local PAD_PATCH = {
-  wave = synth.SAW,
-  volume = 0.1,
+-- Shared instrument for all three pad voices: synth.VA as a saw.
+local PAD = {
+  model = synth.VA,
+  timbre = 0,
+  morph = 0.48,
+  volume = 0.3,
   attack = 400,
   decay = 200,
   sustain = 0.9,
@@ -147,17 +171,17 @@ local SONG_OPTS = {
   bpm = 167,
   steps_per_beat = 2,
   loop = true,
-  patches = {
+  instruments = {
     bass = {
-      wave = synth.SQUARE,
-      volume = 0.25,
+      model = synth.VA,
+      morph = 1,
       attack = 4,
       hold = 40,
       decay = 120,
     },
-    pad1 = PAD_PATCH,
-    pad2 = PAD_PATCH,
-    pad3 = PAD_PATCH,
+    pad1 = PAD,
+    pad2 = PAD,
+    pad3 = PAD,
   },
 }
 

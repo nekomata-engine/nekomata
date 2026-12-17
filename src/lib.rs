@@ -74,6 +74,7 @@ mod pattern_player;
 mod pattern_registry;
 mod pause;
 mod pixels;
+mod plaits;
 mod portable_stdlib;
 mod preprocess;
 mod project_name;
@@ -283,6 +284,34 @@ enum Command {
         #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
     },
+    /// Move a project from patch files to instrument files: each
+    /// `patches/<name>.lua` becomes `instruments/<name>.lua`, its waveform
+    /// mapped to the nearest model, and every `require("patches.<name>")`
+    /// links the instrument file. Running it again changes nothing.
+    Migrate {
+        /// Path to the project root. Defaults to ".".
+        path: Option<String>,
+    },
+    /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
+    /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
+    /// `--voice`, a bank lists its voices.
+    Dx7 {
+        /// The `.syx` file.
+        syx: String,
+        /// Which voice of a bank to print, from 1.
+        #[arg(long)]
+        voice: Option<usize>,
+    },
+    /// Encode a mono WAV recording into an LPC-10 word file, a Lua module
+    /// a `synth.SPEECH` part lists in its `words`. Prints it unless
+    /// `--out` names the file to write.
+    Word {
+        /// The `.wav` file.
+        wav: String,
+        /// Where to write the word file, such as `words/hello.lua`.
+        #[arg(short, long)]
+        out: Option<String>,
+    },
     /// Font asset commands.
     Font {
         #[command(subcommand)]
@@ -403,9 +432,27 @@ pub fn main() -> ExitCode {
             Some(Command::Refresh { path, yes, dry_run }) => {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
             }
+            Some(Command::Migrate { path }) => tools::migrate::run(path.as_deref().unwrap_or(".")),
+            Some(Command::Dx7 { syx, voice }) => run_dx7_cmd(&syx, voice),
+            Some(Command::Word { wav, out }) => run_word_cmd(&wav, out.as_deref()),
             Some(Command::Font { cmd }) => run_font_cmd(cmd),
         };
         finish(result)
+    }
+}
+
+/// The `nekomata-synth-bench` entry: prints the Plaits per-model
+/// benchmark and the voice budget check, and fails when the mixer is over
+/// its budget. Headless: no window, no audio device.
+#[cfg(feature = "synth-bench")]
+pub fn synth_bench() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    plaits::bench::report();
+    println!();
+    if audio_engine::voice_budget::report() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -474,6 +521,32 @@ fn start_session(path_arg: &str, dev: bool, force_fullscreen: bool) -> Result<()
 fn run_bundled(bundle: Bundle, force_fullscreen: bool) -> Result<()> {
     let vfs = std::rc::Rc::new(BundleBacked::new(bundle));
     session::run(vfs, false, force_fullscreen)
+}
+
+#[cfg(desktop)]
+fn run_dx7_cmd(syx: &str, voice: Option<usize>) -> Result<()> {
+    let data = std::fs::read(syx).map_err(|e| Error::Cli(format!("{syx}: {e}")))?;
+    let text =
+        plaits::dx7::syx_to_lua(&data, voice).map_err(|e| Error::Cli(format!("{syx}: {e}")))?;
+    print!("{text}");
+    Ok(())
+}
+
+#[cfg(desktop)]
+fn run_word_cmd(wav: &str, out: Option<&str>) -> Result<()> {
+    let data = std::fs::read(wav).map_err(|e| Error::Cli(format!("{wav}: {e}")))?;
+    let source = std::path::Path::new(wav)
+        .file_name()
+        .map_or(wav.into(), |n| n.to_string_lossy());
+    let text = plaits::lpc_encoder::wav_to_word_file(&data, &source)
+        .map_err(|e| Error::Cli(format!("{wav}: {e}")))?;
+    match out {
+        None => print!("{text}"),
+        Some(path) => {
+            std::fs::write(path, text).map_err(|e| Error::Cli(format!("{path}: {e}")))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(desktop)]

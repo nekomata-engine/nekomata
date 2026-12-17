@@ -1,9 +1,11 @@
-//! Category presets, the Patch editor's starting points, and the
-//! automatic name a new patch takes from its preset (`jump_1`). No raylib.
+//! Category presets, the instrument editor's starting points, and the
+//! automatic name a new instrument takes from its preset (`jump_1`). No
+//! raylib. Each is one part, a model set the way `nekomata migrate` maps
+//! the waveform the preset used to play (see `super::migrate`).
 
-use super::patch_doc::{Field, PatchDoc};
+use super::instrument_doc::{Field, InstrumentDoc};
 use crate::modulator::ModShape;
-use crate::synth::Waveform;
+use crate::plaits::Model;
 
 /// A category preset in the preset picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +50,23 @@ impl Preset {
         }
     }
 
-    /// The preset's patch. Fields it doesn't name hold the engine's
+    /// The preset's instrument. Fields it doesn't name hold the engine's
     /// defaults, as in a file that leaves them out.
-    pub(crate) fn patch(self) -> PatchDoc {
+    pub(crate) fn patch(self) -> InstrumentDoc {
         use Field::*;
         use ModShape::{Adsr, Ahd, Drum};
-        use Waveform::{Noise, Saw, Sine, Square, Triangle};
-        let (wave, shape, fields): (Waveform, ModShape, &[(Field, f32)]) = match self {
+        use Model::{Fm2, Particle, Va};
+        let (model, shape, fields): (Model, ModShape, &[(Field, f32)]) = match self {
             // A quick upward fourth.
             Preset::Coin => (
-                Square,
+                Va,
                 Ahd,
                 &[
-                    (Param, 0.5),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.5),
+                    (Morph, 1.0),
                     (Freq, 987.77),
-                    (Volume, 0.6),
+                    (Volume, 1.0),
                     (Attack, 0.0),
                     (Hold, 60.0),
                     (Decay, 220.0),
@@ -72,12 +76,14 @@ impl Preset {
             ),
             // An octave rise.
             Preset::Jump => (
-                Square,
+                Va,
                 Ahd,
                 &[
-                    (Param, 0.25),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.308),
+                    (Morph, 1.0),
                     (Freq, 261.63),
-                    (Volume, 0.6),
+                    (Volume, 1.0),
                     (Attack, 2.0),
                     (Hold, 0.0),
                     (Decay, 250.0),
@@ -87,12 +93,14 @@ impl Preset {
             ),
             // A two-octave fall.
             Preset::Laser => (
-                Saw,
+                Va,
                 Ahd,
                 &[
-                    (Param, 0.0),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.0),
+                    (Morph, 0.48),
                     (Freq, 1760.0),
-                    (Volume, 0.5),
+                    (Volume, 1.0),
                     (Attack, 0.0),
                     (Hold, 0.0),
                     (Decay, 200.0),
@@ -100,27 +108,31 @@ impl Preset {
                     (SlideMs, 200.0),
                 ],
             ),
+            // Noise, pinned: it never followed the note.
             Preset::Hit => (
-                Noise,
+                Particle,
                 Drum,
                 &[
-                    (Param, 0.3),
+                    (Harmonics, 0.0),
+                    (Timbre, 1.0),
+                    (Morph, 0.5),
                     (Freq, 220.0),
-                    (Volume, 0.8),
+                    (Volume, 1.0),
+                    (Pin, 12142.0),
                     (Attack, 0.0),
                     (Hold, 0.0),
                     (Decay, 150.0),
-                    (Slide, -12.0),
-                    (SlideMs, 100.0),
                 ],
             ),
             Preset::Blip => (
-                Square,
+                Va,
                 Ahd,
                 &[
-                    (Param, 0.5),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.5),
+                    (Morph, 1.0),
                     (Freq, 1046.5),
-                    (Volume, 0.5),
+                    (Volume, 1.0),
                     (Attack, 0.0),
                     (Hold, 20.0),
                     (Decay, 40.0),
@@ -128,9 +140,12 @@ impl Preset {
             ),
             // A kick: a sine falling fast.
             Preset::Drum => (
-                Sine,
+                Fm2,
                 Drum,
                 &[
+                    (Harmonics, 0.5),
+                    (Timbre, 0.0),
+                    (Morph, 0.5),
                     (Freq, 110.0),
                     (Volume, 1.0),
                     (Attack, 0.0),
@@ -141,12 +156,14 @@ impl Preset {
                 ],
             ),
             Preset::Bass => (
-                Saw,
+                Va,
                 Adsr,
                 &[
-                    (Param, 0.5),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.0),
+                    (Morph, 0.48),
                     (Freq, 65.41),
-                    (Volume, 0.8),
+                    (Volume, 1.0),
                     (Attack, 5.0),
                     (Decay, 200.0),
                     (Sustain, 0.6),
@@ -154,12 +171,14 @@ impl Preset {
                 ],
             ),
             Preset::Lead => (
-                Square,
+                Va,
                 Adsr,
                 &[
-                    (Param, 0.3),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.346),
+                    (Morph, 1.0),
                     (Freq, 523.25),
-                    (Volume, 0.6),
+                    (Volume, 1.0),
                     (Attack, 10.0),
                     (Decay, 150.0),
                     (Sustain, 0.7),
@@ -167,12 +186,15 @@ impl Preset {
                 ],
             ),
             Preset::Pad => (
-                Triangle,
+                Va,
                 Adsr,
                 &[
-                    (Param, 0.5),
+                    (Harmonics, 0.5),
+                    (Timbre, 0.0),
+                    (Morph, 0.0),
+                    (Aux, 1.0),
                     (Freq, 261.63),
-                    (Volume, 0.5),
+                    (Volume, 0.88),
                     (Attack, 400.0),
                     (Decay, 600.0),
                     (Sustain, 0.8),
@@ -180,14 +202,14 @@ impl Preset {
                 ],
             ),
         };
-        PatchDoc::from_fields(wave, shape, fields)
+        InstrumentDoc::from_fields(model, shape, fields)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::patch_doc;
+    use crate::tools::instrument_doc;
 
     #[test]
     fn the_picker_lists_the_nine_categories() {
@@ -205,7 +227,7 @@ mod tests {
         for preset in Preset::ALL {
             let patch = preset.patch();
             assert_eq!(
-                patch_doc::load(&patch_doc::save(&patch)),
+                instrument_doc::load(&instrument_doc::save(&patch)),
                 Ok(patch),
                 "{preset:?}"
             );

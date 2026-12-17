@@ -1,9 +1,10 @@
 //! The restricted file loader (ADR 0014): reads a plain-data Lua file
 //! without running it. A file is one `return { ... }` table constructor
 //! whose values are literals (numbers, strings, booleans) or nested tables
-//! of the same; comments are allowed. Patch and pattern files ([`read`])
-//! may also use `synth.<CONST>` and `require("patches.<name>")`; animation
-//! files ([`read_plain`]) may not. Anything else (arithmetic, a local, a
+//! of the same; comments are allowed. Instrument and pattern files ([`read`])
+//! may also use `synth.<CONST>`, `require("instruments.<name>")` and
+//! `require("words.<name>")`; animation files ([`read_plain`]) may not. A
+//! word file ([`read_word`]) returns one string. Anything else (arithmetic, a local, a
 //! loop, a call) becomes a reason string, never a crash, so an editor opens
 //! the file read-only instead of flattening what the user wrote on save.
 
@@ -16,8 +17,10 @@ pub(crate) enum Data {
     Num(f64),
     Str(String),
     Table(Vec<(Data, Data)>),
-    /// `require("patches.<name>")`: a link to a patch file, by name.
-    PatchLink(String),
+    /// `require("instruments.<name>")`: a link to an instrument file, by name.
+    InstrumentLink(String),
+    /// `require("words.<name>")`: a link to a word file, by name.
+    WordLink(String),
 }
 
 /// Deepest table nesting accepted.
@@ -33,17 +36,55 @@ pub(crate) const KEYWORDS: [&str; 22] = [
 /// What a file may use beyond literals and tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {
-    /// Patch and pattern files: synth constants and patch links too.
+    /// Instrument and pattern files: synth constants and links too.
     Synth,
+    /// A patch file from before instruments ([`read_patch_file`]): as
+    /// [`Dialect::Synth`], and the retired waveform constants too.
+    Instrument,
     /// Literals and tables only.
     Plain,
 }
 
 /// Reads a patch or pattern file's `text` as [`Data`]: the table the file
 /// returns, or why the file isn't plain data. Synth constants and
-/// `require("patches.<name>")` are allowed.
+/// `require("instruments.<name>")` are allowed.
 pub(crate) fn read(text: &str) -> Result<Data, String> {
     parse(text, Dialect::Synth)
+}
+
+/// Reads a patch file from before instruments as [`Data`]: as [`read`],
+/// and `synth.SINE`, `synth.SAW` and the other retired waveform constants
+/// read as the numbers they were ([`crate::audio_engine::RETIRED_WAVEFORMS`]).
+pub(crate) fn read_patch_file(text: &str) -> Result<Data, String> {
+    parse(text, Dialect::Instrument)
+}
+
+/// Reads a word file's `text`: the one string it returns, or why it isn't
+/// plain data.
+pub(crate) fn read_word(text: &str) -> Result<String, String> {
+    let mut p = Parser {
+        toks: lex(text)?,
+        at: 0,
+        dialect: Dialect::Plain,
+    };
+    if p.tok() == &Tok::Eof {
+        return Err("it returns nothing; a word file must return a string".into());
+    }
+    if p.tok() != &Tok::Name("return".into()) {
+        return Err(p.unexpected());
+    }
+    p.bump();
+    let value = p.value(0)?;
+    if p.tok() == &Tok::Sym(';') {
+        p.bump();
+    }
+    if p.tok() != &Tok::Eof {
+        return Err(p.unexpected());
+    }
+    match value {
+        Data::Str(word) => Ok(word),
+        _ => Err("it doesn't return a string".into()),
+    }
 }
 
 /// Reads `text` as [`Data`] made of literals and tables only: no synth
@@ -151,8 +192,8 @@ impl Parser {
         match tok {
             Tok::Eof => "it ends before its table does".into(),
             Tok::Name(n) if !KEYWORDS.contains(&n.as_str()) => match self.dialect {
-                Dialect::Synth => format!(
-                    "it uses `{n}`; only synth constants and require(\"patches.<name>\") are allowed"
+                Dialect::Synth | Dialect::Instrument => format!(
+                    "it uses `{n}`; only synth constants and require(\"instruments.<name>\") are allowed"
                 ),
                 Dialect::Plain => format!("it uses `{n}`; only plain data is allowed"),
             },
@@ -176,17 +217,35 @@ impl Parser {
             }
             Tok::Str(s) => Data::Str(s),
             Tok::Name(n) if n == "true" || n == "false" => Data::Bool(n == "true"),
-            Tok::Name(n) if n == "synth" && self.dialect == Dialect::Synth => {
+            Tok::Name(n) if n == "synth" && self.dialect != Dialect::Plain => {
                 self.bump();
                 self.expect('.')?;
                 let Tok::Name(key) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                synth_constant(&key).ok_or_else(|| {
-                    format!("it uses `synth.{key}`; only synth constants are allowed")
+                let waveform = || {
+                    crate::audio_engine::RETIRED_WAVEFORMS
+                        .iter()
+                        .find(|(name, _)| *name == key)
+                        .map(|(_, v)| Data::Int((*v).into()))
+                };
+                let legacy = if self.dialect == Dialect::Instrument {
+                    waveform()
+                } else {
+                    None
+                };
+                legacy.or_else(|| synth_constant(&key)).ok_or_else(|| {
+                    if waveform().is_some() {
+                        format!(
+                            "it uses `synth.{key}`, a waveform from before instruments; {}",
+                            crate::audio_engine::MIGRATE_HINT
+                        )
+                    } else {
+                        format!("it uses `synth.{key}`; only synth constants are allowed")
+                    }
                 })?
             }
-            Tok::Name(n) if n == "require" && self.dialect == Dialect::Synth => {
+            Tok::Name(n) if n == "require" && self.dialect != Dialect::Plain => {
                 self.bump();
                 let paren = self.tok() == &Tok::Sym('(');
                 if paren {
@@ -195,12 +254,23 @@ impl Parser {
                 let Tok::Str(module) = self.tok().clone() else {
                     return Err(self.unexpected());
                 };
-                let Some(name) = module
-                    .strip_prefix("patches.")
-                    .filter(|n| super::editor_file::is_file_name(n))
+                let link = if let Some(name) = module.strip_prefix("instruments.") {
+                    Some((name, Data::InstrumentLink as fn(String) -> Data))
+                } else {
+                    module
+                        .strip_prefix("words.")
+                        .map(|name| (name, Data::WordLink as fn(String) -> Data))
+                };
+                let Some((name, link)) = link.filter(|(n, _)| super::editor_file::is_file_name(n))
                 else {
+                    if module.starts_with("patches.") {
+                        return Err(format!(
+                            "it requires \"{module}\", a patch file; {}",
+                            crate::audio_engine::MIGRATE_HINT
+                        ));
+                    }
                     return Err(format!(
-                        "it requires \"{module}\"; only require(\"patches.<name>\") is allowed"
+                        "it requires \"{module}\"; only require(\"instruments.<name>\") and require(\"words.<name>\") are allowed"
                     ));
                 };
                 if paren {
@@ -209,7 +279,7 @@ impl Parser {
                         return Err(self.unexpected());
                     }
                 }
-                Data::PatchLink(name.to_string())
+                link(name.to_string())
             }
             Tok::Sym('{') => return self.table(depth + 1),
             _ => return Err(self.unexpected()),
@@ -272,16 +342,14 @@ impl Parser {
     }
 }
 
-/// A `synth.<key>` constant's value.
+/// A `synth.<key>` constant's value: any constant the game's `synth`
+/// table has ([`crate::api::synth_constants`], and `synth.FOREVER`).
 fn synth_constant(key: &str) -> Option<Data> {
-    let waves = crate::synth::Waveform::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    let shapes = crate::modulator::ModShape::LUA_CONSTS
-        .iter()
-        .map(|(n, v, _)| (*n, *v));
-    waves
-        .chain(shapes)
+    let (forever, ms) = crate::modulator::FOREVER;
+    if key == forever {
+        return Some(Data::Num(f64::from(ms)));
+    }
+    crate::api::synth_constants()
         .find(|(n, _)| *n == key)
         .map(|(_, v)| Data::Int(v.into()))
 }
@@ -535,14 +603,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn require_of_a_patch_resolves_to_a_link() {
-        let data = read(r#"return { bass = require("patches.bass") }"#).unwrap();
+    fn a_link_to_a_patch_file_says_how_to_migrate_it() {
+        let reason = read(r#"return { bass = require("patches.bass") }"#).unwrap_err();
+        assert!(
+            reason.contains("patches.bass") && reason.contains("nekomata migrate"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_waveform_constant_says_how_to_migrate() {
+        for name in ["SINE", "SAW", "SQUARE", "NOISE", "TRIANGLE"] {
+            let reason = read(&format!("return {{ wave = synth.{name} }}")).unwrap_err();
+            assert!(
+                reason.contains(&format!("synth.{name}")) && reason.contains("nekomata migrate"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn require_of_an_instrument_resolves_to_a_link() {
+        let data = read(r#"return { bass = require("instruments.bass") }"#).unwrap();
         assert_eq!(
             data,
             Data::Table(vec![(
                 Data::Str("bass".into()),
-                Data::PatchLink("bass".into())
+                Data::InstrumentLink("bass".into())
             )])
+        );
+    }
+
+    #[test]
+    fn require_of_a_word_resolves_to_a_link() {
+        let data = read(r#"return { words = { require("words.hello"), "00ff" } }"#).unwrap();
+        assert_eq!(
+            data,
+            Data::Table(vec![(
+                Data::Str("words".into()),
+                Data::Table(vec![
+                    (Data::Int(1), Data::WordLink("hello".into())),
+                    (Data::Int(2), Data::Str("00ff".into())),
+                ])
+            )])
+        );
+    }
+
+    #[test]
+    fn a_word_file_reads_as_its_string() {
+        assert_eq!(
+            read_word("-- Word file\nreturn \"a0ff\"\n"),
+            Ok("a0ff".to_string())
+        );
+        assert_eq!(
+            read_word("return { 1 }"),
+            Err("it doesn't return a string".to_string())
+        );
+        assert_eq!(
+            read_word("return 'a' .. 'b'"),
+            Err("`..` on line 1 isn't plain data".to_string())
         );
     }
 
@@ -551,7 +670,7 @@ mod tests {
         let reason = read(r#"print("hi") return {}"#).unwrap_err();
         assert_eq!(
             reason,
-            "it uses `print`; only synth constants and require(\"patches.<name>\") are allowed"
+            "it uses `print`; only synth constants and require(\"instruments.<name>\") are allowed"
         );
     }
 
@@ -560,7 +679,7 @@ mod tests {
         let reason = read(r#"return require("player")"#).unwrap_err();
         assert_eq!(
             reason,
-            "it requires \"player\"; only require(\"patches.<name>\") is allowed"
+            "it requires \"player\"; only require(\"instruments.<name>\") and require(\"words.<name>\") are allowed"
         );
     }
 
@@ -575,13 +694,36 @@ mod tests {
 
     #[test]
     fn synth_constants_are_available() {
-        let data = read("return { wave = synth.SQUARE, shape = synth.ADSR }").unwrap();
+        let data = read("return { model = synth.CHIPTUNE, shape = synth.ADSR }").unwrap();
         let Data::Table(entries) = data else {
             panic!("expected a table, got {data:?}");
         };
-        assert!(entries.contains(&(Data::Str("wave".into()), Data::Int(2))));
+        assert!(entries.contains(&(Data::Str("model".into()), Data::Int(21))));
         assert!(entries.contains(&(Data::Str("shape".into()), Data::Int(1))));
         assert_eq!(entries.len(), 2);
+    }
+
+    /// Every integer constant on the live `synth` table reads as its value,
+    /// so an instrument file can use any constant a game can.
+    #[test]
+    fn every_constant_of_the_synth_table_is_readable() {
+        let lua = mlua::Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let synth: mlua::Table = lua.globals().get("synth").unwrap();
+        let mut seen = 0;
+        for pair in synth.pairs::<String, mlua::Value>() {
+            let (name, value) = pair.unwrap();
+            let mlua::Value::Integer(v) = value else {
+                continue;
+            };
+            assert_eq!(
+                read(&format!("return {{ synth.{name} }}")),
+                Ok(Data::Table(vec![(Data::Int(1), Data::Int(v))])),
+                "synth.{name}"
+            );
+            seen += 1;
+        }
+        assert!(seen > 40, "only {seen} constants");
     }
 
     #[test]
@@ -630,7 +772,7 @@ mod tests {
         let reason = read("return {\n  freq = tonumber(\"220\"),\n}").unwrap_err();
         assert_eq!(
             reason,
-            "it uses `tonumber`; only synth constants and require(\"patches.<name>\") are allowed"
+            "it uses `tonumber`; only synth constants and require(\"instruments.<name>\") are allowed"
         );
     }
 
@@ -642,7 +784,7 @@ comment ]]
 return {
   a = -1.5, b = 0x10; ["c d"] = 'it\'s', e = true,
   f = { 1, -2, synth.DRUM }, -- trailing
-  g = require 'patches.lead',
+  g = require 'instruments.lead',
   h = [[long]],
 }
 "#;
@@ -662,7 +804,7 @@ return {
                         (Data::Int(3), Data::Int(2)),
                     ])
                 ),
-                (Data::Str("g".into()), Data::PatchLink("lead".into())),
+                (Data::Str("g".into()), Data::InstrumentLink("lead".into())),
                 (Data::Str("h".into()), Data::Str("long".into())),
             ])
         );
@@ -675,7 +817,7 @@ return {
             "it uses `synth`; only plain data is allowed"
         );
         assert_eq!(
-            read_plain(r#"return { bass = require("patches.bass") }"#).unwrap_err(),
+            read_plain(r#"return { bass = require("instruments.bass") }"#).unwrap_err(),
             "it uses `require`; only plain data is allowed"
         );
         assert_eq!(

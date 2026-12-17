@@ -1,0 +1,71 @@
+//! Per-model benchmark (`just bench-plaits`): what one part of each model
+//! costs per second of audio, while it sounds and while a long decay fades
+//! to silence. The second number guards the denormal flushing: a model
+//! whose tail sinks into subnormal floats renders it several times slower.
+//!
+//! An `#[ignore]` test, run in release builds only:
+//! `cargo test --release --lib bench_plaits_models -- --ignored --nocapture`.
+//! The `synth-bench` feature builds [`report`] into the
+//! `nekomata-synth-bench` binary too, for the web build and Android.
+
+use std::time::Instant;
+
+use super::{Controls, Model, PartRenderer};
+use crate::synth::SAMPLE_RATE;
+
+/// Seconds of audio rendered per measurement.
+const SECONDS: usize = 10;
+
+/// CPU time, in ms, to render [`SECONDS`] of `model`, held (`gate`) or
+/// released after its note-on block.
+fn time_ms(part: &mut PartRenderer, controls: &Controls, gate: bool) -> f64 {
+    let frames = SECONDS * SAMPLE_RATE as usize;
+    let start = Instant::now();
+    let mut sink = 0.0f32;
+    for _ in 0..frames {
+        let (out, aux) = part.next_sample(gate, || *controls);
+        sink += out + aux;
+    }
+    std::hint::black_box(sink);
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "benchmark; run with `just bench-plaits`"]
+fn bench_plaits_models() {
+    report();
+}
+
+/// Prints each model's cost per second of audio, sounding and decaying.
+pub(crate) fn report() {
+    let controls = Controls {
+        note: 48.0,
+        harmonics: 0.5,
+        timbre: 0.5,
+        morph: 0.5,
+        accent: super::DEFAULT_ACCENT,
+    };
+    println!("Plaits models, one part, cost per second of audio (% of one core):");
+    println!(
+        "{:<16} {:>12} {:>16}",
+        "model", "sounding", "decay to silence"
+    );
+    for &model in Model::ALL {
+        let mut part = Box::new(PartRenderer::new());
+        part.start(model);
+        let sounding = time_ms(&mut part, &controls, true) / SECONDS as f64;
+        // Released: decaying models ring out to silence over these seconds.
+        part.start(model);
+        part.next_sample(true, || controls);
+        let decay = time_ms(&mut part, &controls, false) / SECONDS as f64;
+        println!(
+            "{:<16} {:>9.3} ms {:>13.3} ms   ({:.2}% / {:.2}%)",
+            model.lua_name(),
+            sounding,
+            decay,
+            sounding / 10.0,
+            decay / 10.0,
+        );
+    }
+}

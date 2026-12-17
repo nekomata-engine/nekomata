@@ -1184,7 +1184,7 @@ mod tests {
             synth.sfx({ shape = synth.ADSR, sustain = 0.8 })
             local song = pattern.compile(
               { lead = { "C4", "E4", "G4", "C5" } },
-              { bpm = 120, loop = true, patches = { lead = {} } }
+              { bpm = 120, loop = true, instruments = { lead = {} } }
             )
             pattern.play(song)
             return song

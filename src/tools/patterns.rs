@@ -30,7 +30,7 @@
 //! another pattern opens), and every change is saved to the file at once. A file
 //! that isn't plain pattern data opens read-only with its reason; a link
 //! to a patch that doesn't load (missing, or not plain data) is drawn as an
-//! error. A linked patch saved in the patch editor, or edited by hand,
+//! error. A linked patch saved in the instrument editor, or edited by hand,
 //! reloads into the playing preview.
 //!
 //! The files are handled by [`editor_file`]: a pattern file changed
@@ -40,13 +40,13 @@
 //! empty state's button) saves `pattern_<n>` at once, and `x` deletes the
 //! open one after a second click. `Ctrl+R` renames the file.
 //! The track headers ([`track_header`]) rename, mute, solo, relink, open
-//! and remove tracks, and `+` adds one from the patches in `patches/`.
+//! and remove tracks, and `+` adds one from the patches in `instruments/`.
 //! `F1`–`F8` jump to a track, `Shift` mutes it and `Ctrl` solos it; mute
 //! and solo only change the preview, never the file.
 
 mod geometry;
+mod instrument_watch;
 mod knobs;
-mod patch_watch;
 mod playback;
 mod toolbar;
 mod track_header;
@@ -54,7 +54,7 @@ mod track_header;
 use super::audition;
 use super::editor_file::{self, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::patch_doc;
+use super::instrument_doc;
 use super::patch_rename;
 use super::pattern_doc::{self, Command, Document, Pattern, PatternKind, Selection, Step};
 use super::piano::{self, Piano};
@@ -62,8 +62,8 @@ use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
 use crate::tools::theme;
 use geometry::Grid;
+use instrument_watch::InstrumentWatch;
 use knobs::{DEFAULT_STEP_VOLUME, EDIT_STEP, Knob};
-use patch_watch::PatchWatch;
 use sola_raylib::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ pub(super) struct State {
     /// The pattern files in the project's `patterns/` folder, and the
     /// open one.
     files: EditorFiles<PatternKind>,
-    /// The project's `patches/` folder.
+    /// The project's `instruments/` folder.
     patches_dir: Option<PathBuf>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
@@ -176,7 +176,7 @@ pub(super) struct State {
     playing: Option<PatternHandle>,
     can_play: bool,
     /// The patches the open pattern links, re-read when their files change.
-    patches: PatchWatch,
+    patches: InstrumentWatch,
     /// The header encoders' mouse state.
     knobs: Encoders<Knob>,
     /// The knob being dragged and its unsnapped sweep position, so a slow
@@ -202,7 +202,7 @@ pub(super) struct State {
     naming: Option<(Naming, String)>,
     /// The open patch menu.
     menu: Option<Menu>,
-    /// The patch "open in Patch editor" asked for, for the tools window.
+    /// The patch "open in Instrument editor" asked for, for the tools window.
     open_patch: Option<String>,
     /// Whether the empty state's New pattern button was clicked.
     new_pattern_clicked: bool,
@@ -313,14 +313,14 @@ enum Menu {
 
 impl State {
     /// `project_dir` is the project root; pattern files live in its
-    /// `patterns/` folder and the patches they link in `patches/`.
+    /// `patterns/` folder and the patches they link in `instruments/`.
     /// `can_play` is false without an audio device.
     pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
         let dir = project_dir.map(|d| d.join("patterns"));
-        let patches_dir = project_dir.map(|d| d.join("patches"));
+        let patches_dir = project_dir.map(|d| d.join("instruments"));
         let mut state = Self {
             files: EditorFiles::new(PatternKind, dir),
-            patches: PatchWatch::default(),
+            patches: InstrumentWatch::default(),
             patches_dir,
             cursor: (0, 0),
             part: CursorPart::Note,
@@ -1057,18 +1057,19 @@ impl State {
             .patches_dir
             .as_ref()?
             .join(format!("{}.lua", track.patch));
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = std::fs::read_to_string(&path) else {
             return Some(format!("patch `{}` is missing", track.patch));
         };
-        let patch = match patch_doc::load(&text) {
+        let project = path.parent().and_then(Path::parent);
+        let patch = match instrument_doc::load_in(&text, project) {
             Ok(patch) => patch,
             Err(r) => return Some(format!("patch `{}` is read-only: {r}", track.patch)),
         };
-        let id = audition::note_on(&patch_doc::PatchDoc {
+        let id = audition::note_on(&instrument_doc::InstrumentDoc {
             freq: super::pitch::midi_to_hz(midi as f32),
-            ..patch
+            ..patch.clone()
         });
-        if patch.shape == crate::modulator::ModShape::Adsr {
+        if patch.sustains() {
             self.piano_voices.push((key, id));
         }
         None
@@ -1210,7 +1211,7 @@ impl State {
         self.files.rename(new).err()
     }
 
-    /// The patches a track can link: the stems of `patches/*.lua`.
+    /// The patches a track can link: the stems of `instruments/*.lua`.
     fn patch_names(&self) -> Vec<String> {
         self.patches_dir
             .as_deref()
@@ -1283,7 +1284,7 @@ impl State {
         });
     }
 
-    /// Asks the tools window to open track `track`'s patch in the Patch
+    /// Asks the tools window to open track `track`'s patch in the Instrument
     /// editor.
     fn open_patch(&mut self, track: usize) {
         self.open_patch = self
@@ -1292,7 +1293,7 @@ impl State {
             .map(|t| t.patch.clone());
     }
 
-    /// The patch "open in Patch editor" asked for, once.
+    /// The patch "open in Instrument editor" asked for, once.
     pub(super) fn take_open_patch(&mut self) -> Option<String> {
         self.open_patch.take()
     }
@@ -1305,7 +1306,7 @@ impl State {
         for name in rewritten {
             self.files.rewritten_on_disk(
                 name,
-                Command::RewritePatchLink {
+                Command::RewriteInstrumentLink {
                     old: old.to_string(),
                     new: new.to_string(),
                 },
@@ -1560,7 +1561,7 @@ const DIGIT_KEYS: [(KeyboardKey, u8); 20] = [
 ];
 
 /// The piano (audition, and a note in edit mode), `[` / `]` for its
-/// octave (as in the patch editor), `Backspace` for a rest and the
+/// octave (as in the instrument editor), `Backspace` for a rest and the
 /// backtick for a tie. On the volume part the digits type the step's
 /// volume instead, and no key plays the piano. Ctrl leaves the keys to
 /// shortcuts (Ctrl+Z).
@@ -1685,7 +1686,7 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
         }
         Some((t, Part::Mute)) => state.toggle_mute(t),
         Some((t, Part::Solo)) => state.toggle_solo(t),
-        Some((t, Part::Patch)) => state.menu = Some(Menu::SetPatch(t)),
+        Some((t, Part::Instrument)) => state.menu = Some(Menu::SetPatch(t)),
         Some((t, Part::Open)) => state.open_patch(t),
         Some((t, Part::Remove)) => state.remove_track(t),
         None => {}
@@ -1696,7 +1697,7 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
 fn menu_anchor(state: &State, menu: Menu) -> Rectangle {
     match menu {
         Menu::AddTrack => track_header::add_rect(state.track_count()),
-        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Patch),
+        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Instrument),
     }
 }
 
@@ -1990,7 +1991,7 @@ fn draw_patch_items(
         text(
             d,
             font,
-            "no patches: make one in Patches",
+            "no instruments: make one in Instruments",
             r.x + 4.0,
             r.y,
             theme::TEXT_MUTED,
@@ -2074,7 +2075,7 @@ fn draw_track_header(
         };
         text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
     }
-    let patch = rect(t, Part::Patch);
+    let patch = rect(t, Part::Instrument);
     let over = hover(d, patch);
     let (label, color) = if state.patches.error(&track.patch).is_some() {
         (format!("!{}", track.patch), theme::DANGER)
@@ -2759,7 +2760,7 @@ mod tests {
 
     const PATTERN: &str = r#"return {
   tracks = { lead = "C4, -, E4, &", bass = "C2" },
-  opts = { bpm = 100, patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+  opts = { bpm = 100, instruments = { lead = require("instruments.lead"), bass = require("instruments.bass") } },
 }"#;
 
     #[test]
@@ -3297,7 +3298,7 @@ mod tests {
     fn changing_steps_per_beat_moves_the_notes_onto_the_new_grid() {
         let text = r#"return {
   tracks = { kick = "C2, -, -, -, C2, -, -, -", hat = "C4, D4, E4, F4" },
-  opts = { patches = { kick = require("patches.kick"), hat = require("patches.hat") } },
+  opts = { instruments = { kick = require("instruments.kick"), hat = require("instruments.hat") } },
 }"#;
         let (_dir, mut state) = opened("regrid", text);
         state.type_knob(Knob::StepsPerBeat, "3");
@@ -3579,16 +3580,20 @@ mod tests {
     fn song_project(tag: &str) -> TempDir {
         let dir = TempDir::new(tag);
         std::fs::create_dir_all(dir.0.join("patterns")).unwrap();
-        std::fs::create_dir_all(dir.0.join("patches")).unwrap();
+        std::fs::create_dir_all(dir.0.join("instruments")).unwrap();
         std::fs::write(
             dir.0.join("patterns/song.lua"),
             r#"return {
   tracks = { lead = "C4, E4, G4, C5" },
-  opts = { bpm = 120, patches = { lead = require("patches.lead") } },
+  opts = { bpm = 120, instruments = { lead = require("instruments.lead") } },
 }"#,
         )
         .unwrap();
-        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.25 }").unwrap();
+        std::fs::write(
+            dir.0.join("instruments/lead.lua"),
+            "return { volume = 0.25 }",
+        )
+        .unwrap();
         dir
     }
 
@@ -3611,7 +3616,11 @@ mod tests {
         tick(&mut state);
         assert_eq!(playing_lead_volume(&state), Some(0.25));
 
-        std::fs::write(dir.0.join("patches/lead.lua"), "return { volume = 0.5 }").unwrap();
+        std::fs::write(
+            dir.0.join("instruments/lead.lua"),
+            "return { volume = 0.5 }",
+        )
+        .unwrap();
         tick(&mut state);
         assert!(state.playing.is_some(), "playback carries on");
         assert_eq!(playing_lead_volume(&state), Some(0.5));
@@ -3629,7 +3638,7 @@ mod tests {
         assert_eq!(state.play(0), None);
         tick(&mut state);
 
-        let lead = dir.0.join("patches/lead.lua");
+        let lead = dir.0.join("instruments/lead.lua");
         std::fs::remove_file(&lead).unwrap();
         tick(&mut state);
         assert_eq!(state.patches.error("lead"), Some("missing"));
@@ -3651,6 +3660,80 @@ mod tests {
         tick(&mut state);
         assert_eq!(state.patches.error("lead"), None);
         assert_eq!(playing_lead_volume(&state), Some(0.75));
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    /// A two-part instrument, a held saw over a delayed, pinned hi-hat
+    /// whose level an ADSR modulator holds.
+    const TWO_PART_LEAD: &str = "return {
+  volume = 0.5,
+  parts = {
+    { model = synth.VA, shape = synth.AHD },
+    { model = synth.HI_HAT, pin = 8000, delay = 20,
+      mods = { { shape = synth.ADSR, dest = synth.LEVEL } } },
+  },
+}";
+
+    #[test]
+    fn a_saved_two_part_instrument_plays_in_the_preview_and_reloads_on_save() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let dir = song_project("two-part");
+        let lead = dir.0.join("instruments/lead.lua");
+        std::fs::write(&lead, TWO_PART_LEAD).unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state);
+        let playing = |state: &State| {
+            let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+            let track = compiled.tracks.iter().find(|t| t.name == "lead").unwrap();
+            track.patch
+        };
+        let patch = playing(&state);
+        assert_eq!(patch.volume, Some(0.5));
+        let hat = patch.parts[1].expect("the second part plays");
+        assert_eq!((hat.pin_hz, hat.delay_ms), (Some(8000.0), Some(20.0)));
+        assert_eq!(
+            state.patches.sustains("lead"),
+            Some(true),
+            "its ADSR modulator holds"
+        );
+
+        std::fs::write(&lead, TWO_PART_LEAD.replace("delay = 20", "delay = 40")).unwrap();
+        tick(&mut state);
+        assert_eq!(playing(&state).parts[1].unwrap().delay_ms, Some(40.0));
+        assert_eq!(state.patches.error("lead"), None);
+
+        state.stop();
+        crate::pattern_registry::stop_all();
+    }
+
+    #[test]
+    fn an_instrument_linking_a_word_file_plays_in_the_preview() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let dir = song_project("words");
+        std::fs::create_dir_all(dir.0.join("words")).unwrap();
+        std::fs::write(
+            dir.0.join("words/hello.lua"),
+            "return \"a7e832cccd6cdffce6378707\"",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.0.join("instruments/lead.lua"),
+            "return { model = synth.SPEECH, words = { require(\"words.hello\") } }",
+        )
+        .unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        tick(&mut state);
+        assert_eq!(state.patches.error("lead"), None);
+        let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+        let lead = compiled.tracks.iter().find(|t| t.name == "lead").unwrap();
+        assert!(
+            lead.patch.parts[0].unwrap().words.is_some(),
+            "it speaks the word"
+        );
 
         state.stop();
         crate::pattern_registry::stop_all();
@@ -3724,7 +3807,11 @@ mod tests {
     /// `song_project` plus a `bass` patch.
     fn two_patch_project(tag: &str) -> (TempDir, State) {
         let dir = song_project(tag);
-        std::fs::write(dir.0.join("patches/bass.lua"), "return { volume = 0.5 }").unwrap();
+        std::fs::write(
+            dir.0.join("instruments/bass.lua"),
+            "return { volume = 0.5 }",
+        )
+        .unwrap();
         let state = State::new(Some(&dir.0), false);
         (dir, state)
     }
@@ -3894,14 +3981,13 @@ mod tests {
         state.press(Key::Rest);
         assert_eq!(state.play(0), None);
         let id = state.playing.unwrap().id();
-        // 120 bpm, 4 steps a beat: an eighth of a second a step.
-        let step = crate::synth::SAMPLE_RATE as usize / 8;
+        // 120 bpm, 4 steps a beat: a step is an eighth of a second.
         let held = |frames| crate::pattern_registry::tests::held_after(id, frames);
         assert_eq!(held(1).len(), 1, "row 0 plays");
         state.move_cursor((0, 1), false);
         state.press(Key::Piano(62));
         assert_eq!(
-            held(step),
+            held(crate::synth::SAMPLE_RATE as usize / 8 + 1),
             vec![crate::pattern::midi_to_freq(62)],
             "row 1, a rest until now, plays the new note"
         );
@@ -3927,8 +4013,8 @@ mod tests {
         // Undo takes back the edit, but never the new link.
         state.press(Key::Undo);
         assert_ne!(steps(&state, 0)[0], Step::Rest);
-        assert!(on_disk(&dir).contains("require(\"patches.melody\")"));
-        assert!(!on_disk(&dir).contains("patches.lead"));
+        assert!(on_disk(&dir).contains("require(\"instruments.melody\")"));
+        assert!(!on_disk(&dir).contains("instruments.lead"));
     }
 
     #[test]
@@ -3947,19 +4033,19 @@ mod tests {
         let pattern = pattern_doc::load(PATTERN).unwrap();
         assert_eq!(
             compile_preview(&pattern, &dir.0).unwrap_err(),
-            "can't play: patch `bass` is missing"
+            "can't play: instrument `bass` is missing"
         );
         std::fs::write(dir.0.join("bass.lua"), "return { volume = 2 * 0.5 }").unwrap();
         assert_eq!(
             compile_preview(&pattern, &dir.0).unwrap_err(),
-            "can't play: patch `bass` is read-only: `*` on line 1 isn't plain data"
+            "can't play: instrument `bass` is read-only: `*` on line 1 isn't plain data"
         );
     }
 
     /// Three notes and a tie on `lead`, none with a step volume.
     const RAMP: &str = r#"return {
   tracks = { lead = "C4, E4, G4, &" },
-  opts = { patches = { lead = require("patches.lead") } },
+  opts = { instruments = { lead = require("instruments.lead") } },
 }"#;
 
     fn volume(state: &State, row: usize) -> Option<f32> {
@@ -4318,7 +4404,7 @@ mod tests {
     fn ctrl_a_selects_the_cursors_track_then_the_whole_pattern() {
         let text = r#"return {
   tracks = { lead = "C4, E4, G4, &", bass = "C2, -" },
-  opts = { patches = { lead = require("patches.lead"), bass = require("patches.bass") } },
+  opts = { instruments = { lead = require("instruments.lead"), bass = require("instruments.bass") } },
 }"#;
         let (_dir, mut state) = opened("select-all", text);
         state.move_cursor((1, 1), false);

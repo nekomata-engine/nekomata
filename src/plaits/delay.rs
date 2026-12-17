@@ -17,7 +17,7 @@
 //! died out: [`Delay::next`] then returns silence without touching the
 //! lines, which it cleared as the last echo went quiet.
 
-use super::dsp::flush_denormal;
+use super::dsp::{flush_denormal, unit};
 use crate::synth::SAMPLE_RATE;
 
 /// The longest echo time, in ms: what the lines are allocated for.
@@ -91,15 +91,6 @@ impl DelaySettings {
     /// open at `1`.
     fn low_pass(&self) -> f32 {
         0.05 * 20.0f32.powf(unit(self.tone))
-    }
-}
-
-/// `x` held to `0.0..=1.0`; a value that is no number is `0`.
-fn unit(x: f32) -> f32 {
-    if x.is_finite() {
-        x.clamp(0.0, 1.0)
-    } else {
-        0.0
     }
 }
 

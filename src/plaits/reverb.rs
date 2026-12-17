@@ -19,7 +19,7 @@
 //! memory, which it cleared as the tail went quiet.
 
 use super::cosine_oscillator::CosineOscillator;
-use super::dsp::{flush_denormal, integral_fractional};
+use super::dsp::{flush_denormal, integral_fractional, unit};
 use crate::synth::SAMPLE_RATE;
 
 /// Words of delay memory: a power of two holding every line.
@@ -65,7 +65,8 @@ const QUIET_LEVEL: f32 = 1e-4;
 const QUIET_MS: f32 = 250.0;
 const QUIET_SAMPLES: u32 = (QUIET_MS * SAMPLE_RATE as f32 / 1000.0) as u32;
 
-/// The reverb's settings, each `0.0..=1.0`. A project sets them once for
+/// The reverb's settings, each `0.0..=1.0` (one that is no number counts
+/// as `0`). A project sets them once for
 /// its whole run (ADR 0027); without a setting the engine's defaults
 /// ([`Default`]) apply.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,18 +93,18 @@ impl ReverbSettings {
     /// The loop's feedback for `decay`: a short room to a long hall,
     /// short of ringing forever.
     fn reverb_time(&self) -> f32 {
-        0.5 + 0.48 * self.decay.clamp(0.0, 1.0)
+        0.5 + 0.48 * unit(self.decay)
     }
 
     /// The loop's low-pass coefficient for `tone`.
     fn low_pass(&self) -> f32 {
-        0.3 + 0.6 * self.tone.clamp(0.0, 1.0)
+        0.3 + 0.6 * unit(self.tone)
     }
 
     /// How much of the tail returns: `level`, made up for the reverb's
     /// quiet input gain.
     fn return_gain(&self) -> f32 {
-        2.0 * self.level.clamp(0.0, 1.0)
+        2.0 * unit(self.level)
     }
 }
 
@@ -252,6 +253,8 @@ impl Reverb {
         }
         self.ringing = true;
         let (left, right) = self.process(input);
+        // Measured before the level, so a quiet return doesn't cut the
+        // tail short, nor one turned down to 0 wipe the room.
         if input == 0.0 && left.abs() < QUIET_LEVEL && right.abs() < QUIET_LEVEL {
             self.quiet += 1;
             if self.quiet >= QUIET_SAMPLES {
@@ -262,16 +265,16 @@ impl Reverb {
         } else {
             self.quiet = 0;
         }
-        (left, right)
+        let gain = self.settings.return_gain();
+        (left * gain, right * gain)
     }
 
     /// One sample through the room: Rings' `Reverb::Process` with the dry
-    /// signal left out (a send returns only its tail).
+    /// signal left out (a send returns only its tail), before the level.
     fn process(&mut self, input: f32) -> (f32, f32) {
         let kap = DIFFUSION;
         let klp = self.settings.low_pass();
         let krt = self.settings.reverb_time();
-        let gain = self.settings.return_gain();
 
         self.write_ptr -= 1;
         if self.write_ptr < 0 {
@@ -328,12 +331,43 @@ impl Reverb {
         let right = c.accumulator;
 
         self.lp_decay = [flush_denormal(lp_1), flush_denormal(lp_2)];
-        (left * gain, right * gain)
+        (left, right)
     }
 }
 
 impl Default for Reverb {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many samples a reverb at `level` rings on after a 50 ms burst.
+    fn ring_samples(level: f32) -> usize {
+        let mut reverb = Reverb::new();
+        reverb.set_settings(ReverbSettings {
+            level,
+            ..ReverbSettings::default()
+        });
+        for n in 0..SAMPLE_RATE as usize / 20 {
+            reverb.next(if n % 2 == 0 { 0.5 } else { -0.5 });
+        }
+        (1..)
+            .find(|_| {
+                reverb.next(0.0);
+                !reverb.is_ringing()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn the_return_level_doesnt_change_how_long_the_tail_rings() {
+        let full = ring_samples(1.0);
+        assert!(full > QUIET_SAMPLES as usize * 2, "the tail rings: {full}");
+        assert_eq!(ring_samples(0.05), full);
+        assert_eq!(ring_samples(0.0), full);
     }
 }

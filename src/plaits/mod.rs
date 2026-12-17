@@ -98,7 +98,7 @@ pub use delay::Delay;
 pub(crate) use delay::{
     DelaySettings, MAX_TIME_MS as DELAY_MAX_TIME_MS, MIN_TIME_MS as DELAY_MIN_TIME_MS,
 };
-pub(crate) use dsp::hz_to_note;
+pub(crate) use dsp::{hz_to_note, unit};
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
 pub use reverb::Reverb;

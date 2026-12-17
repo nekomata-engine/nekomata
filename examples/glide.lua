@@ -1,30 +1,30 @@
--- Per-step slide in patterns: a step's `slide = true` makes a glide.
+-- Glides in patterns: a note's `PSL xx` step command glides into it from
+-- the pitch the track last played, over xx ticks (six ticks a step).
 --
---   On a note it retriggers: the note starts at the pitch the track last
---   played and glides to its own over the instrument's `slide_ms`.
---   On a tie it is legato: the held note glides to the track's next note
---   over one step, and that note carries on without a new attack. The
---   instrument has to sustain (synth.ADSR) for the held note to still
---   sound.
+--   While the track's note still sounds it is legato: the same voice
+--   moves to the new pitch, with no new attack. Once that note has ended
+--   it retriggers: a new note starts at the old pitch and glides, so a
+--   short pluck glides too. The second line's instrument sustains
+--   (synth.ADSR), so its glides are legato; the first line's decays, so
+--   its glides retrigger.
 --
 --   BTN1 (J / A) : switch between the two lines
 
-local function slide(note)
-  return { note = note, slide = true }
+-- `note`, gliding in over `ticks` ticks.
+local function glide(note, ticks)
+  return { note = note, cmd = string.format("PSL%02X", ticks) }
 end
-
-local SLIDE_TIE = { note = "&", slide = true }
 
 local LINES = {
   {
-    name = "sliding notes (retrigger)",
-    steps = { "A3", slide("C4"), "-", "E4", slide("A4"), "-", slide("G4"), "E4" },
+    name = "plucked glides (retrigger)",
+    steps = { "A3", glide("C4", 1), "-", "E4", glide("A4", 1), "-", glide("G4", 1), "E4" },
     -- synth.VA as a square.
-    instrument = { model = synth.VA, morph = 1, decay = 180, slide_ms = 70 },
+    instrument = { model = synth.VA, morph = 1, decay = 180 },
   },
   {
-    name = "sliding ties (legato)",
-    steps = { "A2", SLIDE_TIE, "A3", "&", "C3", SLIDE_TIE, "G2", "-" },
+    name = "held glides (legato)",
+    steps = { "A2", "&", glide("A3", 6), "&", "C3", "&", glide("G2", 6), "-" },
     -- synth.VA as a saw.
     instrument = {
       model = synth.VA,
@@ -40,10 +40,10 @@ local LINES = {
   },
 }
 
--- A step as shown on screen: the note, with "/" when it slides.
+-- A step as shown on screen: the note, then its command if it has one.
 local function label(step)
   if type(step) == "string" then return step end
-  return step.note .. (step.slide and "/" or "")
+  return step.note .. (step.cmd and (" " .. step.cmd) or "")
 end
 
 -- Live reload stops every pattern, which leaves the old handle dead; this
@@ -64,7 +64,7 @@ local function start_song()
 end
 
 function _config()
-  return { name = "Glide -- per-step slide", touch_buttons = { input.BTN1 } }
+  return { name = "Glide -- PSL glides", touch_buttons = { input.BTN1 } }
 end
 
 function _init()
@@ -87,9 +87,9 @@ function _draw()
 
   local current = Song and pattern.step(Song) or 0
   for i, step in ipairs(line.steps) do
-    local x = 8 + (i - 1) * 38
+    local y = 28 + (i - 1) * 14
     local color = (i - 1 == current) and gfx.COLOR_YELLOW or gfx.COLOR_LIGHT_GRAY
-    gfx.text(label(step), x, 40, color)
+    gfx.text(label(step), 8, y, color)
   end
 
   gfx.text("BTN1: switch line", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)

@@ -2,10 +2,15 @@ use crate::step_command::{StepCommand, StepKind};
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// Why a step's `slide` is refused (ADR 0025), after the track and step
+/// that carry it: `pattern.compile` and the pattern editor's reader say it.
+pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides into a note now; \
+     run `nekomata migrate` to rewrite a project's pattern files (see NEKOMATA_MANUAL.md, \
+     \"Migrating from the step slide\")";
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StepParams {
     pub volume: Option<f32>,
-    pub slide: Option<bool>,
     /// The note's step command (ADR 0023).
     pub cmd: Option<StepCommand>,
 }
@@ -18,12 +23,10 @@ pub enum Step {
     Rest {
         cmd: Option<StepCommand>,
     },
-    /// Holds the previous note. A sliding tie glides the held voice to the
-    /// track's next note over one step (legato, ADR 0016). A step volume
-    /// sets the held voice to its patch volume × the step volume from this
-    /// step on (ADR 0018, ADR 0020).
+    /// Holds the previous note. A step volume sets the held voice to its
+    /// patch volume × the step volume from this step on (ADR 0018, ADR
+    /// 0020).
     Tie {
-        slide: bool,
         volume: Option<f32>,
         cmd: Option<StepCommand>,
     },
@@ -33,9 +36,8 @@ impl Step {
     /// A rest without a step command.
     pub const REST: Step = Step::Rest { cmd: None };
 
-    /// A tie without a slide, a step volume or a step command.
+    /// A tie without a step volume or a step command.
     pub const TIE: Step = Step::Tie {
-        slide: false,
         volume: None,
         cmd: None,
     };
@@ -82,8 +84,8 @@ pub struct NoteOn {
     pub owner: u64,
     pub patch: crate::audio_engine::InstrumentOpts,
     pub bus: crate::audio_engine::Bus,
-    /// A retriggered glide from the track's previous note (a sliding pitch
-    /// step, ADR 0016); `None` plays the note plain.
+    /// A glide from the track's previous note (a `PSL` step command, ADR
+    /// 0025); `None` plays the note plain.
     pub glide: Option<PitchGlide>,
     /// The pattern's tempo, which its synced LFOs keep.
     pub tempo_bpm: f32,
@@ -137,26 +139,6 @@ impl Pattern {
         let track = &self.tracks[track];
         self.track_step_index(track, step_idx)
             .map(|idx| track.steps[idx])
-    }
-
-    /// The pitch of `track`'s next pitch step after `step_idx`, skipping
-    /// ties and wrapping in loop mode. `None` if a rest or the end of a
-    /// one-shot track comes first: a sliding tie there holds (ADR 0016).
-    pub fn next_pitch(&self, track: usize, step_idx: usize) -> Option<f32> {
-        let len = self.max_track_len();
-        for k in 1..=len {
-            let next = if self.looping {
-                (step_idx + k) % len
-            } else {
-                step_idx + k
-            };
-            match self.track_step(track, next)? {
-                Step::Pitch(freq, _) => return Some(freq),
-                Step::Tie { .. } => continue,
-                Step::Rest { .. } => return None,
-            }
-        }
-        None
     }
 
     /// The note-on for `track` playing `freq` with this step's params. No
@@ -676,7 +658,6 @@ mod tests {
         assert_eq!(
             parse_note_token("&"),
             Ok(Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None
             })
@@ -708,7 +689,6 @@ mod tests {
         assert_eq!(
             steps[1],
             Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None
             }
@@ -716,7 +696,6 @@ mod tests {
         assert_eq!(
             steps[2],
             Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None
             }
@@ -726,7 +705,6 @@ mod tests {
         assert_eq!(
             steps[5],
             Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None
             }
@@ -1124,7 +1102,6 @@ mod tests {
             Step::Pitch(freq, params) => {
                 assert!((freq - 440.0).abs() < 0.01);
                 assert!(params.volume.is_none());
-                assert!(params.slide.is_none());
             }
             _ => panic!("Expected Step::Pitch"),
         }
@@ -1134,7 +1111,6 @@ mod tests {
     fn step_pitch_with_overrides() {
         let params = StepParams {
             volume: Some(0.8),
-            slide: Some(true),
             cmd: None,
         };
         let step = Step::Pitch(440.0, params);
@@ -1142,7 +1118,6 @@ mod tests {
             Step::Pitch(freq, p) => {
                 assert!((freq - 440.0).abs() < 0.01);
                 assert_eq!(p.volume, Some(0.8));
-                assert_eq!(p.slide, Some(true));
             }
             _ => panic!("Expected Step::Pitch"),
         }
@@ -1158,7 +1133,6 @@ mod tests {
                     note_to_freq('A', 0, 2),
                     StepParams {
                         volume: Some(0.2),
-                        slide: None,
                         cmd: None,
                     },
                 ),
@@ -1173,7 +1147,6 @@ mod tests {
                     note_to_freq('G', 0, 4),
                     StepParams {
                         volume: Some(0.9),
-                        slide: None,
                         cmd: None,
                     },
                 ),
@@ -1251,7 +1224,6 @@ mod tests {
             match step {
                 Step::Pitch(_, params) => {
                     assert!(params.volume.is_none());
-                    assert!(params.slide.is_none());
                 }
                 _ => panic!("Step string should only contain pitches"),
             }

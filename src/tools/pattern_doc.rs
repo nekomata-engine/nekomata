@@ -29,53 +29,42 @@ pub(crate) const HIGHEST_NOTE: i32 = 119;
 /// The most steps a track holds.
 pub(crate) const MAX_ROWS: usize = 64;
 
-/// One step of a track. A note's or tie's `slide` is the step slide as
-/// the file writes it (ADR 0016): `None` when the file leaves it out. The
-/// editor writes only `Some(true)`; a loaded `Some(false)` stays until the
-/// step is toggled. Only `Some(true)` slides: on a note a glide from the
-/// track's previous note over the patch's `slide_ms`, on a tie a legato
-/// glide to the next note over one step. Any step can carry a step
-/// command (`cmd`, ADR 0023) its kind allows.
+/// One step of a track. Any step can carry a step command (`cmd`, ADR
+/// 0023) its kind allows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
     /// A note: its MIDI number, its step volume if it has one (a note
-    /// without one plays at 1, its patch's volume; ADR 0020), and its
-    /// step slide.
+    /// without one plays at 1, its patch's volume; ADR 0020).
     Note {
         midi: i32,
         volume: Option<f32>,
-        slide: Option<bool>,
         cmd: Option<StepCommand>,
     },
     Rest {
         cmd: Option<StepCommand>,
     },
     /// Holds the note before: its step volume if it has one (the held
-    /// note changes to its patch volume × it; ADR 0018, ADR 0020), and its
-    /// step slide.
+    /// note changes to its patch volume × it; ADR 0018, ADR 0020).
     Tie {
         volume: Option<f32>,
-        slide: Option<bool>,
         cmd: Option<StepCommand>,
     },
 }
 
 impl Step {
-    /// A note at step volume `volume`, without a step slide. At 1 it has
+    /// A note at step volume `volume`, without a step command. At 1 it has
     /// no step volume: a bare note plays at its patch's volume.
     pub(crate) fn note(midi: i32, volume: f32) -> Step {
         Step::Note {
             midi,
             volume: note_volume(volume),
-            slide: None,
             cmd: None,
         }
     }
 
-    /// A tie without a step volume, a step slide or a step command.
+    /// A tie without a step volume or a step command.
     pub(crate) const TIE: Step = Step::Tie {
         volume: None,
-        slide: None,
         cmd: None,
     };
 
@@ -111,20 +100,6 @@ impl Step {
         Some(step)
     }
 
-    /// Whether the step slides. Rests never do.
-    pub(crate) fn slides(&self) -> bool {
-        matches!(
-            self,
-            Step::Note {
-                slide: Some(true),
-                ..
-            } | Step::Tie {
-                slide: Some(true),
-                ..
-            }
-        )
-    }
-
     /// The step volume a note or tie plays at on its own: a note's, or 1
     /// (its patch's level) without one; a tie's, `None` without one (it
     /// follows the note it holds) and on a rest (ADR 0020).
@@ -143,11 +118,6 @@ impl Step {
             Step::Note { volume, .. } | Step::Tie { volume, .. } => volume,
             Step::Rest { .. } => None,
         }
-    }
-
-    /// Whether the step can take a slide: a note or a tie.
-    pub(crate) fn can_slide(&self) -> bool {
-        !matches!(self, Step::Rest { .. })
     }
 }
 
@@ -168,21 +138,12 @@ impl Track {
         self.steps
             .iter()
             .map(|step| match *step {
-                Step::Note {
-                    midi,
-                    volume,
-                    slide,
-                    cmd,
-                } => E::Pitch(
+                Step::Note { midi, volume, cmd } => E::Pitch(
                     crate::pattern::midi_to_freq(midi),
-                    StepParams { volume, slide, cmd },
+                    StepParams { volume, cmd },
                 ),
                 Step::Rest { cmd } => E::Rest { cmd },
-                Step::Tie { volume, slide, cmd } => E::Tie {
-                    slide: slide == Some(true),
-                    volume,
-                    cmd,
-                },
+                Step::Tie { volume, cmd } => E::Tie { volume, cmd },
             })
             .collect()
     }
@@ -212,7 +173,12 @@ pub(crate) enum Form {
 /// Reads a pattern file's text into a pattern, or the reason it opens
 /// read-only.
 pub(crate) fn load(text: &str) -> Result<Pattern, String> {
-    let data = restricted_loader::read(text)?;
+    load_data(restricted_loader::read(text)?)
+}
+
+/// Reads a pattern file's data (what [`restricted_loader::read`] makes of
+/// its text) into a pattern, or the reason it opens read-only.
+pub(crate) fn load_data(data: Data) -> Result<Pattern, String> {
     let Data::Table(entries) = data else {
         return Err("it doesn't return a table".into());
     };
@@ -453,7 +419,6 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
     };
     let mut step = None;
     let mut volume = None;
-    let mut slide = None;
     let mut cmd_text = None;
     for (key, value) in fields {
         let key = match key {
@@ -501,17 +466,14 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
                 cmd_text = Some(text);
             }
             "slide" => {
-                let Data::Bool(b) = value else {
-                    return Err(reason(format!(
-                        "track `{track}` has a step slide that is a {}, not a boolean",
-                        kind(&value)
-                    )));
-                };
-                slide = Some(b);
+                return Err(reason(format!(
+                    "track `{track}`: step {step_no}: {}",
+                    crate::pattern::SLIDE_RETIRED
+                )));
             }
             _ => {
                 return Err(reason(format!(
-                    "track `{track}` has a step with `{key}`; the editor writes only `note`, `volume`, `cmd` and `slide`"
+                    "track `{track}` has a step with `{key}`; the editor writes only `note`, `volume` and `cmd`"
                 )));
             }
         }
@@ -531,18 +493,9 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
         None => None,
     };
     match step {
-        Step::Note { midi, .. } => Ok(Step::Note {
-            midi,
-            volume,
-            slide,
-            cmd,
-        }),
-        Step::Tie { .. } => Ok(Step::Tie { volume, slide, cmd }),
-        Step::Rest { .. } if slide == Some(true) => Err(reason(format!(
-            "track `{track}` has a rest that slides, which pattern.compile refuses"
-        ))),
-        // The engine plays a rest the same with or without a volume, and
-        // `slide = false` means no slide.
+        Step::Note { midi, .. } => Ok(Step::Note { midi, volume, cmd }),
+        Step::Tie { .. } => Ok(Step::Tie { volume, cmd }),
+        // The engine plays a rest the same with or without a volume.
         Step::Rest { .. } => Ok(Step::Rest { cmd }),
     }
 }
@@ -562,15 +515,10 @@ fn from_engine(step: crate::pattern::Step) -> Step {
         crate::pattern::Step::Pitch(hz, params) => Step::Note {
             midi: super::pitch::hz_to_midi(hz).round() as i32,
             volume: params.volume,
-            slide: params.slide,
             cmd: params.cmd,
         },
         crate::pattern::Step::Rest { cmd } => Step::Rest { cmd },
-        crate::pattern::Step::Tie { slide, volume, cmd } => Step::Tie {
-            volume,
-            slide: slide.then_some(true),
-            cmd,
-        },
+        crate::pattern::Step::Tie { volume, cmd } => Step::Tie { volume, cmd },
     }
 }
 
@@ -592,17 +540,17 @@ fn token(step: Step) -> String {
     }
 }
 
-/// A step as a token-array entry: a step with a step volume, a step
-/// command or a slide is a table (`note`, then `volume`, then `cmd`, then
-/// `slide`). A note at 1 is bare.
+/// A step as a token-array entry: a step with a step volume or a step
+/// command is a table (`note`, then `volume`, then `cmd`). A note at 1 is
+/// bare.
 fn token_entry(step: Step) -> String {
-    let (volume, slide) = match step {
-        Step::Note { volume, slide, .. } => (volume.and_then(note_volume), slide),
-        Step::Tie { volume, slide, .. } => (volume, slide),
-        Step::Rest { .. } => (None, None),
+    let volume = match step {
+        Step::Note { volume, .. } => volume.and_then(note_volume),
+        Step::Tie { volume, .. } => volume,
+        Step::Rest { .. } => None,
     };
     let cmd = step.cmd();
-    if volume.is_none() && cmd.is_none() && slide.is_none() {
+    if volume.is_none() && cmd.is_none() {
         return format!("\"{}\"", token(step));
     }
     let mut out = format!("{{ note = \"{}\"", token(step));
@@ -611,9 +559,6 @@ fn token_entry(step: Step) -> String {
     }
     if let Some(cmd) = cmd {
         out.push_str(&format!(", cmd = \"{cmd}\""));
-    }
-    if let Some(b) = slide {
-        out.push_str(&format!(", slide = {b}"));
     }
     out.push_str(" }");
     out
@@ -744,15 +689,6 @@ pub(crate) enum Command {
         track: usize,
         row: usize,
         volume: f32,
-    },
-    /// Turns the step slide of the note or tie at `row` of track `track`
-    /// on (`slide = true`) or off (the key removed; never
-    /// `slide = false`). Off leaves a step that doesn't slide as it is, so
-    /// a loaded `slide = false` stays. Rests have no slide.
-    SetSlide {
-        track: usize,
-        row: usize,
-        slide: bool,
     },
     /// Sets the step command of the step at `row` of track `track`
     /// (`None` clears it). A command the step's kind doesn't allow (`PSL`
@@ -1143,11 +1079,6 @@ fn change(now: &mut Snapshot, edit: Command) {
                 return;
             }
         }
-        Command::SetSlide { track, row, slide } => {
-            if !set_step_slide(pattern, track, row, slide) {
-                return;
-            }
-        }
         Command::SetCmd { track, row, cmd } => {
             if !set_step_command(pattern, track, row, cmd) {
                 return;
@@ -1262,77 +1193,6 @@ fn set_step_command(
         }
         _ => false,
     }
-}
-
-/// [`Command::SetSlide`]; whether anything changed.
-fn set_step_slide(pattern: &mut Pattern, track: usize, row: usize, on: bool) -> bool {
-    let Some([step, ..]) = steps_from(pattern, track, row) else {
-        return false;
-    };
-    let (Step::Note { slide, .. } | Step::Tie { slide, .. }) = step else {
-        return false;
-    };
-    let new = match (on, *slide) {
-        (true, _) => Some(true),
-        (false, Some(true)) => None,
-        (false, kept) => kept,
-    };
-    if *slide == new {
-        return false;
-    }
-    *slide = new;
-    true
-}
-
-/// The (track, row) of every note and tie inside `selection`, with
-/// whether it slides.
-fn slide_cells(pattern: &Pattern, selection: Selection) -> Vec<(usize, usize, bool)> {
-    pattern
-        .tracks
-        .iter()
-        .enumerate()
-        .take(selection.last_track + 1)
-        .skip(selection.first_track)
-        .flat_map(|(t, track)| {
-            track
-                .steps
-                .iter()
-                .enumerate()
-                .take(selection.last_row + 1)
-                .skip(selection.first_row)
-                .filter(|(_, step)| step.can_slide())
-                .map(move |(row, step)| (t, row, step.slides()))
-        })
-        .collect()
-}
-
-/// Whether every note and tie inside `selection` slides: what the slide
-/// toggle shows. `None` when there's none (rests only, or past the
-/// tracks' ends).
-pub(crate) fn slide_state(pattern: &Pattern, selection: Selection) -> Option<bool> {
-    let cells = slide_cells(pattern, selection);
-    (!cells.is_empty()).then(|| cells.iter().all(|&(_, _, slides)| slides))
-}
-
-/// The commands that toggle the step slide over `selection` (the
-/// slide shortcut, or the Step panel's toggle), as one gesture: when every
-/// note and tie in it slides ([`slide_state`]), they all stop; otherwise
-/// they all slide. Rests are skipped. Empty when the selection has no note
-/// or tie.
-pub(crate) fn toggle_slide(pattern: &Pattern, selection: Selection) -> Vec<Command> {
-    let Some(all) = slide_state(pattern, selection) else {
-        return Vec::new();
-    };
-    let cells = slide_cells(pattern, selection);
-    let slide = !all;
-    std::iter::once(Command::Begin)
-        .chain(
-            cells
-                .into_iter()
-                .map(|(track, row, _)| Command::SetSlide { track, row, slide }),
-        )
-        .chain(std::iter::once(Command::End))
-        .collect()
 }
 
 /// A rectangle of grid cells: tracks `first_track..=last_track`, rows
@@ -1734,14 +1594,12 @@ pub(crate) fn regrid_steps(steps: &[Step], from: f32, to: f32) -> (Vec<Step>, us
             *cell = Step::TIE;
         }
     }
-    // A tie keeps its step volume, slide and step command where its row
+    // A tie keeps its step volume and step command where its row
     // lands, if a tie is still there; a rest its step command, if a rest
     // is. A command's value stays as it was: a `HOP` names the same row.
     for (row, step) in steps.iter().enumerate() {
         let keeps = match step {
-            Step::Tie { volume, slide, cmd } => {
-                volume.is_some() || slide.is_some() || cmd.is_some()
-            }
+            Step::Tie { volume, cmd } => volume.is_some() || cmd.is_some(),
             Step::Rest { cmd } => cmd.is_some(),
             Step::Note { .. } => false,
         };
@@ -1852,14 +1710,12 @@ return {
                 Step::Note {
                     midi: 48,
                     volume: Some(0.8),
-                    slide: None,
                     cmd: None
                 },
                 Step::REST,
                 Step::Note {
                     midi: 48,
                     volume: None,
-                    slide: None,
                     cmd: None
                 },
             ]
@@ -1940,15 +1796,7 @@ return {
         );
         assert_eq!(
             reason(&file(r#"a = { { note = "C4", glide = true } }"#, LINK)),
-            "track `a` has a step with `glide`; the editor writes only `note`, `volume`, `cmd` and `slide`"
-        );
-        assert_eq!(
-            reason(&file(r#"a = { { note = "C4", slide = 1 } }"#, LINK)),
-            "track `a` has a step slide that is a number, not a boolean"
-        );
-        assert_eq!(
-            reason(&file(r#"a = { { note = "-", slide = true } }"#, LINK)),
-            "track `a` has a rest that slides, which pattern.compile refuses"
+            "track `a` has a step with `glide`; the editor writes only `note`, `volume` and `cmd`"
         );
         assert_eq!(
             reason(&file("a = { { volume = 1 } }", LINK)),
@@ -2211,7 +2059,6 @@ return {{
         let c5 = Step::Note {
             midi: 72,
             volume: Some(1.0),
-            slide: None,
             cmd: None,
         };
         let edits = [set(1, 1, Step::TIE), set(1, 2, c5)];
@@ -2261,7 +2108,6 @@ return {{
         let c5 = Step::Note {
             midi: 72,
             volume: Some(1.0),
-            slide: None,
             cmd: None,
         };
         // Two single-command gestures: one undo leaves the first.
@@ -2308,7 +2154,6 @@ return {{
                 Step::Note {
                     midi: 64,
                     volume: Some(0.5),
-                    slide: None,
                     cmd: None,
                 },
             ),
@@ -2945,16 +2790,12 @@ return {{
 
     #[test]
     fn a_tie_with_a_step_volume_loads_and_saves_to_identical_text() {
-        let text = TOKENS_FILE.replace(
-            r#""C3", "&","#,
-            r#""C3", { note = "&", volume = 0.4, slide = true },"#,
-        );
+        let text = TOKENS_FILE.replace(r#""C3", "&","#, r#""C3", { note = "&", volume = 0.4 },"#);
         let pattern = load(&text).unwrap();
         assert_eq!(
             pattern.tracks[0].steps[3],
             Step::Tie {
                 volume: Some(0.4),
-                slide: Some(true),
                 cmd: None
             }
         );
@@ -2981,7 +2822,6 @@ return {{
                 Step::Note {
                     midi: 48,
                     volume: Some(0.8),
-                    slide: None,
                     cmd: cmd(CommandType::Del, 2)
                 },
                 Step::Rest {
@@ -2990,12 +2830,10 @@ return {{
                 Step::Note {
                     midi: 48,
                     volume: None,
-                    slide: None,
                     cmd: cmd(CommandType::Off, 1)
                 },
                 Step::Tie {
                     volume: Some(0.5),
-                    slide: None,
                     cmd: cmd(CommandType::Arp, 0x37)
                 },
             ]
@@ -3100,7 +2938,6 @@ return {{
         assert_eq!(
             drums.steps[3],
             crate::pattern::Step::Tie {
-                slide: false,
                 volume: Some(0.3),
                 cmd: None
             }
@@ -3501,30 +3338,17 @@ return {{
     /// One track's steps from a step string, for regrid tests.
     fn track_steps(text: &str) -> Vec<Step> {
         text.split(',')
-            .map(|t| {
-                // A trailing `/` slides the step.
-                let t = t.trim();
-                let (t, slide) = match t.strip_suffix('/') {
-                    Some(t) => (t, Some(true)),
-                    None => (t, None),
-                };
-                match t {
-                    "-" => Step::REST,
-                    "&" => Step::Tie {
-                        volume: None,
-                        slide,
-                        cmd: None,
-                    },
-                    n => Step::Note {
-                        midi: crate::tools::pitch::hz_to_midi(
-                            crate::tools::pitch::parse_note(n).expect("a note"),
-                        )
-                        .round() as i32,
-                        volume: None,
-                        slide,
-                        cmd: None,
-                    },
-                }
+            .map(|t| match t.trim() {
+                "-" => Step::REST,
+                "&" => Step::TIE,
+                n => Step::Note {
+                    midi: crate::tools::pitch::hz_to_midi(
+                        crate::tools::pitch::parse_note(n).expect("a note"),
+                    )
+                    .round() as i32,
+                    volume: None,
+                    cmd: None,
+                },
             })
             .collect()
     }
@@ -3603,7 +3427,6 @@ return {{
             Step::Note {
                 midi: 48,
                 volume: Some(0.8),
-                slide: None,
                 cmd: None
             }
         );
@@ -3612,7 +3435,6 @@ return {{
             Step::Note {
                 midi: 51,
                 volume: Some(0.25),
-                slide: None,
                 cmd: None
             }
         );
@@ -3663,262 +3485,20 @@ return {{
         }
     }
 
-    /// A pattern with step slides: a sliding note, a sliding tie, and a
-    /// loaded `slide = false` on a note with a step volume.
-    const SLIDES_FILE: &str = r#"-- Pattern file written by the nekomata pattern editor.
--- Hand edits that aren't plain data are lost when the editor saves.
-return {
-  tracks = {
-    lead = {
-      "C4", { note = "E4", slide = true }, { note = "&", slide = true }, "G4",
-      { note = "A4", volume = 0.5, slide = false }, "-", { note = "&", slide = false }, "-",
-    },
-  },
-  opts = {
-    bpm = 120,
-    steps_per_beat = 4,
-    loop = true,
-    instruments = {
-      lead = require("instruments.lead"),
-    },
-  },
-}
-"#;
-
-    fn slide(track: usize, row: usize, slide: bool) -> Command {
-        Command::SetSlide { track, row, slide }
-    }
-
     #[test]
-    fn step_slides_load_and_save_to_identical_text() {
-        let pattern = load(SLIDES_FILE).unwrap();
-        let lead = &pattern.tracks[0].steps;
-        assert_eq!(
-            lead[1],
-            Step::Note {
-                midi: 64,
-                volume: None,
-                slide: Some(true),
-                cmd: None
-            }
-        );
-        assert_eq!(
-            lead[2],
-            Step::Tie {
-                volume: None,
-                slide: Some(true),
-                cmd: None
-            }
-        );
-        assert_eq!(
-            lead[6],
-            Step::Tie {
-                volume: None,
-                slide: Some(false),
-                cmd: None
-            }
-        );
-        assert_eq!(save(&pattern), SLIDES_FILE);
-    }
-
-    #[test]
-    fn a_rest_with_slide_false_loads_as_a_plain_rest() {
-        let pattern = load(&file(r#"a = { { note = "-", slide = false } }"#, LINK)).unwrap();
-        assert_eq!(pattern.tracks[0].steps, [Step::REST]);
-    }
-
-    #[test]
-    fn sliding_a_note_writes_slide_true_and_unsliding_removes_the_key() {
-        let on = edit(TOKENS_FILE, &[slide(1, 0, true)]);
-        assert_eq!(
-            on,
-            TOKENS_FILE.replace(r#""A1", "-""#, r#"{ note = "A1", slide = true }, "-""#)
-        );
-        // Off removes the key: the file is as it was, not `slide = false`.
-        assert_eq!(
-            edit(TOKENS_FILE, &[slide(1, 0, true), slide(1, 0, false)]),
-            TOKENS_FILE
-        );
-        // A note with a step volume keeps it.
-        assert_eq!(
-            edit(TOKENS_FILE, &[slide(0, 0, true)]),
-            TOKENS_FILE.replace(
-                r#"{ note = "C3", volume = 0.8 }"#,
-                r#"{ note = "C3", volume = 0.8, slide = true }"#
-            )
-        );
-    }
-
-    #[test]
-    fn sliding_a_tie_writes_a_tie_table() {
-        assert_eq!(
-            edit(TOKENS_FILE, &[slide(0, 3, true)]),
-            TOKENS_FILE.replace(r#""C3", "&","#, r#""C3", { note = "&", slide = true },"#)
-        );
-    }
-
-    #[test]
-    fn rests_and_steps_past_the_end_never_slide() {
-        assert_eq!(edit(TOKENS_FILE, &[slide(0, 1, true)]), TOKENS_FILE);
-        assert_eq!(edit(TOKENS_FILE, &[slide(0, 6, true)]), TOKENS_FILE);
-        assert_eq!(edit(TOKENS_FILE, &[slide(2, 0, true)]), TOKENS_FILE);
-    }
-
-    #[test]
-    fn a_loaded_slide_false_stays_until_it_is_turned_on() {
-        // Turning off a step that doesn't slide changes nothing.
-        assert_eq!(edit(SLIDES_FILE, &[slide(0, 4, false)]), SLIDES_FILE);
-        let on = SLIDES_FILE.replace(
-            r#"{ note = "A4", volume = 0.5, slide = false }"#,
-            r#"{ note = "A4", volume = 0.5, slide = true }"#,
-        );
-        assert_eq!(edit(SLIDES_FILE, &[slide(0, 4, true)]), on);
-        // Off after on removes the key.
-        assert_eq!(
-            edit(SLIDES_FILE, &[slide(0, 4, true), slide(0, 4, false)]),
-            SLIDES_FILE.replace(
-                r#"{ note = "A4", volume = 0.5, slide = false }"#,
-                r#"{ note = "A4", volume = 0.5 }"#
-            )
-        );
-    }
-
-    #[test]
-    fn sliding_a_step_string_file_writes_token_arrays() {
-        assert_eq!(
-            edit(STRINGS_FILE, &[slide(1, 1, true)]),
-            strings_as_tokens(
-                r#""C4", "-", "E4", "&""#,
-                r#""C2", { note = "&", slide = true }, "-", "C2""#
-            )
-        );
-    }
-
-    /// `SLIDES_FILE`'s pattern after the commands `toggle_slide` makes
-    /// over `selection`, and how many undos take it back to the start.
-    fn toggled(text: &str, selection: Selection) -> (Pattern, usize) {
-        let start = load(text).unwrap();
-        let mut doc = Document::new(start.clone());
-        for c in toggle_slide(&start, selection) {
-            doc = apply(doc, c);
+    fn a_step_slide_opens_read_only_naming_nekomata_migrate() {
+        for step in [
+            r#"{ note = "E4", slide = true }"#,
+            r#"{ note = "&", slide = false }"#,
+            r#"{ note = "-", slide = true }"#,
+        ] {
+            let text = file(&format!(r#"a = {{ "C4", {step} }}"#), LINK);
+            assert_eq!(
+                reason(&text),
+                format!("track `a`: step 2: {}", crate::pattern::SLIDE_RETIRED),
+                "{step}"
+            );
         }
-        let after = doc.pattern().clone();
-        let mut undos = 0;
-        while doc.pattern() != &start {
-            doc = apply(doc, Command::Undo);
-            undos += 1;
-            assert!(undos < 10, "undo never got back");
-        }
-        (after, undos)
-    }
-
-    fn slides(pattern: &Pattern, track: usize) -> Vec<bool> {
-        pattern.tracks[track]
-            .steps
-            .iter()
-            .map(Step::slides)
-            .collect()
-    }
-
-    #[test]
-    fn toggling_slide_on_a_selection_slides_every_note_and_tie_as_one_undo() {
-        // `C3 - C3 & D#3 -`: none slide, so all the notes and the tie do.
-        let all = Selection::between((0, 0), (0, 5));
-        let (after, undos) = toggled(TOKENS_FILE, all);
-        assert_eq!(slides(&after, 0), [true, false, true, true, true, false]);
-        assert_eq!(after.tracks[0].steps[1], Step::REST);
-        assert_eq!(after.tracks[0].steps[5], Step::REST);
-        assert_eq!(undos, 1);
-    }
-
-    #[test]
-    fn toggling_slide_where_every_step_slides_turns_them_all_off() {
-        // Rows 1-2 of SLIDES_FILE slide; turning them off removes the keys.
-        let (after, undos) = toggled(SLIDES_FILE, Selection::between((0, 1), (0, 3)));
-        // Row 3 (G4) didn't slide, so the toggle turns all three on.
-        assert_eq!(slides(&after, 0)[1..4], [true, true, true]);
-        assert_eq!(undos, 1);
-        let (after, _) = toggled(SLIDES_FILE, Selection::between((0, 1), (0, 2)));
-        assert_eq!(
-            after.tracks[0].steps[1..3],
-            [
-                Step::Note {
-                    midi: 64,
-                    volume: None,
-                    slide: None,
-                    cmd: None
-                },
-                Step::TIE
-            ]
-        );
-    }
-
-    #[test]
-    fn toggling_slide_over_only_rests_or_outside_the_tracks_does_nothing() {
-        let pattern = load(TOKENS_FILE).unwrap();
-        assert!(toggle_slide(&pattern, Selection::cell((0, 1))).is_empty());
-        assert!(toggle_slide(&pattern, Selection::cell((5, 0))).is_empty());
-    }
-
-    #[test]
-    fn toggling_slide_spans_tracks() {
-        let all = Selection::between((0, 0), (1, 3));
-        let (after, undos) = toggled(TOKENS_FILE, all);
-        assert_eq!(slides(&after, 1), [true, false, false, false]);
-        assert_eq!(undos, 1);
-    }
-
-    /// Engine acceptance: slides compile through the real `pattern.compile`
-    /// to what the document plays, `slide = Some(true)` on a sliding note
-    /// and a sliding tie.
-    #[test]
-    fn slid_text_compiles_through_pattern_compile() {
-        let stubs = [("lead", "return { model = synth.CHIPTUNE, volume = 0.3 }")];
-        let text = edit(
-            SLIDES_FILE,
-            &[slide(0, 3, true), slide(0, 6, true), slide(0, 1, false)],
-        );
-        let doc = load(&text).unwrap();
-        let engine = compile_in_engine(&text, &stubs);
-        let lead = &engine.tracks[0];
-        assert_eq!(lead.steps, doc.tracks[0].engine_steps());
-        let crate::pattern::Step::Pitch(_, g4) = lead.steps[3] else {
-            panic!("G4 is a note");
-        };
-        assert_eq!(g4.slide, Some(true));
-        let crate::pattern::Step::Pitch(_, e4) = lead.steps[1] else {
-            panic!("E4 is a note");
-        };
-        assert_eq!(e4.slide, None);
-        assert_eq!(
-            lead.steps[2],
-            crate::pattern::Step::Tie {
-                slide: true,
-                volume: None,
-                cmd: None
-            }
-        );
-        assert_eq!(
-            lead.steps[6],
-            crate::pattern::Step::Tie {
-                slide: true,
-                volume: None,
-                cmd: None
-            }
-        );
-        // A loaded `slide = false` compiles too.
-        let engine = compile_in_engine(SLIDES_FILE, &stubs);
-        assert_eq!(
-            engine.tracks[0].steps,
-            load(SLIDES_FILE).unwrap().tracks[0].engine_steps()
-        );
-    }
-
-    #[test]
-    fn regridding_keeps_note_and_tie_slides() {
-        // Going finer, the sliding tie at row 1 lands on row 2, still a tie.
-        let (steps, _) = regridded("C4/, &/, &, D4", 2.0, 4.0);
-        assert_eq!(steps, track_steps("C4/, &, &/, &, &, &, D4, &"));
     }
 
     #[test]
@@ -3926,7 +3506,6 @@ return {
         let mut from = track_steps("C4, &, &, D4");
         from[1] = Step::Tie {
             volume: Some(0.3),
-            slide: None,
             cmd: None,
         };
         let (steps, _) = regrid_steps(&from, 2.0, 4.0);

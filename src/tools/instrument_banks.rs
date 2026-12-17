@@ -11,7 +11,7 @@ use crate::modulator::{LfoRate, ModKind, ModShape};
 /// A set of fields the four encoders control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bank {
-    /// The instrument's pitch, volume and step-slide time.
+    /// The instrument's pitch and volume.
     Inst,
     /// The part's model controls.
     Osc,
@@ -92,7 +92,7 @@ impl Bank {
     pub(crate) fn fields(self, view: &View) -> &'static [Field] {
         use Field::*;
         match self {
-            Bank::Inst => &[Freq, Volume, StepSlideMs],
+            Bank::Inst => &[Freq, Volume],
             Bank::Osc => &[Harmonics, Timbre, Morph],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
@@ -417,10 +417,7 @@ mod tests {
             ]
         );
         assert_eq!(Mod2.fields(&v), [Field::ModHold, Field::ModRelease]);
-        assert_eq!(
-            Inst.fields(&v),
-            [Field::Freq, Field::Volume, Field::StepSlideMs]
-        );
+        assert_eq!(Inst.fields(&v), [Field::Freq, Field::Volume]);
     }
 
     #[test]

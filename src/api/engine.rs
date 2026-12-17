@@ -683,19 +683,15 @@ pub(crate) fn parse_token_table(
                         )));
                     }
                 };
-                // Strict: mlua reads any non-nil value as `true`, so
-                // `slide = 0` would silently turn the slide on (ADR 0016).
-                let slide = match override_tbl.get::<LuaValue>("slide")? {
-                    LuaValue::Nil => None,
-                    LuaValue::Boolean(b) => Some(b),
-                    other => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': slide must be true or false, got {}",
-                            track_name,
-                            other.type_name()
-                        )));
-                    }
-                };
+                // The step slide is retired (ADR 0025): `PSL` glides now.
+                if !matches!(override_tbl.get::<LuaValue>("slide")?, LuaValue::Nil) {
+                    return Err(LuaError::RuntimeError(format!(
+                        "pattern.compile: track '{}': step {}: {}",
+                        track_name,
+                        step_no,
+                        crate::pattern::SLIDE_RETIRED
+                    )));
+                }
 
                 // A step command, checked against the kind of step it's on
                 // (ADR 0023).
@@ -725,19 +721,9 @@ pub(crate) fn parse_token_table(
                 };
 
                 match base_step {
-                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide, cmd }),
-                    Step::Rest { .. } if slide == Some(true) => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': a rest can't slide",
-                            track_name
-                        )));
-                    }
+                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, cmd }),
                     Step::Rest { .. } => Step::Rest { cmd },
-                    Step::Tie { .. } => Step::Tie {
-                        slide: slide == Some(true),
-                        volume,
-                        cmd,
-                    },
+                    Step::Tie { .. } => Step::Tie { volume, cmd },
                 }
             }
             _ => {

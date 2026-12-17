@@ -72,14 +72,6 @@ impl InstrumentWatch {
             .err()
             .map(String::as_str)
     }
-
-    /// Whether the instrument `name` holds while its note does
-    /// ([`InstrumentDoc::sustains`](instrument_doc::InstrumentDoc::sustains)), so a tie
-    /// can hold it; `None` when it isn't loaded.
-    pub fn sustains(&self, name: &str) -> Option<bool> {
-        let doc = self.entries.get(name)?.loaded.as_ref().ok()?;
-        Some(doc.sustains())
-    }
 }
 
 /// The instrument file at `path`, or why it doesn't load, and the word

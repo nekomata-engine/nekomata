@@ -1,5 +1,6 @@
-//! `nekomata migrate`: moves a project from patch files to instrument
-//! files (ADR 0021). Each `patches/<name>.lua` becomes
+//! `nekomata migrate`: brings a project's files up to date. It moves a
+//! project from patch files to instrument files (ADR 0021), then from the
+//! step slide to `PSL` (ADR 0025). Each `patches/<name>.lua` becomes
 //! `instruments/<name>.lua`, every `require("patches.<name>")` in the
 //! project's Lua files links `instruments.<name>` instead, and pattern
 //! files name their tracks' sounds `instruments` instead of `patches`.
@@ -26,12 +27,22 @@
 //! offset) is dropped, and so is a noise's slide, which never moved it.
 //! The envelope becomes a modulator aimed at the level and the slide a
 //! modulator aimed at the pitch, as they always played.
+//!
+//! Then the step slide retires. In pattern files a sliding note becomes a
+//! note with `PSL` over its instrument's step-slide time (the `slide_ms`
+//! beside its `parts`, else its first part's) in ticks at the file's
+//! tempo, and a sliding tie becomes `PSL06` on the track's next note.
+//! Pattern files are written as the pattern editor writes them. In
+//! instrument files the `slide_ms` beside `parts` goes, and nothing else
+//! changes; a flat instrument's `slide_ms` is its part's bend window, and
+//! stays.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::InstrumentOpts;
 use crate::modulator::{EnvSpec, ModShape, ModSlots};
 use crate::plaits::Model;
+use crate::step_command::StepKind;
 use std::path::{Path, PathBuf};
 
 /// Where a waveform's sound lands: a model, its controls and output, a
@@ -221,6 +232,13 @@ pub(crate) struct Report {
     /// Lua files whose links (or pattern files whose `patches` key) were
     /// rewritten, relative to the project.
     pub relinked: Vec<PathBuf>,
+    /// Pattern files whose step slides became `PSL` commands, then
+    /// instrument files that lost their step-slide time, relative to the
+    /// project.
+    pub glided: Vec<PathBuf>,
+    /// Pattern and instrument files the step-slide move left alone, or
+    /// rewrote dropping a glide, and why.
+    pub slide_problems: Vec<(PathBuf, String)>,
 }
 
 /// Migrates the project at `dir` (see the module doc).
@@ -288,7 +306,332 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
             report.relinked.push(rel);
         }
     }
+    move_step_slides(dir, &mut report)?;
     Ok(report)
+}
+
+/// The step slide's move to `PSL` (ADR 0025): each pattern file's slides
+/// become step commands, timed by its instruments' step-slide times as
+/// they were, then each instrument file loses its own step-slide time.
+fn move_step_slides(dir: &Path, report: &mut Report) -> Result<(), String> {
+    let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+    let lua_files = |folder: &str| {
+        let mut files = Vec::new();
+        collect_lua_files(&dir.join(folder), &mut files);
+        files.sort();
+        files
+    };
+    let mut slide_ms = |name: &str| instrument_slide_ms(dir, name);
+    for path in lua_files("patterns") {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match pattern_without_slides(&text, &mut slide_ms) {
+            Ok(None) => {}
+            Ok(Some((new, dropped))) => {
+                std::fs::write(&path, new).map_err(|e| io(&path, e))?;
+                report.glided.push(rel.clone());
+                report
+                    .slide_problems
+                    .extend(dropped.into_iter().map(|why| (rel.clone(), why)));
+            }
+            Err(why) => report.slide_problems.push((rel, why)),
+        }
+    }
+    for path in lua_files("instruments") {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match without_step_slide_ms(&text) {
+            Ok(None) => {}
+            Ok(Some(new)) => {
+                std::fs::write(&path, new).map_err(|e| io(&path, e))?;
+                report.glided.push(rel);
+            }
+            Err(why) => report.slide_problems.push((rel, why)),
+        }
+    }
+    Ok(())
+}
+
+/// How long instrument `name`'s step slide glided, in ms: its own
+/// `slide_ms` beside `parts`, else its first part's (that part's
+/// `slide_ms`, or the decay it defaults to).
+fn instrument_slide_ms(dir: &Path, name: &str) -> Result<f32, String> {
+    let file = format!("instruments/{name}.lua");
+    let text = std::fs::read_to_string(dir.join(&file))
+        .map_err(|e| format!("its instrument {file} doesn't load: {e}"))?;
+    let unreadable = |why: String| format!("its instrument {file} doesn't load: {why}");
+    let data = restricted_loader::read(&text).map_err(unreadable)?;
+    if let Data::Table(entries) = &data
+        && entries.iter().any(|(k, _)| is_key(k, "parts"))
+        && let Some(ms) = entries
+            .iter()
+            .find(|(k, _)| is_key(k, "slide_ms"))
+            .and_then(|(_, v)| number(v))
+    {
+        return Ok(ms.max(0.0));
+    }
+    let doc = instrument_doc::load_in(&text, Some(dir)).map_err(unreadable)?;
+    Ok(doc.to_opts().parts[0]
+        .unwrap_or_default()
+        .resolve()
+        .slide_ms)
+}
+
+fn is_key(key: &Data, name: &str) -> bool {
+    matches!(key, Data::Str(k) if k == name)
+}
+
+fn number(value: &Data) -> Option<f32> {
+    match *value {
+        Data::Int(n) => Some(n as f32),
+        Data::Num(n) => Some(n as f32),
+        _ => None,
+    }
+    .filter(|n| n.is_finite())
+}
+
+/// A pattern file's text with its step slides as `PSL` commands, in the
+/// editor's form, and the glides it had to drop; `None` when no step has
+/// a `slide`. A sliding note glides over its instrument's step-slide time
+/// (`slide_ms`, by instrument name) in ticks at the file's tempo, rounded
+/// and held to 01–FF; a sliding tie becomes `PSL06` on the track's next
+/// note (wrapping in loop mode, none past a rest), unless that note slides
+/// itself. A note that already has a command keeps it, and loses the
+/// glide.
+fn pattern_without_slides(
+    text: &str,
+    slide_ms: &mut impl FnMut(&str) -> Result<f32, String>,
+) -> Result<Option<(String, Vec<String>)>, String> {
+    if !text.contains("slide") {
+        return Ok(None);
+    }
+    let mut data = restricted_loader::read(text)?;
+    let Data::Table(entries) = &mut data else {
+        return Ok(None);
+    };
+    let mut bpm = super::pattern_doc::DEFAULT_BPM;
+    let mut steps_per_beat = super::pattern_doc::DEFAULT_STEPS_PER_BEAT;
+    let mut looping = true;
+    let mut links = Vec::new();
+    if let Some((_, Data::Table(opts))) = entries.iter().find(|(k, _)| is_key(k, "opts")) {
+        for (key, value) in opts {
+            match (key, value) {
+                (Data::Str(k), v) if k == "bpm" => bpm = number(v).unwrap_or(bpm),
+                (Data::Str(k), v) if k == "steps_per_beat" => {
+                    steps_per_beat = number(v).unwrap_or(steps_per_beat);
+                }
+                (Data::Str(k), Data::Bool(b)) if k == "loop" => looping = *b,
+                (Data::Str(k), Data::Table(list)) if k == "instruments" => {
+                    for (track, link) in list {
+                        if let (Data::Str(track), Data::InstrumentLink(name)) = (track, link) {
+                            links.push((track.clone(), name.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let tick_ms = 60_000.0 / (bpm * steps_per_beat) / crate::pattern::TICKS_PER_STEP as f32;
+    let Some((_, Data::Table(tracks))) = entries.iter_mut().find(|(k, _)| is_key(k, "tracks"))
+    else {
+        return Ok(None);
+    };
+    let mut found = false;
+    let mut dropped = Vec::new();
+    for (name, steps) in tracks.iter_mut() {
+        let (Data::Str(name), Data::Table(steps)) = (name, steps) else {
+            continue;
+        };
+        let instrument = links
+            .iter()
+            .find(|(t, _)| t == name)
+            .map(|(_, i)| i.as_str());
+        let mut psl = |kind| -> Result<u8, String> {
+            if kind == StepKind::Tie {
+                return Ok(crate::pattern::TICKS_PER_STEP as u8);
+            }
+            let instrument = instrument
+                .ok_or_else(|| format!("track `{name}` slides but links no instrument"))?;
+            let ms =
+                slide_ms(instrument).map_err(|why| format!("track `{name}` slides, but {why}"))?;
+            Ok((ms / tick_ms).round().clamp(1.0, 255.0) as u8)
+        };
+        // Each step's kind, and the slides taken off it.
+        let mut kinds = Vec::with_capacity(steps.len());
+        let mut slides = Vec::with_capacity(steps.len());
+        for (_, step) in steps.iter_mut() {
+            kinds.push(step_kind(step));
+            let slide = match step {
+                Data::Table(fields) => {
+                    let at = fields.iter().position(|(k, _)| is_key(k, "slide"));
+                    at.map(|at| fields.remove(at).1)
+                }
+                _ => None,
+            };
+            found |= slide.is_some();
+            slides.push(slide == Some(Data::Bool(true)));
+        }
+        // The glide each note takes: its own, or a sliding tie's before it.
+        let mut glides: Vec<Option<u8>> = vec![None; steps.len()];
+        for (i, kind) in kinds.iter().enumerate() {
+            if !slides[i] {
+                continue;
+            }
+            match kind {
+                Some(StepKind::Note) => glides[i] = Some(psl(StepKind::Note)?),
+                Some(StepKind::Tie) => {
+                    if let Some(j) = next_note(&kinds, i, looping)
+                        && !slides[j]
+                    {
+                        glides[j] = Some(psl(StepKind::Tie)?);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (i, glide) in glides.into_iter().enumerate() {
+            let Some(ticks) = glide else {
+                continue;
+            };
+            let step = &mut steps[i].1;
+            if let Data::Str(note) = step {
+                *step = Data::Table(vec![(Data::Str("note".into()), Data::Str(note.clone()))]);
+            }
+            let Data::Table(fields) = step else {
+                continue;
+            };
+            if fields.iter().any(|(k, _)| is_key(k, "cmd")) {
+                dropped.push(format!(
+                    "track `{name}`: step {} keeps its `cmd`, so its glide (PSL{ticks:02X}) was dropped",
+                    i + 1
+                ));
+                continue;
+            }
+            fields.push((
+                Data::Str("cmd".into()),
+                Data::Str(format!("PSL{ticks:02X}")),
+            ));
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let pattern = super::pattern_doc::load_data(data)?;
+    Ok(Some((super::pattern_doc::save(&pattern), dropped)))
+}
+
+/// A token's kind, `None` when it isn't a note string or a note table.
+fn step_kind(token: &Data) -> Option<StepKind> {
+    let note = match token {
+        Data::Str(note) => note,
+        Data::Table(fields) => match fields
+            .iter()
+            .find(|(k, _)| matches!(k, Data::Int(1)) || is_key(k, "note"))
+        {
+            Some((_, Data::Str(note))) => note,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    crate::pattern::parse_note_token(note)
+        .ok()
+        .map(|s| s.kind())
+}
+
+/// The track's next note after step `i`, past ties, wrapping when the
+/// pattern loops; `None` if a rest (or the end) comes first.
+fn next_note(kinds: &[Option<StepKind>], i: usize, looping: bool) -> Option<usize> {
+    let len = kinds.len();
+    for k in 1..len {
+        let j = if looping { (i + k) % len } else { i + k };
+        match kinds.get(j)? {
+            Some(StepKind::Note) => return Some(j),
+            Some(StepKind::Tie) => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// An instrument file's text without its own step-slide time (`slide_ms`
+/// beside `parts`), all else as it was written; `None` when it has none.
+/// A flat instrument's `slide_ms` is its part's bend window, so it stays.
+fn without_step_slide_ms(text: &str) -> Result<Option<String>, String> {
+    let Ok(Data::Table(mut entries)) = restricted_loader::read(text) else {
+        // Not plain data: the game reads it, and says what's wrong.
+        return Ok(None);
+    };
+    let Some(at) = entries.iter().position(|(k, _)| is_key(k, "slide_ms")) else {
+        return Ok(None);
+    };
+    if !entries.iter().any(|(k, _)| is_key(k, "parts")) {
+        return Ok(None);
+    }
+    entries.remove(at);
+    let by_hand = "its `slide_ms` beside `parts` timed the retired step slide; delete it by hand";
+    let new = remove_top_level_key(text, "slide_ms").ok_or(by_hand)?;
+    if restricted_loader::read(&new).ok() != Some(Data::Table(entries)) {
+        return Err(by_hand.into());
+    }
+    Ok(Some(new))
+}
+
+/// `text` without the `key = value` entry of the table it returns (and its
+/// line, when the entry had one to itself), or `None` if it isn't there.
+/// Strings and comments are skipped.
+fn remove_top_level_key(text: &str, key: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut depth = 0;
+    let mut i = 0;
+    let mut start = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += text[i..].find('\n').unwrap_or(text.len() - i);
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != q {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ if depth == 1
+                && text[i..].starts_with(key)
+                && !text[..i].ends_with(is_ident_char)
+                && !text[i + key.len()..].starts_with(is_ident_char) =>
+            {
+                let after = text[i + key.len()..].trim_start();
+                if after.starts_with('=') && !after.starts_with("==") {
+                    start = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let start = start?;
+    // The value runs to the entry's separator, or the table's end.
+    let rest = &text[start..];
+    let value_end = rest.find([',', ';', '}', '\n'])?;
+    let mut end = start + value_end;
+    if matches!(bytes[end], b',' | b';') {
+        end += 1;
+    }
+    end += text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
+    let line_start = text[..start].rfind('\n').map_or(0, |n| n + 1);
+    if text[line_start..start].trim().is_empty() && text[end..].starts_with('\n') {
+        return Some(format!("{}{}", &text[..line_start], &text[end + 1..]));
+    }
+    Some(format!("{}{}", &text[..start], &text[end..]))
 }
 
 /// The `.lua` files under `dir`, skipping hidden folders and the folders a
@@ -388,23 +731,30 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for path in &report.relinked {
         println!("relinked {}", path.display());
     }
+    for path in &report.glided {
+        println!("step slide -> PSL: {}", path.display());
+    }
     for (name, reason) in &report.skipped {
         eprintln!("skipped patches/{name}.lua: {reason}");
+    }
+    for (path, reason) in &report.slide_problems {
+        eprintln!("{}: {reason}", path.display());
     }
     if report == Report::default() {
         println!("nothing to migrate in {}", dir.display());
     }
     println!(
-        "Sounds written in game code (synth.sfx and pattern.compile tables) aren't migrated: \
-         give each part a `model` and name a pattern's sounds `instruments` (see \
-         NEKOMATA_MANUAL.md, \"Migrating from patches\")."
+        "Sounds and patterns written in game code (synth.sfx and pattern.compile tables) \
+         aren't migrated: give each part a `model`, name a pattern's sounds `instruments`, \
+         and glide with a `PSL` step command instead of `slide` (see NEKOMATA_MANUAL.md, \
+         \"Migrating from patches\" and \"Migrating from the step slide\")."
     );
-    if report.skipped.is_empty() {
+    if report.skipped.is_empty() && report.slide_problems.is_empty() {
         Ok(())
     } else {
         Err(crate::error::Error::Cli(format!(
-            "{} patch file(s) not migrated",
-            report.skipped.len()
+            "{} file(s) not fully migrated",
+            report.skipped.len() + report.slide_problems.len()
         )))
     }
 }
@@ -859,6 +1209,142 @@ mod tests {
         assert!(again.migrated.is_empty() && again.moved.is_empty());
         assert!(again.relinked.is_empty(), "nothing left to relink");
         assert_eq!(again.skipped.len(), 1, "the file it can't read stays");
+    }
+
+    /// A pattern file as the editor writes it, with `lead` and `bass`
+    /// tracks at 112 bpm, four steps a beat: a tick is 22.32 ms.
+    fn slide_pattern(lead: &str, bass: &str) -> String {
+        format!(
+            "-- Pattern file written by the nekomata pattern editor.\n\
+             -- Hand edits that aren't plain data are lost when the editor saves.\n\
+             return {{\n  tracks = {{\n    lead = {{\n      {lead}\n    }},\n    \
+             bass = {{\n      {bass}\n    }},\n  }},\n  opts = {{\n    bpm = 112,\n    \
+             steps_per_beat = 4,\n    loop = true,\n    instruments = {{\n      \
+             lead = require(\"instruments.lead\"),\n      \
+             bass = require(\"instruments.bass\"),\n    }},\n  }},\n}}\n"
+        )
+    }
+
+    /// An instrument file as the editor wrote it before the step slide
+    /// retired, with its own step-slide time beside `parts`.
+    const ACID: &str = "-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  freq = 110,
+  volume = 0.74,
+  slide_ms = 60,
+  parts = {
+    {
+      model = synth.VA_VCF,
+      harmonics = 0.15,
+    },
+  },
+}
+";
+
+    #[test]
+    fn migrating_turns_step_slides_into_psl_and_drops_the_instruments_slide_time_once() {
+        let pattern = slide_pattern(
+            r#""C4", { note = "E4", slide = true }, { note = "&", slide = true }, "G4",
+      { note = "&", slide = true }, { note = "A4", volume = 0.5, slide = true }, { note = "&", slide = true }, "-",
+      { note = "C5", volume = 0.5, slide = false }, "-", "-", "-","#,
+            r#"{ note = "C2", volume = 0.5 }, { note = "D2", slide = true }, "&", { note = "&", slide = true },"#,
+        );
+        // `lead`'s own 60 ms is 2.69 ticks; `bass` is flat, so its part's
+        // bend window, 90 ms, is 4.03.
+        let lead = "return { volume = 0.5, slide_ms = 60, parts = { { model = synth.VA } } }\n";
+        let bass = "return { model = synth.VA, slide = 3, slide_ms = 90 }\n";
+        let dir = project(&[
+            ("patterns/song.lua", &pattern),
+            ("instruments/lead.lua", lead),
+            ("instruments/bass.lua", bass),
+            ("instruments/acid.lua", ACID),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(report.slide_problems, []);
+        assert_eq!(
+            report.glided,
+            [
+                PathBuf::from("patterns/song.lua"),
+                PathBuf::from("instruments/acid.lua"),
+                PathBuf::from("instruments/lead.lua"),
+            ]
+        );
+        // A sliding note glides over its instrument's time; a sliding tie
+        // becomes `PSL06` on the next note (wrapping round the loop), unless
+        // that note slides itself; `slide = false` just goes.
+        assert_eq!(
+            read(&dir, "patterns/song.lua").unwrap(),
+            slide_pattern(
+                r#""C4", { note = "E4", cmd = "PSL03" }, "&", { note = "G4", cmd = "PSL06" },
+      "&", { note = "A4", volume = 0.5, cmd = "PSL03" }, "&", "-",
+      { note = "C5", volume = 0.5 }, "-", "-", "-","#,
+                r#"{ note = "C2", volume = 0.5, cmd = "PSL06" }, { note = "D2", cmd = "PSL04" }, "&", "&","#,
+            )
+        );
+        assert_eq!(
+            read(&dir, "instruments/lead.lua").unwrap(),
+            "return { volume = 0.5, parts = { { model = synth.VA } } }\n"
+        );
+        assert_eq!(
+            read(&dir, "instruments/acid.lua").unwrap(),
+            ACID.replace("  slide_ms = 60,\n", "")
+        );
+        assert_eq!(
+            read(&dir, "instruments/bass.lua").unwrap(),
+            bass,
+            "a flat instrument's slide_ms is its part's bend window"
+        );
+        assert!(crate::tools::pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).is_ok());
+        assert!(instrument_doc::load(&read(&dir, "instruments/acid.lua").unwrap()).is_ok());
+
+        let again = migrate_project(dir.path()).unwrap();
+        assert_eq!(again, Report::default(), "nothing left to migrate");
+    }
+
+    #[test]
+    fn a_slide_whose_note_already_has_a_command_keeps_the_command_and_says_so() {
+        let pattern = slide_pattern(
+            r#""C4", { note = "&", slide = true }, { note = "E4", cmd = "RET03" }, "-","#,
+            r#""C2","#,
+        );
+        let dir = project(&[
+            ("patterns/song.lua", &pattern),
+            ("instruments/lead.lua", "return { model = synth.VA }\n"),
+            ("instruments/bass.lua", "return { model = synth.VA }\n"),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(report.glided, [PathBuf::from("patterns/song.lua")]);
+        let [(path, why)] = &report.slide_problems[..] else {
+            panic!("one problem: {:?}", report.slide_problems);
+        };
+        assert_eq!(path, &PathBuf::from("patterns/song.lua"));
+        assert!(
+            why.contains("track `lead`") && why.contains("step 3"),
+            "{why}"
+        );
+        assert!(
+            read(&dir, "patterns/song.lua")
+                .unwrap()
+                .contains(r#""C4", "&", { note = "E4", cmd = "RET03" }, "-","#)
+        );
+    }
+
+    #[test]
+    fn a_pattern_whose_sliding_notes_instrument_does_not_load_is_left_alone() {
+        let pattern = slide_pattern(r#""C4", { note = "E4", slide = true },"#, r#""C2","#);
+        let dir = project(&[
+            ("patterns/song.lua", &pattern),
+            ("instruments/bass.lua", "return { model = synth.VA }\n"),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert!(report.glided.is_empty());
+        let [(path, why)] = &report.slide_problems[..] else {
+            panic!("one problem: {:?}", report.slide_problems);
+        };
+        assert_eq!(path, &PathBuf::from("patterns/song.lua"));
+        assert!(why.contains("instruments/lead.lua"), "{why}");
+        assert_eq!(read(&dir, "patterns/song.lua").unwrap(), pattern);
     }
 
     #[test]

@@ -285,10 +285,13 @@ enum Command {
         #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
     },
-    /// Move a project from patch files to instrument files: each
-    /// `patches/<name>.lua` becomes `instruments/<name>.lua`, its waveform
-    /// mapped to the nearest model, and every `require("patches.<name>")`
-    /// links the instrument file. Running it again changes nothing.
+    /// Bring a project's files up to date. Patch files become instrument
+    /// files: each `patches/<name>.lua` becomes `instruments/<name>.lua`,
+    /// its waveform mapped to the nearest model, and every
+    /// `require("patches.<name>")` links the instrument file. Step slides
+    /// become `PSL` step commands in pattern files, and instrument files
+    /// lose the step slide's `slide_ms` beside `parts`. Running it again
+    /// changes nothing.
     Migrate {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

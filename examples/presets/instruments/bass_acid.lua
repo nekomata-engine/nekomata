@@ -3,7 +3,6 @@
 return {
   freq = 110,
   volume = 0.74,
-  slide_ms = 60,
   parts = {
     {
       model = synth.VA_VCF,

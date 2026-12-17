@@ -26,9 +26,7 @@
 //! left, on the value part two hex digits type the value, and `Delete`
 //! clears the command (a note, rest or tie typed over a step keeps a
 //! command its kind allows). `Enter` inserts and `Delete`
-//! deletes a step, `/` toggles the step slide (the selection's notes and
-//! ties, or the cursor's; the Step panel's slide toggle too, in play mode
-//! as well), Ctrl+arrows change what the cursor part holds (the
+//! deletes a step, Ctrl+arrows change what the cursor part holds (the
 //! selection's, or the cursor's: the note part transposes, the volume part
 //! moves the step volume, the command type part cycles the allowed types,
 //! the value part moves the value) and Ctrl+E sets the track's end (each selected track's) at the
@@ -116,9 +114,6 @@ enum Key {
     Rest,
     /// The backtick key.
     Tie,
-    /// `/`: toggles the step slide of the selected notes and ties, or the
-    /// cursor's.
-    Slide,
     /// `Ctrl+Z`.
     Undo,
     /// `Ctrl+Shift+Z`.
@@ -284,8 +279,7 @@ impl CursorPart {
     }
 }
 
-/// Where a cell's volume part starts, right of the note and its slide
-/// mark.
+/// Where a cell's volume part starts, right of the note.
 const VOLUME_PART_X: f32 = 56.0;
 /// Where a cell's volume is written, inside its volume part.
 const VOLUME_X: f32 = 60.0;
@@ -500,7 +494,6 @@ impl State {
             Key::Hex(digit) => return self.type_hex(digit),
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
-            Key::Slide => return self.toggle_slide(),
             Key::Nudge { fine, coarse } => return self.nudge(fine, coarse),
             Key::Rest if self.selection().is_some() => {
                 let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
@@ -1251,32 +1244,6 @@ impl State {
         }
     }
 
-    /// The steps the slide toggle acts on: the selection, or the cursor's.
-    fn slide_target(&self) -> Selection {
-        self.selection().unwrap_or(Selection::cell(self.cursor))
-    }
-
-    /// Whether every note and tie the slide toggle acts on slides; `None`
-    /// when there's none (rests only, or past the track's end).
-    fn slide_state(&self) -> Option<bool> {
-        pattern_doc::slide_state(self.pattern()?, self.slide_target())
-    }
-
-    /// Toggles the step slide over the selection, or the cursor's step,
-    /// as one undo: on unless every note and tie there already slides.
-    fn toggle_slide(&mut self) {
-        let Some(pattern) = self.pattern() else {
-            return;
-        };
-        let commands = pattern_doc::toggle_slide(pattern, self.slide_target());
-        if commands.is_empty() {
-            self.toast = Some("only notes and ties slide".into());
-        }
-        for command in commands {
-            self.run(command);
-        }
-    }
-
     /// Interpolates over the selection, one undo: the command values on a
     /// command part ([`pattern_doc::interpolate_commands`]), else the
     /// selected notes' and ties' step volumes.
@@ -1778,11 +1745,8 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     }
     knob_input(rl, state);
     let mouse = rl.get_mouse_position();
-    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && !state.click_header(mouse)
-        && slide_toggle_rect().check_collision_point_rec(mouse)
-    {
-        state.toggle_slide();
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        state.click_header(mouse);
     }
 
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
@@ -1842,11 +1806,6 @@ fn knob_center(i: usize) -> Vector2 {
 /// The centre of the Step panel's step volume knob.
 fn step_knob_center() -> Vector2 {
     Vector2::new(STEP_X + 24.0, TRACK_HEADER_Y + 56.0)
-}
-
-/// The Step panel's slide toggle, under the step volume readout.
-fn slide_toggle_rect() -> Rectangle {
-    Rectangle::new(STEP_X + 52.0, TRACK_HEADER_Y + 68.0, 110.0, 24.0)
 }
 
 /// Drag, wheel, right-click and double-click on the header knobs and the
@@ -1915,9 +1874,6 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     }
     if pressed(KeyboardKey::KEY_GRAVE) {
         state.press(Key::Tie);
-    }
-    if rl.is_key_pressed(KeyboardKey::KEY_SLASH) {
-        state.press(Key::Slide);
     }
     if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
         state.press(Key::Insert);
@@ -2541,7 +2497,8 @@ fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, state: &State, tracks: 
 
 /// The hint line under the grid, by mode: the keys used most. The rest
 /// are in the Step panel's [`KEY_REFERENCE`].
-const HINT_EDIT: &str = "esc: play  bksp: rest  `: tie  /: slide  enter: ins  del: del  ctrl+arrows: change  ctrl+z: undo";
+const HINT_EDIT: &str =
+    "esc: play  bksp: rest  `: tie  enter: ins  del: del  ctrl+arrows: change  ctrl+z: undo";
 const HINT_PLAY: &str =
     "esc: edit  shift+arrows: select  space: play  shift+space: from cursor  ctrl+z: undo";
 const HINT_SILENT: &str =
@@ -2764,10 +2721,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     draw_add_track(d, font, state, pattern.tracks.len());
 }
 
-/// Where a cell's slide mark sits: after the note, before the volume.
-const SLIDE_MARK_X: f32 = 46.0;
-
-/// One cell: the note column (with its slide mark), then the volume
+/// One cell: the note column, then the volume
 /// column, or the volume being typed there (`typed`). A cell showing the
 /// command column (`command`: the step's command, or the cursor on it)
 /// shows it under its volume, both at half size, so a track's column
@@ -2782,10 +2736,6 @@ fn draw_step(
 ) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
-    // A sliding note or tie gets a `/` before the volume column.
-    if step.slides() {
-        text(d, font, "/", r.x + SLIDE_MARK_X, r.y, theme::ACCENT);
-    }
     let volume_x = r.x + VOLUME_X;
     let size = if command.is_some() { TINY } else { SMALL };
     let draw_volume = |d: &mut RaylibDrawHandle| {
@@ -2861,8 +2811,7 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
     };
     let step = track.steps.get(row).copied();
     let volume = step.and_then(|s| s.volume());
-    let what = step_what(step, state.patches.sustains(&track.patch));
-    draw_slide_toggle(d, font, state);
+    let what = step_what(step);
     // Over a selection of two or more steps the encoder is endless and
     // shows the change it adds to each.
     if let Some((_, notes)) = state.volume_selection() {
@@ -2919,8 +2868,8 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
         text(d, font, &clip(&line, 18), x, y, theme::TEXT_DIM);
         y += DETAIL_LINE_H;
     }
-    // The command column's two lines take the slide help's place while
-    // the step has a command or the cursor is on it.
+    // The command column's two lines, while the step has a command or the
+    // cursor is on it.
     if step.is_some_and(|s| s.cmd().is_some()) || state.part.is_command() {
         let [command, help] = state.command_lines();
         text(d, font, &clip(&command, 22), x, y, theme::TEXT_DIM);
@@ -2933,11 +2882,6 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
             0.0,
             theme::TEXT_MUTED,
         );
-        return;
-    }
-    for line in slide_help(step) {
-        text(d, font, line, x, y, theme::TEXT_MUTED);
-        y += DETAIL_LINE_H;
     }
 }
 
@@ -2945,51 +2889,14 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
 const DETAIL_LINE_H: f32 = 24.0;
 
 /// The Step panel's name for a step: its note, `rest`, `tie`, or `-` past
-/// the track's end. A sliding tie on a patch that doesn't sustain
-/// (`sustains`, `Some(false)`: not ADSR) says its glide may be silent,
-/// as ties are (ADR 0016).
-fn step_what(step: Option<Step>, sustains: Option<bool>) -> String {
+/// the track's end.
+fn step_what(step: Option<Step>) -> String {
     match step {
         Some(Step::Note { midi, .. }) => pattern_doc::note_name(midi),
         Some(Step::Rest { .. }) => "rest".into(),
-        Some(tie @ Step::Tie { .. }) if tie.slides() && sustains == Some(false) => {
-            "tie: may be silent".into()
-        }
         Some(Step::Tie { .. }) => "tie".into(),
         None => "-".into(),
     }
-}
-
-/// What a step slide does on the cursor's step (ADR 0016), under its
-/// details: a note glides from the track's previous note over the patch's
-/// `slide_ms`, a tie glides legato to the next note over one step, and a
-/// rest has none.
-fn slide_help(step: Option<Step>) -> &'static [&'static str] {
-    match step {
-        Some(Step::Note { .. }) => &["slide: glide from the", "last note, slide_ms"],
-        Some(Step::Tie { .. }) => &["slide: legato glide", "to next note, 1 step"],
-        Some(Step::Rest { .. }) => &["rests have no slide"],
-        None => &[],
-    }
-}
-
-/// The Step panel's slide toggle: a box, filled while every note and tie
-/// it acts on slides, and dim when there's none to slide.
-fn draw_slide_toggle(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
-    let r = slide_toggle_rect();
-    let on = state.slide_state();
-    let over = on.is_some() && hovered(d, state, r);
-    let ink = match on {
-        None => theme::TEXT_MUTED,
-        Some(_) if over => theme::TEXT,
-        Some(_) => theme::TEXT_DIM,
-    };
-    let check = Rectangle::new(r.x + 4.0, r.y + 5.0, 14.0, 14.0);
-    if on == Some(true) {
-        d.draw_rectangle_rec(check, theme::ACCENT);
-    }
-    d.draw_rectangle_lines_ex(check, 1.0, ink);
-    text(d, font, "slide", r.x + 26.0, r.y, ink);
 }
 
 /// A step volume change in the volume column's units: `+15`, `-20`, `0`.
@@ -3065,8 +2972,8 @@ mod tests {
 
     #[test]
     fn the_key_reference_sits_below_the_step_details() {
-        // The Step panel's details end 32 + 64 + 3 lines and two of slide
-        // help below the track header row.
+        // The Step panel's details end 32 + 64 + 3 lines and the command
+        // column's two below the track header row.
         let details_end = TRACK_HEADER_Y + 32.0 + 64.0 + 5.0 * DETAIL_LINE_H;
         let keys_top = HINT_Y - 18.0 - KEY_LINE_H * KEY_REFERENCE.len() as f32;
         assert!(keys_top >= details_end, "{keys_top} < {details_end}");
@@ -3172,11 +3079,7 @@ mod tests {
 
     #[test]
     fn the_volume_column_shows_hundredths_or_dashes() {
-        let tie = |volume| Step::Tie {
-            cmd: None,
-            volume,
-            slide: None,
-        };
+        let tie = |volume| Step::Tie { cmd: None, volume };
         assert_eq!(grid_volume(Step::note(60, 0.8)), "80");
         assert_eq!(grid_volume(Step::note(60, 0.05)), "5");
         assert_eq!(grid_volume(tie(Some(1.0))), "100");
@@ -3230,7 +3133,7 @@ mod tests {
         let (dir, mut state) = opened("play-mode", PATTERN);
         state.press(Key::Piano(64));
         assert_eq!(state.toast, None, "the piano just plays");
-        for key in [Key::Rest, Key::Tie, Key::Slide, Key::SetEnd] {
+        for key in [Key::Rest, Key::Tie, Key::SetEnd] {
             state.press(key);
             assert!(
                 state.toast.take().is_some_and(|t| t.contains("edit mode")),
@@ -3253,7 +3156,6 @@ mod tests {
             Step::Note {
                 midi: 64,
                 volume: None,
-                slide: None,
                 cmd: None
             }
         );
@@ -3275,108 +3177,6 @@ mod tests {
         state.press(Key::Tie);
         assert_eq!(steps(&state, 0)[..2], [Step::REST, Step::TIE]);
         assert_eq!(state.cursor, (0, 2));
-    }
-
-    #[test]
-    fn slash_toggles_the_cursor_steps_slide_and_saves() {
-        let (dir, mut state) = opened("slide", PATTERN);
-        state.press(Key::ToggleEdit);
-        state.press(Key::Slide);
-        assert!(steps(&state, 0)[0].slides());
-        assert_eq!(state.cursor, (0, 0), "the cursor stays");
-        assert!(on_disk(&dir).contains(r#"{ note = "C4", slide = true }"#));
-        state.press(Key::Slide);
-        assert!(!on_disk(&dir).contains("slide"), "off removes the key");
-        // A rest says why nothing changed.
-        state.move_cursor((0, 1), false);
-        state.press(Key::Slide);
-        assert!(
-            state
-                .toast
-                .take()
-                .is_some_and(|t| t.contains("notes and ties"))
-        );
-        assert_eq!(steps(&state, 0)[1], Step::REST);
-    }
-
-    #[test]
-    fn slash_over_a_selection_slides_its_notes_and_ties_as_one_undo() {
-        let (dir, mut state) = opened("slide-selection", PATTERN);
-        state.press(Key::ToggleEdit);
-        state.move_cursor((0, 3), true);
-        assert_eq!(state.slide_state(), Some(false));
-        state.press(Key::Slide);
-        assert_eq!(
-            steps(&state, 0)
-                .iter()
-                .map(Step::slides)
-                .collect::<Vec<_>>(),
-            [true, false, true, true]
-        );
-        assert_eq!(steps(&state, 0)[1], Step::REST);
-        assert_eq!(state.slide_state(), Some(true));
-        state.press(Key::Undo);
-        assert_eq!(
-            steps(&state, 0),
-            pattern_doc::load(PATTERN).unwrap().tracks[0].steps
-        );
-        assert_eq!(
-            pattern_doc::load(&on_disk(&dir)).unwrap(),
-            *state.pattern().unwrap()
-        );
-    }
-
-    #[test]
-    fn the_slide_toggle_has_nothing_to_act_on_over_rests() {
-        let (_dir, mut state) = opened("slide-state", PATTERN);
-        state.move_cursor((0, 1), false);
-        assert_eq!(state.slide_state(), None);
-        // Past the track's end.
-        state.move_cursor((1, 3), false);
-        assert_eq!(state.slide_state(), None);
-    }
-
-    #[test]
-    fn the_step_panel_says_a_sliding_tie_on_a_patch_without_sustain_may_be_silent() {
-        let tie = Some(Step::Tie {
-            volume: None,
-            slide: Some(true),
-            cmd: None,
-        });
-        assert_eq!(step_what(tie, Some(false)), "tie: may be silent");
-        assert_eq!(step_what(tie, Some(true)), "tie");
-        assert_eq!(step_what(tie, None), "tie");
-        assert_eq!(step_what(Some(Step::TIE), Some(false)), "tie");
-    }
-
-    #[test]
-    fn the_slide_mark_sits_between_the_note_and_the_volume() {
-        // The note column starts 8 in, the volume column 60 in.
-        assert!(8.0 + text_width("C#4") <= SLIDE_MARK_X);
-        assert!(SLIDE_MARK_X + text_width("/") <= VOLUME_X);
-    }
-
-    #[test]
-    fn every_slide_line_fits_the_step_panel() {
-        let steps = [
-            Some(Step::Note {
-                midi: 60,
-                volume: None,
-                slide: None,
-                cmd: None,
-            }),
-            Some(Step::TIE),
-            Some(Step::REST),
-        ];
-        for step in steps {
-            for line in slide_help(Some(step).flatten()) {
-                assert!(text_width(line) <= STEP_W - 6.0, "{line}");
-            }
-        }
-        assert!(text_width("tie: may be silent") <= STEP_W - 6.0);
-        let toggle = slide_toggle_rect();
-        assert!(toggle.x + toggle.width <= STEP_X + STEP_W);
-        assert!(toggle.y + toggle.height <= TRACK_HEADER_Y + 32.0 + 64.0);
     }
 
     #[test]
@@ -3402,7 +3202,6 @@ mod tests {
             Step::Note {
                 midi: 64,
                 volume: None,
-                slide: None,
                 cmd: None
             }
         );
@@ -3464,7 +3263,6 @@ mod tests {
             cmd: None,
             midi,
             volume: None,
-            slide: None,
         }
     }
 
@@ -3587,7 +3385,6 @@ mod tests {
             cmd: None,
             midi: 0,
             volume,
-            slide: None,
         };
         let volumes: Vec<_> = steps(&state, 0)
             .into_iter()
@@ -3821,7 +3618,6 @@ mod tests {
             Step::Note {
                 midi: 67,
                 volume: None,
-                slide: None,
                 cmd: None
             }
         );
@@ -3848,7 +3644,6 @@ mod tests {
             Step::Note {
                 midi: 64,
                 volume: Some(0.5),
-                slide: None,
                 cmd: None
             }
         );
@@ -4337,11 +4132,7 @@ mod tests {
         let (top, bottom) = (52.0, 70.0);
         for two_line in [false, true] {
             assert_eq!(part_at(cell, at(108.0, bottom), two_line), CursorPart::Note);
-            assert_eq!(
-                part_at(cell, at(100.0 + SLIDE_MARK_X, top), two_line),
-                CursorPart::Note,
-                "the slide mark"
-            );
+            assert_eq!(part_at(cell, at(146.0, top), two_line), CursorPart::Note);
             assert_eq!(part_at(cell, at(162.0, top), two_line), CursorPart::Volume);
         }
         assert_eq!(
@@ -4413,13 +4204,11 @@ mod tests {
         let c4 = Step::Note {
             midi: 60,
             volume: None,
-            slide: None,
             cmd: None,
         };
         let e4 = Step::Note {
             midi: 64,
             volume: None,
-            slide: None,
             cmd: None,
         };
         // Rows 0-2 land on rows 1-3; the third is clipped at the track's end.
@@ -4446,7 +4235,6 @@ mod tests {
             [Step::Note {
                 midi: 36,
                 volume: None,
-                slide: None,
                 cmd: None
             }]
         );
@@ -4463,7 +4251,6 @@ mod tests {
             cmd: None,
             midi,
             volume: None,
-            slide: None,
         };
         // Rests, ties and rows past bass's end stay as they are.
         assert_eq!(steps(&state, 0), [n(62), Step::REST, n(66), Step::TIE]);
@@ -4510,7 +4297,6 @@ mod tests {
         let e4 = Step::Note {
             midi: 64,
             volume: None,
-            slide: None,
             cmd: None,
         };
         assert_eq!(looped.tracks[0].steps, [Step::REST, e4]);
@@ -4637,11 +4423,6 @@ mod tests {
         assert_eq!(patch.volume, Some(0.5));
         let hat = patch.parts[1].expect("the second part plays");
         assert_eq!((hat.pin_hz, hat.delay_ms), (Some(8000.0), Some(20.0)));
-        assert_eq!(
-            state.patches.sustains("lead"),
-            Some(true),
-            "its ADSR modulator holds"
-        );
 
         // A longer file: Windows can stamp both writes with one time, and
         // the reload sees a save by its time or length.

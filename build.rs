@@ -49,7 +49,10 @@ fn write_factory_presets() {
                 s.unwrap_or_else(|| panic!("{} isn't a UTF-8 path", p.display()))
                     .to_string()
             };
-            (utf8(p.file_stem().and_then(|s| s.to_str())), utf8(p.to_str()))
+            (
+                utf8(p.file_stem().and_then(|s| s.to_str())),
+                utf8(p.to_str()),
+            )
         })
         .collect();
     assert!(

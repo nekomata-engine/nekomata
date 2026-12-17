@@ -4,12 +4,14 @@
 //! A file that leaves a part's fields out still plays the engine's plain
 //! defaults.
 //!
-//! A model init sets the part's model controls, aux mix, low-pass gate and
-//! modulators, and for `synth.SIX_OP` its DX7 voice. It leaves the part's
-//! placement (transpose, detune, pin, delay), filter and amp alone, and
-//! the instrument's other part. Every init plays the model's main output
-//! with the low-pass gate off, and a speech part sings its vowels: the aux
-//! output, the gate and words are the author's to reach for.
+//! A model init sets the part's model controls, aux mix, low-pass gate (on
+//! or off, decay, colour) and modulators, and for `synth.SIX_OP` its DX7
+//! voice; it clears the part's words and flat slide ([`apply`] says why).
+//! It leaves the part's placement (transpose, detune, pin, delay), filter
+//! and amp alone, and the instrument's other part. Every init plays the
+//! model's main output with the low-pass gate off, and a speech part sings
+//! its vowels: the aux output, the gate and words are the author's to
+//! reach for.
 //!
 //! The level follows the model: one that shapes its own decay
 //! ([`Model::shapes_own_decay`]) gets no level envelope, so its own decay
@@ -21,7 +23,6 @@
 #[cfg(test)]
 use super::instrument_doc::InstrumentDoc;
 use super::instrument_doc::PartDoc;
-use crate::audio_engine::PartOpts;
 use crate::modulator::{EnvSpec, LfoRate, LfoShape, ModDest, ModShape, ModSlots, ModSpec};
 use crate::plaits::{Model, dx7};
 
@@ -30,18 +31,50 @@ use crate::plaits::{Model, dx7};
 enum Level {
     /// No level envelope: the model shapes its own decay.
     Own,
-    /// An ADSR aimed at the level: attack, decay, sustain, release.
-    Adsr(f32, f32, f32, f32),
+    /// An ADSR aimed at the level.
+    Adsr {
+        attack_ms: f32,
+        decay_ms: f32,
+        sustain: f32,
+        release_ms: f32,
+    },
 }
 
 /// A modulator a model init adds after its level envelope.
 #[derive(Debug, Clone, Copy)]
 enum Mod {
-    /// An LFO of a shape at a rate in Hz, aimed at a parameter.
-    Lfo(LfoShape, f32, ModDest, f32),
-    /// An AHD envelope (attack, hold, decay) aimed at a parameter.
-    Ahd(f32, f32, f32, ModDest, f32),
+    /// An LFO of `shape` at `hz`, aimed at `dest` by `amount`.
+    Lfo {
+        shape: LfoShape,
+        hz: f32,
+        dest: ModDest,
+        amount: f32,
+    },
+    /// An AHD envelope aimed at `dest` by `amount`.
+    Ahd {
+        attack_ms: f32,
+        hold_ms: f32,
+        decay_ms: f32,
+        dest: ModDest,
+        amount: f32,
+    },
 }
+
+/// The low-pass gate a model init sets.
+#[derive(Debug, Clone, Copy)]
+struct Gate {
+    on: bool,
+    decay: f32,
+    colour: f32,
+}
+
+/// The gate off, its decay and colour at the engine's defaults: what
+/// every row sets unless it names a gate of its own.
+const GATE_OFF: Gate = Gate {
+    on: false,
+    decay: 0.5,
+    colour: 0.5,
+};
 
 /// One model's init: a row of [`INITS`].
 #[derive(Debug, Clone, Copy)]
@@ -52,11 +85,13 @@ struct Init {
     morph: f32,
     level: Level,
     mods: &'static [Mod],
+    gate: Gate,
     /// The shipped DX7 voice `synth.SIX_OP` plays.
     dx7: Option<&'static str>,
 }
 
-/// A row with the given controls and level, and no other modulators.
+/// A row with the given controls and level, no other modulators and the
+/// gate off ([`GATE_OFF`]; no init gates its part yet).
 const fn init(model: Model, harmonics: f32, timbre: f32, morph: f32, level: Level) -> Init {
     Init {
         model,
@@ -65,6 +100,7 @@ const fn init(model: Model, harmonics: f32, timbre: f32, morph: f32, level: Leve
         morph,
         level,
         mods: &[],
+        gate: GATE_OFF,
         dx7: None,
     }
 }
@@ -85,43 +121,43 @@ impl Init {
 /// within 3 dB of the VA row's loudness (`just measure-instrument`).
 #[rustfmt::skip]
 const INITS: &[Init] = &[
-    init(Model::Va, 0.5, 0.3, 0.3, Level::Adsr(5.0, 150.0, 0.08, 300.0))
-        .mods(&[Mod::Lfo(LfoShape::Triangle, 0.5, ModDest::Timbre, 0.1)]),
-    init(Model::Waveshaping, 0.3, 0.4, 0.3, Level::Adsr(5.0, 200.0, 0.08, 300.0))
-        .mods(&[Mod::Ahd(2.0, 0.0, 400.0, ModDest::Timbre, 0.3)]),
+    init(Model::Va, 0.5, 0.3, 0.3, Level::Adsr { attack_ms: 5.0, decay_ms: 150.0, sustain: 0.08, release_ms: 300.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Triangle, hz: 0.5, dest: ModDest::Timbre, amount: 0.1 }]),
+    init(Model::Waveshaping, 0.3, 0.4, 0.3, Level::Adsr { attack_ms: 5.0, decay_ms: 200.0, sustain: 0.08, release_ms: 300.0 })
+        .mods(&[Mod::Ahd { attack_ms: 2.0, hold_ms: 0.0, decay_ms: 400.0, dest: ModDest::Timbre, amount: 0.3 }]),
     // 2:1, a whole ratio: 0.5 would sit on a detuned one.
-    init(Model::Fm2, 0.47, 0.4, 0.5, Level::Adsr(2.0, 200.0, 0.04, 400.0))
-        .mods(&[Mod::Ahd(0.0, 0.0, 300.0, ModDest::Timbre, 0.3)]),
-    init(Model::Formant, 0.5, 0.5, 0.5, Level::Adsr(20.0, 200.0, 0.2, 300.0))
-        .mods(&[Mod::Lfo(LfoShape::Sine, 0.3, ModDest::Timbre, 0.2)]),
-    init(Model::Additive, 0.1, 0.35, 0.4, Level::Adsr(10.0, 300.0, 0.2, 400.0))
-        .mods(&[Mod::Lfo(LfoShape::Triangle, 0.2, ModDest::Timbre, 0.15)]),
-    init(Model::Wavetable, 0.3, 0.5, 0.6, Level::Adsr(5.0, 300.0, 0.25, 300.0))
-        .mods(&[Mod::Lfo(LfoShape::Triangle, 0.25, ModDest::Morph, 0.3)]),
-    init(Model::Chords, 0.5, 0.4, 0.3, Level::Adsr(15.0, 400.0, 0.4, 500.0)),
+    init(Model::Fm2, 0.47, 0.4, 0.5, Level::Adsr { attack_ms: 2.0, decay_ms: 200.0, sustain: 0.04, release_ms: 400.0 })
+        .mods(&[Mod::Ahd { attack_ms: 0.0, hold_ms: 0.0, decay_ms: 300.0, dest: ModDest::Timbre, amount: 0.3 }]),
+    init(Model::Formant, 0.5, 0.5, 0.5, Level::Adsr { attack_ms: 20.0, decay_ms: 200.0, sustain: 0.2, release_ms: 300.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Sine, hz: 0.3, dest: ModDest::Timbre, amount: 0.2 }]),
+    init(Model::Additive, 0.1, 0.35, 0.4, Level::Adsr { attack_ms: 10.0, decay_ms: 300.0, sustain: 0.2, release_ms: 400.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Triangle, hz: 0.2, dest: ModDest::Timbre, amount: 0.15 }]),
+    init(Model::Wavetable, 0.3, 0.5, 0.6, Level::Adsr { attack_ms: 5.0, decay_ms: 300.0, sustain: 0.25, release_ms: 300.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Triangle, hz: 0.25, dest: ModDest::Morph, amount: 0.3 }]),
+    init(Model::Chords, 0.5, 0.4, 0.3, Level::Adsr { attack_ms: 15.0, decay_ms: 400.0, sustain: 0.4, release_ms: 500.0 }),
     // SAM's vowels, moved through by a slow LFO on morph.
-    init(Model::Speech, 0.5, 0.5, 0.3, Level::Adsr(10.0, 200.0, 1.0, 200.0))
-        .mods(&[Mod::Lfo(LfoShape::Triangle, 0.5, ModDest::Morph, 0.4)]),
-    init(Model::Swarm, 0.4, 0.7, 0.6, Level::Adsr(200.0, 300.0, 0.2, 600.0)),
-    init(Model::FilteredNoise, 0.5, 0.9, 0.6, Level::Adsr(5.0, 200.0, 0.25, 300.0))
-        .mods(&[Mod::Lfo(LfoShape::Sine, 0.3, ModDest::Harmonics, 0.1)]),
-    init(Model::Particle, 0.3, 0.9, 0.7, Level::Adsr(5.0, 300.0, 0.25, 400.0)),
+    init(Model::Speech, 0.5, 0.5, 0.3, Level::Adsr { attack_ms: 10.0, decay_ms: 200.0, sustain: 1.0, release_ms: 200.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Triangle, hz: 0.5, dest: ModDest::Morph, amount: 0.4 }]),
+    init(Model::Swarm, 0.4, 0.7, 0.6, Level::Adsr { attack_ms: 200.0, decay_ms: 300.0, sustain: 0.2, release_ms: 600.0 }),
+    init(Model::FilteredNoise, 0.5, 0.9, 0.6, Level::Adsr { attack_ms: 5.0, decay_ms: 200.0, sustain: 0.25, release_ms: 300.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Sine, hz: 0.3, dest: ModDest::Harmonics, amount: 0.1 }]),
+    init(Model::Particle, 0.3, 0.9, 0.7, Level::Adsr { attack_ms: 5.0, decay_ms: 300.0, sustain: 0.25, release_ms: 400.0 }),
     init(Model::String, 0.2, 0.8, 0.8, Level::Own),
     // A soft strike: from a timbre of about 0.2 it peaks past full scale.
     init(Model::Modal, 0.3, 0.1, 0.6, Level::Own),
     init(Model::BassDrum, 0.2, 0.5, 0.7, Level::Own),
     init(Model::Snare, 0.6, 0.5, 0.5, Level::Own),
     init(Model::HiHat, 0.9, 0.1, 0.8, Level::Own),
-    init(Model::VaVcf, 0.7, 0.35, 0.3, Level::Adsr(2.0, 200.0, 0.07, 300.0))
-        .mods(&[Mod::Ahd(0.0, 0.0, 300.0, ModDest::Timbre, 0.35)]),
-    init(Model::PhaseDistortion, 0.3, 0.5, 0.5, Level::Adsr(2.0, 150.0, 0.04, 300.0))
-        .mods(&[Mod::Ahd(0.0, 0.0, 400.0, ModDest::Timbre, 0.4)]),
+    init(Model::VaVcf, 0.7, 0.35, 0.3, Level::Adsr { attack_ms: 2.0, decay_ms: 200.0, sustain: 0.07, release_ms: 300.0 })
+        .mods(&[Mod::Ahd { attack_ms: 0.0, hold_ms: 0.0, decay_ms: 300.0, dest: ModDest::Timbre, amount: 0.35 }]),
+    init(Model::PhaseDistortion, 0.3, 0.5, 0.5, Level::Adsr { attack_ms: 2.0, decay_ms: 150.0, sustain: 0.04, release_ms: 300.0 })
+        .mods(&[Mod::Ahd { attack_ms: 0.0, hold_ms: 0.0, decay_ms: 400.0, dest: ModDest::Timbre, amount: 0.4 }]),
     // A soft velocity: the e-piano is the loudest init at 0.5.
     init(Model::SixOp, 0.1, 0.5, 0.5, Level::Own).dx7("e_piano"),
-    init(Model::WaveTerrain, 0.2, 0.5, 0.5, Level::Adsr(10.0, 200.0, 0.07, 400.0))
-        .mods(&[Mod::Lfo(LfoShape::Sine, 0.3, ModDest::Morph, 0.25)]),
-    init(Model::StringMachine, 0.0, 0.6, 0.3, Level::Adsr(150.0, 300.0, 0.8, 700.0)),
-    init(Model::Chiptune, 0.0, 0.5, 0.3, Level::Adsr(2.0, 200.0, 0.8, 150.0)),
+    init(Model::WaveTerrain, 0.2, 0.5, 0.5, Level::Adsr { attack_ms: 10.0, decay_ms: 200.0, sustain: 0.07, release_ms: 400.0 })
+        .mods(&[Mod::Lfo { shape: LfoShape::Sine, hz: 0.3, dest: ModDest::Morph, amount: 0.25 }]),
+    init(Model::StringMachine, 0.0, 0.6, 0.3, Level::Adsr { attack_ms: 150.0, decay_ms: 300.0, sustain: 0.8, release_ms: 700.0 }),
+    init(Model::Chiptune, 0.0, 0.5, 0.3, Level::Adsr { attack_ms: 2.0, decay_ms: 200.0, sustain: 0.8, release_ms: 150.0 }),
 ];
 
 /// Makes `part` play `model` with the model's init (see the module doc).
@@ -134,18 +170,28 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
     part.timbre = init.timbre;
     part.morph = init.morph;
     part.aux = 0.0;
-    let gate = PartOpts::default().gate_settings();
-    part.low_pass_gate = false;
-    part.gate_decay = gate.decay;
-    part.gate_color = gate.colour;
+    part.low_pass_gate = init.gate.on;
+    part.gate_decay = init.gate.decay;
+    part.gate_color = init.gate.colour;
     if let Some(name) = init.dx7 {
         part.dx7 = dx7::shipped_id(name).expect("a model init names a shipped DX7 voice");
     }
+    // Words go, whatever the model: a speech part speaking a word replays
+    // the word's own loudness and ignores the init's level envelope, so
+    // the speech init sings its vowels instead. Other models ignore words,
+    // and a part switched back to speech starts from that same init.
     part.words = None;
-    // The flat slide is a pitch modulator too.
+    // The flat slide goes too: it is a pitch modulator, and an init's
+    // modulators are all the part has.
     part.slide = 0.0;
     let mut mods = ModSlots::default();
-    if let Level::Adsr(attack_ms, decay_ms, sustain, release_ms) = init.level {
+    if let Level::Adsr {
+        attack_ms,
+        decay_ms,
+        sustain,
+        release_ms,
+    } = init.level
+    {
         let env = EnvSpec {
             attack_ms,
             hold_ms: 0.0,
@@ -157,8 +203,19 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
     }
     for m in init.mods {
         mods.push(match *m {
-            Mod::Lfo(shape, hz, dest, amount) => ModSpec::lfo(shape, LfoRate::Hz(hz), dest, amount),
-            Mod::Ahd(attack_ms, hold_ms, decay_ms, dest, amount) => ModSpec::envelope(
+            Mod::Lfo {
+                shape,
+                hz,
+                dest,
+                amount,
+            } => ModSpec::lfo(shape, LfoRate::Hz(hz), dest, amount),
+            Mod::Ahd {
+                attack_ms,
+                hold_ms,
+                decay_ms,
+                dest,
+                amount,
+            } => ModSpec::envelope(
                 ModShape::Ahd,
                 EnvSpec {
                     attack_ms,
@@ -193,9 +250,18 @@ pub(crate) fn va_init_instrument() -> InstrumentDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{AudioEngine, Bus, InstrumentOpts};
+    use crate::audio_engine::{AudioEngine, Bus, InstrumentOpts, PartOpts};
     use crate::tools::instrument_doc::{self, Command, Document};
     use crate::tools::measure::{C4_HZ, LOUDNESS_TOLERANCE_DB, db, measure};
+
+    #[test]
+    fn the_gate_a_model_init_leaves_off_keeps_the_engines_default_decay_and_colour() {
+        let engine = PartOpts::default().gate_settings();
+        assert_eq!(
+            (GATE_OFF.decay, GATE_OFF.colour),
+            (engine.decay, engine.colour)
+        );
+    }
 
     #[test]
     fn every_model_has_a_model_init() {

@@ -3061,8 +3061,8 @@ The editor shows one part at a time. The row under the file name picks it:
   aux mix (the main output), its low-pass gate (off) and its modulators: an
   `ADSR` on the level for a held model, none for a struck one so its own
   decay plays, and an LFO or envelope that shows what the model does; for
-  `SIX_OP` also the `"e_piano"` voice, and a `SPEECH` part sings vowels, its
-  words dropped. The part's transpose, detune, pin, delay, filter and amp
+  `SIX_OP` also the `"e_piano"` voice. It drops the part's words, whatever
+  the model (a `SPEECH` part sings vowels), and its flat slide. The part's transpose, detune, pin, delay, filter and amp
   stay, and so does the other part; one **Ctrl+Z** puts the part back as it
   was. Only the editor does this: a file that names a model and leaves the
   other fields out plays the plain defaults above. A

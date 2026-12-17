@@ -4269,11 +4269,37 @@ mod tests {
     #[test]
     fn mixing_every_model_neither_allocates_nor_frees() {
         let e = fresh();
-        // Built before counting: reading words registers them, on the game
-        // thread, as `synth.sfx` does.
+        // Built before counting: reading words or a DX7 voice registers it,
+        // on the game thread, as `synth.sfx` does.
         let spoken = speech(1, &format!("words = {{ '{}' }}", word_hex(120.0, 300))).unwrap();
+        // Every shipped DX7 voice, then an imported one (a shipped voice
+        // renamed, so it isn't shipped), each as two parts.
+        let mut imported = dx7::SHIPPED[0].1.hex();
+        imported.replace_range(imported.len() - 2.., "41");
+        let dx7_voices: Vec<Instrument> = dx7::SHIPPED
+            .iter()
+            .map(|(name, _)| format!("dx7 = '{name}'"))
+            .chain([format!("dx7 = '{imported}'")])
+            .enumerate()
+            .map(|(i, voice)| {
+                let mut p = six_op(100 + i as u32, &voice);
+                p.parts[1] = Some(Part {
+                    transpose: 12.0,
+                    ..p.parts[0].unwrap()
+                });
+                p
+            })
+            .collect();
+        assert!(
+            dx7::shipped_id("e_piano")
+                != Some(dx7_voices.last().unwrap().parts[0].unwrap().model.dx7),
+            "the imported voice is registered apart from the shipped ones"
+        );
+        let shapes: Vec<LfoShape> = LfoShape::LUA_CONSTS.iter().map(|c| c.2).collect();
         // Each model as two parts, the second a fifth up, 5 ms late and
-        // through a gated low-pass, so the whole part chain runs.
+        // through a gated low-pass, so the whole part chain runs. Each part
+        // also runs an LFO: the first in Hz on the timbre, the second synced
+        // to the beat on the cutoff, cycling through every LFO shape.
         let two_parts = |id: u32, model: Model| {
             let mut p = va(id, 110.0);
             first(&mut p).model = ModelSettings {
@@ -4293,6 +4319,14 @@ mod tests {
                 },
                 ..p.parts[0].unwrap()
             });
+            let shape = |n: u32| shapes[n as usize % shapes.len()];
+            let hz = ModSpec::lfo(shape(id), LfoRate::Hz(7.0), ModDest::Timbre, 0.3);
+            let synced = ModSpec::lfo(shape(id + 1), LfoRate::Beats(0.25), ModDest::Cutoff, 0.5);
+            assert!(first(&mut p).mods.push(hz), "a free slot");
+            assert!(
+                p.parts[1].as_mut().unwrap().mods.push(synced),
+                "a free slot"
+            );
             p
         };
         let mut buf = vec![0.0f32; 2048 * 2];
@@ -4310,6 +4344,14 @@ mod tests {
         e.post(Event::NoteOn(spoken));
         unsafe { e.render(&mut buf, 2048) };
         let words_sounded = buf.iter().any(|s| *s != 0.0);
+        let mut silent_voices = Vec::new();
+        for (i, &voice) in dx7_voices.iter().enumerate() {
+            e.post(Event::NoteOn(voice));
+            unsafe { e.render(&mut buf, 2048) };
+            if buf.iter().all(|s| *s == 0.0) {
+                silent_voices.push(i);
+            }
+        }
         e.post(Event::StopAll);
         for _ in 0..8 {
             unsafe { e.render(&mut buf, 2048) };
@@ -4319,6 +4361,10 @@ mod tests {
         assert_eq!(calls, 0, "the mixer touched the heap");
         assert!(silent.is_empty(), "these models made no sound: {silent:?}");
         assert!(words_sounded, "the spoken word made no sound");
+        assert!(
+            silent_voices.is_empty(),
+            "these DX7 voices made no sound: {silent_voices:?} (the last is the imported one)"
+        );
     }
 
     #[test]

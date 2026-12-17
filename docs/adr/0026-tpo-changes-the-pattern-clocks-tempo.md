@@ -1,0 +1,40 @@
+# 26. `TPO` changes the pattern clock's tempo mid-pattern
+
+Date: 2026-12-17
+
+## Status
+
+Accepted. Amends ADR 0017.
+
+## Context
+
+A tempo change is one of the most used tracker commands, and the M8 has
+`TPO XX`. ADR 0017's pattern clock works out each step's start from step
+0 as `round(n × samples per step)` at one tempo, so a tempo that changes
+mid-pattern breaks the formula.
+
+## Decision
+
+`TPO xx` sets the tempo of the **whole pattern** to xx bpm from the start
+of its step. All tracks keep sharing one clock.
+
+- Step starts are counted from the last tempo change instead of from step
+  0: the clock keeps the sample and step where the tempo last changed. No
+  drift builds up, as before.
+- The tempo holds until the next `TPO` or until `pattern.play` starts the
+  pattern fresh from its file's `bpm`. Tracks wrap on their own, so there
+  is no single loop point to reset it at; a `TPO` on step 0 makes every
+  pass the same.
+- Two tracks with a `TPO` on the same step: the rightmost wins.
+- `01`–`FF` are whole bpm; `TPO00` does nothing (ADR 0023). A fractional
+  or faster tempo stays in the file's `bpm`.
+- Beat-synced LFOs follow the new tempo.
+
+## Considered options
+
+- **A clock per track, `TPO` per track** (polytempo). The shared clock is
+  a choice that can be revisited, but per-track clocks need a per-track
+  `pattern.step`, a playhead per track in the editor and drifting tracks.
+  A separate design, which `TPO` doesn't block.
+- **Reset the tempo when the pattern loops.** Undefined with tracks of
+  different lengths.

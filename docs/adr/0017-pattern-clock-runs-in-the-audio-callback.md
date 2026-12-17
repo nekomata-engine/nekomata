@@ -4,7 +4,8 @@ Date: 2026-12-14
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0026: a `TPO` step command changes the
+tempo mid-pattern, and step starts count from the last tempo change.
 
 ## Context
 

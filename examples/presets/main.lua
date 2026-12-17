@@ -9,15 +9,42 @@
 --   UP / DOWN    : pick a preset
 --   BTN1 (J / A) : play it at its own pitch
 --   BTN2 (K / B) : play it at middle C
+--   BTN3 (L / Y) : play the next genre demo; after the last, stop
 
 -- Every file in instruments/, in the picker's order: by category, then by
 -- name. A new preset file goes here too.
 PRESETS = {
+  "drums_concert_bass_drum",
+  "bass_contrabass",
+  "bass_pizzicato",
+  "lead_violin",
+  "pad_strings_section",
+  "orch_brass_section",
+  "orch_clarinet",
+  "orch_flute",
+  "orch_harp",
+  "orch_horn",
+  "orch_oboe",
+  "orch_reverse_crash",
+  "orch_string_choir",
+  "orch_strings_staccato",
+  "orch_timpani",
   "fx_blip",
   "fx_coin",
   "fx_hit",
   "fx_jump",
   "fx_laser",
+  "voice_aah",
+  "voice_choir",
+  "voice_formant_pad",
+  "voice_robot",
+  "voice_talk",
+}
+
+-- One short demo pattern per genre, in patterns/, each playing factory
+-- presets only.
+DEMOS = {
+  { name = "symphonic", song = require("patterns.symphonic") },
 }
 
 local MIDDLE_C = 261.63
@@ -41,15 +68,24 @@ function Play(i, freq)
   return synth.sfx(instrument)
 end
 
+-- Starts demo `i` in place of the one playing, and returns its handle.
+function PlayDemo(i)
+  if Demo then pattern.stop(Demo) end
+  local song = DEMOS[i].song
+  Demo = pattern.compile(song.tracks, song.opts)
+  pattern.play(Demo)
+  return Demo
+end
+
 function _config()
   return {
     name = "Presets -- the factory presets",
-    touch_buttons = { input.UP, input.DOWN, input.BTN1, input.BTN2 },
+    touch_buttons = { input.UP, input.DOWN, input.BTN1, input.BTN2, input.BTN3 },
   }
 end
 
 function _init()
-  State = { at = 1, scroll = 0 }
+  State = { at = 1, scroll = 0, demo = 0 }
 end
 
 function _update()
@@ -58,6 +94,15 @@ function _update()
   if input.pressed(input.UP) then State.at = (State.at - 2) % n + 1 end
   if input.pressed(input.BTN1) then Play(State.at) end
   if input.pressed(input.BTN2) then Play(State.at, MIDDLE_C) end
+  if input.pressed(input.BTN3) then
+    State.demo = (State.demo + 1) % (#DEMOS + 1)
+    if State.demo > 0 then
+      PlayDemo(State.demo)
+    elseif Demo then
+      pattern.stop(Demo)
+      Demo = nil
+    end
+  end
 
   -- Keep the picked row on screen.
   local rows = math.floor((neko.GAME_H - TOP - 16) / ROW_H)
@@ -81,5 +126,7 @@ function _draw()
     end
     gfx.text(name .. ".lua", 8, y, color)
   end
-  gfx.text("UP/DOWN pick   BTN1 play   BTN2 at C4", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
+  local footer = "UP/DOWN pick  BTN1 play  BTN2 at C4  BTN3 demo"
+  if Demo then footer = "demo: " .. DEMOS[State.demo].name .. "  BTN3 next" end
+  gfx.text(footer, 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

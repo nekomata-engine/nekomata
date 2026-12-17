@@ -4041,6 +4041,53 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// The presets example's genre demos compile headless and play, each
+    /// built only from factory presets.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_plays_every_genre_demo_from_factory_presets() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let demos: Vec<String> = lua
+            .load(
+                "local names = {} for i, d in ipairs(DEMOS) do names[i] = d.name end return names",
+            )
+            .eval()
+            .unwrap();
+        assert!(
+            demos.iter().any(|d| d == "symphonic"),
+            "a symphonic demo: {demos:?}"
+        );
+        for (i, name) in demos.iter().enumerate() {
+            let playing: bool = lua
+                .load(format!("return PlayDemo({}) ~= nil", i + 1))
+                .eval()
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(playing, "{name} plays");
+        }
+        // Each demo's instruments are factory presets: the same tables
+        // `PRESETS` loads, never an instrument of its own.
+        let foreign: Vec<String> = lua
+            .load(
+                "local factory = {}
+                 for _, name in ipairs(PRESETS) do
+                   factory[require('instruments.' .. name)] = true
+                 end
+                 local foreign = {}
+                 for _, d in ipairs(DEMOS) do
+                   for track, inst in pairs(d.song.opts.instruments) do
+                     if not factory[inst] then foreign[#foreign + 1] = d.name .. '.' .. track end
+                   end
+                 end
+                 return foreign",
+            )
+            .eval()
+            .unwrap();
+        assert!(foreign.is_empty(), "not factory presets: {foreign:?}");
+        crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) and the

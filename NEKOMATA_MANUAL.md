@@ -3570,8 +3570,10 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   the two ends (`CUT00` … `CUT40` fills `CUT10`, `CUT20`, `CUT30`), so a filter
   sweep takes one key. Steps that don't take the type (a rest or tie for `PSL`)
   are skipped; with different types, or no command at either end, nothing
-  changes. Values are spaced as plain hex, so a signed value (`PIT`, `PBN`)
-  that crosses `7F`/`80` jumps between up and down.
+  changes. A signed value (`PIT`, `PBN`) is spaced as a number up or down, so
+  `PBN04` … `PBNFC` passes through `PBN00`, and each digit of an `xy` value
+  (`ARP`, `RET`, `PVB`) is spaced on its own: `ARP0F` … `ARPF0` fills `ARP88`
+  halfway.
 
 In either mode:
 

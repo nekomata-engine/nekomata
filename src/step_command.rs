@@ -151,6 +151,33 @@ impl CommandType {
     }
 }
 
+/// How a type reads its two hex digits.
+#[cfg(desktop)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueForm {
+    /// One number, 00–FF.
+    Byte,
+    /// One signed number: 00–7F up, 80–FF down (`PIT`, `PBN`).
+    Signed,
+    /// Two numbers, a digit each: `xy` (`ARP`, `RET`, `PVB`).
+    Digits,
+}
+
+#[cfg(desktop)]
+impl CommandType {
+    /// How the type reads its value.
+    pub fn value_form(self) -> ValueForm {
+        use CommandType::*;
+        match self {
+            Pit | Pbn => ValueForm::Signed,
+            Arp | Ret | Pvb => ValueForm::Digits,
+            Del | Kil | Off | Cha | Hop | Tpo | Psl | Har | Tbr | Mor | Cut | Res | Aux => {
+                ValueForm::Byte
+            }
+        }
+    }
+}
+
 impl StepCommand {
     /// The command with its value moved by `by`, kept in `0x00..=0xFF`.
     #[cfg(desktop)]

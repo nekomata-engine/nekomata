@@ -2975,6 +2975,93 @@ mod tests {
     }
 
     #[test]
+    fn playing_cha_and_hop_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::StepCommand;
+        use std::collections::BTreeMap;
+
+        let with = |step: Step, text| {
+            let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
+            match step {
+                Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
+                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        };
+        let note = |n| parse_note_token(n).unwrap();
+        // A track that skips some notes and loops a phrase by a HOP, one
+        // whose HOP on its last step jumps across the wrap, and a one-shot
+        // track the HOPs outlast.
+        let mut tracks = BTreeMap::new();
+        tracks.insert(
+            "a".to_string(),
+            vec![
+                with(note("C4"), "CHA80"),
+                with(note("E4"), "CHA40"),
+                with(Step::TIE, "HOP09"),
+                with(note("G4"), "CHAFF"),
+                with(Step::REST, "HOP01"),
+            ],
+        );
+        tracks.insert(
+            "b".to_string(),
+            vec![
+                note("C3"),
+                with(note("G3"), "CHA80"),
+                with(Step::REST, "HOP00"),
+            ],
+        );
+        tracks.insert("c".to_string(), vec![note("C5"), note("E5")]);
+        let patch = InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(2),
+                shape: Some(1), // ADSR: held until released
+                attack_ms: Some(1.0),
+                decay_ms: Some(10.0),
+                sustain: Some(0.8),
+                release_ms: Some(50.0),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
+        // 480 bpm, 4 steps a beat: a step is about 1378 samples. One-shot:
+        // the HOPs keep it playing.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            480.0,
+            4.0,
+            &patches,
+            false,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // About twelve steps: past the one-shot's length, HOPs and all.
+        for _ in 0..4 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
     fn patch_opts_reads_every_synth_option_from_a_lua_table() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua

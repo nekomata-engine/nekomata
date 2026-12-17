@@ -1783,14 +1783,35 @@ return {
     /// game's own `pattern.compile` and `song.compile`, and played from the
     /// start on a mixer of its own.
     fn pattern_and_song_in(
-        mut bundle: crate::bundle::Bundle,
+        bundle: crate::bundle::Bundle,
         name: &str,
+        frames: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        played(
+            bundle,
+            "",
+            &format!(
+                "local p, s = require('patterns.{name}'), require('songs.{name}')
+                 return pattern.compile(p.tracks, p.opts), song.compile(s)"
+            ),
+            frames,
+        )
+    }
+
+    /// `frames` stereo frames of the pattern and of the song that Lua
+    /// `compile` returns the handles of, run in the project `bundle` with
+    /// `main` as its main script, each played from the start on a mixer
+    /// of its own.
+    fn played(
+        mut bundle: crate::bundle::Bundle,
+        main: &str,
+        compile: &str,
         frames: usize,
     ) -> (Vec<f32>, Vec<f32>) {
         use crate::audio_engine::{AudioEngine, Event};
         use crate::game::{EngineLink, Game};
         let _guard = crate::audio_engine::lock_engine_for_test();
-        bundle.insert("main.lua", Vec::new());
+        bundle.insert("main.lua", main.as_bytes().to_vec());
         let vfs: std::rc::Rc<dyn crate::vfs::VirtualFs> =
             std::rc::Rc::new(crate::vfs::BundleBacked::new(bundle));
         let mut game = Game::build(&vfs, false, crate::config::declared_lua_vm(&vfs), |_| {
@@ -1801,15 +1822,13 @@ return {
             )))
         })
         .unwrap();
+        assert_eq!(game.last_error(), None, "the main script runs");
         let (p, s): (u64, u64) = game
             .frame()
             .lua
-            .load(format!(
-                "local p, s = require('patterns.{name}'), require('songs.{name}')
-                 return pattern.compile(p.tracks, p.opts), song.compile(s)"
-            ))
+            .load(compile)
             .eval()
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            .unwrap_or_else(|e| panic!("{compile}: {e}"));
         let compiled_pattern =
             crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(p)).unwrap();
         let compiled_song = crate::song_registry::compiled(s).unwrap();
@@ -1895,6 +1914,66 @@ return {
                 assert!(a.iter().any(|s| s.abs() > 0.01), "{example}: {name} sounds");
                 assert_eq!(first_difference(&a, &b), None, "{example}: {name}");
             }
+        }
+    }
+
+    /// Builds the pattern an example played before songs from the tables
+    /// of the song Lua `update` (calling into its `_update`) compiles, as
+    /// the example called `pattern.compile`: a track per chain of the
+    /// song's one row, named after it, playing the chain's one phrase on
+    /// that phrase's instrument. Returns it and the song.
+    fn as_it_was(update: &str) -> String {
+        format!(
+            "local spec
+local compile = song.compile
+song.compile = function(s) spec = s return compile(s) end
+{update}
+song.compile = compile
+assert(#spec.rows == 1, 'one row')
+local tracks, instruments, steps_per_beat = {{}}, {{}}, nil
+for _, chain in ipairs(spec.rows[1]) do
+  assert(#spec.chains[chain] == 1, 'a chain of one phrase')
+  local phrase = spec.phrases[spec.chains[chain][1]]
+  assert(steps_per_beat == nil or steps_per_beat == phrase.steps_per_beat)
+  steps_per_beat = phrase.steps_per_beat
+  tracks[chain] = phrase.steps
+  instruments[chain] = spec.instruments[phrase.instrument]
+end
+return pattern.compile(tracks, {{
+  bpm = spec.bpm,
+  steps_per_beat = steps_per_beat,
+  loop = spec.loop,
+  instruments = instruments,
+}}), song.compile(spec)"
+        )
+    }
+
+    /// The jumper and glide examples were moved to songs by hand: each
+    /// song plays as the pattern the example built from the same notes
+    /// and instruments did.
+    #[test]
+    fn the_hand_ported_examples_songs_play_as_their_patterns_did() {
+        let example =
+            |file: &str| std::fs::read_to_string(Path::new("examples").join(file)).unwrap();
+        let (a, b) = played(
+            crate::bundle::Bundle::new(),
+            &example("jumper.lua"),
+            &as_it_was("_update(1 / 60)"),
+            4 * SAMPLE_RATE as usize,
+        );
+        assert!(a.iter().any(|s| s.abs() > 0.01), "jumper sounds");
+        assert_eq!(first_difference(&a, &b), None, "jumper");
+
+        // Glide's two lines: plucked and held glides.
+        for line in [1, 2] {
+            let (a, b) = played(
+                crate::bundle::Bundle::new(),
+                &example("glide.lua"),
+                &as_it_was(&format!("State.line = {line}\nSongStale = true\n_update()")),
+                4 * SAMPLE_RATE as usize,
+            );
+            assert!(a.iter().any(|s| s.abs() > 0.01), "glide line {line} sounds");
+            assert_eq!(first_difference(&a, &b), None, "glide line {line}");
         }
     }
 

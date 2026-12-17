@@ -368,13 +368,16 @@ impl Game {
 }
 
 /// Warns when a reset read `_config` settings that differ from the ones
-/// the game started with: they apply on restart.
+/// the game started with, naming each changed field as `_config` spells
+/// it: the window, render target and the rest were set up from the
+/// starting settings, so changes apply on restart.
 fn warn_config_changes(started: &Config, fresh: &Config) {
-    if started.resolution.w != fresh.resolution.w
-        || started.resolution.h != fresh.resolution.h
-        || started.sprite_size != fresh.sprite_size
-    {
-        crate::msg::warn!("reset: game size changes in _config apply on restart");
+    let changed = changed_config_fields(started, fresh);
+    if !changed.is_empty() {
+        crate::msg::warn!(
+            "reset: _config changes apply on restart: {}",
+            changed.join(", ")
+        );
     }
 }
 
@@ -519,6 +522,68 @@ fn reload_script(
         }
         Err(e) => ScriptReload::RuntimeError(e.to_string()),
     }
+}
+
+/// The `_config` fields that differ between `started` and `fresh`, in
+/// declaration order. The destructure has no `..`, so a field added to
+/// [`Config`] doesn't compile until it is compared here.
+fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> {
+    let Config {
+        name,
+        pixel_perfect,
+        game_id,
+        icon,
+        resolution,
+        sprite_size,
+        pause_menu,
+        initial_fullscreen,
+        pause_on_focus_lost,
+        touch_buttons,
+        touch_stick,
+        max_fps,
+        android_version_code,
+        android_version_name,
+        orientation,
+        // Messages about the Android fields above, logged as `_config` is
+        // read; a changed field is already named.
+        android_field_errors: _,
+        // The session's Lua VM, not what `_config` names: a changed
+        // `lua_vm` has its own notice ([`lua_vm_change_notice`]).
+        lua_vm: _,
+    } = started;
+    [
+        ("name", *name != fresh.name),
+        ("pixel_perfect", *pixel_perfect != fresh.pixel_perfect),
+        ("game_id", *game_id != fresh.game_id),
+        ("icon", *icon != fresh.icon),
+        ("game_width", resolution.w != fresh.resolution.w),
+        ("game_height", resolution.h != fresh.resolution.h),
+        ("sprite_size", *sprite_size != fresh.sprite_size),
+        ("pause_menu", *pause_menu != fresh.pause_menu),
+        (
+            "initial_fullscreen",
+            *initial_fullscreen != fresh.initial_fullscreen,
+        ),
+        (
+            "pause_on_focus_lost",
+            *pause_on_focus_lost != fresh.pause_on_focus_lost,
+        ),
+        ("touch_buttons", *touch_buttons != fresh.touch_buttons),
+        ("touch_stick", *touch_stick != fresh.touch_stick),
+        ("max_fps", *max_fps != fresh.max_fps),
+        (
+            "android_version_code",
+            *android_version_code != fresh.android_version_code,
+        ),
+        (
+            "android_version_name",
+            *android_version_name != fresh.android_version_name,
+        ),
+        ("orientation", *orientation != fresh.orientation),
+    ]
+    .into_iter()
+    .filter_map(|(field, changed)| changed.then_some(field))
+    .collect()
 }
 
 /// What to tell the developer when `_config()` names `parsed` but the
@@ -1126,6 +1191,82 @@ mod tests {
             let err = game.last_error().expect("the callback error is recorded");
             assert!(err.starts_with("menu_item callback: "), "{err}");
             assert!(err.contains("menu boom"), "{err}");
+        }
+
+        /// A project on disk whose `main.lua` returns `config` from
+        /// `_config`, so a test can edit it between build and reset.
+        #[cfg(desktop)]
+        fn config_project(dir: &tempfile::TempDir, config: &str) -> Rc<dyn VirtualFs> {
+            let main = dir.path().join("main.lua");
+            write_config(dir, config);
+            Rc::new(crate::vfs::FsBacked::from_script_path(&main))
+        }
+
+        #[cfg(desktop)]
+        fn write_config(dir: &tempfile::TempDir, config: &str) {
+            let src =
+                format!("function _config() return {{ {config} }} end\nfunction _init() end\n");
+            std::fs::write(dir.path().join("main.lua"), src).unwrap();
+        }
+
+        /// Builds a game from `before`, saves `after`, resets, and returns
+        /// the warnings the reset logged.
+        #[cfg(desktop)]
+        fn reset_warnings(before: &str, after: &str) -> Vec<String> {
+            // A reset stops the global synth and pattern registry.
+            let _audio = ENGINE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut game = build(&config_project(&dir, before));
+            write_config(&dir, after);
+            crate::msg::take_warnings();
+            assert!(game.reset());
+            crate::msg::take_warnings()
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_names_a_changed_config_field() {
+            assert_eq!(
+                reset_warnings("max_fps = 60", "max_fps = 30"),
+                vec!["reset: _config changes apply on restart: max_fps"]
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_names_every_changed_config_field_in_one_warning() {
+            assert_eq!(
+                reset_warnings(
+                    r#"name = "Old", game_width = 320, max_fps = 60"#,
+                    r#"name = "New", game_width = 256, max_fps = 60,
+                       touch_buttons = { input.LEFT }, orientation = "portrait""#,
+                ),
+                vec![
+                    "reset: _config changes apply on restart: \
+                     name, game_width, touch_buttons, orientation"
+                ]
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_with_unchanged_config_warns_nothing() {
+            assert_eq!(
+                reset_warnings("max_fps = 30", "max_fps = 30"),
+                Vec::<String>::new()
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_changed_lua_vm_has_only_its_own_notice() {
+            assert_eq!(
+                reset_warnings("", r#"lua_vm = "luajit""#),
+                vec![
+                    "_config names lua_vm = \"luajit\" but this session runs as \"lua55\"; \
+                     restart to switch Lua VM"
+                ]
+            );
         }
     }
 }

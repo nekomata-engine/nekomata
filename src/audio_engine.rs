@@ -35,7 +35,7 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, DEFAULT_TEMPO_BPM, EnvSpec, Envelope, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModShape, ModSlots, ModSpec, Modulators, lfo_sync_beats,
 };
-use crate::pattern::Pattern;
+use crate::pattern::{NoteOn, Pattern};
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
@@ -790,6 +790,13 @@ pub enum Event {
         control: SoundControl,
         value: Option<f32>,
     },
+    /// Glide into `note` from voice `from` (a pattern's `PSL`, ADR 0025).
+    /// While `from` still sounds, held and not killed, it moves legato:
+    /// it glides from its pitch now to the note's over the note's
+    /// `glide_ms`, takes its volume, and becomes `note.id`, with no new
+    /// attack. Otherwise `from` is released and `note` starts as a
+    /// note-on, gliding from its `glide_from_semitones`.
+    GlideNote { from: u32, note: Instrument },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
     /// Start or stop a pitch command's bend or vibrato on this voice. A
@@ -1008,16 +1015,22 @@ impl PitchMover {
         if self.bend_step == 0.0 && self.phase_step == 0.0 {
             return self.bend;
         }
-        let now = self.bend + self.depth * (std::f32::consts::TAU * self.phase).sin();
+        let now = self.now();
         self.bend = (self.bend + self.bend_step).clamp(-MAX_BEND_SEMITONES, MAX_BEND_SEMITONES);
         self.phase = (self.phase + self.phase_step).fract();
         now
     }
 
     /// The semitones it adds now, without advancing.
-    #[cfg(test)]
     fn now(&self) -> f32 {
         self.bend + self.depth * (std::f32::consts::TAU * self.phase).sin()
+    }
+
+    /// Stops: no bend, no vibrato. Returns the semitones it added.
+    fn stop(&mut self) -> f32 {
+        let now = self.now();
+        *self = Self::STILL;
+        now
     }
 }
 
@@ -1788,18 +1801,7 @@ impl AudioEngine {
 /// The voice event a pattern's [`Action`] stands for.
 fn action_event(action: Action) -> Event {
     match action {
-        Action::NoteOn { note, voice } => {
-            let mut patch = note.patch.resolve(voice, note.bus);
-            // Tag the voice with its pattern so a stop or the pattern's end
-            // releases it; resolve() leaves owner at 0.
-            patch.owner = note.owner;
-            patch.tempo_bpm = note.tempo_bpm;
-            if let Some(glide) = note.glide {
-                patch.glide_from_semitones = glide.from_semitones;
-                patch.glide_ms = glide.ms;
-            }
-            Event::NoteOn(patch)
-        }
+        Action::NoteOn { note, voice } => Event::NoteOn(resolve_note(note, voice)),
         Action::NoteOff { voice } => Event::NoteOff { id: voice },
         Action::Glide {
             voice,
@@ -1826,7 +1828,25 @@ fn action_event(action: Action) -> Event {
             value,
         },
         Action::PitchMotion { voice, motion } => Event::PitchMotion { id: voice, motion },
+        Action::GlideNote { from, note, voice } => Event::GlideNote {
+            from,
+            note: resolve_note(note, voice),
+        },
     }
+}
+
+/// The instrument a pattern's note plays on `voice`.
+fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
+    let mut patch = note.patch.resolve(voice, note.bus);
+    // Tag the voice with its pattern so a stop or the pattern's end
+    // releases it; resolve() leaves owner at 0.
+    patch.owner = note.owner;
+    patch.tempo_bpm = note.tempo_bpm;
+    if let Some(glide) = note.glide {
+        patch.glide_from_semitones = glide.from_semitones;
+        patch.glide_ms = glide.ms;
+    }
+    patch
 }
 
 /// Applies a voice event (anything but a pattern event) to the voice array.
@@ -1908,6 +1928,22 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
                     v.pitch.set(motion);
                 }
             }
+        }
+        Event::GlideNote { from, note } => {
+            if let Some(v) = voices.iter_mut().find(|v| v.active && v.id == from) {
+                if v.gate && !v.killed {
+                    // A note stops any bend and vibrato (ADR 0023); the
+                    // glide starts from the bent pitch.
+                    let bent = v.pitch.stop();
+                    v.glide_to(note.freq_hz, note.glide_ms);
+                    v.glide_from_semitones += bent;
+                    v.set_param(None, Some(note.volume));
+                    v.id = note.id;
+                    return;
+                }
+                v.note_off();
+            }
+            apply_voice_event(voices, seq, Event::NoteOn(note));
         }
         // Pattern events are the engine's, handled in `apply`.
         _ => {}
@@ -2440,6 +2476,124 @@ mod tests {
         // The test leaks the pattern: the registry is what frees it.
     }
 
+    /// A looping one-track pattern of `steps` at 60 bpm, one step a beat,
+    /// playing on its own engine: the engine and the pattern (leaked: the
+    /// registry is what frees patterns).
+    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
+        use std::collections::BTreeMap;
+        let mut tracks = BTreeMap::new();
+        tracks.insert("lead".to_string(), steps);
+        let mut patches = BTreeMap::new();
+        patches.insert("lead".to_string(), patch);
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            60.0,
+            1.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+        let e = fresh();
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+        e
+    }
+
+    /// `name` with the step command `text`.
+    fn psl_note(name: &str, text: &str) -> crate::pattern::Step {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        match parse_note_token(name).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: Some(StepCommand::parse(text, StepKind::Note).unwrap()),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    /// An instrument held until released (ADSR), or a pluck (AHD) that
+    /// ends 30 ms in.
+    fn psl_patch(held: bool) -> InstrumentOpts {
+        InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(0),
+                shape: Some(if held { 1 } else { 0 }),
+                attack_ms: Some(1.0),
+                decay_ms: Some(30.0),
+                sustain: Some(0.8),
+                release_ms: Some(10.0),
+                ..Default::default()
+            }
+            .into()
+        }
+    }
+
+    #[test]
+    fn a_psl_note_glides_a_sustained_tracks_voice_legato() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(true));
+        let _ = render_ms(&e, 1000);
+        // A retrigger would leave A4's voice playing its 10 ms release.
+        assert_eq!(e.active_owners().len(), 1, "A4's voice moves on");
+        let _ = render_ms(&e, 500); // half a second into the glide
+        let held = e.held_parts();
+        assert_eq!(held.len(), 1, "one voice: {held:?}");
+        assert_near(held[0].2[0], 622.25, "halfway from A4 to A5");
+    }
+
+    #[test]
+    fn a_psl_note_after_a_decayed_pluck_starts_a_gliding_voice() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        let e = playing_psl(vec![a4, psl_note("A5", "PSL06")], psl_patch(false));
+        let _ = render_ms(&e, 1000);
+        // A legato glide of the ended pluck would be silent.
+        assert!(peak(&render_ms(&e, 10)) > 0.05, "a new voice sounds");
+        let held = e.held_parts();
+        assert_eq!(held.len(), 1, "the new voice: {held:?}");
+        assert_eq!(held[0].1, 2);
+        assert_near(held[0].2[0], 440.0, "starting from A4");
+    }
+
+    #[test]
+    fn playing_psl_neither_allocates_nor_frees() {
+        let a4 = crate::pattern::parse_note_token("A4").unwrap();
+        // 480 bpm would be kinder to the test's length, but a step at 60
+        // bpm still renders in a few blocks: legato, then retriggered
+        // after the rest, then on the loop wrap.
+        let e = playing_psl(
+            vec![
+                a4,
+                psl_note("E5", "PSL03"),
+                crate::pattern::Step::REST,
+                psl_note("C5", "PSLFF"),
+                psl_note("A4", "PSL00"),
+            ],
+            psl_patch(true),
+        );
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let before = alloc_counter::heap_calls();
+        // Six steps: every kind of glide, and the loop wrapping.
+        for _ in 0..(6 * 48_000 / 4096 + 1) {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+    }
+
     #[test]
     fn playing_sound_step_commands_neither_allocates_nor_frees() {
         use crate::pattern::{Step, StepParams, parse_note_token};
@@ -2618,6 +2772,82 @@ mod tests {
         let before = alloc_counter::heap_calls();
         // About fifteen steps: every command, and the loop wrapping.
         for _ in 0..5 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
+    fn playing_tempo_changes_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        use std::collections::BTreeMap;
+
+        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
+        let note = |n, text| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        };
+        // TPO on every kind of step, two tracks setting one on the same
+        // step, and the loop wrapping back to a faster tempo.
+        let lead = vec![
+            note("C4", "TPOF0"),
+            Step::Tie {
+                slide: false,
+                volume: None,
+                cmd: cmd("TPOC8", StepKind::Tie),
+            },
+            Step::Rest {
+                cmd: cmd("TPOFF", StepKind::Rest),
+            },
+            note("E4", "TPO00"),
+        ];
+        let bass = vec![Step::REST, note("C3", "TPOB4"), Step::REST, Step::REST];
+        let tracks = BTreeMap::from([("bass".to_string(), bass), ("lead".to_string(), lead)]);
+        let patch = InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(2),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = BTreeMap::from([("bass".to_string(), patch), ("lead".to_string(), patch)]);
+        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            240.0,
+            16.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // A few passes of the loop.
+        for _ in 0..4 {
             unsafe { e.render(&mut buf, 4096) };
         }
         assert_eq!(
@@ -3827,6 +4057,120 @@ mod tests {
         });
         let mono = render_ms(&e, 200);
         assert_near(pitch_hz(&mono[frames(100)..]), 440.0, "untouched voice");
+    }
+
+    /// A `PSL` note at 880 Hz on voice `id`, gliding up from 440 Hz over
+    /// 100 ms, with a slow 50 ms attack so a retrigger shows.
+    fn glided_a5(id: u32) -> Instrument {
+        let mut note = sine(id, 880.0, 50.0);
+        note.glide_from_semitones = -12.0;
+        note.glide_ms = 100.0;
+        note
+    }
+
+    /// The first 10 ms of `mono`'s peak.
+    fn onset_peak(mono: &[f32]) -> f32 {
+        mono[..frames(10)]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_glided_note_moves_a_still_sounding_voice_legato() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 50.0)));
+        let _ = render_ms(&e, 100);
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 250);
+        assert!(
+            onset_peak(&mono) > 0.5,
+            "no new attack: {}",
+            onset_peak(&mono)
+        );
+        assert!(
+            pitch_hz(&mono[..frames(10)]) < 520.0,
+            "starts at the held pitch"
+        );
+        assert_near(pitch_hz(&mono[frames(110)..]), 880.0, "after the glide");
+        let held: Vec<u32> = e.held_parts().iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(held, vec![2], "one voice, the note's from now on");
+    }
+
+    #[test]
+    fn a_legato_glided_note_stops_the_bend_gliding_from_the_bent_pitch() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        e.post(bend(1, 24.0));
+        let _ = render_ms(&e, 500);
+        // Bent an octave up, to 880 Hz: a glide into A5 holds still.
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 300);
+        assert_near(pitch_hz(&mono[..frames(40)]), 880.0, "from the bent pitch");
+        assert_near(pitch_hz(&mono[frames(200)..]), 880.0, "no bend after it");
+    }
+
+    #[test]
+    fn a_glided_note_after_its_voice_has_ended_starts_a_new_voice_that_glides() {
+        let e = fresh();
+        // A pluck: 20 ms, then silent and done.
+        let pluck = one_part(
+            1,
+            440.0,
+            1.0,
+            Part {
+                mods: level(
+                    ModShape::Ahd,
+                    EnvSpec {
+                        attack_ms: 0.0,
+                        hold_ms: 0.0,
+                        decay_ms: 20.0,
+                        sustain: 0.0,
+                        release_ms: 5.0,
+                    },
+                ),
+                ..part(sine_model())
+            },
+        );
+        e.post(Event::NoteOn(pluck));
+        let _ = render_ms(&e, 200);
+        assert!(e.active_owners().is_empty(), "the pluck has ended");
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let mono = render_ms(&e, 250);
+        assert!(
+            onset_peak(&mono) < 0.3,
+            "a new attack: {}",
+            onset_peak(&mono)
+        );
+        assert!(
+            pitch_hz(&mono[frames(10)..frames(30)]) < 600.0,
+            "starts near the old pitch: {}",
+            pitch_hz(&mono[frames(10)..frames(30)])
+        );
+        assert_near(pitch_hz(&mono[frames(110)..]), 880.0, "after the glide");
+    }
+
+    #[test]
+    fn a_glided_note_after_a_released_voice_retriggers_and_lets_it_go() {
+        let e = fresh();
+        e.post(Event::NoteOn(sine(1, 440.0, 0.0)));
+        let _ = render_ms(&e, 50);
+        e.post(Event::NoteOff { id: 1 });
+        e.post(Event::GlideNote {
+            from: 1,
+            note: glided_a5(2),
+        });
+        let _ = render_ms(&e, 100);
+        let held: Vec<u32> = e.held_parts().iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(held, vec![2], "only the new voice is held");
     }
 
     #[test]

@@ -2182,12 +2182,27 @@ Each command:
   step plays as if it weren't there.*
 - **`HOP xx`** — jump. *Not played yet: it compiles and saves, and the step
   plays as if it weren't there.*
-- **`TPO xx`** — tempo. *Not played yet: it compiles and saves, and the step
-  plays as if it weren't there.*
+- **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
+  120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
+  every step after it, last as long as the new tempo says. It holds until
+  the next `TPO`, through loops, until `pattern.play` starts the pattern
+  again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
+  same. When tracks set a tempo on the same step, the rightmost wins.
+  Instruments the pattern starts from then on sync their LFOs to the new
+  tempo. For a tempo that isn't a whole bpm, or above 255, use the
+  pattern's `bpm`.
 - **`PIT xx`** — transpose. *Not played yet: it compiles and saves, and the
   step plays as if it weren't there.*
-- **`PSL xx`** — glide. *Not played yet: it compiles and saves, and the step
-  plays as if it weren't there.*
+- **`PSL xx`** — glides into the note over xx ticks, from the pitch the
+  track last played: across rests and ties, and on a loop wrap from the end
+  of the previous pass. A playback's first note has nothing to glide from and
+  plays plain, as does a note after the editor seeks. While the track's voice
+  still sounds (a held or sustaining note, or a tie), the same voice moves to
+  the new pitch with no new attack: the legato line of a 303. Once that
+  voice has ended (a pluck that has died away, or a rest or `OFF` before the
+  note), a new voice starts at the old pitch and glides, so short plucks
+  glide too. The glide can run past its step: `PSL0C` takes two steps. The
+  note's own `volume` still applies.
 - **`PBN xx`** — bend. The pitch moves steadily from the step on: `00`–`7F`
   up, `80`–`FF` down, by xx sixteenths of a semitone a tick (`PBN10` rises a
   semitone a tick, six a step; `PBNF0` falls as fast; `PBNFF` is the slowest

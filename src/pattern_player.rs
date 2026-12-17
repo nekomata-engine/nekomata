@@ -22,10 +22,6 @@ use crate::step_command::{CommandType, StepCommand};
 // actions over on the audio thread, where boxing one would allocate.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a note-on carries its whole instrument; actions are made on the audio thread, which can't box"
-)]
 pub enum Action {
     /// Start `voice` playing `note`.
     NoteOn { note: NoteOn, voice: u32 },
@@ -54,6 +50,12 @@ pub enum Action {
     /// Start or stop a bend or vibrato on `voice`: a `PBN` or `PVB` step
     /// command, or a note that continues the voice stopping them.
     PitchMotion { voice: u32, motion: PitchMotion },
+    /// Glide into `note`, which carries its glide, from the held voice
+    /// `from`: a `PSL` step command (ADR 0025). Legato while `from` still
+    /// sounds: that voice moves to the note, with no new attack, and is
+    /// `voice` from then on. Once it has ended, `note` starts on `voice`
+    /// and glides from the old pitch.
+    GlideNote { from: u32, note: NoteOn, voice: u32 },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -106,15 +108,22 @@ pub struct PatternPlayer {
     finished: bool,
 }
 
-/// Where a track's steps sound: the owner its voices carry, fresh voice
-/// ids, and the actions out.
+/// Where a track's steps sound: the owner its voices carry, the tempo
+/// their synced LFOs take, fresh voice ids, and the actions out.
 struct Out<'a, N, E> {
     owner: u64,
+    tempo_bpm: f32,
     next_voice: &'a mut N,
     emit: &'a mut E,
 }
 
 impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+    /// A step's length in ms at the current tempo, which a `TPO` may have
+    /// changed from the pattern's.
+    fn step_ms(&self, pattern: &Pattern) -> f32 {
+        60_000.0 / (self.tempo_bpm * pattern.steps_per_beat)
+    }
+
     /// Releases the track's voice, if it holds one.
     fn release(&mut self, state: &mut TrackPlayback) {
         if let Some(voice) = state.voice.take() {
@@ -188,6 +197,7 @@ impl PatternPlayer {
         };
         let mut out = Out {
             owner: self.id,
+            tempo_bpm: self.clock.bpm(),
             next_voice,
             emit,
         };
@@ -231,11 +241,31 @@ impl PatternPlayer {
                     idx: step,
                     step: pattern.track_step(track, step),
                 };
+            }
+        }
+        // A `TPO` sets the tempo before any track plays, so the step's
+        // notes all take it; the rightmost wins.
+        if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
+            .iter()
+            .rev()
+            .find_map(|state| step_tempo(state.now))
+        {
+            self.clock.set_bpm(bpm);
+            out.tempo_bpm = bpm;
+        }
+        for (track, state) in self.tracks.iter_mut().enumerate() {
+            if track < pattern.tracks.len() {
                 tick_track(pattern, track, state, 0, out);
             }
         }
         self.finished = !pattern.looping && step >= len;
     }
+}
+
+/// The tempo a step's `TPO` sets, in bpm: none for `TPO00`.
+fn step_tempo(now: TrackStep) -> Option<f32> {
+    let cmd = now.step?.cmd()?;
+    (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
 /// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: the one place
@@ -283,6 +313,11 @@ fn tick_track(
                 out.release(state);
             }
         }
+        CommandType::Psl => {
+            if tick == 0 {
+                glide_into_note(pattern, track, now, state, cmd.value, out);
+            }
+        }
         // The note it starts, the voice a tie holds, or the one a rest
         // released takes the value; the next note's fresh voice starts
         // from the instrument's again (ADR 0024).
@@ -312,11 +347,19 @@ fn tick_track(
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
                 if let Some(voice) = state.voice
-                    && let Some(motion) = pitch_motion(pattern, cmd)
+                    && let Some(motion) = pitch_motion(out.step_ms(pattern), cmd)
                 {
                     (out.emit)(Action::PitchMotion { voice, motion });
                     state.pitch_moved = Some(voice);
                 }
+            }
+        }
+        // The step plays at its start, at the tempo `start_step` has
+        // already set from it: the clock has to know before any track
+        // plays (ADR 0026).
+        CommandType::Tpo => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
             }
         }
         // Not played yet: the step plays as if the command weren't there.
@@ -324,9 +367,7 @@ fn tick_track(
         | CommandType::Ret
         | CommandType::Cha
         | CommandType::Hop
-        | CommandType::Tpo
-        | CommandType::Pit
-        | CommandType::Psl => {
+        | CommandType::Pit => {
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
@@ -347,13 +388,13 @@ fn sound_control(kind: CommandType) -> Option<SoundControl> {
     })
 }
 
-/// What a `PBN` or `PVB` asks of the voice at `pattern`'s tempo; `None`
+/// What a `PBN` or `PVB` asks of the voice at a step of `step_ms`; `None`
 /// for one that does nothing (no rate, speed or depth) and any other type.
 /// `PBNxx`: a signed bend of xx sixteenths of a semitone a tick, 00-7F up,
 /// 80-FF down. `PVBxy`: a cycle every 64/x ticks, y eighths of a semitone
 /// either side.
-fn pitch_motion(pattern: &Pattern, cmd: StepCommand) -> Option<PitchMotion> {
-    let ticks_per_second = TICKS_PER_STEP as f32 / pattern.step_duration_seconds();
+fn pitch_motion(step_ms: f32, cmd: StepCommand) -> Option<PitchMotion> {
+    let ticks_per_second = TICKS_PER_STEP as f32 * 1000.0 / step_ms;
     match cmd.kind {
         CommandType::Pbn if cmd.value != 0 => Some(PitchMotion::Bend {
             semitones_per_second: f32::from(cmd.value as i8) / 16.0 * ticks_per_second,
@@ -405,6 +446,48 @@ fn reset_sound(
     }
 }
 
+/// Plays a `PSL` note: it glides over `ticks` ticks from the pitch the
+/// track last played in this playback, across rests, ties and the loop
+/// wrap (ADR 0025). The mixer picks the kind: legato while the track's
+/// voice still sounds, else a new voice from the old pitch. With nothing
+/// to glide from, or `PSL00`, it is a plain note.
+fn glide_into_note(
+    pattern: &Pattern,
+    track: usize,
+    now: TrackStep,
+    state: &mut TrackPlayback,
+    ticks: u8,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    let (Some(Step::Pitch(freq, params)), Some(prev), true) =
+        (now.step, state.prev_pitch, ticks > 0)
+    else {
+        return play_step(pattern, track, now, state, out);
+    };
+    if state.legato_to == Some(freq) {
+        // A sliding tie already glided the held voice here.
+        return play_step(pattern, track, now, state, out);
+    }
+    let mut note = pattern.note_on(track, freq, params, out.owner);
+    note.glide = Some(PitchGlide {
+        from_semitones: 12.0 * (prev / freq).log2(),
+        ms: f32::from(ticks) * pattern.step_duration_seconds() * 1000.0
+            / crate::pattern::TICKS_PER_STEP as f32,
+    });
+    let voice = (out.next_voice)();
+    match state.voice.replace(voice) {
+        Some(from) => {
+            // If it has ended the mixer releases it: it's the track's
+            // released voice either way.
+            state.released = Some(from);
+            (out.emit)(Action::GlideNote { from, note, voice });
+        }
+        None => (out.emit)(Action::NoteOn { note, voice }),
+    }
+    state.legato_to = None;
+    state.prev_pitch = Some(freq);
+}
+
 /// Plays one track's step: what it sounds, releases, or glides, given what
 /// the track did before (ADR 0016).
 fn play_step(
@@ -429,6 +512,7 @@ fn play_step(
             } else {
                 out.release(state);
                 let mut note = pattern.note_on(track, freq, params, out.owner);
+                note.tempo_bpm = out.tempo_bpm;
                 if params.slide == Some(true)
                     && let Some(prev) = state.prev_pitch
                 {
@@ -454,10 +538,11 @@ fn play_step(
                 && state.legato_to.is_none()
                 && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, now.idx))
             {
+                let glide_ms = out.step_ms(pattern);
                 (out.emit)(Action::Glide {
                     voice,
                     freq_hz: to,
-                    glide_ms: pattern.step_duration_seconds() * 1000.0,
+                    glide_ms,
                 });
                 state.legato_to = Some(to);
             }
@@ -1149,6 +1234,126 @@ mod tests {
                 .collect()
         }
 
+        /// `PSL` (ADR 0025): a note glides from the track's last pitch.
+        /// A tick is 1/6 s here, so `PSL03` glides over 500 ms.
+        mod psl {
+            use super::*;
+
+            /// What was asked of the voices on sample `at`.
+            fn at(actions: &[(u64, Action)], at: u64) -> Vec<Action> {
+                actions
+                    .iter()
+                    .filter(|(n, _)| *n == at)
+                    .map(|(_, a)| *a)
+                    .collect()
+            }
+
+            fn assert_glide(glide: Option<PitchGlide>, from_semitones: f32, ms: f32) {
+                let g = glide.expect("expected a glide");
+                assert!(
+                    (g.from_semitones - from_semitones).abs() < 0.01 && (g.ms - ms).abs() < 0.01,
+                    "glide {g:?}, want from {from_semitones} st over {ms} ms"
+                );
+            }
+
+            /// The one glided note asked at `n`: the voice it glides from,
+            /// the note, and the voice it sounds on.
+            fn glide_note_at(actions: &[(u64, Action)], n: u64) -> (u32, NoteOn, u32) {
+                match at(actions, n)[..] {
+                    [Action::GlideNote { from, note, voice }] => (from, note, voice),
+                    ref other => panic!("expected one glided note at {n}: {other:?}"),
+                }
+            }
+
+            #[test]
+            fn a_held_voice_glides_into_the_note_over_its_ticks() {
+                let actions = timed(vec![note("C4"), note_with("E4", "PSL03")]);
+                let (from, note, voice) = glide_note_at(&actions, STEP);
+                assert_eq!((from, voice), (1, 2));
+                assert_eq!(note.patch.freq_hz, Some(hz("E4")));
+                // C4 -> E4 is 4 semitones up, so the glide starts 4 below E4.
+                assert_glide(note.glide, -4.0, 500.0);
+            }
+
+            #[test]
+            fn after_a_tie_the_held_voice_glides() {
+                let actions = timed(vec![note("C4"), Step::TIE, note_with("E4", "PSL06")]);
+                let (from, note, _) = glide_note_at(&actions, 2 * STEP);
+                assert_eq!(from, 1);
+                assert_glide(note.glide, -4.0, 1000.0);
+            }
+
+            #[test]
+            fn after_a_rest_a_new_voice_glides_from_the_note_before_it() {
+                let actions = timed(vec![note("G4"), Step::REST, note_with("E4", "PSL01")]);
+                match at(&actions, 2 * STEP)[..] {
+                    [Action::NoteOn { note, voice: 2 }] => {
+                        assert_eq!(note.patch.freq_hz, Some(hz("E4")));
+                        assert_glide(note.glide, 3.0, 1000.0 / 6.0);
+                    }
+                    ref other => panic!("expected a gliding note-on: {other:?}"),
+                }
+            }
+
+            #[test]
+            fn a_playbacks_first_note_plays_plain_and_glides_on_the_loop_wrap() {
+                let mut p = one_track(
+                    vec![note_with("C4", "PSL02"), note("E4")],
+                    sustaining(),
+                    true,
+                );
+                let actions = p.run_timed(2 * STEP + 1);
+                assert!(
+                    matches!(actions[0], (0, Action::NoteOn { note, .. }) if note.glide.is_none())
+                );
+                let (from, note, _) = glide_note_at(&actions, 2 * STEP);
+                assert_eq!(from, 2, "E4's voice");
+                assert_glide(note.glide, 4.0, 1000.0 / 3.0);
+
+                // A new playback has nothing to glide from.
+                p.player = PatternPlayer::new(8, &p.pattern, 0);
+                assert_eq!(note_ons(&p.run(1))[0].glide, None);
+            }
+
+            #[test]
+            fn after_a_seek_the_note_plays_plain() {
+                let mut p = one_track(
+                    vec![note("C4"), note("G4"), note_with("E4", "PSL02")],
+                    sustaining(),
+                    false,
+                );
+                let _ = p.run(STEP + 1);
+                p.player.seek(2);
+                let seeked = p.run(1);
+                assert_eq!(seeked[0], Action::NoteOff { voice: 2 });
+                assert_eq!(note_ons(&seeked)[0].glide, None);
+            }
+
+            #[test]
+            fn psl00_plays_a_plain_note() {
+                assert_eq!(
+                    timed(vec![note("C4"), note_with("E4", "PSL00")]),
+                    timed(vec![note("C4"), note("E4")])
+                );
+            }
+
+            #[test]
+            fn the_glided_note_takes_its_step_volume_and_holds_its_new_voice() {
+                let loud_e4 = Step::Pitch(
+                    hz("E4"),
+                    StepParams {
+                        volume: Some(0.9),
+                        cmd: cmd("PSL03", StepKind::Note),
+                        ..StepParams::default()
+                    },
+                );
+                let actions = timed(vec![note("C4"), loud_e4, Step::REST]);
+                let (_, note, voice) = glide_note_at(&actions, STEP);
+                assert_eq!(note.patch.volume, Some(0.45), "patch 0.5 × step 0.9");
+                assert_eq!(at(&actions, 2 * STEP), vec![Action::NoteOff { voice }]);
+            }
+        }
+
         #[test]
         fn del_on_a_note_delays_the_note_and_the_release_before_it() {
             let actions = timed(vec![note("C4"), note_with("E4", "DEL03")]);
@@ -1492,18 +1697,19 @@ mod tests {
             }
 
             #[test]
-            fn the_rate_follows_the_pattern_tempo() {
-                let mut playing = one_track(vec![note_with("C4", "PBN10")], sustaining(), false);
-                playing.pattern.bpm = 120.0;
-                let actions = playing.run(1);
+            fn the_rate_follows_a_tpo() {
+                // TPO78: 120 bpm, twice the pattern's.
                 assert_eq!(
-                    actions[1],
-                    motion(
-                        1,
-                        PitchMotion::Bend {
-                            semitones_per_second: 12.0
-                        }
-                    )
+                    motions(vec![note_with("C4", "TPO78"), tie_with("PBN10", None)]),
+                    [(
+                        STEP / 2,
+                        motion(
+                            1,
+                            PitchMotion::Bend {
+                                semitones_per_second: 12.0
+                            }
+                        )
+                    )]
                 );
             }
 
@@ -1626,6 +1832,213 @@ mod tests {
                     []
                 );
             }
+        }
+    }
+
+    /// `TPO`: the pattern's tempo from the start of its step (ADR 0026).
+    mod tempo_command {
+        use super::*;
+        use crate::step_command::StepCommand;
+
+        /// A step at 120 bpm, one step a beat: half a 60 bpm one.
+        const FAST: u64 = STEP / 2;
+
+        fn with(step: Step, text: &str) -> Step {
+            let kind = step.kind();
+            let cmd = Some(StepCommand::parse(text, kind).unwrap());
+            match step {
+                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
+                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        }
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        /// Tracks named `a`, `b`, … left to right, at 60 bpm, one step a beat.
+        fn tracks(tracks: Vec<Vec<Step>>, looping: bool) -> Playing {
+            let names = ["a", "b", "c"].map(String::from);
+            let steps: BTreeMap<_, _> = names.iter().cloned().zip(tracks).collect();
+            let patches = steps.keys().map(|n| (n.clone(), default_patch())).collect();
+            Playing::new(
+                crate::pattern::compile_multi_track_pattern_with_steps(
+                    &steps,
+                    60.0,
+                    1.0,
+                    &patches,
+                    looping,
+                    Bus::Music,
+                )
+                .unwrap(),
+            )
+        }
+
+        impl Playing {
+            /// Runs `samples` samples: the samples (from now) notes start
+            /// on, with their pitch and the tempo their synced LFOs take.
+            fn note_ons_timed(&mut self, samples: u64) -> Vec<(u64, f32, f32)> {
+                let mut out = Vec::new();
+                let voices = &mut self.voices;
+                for n in 0..samples {
+                    self.player.tick(
+                        &self.pattern,
+                        &mut || {
+                            *voices += 1;
+                            *voices
+                        },
+                        &mut |a| {
+                            if let Action::NoteOn { note, .. } = a {
+                                out.push((n, note.patch.freq_hz.unwrap(), note.tempo_bpm));
+                            }
+                        },
+                    );
+                }
+                out
+            }
+        }
+
+        fn starts(notes: &[(u64, f32, f32)]) -> Vec<u64> {
+            notes.iter().map(|(n, ..)| *n).collect()
+        }
+
+        #[test]
+        fn steps_after_a_tpo_start_at_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST, STEP + 2 * FAST]);
+        }
+
+        #[test]
+        fn a_tpo_on_a_tie_or_a_rest_sets_the_tempo_too() {
+            for step in [Step::TIE, Step::REST] {
+                let mut playing = tracks(
+                    vec![vec![
+                        note("C4"),
+                        with(step, "TPO78"),
+                        note("G4"),
+                        note("C5"),
+                    ]],
+                    false,
+                );
+                let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+                assert_eq!(starts(&notes), vec![0, STEP + FAST, STEP + 2 * FAST]);
+            }
+        }
+
+        #[test]
+        fn the_rightmost_tpo_on_a_step_wins() {
+            // 0x78 is 120 bpm, 0x1E 30 bpm: a step of two seconds.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("E4"), "TPO1E"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
+        }
+
+        #[test]
+        fn tpo00_does_nothing() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],
+                false,
+            );
+            let notes = playing.note_ons_timed(2 * STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, 2 * STEP]);
+        }
+
+        #[test]
+        fn the_tempo_holds_when_the_pattern_loops() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let notes = playing.note_ons_timed(STEP + 3 * FAST + 1);
+            assert_eq!(
+                starts(&notes),
+                vec![0, STEP, STEP + FAST, STEP + 2 * FAST, STEP + 3 * FAST]
+            );
+        }
+
+        #[test]
+        fn a_replay_starts_at_the_files_bpm() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let _ = playing.note_ons_timed(2 * STEP);
+            playing.player = PatternPlayer::new(7, &playing.pattern, 0);
+            let notes = playing.note_ons_timed(STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP]);
+        }
+
+        #[test]
+        fn notes_from_the_tpos_step_on_take_its_tempo_for_their_synced_lfos() {
+            // The left track's note starts before the right track's TPO is
+            // read, on the same sample: it still takes the new tempo.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), note("E4"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let tempos: Vec<f32> = playing
+                .note_ons_timed(STEP + FAST + 1)
+                .iter()
+                .map(|(_, _, bpm)| *bpm)
+                .collect();
+            assert_eq!(tempos, vec![60.0, 120.0, 120.0]);
+        }
+
+        #[test]
+        fn the_current_step_stays_right_across_a_tempo_change() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let _ = playing.run(STEP + FAST);
+            assert_eq!(playing.player.current_step(), 1, "step 2 not started yet");
+            let _ = playing.run(1);
+            assert_eq!(playing.player.current_step(), 2);
+            let _ = playing.run(FAST);
+            assert_eq!(playing.player.current_step(), 3);
+        }
+
+        #[test]
+        fn a_sliding_tie_after_a_tpo_glides_over_a_step_of_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    with(note("C4"), "TPO78"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: None,
+                    },
+                    note("E4"),
+                ]],
+                false,
+            );
+            let glides: Vec<_> = playing
+                .run(3 * FAST)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::Glide { glide_ms, .. } => Some(glide_ms),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(glides, vec![500.0], "a step at 120 bpm, not 60");
         }
     }
 }

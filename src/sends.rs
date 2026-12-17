@@ -250,12 +250,7 @@ mod tests {
     fn save(dir: &TempDir, text: &str, secs: u64) {
         let path = dir.path().join(FILE);
         fs::write(&path, text).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
-            .unwrap();
+        crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
     }
 
     const SLOW_ECHO: &str = "return { delay = { time = 900 } }";
@@ -325,10 +320,19 @@ mod tests {
         mixer.post(Event::NoteOff { id: 1 });
         mixer.render_for_test(2400);
 
-        save(&dir, SLOW_ECHO, 2);
+        // A save that changes the reverb it rings in.
+        save(&dir, "return { reverb = { decay = 0.9, tone = 0.2 } }", 2);
         assert!(file.reload_if_changed(&vfs, &mixer), "a save reloads");
         let tail = mixer.render_for_test(2400);
-        assert_eq!(mixer.sends_for_test(), slow_echo());
+        let longer_room = Sends {
+            reverb: ReverbSettings {
+                decay: 0.9,
+                tone: 0.2,
+                ..ReverbSettings::default()
+            },
+            ..Sends::default()
+        };
+        assert_eq!(mixer.sends_for_test(), longer_room);
         assert!(tail.iter().any(|s| *s != 0.0), "the tail rings on");
 
         // Removing the file brings the defaults back.

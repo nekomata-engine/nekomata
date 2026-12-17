@@ -271,19 +271,11 @@ impl InstrumentOpts {
             tempo_bpm: DEFAULT_TEMPO_BPM,
             parts,
             bus,
-            reverb: send_level(self.reverb.unwrap_or(0.0)),
-            delay_send: send_level(self.delay_send.unwrap_or(0.0)),
+            // A level that is no number plays dry rather than poison the
+            // send.
+            reverb: crate::plaits::unit(self.reverb.unwrap_or(0.0)),
+            delay_send: crate::plaits::unit(self.delay_send.unwrap_or(0.0)),
         }
-    }
-}
-
-/// A **send** level, `0.0..=1.0`: one that is no number plays dry rather
-/// than poison the send.
-fn send_level(level: f32) -> f32 {
-    if level.is_finite() {
-        level.clamp(0.0, 1.0)
-    } else {
-        0.0
     }
 }
 
@@ -1059,8 +1051,8 @@ impl Voice {
             volume_step: 0.0,
             volume_ramp_left: 0,
             bus: p.bus,
-            reverb: send_level(p.reverb),
-            delay_send: send_level(p.delay_send),
+            reverb: p.reverb,
+            delay_send: p.delay_send,
             gate: true,
             seq,
             parts: p.parts.map(|part| {
@@ -1471,27 +1463,8 @@ impl AudioEngine {
         let seq = unsafe { &mut *self.seq.get() };
         let slots = unsafe { &mut *self.patterns.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
-            // The sends are the render's, not the voices'.
-            match ev {
-                Event::ClearSends => {
-                    if let Some(r) = reverb.as_deref_mut() {
-                        r.clear();
-                    }
-                    if let Some(d) = delay.as_deref_mut() {
-                        d.clear();
-                    }
-                }
-                Event::SetSends(sends) => {
-                    if let Some(r) = reverb.as_deref_mut() {
-                        r.set_settings(sends.reverb);
-                    }
-                    if let Some(d) = delay.as_deref_mut() {
-                        d.set_settings(sends.delay);
-                    }
-                }
-                _ => {}
-            }
-            unsafe { self.apply(voices, seq, slots, ev) };
+            let sends = (reverb.as_deref_mut(), delay.as_deref_mut());
+            unsafe { self.apply(voices, seq, slots, sends, ev) };
             // Published after the event is applied: whatever it let go of
             // is no longer touched.
             let applied = self.applied.load(Ordering::Relaxed);
@@ -1593,7 +1566,10 @@ impl AudioEngine {
         }
     }
 
-    /// Applies one drained event. Audio-thread only.
+    /// Applies one drained event to the voices, the pattern `slots` or the
+    /// sends (`reverb`, `delay`; absent until
+    /// [`install_part_renderers`](Self::install_part_renderers)).
+    /// Audio-thread only.
     ///
     /// # Safety
     /// Must be called from the single consumer (audio) thread only.
@@ -1602,9 +1578,26 @@ impl AudioEngine {
         voices: &mut [Voice; MAX_VOICES],
         seq: &mut u64,
         slots: &mut [PatternSlot; MAX_PATTERNS],
+        (reverb, delay): (Option<&mut Reverb>, Option<&mut Delay>),
         ev: Event,
     ) {
         match ev {
+            Event::ClearSends => {
+                if let Some(r) = reverb {
+                    r.clear();
+                }
+                if let Some(d) = delay {
+                    d.clear();
+                }
+            }
+            Event::SetSends(sends) => {
+                if let Some(r) = reverb {
+                    r.set_settings(sends.reverb);
+                }
+                if let Some(d) = delay {
+                    d.set_settings(sends.delay);
+                }
+            }
             Event::PatternStart {
                 slot,
                 player,
@@ -1743,7 +1736,7 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
                 }
             }
         }
-        // Pattern events are the engine's, handled in `apply`.
+        // Pattern and send events are the engine's, handled in `apply`.
         _ => {}
     }
 }
@@ -3655,8 +3648,18 @@ mod tests {
         );
     }
 
-    fn rms(mono: &[f32]) -> f32 {
-        (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt()
+    /// The RMS level of `x`; `0` when it is empty.
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    /// What the sends add to `wet`'s stereo channel `channel` over `dry`'s:
+    /// the return, given the same notes played with and without a send.
+    fn returned(wet: &[f32], dry: &[f32], channel: usize) -> Vec<f32> {
+        wet.chunks(2)
+            .zip(dry.chunks(2))
+            .map(|(w, d)| w[channel] - d[channel])
+            .collect()
     }
 
     #[test]
@@ -5062,7 +5065,7 @@ mod tests {
     mod reverb_send {
         use super::*;
 
-        /// A held square at `reverb`, on `bus`.
+        /// A held square at `reverb`.
         fn wet(id: u32, reverb: f32) -> Instrument {
             Instrument {
                 reverb,
@@ -5085,14 +5088,9 @@ mod tests {
             (out, ended)
         }
 
-        fn rms_of(samples: impl Iterator<Item = f32>) -> f32 {
-            let (sum, n) = samples.fold((0.0f32, 0usize), |(s, n), x| (s + x * x, n + 1));
-            (sum / n.max(1) as f32).sqrt()
-        }
-
         /// The RMS of `buf`'s stereo frames from `from` on, both channels.
         fn rms_from(buf: &[f32], from: usize) -> f32 {
-            rms_of(buf[from * 2..].iter().copied())
+            rms(&buf[from * 2..])
         }
 
         #[test]
@@ -5131,22 +5129,9 @@ mod tests {
             };
             let (dry, _) = note_then(&fresh(), quiet(0.0), 300);
             let (wet_run, ended) = note_then(&fresh(), quiet(1.0), 300);
-            let returns = |channel: usize| -> Vec<f32> {
-                wet_run
-                    .chunks(2)
-                    .zip(dry.chunks(2))
-                    .map(|(w, d)| w[channel] - d[channel])
-                    .collect()
-            };
-            let (left, right) = (returns(0), returns(1));
-            assert!(
-                rms_of(left.iter().copied()) > 1e-4,
-                "the left return sounds"
-            );
-            assert!(
-                rms_of(right.iter().copied()) > 1e-4,
-                "the right return sounds"
-            );
+            let (left, right) = (returned(&wet_run, &dry, 0), returned(&wet_run, &dry, 1));
+            assert!(rms(&left) > 1e-4, "the left return sounds");
+            assert!(rms(&right) > 1e-4, "the right return sounds");
             let tail = ended + frames(50);
             let c = correlation(&left[tail..], &right[tail..]);
             assert!(
@@ -5290,18 +5275,6 @@ mod tests {
             e.post(Event::NoteOff { id });
             out.extend(e.render_for_test(total - frames(30)));
             out
-        }
-
-        /// What the sends add to `wet`'s channel `channel` over `dry`'s.
-        fn returned(wet: &[f32], dry: &[f32], channel: usize) -> Vec<f32> {
-            wet.chunks(2)
-                .zip(dry.chunks(2))
-                .map(|(w, d)| w[channel] - d[channel])
-                .collect()
-        }
-
-        fn rms(x: &[f32]) -> f32 {
-            (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
         }
 
         /// How bright `x` is: the RMS of its slope over its own RMS.
@@ -5542,10 +5515,6 @@ mod tests {
         use super::*;
         use crate::plaits::{DelaySettings, ReverbSettings};
         use crate::sends::Sends;
-
-        fn rms(x: &[f32]) -> f32 {
-            (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
-        }
 
         /// The sends at their defaults but for the reverb's and the
         /// delay's return levels.

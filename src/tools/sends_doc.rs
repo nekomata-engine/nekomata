@@ -532,6 +532,7 @@ mod tests {
         use super::*;
         use crate::vfs::FsBacked;
         use std::fs;
+        use std::time::{Duration, SystemTime};
         use tempfile::TempDir;
 
         fn project(sends: Option<&str>) -> TempDir {
@@ -600,11 +601,9 @@ mod tests {
             assert_eq!(editor.poll(), None);
             assert!(editor.doc().can_undo());
 
-            fs::write(
-                dir.path().join(sends::FILE),
-                "return { reverb = { decay = 0.95, bogus = 1 } }",
-            )
-            .unwrap();
+            let path = dir.path().join(sends::FILE);
+            fs::write(&path, "return { reverb = { decay = 0.95, bogus = 1 } }").unwrap();
+            crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(1));
             let warnings = editor.poll().expect("reopened");
             assert_eq!(warnings.len(), 1, "{warnings:?}");
             assert_eq!(editor.doc().sends().reverb.decay, 0.95);

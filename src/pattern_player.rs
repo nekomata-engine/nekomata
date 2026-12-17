@@ -13,9 +13,9 @@
 //! remember past its step goes in [`TrackPlayback`], a field (or a small
 //! struct of them) per command.
 
-use crate::audio_engine::SoundControl;
-use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
-use crate::step_command::CommandType;
+use crate::audio_engine::{PitchMotion, SoundControl};
+use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP};
+use crate::step_command::{CommandType, StepCommand};
 
 /// What a step asks of the voices.
 // A note-on carries its patch, modulator slots and all; the mixer hands
@@ -51,6 +51,9 @@ pub enum Action {
         control: SoundControl,
         value: Option<f32>,
     },
+    /// Start or stop a bend or vibrato on `voice`: a `PBN` or `PVB` step
+    /// command, or a note that continues the voice stopping them.
+    PitchMotion { voice: u32, motion: PitchMotion },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -73,6 +76,9 @@ struct TrackPlayback {
     /// The voice a sound command last moved: a note that continues it
     /// puts its sound back to the instrument's.
     sound_moved: Option<u32>,
+    /// The voice a `PBN` or `PVB` last moved: a note that continues it
+    /// stops the bend and vibrato.
+    pitch_moved: Option<u32>,
 }
 
 /// The step a track is in: its index in the track, and the step (`None`
@@ -300,6 +306,19 @@ fn tick_track(
                 }
             }
         }
+        // The note it starts, or the voice a tie holds, bends or swings
+        // until the next note (whose fresh voice starts still).
+        CommandType::Pbn | CommandType::Pvb => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+                if let Some(voice) = state.voice
+                    && let Some(motion) = pitch_motion(pattern, cmd)
+                {
+                    (out.emit)(Action::PitchMotion { voice, motion });
+                    state.pitch_moved = Some(voice);
+                }
+            }
+        }
         // Not played yet: the step plays as if the command weren't there.
         CommandType::Arp
         | CommandType::Ret
@@ -307,9 +326,7 @@ fn tick_track(
         | CommandType::Hop
         | CommandType::Tpo
         | CommandType::Pit
-        | CommandType::Psl
-        | CommandType::Pbn
-        | CommandType::Pvb => {
+        | CommandType::Psl => {
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
@@ -328,6 +345,43 @@ fn sound_control(kind: CommandType) -> Option<SoundControl> {
         CommandType::Aux => SoundControl::Aux,
         _ => return None,
     })
+}
+
+/// What a `PBN` or `PVB` asks of the voice at `pattern`'s tempo; `None`
+/// for one that does nothing (no rate, speed or depth) and any other type.
+/// `PBNxx`: a signed bend of xx sixteenths of a semitone a tick, 00-7F up,
+/// 80-FF down. `PVBxy`: a cycle every 64/x ticks, y eighths of a semitone
+/// either side.
+fn pitch_motion(pattern: &Pattern, cmd: StepCommand) -> Option<PitchMotion> {
+    let ticks_per_second = TICKS_PER_STEP as f32 / pattern.step_duration_seconds();
+    match cmd.kind {
+        CommandType::Pbn if cmd.value != 0 => Some(PitchMotion::Bend {
+            semitones_per_second: f32::from(cmd.value as i8) / 16.0 * ticks_per_second,
+        }),
+        CommandType::Pvb if cmd.value >> 4 != 0 && cmd.value & 0xF != 0 => {
+            Some(PitchMotion::Vibrato {
+                hz: f32::from(cmd.value >> 4) * ticks_per_second / 64.0,
+                semitones: f32::from(cmd.value & 0xF) / 8.0,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Stops the bend and vibrato on `voice` if a `PBN` or `PVB` started one:
+/// a note that continues a held voice starts on its own pitch all the
+/// same (ADR 0023).
+fn reset_pitch(
+    voice: u32,
+    state: &mut TrackPlayback,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    if state.pitch_moved.take() == Some(voice) {
+        (out.emit)(Action::PitchMotion {
+            voice,
+            motion: PitchMotion::Reset,
+        });
+    }
 }
 
 /// Puts every sound control of `voice` back to its instrument's value if
@@ -367,6 +421,7 @@ fn play_step(
             {
                 // A sliding tie already glided the held voice here.
                 reset_sound(voice, state, out);
+                reset_pitch(voice, state, out);
                 if let Some(step_volume) = params.volume {
                     let volume = pattern.tracks[track].voice_volume(step_volume);
                     (out.emit)(Action::SetVolume { voice, volume });
@@ -1355,6 +1410,221 @@ mod tests {
                     rest_with("AUX40"),
                 ]);
                 assert_eq!(actions, []);
+            }
+        }
+
+        /// Pitch commands that last until the next note: `PBN` and `PVB`.
+        mod pitch {
+            use super::*;
+            use crate::audio_engine::PitchMotion;
+
+            fn motion(voice: u32, motion: PitchMotion) -> Action {
+                Action::PitchMotion { voice, motion }
+            }
+
+            /// What `steps` ask of the voices besides note-ons and offs.
+            fn motions(steps: Vec<Step>) -> Vec<(u64, Action)> {
+                timed(steps)
+                    .into_iter()
+                    .filter(|(_, a)| matches!(a, Action::PitchMotion { .. }))
+                    .collect()
+            }
+
+            // At 60 bpm, a step a beat, a tick is a sixth of a second.
+
+            #[test]
+            fn pbn_bends_the_note_it_starts_up_a_sixteenth_of_a_semitone_a_tick() {
+                let actions = timed(vec![note_with("C4", "PBN10")]);
+                assert!(
+                    matches!(actions[0], (0, Action::NoteOn { voice: 1, .. })),
+                    "{actions:?}"
+                );
+                assert_eq!(
+                    actions[1],
+                    (
+                        0,
+                        motion(
+                            1,
+                            PitchMotion::Bend {
+                                semitones_per_second: 6.0
+                            }
+                        )
+                    ),
+                    "PBN10: a semitone a tick"
+                );
+            }
+
+            #[test]
+            fn pbn_80_to_ff_bends_down() {
+                for (text, rate) in [("PBNFF", -6.0 / 16.0), ("PBNF0", -6.0), ("PBN80", -48.0)] {
+                    assert_eq!(
+                        motions(vec![note_with("C4", text)]),
+                        [(
+                            0,
+                            motion(
+                                1,
+                                PitchMotion::Bend {
+                                    semitones_per_second: rate
+                                }
+                            )
+                        )],
+                        "{text}"
+                    );
+                }
+            }
+
+            #[test]
+            fn pvb_adds_vibrato_x_speed_y_depth() {
+                // Speed x: a cycle every 64/x ticks; depth y: y/8 semitone.
+                assert_eq!(
+                    motions(vec![note_with("C4", "PVB84")]),
+                    [(
+                        0,
+                        motion(
+                            1,
+                            PitchMotion::Vibrato {
+                                hz: 0.75,
+                                semitones: 0.5
+                            }
+                        )
+                    )]
+                );
+            }
+
+            #[test]
+            fn the_rate_follows_the_pattern_tempo() {
+                let mut playing = one_track(vec![note_with("C4", "PBN10")], sustaining(), false);
+                playing.pattern.bpm = 120.0;
+                let actions = playing.run(1);
+                assert_eq!(
+                    actions[1],
+                    motion(
+                        1,
+                        PitchMotion::Bend {
+                            semitones_per_second: 12.0
+                        }
+                    )
+                );
+            }
+
+            #[test]
+            fn on_a_tie_either_starts_on_the_held_voice_from_that_step() {
+                assert_eq!(
+                    motions(vec![
+                        note("C4"),
+                        tie_with("PBN08", None),
+                        tie_with("PVB11", None),
+                        Step::TIE
+                    ]),
+                    [
+                        (
+                            STEP,
+                            motion(
+                                1,
+                                PitchMotion::Bend {
+                                    semitones_per_second: 3.0
+                                }
+                            )
+                        ),
+                        (
+                            2 * STEP,
+                            motion(
+                                1,
+                                PitchMotion::Vibrato {
+                                    hz: 6.0 / 64.0,
+                                    semitones: 0.125
+                                }
+                            )
+                        ),
+                    ]
+                );
+            }
+
+            #[test]
+            fn the_next_note_starts_a_fresh_voice_with_no_bend_or_vibrato() {
+                let actions = timed(vec![
+                    note_with("C4", "PBN10"),
+                    tie_with("PVB44", None),
+                    note("E4"),
+                ]);
+                assert_eq!(
+                    actions[3..],
+                    [
+                        (2 * STEP, Action::NoteOff { voice: 1 }),
+                        (2 * STEP, actions[4].1),
+                        (3 * STEP, Action::NoteOff { voice: 2 }),
+                    ],
+                    "a fresh voice, no motion on it"
+                );
+                assert!(matches!(actions[4].1, Action::NoteOn { voice: 2, .. }));
+            }
+
+            #[test]
+            fn a_note_that_continues_a_held_voice_stops_its_bend_and_vibrato() {
+                // A sliding tie glides the voice into the note, which
+                // continues it rather than starting a fresh one.
+                let actions = motions(vec![
+                    note_with("C4", "PVB44"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: cmd("PBN04", StepKind::Tie),
+                    },
+                    note("E4"),
+                ]);
+                assert_eq!(actions[2], (2 * STEP, motion(1, PitchMotion::Reset)));
+                assert_eq!(actions.len(), 3, "{actions:?}");
+            }
+
+            #[test]
+            fn a_continued_voice_nothing_moved_gets_no_reset() {
+                let actions = motions(vec![
+                    note("C4"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: None,
+                    },
+                    note("E4"),
+                ]);
+                assert_eq!(actions, []);
+            }
+
+            #[test]
+            fn pbn00_and_pvb00_do_nothing() {
+                // ADR 0023: a value that does nothing does nothing, so on a
+                // tie they leave the bend and vibrato running.
+                assert_eq!(
+                    timed(vec![note_with("C4", "PBN00"), tie_with("PVB00", Some(0.5))]),
+                    timed(vec![
+                        note("C4"),
+                        Step::Tie {
+                            slide: false,
+                            volume: Some(0.5),
+                            cmd: None
+                        }
+                    ]),
+                );
+            }
+
+            #[test]
+            fn a_vibrato_with_no_speed_or_no_depth_does_nothing() {
+                assert_eq!(
+                    motions(vec![note_with("C4", "PVB08"), tie_with("PVB80", None)]),
+                    []
+                );
+            }
+
+            #[test]
+            fn a_tie_with_no_voice_moves_nothing() {
+                assert_eq!(
+                    timed(vec![
+                        Step::REST,
+                        tie_with("PBN10", None),
+                        tie_with("PVB44", None)
+                    ]),
+                    []
+                );
             }
         }
     }

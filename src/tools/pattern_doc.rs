@@ -3,6 +3,8 @@
 //! the reason the file opens read-only) and [`save`] turns it back into
 //! file text.
 
+use std::collections::HashMap;
+
 use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
 use crate::step_command::{StepCommand, StepKind};
@@ -706,8 +708,9 @@ pub(crate) enum Command {
         semitones: i32,
     },
     /// Makes `row` the last step of track `track` (`Ctrl+E`): shortening
-    /// deletes the steps past it, lengthening adds rests. At most
-    /// [`MAX_ROWS`] steps.
+    /// keeps the steps past it in the track's shadow, lengthening brings
+    /// them back from it (rests past what it holds). At most [`MAX_ROWS`]
+    /// steps.
     SetEnd { track: usize, row: usize },
     /// Writes `step` on every step inside `selection` (`Backspace` over a
     /// selection writes rests). Cells past a track's end stay empty.
@@ -743,10 +746,11 @@ pub(crate) enum Command {
     /// after it (`bass`, then `bass_2`). Nothing past [`MAX_TRACKS`], or for
     /// a name `require` can't link.
     AddTrack { patch: String },
-    /// Renames a track (its key in `tracks` and `opts.instruments`). A name
-    /// [`track_name_problem`] refuses changes nothing.
+    /// Renames a track (its key in `tracks` and `opts.instruments`); its
+    /// shadow goes with it. A name [`track_name_problem`] refuses changes
+    /// nothing.
     RenameTrack { track: usize, name: String },
-    /// Removes a track; the others keep their order.
+    /// Removes a track and its shadow; the others keep their order.
     RemoveTrack { track: usize },
     /// Links a track to another patch.
     SetPatch { track: usize, patch: String },
@@ -797,6 +801,9 @@ impl super::editor_file::Kind for PatternKind {
     }
     fn open(&self, pattern: Pattern) -> Document {
         Document::new(pattern)
+    }
+    fn reopen(&self, earlier: &Document, pattern: Pattern) -> Document {
+        Document::reread(earlier, pattern)
     }
     fn data<'a>(&self, doc: &'a Document) -> &'a Pattern {
         doc.pattern()
@@ -861,31 +868,64 @@ fn rewrite_patch_link(pattern: &mut Pattern, old: &str, new: &str) {
     }
 }
 
-/// A pattern being edited: the [`Pattern`] plus its undo history. Editor
-/// state that isn't saved (edit mode, edit step, default step volume,
-/// mute, solo) lives in the tab, not here.
+/// Each track's shadow, by track name: the steps [`Command::SetEnd`] cut
+/// off, by row, so rows past the track's end are what lengthening brings
+/// back. Rows before the end mean nothing.
+type Shadows = HashMap<String, Vec<Step>>;
+
+/// What undo puts back: the pattern and its tracks' shadows.
+#[derive(Debug, Clone, PartialEq)]
+struct Snapshot {
+    pattern: Pattern,
+    shadows: Shadows,
+}
+
+/// A pattern being edited: the [`Pattern`] plus its tracks' shadows and
+/// its undo history. The shadows are editor state, never saved: another
+/// pattern opening forgets them, the file read again after an outside
+/// change keeps them ([`Document::reread`]). Other editor state that
+/// isn't saved (edit mode, edit step, default step volume, mute, solo)
+/// lives in the tab, not here.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Document {
-    pattern: Pattern,
-    undo: Vec<Pattern>,
+    now: Snapshot,
+    undo: Vec<Snapshot>,
     /// What undo took back, latest last; a new edit clears it.
-    redo: Vec<Pattern>,
-    /// The pattern before the open gesture.
-    gesture: Option<Pattern>,
+    redo: Vec<Snapshot>,
+    /// The document before the open gesture.
+    gesture: Option<Snapshot>,
 }
 
 impl Document {
     pub(crate) fn new(pattern: Pattern) -> Self {
         Document {
-            pattern,
+            now: Snapshot {
+                pattern,
+                shadows: Shadows::new(),
+            },
             undo: Vec::new(),
             redo: Vec::new(),
             gesture: None,
         }
     }
 
+    /// `pattern`, the file read again after an outside change, replacing
+    /// `earlier`: no undo history, but the shadows of the tracks it still
+    /// has stay.
+    pub(crate) fn reread(earlier: &Document, pattern: Pattern) -> Self {
+        let mut doc = Document::new(pattern);
+        doc.now.shadows = earlier
+            .now
+            .shadows
+            .iter()
+            .filter(|(name, _)| doc.now.pattern.tracks.iter().any(|t| &t.name == *name))
+            .map(|(name, shadow)| (name.clone(), shadow.clone()))
+            .collect();
+        doc
+    }
+
     pub(crate) fn pattern(&self) -> &Pattern {
-        &self.pattern
+        &self.now.pattern
     }
 
     /// Whether a gesture is open (between `Begin` and `End`).
@@ -895,7 +935,7 @@ impl Document {
 
     fn end_gesture(&mut self) {
         if let Some(before) = self.gesture.take()
-            && before != self.pattern
+            && before != self.now
         {
             self.undo.push(before);
             // A new edit: what was undone can't be redone over it.
@@ -909,20 +949,20 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
     match command {
         Command::Begin => {
             doc.end_gesture();
-            doc.gesture = Some(doc.pattern.clone());
+            doc.gesture = Some(doc.now.clone());
         }
         Command::End => doc.end_gesture(),
         Command::Undo => {
             doc.end_gesture();
             if let Some(before) = doc.undo.pop() {
-                let undone = std::mem::replace(&mut doc.pattern, before);
+                let undone = std::mem::replace(&mut doc.now, before);
                 doc.redo.push(undone);
             }
         }
         Command::Redo => {
             doc.end_gesture();
             if let Some(after) = doc.redo.pop() {
-                let before = std::mem::replace(&mut doc.pattern, after);
+                let before = std::mem::replace(&mut doc.now, after);
                 doc.undo.push(before);
             }
         }
@@ -931,17 +971,17 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 return doc;
             }
             let Document {
-                pattern,
+                now,
                 undo,
                 redo,
                 gesture,
             } = &mut doc;
-            for p in std::iter::once(pattern)
+            for snapshot in std::iter::once(now)
                 .chain(undo.iter_mut())
                 .chain(redo.iter_mut())
                 .chain(gesture.iter_mut())
             {
-                rewrite_patch_link(p, &old, &new);
+                rewrite_patch_link(&mut snapshot.pattern, &old, &new);
             }
         }
         Command::Regrid(to) => {
@@ -950,9 +990,9 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
                 doc = apply(doc, Command::Begin);
             }
             if let Some(start) = &doc.gesture
-                && let Some((regridded, _)) = regrid(start, to)
+                && let Some((regridded, _)) = regrid(&start.pattern, to)
             {
-                doc.pattern = regridded;
+                doc.now.pattern = regridded;
             }
             if own_gesture {
                 doc.end_gesture();
@@ -963,7 +1003,7 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
             if own_gesture {
                 doc = apply(doc, Command::Begin);
             }
-            change(&mut doc.pattern, edit);
+            change(&mut doc.now, edit);
             if own_gesture {
                 doc.end_gesture();
             }
@@ -973,7 +1013,8 @@ pub(crate) fn apply(mut doc: Document, command: Command) -> Document {
 }
 
 /// Applies an edit inside the open gesture.
-fn change(pattern: &mut Pattern, edit: Command) {
+fn change(now: &mut Snapshot, edit: Command) {
+    let Snapshot { pattern, shadows } = now;
     match edit {
         Command::SetBpm(_) | Command::SetLoop(_) => {
             // Options sit in `opts`, so the tracks keep their form.
@@ -1009,13 +1050,20 @@ fn change(pattern: &mut Pattern, edit: Command) {
             {
                 return;
             }
-            pattern.tracks[track].name = name;
+            let old = std::mem::replace(&mut pattern.tracks[track].name, name.clone());
+            // The cut steps go with the track, and the name holds no others.
+            let shadow = shadows.remove(&old);
+            shadows.remove(&name);
+            if let Some(shadow) = shadow {
+                shadows.insert(name, shadow);
+            }
         }
         Command::RemoveTrack { track } => {
             if track >= pattern.tracks.len() {
                 return;
             }
-            pattern.tracks.remove(track);
+            let removed = pattern.tracks.remove(track);
+            shadows.remove(&removed.name);
         }
         Command::SetPatch { track, patch } => {
             let Some(t) = pattern.tracks.get_mut(track) else {
@@ -1054,7 +1102,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
             }
         }
         Command::SetEnd { track, row } => {
-            if !set_track_end(pattern, track, row) {
+            if !set_track_end(pattern, shadows, track, row) {
                 return;
             }
         }
@@ -1106,7 +1154,7 @@ fn transpose_step(pattern: &mut Pattern, track: usize, row: usize, semitones: i3
 }
 
 /// [`Command::SetEnd`]; whether anything changed.
-fn set_track_end(pattern: &mut Pattern, track: usize, row: usize) -> bool {
+fn set_track_end(pattern: &mut Pattern, shadows: &mut Shadows, track: usize, row: usize) -> bool {
     let Some(track) = pattern.tracks.get_mut(track) else {
         return false;
     };
@@ -1114,7 +1162,13 @@ fn set_track_end(pattern: &mut Pattern, track: usize, row: usize) -> bool {
     if len == track.steps.len() {
         return false;
     }
-    track.steps.resize(len, Step::REST);
+    let shadow = shadows.entry(track.name.clone()).or_default();
+    // The shadow becomes the track as it is now, then what lies past its end.
+    let tail = shadow.get(track.steps.len()..).unwrap_or_default();
+    *shadow = track.steps.iter().chain(tail).copied().collect();
+    track.steps = (0..len)
+        .map(|row| shadow.get(row).copied().unwrap_or(Step::REST))
+        .collect();
     true
 }
 
@@ -1660,17 +1714,17 @@ return {
             drums[..3],
             [
                 Step::Note {
-                    cmd: None,
                     midi: 48,
                     volume: Some(0.8),
-                    slide: None
+                    slide: None,
+                    cmd: None
                 },
                 Step::REST,
                 Step::Note {
-                    cmd: None,
                     midi: 48,
                     volume: None,
-                    slide: None
+                    slide: None,
+                    cmd: None
                 },
             ]
         );
@@ -2019,10 +2073,10 @@ return {{
     #[test]
     fn redo_puts_back_what_undo_took_one_gesture_at_a_time() {
         let c5 = Step::Note {
-            cmd: None,
             midi: 72,
             volume: Some(1.0),
             slide: None,
+            cmd: None,
         };
         let edits = [set(1, 1, Step::TIE), set(1, 2, c5)];
         let both = edit(TOKENS_FILE, &edits);
@@ -2069,10 +2123,10 @@ return {{
     #[test]
     fn one_undo_takes_back_one_gesture() {
         let c5 = Step::Note {
-            cmd: None,
             midi: 72,
             volume: Some(1.0),
             slide: None,
+            cmd: None,
         };
         // Two single-command gestures: one undo leaves the first.
         let once = edit(TOKENS_FILE, &[set(1, 1, Step::TIE)]);
@@ -2116,10 +2170,10 @@ return {{
                 0,
                 0,
                 Step::Note {
-                    cmd: None,
                     midi: 64,
                     volume: Some(0.5),
                     slide: None,
+                    cmd: None,
                 },
             ),
             set(0, 1, Step::TIE),
@@ -2253,6 +2307,22 @@ return {{
         // At the track's last step: nothing changes.
         assert_eq!(edit(STRINGS_FILE, &[set_end(1, 3)]), STRINGS_FILE);
         assert_eq!(edit(STRINGS_FILE, &[set_end(2, 3)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_cut_steps_with_their_track() {
+        let lead = "C4 - E4 & G#4 - - -";
+        let remove = Command::RemoveTrack { track: 0 };
+        let removed = [set_end(0, 0), remove, Command::Undo, Command::Redo];
+        let mut commands = removed.to_vec();
+        commands.extend([Command::Undo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the removal undone");
+        let renamed = [set_end(0, 0), rename_track(0, "melody")];
+        let mut commands = renamed.to_vec();
+        commands.extend([Command::Undo, Command::Redo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the rename redone");
+        commands.extend([Command::Undo, Command::Undo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the rename undone");
     }
 
     #[test]
@@ -2747,9 +2817,9 @@ return {{
         assert_eq!(
             pattern.tracks[0].steps[3],
             Step::Tie {
-                cmd: None,
                 volume: Some(0.4),
-                slide: Some(true)
+                slide: Some(true),
+                cmd: None
             }
         );
         assert_eq!(save(&pattern), text);
@@ -3149,18 +3219,18 @@ return {{
                 match t {
                     "-" => Step::REST,
                     "&" => Step::Tie {
-                        cmd: None,
                         volume: None,
                         slide,
+                        cmd: None,
                     },
                     n => Step::Note {
-                        cmd: None,
                         midi: crate::tools::pitch::hz_to_midi(
                             crate::tools::pitch::parse_note(n).expect("a note"),
                         )
                         .round() as i32,
                         volume: None,
                         slide,
+                        cmd: None,
                     },
                 }
             })
@@ -3239,19 +3309,19 @@ return {{
         assert_eq!(
             p.tracks[0].steps[0],
             Step::Note {
-                cmd: None,
                 midi: 48,
                 volume: Some(0.8),
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
         assert_eq!(
             p.tracks[0].steps[8],
             Step::Note {
-                cmd: None,
                 midi: 51,
                 volume: Some(0.25),
-                slide: None
+                slide: None,
+                cmd: None
             }
         );
     }
@@ -3334,26 +3404,26 @@ return {
         assert_eq!(
             lead[1],
             Step::Note {
-                cmd: None,
                 midi: 64,
                 volume: None,
-                slide: Some(true)
+                slide: Some(true),
+                cmd: None
             }
         );
         assert_eq!(
             lead[2],
             Step::Tie {
-                cmd: None,
                 volume: None,
-                slide: Some(true)
+                slide: Some(true),
+                cmd: None
             }
         );
         assert_eq!(
             lead[6],
             Step::Tie {
-                cmd: None,
                 volume: None,
-                slide: Some(false)
+                slide: Some(false),
+                cmd: None
             }
         );
         assert_eq!(save(&pattern), SLIDES_FILE);
@@ -3481,10 +3551,10 @@ return {
             after.tracks[0].steps[1..3],
             [
                 Step::Note {
-                    cmd: None,
                     midi: 64,
                     volume: None,
-                    slide: None
+                    slide: None,
+                    cmd: None
                 },
                 Step::TIE
             ]
@@ -3563,9 +3633,9 @@ return {
     fn regridding_keeps_a_ties_step_volume() {
         let mut from = track_steps("C4, &, &, D4");
         from[1] = Step::Tie {
-            cmd: None,
             volume: Some(0.3),
             slide: None,
+            cmd: None,
         };
         let (steps, _) = regrid_steps(&from, 2.0, 4.0);
         let mut want = track_steps("C4, &, &, &, &, &, D4, &");

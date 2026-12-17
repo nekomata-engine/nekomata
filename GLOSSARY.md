@@ -181,6 +181,18 @@ details, no specs.
   **platform**: a per-**game id** folder on native targets, browser local
   storage on the web.
 
+## Network
+
+- **Network access** — a game's declaration, in its project settings,
+  that it talks to the network. A game without it can't open a
+  **connection**, and its Android **APK** asks for no internet permission.
+- **Connection** — an outgoing WebSocket link from a game to a server,
+  carrying text and binary messages both ways. A game only ever connects
+  out; it never accepts connections. A **reset** closes every
+  connection; **live reload** and every kind of pause leave them open.
+  _Avoid_: socket, websocket (WebSocket names the protocol, not the
+  thing a game holds).
+
 ## Export
 
 - **Bundle** — a single archive (`.neko`) of everything a **project**
@@ -280,6 +292,10 @@ details, no specs.
   cursor moves down after a note, rest, tie or typed **step volume** is
   entered. Adjustable;
   `0` keeps the cursor in place.
+- **Shadow** — in the **pattern editor**, the **steps** `Ctrl+E` cut off
+  a **track**'s end, kept so lengthening the track brings them back. It
+  follows the track through a rename and comes back with it on undo.
+  Never saved; forgotten when another **pattern file** opens.
 - **Pattern file** — a **module** under the **project**'s `patterns/`
   folder holding one **pattern**'s data, named after the file. Owned by
   the **pattern editor**: plain data only, rewritten whole on save. A
@@ -368,8 +384,8 @@ details, no specs.
   reload), not when first triggered in a shipped game. The current step
   is pollable for syncing visuals to beats. Live reload re-compiles
   automatically; old patterns are torn down so notes don't orphan.
-  Extensible to per-track effects (delay/reverb) and MML notation without
-  breaking existing game code. May gain file-based steps later.
+  Its voices can feed the **sends** (reverb, delay). Extensible to MML
+  notation without breaking existing game code. May gain file-based steps later.
   _Avoid_: tune, song (nekomata has no arrangement of patterns).
 - **Pattern handle** — an opaque integer identifier returned by
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
@@ -523,3 +539,10 @@ details, no specs.
   _Avoid_: LPG, vactrol.
 - **Aux output** (ADR 0021) — a **model**'s second output, a
   variant of its main sound. A **part** crossfades between the two (`aux`).
+- **Send** — one of the synth's two shared processors, **reverb** or
+  **delay**, that every synth voice feeds by its own level. There is one of
+  each for the whole synth, and both return in stereo over the mono dry
+  mix. Only synth voices reach them: sampled sound effects and streamed
+  music don't.
+  _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
+  effect.

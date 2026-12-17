@@ -1,0 +1,67 @@
+# 19. WebSocket connections are polled and limited to what browsers allow
+
+Date: 2026-12-14
+
+## Status
+
+Accepted.
+
+## Context
+
+Games want to talk to servers: multiplayer relays, leaderboards, lobbies.
+The engine had no networking. Only the desktop-only `export` and `update`
+commands use HTTP (`ureq`). WebSocket is the one protocol every
+**platform** can use, the web build included, so a game gets a single
+primitive: an outgoing **connection** carrying text and binary messages.
+Rooms, reconnecting and framing are left to Lua.
+
+There were three choices that games would come to depend on:
+
+- **How events reach the game.** Callbacks (`on_message`) that the engine
+  calls before `_update`, or a queue that the game drains itself.
+- **What the API allows.** Native sockets can set custom headers and see
+  pings. The browser WebSocket API takes only a URL and subprotocols, and
+  hides pings.
+- **How native I/O runs.** Non-blocking sockets polled on the main thread
+  each frame, or a background thread for each connection.
+
+## Decision
+
+- **Polling.** `net.connect(url, { protocols = {...} })` returns a
+  connection. The game drains `conn:events()` (`open`, `message`, `close`,
+  `error`) whenever it likes. Callbacks were rejected because **live
+  reload** would leave a stored closure pointing at the old code, and
+  because they would run game code at a time the game didn't choose. A
+  queue also fits the web build: its main loop never blocks or suspends
+  (no ASYNCIFY).
+- **Only what browsers allow, on every platform.** A connection takes a
+  URL and optional subprotocols and nothing else: no custom headers.
+  Pings are answered invisibly. There's no keepalive or idle timeout. A
+  connect timeout of 30 s is enforced by the engine everywhere. A game
+  that works on desktop works the same in a browser.
+- **One I/O thread for each native connection** (desktop and Android). It
+  handles connecting, TLS (`rustls` with bundled `webpki-roots`), reading
+  and writing, and talks to the session over channels, as in ADR 0010.
+  Web feeds the same queue from the browser's event loop.
+
+Limits and lifetime:
+
+- At most 8 open connections.
+- Inbound and outbound queues are capped, at roughly 1024 events or
+  16 MiB. Going over the cap closes the connection with an error.
+- A **reset** closes every connection. Garbage collection closes a
+  dropped one. Live reload and every pause leave them open.
+- Games declare **network access** in `_config`. Without it, `net.connect`
+  is a Lua error, and the Android APK asks for no `INTERNET` permission.
+
+## Consequences
+
+- Games can't send auth headers. Tokens go in the URL or the first
+  message.
+- Every desktop and Android runtime ships `rustls`, `ring` and the root
+  certificates, so it gets bigger, even for games that never connect.
+- A game that stops draining its queue, or is backgrounded for a long
+  time, sees its connection closed with an overflow error instead of
+  growing memory without bound.
+- Adding callbacks or headers later is additive. Removing them would not
+  be, which is why the narrow surface comes first.

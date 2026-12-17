@@ -3338,8 +3338,15 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   moves down by the edit step. A typed volume sets only the cursor's step, never the
   selection, and a rest takes none. On the volume part no key plays the piano.
 - **Enter** inserts a step at the cursor and **Delete** deletes it.
-- **Ctrl+Left** / **Ctrl+Right** transpose the selection (or the cursor note)
-  by a semitone, **Ctrl+Up** / **Ctrl+Down** by an octave.
+- **Ctrl+arrows** change what the cursor part holds, in the selection (or at
+  the cursor), as one undo:
+
+  | Part | Ctrl+Left / Ctrl+Right | Ctrl+Up / Ctrl+Down |
+  |---|---|---|
+  | Note | a semitone down / up | an octave up / down |
+  | Volume | step volume −1 / +1 | step volume +10 / −10 |
+
+  A step volume stays within 0–100; rests take none.
 - **Ctrl+E** sets the end of the cursor's track (or each selected track) at the
   cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
   come back when the track grows again, until another pattern opens.

@@ -6698,6 +6698,133 @@ mod tests {
             );
             assert!(read("{ reverb = 'hall' }").is_err(), "a level is a number");
         }
+
+        /// A held square feeding both sends.
+        fn sent(id: u32) -> Instrument {
+            Instrument {
+                delay_send: 0.5,
+                ..wet(id, 0.8)
+            }
+        }
+
+        /// The send levels of the live voice `id`.
+        fn send_levels(e: &AudioEngine, id: u32) -> Option<(f32, f32)> {
+            let voices = unsafe { &*e.voices.get() };
+            voices
+                .iter()
+                .find(|v| v.active && v.id == id)
+                .map(|v| (v.reverb, v.delay_send))
+        }
+
+        #[test]
+        fn step_commands_leave_a_voice_feeding_its_sends() {
+            let e = fresh();
+            e.post(Event::NoteOn(sent(1)));
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Timbre,
+                value: Some(0.2),
+            });
+            e.post(Event::PitchMotion {
+                id: 1,
+                motion: PitchMotion::Vibrato {
+                    hz: 5.0,
+                    semitones: 0.5,
+                },
+            });
+            let _ = e.render_for_test(frames(30));
+            assert_eq!(send_levels(&e, 1), Some((0.8, 0.5)), "sound and pitch");
+            e.post(Event::SetSound {
+                id: 1,
+                control: SoundControl::Timbre,
+                value: None,
+            });
+            // A legato PSL note relabels the voice: it keeps its sends.
+            e.post(Event::GlideNote {
+                from: 1,
+                note: Instrument {
+                    glide_ms: 20.0,
+                    ..sent(2)
+                },
+            });
+            let _ = e.render_for_test(frames(30));
+            assert_eq!(send_levels(&e, 1), None, "relabelled");
+            assert_eq!(send_levels(&e, 2), Some((0.8, 0.5)), "after a legato note");
+        }
+
+        #[test]
+        fn a_killed_voice_falls_silent_but_leaves_its_reverb_ringing() {
+            let e = fresh();
+            e.post(Event::NoteOn(wet(1, 0.8)));
+            let _ = e.render_for_test(frames(50));
+            e.post(Event::Kill { id: 1 });
+            let _ = e.render_for_test(frames(10));
+            assert!(e.held_parts().is_empty(), "the voice is gone");
+            assert!(reverb_ringing(&e), "the room still rings");
+            let tail = e.render_for_test(frames(100));
+            assert!(rms_from(&tail, 0) > 1e-3, "a tail after the kill");
+        }
+
+        #[test]
+        fn step_command_events_with_the_sends_ringing_neither_allocate_nor_free() {
+            let e = fresh();
+            let mut buf = vec![0.0f32; 4096 * 2];
+            let before = alloc_counter::heap_calls();
+            e.post(Event::NoteOn(sent(1)));
+            e.post(Event::NoteOn(sent(2)));
+            for control in SoundControl::ALL {
+                e.post(Event::SetSound {
+                    id: 1,
+                    control,
+                    value: Some(0.7),
+                });
+            }
+            e.post(Event::PitchMotion {
+                id: 2,
+                motion: PitchMotion::Bend {
+                    semitones_per_second: 6.0,
+                },
+            });
+            unsafe { e.render(&mut buf, 4096) };
+            // Legato (1 still sounds), then a retrigger off a killed voice.
+            e.post(Event::GlideNote {
+                from: 1,
+                note: Instrument {
+                    glide_ms: 30.0,
+                    ..sent(3)
+                },
+            });
+            e.post(Event::Kill { id: 2 });
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::GlideNote {
+                from: 2,
+                note: Instrument {
+                    glide_ms: 30.0,
+                    ..sent(4)
+                },
+            });
+            e.post(Event::PitchMotion {
+                id: 3,
+                motion: PitchMotion::Reset,
+            });
+            for control in SoundControl::ALL {
+                e.post(Event::SetSound {
+                    id: 3,
+                    control,
+                    value: None,
+                });
+            }
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            for _ in 0..4 {
+                unsafe { e.render(&mut buf, 4096) };
+            }
+            assert_eq!(
+                alloc_counter::heap_calls(),
+                before,
+                "the mixer touched the heap"
+            );
+        }
     }
 
     /// The delay send (ADR 0027): voices feed it post-fader by their

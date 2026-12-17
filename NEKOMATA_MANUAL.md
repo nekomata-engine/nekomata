@@ -2286,7 +2286,8 @@ Each command:
 - **`KIL xx`** — stops the track's voice dead xx ticks into the step: no
   release, just a fade of about 5 ms so it doesn't click. On a note or tie it
   stops the note (`KIL00` on a note stops it as it starts); on a rest, which
-  releases the note before, it cuts that note's release tail short.
+  releases the note before, it cuts that note's release tail short. What the
+  voice already fed the [reverb](#reverb) and [delay](#delay) rings on.
 - **`OFF xx`** — releases the track's voice xx ticks into the step, as a rest
   would: the instrument plays its release. Use it to play a sustained
   instrument shorter than a step without a click.

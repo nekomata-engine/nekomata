@@ -56,8 +56,8 @@ pub struct CommandInfo {
     pub on_rest: bool,
     /// One line for the pattern editor's Step panel: what the value does.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the editor's Step panel shows it from #290")
+        not(any(desktop, test)),
+        expect(dead_code, reason = "only the desktop pattern editor shows it")
     )]
     pub help: &'static str,
 }
@@ -127,15 +127,53 @@ impl CommandType {
 
     /// The type's help line for the Step panel.
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the editor's Step panel shows it from #290")
+        not(any(desktop, test)),
+        expect(dead_code, reason = "only the desktop pattern editor shows it")
     )]
     pub fn help(self) -> &'static str {
         self.info().help
     }
 }
 
+/// The editor's command column picks types with these; the engine never
+/// needs them.
+#[cfg(desktop)]
+impl CommandType {
+    /// The types a step of `kind` allows whose names start with `prefix`,
+    /// in [`COMMANDS`]' order.
+    pub fn matching(prefix: &str, kind: StepKind) -> impl Iterator<Item = CommandType> {
+        COMMANDS
+            .iter()
+            .filter(move |c| c.name.starts_with(prefix) && c.kind.allowed_on(kind))
+            .map(|c| c.kind)
+    }
+
+    /// The type `by` places from `from` through those a step of `kind`
+    /// allows, in [`COMMANDS`]' order, wrapping round. From no type, 1 is
+    /// the first and -1 the last. `None` only for `by` 0 from no type.
+    pub fn cycle(from: Option<CommandType>, kind: StepKind, by: i32) -> Option<CommandType> {
+        let allowed: Vec<CommandType> = Self::matching("", kind).collect();
+        let n = allowed.len() as i32;
+        let at = match from.and_then(|f| allowed.iter().position(|&a| a == f)) {
+            Some(i) => i as i32 + by,
+            None if by > 0 => by - 1,
+            None if by < 0 => by,
+            None => return None,
+        };
+        Some(allowed[at.rem_euclid(n) as usize])
+    }
+}
+
 impl StepCommand {
+    /// The command with its value moved by `by`, kept in `0x00..=0xFF`.
+    #[cfg(desktop)]
+    pub fn nudged(self, by: i32) -> Self {
+        Self {
+            value: (i32::from(self.value) + by).clamp(0, 0xFF) as u8,
+            ..self
+        }
+    }
+
     /// Reads `text` as a command for a step of `kind`: three upper-case
     /// letters naming a type that `kind` allows, then two upper-case hex
     /// digits. A value that does nothing is fine (ADR 0023). The error
@@ -206,6 +244,30 @@ mod tests {
             let cmd = StepCommand::parse(text, StepKind::Note).unwrap();
             assert_eq!(cmd.to_string(), text);
         }
+    }
+
+    #[test]
+    fn cycling_wraps_through_the_types_a_kind_allows() {
+        use CommandType::*;
+        let rest = |from, by| CommandType::cycle(from, StepKind::Rest, by);
+        assert_eq!(rest(None, 1), Some(Del));
+        assert_eq!(rest(None, -1), Some(Aux));
+        assert_eq!(rest(Some(Kil), 1), Some(Hop), "OFF isn't on a rest");
+        assert_eq!(rest(Some(Aux), 1), Some(Del));
+        assert_eq!(rest(Some(Del), -2), Some(Res));
+        assert_eq!(rest(None, 0), None);
+        assert_eq!(CommandType::cycle(None, StepKind::Note, 1), Some(Arp));
+    }
+
+    #[test]
+    fn a_nudged_value_stays_a_byte() {
+        let kil = |value| StepCommand {
+            kind: CommandType::Kil,
+            value,
+        };
+        assert_eq!(kil(0x10).nudged(-16), kil(0));
+        assert_eq!(kil(0x02).nudged(-16), kil(0));
+        assert_eq!(kil(0xF8).nudged(16), kil(0xFF));
     }
 
     #[test]

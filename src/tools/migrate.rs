@@ -217,10 +217,10 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     if pattern.looping {
         let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
         for track in &mut pattern.tracks {
-            match one_pass(&track.steps, passes.unwrap_or(0)) {
-                Ok(Some(steps)) => track.steps = steps,
-                Ok(None) => {}
-                Err(()) => {
+            match passes_until_back(&track.steps, passes.unwrap_or(0)) {
+                Passes::WrittenOut(steps) => track.steps = steps,
+                Passes::OwnSteps => {}
+                Passes::NeverBack => {
                     return Err(format!(
                         "track `{}` HOPs from its last step into steps no phrase can loop; \
                          write its song by hand",
@@ -283,21 +283,28 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The steps a looping pattern's track plays, written out as a phrase:
-/// `None` when its own steps already are (it has no `HOP` and fits the
-/// pattern's `pass` a whole number of times), or `Err` when no phrase
-/// plays them. A looping pattern starts every track over each `pass`
-/// steps (its longest track's length), which a phrase, wrapping on its
-/// own length, doesn't; and a `HOP` holds there only until the pattern
-/// starts over, but in a phrase for good. So the phrase plays out each
-/// pass in turn until the track is back where it started, its `HOP`
-/// steps losing their command. A `HOP` on a pass's last step can lead
-/// into a cycle that never comes back to the first pass: that is the
-/// `Err`.
-fn one_pass(
-    steps: &[super::pattern_doc::Step],
-    pass: usize,
-) -> Result<Option<Vec<super::pattern_doc::Step>>, ()> {
+/// How a looping pattern's track is written out as a phrase: see
+/// [`passes_until_back`].
+#[derive(Debug)]
+enum Passes {
+    /// Its own steps already are the phrase.
+    OwnSteps,
+    /// Every pass it plays, in turn, until it is back where it started.
+    WrittenOut(Vec<super::pattern_doc::Step>),
+    /// A `HOP` leads into a cycle that never comes back to the first
+    /// pass: no phrase plays it.
+    NeverBack,
+}
+
+/// The steps a looping pattern's track plays, written out as a phrase. A
+/// looping pattern starts every track over each `pass` steps (its longest
+/// track's length), which a phrase, wrapping on its own length, doesn't;
+/// and a `HOP` holds there only until the pattern starts over, but in a
+/// phrase for good. So the phrase plays out each pass in turn until the
+/// track is back where it started, its `HOP` steps losing their command.
+/// A track with no `HOP` that fits `pass` a whole number of times keeps
+/// its own steps.
+fn passes_until_back(steps: &[super::pattern_doc::Step], pass: usize) -> Passes {
     use crate::step_command::CommandType;
     let len = steps.len();
     let hop_to = |row: usize| {
@@ -309,7 +316,7 @@ fn one_pass(
     };
     let hops = (0..len).any(|row| hop_to(row).is_some());
     if len == 0 || (!hops && pass.is_multiple_of(len)) {
-        return Ok(None);
+        return Passes::OwnSteps;
     }
     // As `pattern_player`'s `Hop::step_at` plays them: a pass starts on
     // the track's first step unless a `HOP` on the last step of the pass
@@ -333,11 +340,11 @@ fn one_pass(
             break;
         }
         if starts.contains(&to) {
-            return Err(());
+            return Passes::NeverBack;
         }
         starts.push(to);
     }
-    Ok(Some(
+    Passes::WrittenOut(
         rows.into_iter()
             .map(|row| match hop_to(row) {
                 Some(_) => steps[row]
@@ -346,7 +353,7 @@ fn one_pass(
                 None => steps[row],
             })
             .collect(),
-    ))
+    )
 }
 
 /// `data` as a Lua value in `lua`.

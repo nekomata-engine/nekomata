@@ -3332,10 +3332,12 @@ Files:
 
 Moving and playing:
 
-- **Arrows** or a click move the cursor. Each track has two cursor parts, the
-  note and the volume (`C-4 │ 80`): **Left** / **Right** step through them, from
-  a track's volume on to the next track's note, and a click picks the part
-  under the pointer. **Shift+arrows**, Shift-click or a drag select a block of
+- **Arrows** or a click move the cursor. Each track has four cursor parts, the
+  note, the volume, and the command column's type and value
+  (`C-4 │ 80 / KIL03`): **Left** / **Right** step through them, from a
+  track's command value on to the next track's note, and a click picks the
+  part under the pointer (a step without a command is all volume on the
+  right; the arrows reach its empty command column). **Shift+arrows**, Shift-click or a drag select a block of
   steps; **Shift+Left** / **Shift+Right** move a whole track at a time,
   keeping the part. **Ctrl+A** selects the cursor's track, then every
   track.
@@ -3364,7 +3366,27 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   the first, so it can't write a rest) and **Escape** cancels. The cursor then
   moves down by the edit step. A typed volume sets only the cursor's step, never the
   selection, and a rest takes none. On the volume part no key plays the piano.
-- **Enter** inserts a step at the cursor and **Delete** deletes it.
+- On the command type part, letters pick the step's **step command** (see
+  "Step commands") from the types the step allows: each letter narrows the
+  list, and the type left is written at once (`K` is `KIL`, `P` `S` is `PSL`).
+  While several are left the cell shows the letters (`P__`) and the Step panel
+  the types left; **Enter** writes the first, **Backspace** takes a letter
+  back and **Escape** cancels. A letter no allowed type starts with is
+  refused, so a step never takes a command `pattern.compile` would reject
+  (`PSL` on a rest). A new command's value is `00`; a new type keeps the
+  value.
+- On the command value part, two hex digits (`0`–`9`, `A`–`F`) type the value
+  of the cursor step's command, as volumes are typed (`A_`, then **Enter**,
+  **Backspace**, **Escape**); the cursor then moves down by the edit step. A
+  step needs a command type first. On the command parts no key plays the
+  piano.
+- A note, rest or tie typed over a step keeps its command when the new kind
+  of step allows it (as the M8 keeps its FX column); otherwise the command is
+  dropped and a toast says so. **Backspace** over a selection writes plain
+  rests.
+- **Enter** inserts a step at the cursor and **Delete** deletes it. On the
+  command parts **Delete** clears the command of the cursor's step (or of each
+  selected step) instead, and the step stays.
 - **Ctrl+arrows** change what the cursor part holds, in the selection (or at
   the cursor), as one undo:
 
@@ -3372,8 +3394,14 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
   |---|---|---|
   | Note | a semitone down / up | an octave up / down |
   | Volume | step volume −1 / +1 | step volume +10 / −10 |
+  | Command type | — | the next / previous type the step allows |
+  | Command value | value −1 / +1 | value +16 / −16 (`10` in hex) |
 
-  A step volume stays within 0–100; rests take none.
+  A step volume stays within 0–100; rests take none. A command value stays
+  within `00`–`FF`. On the command type part a step without a command gets
+  the first (**Ctrl+Up**) or last (**Ctrl+Down**) type it allows, value `00`,
+  and the types wrap round; over a selection only the steps with a command
+  change.
 - **Ctrl+E** sets the end of the cursor's track (or each selected track) at the
   cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
   come back when the track grows again, until another pattern opens.
@@ -3390,9 +3418,10 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 In either mode:
 
 - A step's **step command** (see "Step commands") shows under its volume, both
-  at half size (`KIL03`). The editor keeps the commands a file has, and copies,
-  pastes and moves them with their steps, but can't change them yet: typing a
-  note, rest or tie over a step replaces its command too.
+  at half size (`KIL03`), and the Step panel shows the cursor step's command
+  with a line on what its value does. Copy, paste and a steps-per-beat change
+  carry commands with their steps. Every command edit undoes as one step, and a
+  playing pattern plays it from its next step.
 - The Step panel's knob sets the step volume of the cursor's note or tie (a tie
   with a step volume changes the held note's volume). A note at 100 plays at
   its instrument's volume and is saved without a `volume`; the grid shows it as

@@ -89,6 +89,28 @@ impl Step {
         }
     }
 
+    /// Which kind of step it is, for the step commands it allows.
+    pub(crate) fn kind(&self) -> StepKind {
+        match self {
+            Step::Note { .. } => StepKind::Note,
+            Step::Tie { .. } => StepKind::Tie,
+            Step::Rest { .. } => StepKind::Rest,
+        }
+    }
+
+    /// The step with step command `new` (`None`: without one), or `None`
+    /// when its kind doesn't allow that command.
+    pub(crate) fn with_cmd(self, new: Option<StepCommand>) -> Option<Step> {
+        if new.is_some_and(|c| !c.kind.allowed_on(self.kind())) {
+            return None;
+        }
+        let mut step = self;
+        match &mut step {
+            Step::Note { cmd, .. } | Step::Rest { cmd } | Step::Tie { cmd, .. } => *cmd = new,
+        }
+        Some(step)
+    }
+
     /// Whether the step slides. Rests never do.
     pub(crate) fn slides(&self) -> bool {
         matches!(
@@ -732,6 +754,15 @@ pub(crate) enum Command {
         row: usize,
         slide: bool,
     },
+    /// Sets the step command of the step at `row` of track `track`
+    /// (`None` clears it). A command the step's kind doesn't allow (`PSL`
+    /// on a rest) changes nothing, so the editor never writes what
+    /// `pattern.compile` refuses.
+    SetCmd {
+        track: usize,
+        row: usize,
+        cmd: Option<StepCommand>,
+    },
     /// Sets `opts.bpm`. A value that isn't positive changes nothing.
     SetBpm(f32),
     /// Changes `opts.steps_per_beat` and moves every track onto the new
@@ -1117,6 +1148,11 @@ fn change(now: &mut Snapshot, edit: Command) {
                 return;
             }
         }
+        Command::SetCmd { track, row, cmd } => {
+            if !set_step_command(pattern, track, row, cmd) {
+                return;
+            }
+        }
     }
     // Step strings can't hold step volumes, so an edited pattern is written
     // as token arrays.
@@ -1207,6 +1243,25 @@ fn set_step_volume(pattern: &mut Pattern, track: usize, row: usize, volume: f32)
 /// at. A tie keeps its 1, since a bare tie follows the note it holds.
 fn note_volume(volume: f32) -> Option<f32> {
     (volume != 1.0).then_some(volume)
+}
+
+/// [`Command::SetCmd`]; whether anything changed.
+fn set_step_command(
+    pattern: &mut Pattern,
+    track: usize,
+    row: usize,
+    cmd: Option<StepCommand>,
+) -> bool {
+    let Some([step, ..]) = steps_from(pattern, track, row) else {
+        return false;
+    };
+    match step.with_cmd(cmd) {
+        Some(new) if new != *step => {
+            *step = new;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// [`Command::SetSlide`]; whether anything changed.
@@ -1518,6 +1573,42 @@ pub(crate) fn volume_changes(
             }
         })
         .collect()
+}
+
+/// The [`Command::SetCmd`]s that give each step inside `selection`
+/// the step command `map` returns for it: `None` leaves the step alone,
+/// `Some(None)` clears its command. Only real changes, so an empty list
+/// means nothing to change. Bare commands: the caller brackets them in a
+/// gesture.
+pub(crate) fn command_changes(
+    pattern: &Pattern,
+    selection: Selection,
+    map: impl Fn(&Step) -> Option<Option<StepCommand>>,
+) -> Vec<Command> {
+    let mut sets = Vec::new();
+    for (track, t) in pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .take(selection.last_track + 1)
+        .skip(selection.first_track)
+    {
+        for (row, step) in t
+            .steps
+            .iter()
+            .enumerate()
+            .take(selection.last_row + 1)
+            .skip(selection.first_row)
+        {
+            if let Some(cmd) = map(step)
+                && cmd != step.cmd()
+                && step.with_cmd(cmd).is_some()
+            {
+                sets.push(Command::SetCmd { track, row, cmd });
+            }
+        }
+    }
+    sets
 }
 
 /// `pattern` moved onto a grid of `to` steps a beat, and how many notes
@@ -2865,6 +2956,68 @@ return {{
             ]
         );
         assert_eq!(save(&pattern), text);
+    }
+
+    fn set_cmd(track: usize, row: usize, text: Option<&str>) -> Command {
+        use crate::step_command::StepCommand;
+        // Parsed as on a note: the edit itself checks the step's kind.
+        let cmd = text.map(|t| StepCommand::parse(t, crate::step_command::StepKind::Note).unwrap());
+        Command::SetCmd { track, row, cmd }
+    }
+
+    #[test]
+    fn setting_a_step_command_writes_it_after_the_volume() {
+        assert_eq!(
+            edit(
+                TOKENS_FILE,
+                &[set_cmd(0, 0, Some("DEL02")), set_cmd(0, 1, Some("KIL03"))]
+            ),
+            TOKENS_FILE.replace(
+                r#"{ note = "C3", volume = 0.8 }, "-","#,
+                r#"{ note = "C3", volume = 0.8, cmd = "DEL02" }, { note = "-", cmd = "KIL03" },"#,
+            )
+        );
+    }
+
+    #[test]
+    fn a_step_command_the_step_does_not_allow_changes_nothing() {
+        // PSL glides into a note: a rest or a tie can't take it.
+        assert_eq!(
+            edit(
+                TOKENS_FILE,
+                &[set_cmd(0, 1, Some("PSL03")), set_cmd(0, 3, Some("RET83"))]
+            ),
+            TOKENS_FILE
+        );
+        assert_eq!(
+            edit(TOKENS_FILE, &[set_cmd(0, 99, Some("KIL03"))]),
+            TOKENS_FILE
+        );
+    }
+
+    #[test]
+    fn clearing_step_commands_keeps_the_rest_of_each_step() {
+        let cleared = edit(
+            &commands_file(),
+            &[0, 1, 2, 3].map(|row| set_cmd(0, row, None)),
+        );
+        assert_eq!(
+            cleared,
+            TOKENS_FILE.replace(r#""C3", "&","#, r#""C3", { note = "&", volume = 0.5 },"#)
+        );
+    }
+
+    #[test]
+    fn a_step_command_edit_undoes_and_redoes() {
+        let set = set_cmd(0, 1, Some("KIL03"));
+        assert_eq!(
+            edit(TOKENS_FILE, &[set.clone(), Command::Undo]),
+            TOKENS_FILE
+        );
+        assert_eq!(
+            edit(TOKENS_FILE, &[set.clone(), Command::Undo, Command::Redo]),
+            edit(TOKENS_FILE, &[set])
+        );
     }
 
     #[test]

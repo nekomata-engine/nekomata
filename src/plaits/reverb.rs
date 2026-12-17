@@ -9,37 +9,28 @@
 //! loop's long delays swing slowly, for a gentle chorus in the tail. The
 //! left output taps one half of the loop and the right the other, so the
 //! two tails differ while the input is mono. Ported from
-//! `rings/dsp/fx/reverb.h` on stmlib's `fx_engine.h`, which
-//! [`super::diffuser`] ports part of, with the delay memory in `f32`
-//! (stmlib's `FORMAT_32_BIT`). Copyright 2014 Emilie Gillet. MIT licence;
-//! see the notice in [`crate::plaits`].
+//! `rings/dsp/fx/reverb.h`, on [`super::fx_engine`] as the diffuser is,
+//! with the delay memory in `f32` (stmlib's `FORMAT_32_BIT`). Copyright
+//! 2014 Emilie Gillet. MIT licence; see the notice in [`crate::plaits`].
 //!
 //! The reverb skips its work while nothing feeds it and its tail has died
 //! out: [`Reverb::next`] then returns silence without touching the
 //! memory, which it cleared as the tail went quiet.
 
 use super::cosine_oscillator::CosineOscillator;
-use super::dsp::{flush_denormal, integral_fractional, unit};
+use super::dsp::{flush_denormal, unit};
+use super::fx_engine::{Context, Lines};
 use crate::synth::SAMPLE_RATE;
 
 /// Words of delay memory: a power of two holding every line.
 const SIZE: i32 = 1 << 15;
-const MASK: i32 = SIZE - 1;
 
-/// The delay lines' lengths, in memory order: four input all-passes, then
-/// each loop half's two all-passes and delay.
-const LENGTHS: [i32; 10] = [113, 162, 241, 399, 1653, 2038, 3411, 1913, 1663, 4782];
-
-/// Where each delay line starts: one word past the end of the one before.
-const BASES: [i32; 10] = {
-    let mut bases = [0; 10];
-    let mut i = 1;
-    while i < 10 {
-        bases[i] = bases[i - 1] + LENGTHS[i - 1] + 1;
-        i += 1;
-    }
-    bases
-};
+/// The delay lines, in memory order: four input all-passes, then each loop
+/// half's two all-passes and delay.
+static LINES: Lines<10> = Lines::new(
+    [113, 162, 241, 399, 1653, 2038, 3411, 1913, 1663, 4782],
+    SIZE,
+);
 
 const AP1: usize = 0;
 const AP2: usize = 1;
@@ -123,81 +114,6 @@ pub struct Reverb {
     ringing: bool,
     /// Samples the return has stayed quiet and unfed.
     quiet: u32,
-}
-
-/// One sample's pass through the delay memory: stmlib's
-/// `FxEngine::Context`.
-struct Context<'a> {
-    buffer: &'a mut [f32],
-    write_ptr: i32,
-    accumulator: f32,
-    previous_read: f32,
-}
-
-impl Context<'_> {
-    #[inline]
-    fn at(&self, line: usize, offset: i32) -> usize {
-        ((self.write_ptr + BASES[line] + offset) & MASK) as usize
-    }
-
-    #[inline]
-    fn load(&mut self, value: f32) {
-        self.accumulator = value;
-    }
-
-    #[inline]
-    fn read_in(&mut self, value: f32, scale: f32) {
-        self.accumulator += value * scale;
-    }
-
-    /// Adds `scale` times the line's oldest sample.
-    #[inline]
-    fn read_tail(&mut self, line: usize, scale: f32) {
-        let r = self.buffer[self.at(line, LENGTHS[line] - 1)];
-        self.previous_read = r;
-        self.accumulator += r * scale;
-    }
-
-    /// Writes the accumulator `offset` samples into the line, then scales
-    /// it.
-    #[inline]
-    fn write_at(&mut self, line: usize, offset: i32, scale: f32) {
-        let i = self.at(line, offset);
-        // Flushed: the input all-passes decay into subnormals while the
-        // loop still rings, and subnormal math is slow.
-        self.buffer[i] = flush_denormal(self.accumulator);
-        self.accumulator *= scale;
-    }
-
-    /// Writes the accumulator at the line's head, then scales it.
-    #[inline]
-    fn write(&mut self, line: usize, scale: f32) {
-        self.write_at(line, 0, scale);
-    }
-
-    #[inline]
-    fn write_all_pass(&mut self, line: usize, scale: f32) {
-        self.write(line, scale);
-        self.accumulator += self.previous_read;
-    }
-
-    /// Adds `scale` times the line read `offset` samples in, the offset
-    /// swung by `amplitude` times `lfo` (`0.0..=1.0`).
-    #[inline]
-    fn interpolate(&mut self, line: usize, offset: f32, lfo: f32, amplitude: f32, scale: f32) {
-        let (integral, fractional) = integral_fractional(offset + amplitude * lfo);
-        let a = self.buffer[self.at(line, integral)];
-        let b = self.buffer[self.at(line, integral + 1)];
-        let x = a + (b - a) * fractional;
-        self.previous_read = x;
-        self.accumulator += x * scale;
-    }
-
-    #[inline]
-    fn lp(&mut self, state: &mut f32, coefficient: f32) {
-        *state += coefficient * (self.accumulator - *state);
-        self.accumulator = *state;
-    }
 }
 
 impl Reverb {
@@ -285,12 +201,7 @@ impl Reverb {
         }
         let [lfo_1, lfo_2] = self.lfo_value;
         let [mut lp_1, mut lp_2] = self.lp_decay;
-        let mut c = Context {
-            buffer: &mut self.buffer,
-            write_ptr: self.write_ptr,
-            accumulator: 0.0,
-            previous_read: 0.0,
-        };
+        let mut c = Context::new(&mut self.buffer, &LINES, self.write_ptr);
 
         // Smear the first all-pass inside its own loop.
         c.interpolate(AP1, 10.0, lfo_1, 80.0, 1.0);

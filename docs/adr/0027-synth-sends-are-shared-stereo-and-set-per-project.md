@@ -44,7 +44,8 @@ every synth voice, as the M8's are.
 - **Delay time in milliseconds.** Each pattern keeps its own clock and a
   sound effect has none, so there is no one tempo to lock to.
 - **Algorithms.** The reverb is Mutable Instruments' (Rings/Elements),
-  built on the same `fx_engine` that `diffuser.rs` ports part of; the
+  built on the same `fx_engine` as `diffuser.rs` (one port,
+  `fx_engine.rs`, serves both); the
   delay is a stereo delay with a low-pass in its feedback path.
 - **Cost.** A send skips its work while nothing feeds it and its tail has
   died out. Both join the per-model benchmark and are measured on web and

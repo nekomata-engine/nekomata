@@ -60,6 +60,7 @@ mod filter;
 mod filtered_noise;
 mod fm2;
 mod formant;
+mod fx_engine;
 mod hi_hat;
 mod low_pass_gate;
 mod modal;

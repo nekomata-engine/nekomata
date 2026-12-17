@@ -4041,6 +4041,48 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// The presets example's genre demos are patterns of factory presets
+    /// alone, and each compiles and plays headless.
+    #[cfg(desktop)]
+    #[test]
+    fn the_presets_example_plays_each_genre_demo_from_factory_presets() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/presets/main.lua");
+        let lua = &game.frame().lua;
+        let demos: Vec<String> = lua
+            .load("local names = {} for i, d in ipairs(DEMOS) do names[i] = d.name end return names")
+            .eval()
+            .unwrap();
+        assert!(demos.contains(&"electro".to_string()), "demos: {demos:?}");
+        let presets: Vec<String> = lua.load("return PRESETS").eval().unwrap();
+        for (i, name) in demos.iter().enumerate() {
+            let instruments: Vec<String> = lua
+                .load(format!(
+                    "local by_table = {{}}
+                     for _, n in ipairs(PRESETS) do
+                       by_table[require('instruments.' .. n)] = n
+                     end
+                     local used = {{}}
+                     for track, inst in pairs(DEMOS[{n}].song.opts.instruments) do
+                       used[#used + 1] = by_table[inst] or ('not a preset: ' .. track)
+                     end
+                     return used",
+                    n = i + 1
+                ))
+                .eval()
+                .unwrap();
+            for inst in &instruments {
+                assert!(presets.contains(inst), "{name} demo: {inst}");
+            }
+            let played: bool = lua
+                .load(format!("return PlayDemo({}) ~= nil", i + 1))
+                .eval()
+                .unwrap_or_else(|e| panic!("{name} demo: {e}"));
+            assert!(played, "{name} demo plays");
+        }
+        crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) and the

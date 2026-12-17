@@ -86,3 +86,11 @@ released.
 - In the editor, Ctrl+arrows act on the part under the cursor: transpose
   a note, ±1/±10 a volume, cycle a command's type (Up/Down), ±1/±16 its
   value.
+- The pattern clock counts ticks: tick `k` of step `n` starts on sample
+  `round(n × step + k × step / 6)`, so tick 0 is the step's own start and
+  nothing drifts. Ticks stop at the next step, as in trackers: a value
+  that reaches it does nothing there (`DEL06` never plays its step,
+  `KIL06` never kills). `pattern.step` reports a step from its tick 0,
+  even when a `DEL` holds back what it plays.
+- `KIL` fades the voice out over the ~5 ms volume ramp instead of
+  cutting it, so a kill doesn't click.

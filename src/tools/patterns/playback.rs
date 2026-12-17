@@ -144,7 +144,7 @@ pub(super) fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern
     looped.looping = true;
     for track in &mut looped.tracks {
         track.steps = (first..=last)
-            .map(|row| track.steps.get(row).copied().unwrap_or(Step::Rest))
+            .map(|row| track.steps.get(row).copied().unwrap_or(Step::REST))
             .collect();
     }
     looped

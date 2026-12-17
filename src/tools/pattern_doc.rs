@@ -5,6 +5,7 @@
 
 use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
+use crate::step_command::{StepCommand, StepKind};
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
@@ -31,7 +32,8 @@ pub(crate) const MAX_ROWS: usize = 64;
 /// editor writes only `Some(true)`; a loaded `Some(false)` stays until the
 /// step is toggled. Only `Some(true)` slides: on a note a glide from the
 /// track's previous note over the patch's `slide_ms`, on a tie a legato
-/// glide to the next note over one step.
+/// glide to the next note over one step. Any step can carry a step
+/// command (`cmd`, ADR 0023) its kind allows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
     /// A note: its MIDI number, its step volume if it has one (a note
@@ -41,14 +43,18 @@ pub(crate) enum Step {
         midi: i32,
         volume: Option<f32>,
         slide: Option<bool>,
+        cmd: Option<StepCommand>,
     },
-    Rest,
+    Rest {
+        cmd: Option<StepCommand>,
+    },
     /// Holds the note before: its step volume if it has one (the held
     /// note changes to its patch volume × it; ADR 0018, ADR 0020), and its
     /// step slide.
     Tie {
         volume: Option<f32>,
         slide: Option<bool>,
+        cmd: Option<StepCommand>,
     },
 }
 
@@ -60,14 +66,26 @@ impl Step {
             midi,
             volume: note_volume(volume),
             slide: None,
+            cmd: None,
         }
     }
 
-    /// A tie without a step volume or a step slide.
+    /// A tie without a step volume, a step slide or a step command.
     pub(crate) const TIE: Step = Step::Tie {
         volume: None,
         slide: None,
+        cmd: None,
     };
+
+    /// A rest without a step command.
+    pub(crate) const REST: Step = Step::Rest { cmd: None };
+
+    /// The step's command, if it has one.
+    pub(crate) fn cmd(&self) -> Option<StepCommand> {
+        match *self {
+            Step::Note { cmd, .. } | Step::Rest { cmd } | Step::Tie { cmd, .. } => cmd,
+        }
+    }
 
     /// Whether the step slides. Rests never do.
     pub(crate) fn slides(&self) -> bool {
@@ -90,7 +108,7 @@ impl Step {
         match *self {
             Step::Note { volume, .. } => Some(volume.unwrap_or(1.0)),
             Step::Tie { volume, .. } => volume,
-            Step::Rest => None,
+            Step::Rest { .. } => None,
         }
     }
 
@@ -99,13 +117,13 @@ impl Step {
     pub(crate) fn volume(&self) -> Option<f32> {
         match *self {
             Step::Note { volume, .. } | Step::Tie { volume, .. } => volume,
-            Step::Rest => None,
+            Step::Rest { .. } => None,
         }
     }
 
     /// Whether the step can take a slide: a note or a tie.
     pub(crate) fn can_slide(&self) -> bool {
-        !matches!(self, Step::Rest)
+        !matches!(self, Step::Rest { .. })
     }
 }
 
@@ -130,19 +148,16 @@ impl Track {
                     midi,
                     volume,
                     slide,
+                    cmd,
                 } => E::Pitch(
                     crate::pattern::midi_to_freq(midi),
-                    StepParams {
-                        volume,
-                        slide,
-                        cmd: None,
-                    },
+                    StepParams { volume, slide, cmd },
                 ),
-                Step::Rest => E::REST,
-                Step::Tie { volume, slide } => E::Tie {
+                Step::Rest { cmd } => E::Rest { cmd },
+                Step::Tie { volume, slide, cmd } => E::Tie {
                     slide: slide == Some(true),
                     volume,
-                    cmd: None,
+                    cmd,
                 },
             })
             .collect()
@@ -395,7 +410,7 @@ fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, Str
 }
 
 /// One entry of a token array: `"C4"`, `"-"`, `"&"`, or a note table
-/// `{ note = "C4", volume = 0.8 }` (or `{ "C4", volume = 0.8 }`).
+/// `{ note = "C4", volume = 0.8, cmd = "DEL02" }` (or `{ "C4", ... }`).
 fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> {
     let note = |text: &str| {
         crate::pattern::parse_note_token(text)
@@ -415,6 +430,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
     let mut step = None;
     let mut volume = None;
     let mut slide = None;
+    let mut cmd_text = None;
     for (key, value) in fields {
         let key = match key {
             Data::Int(1) => "note".to_string(),
@@ -451,6 +467,15 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
                 };
                 volume = Some(v);
             }
+            "cmd" => {
+                let Data::Str(text) = value else {
+                    return Err(reason(format!(
+                        "track `{track}`: step {step_no}: {}",
+                        crate::step_command::not_a_string(kind(&value))
+                    )));
+                };
+                cmd_text = Some(text);
+            }
             "slide" => {
                 let Data::Bool(b) = value else {
                     return Err(reason(format!(
@@ -462,27 +487,48 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
             }
             _ => {
                 return Err(reason(format!(
-                    "track `{track}` has a step with `{key}`; the editor writes only `note`, `volume` and `slide`"
+                    "track `{track}` has a step with `{key}`; the editor writes only `note`, `volume`, `cmd` and `slide`"
                 )));
             }
         }
     }
+    let Some(step) = step else {
+        return Err(reason(format!(
+            "track `{track}` has a step table without a note"
+        )));
+    };
+    // Checked as pattern.compile checks it, so the editor never opens what
+    // the game refuses (ADR 0023).
+    let cmd = match cmd_text {
+        Some(text) => Some(
+            StepCommand::parse(&text, step_kind(step))
+                .map_err(|e| reason(format!("track `{track}`: step {step_no}: {e}")))?,
+        ),
+        None => None,
+    };
     match step {
-        Some(Step::Note { midi, .. }) => Ok(Step::Note {
+        Step::Note { midi, .. } => Ok(Step::Note {
             midi,
             volume,
             slide,
+            cmd,
         }),
-        Some(Step::Tie { .. }) => Ok(Step::Tie { volume, slide }),
-        Some(Step::Rest) if slide == Some(true) => Err(reason(format!(
+        Step::Tie { .. } => Ok(Step::Tie { volume, slide, cmd }),
+        Step::Rest { .. } if slide == Some(true) => Err(reason(format!(
             "track `{track}` has a rest that slides, which pattern.compile refuses"
         ))),
         // The engine plays a rest the same with or without a volume, and
         // `slide = false` means no slide.
-        Some(Step::Rest) => Ok(Step::Rest),
-        None => Err(reason(format!(
-            "track `{track}` has a step table without a note"
-        ))),
+        Step::Rest { .. } => Ok(Step::Rest { cmd }),
+    }
+}
+
+/// Which kind of step it is, for the step commands it allows.
+fn step_kind(step: Step) -> StepKind {
+    match step {
+        Step::Note { .. } => StepKind::Note,
+        Step::Tie { .. } => StepKind::Tie,
+        Step::Rest { .. } => StepKind::Rest,
     }
 }
 
@@ -493,11 +539,13 @@ fn from_engine(step: crate::pattern::Step) -> Step {
             midi: super::pitch::hz_to_midi(hz).round() as i32,
             volume: params.volume,
             slide: params.slide,
+            cmd: params.cmd,
         },
-        crate::pattern::Step::Rest { .. } => Step::Rest,
-        crate::pattern::Step::Tie { slide, volume, .. } => Step::Tie {
+        crate::pattern::Step::Rest { cmd } => Step::Rest { cmd },
+        crate::pattern::Step::Tie { slide, volume, cmd } => Step::Tie {
             volume,
             slide: slide.then_some(true),
+            cmd,
         },
     }
 }
@@ -515,26 +563,30 @@ pub(crate) fn note_name(midi: i32) -> String {
 fn token(step: Step) -> String {
     match step {
         Step::Note { midi, .. } => note_name(midi),
-        Step::Rest => "-".into(),
+        Step::Rest { .. } => "-".into(),
         Step::Tie { .. } => "&".into(),
     }
 }
 
-/// A step as a token-array entry: a note or tie with a step volume or a
-/// slide is a table (`note`, then `volume`, then `slide`). A note at 1 is
-/// bare.
+/// A step as a token-array entry: a step with a step volume, a step
+/// command or a slide is a table (`note`, then `volume`, then `cmd`, then
+/// `slide`). A note at 1 is bare.
 fn token_entry(step: Step) -> String {
     let (volume, slide) = match step {
         Step::Note { volume, slide, .. } => (volume.and_then(note_volume), slide),
-        Step::Tie { volume, slide } => (volume, slide),
-        Step::Rest => (None, None),
+        Step::Tie { volume, slide, .. } => (volume, slide),
+        Step::Rest { .. } => (None, None),
     };
-    if volume.is_none() && slide.is_none() {
+    let cmd = step.cmd();
+    if volume.is_none() && cmd.is_none() && slide.is_none() {
         return format!("\"{}\"", token(step));
     }
     let mut out = format!("{{ note = \"{}\"", token(step));
     if let Some(v) = volume {
         out.push_str(&format!(", volume = {}", format_number(v)));
+    }
+    if let Some(cmd) = cmd {
+        out.push_str(&format!(", cmd = \"{cmd}\""));
     }
     if let Some(b) = slide {
         out.push_str(&format!(", slide = {b}"));
@@ -947,7 +999,7 @@ fn change(pattern: &mut Pattern, edit: Command) {
             pattern.tracks.push(Track {
                 name: new_track_name(pattern, &patch),
                 patch,
-                steps: vec![Step::Rest; NEW_TRACK_STEPS],
+                steps: vec![Step::REST; NEW_TRACK_STEPS],
             });
         }
         Command::RenameTrack { track, name } => {
@@ -1062,7 +1114,7 @@ fn set_track_end(pattern: &mut Pattern, track: usize, row: usize) -> bool {
     if len == track.steps.len() {
         return false;
     }
-    track.steps.resize(len, Step::Rest);
+    track.steps.resize(len, Step::REST);
     true
 }
 
@@ -1074,7 +1126,7 @@ fn delete_step(pattern: &mut Pattern, track: usize, row: usize) -> bool {
     let before = steps.to_vec();
     steps.rotate_left(1);
     if let Some(last) = steps.last_mut() {
-        *last = Step::Rest;
+        *last = Step::REST;
     }
     *steps != before[..]
 }
@@ -1286,7 +1338,7 @@ pub(crate) fn paste(clip: &Clip, at: (usize, usize)) -> Vec<Command> {
 /// without one at what the note it holds plays at by then (ADR 0018).
 pub(crate) fn plays_at(track: &Track, row: usize) -> f32 {
     for step in track.steps[..=row].iter().rev() {
-        if *step == Step::Rest {
+        if matches!(step, Step::Rest { .. }) {
             break;
         }
         if let Some(v) = step.plays_volume() {
@@ -1320,7 +1372,7 @@ pub(crate) fn interpolate(pattern: &Pattern, selection: Selection) -> Vec<Comman
             .take(selection.last_row + 1)
             .skip(selection.first_row)
             .skip_while(|(_, step)| !matches!(step, Step::Note { .. }))
-            .filter(|(_, step)| !matches!(step, Step::Rest))
+            .filter(|(_, step)| !matches!(step, Step::Rest { .. }))
             .map(|(r, _)| r)
             .collect();
         let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
@@ -1448,7 +1500,7 @@ pub(crate) fn regrid_steps(steps: &[Step], from: f32, to: f32) -> (Vec<Step>, us
     let scale = to / from;
     let at = |row: usize| (row as f32 * scale).round() as usize;
     let len = at(steps.len()).clamp(1, MAX_ROWS);
-    let mut out = vec![Step::Rest; len];
+    let mut out = vec![Step::REST; len];
     // Each note: where it lands, how far that is from its exact place,
     // where it ends, and the note.
     let mut placed: Vec<(usize, f32, usize, Step)> = Vec::new();
@@ -1492,12 +1544,20 @@ pub(crate) fn regrid_steps(steps: &[Step], from: f32, to: f32) -> (Vec<Step>, us
             *cell = Step::TIE;
         }
     }
-    // A tie keeps its step volume and slide where its row lands, if a tie
-    // is still there.
+    // A tie keeps its step volume, slide and step command where its row
+    // lands, if a tie is still there; a rest its step command, if a rest
+    // is. A command's value stays as it was: a `HOP` names the same row.
     for (row, step) in steps.iter().enumerate() {
-        if let Step::Tie { volume, slide } = step
-            && (volume.is_some() || slide.is_some())
-            && let Some(cell @ Step::Tie { .. }) = out.get_mut(at(row))
+        let keeps = match step {
+            Step::Tie { volume, slide, cmd } => {
+                volume.is_some() || slide.is_some() || cmd.is_some()
+            }
+            Step::Rest { cmd } => cmd.is_some(),
+            Step::Note { .. } => false,
+        };
+        if let Some(cell) = out.get_mut(at(row))
+            && keeps
+            && std::mem::discriminant(cell) == std::mem::discriminant(step)
         {
             *cell = *step;
         }
@@ -1600,12 +1660,14 @@ return {
             drums[..3],
             [
                 Step::Note {
+                    cmd: None,
                     midi: 48,
                     volume: Some(0.8),
                     slide: None
                 },
-                Step::Rest,
+                Step::REST,
                 Step::Note {
+                    cmd: None,
                     midi: 48,
                     volume: None,
                     slide: None
@@ -1688,7 +1750,7 @@ return {
         );
         assert_eq!(
             reason(&file(r#"a = { { note = "C4", glide = true } }"#, LINK)),
-            "track `a` has a step with `glide`; the editor writes only `note`, `volume` and `slide`"
+            "track `a` has a step with `glide`; the editor writes only `note`, `volume`, `cmd` and `slide`"
         );
         assert_eq!(
             reason(&file(r#"a = { { note = "C4", slide = 1 } }"#, LINK)),
@@ -1934,7 +1996,7 @@ return {{
     #[test]
     fn setting_a_rest_writes_every_track_as_a_token_array() {
         assert_eq!(
-            edit(STRINGS_FILE, &[set(0, 2, Step::Rest)]),
+            edit(STRINGS_FILE, &[set(0, 2, Step::REST)]),
             strings_as_tokens(r#""C4", "-", "-", "&""#, r#""C2", "&", "-", "C2""#)
         );
     }
@@ -1949,14 +2011,15 @@ return {{
 
     #[test]
     fn setting_a_step_to_what_it_already_is_or_outside_the_tracks_changes_nothing() {
-        assert_eq!(edit(STRINGS_FILE, &[set(0, 1, Step::Rest)]), STRINGS_FILE);
-        assert_eq!(edit(STRINGS_FILE, &[set(0, 8, Step::Rest)]), STRINGS_FILE);
-        assert_eq!(edit(STRINGS_FILE, &[set(2, 0, Step::Rest)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set(0, 1, Step::REST)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set(0, 8, Step::REST)]), STRINGS_FILE);
+        assert_eq!(edit(STRINGS_FILE, &[set(2, 0, Step::REST)]), STRINGS_FILE);
     }
 
     #[test]
     fn redo_puts_back_what_undo_took_one_gesture_at_a_time() {
         let c5 = Step::Note {
+            cmd: None,
             midi: 72,
             volume: Some(1.0),
             slide: None,
@@ -2006,6 +2069,7 @@ return {{
     #[test]
     fn one_undo_takes_back_one_gesture() {
         let c5 = Step::Note {
+            cmd: None,
             midi: 72,
             volume: Some(1.0),
             slide: None,
@@ -2035,7 +2099,7 @@ return {{
         );
         // Undo back to an untouched step-string file writes it as before.
         assert_eq!(
-            edit(STRINGS_FILE, &[set(0, 2, Step::Rest), Command::Undo]),
+            edit(STRINGS_FILE, &[set(0, 2, Step::REST), Command::Undo]),
             STRINGS_FILE
         );
     }
@@ -2052,13 +2116,14 @@ return {{
                 0,
                 0,
                 Step::Note {
+                    cmd: None,
                     midi: 64,
                     volume: Some(0.5),
                     slide: None,
                 },
             ),
             set(0, 1, Step::TIE),
-            set(1, 0, Step::Rest),
+            set(1, 0, Step::REST),
         ] {
             doc = apply(doc, c);
         }
@@ -2089,7 +2154,7 @@ return {{
                     .iter()
                     .map(|s| match *s {
                         Step::Note { midi, .. } => note_name(midi),
-                        Step::Rest => "-".into(),
+                        Step::Rest { .. } => "-".into(),
                         Step::Tie { .. } => "&".into(),
                     })
                     .collect::<Vec<_>>()
@@ -2634,7 +2699,7 @@ return {{
     fn filling_a_selection_with_rests_clears_it_in_one_gesture() {
         let fill = Command::Fill {
             selection: Selection::between((0, 2), (1, 5)),
-            step: Step::Rest,
+            step: Step::REST,
         };
         // bass's rows 2-3 are rests already, and it has no rows 4-5.
         assert_eq!(
@@ -2682,11 +2747,81 @@ return {{
         assert_eq!(
             pattern.tracks[0].steps[3],
             Step::Tie {
+                cmd: None,
                 volume: Some(0.4),
                 slide: Some(true)
             }
         );
         assert_eq!(save(&pattern), text);
+    }
+
+    /// TOKENS_FILE with a step command on each kind of drums step.
+    fn commands_file() -> String {
+        TOKENS_FILE.replace(
+            r#"{ note = "C3", volume = 0.8 }, "-", "C3", "&","#,
+            r#"{ note = "C3", volume = 0.8, cmd = "DEL02" }, { note = "-", cmd = "KIL03" }, { note = "C3", cmd = "OFF01" }, { note = "&", volume = 0.5, cmd = "ARP37" },"#,
+        )
+    }
+
+    #[test]
+    fn step_commands_load_and_save_to_identical_text() {
+        use crate::step_command::{CommandType, StepCommand};
+        let cmd = |kind, value| Some(StepCommand { kind, value });
+        let text = commands_file();
+        let pattern = load(&text).unwrap();
+        assert_eq!(
+            pattern.tracks[0].steps[..4],
+            [
+                Step::Note {
+                    midi: 48,
+                    volume: Some(0.8),
+                    slide: None,
+                    cmd: cmd(CommandType::Del, 2)
+                },
+                Step::Rest {
+                    cmd: cmd(CommandType::Kil, 3)
+                },
+                Step::Note {
+                    midi: 48,
+                    volume: None,
+                    slide: None,
+                    cmd: cmd(CommandType::Off, 1)
+                },
+                Step::Tie {
+                    volume: Some(0.5),
+                    slide: None,
+                    cmd: cmd(CommandType::Arp, 0x37)
+                },
+            ]
+        );
+        assert_eq!(save(&pattern), text);
+    }
+
+    #[test]
+    fn step_commands_compile_through_pattern_compile_to_the_document() {
+        let text = commands_file();
+        let engine = compile_in_engine(&text, &[("kit", "return { volume = 0.5 }")]);
+        let drums = engine.tracks.iter().find(|t| t.name == "drums").unwrap();
+        assert_eq!(drums.steps, load(&text).unwrap().tracks[0].engine_steps());
+    }
+
+    #[test]
+    fn a_step_command_pattern_compile_refuses_opens_read_only_with_its_reason() {
+        let with = |entry: &str| {
+            reason(&TOKENS_FILE.replace(r#""-", "C3", "&","#, &format!("{entry}, \"C3\", \"&\",")))
+        };
+        assert_eq!(
+            with(r#"{ note = "-", cmd = "PSL03" }"#),
+            "track `drums`: step 2: cmd \"PSL03\": PSL isn't allowed on a rest"
+        );
+        assert_eq!(
+            with(r#"{ note = "C4", cmd = "KIL3" }"#),
+            "track `drums`: step 2: cmd \"KIL3\" must be a type and two hex digits, like \"KIL03\""
+        );
+        assert_eq!(
+            with(r#"{ note = "C4", cmd = 3 }"#),
+            "track `drums`: step 2: cmd must be a string like \"KIL03\", got a number"
+        );
     }
 
     #[test]
@@ -3012,12 +3147,14 @@ return {{
                     None => (t, None),
                 };
                 match t {
-                    "-" => Step::Rest,
+                    "-" => Step::REST,
                     "&" => Step::Tie {
+                        cmd: None,
                         volume: None,
                         slide,
                     },
                     n => Step::Note {
+                        cmd: None,
                         midi: crate::tools::pitch::hz_to_midi(
                             crate::tools::pitch::parse_note(n).expect("a note"),
                         )
@@ -3102,6 +3239,7 @@ return {{
         assert_eq!(
             p.tracks[0].steps[0],
             Step::Note {
+                cmd: None,
                 midi: 48,
                 volume: Some(0.8),
                 slide: None
@@ -3110,11 +3248,27 @@ return {{
         assert_eq!(
             p.tracks[0].steps[8],
             Step::Note {
+                cmd: None,
                 midi: 51,
                 volume: Some(0.25),
                 slide: None
             }
         );
+    }
+
+    #[test]
+    fn regridding_moves_each_step_command_with_its_step() {
+        let doc = apply(
+            Document::new(load(&commands_file()).unwrap()),
+            Command::Regrid(4.0),
+        );
+        let cmds: Vec<String> = doc.pattern().tracks[0]
+            .steps
+            .iter()
+            .map(|s| s.cmd().map_or(String::new(), |c| c.to_string()))
+            .collect();
+        // Rows 0 to 3 land on 0, 2, 4 and 6.
+        assert_eq!(cmds[..7], ["DEL02", "", "KIL03", "", "OFF01", "", "ARP37"]);
     }
 
     #[test]
@@ -3180,6 +3334,7 @@ return {
         assert_eq!(
             lead[1],
             Step::Note {
+                cmd: None,
                 midi: 64,
                 volume: None,
                 slide: Some(true)
@@ -3188,6 +3343,7 @@ return {
         assert_eq!(
             lead[2],
             Step::Tie {
+                cmd: None,
                 volume: None,
                 slide: Some(true)
             }
@@ -3195,6 +3351,7 @@ return {
         assert_eq!(
             lead[6],
             Step::Tie {
+                cmd: None,
                 volume: None,
                 slide: Some(false)
             }
@@ -3205,7 +3362,7 @@ return {
     #[test]
     fn a_rest_with_slide_false_loads_as_a_plain_rest() {
         let pattern = load(&file(r#"a = { { note = "-", slide = false } }"#, LINK)).unwrap();
-        assert_eq!(pattern.tracks[0].steps, [Step::Rest]);
+        assert_eq!(pattern.tracks[0].steps, [Step::REST]);
     }
 
     #[test]
@@ -3307,8 +3464,8 @@ return {
         let all = Selection::between((0, 0), (0, 5));
         let (after, undos) = toggled(TOKENS_FILE, all);
         assert_eq!(slides(&after, 0), [true, false, true, true, true, false]);
-        assert_eq!(after.tracks[0].steps[1], Step::Rest);
-        assert_eq!(after.tracks[0].steps[5], Step::Rest);
+        assert_eq!(after.tracks[0].steps[1], Step::REST);
+        assert_eq!(after.tracks[0].steps[5], Step::REST);
         assert_eq!(undos, 1);
     }
 
@@ -3324,6 +3481,7 @@ return {
             after.tracks[0].steps[1..3],
             [
                 Step::Note {
+                    cmd: None,
                     midi: 64,
                     volume: None,
                     slide: None
@@ -3405,6 +3563,7 @@ return {
     fn regridding_keeps_a_ties_step_volume() {
         let mut from = track_steps("C4, &, &, D4");
         from[1] = Step::Tie {
+            cmd: None,
             volume: Some(0.3),
             slide: None,
         };

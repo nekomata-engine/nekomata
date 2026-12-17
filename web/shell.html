@@ -79,6 +79,19 @@
         font-size: 13px;
         margin-top: 16px;
       }
+      #overlay .slow {
+        max-width: 34em;
+        margin-top: 20px;
+        padding: 10px 14px;
+        border: 1px solid #ffa300;
+        border-radius: 4px;
+        font-size: 14px;
+        line-height: 1.45;
+        text-align: left;
+      }
+      #overlay .slow[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
@@ -118,6 +131,14 @@
     <div id="overlay" role="button" tabindex="0">
       <button id="start" disabled>Loading…</button>
       <div class="sub"></div>
+      <div class="slow" role="status" hidden>
+        This browser is running the game with its JavaScript optimizer
+        turned off, so it may stutter and its sound may break up. In
+        Microsoft Edge, add this site as an exception to
+        <b>Enhance your security on the web</b> (Settings, then Privacy,
+        search, and services), then reload. Safari's Lockdown Mode does the
+        same.
+      </div>
     </div>
     <script>
       // Click-to-play overlay. Two jobs:
@@ -158,6 +179,36 @@
         return bundlePromise;
       }
       fetchBundle();
+
+      // Slow-browser check. Some browsers turn off their JavaScript and
+      // WebAssembly optimizer for sites a user rarely visits (Microsoft
+      // Edge's enhanced security mode; Safari's Lockdown Mode). The game
+      // then runs 10-20x slower, and since the synth renders on this
+      // thread its sound drops out and patterns lose tempo. A short float
+      // loop tells the two apart: a few ms optimized, tens of ms not (ten
+      // times the loop: ~26 ms vs ~370 ms in node with and without
+      // `--jitless`). Best of three after a warm-up, so the optimizer has
+      // had its chance to kick in.
+      function optimizerLooksOff() {
+        const run = () => {
+          const t0 = performance.now();
+          let x = 0.5, y = 0;
+          for (let i = 0; i < 2e6; i++) {
+            x = x * 1.0000001 + 0.0000001;
+            y += x * 0.5 - (i & 7);
+          }
+          return [performance.now() - t0, y];
+        };
+        run();
+        const best = Math.min(run()[0], run()[0], run()[0]);
+        return best > 20;
+      }
+      setTimeout(() => {
+        if (optimizerLooksOff()) {
+          console.warn("nekomata: the browser's JavaScript optimizer looks off; the game may stutter");
+          overlay.querySelector(".slow").hidden = false;
+        }
+      }, 0);
 
       var Module = {
         canvas: document.getElementById("canvas"),

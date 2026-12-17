@@ -710,6 +710,16 @@ moment the runtime initializes; the click handler drives it instead. The bundle
 URL defaults to `game.neko` (relative to the page); set
 `window.NEKOMATA_BUNDLE_URL` before loading `nekomata.js` to override.
 
+While the overlay is up, the shell times a short float loop to tell whether
+the browser runs JavaScript and WebAssembly with its optimizer on. Some turn
+it off for sites a user rarely visits (Microsoft Edge's enhanced security
+mode, Safari's Lockdown Mode). The game then runs 10-20x slower, and since
+the synth renders on the page's main thread (miniaudio's
+`ScriptProcessorNode`), its sound drops out and patterns lose tempo. The
+loop takes a few ms optimized and tens of ms without (2.6 ms vs 36 ms under
+node with and without `--jitless`), so past 20 ms the overlay tells the
+player how to turn it back on for the site.
+
 ## Android Build Notes
 
 Android loads the engine as a shared library, `libnekomata.so`, from a

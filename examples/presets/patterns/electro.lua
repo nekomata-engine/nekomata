@@ -151,6 +151,7 @@ return {
     bpm = 124,
     steps_per_beat = 4,
     loop = true,
+    order = { "kick", "clap", "hat", "open_hat", "bass", "arp", "pad", "lead" },
     instruments = {
       kick = require("instruments.drums_analog_kick"),
       clap = require("instruments.drums_clap"),

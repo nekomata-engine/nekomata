@@ -77,6 +77,7 @@ return {
     bpm = 76,
     steps_per_beat = 2,
     loop = true,
+    order = { "drone", "pad", "bass", "bell", "mallet", "kick", "shaker" },
     instruments = {
       drone = require("instruments.pad_drone_dark"),
       pad = require("instruments.pad_warm"),

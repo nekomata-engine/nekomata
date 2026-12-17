@@ -927,9 +927,11 @@ pattern = {}
 ---slider). The `patches` key of before instruments is an error that says
 ---how to migrate.
 ---@param tracks table<string, string|(string|Nekomata.Step)[]>  track name -> step string or token array
----@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, instruments: table<string, Nekomata.SynthOpts> }
+---@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, order?: string[], instruments: table<string, Nekomata.SynthOpts> }
 ---  `bpm` beats per minute; `steps_per_beat` steps per beat (default 4);
----  `loop` repeat forever (default true); `instruments` an instrument per
+---  `loop` repeat forever (default true); `order` the track names left to
+---  right, each once (default: name order; where two tracks set a `TPO` on
+---  one step, the last wins); `instruments` an instrument per
 ---  track name (`synth.sfx` opts fields), each often
 ---  `require("instruments.<name>")` of an instrument file.
 ---@return integer handle  pass to `pattern.play` / `pattern.stop` / `pattern.step`

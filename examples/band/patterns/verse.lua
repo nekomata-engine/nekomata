@@ -47,6 +47,7 @@ return {
     bpm = 112,
     steps_per_beat = 4,
     loop = true,
+    order = { "bass", "lead", "kick", "hat" },
     instruments = {
       bass = require("instruments.bass"),
       lead = require("instruments.lead"),

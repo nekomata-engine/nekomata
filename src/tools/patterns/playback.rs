@@ -164,8 +164,8 @@ pub(super) fn loop_rows(pattern: &Pattern, first: usize, last: usize) -> Pattern
     looped
 }
 
-/// The engine pattern the preview plays: `pattern` with each track's
-/// linked patch read from `patches_dir`, on the music bus. A link to a
+/// The engine pattern the preview plays: `pattern`, its tracks in column
+/// order, with each track's linked patch read from `patches_dir`, on the music bus. A link to a
 /// patch that's missing or read-only is the reason it can't play.
 pub(super) fn compile_preview(
     pattern: &Pattern,
@@ -185,6 +185,7 @@ pub(super) fn compile_preview(
         patches.insert(track.name.clone(), patch.to_opts());
         steps.insert(track.name.clone(), track.engine_steps());
     }
+    let order: Vec<String> = pattern.tracks.iter().map(|t| t.name.clone()).collect();
     crate::pattern::compile_multi_track_pattern_with_steps(
         &steps,
         pattern.bpm,
@@ -193,5 +194,10 @@ pub(super) fn compile_preview(
         pattern.looping,
         Bus::Music,
     )
+    .and_then(|mut compiled| {
+        // In column order, as `opts.order` gives `pattern.compile`.
+        compiled.put_in_order(&order)?;
+        Ok(compiled)
+    })
     .map_err(|e| format!("can't play: {e}"))
 }

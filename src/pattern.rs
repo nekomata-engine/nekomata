@@ -99,6 +99,9 @@ pub struct PitchGlide {
     pub ms: f32,
 }
 
+/// A compiled pattern. Its tracks are in column order: `opts.order` when
+/// the pattern has one, else by name. Where tracks disagree (two `TPO`s on
+/// one step), the last track in this order wins.
 #[derive(Debug, Clone)]
 pub struct Pattern {
     pub tracks: Vec<Track>,
@@ -116,6 +119,18 @@ impl Pattern {
     #[allow(dead_code)]
     pub fn total_duration_seconds(&self) -> f32 {
         self.step_duration_seconds() * self.max_track_len() as f32
+    }
+
+    /// Puts the tracks in `order` (`opts.order`), which must name every
+    /// track exactly once.
+    pub fn put_in_order(&mut self, order: &[String]) -> Result<(), ParseError> {
+        let names: Vec<&str> = self.tracks.iter().map(|t| t.name.as_str()).collect();
+        if let Some(message) = order_problem(&names, order) {
+            return Err(ParseError { message });
+        }
+        self.tracks
+            .sort_by_key(|t| order.iter().position(|name| *name == t.name));
+        Ok(())
     }
 
     pub fn max_track_len(&self) -> usize {
@@ -410,6 +425,26 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
 
     let freq = note_to_freq(letter, accidental, octave);
     Ok(Step::Pitch(freq, StepParams::default()))
+}
+
+/// The error for an `opts.order` that isn't a list of strings.
+pub(crate) const ORDER_NOT_NAMES: &str = "`opts.order` must list track names";
+
+/// What's wrong with `order` (`opts.order`) as the column order of
+/// `tracks`: it must name every track exactly once.
+pub(crate) fn order_problem(tracks: &[&str], order: &[String]) -> Option<String> {
+    for (i, name) in order.iter().enumerate() {
+        if order[..i].contains(name) {
+            return Some(format!("`opts.order` names track '{name}' twice"));
+        }
+        if !tracks.contains(&name.as_str()) {
+            return Some(format!("`opts.order` names '{name}', which isn't a track"));
+        }
+    }
+    let left_out = tracks
+        .iter()
+        .find(|t| !order.iter().any(|name| name == *t))?;
+    Some(format!("`opts.order` leaves out track '{left_out}'"))
 }
 
 pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {

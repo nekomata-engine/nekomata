@@ -746,6 +746,14 @@ pub(crate) fn parse_token_table(
     Ok(steps)
 }
 
+/// The error for an `opts.order` that isn't a list of track names.
+fn order_not_names() -> LuaError {
+    LuaError::RuntimeError(format!(
+        "pattern.compile: {}",
+        crate::pattern::ORDER_NOT_NAMES
+    ))
+}
+
 pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
     use std::collections::BTreeMap;
 
@@ -867,7 +875,20 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                     patches.insert(key, parse_patch(Some(patch_tbl))?);
                 }
 
-                if step_tracks.is_empty() {
+                let order = match opts.get::<LuaValue>("order")? {
+                    LuaValue::Nil => None,
+                    LuaValue::Table(list) => Some(
+                        list.sequence_values::<LuaValue>()
+                            .map(|name| match name? {
+                                LuaValue::String(s) => Ok(s.to_string_lossy().to_string()),
+                                _ => Err(order_not_names()),
+                            })
+                            .collect::<LuaResult<Vec<String>>>()?,
+                    ),
+                    _ => return Err(order_not_names()),
+                };
+
+                let compiled = if step_tracks.is_empty() {
                     compile_multi_track_pattern(
                         &string_tracks,
                         bpm,
@@ -890,7 +911,13 @@ pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
                         "pattern.compile: cannot mix step strings and token tables in a single pattern"
                             .to_string(),
                     ));
-                }
+                };
+                compiled.and_then(|mut pattern| {
+                    if let Some(order) = &order {
+                        pattern.put_in_order(order)?;
+                    }
+                    Ok(pattern)
+                })
             }
             _ => Err(crate::pattern::ParseError {
                 message: "pattern.compile: pattern must be a string or table".to_string(),

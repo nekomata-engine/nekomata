@@ -13,6 +13,7 @@
 //! remember past its step goes in [`TrackPlayback`], a field (or a small
 //! struct of them) per command.
 
+use crate::effect::Xorshift32;
 use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 use crate::step_command::CommandType;
 
@@ -62,6 +63,86 @@ struct TrackPlayback {
     legato_to: Option<f32>,
     /// The step the track is in, which its ticks act on.
     now: TrackStep,
+    /// Where `HOP`s have sent the track.
+    hop: Hop,
+    /// The track's dice for `CHA`.
+    chance: Chance,
+}
+
+/// Where `HOP`s have sent a track: from a `HOP`'s target on it plays its
+/// own steps, one a step, instead of the pattern's shared step.
+#[derive(Debug, Default, Clone, Copy)]
+struct Hop {
+    /// The step a `HOP` on the step just played sends the track to.
+    to: Option<usize>,
+    /// The track's own step since a `HOP`; `None` while it follows the
+    /// shared step.
+    at: Option<usize>,
+}
+
+impl Hop {
+    /// The step `track` plays when the pattern starts shared step `step`
+    /// (wrapped in loop mode), moving on from the one before.
+    fn step_at(&mut self, pattern: &Pattern, track: usize, step: usize) -> TrackStep {
+        self.at = match self.to.take() {
+            Some(to) => Some(to),
+            // A looping pattern starting over brings every track back to
+            // its shared step, so each pass plays the same.
+            None if pattern.looping && step == 0 => None,
+            None => self.at.map(|at| at + 1),
+        };
+        let Some(at) = self.at else {
+            return TrackStep {
+                idx: step,
+                step: pattern.track_step(track, step),
+            };
+        };
+        // An edit may have shortened the track since.
+        let steps = &pattern.tracks[track].steps;
+        let at = if pattern.looping {
+            at % steps.len().max(1)
+        } else {
+            at.min(steps.len())
+        };
+        self.at = Some(at);
+        TrackStep {
+            idx: at,
+            step: steps.get(at).copied(),
+        }
+    }
+}
+
+/// A track's dice for `CHA`, seeded afresh for every playback.
+#[derive(Debug, Clone, Copy)]
+struct Chance(Xorshift32);
+
+impl Default for Chance {
+    fn default() -> Self {
+        Self(Xorshift32::new(1))
+    }
+}
+
+impl Chance {
+    /// Whether a `CHA` step with `value` plays: with chance value/FF, so
+    /// `CHAFF` always plays and `CHA00` never does.
+    fn plays(&mut self, value: u8) -> bool {
+        // 0 to 254, evenly: the generator never yields 0.
+        let roll = (u64::from(self.0.next_u32()) * 255) >> 32;
+        roll < u64::from(value)
+    }
+}
+
+/// A seed no other playback is likely to share: the clock, a count of
+/// playbacks, and the pattern's id.
+fn fresh_seed(id: u64) -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static PLAYBACKS: AtomicU32 = AtomicU32::new(0);
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() ^ d.as_secs() as u32);
+    let count = PLAYBACKS.fetch_add(1, Ordering::Relaxed);
+    clock ^ count.wrapping_mul(0x9E37_79B9) ^ (id as u32) ^ ((id >> 32) as u32)
 }
 
 /// The step a track is in: its index in the track, and the step (`None`
@@ -113,14 +194,32 @@ impl PatternPlayer {
     pub fn new(id: u64, pattern: &Pattern, from: usize) -> Self {
         let mut clock = PatternClock::new(pattern);
         clock.seek(from as u64);
-        Self {
+        let mut player = Self {
             id,
             clock,
             tracks: vec![TrackPlayback::default(); pattern.tracks.len()],
             paused: false,
             current_step: from,
             finished: false,
+        };
+        // `CHA` is random on every playback (ADR 0023).
+        player.seed_tracks(fresh_seed(id));
+        player
+    }
+
+    /// Seeds every track's `CHA` dice from `seed`.
+    fn seed_tracks(&mut self, seed: u32) {
+        let mut seeds = Xorshift32::new(seed);
+        for track in &mut self.tracks {
+            track.chance = Chance(Xorshift32::new(seeds.next_u32()));
         }
+    }
+
+    /// Makes `CHA` draw the same steps for the same `seed`: tests only;
+    /// games and the editor get a fresh draw every playback.
+    #[cfg(test)]
+    fn seed_chance(&mut self, seed: u32) {
+        self.seed_tracks(seed);
     }
 
     pub fn id(&self) -> u64 {
@@ -151,6 +250,7 @@ impl PatternPlayer {
         for track in &mut self.tracks {
             track.prev_pitch = None;
             track.legato_to = None;
+            track.hop = Hop::default();
         }
     }
 
@@ -202,22 +302,19 @@ impl PatternPlayer {
             self.finished = !pattern.looping;
             return;
         }
-        let step = if pattern.looping {
-            step % len
-        } else {
-            step.min(len)
-        };
-        self.current_step = step;
+        let step = if pattern.looping { step % len } else { step };
+        let mut playing = false;
         for (track, state) in self.tracks.iter_mut().enumerate() {
             if track < pattern.tracks.len() {
-                state.now = TrackStep {
-                    idx: step,
-                    step: pattern.track_step(track, step),
-                };
+                state.now = state.hop.step_at(pattern, track, step);
+                playing |= state.now.step.is_some();
                 tick_track(pattern, track, state, 0, out);
             }
         }
-        self.finished = !pattern.looping && step >= len;
+        // A one-shot plays on past its length while a `HOP` keeps a track
+        // going.
+        self.current_step = if playing { step } else { step.min(len) };
+        self.finished = !pattern.looping && !playing;
     }
 }
 
@@ -266,11 +363,25 @@ fn tick_track(
                 out.release(state);
             }
         }
+        // A step the dice skip isn't there: the track holds.
+        CommandType::Cha => {
+            if tick == 0 && state.chance.plays(cmd.value) {
+                play_step(pattern, track, now, state, out);
+            }
+        }
+        // After this step the track goes to step xx; past its end, nowhere.
+        CommandType::Hop => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+                let to = usize::from(cmd.value);
+                if to < pattern.tracks[track].steps.len() {
+                    state.hop.to = Some(to);
+                }
+            }
+        }
         // Not played yet: the step plays as if the command weren't there.
         CommandType::Arp
         | CommandType::Ret
-        | CommandType::Cha
-        | CommandType::Hop
         | CommandType::Tpo
         | CommandType::Pit
         | CommandType::Psl
@@ -1167,6 +1278,288 @@ mod tests {
                     Step::REST
                 ]),
             );
+        }
+    }
+
+    /// `CHA` and `HOP`: whether a step plays, and which step a track plays
+    /// next (ADR 0023).
+    mod sequencer_commands {
+        use super::*;
+        use crate::step_command::{StepCommand, StepKind};
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        fn with(step: Step, text: &str) -> Step {
+            let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
+            match step {
+                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
+                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        }
+
+        /// Tracks named `t0`, `t1`, … left to right, at 60 bpm, one step a beat.
+        fn tracks(tracks: Vec<Vec<Step>>, looping: bool) -> Playing {
+            let steps: BTreeMap<_, _> = tracks
+                .into_iter()
+                .enumerate()
+                .map(|(i, steps)| (format!("t{i}"), steps))
+                .collect();
+            let patches = steps.keys().map(|n| (n.clone(), default_patch())).collect();
+            Playing::new(
+                crate::pattern::compile_multi_track_pattern_with_steps(
+                    &steps,
+                    60.0,
+                    1.0,
+                    &patches,
+                    looping,
+                    Bus::Music,
+                )
+                .unwrap(),
+            )
+        }
+
+        /// The pitches each of the next `steps` steps starts, sorted.
+        fn heard(playing: &mut Playing, steps: usize) -> Vec<Vec<f32>> {
+            (0..steps)
+                .map(|_| {
+                    let mut f = freqs(&playing.run(1));
+                    f.sort_by(f32::total_cmp);
+                    let _ = playing.run(STEP - 1);
+                    f
+                })
+                .collect()
+        }
+
+        fn hzs(names: &[&str]) -> Vec<f32> {
+            let mut f: Vec<f32> = names.iter().map(|n| hz(n)).collect();
+            f.sort_by(f32::total_cmp);
+            f
+        }
+
+        /// Which of `steps` looped `CHA` notes play, with the chance source
+        /// seeded with `seed`.
+        fn chance_plays(text: &str, steps: usize, seed: u32) -> Vec<bool> {
+            let mut playing = tracks(vec![vec![with(note("C4"), text)]], true);
+            playing.player.seed_chance(seed);
+            heard(&mut playing, steps)
+                .iter()
+                .map(|f| !f.is_empty())
+                .collect()
+        }
+
+        #[test]
+        fn chaff_always_plays_and_cha00_never_does() {
+            assert!(chance_plays("CHAFF", 300, 1).iter().all(|&p| p));
+            assert!(chance_plays("CHA00", 300, 1).iter().all(|&p| !p));
+        }
+
+        #[test]
+        fn a_seeded_cha_plays_the_same_steps_every_time() {
+            let plays = chance_plays("CHA80", 400, 42);
+            assert_eq!(plays, chance_plays("CHA80", 400, 42));
+            assert_ne!(plays, chance_plays("CHA80", 400, 43));
+            // 0x80/0xFF: about half of them.
+            let played = plays.iter().filter(|&&p| p).count();
+            assert!((160..240).contains(&played), "{played} of 400 played");
+        }
+
+        #[test]
+        fn cha_plays_about_its_chance() {
+            let played = chance_plays("CHA40", 1000, 7)
+                .iter()
+                .filter(|&&p| p)
+                .count();
+            // 0x40/0xFF ≈ 25 %.
+            assert!((200..300).contains(&played), "{played} of 1000 played");
+        }
+
+        #[test]
+        fn every_playback_draws_its_own_chances() {
+            let pattern = tracks(vec![vec![with(note("C4"), "CHA80")]], true).pattern;
+            let runs: Vec<Vec<bool>> = (0..3)
+                .map(|_| {
+                    let mut playing = Playing::new(pattern.clone());
+                    heard(&mut playing, 64)
+                        .iter()
+                        .map(|f| !f.is_empty())
+                        .collect()
+                })
+                .collect();
+            assert!(
+                runs[0] != runs[1] || runs[1] != runs[2],
+                "three playbacks chose the same 64 steps"
+            );
+        }
+
+        #[test]
+        fn a_step_cha_skips_holds_the_track() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("E4"), "CHA00"), Step::REST]],
+                false,
+            );
+            assert_eq!(freqs(&playing.run(1)), vec![hz("C4")]);
+            assert!(playing.run(STEP).is_empty(), "no note-off, no note-on");
+            assert_eq!(playing.run(STEP), vec![Action::NoteOff { voice: 1 }]);
+        }
+
+        #[test]
+        fn hop_sends_only_its_own_track_to_its_step() {
+            let mut playing = tracks(
+                vec![
+                    vec![
+                        note("C4"),
+                        with(note("D4"), "HOP00"),
+                        note("E4"),
+                        note("F4"),
+                    ],
+                    vec![note("A2"), note("B2"), note("C3"), note("D3")],
+                ],
+                false,
+            );
+            assert_eq!(
+                heard(&mut playing, 4),
+                vec![
+                    hzs(&["C4", "A2"]),
+                    hzs(&["D4", "B2"]),
+                    hzs(&["C4", "C3"]),
+                    hzs(&["D4", "D3"]),
+                ]
+            );
+        }
+
+        #[test]
+        fn after_a_hop_the_track_plays_on_from_its_step() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    note("D4"),
+                    with(note("E4"), "HOP01"),
+                    note("F4"),
+                    note("G4"),
+                    note("A4"),
+                ]],
+                false,
+            );
+            assert_eq!(
+                heard(&mut playing, 6),
+                ["C4", "D4", "E4", "D4", "E4", "D4"].map(|n| vec![hz(n)])
+            );
+        }
+
+        #[test]
+        fn a_hop_on_a_tie_or_a_rest_jumps_too() {
+            for step in [Step::TIE, Step::REST] {
+                let mut playing = tracks(
+                    vec![vec![
+                        note("C4"),
+                        with(step, "HOP03"),
+                        note("E4"),
+                        note("F4"),
+                    ]],
+                    false,
+                );
+                let heard = heard(&mut playing, 3);
+                assert_eq!(heard[2], vec![hz("F4")], "{step:?}");
+            }
+        }
+
+        #[test]
+        fn a_hop_past_the_tracks_end_does_nothing() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("D4"), "HOP03"), note("E4")]],
+                true,
+            );
+            assert_eq!(
+                heard(&mut playing, 4),
+                ["C4", "D4", "E4", "C4"].map(|n| vec![hz(n)])
+            );
+        }
+
+        #[test]
+        fn a_looping_track_rejoins_the_pattern_when_it_wraps() {
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), note("D4"), with(note("E4"), "HOP01")],
+                    vec![note("A2"), note("B2"), note("C3"), note("D3")],
+                ],
+                true,
+            );
+            // The pattern is four steps; the first track loops D4, E4 from
+            // its step 2 until the pattern starts over.
+            let heard = heard(&mut playing, 6);
+            let first: Vec<f32> = heard.iter().map(|f| f[1]).collect();
+            assert_eq!(first, ["C4", "D4", "E4", "D4", "C4", "D4"].map(hz));
+        }
+
+        #[test]
+        fn a_hop_on_the_last_step_jumps_across_the_wrap() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), note("D4"), with(note("E4"), "HOP01")]],
+                true,
+            );
+            assert_eq!(
+                heard(&mut playing, 5),
+                ["C4", "D4", "E4", "D4", "E4"].map(|n| vec![hz(n)])
+            );
+        }
+
+        #[test]
+        fn a_one_shot_kept_going_by_a_hop_plays_on_and_reports_its_step() {
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("D4"), "HOP00")],
+                    vec![note("A2"), note("B2"), note("C3")],
+                ],
+                false,
+            );
+            let heard = heard(&mut playing, 6);
+            assert_eq!(heard[3], vec![hz("D4")], "the other track has ended");
+            assert_eq!(heard[5], vec![hz("D4")]);
+            assert!(!playing.player.is_finished());
+            assert_eq!(playing.player.current_step(), 5);
+        }
+
+        #[test]
+        fn a_one_shot_ends_when_its_tracks_run_out_after_a_hop() {
+            let mut playing = tracks(
+                vec![vec![with(note("C4"), "HOP02"), note("D4"), note("E4")]],
+                false,
+            );
+            assert_eq!(heard(&mut playing, 2), ["C4", "E4"].map(|n| vec![hz(n)]));
+            assert!(!playing.player.is_finished());
+            assert_eq!(playing.run(1), vec![Action::NoteOff { voice: 2 }]);
+            assert!(playing.player.is_finished());
+        }
+
+        #[test]
+        fn the_step_reports_the_shared_step_after_a_hop() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("D4"), "HOP00"), note("E4")]],
+                true,
+            );
+            let steps: Vec<usize> = (0..5)
+                .map(|_| {
+                    let _ = playing.run(1);
+                    let step = playing.player.current_step();
+                    let _ = playing.run(STEP - 1);
+                    step
+                })
+                .collect();
+            assert_eq!(steps, vec![0, 1, 2, 0, 1]);
+        }
+
+        #[test]
+        fn a_seek_drops_a_pending_hop() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("D4"), "HOP00"), note("E4")]],
+                true,
+            );
+            let _ = playing.run(STEP + 1);
+            playing.player.seek(2);
+            assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
         }
     }
 }

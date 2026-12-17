@@ -402,18 +402,14 @@ details, no specs.
 - **Tick** — a sixth of a **step**: the unit **step commands** count time
   in (a delay, a retrigger, an arpeggio's rate).
   _Avoid_: frame (one tick of a **session**), sub-step.
-- **Step slide** — the per-step `slide = true` flag that makes a
-  **glide**. On a pitch **step** it retriggers: a new voice starts at the
-  track's previous note and glides to its own over the **instrument**'s
-  `slide_ms`, moving every unpinned **part** and keeping its offset. On a
-  **tie** it is legato: the held voice glides to the track's next note
-  over one step, and that note continues the same voice. Not allowed on a
-  rest. Not an **instrument** value (ADR 0016).
-  _Avoid_: portamento step, slide lock.
-- **Glide** — a pitch move from the note a **track** last played to a new
-  note, made by a **step slide**. Distinct from a **part**'s **slide**,
-  which bends one note away from its own pitch.
-  _Avoid_: portamento, porta.
+- **Glide** — a pitch move from the note a **track** last played to a
+  new note over a number of **ticks**, made by a `PSL` **step command** on
+  the new note. Legato when the track's **voice** is still sounding (no
+  new attack); otherwise a new voice starts at the old pitch. Distinct
+  from a **part**'s **slide**, which bends one note away from its own
+  pitch.
+  _Avoid_: portamento, porta, step slide (the per-step flag `PSL`
+  replaced).
 - **Step string** — a compact pattern authoring format: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer

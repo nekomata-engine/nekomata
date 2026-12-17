@@ -1999,10 +1999,10 @@ impl AudioEngine {
             };
             let song = unsafe { &*slot.song };
             let id = player.id();
-            let started = player.tick(song, &mut || self.next_id(), &mut |action| {
+            let moved = player.tick(song, &mut || self.next_id(), &mut |action| {
                 apply_voice_event(voices, seq, action_event(action));
             });
-            if started {
+            if moved {
                 self.report_positions(i, player);
             }
             if player.is_finished() {

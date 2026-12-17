@@ -371,6 +371,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_track_falling_silent_between_the_other_tracks_steps_reports_it_at_once() {
+        let _guard = lock_engine_for_test();
+        reset();
+        // Track 0 runs out half a beat in, mid-way through track 1's step.
+        let s = song(&[("C4", 2.0), ("E4, F4", 1.0)], false);
+        assert!(play(s));
+        let _ = run(STEP / 4);
+        assert_eq!((step_of(s, 0), step_of(s, 1)), (Some(0), Some(0)));
+        let _ = run(STEP / 2);
+        assert_eq!((step_of(s, 0), step_of(s, 1)), (None, Some(0)));
+        reset();
+    }
+
+    #[test]
     fn at_most_eight_songs_play_and_a_ninth_fails() {
         let _guard = lock_engine_for_test();
         reset();

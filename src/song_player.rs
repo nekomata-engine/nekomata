@@ -92,8 +92,10 @@ impl SongPlayer {
     }
 
     /// Advances one output sample on every track, sending what to sound to
-    /// `emit`; `next_voice` hands out fresh voice ids. True when a step
-    /// started on any track, so a position moved. Doesn't allocate.
+    /// `emit`; `next_voice` hands out fresh voice ids. True when a position
+    /// moved: a step started on a track, or a track fell silent (which a
+    /// track running out does on the sample its next step would start).
+    /// Doesn't allocate.
     pub fn tick(
         &mut self,
         song: &Song,
@@ -107,10 +109,12 @@ impl SongPlayer {
         // to start are known: a `TPO` on one sets the song's tempo on every
         // track before any plays (ADR 0028). The rightmost wins a tie.
         let mut tempo = None;
+        let mut moved = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
                 *slot = None;
+                moved = true;
                 continue;
             };
             if t.player.runs_out_next(&phrase.pattern)
@@ -127,19 +131,19 @@ impl SongPlayer {
                 t.player.retime(bpm, at);
             }
         }
-        let mut started = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(phrase) = song.phrase_at(track, t.row, t.entry) else {
                 continue;
             };
-            started |= t.player.tick(&phrase.pattern, next_voice, emit);
+            moved |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
                 *slot = None;
+                moved = true;
             }
         }
         self.finished = self.tracks.iter().all(Option::is_none);
-        started
+        moved
     }
 }
 

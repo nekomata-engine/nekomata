@@ -3908,7 +3908,7 @@ mod tests {
             let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
             compiled.tracks[0].steps.clone()
         };
-        let rests = vec![crate::pattern::Step::Rest; 4];
+        let rests = vec![crate::pattern::Step::REST; 4];
         state.toggle_mute(0);
         assert_eq!(state.play(0), None);
         assert_eq!(lead_steps(&state), rests);
@@ -3926,7 +3926,7 @@ mod tests {
         state.toggle_mute(0);
         state.move_cursor((0, 1), false);
         assert_eq!(state.play_loop(), None);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST]);
         state.toggle_mute(0);
         let looped = loop_rows(state.pattern().unwrap(), 1, 1);
         assert_eq!(lead_steps(&state), looped.tracks[0].engine_steps());
@@ -3947,7 +3947,7 @@ mod tests {
         assert_eq!(state.play(0), None);
         state.press(Key::ToggleEdit);
         state.press(Key::Rest);
-        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::Rest);
+        assert_eq!(lead_steps(&state)[0], crate::pattern::Step::REST);
         state.press(Key::Undo);
         assert_eq!(
             lead_steps(&state),
@@ -3960,14 +3960,14 @@ mod tests {
         state.move_cursor((0, 1), false);
         state.press(Key::Tie);
         assert_eq!(steps(&state, 0)[1], Step::TIE);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest; 4]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST; 4]);
 
         // A loop plays its own rows of the edited pattern.
         state.toggle_mute(0);
         state.move_cursor((0, 2), false);
         assert_eq!(state.play_loop(), None);
         state.press(Key::Rest);
-        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::Rest]);
+        assert_eq!(lead_steps(&state), vec![crate::pattern::Step::REST]);
 
         state.stop();
         crate::pattern_registry::stop_all();

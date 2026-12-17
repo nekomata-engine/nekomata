@@ -130,7 +130,7 @@ impl State {
             let steps = if self.audible(i) {
                 track.engine_steps()
             } else {
-                vec![crate::pattern::Step::Rest; track.steps.len()]
+                vec![crate::pattern::Step::REST; track.steps.len()]
             };
             crate::pattern_registry::set_track_steps(handle, &track.name, steps);
         }

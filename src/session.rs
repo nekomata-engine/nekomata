@@ -5592,15 +5592,18 @@ mod tests {
                 [
                     Step::Tie {
                         slide: false,
-                        volume: Some(0.5)
+                        volume: Some(0.5),
+                        cmd: None
                     },
                     Step::Tie {
                         slide: false,
-                        volume: None
+                        volume: None,
+                        cmd: None
                     },
                     Step::Tie {
                         slide: true,
-                        volume: Some(0.25)
+                        volume: Some(0.25),
+                        cmd: None
                     },
                 ]
             );
@@ -5613,6 +5616,144 @@ mod tests {
                 err.contains("track 'lead'") && err.contains("rest"),
                 "{err}"
             );
+        }
+    }
+
+    /// `pattern.compile`'s per-step `cmd`: a step command (ADR 0023).
+    mod step_command_compile {
+        use crate::api::engine::register_pattern_api;
+        use crate::audio_engine::lock_engine_for_test;
+        use crate::step_command::{COMMANDS, CommandType, StepCommand};
+        use mlua::Lua;
+
+        fn compile(track: &str) -> mlua::Result<mlua::Value> {
+            let lua = Lua::new();
+            lua.globals()
+                .set("pattern", lua.create_table().unwrap())
+                .unwrap();
+            register_pattern_api(&lua).unwrap();
+            let src = format!(
+                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
+            );
+            let result = lua.load(src).eval::<mlua::Value>();
+            crate::pattern_registry::stop_all();
+            result
+        }
+
+        fn error_of(track: &str) -> String {
+            let _guard = lock_engine_for_test();
+            match compile(track) {
+                Ok(v) => panic!("expected {track} to fail, compiled to {v:?}"),
+                Err(e) => e.to_string(),
+            }
+        }
+
+        fn compiles(track: &str) {
+            let _guard = lock_engine_for_test();
+            if let Err(e) = compile(track) {
+                panic!("expected {track} to compile, got {e}");
+            }
+        }
+
+        /// The steps a Lua token table compiles to.
+        fn steps_of(track: &str) -> Vec<crate::pattern::Step> {
+            let lua = Lua::new();
+            let tbl: mlua::Table = lua.load(format!("return {track}")).eval().unwrap();
+            crate::api::engine::parse_token_table(&tbl, "lead").unwrap()
+        }
+
+        /// Whether ADR 0023's table allows `name` on a note, a tie and a
+        /// rest, written out by hand from the ADR.
+        fn allowed(name: &str) -> [bool; 3] {
+            match name {
+                "ARP" => [true, true, false],
+                "RET" => [true, false, false],
+                "DEL" | "KIL" | "HOP" | "TPO" => [true, true, true],
+                "OFF" => [true, true, false],
+                "CHA" | "PIT" | "PSL" => [true, false, false],
+                "PBN" | "PVB" => [true, true, false],
+                "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" => [true, true, true],
+                other => panic!("{other} isn't in ADR 0023's table"),
+            }
+        }
+
+        #[test]
+        fn every_command_compiles_on_the_kinds_of_step_that_allow_it() {
+            assert_eq!(COMMANDS.len(), 18, "ADR 0023 lists 18 types");
+            for info in COMMANDS {
+                let [note, tie, rest] = allowed(info.name);
+                for (token, ok) in [("E4", note), ("&", tie), ("-", rest)] {
+                    let track = format!(
+                        r#"{{ "C4", {{ note = "{token}", cmd = "{}A0" }} }}"#,
+                        info.name
+                    );
+                    if ok {
+                        compiles(&track);
+                    } else {
+                        let err = error_of(&track);
+                        assert!(
+                            err.contains("track 'lead'")
+                                && err.contains("step 2")
+                                && err.contains(info.name),
+                            "{track}: {err}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_malformed_cmd_is_a_compile_error_naming_the_track_and_step() {
+            for bad in [
+                r#""XYZ03""#,
+                r#""KIL3""#,
+                r#""KIL003""#,
+                r#""kil03""#,
+                r#""KIL0g""#,
+                r#""KIL0a""#,
+                r#""""#,
+                "3",
+                "true",
+            ] {
+                let err = error_of(&format!(
+                    r#"{{ "C4", "-", {{ note = "E4", cmd = {bad} }} }}"#
+                ));
+                assert!(
+                    err.contains("track 'lead'") && err.contains("step 3") && err.contains("cmd"),
+                    "cmd = {bad}: {err}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_cmd_that_does_nothing_compiles() {
+            compiles(r#"{ { note = "C4", cmd = "DEL00" }, { note = "E4", cmd = "PSL00" } }"#);
+            compiles(r#"{ { note = "-", cmd = "TPO00" }, { note = "&", cmd = "HOP7F" } }"#);
+        }
+
+        #[test]
+        fn each_kind_of_step_keeps_its_command() {
+            use crate::pattern::Step;
+            let kil = |value| {
+                Some(StepCommand {
+                    kind: CommandType::Kil,
+                    value,
+                })
+            };
+            let steps = steps_of(
+                r#"{ { note = "C4", cmd = "KIL01" }, { note = "&", cmd = "KIL02", volume = 0.5 }, { note = "-", cmd = "KILFF" }, "E4" }"#,
+            );
+            assert!(matches!(steps[0], Step::Pitch(_, p) if p.cmd == kil(1)));
+            assert_eq!(
+                steps[1],
+                Step::Tie {
+                    slide: false,
+                    volume: Some(0.5),
+                    cmd: kil(2)
+                }
+            );
+            assert_eq!(steps[2], Step::Rest { cmd: kil(0xFF) });
+            assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmd.is_none()));
         }
     }
 }

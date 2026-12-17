@@ -132,12 +132,17 @@ impl Track {
                     slide,
                 } => E::Pitch(
                     crate::pattern::midi_to_freq(midi),
-                    StepParams { volume, slide },
+                    StepParams {
+                        volume,
+                        slide,
+                        cmd: None,
+                    },
                 ),
-                Step::Rest => E::Rest,
+                Step::Rest => E::REST,
                 Step::Tie { volume, slide } => E::Tie {
                     slide: slide == Some(true),
                     volume,
+                    cmd: None,
                 },
             })
             .collect()
@@ -489,8 +494,8 @@ fn from_engine(step: crate::pattern::Step) -> Step {
             volume: params.volume,
             slide: params.slide,
         },
-        crate::pattern::Step::Rest => Step::Rest,
-        crate::pattern::Step::Tie { slide, volume } => Step::Tie {
+        crate::pattern::Step::Rest { .. } => Step::Rest,
+        crate::pattern::Step::Tie { slide, volume, .. } => Step::Tie {
             volume,
             slide: slide.then_some(true),
         },
@@ -2693,7 +2698,8 @@ return {{
             drums.steps[3],
             crate::pattern::Step::Tie {
                 slide: false,
-                volume: Some(0.3)
+                volume: Some(0.3),
+                cmd: None
             }
         );
     }
@@ -3368,14 +3374,16 @@ return {
             lead.steps[2],
             crate::pattern::Step::Tie {
                 slide: true,
-                volume: None
+                volume: None,
+                cmd: None
             }
         );
         assert_eq!(
             lead.steps[6],
             crate::pattern::Step::Tie {
                 slide: true,
-                volume: None
+                volume: None,
+                cmd: None
             }
         );
         // A loaded `slide = false` compiles too.

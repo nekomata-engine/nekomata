@@ -635,6 +635,7 @@ pub(crate) fn parse_token_table(
     track_name: &str,
 ) -> LuaResult<Vec<crate::pattern::Step>> {
     use crate::pattern::{Step, StepParams, parse_note_token};
+    use crate::step_command::StepCommand;
 
     let mut steps = Vec::new();
     for pair in token_tbl.pairs::<LuaValue, LuaValue>() {
@@ -696,18 +697,43 @@ pub(crate) fn parse_token_table(
                     }
                 };
 
+                // A step command, checked against the kind of step it's on
+                // (ADR 0023).
+                let cmd = match override_tbl.get::<LuaValue>("cmd")? {
+                    LuaValue::Nil => None,
+                    LuaValue::String(text) => Some(
+                        StepCommand::parse(&text.to_string_lossy(), base_step.kind()).map_err(
+                            |e| {
+                                LuaError::RuntimeError(format!(
+                                    "pattern.compile: track '{}': step {}: {}",
+                                    track_name, step_no, e
+                                ))
+                            },
+                        )?,
+                    ),
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "pattern.compile: track '{}': step {}: {}",
+                            track_name,
+                            step_no,
+                            crate::step_command::not_a_string(other.type_name())
+                        )));
+                    }
+                };
+
                 match base_step {
-                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide }),
-                    Step::Rest if slide == Some(true) => {
+                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, slide, cmd }),
+                    Step::Rest { .. } if slide == Some(true) => {
                         return Err(LuaError::RuntimeError(format!(
                             "pattern.compile: track '{}': a rest can't slide",
                             track_name
                         )));
                     }
-                    Step::Rest => Step::Rest,
+                    Step::Rest { .. } => Step::Rest { cmd },
                     Step::Tie { .. } => Step::Tie {
                         slide: slide == Some(true),
                         volume,
+                        cmd,
                     },
                 }
             }

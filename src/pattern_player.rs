@@ -1,13 +1,20 @@
 //! One playing pattern, on the audio side: its [`PatternClock`] and what
 //! each track remembers between steps. The mixer ticks it once per output
 //! sample, so a step's notes start on the exact sample the step does (ADR
-//! 0017).
+//! 0017), and a step command's tick-timed actions on the exact sample of
+//! their tick (ADR 0023).
 //!
 //! Pure and allocation-free once built: it reads the pattern it's given and
 //! reports what to sound as [`Action`]s. The main thread builds it (that's
 //! where its per-track memory is allocated) and hands it to the mixer.
+//!
+//! Every step command acts from one place, [`tick_track`]: one arm per
+//! command type, called on each of a step's six ticks. What a command must
+//! remember past its step goes in [`TrackPlayback`], a field (or a small
+//! struct of them) per command.
 
 use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
+use crate::step_command::CommandType;
 
 /// What a step asks of the voices.
 // A note-on carries its patch, modulator slots and all; the mixer hands
@@ -34,6 +41,8 @@ pub enum Action {
     /// volume, or a note's when the note continues a voice a sliding tie
     /// glided to it.
     SetVolume { voice: u32, volume: f32 },
+    /// Stop `voice` dead, release and all: a `KIL` step command.
+    Kill { voice: u32 },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -41,6 +50,9 @@ pub enum Action {
 struct TrackPlayback {
     /// The voice the track is sounding or holding.
     voice: Option<u32>,
+    /// The voice the track last released, which may still sound its
+    /// release: a `KIL` on a rest cuts it.
+    released: Option<u32>,
     /// The pitch the track last played in this playback; rests keep it. A
     /// sliding note glides from here (ADR 0016).
     prev_pitch: Option<f32>,
@@ -48,6 +60,17 @@ struct TrackPlayback {
     /// continues the voice if it is that pitch; any other (after a seek)
     /// retriggers.
     legato_to: Option<f32>,
+    /// The step the track is in, which its ticks act on.
+    now: TrackStep,
+}
+
+/// The step a track is in: its index in the track, and the step (`None`
+/// once a one-shot track has run out). A copy, so an edit swapped in
+/// mid-step changes the next step, not this one.
+#[derive(Debug, Default, Clone, Copy)]
+struct TrackStep {
+    idx: usize,
+    step: Option<Step>,
 }
 
 /// A playing pattern's clock and track memory.
@@ -60,9 +83,28 @@ pub struct PatternPlayer {
     tracks: Vec<TrackPlayback>,
     paused: bool,
     /// The step last started: wrapped in loop mode, the track length once
-    /// a one-shot has run out.
+    /// a one-shot has run out. A step starts on its first tick, even when
+    /// a `DEL` holds back what it plays.
     current_step: usize,
     finished: bool,
+}
+
+/// Where a track's steps sound: the owner its voices carry, fresh voice
+/// ids, and the actions out.
+struct Out<'a, N, E> {
+    owner: u64,
+    next_voice: &'a mut N,
+    emit: &'a mut E,
+}
+
+impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+    /// Releases the track's voice, if it holds one.
+    fn release(&mut self, state: &mut TrackPlayback) {
+        if let Some(voice) = state.voice.take() {
+            (self.emit)(Action::NoteOff { voice });
+            state.released = Some(voice);
+        }
+    }
 }
 
 impl PatternPlayer {
@@ -112,9 +154,9 @@ impl PatternPlayer {
         }
     }
 
-    /// Advances one output sample. If a step starts on it, plays the step
-    /// on every track first, sending what to sound to `emit`. `next_voice`
-    /// hands out fresh voice ids. Doesn't allocate.
+    /// Advances one output sample. If a step or one of its ticks starts on
+    /// it, plays that tick on every track, sending what to sound to `emit`.
+    /// `next_voice` hands out fresh voice ids. Doesn't allocate.
     pub fn tick(
         &mut self,
         pattern: &Pattern,
@@ -124,21 +166,42 @@ impl PatternPlayer {
         if self.paused || self.finished {
             return;
         }
-        let Some(step) = self.clock.tick() else {
+        let Some(at) = self.clock.tick() else {
             return;
         };
+        let mut out = Out {
+            owner: self.id,
+            next_voice,
+            emit,
+        };
+        if at.tick == 0 {
+            self.start_step(pattern, at.step as usize, &mut out);
+            return;
+        }
+        for (track, state) in self.tracks.iter_mut().enumerate() {
+            if track < pattern.tracks.len() {
+                tick_track(pattern, track, state, at.tick, &mut out);
+            }
+        }
+    }
+
+    /// Starts shared step `step` (unwrapped) on every track: its tick 0.
+    fn start_step(
+        &mut self,
+        pattern: &Pattern,
+        step: usize,
+        out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    ) {
         let len = pattern.max_track_len();
         if len == 0 {
             // Nothing left to play: release what still sounds.
             for state in &mut self.tracks {
-                if let Some(voice) = state.voice.take() {
-                    emit(Action::NoteOff { voice });
-                }
+                state.now = TrackStep::default();
+                out.release(state);
             }
             self.finished = !pattern.looping;
             return;
         }
-        let step = step as usize;
         let step = if pattern.looping {
             step % len
         } else {
@@ -147,10 +210,82 @@ impl PatternPlayer {
         self.current_step = step;
         for (track, state) in self.tracks.iter_mut().enumerate() {
             if track < pattern.tracks.len() {
-                play_step(pattern, track, step, self.id, state, next_voice, emit);
+                state.now = TrackStep {
+                    idx: step,
+                    step: pattern.track_step(track, step),
+                };
+                tick_track(pattern, track, state, 0, out);
             }
         }
         self.finished = !pattern.looping && step >= len;
+    }
+}
+
+/// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: the one place
+/// a step command acts (ADR 0023). A step without one plays on its start.
+/// Ticks stop at the next step, so a command value reaching it does
+/// nothing: a `DEL06` step never plays, a `KIL06` never kills.
+fn tick_track(
+    pattern: &Pattern,
+    track: usize,
+    state: &mut TrackPlayback,
+    tick: u8,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    let now = state.now;
+    let Some(cmd) = now.step.and_then(|step| step.cmd()) else {
+        if tick == 0 {
+            play_step(pattern, track, now, state, out);
+        }
+        return;
+    };
+    match cmd.kind {
+        // The whole step waits: on a note or tie the release before it
+        // too, on a rest its release.
+        CommandType::Del => {
+            if tick == cmd.value {
+                play_step(pattern, track, now, state, out);
+            }
+        }
+        // The held voice, or on a rest the one it released, stops dead.
+        CommandType::Kil => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+            }
+            if tick == cmd.value
+                && let Some(voice) = state.voice.take().or(state.released.take())
+            {
+                (out.emit)(Action::Kill { voice });
+            }
+        }
+        CommandType::Off => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+            }
+            if tick == cmd.value {
+                out.release(state);
+            }
+        }
+        // Not played yet: the step plays as if the command weren't there.
+        CommandType::Arp
+        | CommandType::Ret
+        | CommandType::Cha
+        | CommandType::Hop
+        | CommandType::Tpo
+        | CommandType::Pit
+        | CommandType::Psl
+        | CommandType::Pbn
+        | CommandType::Pvb
+        | CommandType::Har
+        | CommandType::Tbr
+        | CommandType::Mor
+        | CommandType::Cut
+        | CommandType::Res
+        | CommandType::Aux => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+            }
+        }
     }
 }
 
@@ -159,13 +294,11 @@ impl PatternPlayer {
 fn play_step(
     pattern: &Pattern,
     track: usize,
-    step_idx: usize,
-    owner: u64,
+    now: TrackStep,
     state: &mut TrackPlayback,
-    next_voice: &mut impl FnMut() -> u32,
-    emit: &mut impl FnMut(Action),
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    match pattern.track_step(track, step_idx) {
+    match now.step {
         Some(Step::Pitch(freq, params)) => {
             if state.legato_to == Some(freq)
                 && let Some(voice) = state.voice
@@ -173,13 +306,11 @@ fn play_step(
                 // A sliding tie already glided the held voice here.
                 if let Some(step_volume) = params.volume {
                     let volume = pattern.tracks[track].voice_volume(step_volume);
-                    emit(Action::SetVolume { voice, volume });
+                    (out.emit)(Action::SetVolume { voice, volume });
                 }
             } else {
-                if let Some(voice) = state.voice.take() {
-                    emit(Action::NoteOff { voice });
-                }
-                let mut note = pattern.note_on(track, freq, params, owner);
+                out.release(state);
+                let mut note = pattern.note_on(track, freq, params, out.owner);
                 if params.slide == Some(true)
                     && let Some(prev) = state.prev_pitch
                 {
@@ -189,23 +320,23 @@ fn play_step(
                         ms: patch.resolve(0, pattern.bus).slide_ms,
                     });
                 }
-                let voice = next_voice();
+                let voice = (out.next_voice)();
                 state.voice = Some(voice);
-                emit(Action::NoteOn { note, voice });
+                (out.emit)(Action::NoteOn { note, voice });
             }
             state.legato_to = None;
             state.prev_pitch = Some(freq);
         }
-        Some(Step::Tie { slide, volume }) => {
+        Some(Step::Tie { slide, volume, .. }) => {
             if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
                 let volume = pattern.tracks[track].voice_volume(step_volume);
-                emit(Action::SetVolume { voice, volume });
+                (out.emit)(Action::SetVolume { voice, volume });
             }
             if slide
                 && state.legato_to.is_none()
-                && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, step_idx))
+                && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, now.idx))
             {
-                emit(Action::Glide {
+                (out.emit)(Action::Glide {
                     voice,
                     freq_hz: to,
                     glide_ms: pattern.step_duration_seconds() * 1000.0,
@@ -213,10 +344,8 @@ fn play_step(
                 state.legato_to = Some(to);
             }
         }
-        Some(Step::Rest) | None => {
-            if let Some(voice) = state.voice.take() {
-                emit(Action::NoteOff { voice });
-            }
+        Some(Step::Rest { .. }) | None => {
+            out.release(state);
             state.legato_to = None;
         }
     }
@@ -487,6 +616,7 @@ mod tests {
                 StepParams {
                     volume: None,
                     slide: Some(true),
+                    cmd: None,
                 },
             )
         }
@@ -495,6 +625,7 @@ mod tests {
             Step::Tie {
                 slide: false,
                 volume: None,
+                cmd: None,
             }
         }
 
@@ -502,6 +633,7 @@ mod tests {
             Step::Tie {
                 slide: true,
                 volume: None,
+                cmd: None,
             }
         }
 
@@ -586,7 +718,7 @@ mod tests {
         #[test]
         fn a_sliding_note_after_a_rest_glides_from_the_note_before_it() {
             let mut p = one_track(
-                vec![note("C4"), Step::Rest, slide("E4")],
+                vec![note("C4"), Step::REST, slide("E4")],
                 default_patch(),
                 false,
             );
@@ -639,6 +771,7 @@ mod tests {
                 StepParams {
                     volume: Some(0.9),
                     slide: None,
+                    cmd: None,
                 },
             );
             let mut p = one_track(vec![note("C4"), slide_tie(), loud_e4], sustaining(), false);
@@ -681,7 +814,7 @@ mod tests {
             let _ = p.run(1);
             assert!(glides(&p.step()).is_empty());
             let mut q = one_track(
-                vec![note("C4"), slide_tie(), Step::Rest, note("E4")],
+                vec![note("C4"), slide_tie(), Step::REST, note("E4")],
                 sustaining(),
                 true,
             );
@@ -720,6 +853,7 @@ mod tests {
 
         fn tie_with_volume(slide: bool) -> Step {
             Step::Tie {
+                cmd: None,
                 slide,
                 volume: Some(0.25),
             }
@@ -750,6 +884,7 @@ mod tests {
                 StepParams {
                     volume: Some(0.5),
                     slide: None,
+                    cmd: None,
                 },
             );
             let mut p = one_track(vec![quiet_c4, note("E4")], default_patch(), false);
@@ -771,7 +906,7 @@ mod tests {
             );
             assert!(first.run(1).is_empty(), "a tie on the first step");
             let mut after_rest = one_track(
-                vec![note("C4"), Step::Rest, tie_with_volume(false)],
+                vec![note("C4"), Step::REST, tie_with_volume(false)],
                 sustaining(),
                 false,
             );
@@ -807,6 +942,231 @@ mod tests {
             let _ = p.step();
             p.player = PatternPlayer::new(8, &p.pattern, 0);
             assert_eq!(glide_of(&p.run(1)), None);
+        }
+    }
+
+    /// Step commands that act on ticks (ADR 0023). One step = 1 s, so a
+    /// tick is exactly 8 000 samples.
+    mod tick_commands {
+        use super::*;
+        use crate::step_command::{StepCommand, StepKind};
+
+        const TICK: u64 = STEP / 6;
+
+        fn cmd(text: &str, kind: StepKind) -> Option<StepCommand> {
+            Some(StepCommand::parse(text, kind).unwrap())
+        }
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        fn note_with(name: &str, text: &str) -> Step {
+            Step::Pitch(
+                hz(name),
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            )
+        }
+
+        fn tie_with(text: &str, volume: Option<f32>) -> Step {
+            Step::Tie {
+                slide: false,
+                volume,
+                cmd: cmd(text, StepKind::Tie),
+            }
+        }
+
+        fn rest_with(text: &str) -> Step {
+            Step::Rest {
+                cmd: cmd(text, StepKind::Rest),
+            }
+        }
+
+        fn sustaining() -> InstrumentOpts {
+            let mut patch = default_patch();
+            let part = patch.parts[0].as_mut().unwrap();
+            part.shape = Some(1); // ADSR
+            part.sustain = Some(0.8);
+            patch
+        }
+
+        impl Playing {
+            /// Runs `samples` samples: what was asked of the voices, each
+            /// with the sample (from now) it was asked on.
+            fn run_timed(&mut self, samples: u64) -> Vec<(u64, Action)> {
+                let mut out = Vec::new();
+                let voices = &mut self.voices;
+                for n in 0..samples {
+                    self.player.tick(
+                        &self.pattern,
+                        &mut || {
+                            *voices += 1;
+                            *voices
+                        },
+                        &mut |a| out.push((n, a)),
+                    );
+                }
+                out
+            }
+        }
+
+        /// What `steps` ask of the voices over their length, looped once,
+        /// with the sample each is asked on.
+        fn timed(steps: Vec<Step>) -> Vec<(u64, Action)> {
+            let len = steps.len() as u64;
+            one_track(steps, sustaining(), false).run_timed(len * STEP + 1)
+        }
+
+        /// The one note-on among `actions`, by pitch, at the sample it starts.
+        fn note_on_at(actions: &[(u64, Action)], name: &str) -> Vec<u64> {
+            actions
+                .iter()
+                .filter_map(|(n, a)| match a {
+                    Action::NoteOn { note, .. } if note.patch.freq_hz == Some(hz(name)) => Some(*n),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        #[test]
+        fn del_on_a_note_delays_the_note_and_the_release_before_it() {
+            let actions = timed(vec![note("C4"), note_with("E4", "DEL03")]);
+            assert_eq!(note_on_at(&actions, "E4"), vec![STEP + 3 * TICK]);
+            assert!(
+                actions.contains(&(STEP + 3 * TICK, Action::NoteOff { voice: 1 })),
+                "{actions:?}"
+            );
+        }
+
+        #[test]
+        fn del00_plays_as_if_it_were_not_there() {
+            assert_eq!(
+                timed(vec![note("C4"), note_with("E4", "DEL00"), Step::REST]),
+                timed(vec![note("C4"), note("E4"), Step::REST])
+            );
+        }
+
+        #[test]
+        fn del_on_a_tie_delays_its_volume_change() {
+            let actions = timed(vec![note("C4"), tie_with("DEL02", Some(0.5))]);
+            assert_eq!(
+                actions,
+                vec![
+                    (0, actions[0].1),
+                    (
+                        STEP + 2 * TICK,
+                        Action::SetVolume {
+                            voice: 1,
+                            volume: 0.25
+                        }
+                    ),
+                    (2 * STEP, Action::NoteOff { voice: 1 }),
+                ]
+            );
+        }
+
+        #[test]
+        fn del_on_a_rest_delays_the_release() {
+            let actions = timed(vec![note("C4"), rest_with("DEL04")]);
+            assert_eq!(
+                actions[1..],
+                [(STEP + 4 * TICK, Action::NoteOff { voice: 1 })]
+            );
+        }
+
+        #[test]
+        fn a_delay_that_reaches_the_next_step_never_plays() {
+            let actions = timed(vec![note("C4"), note_with("E4", "DEL06"), Step::REST]);
+            assert!(note_on_at(&actions, "E4").is_empty(), "{actions:?}");
+            assert_eq!(actions[1..], [(2 * STEP, Action::NoteOff { voice: 1 })]);
+        }
+
+        #[test]
+        fn the_playhead_reports_a_delayed_step_from_its_start() {
+            let mut p = one_track(
+                vec![note("C4"), note_with("E4", "DEL03")],
+                sustaining(),
+                true,
+            );
+            let _ = p.run(STEP + 1);
+            assert_eq!(p.player.current_step(), 1);
+        }
+
+        #[test]
+        fn kil_on_a_note_stops_its_voice_dead_on_the_tick() {
+            let actions = timed(vec![note_with("C4", "KIL02"), Step::REST]);
+            assert_eq!(
+                actions[1..],
+                [(2 * TICK, Action::Kill { voice: 1 })],
+                "the rest has nothing left to release"
+            );
+        }
+
+        #[test]
+        fn kil_on_a_tie_stops_the_held_voice() {
+            let actions = timed(vec![note("C4"), tie_with("KIL01", None), Step::TIE]);
+            assert_eq!(actions[1..], [(STEP + TICK, Action::Kill { voice: 1 })]);
+        }
+
+        #[test]
+        fn kil_on_a_rest_cuts_the_releasing_tail() {
+            let actions = timed(vec![note("C4"), rest_with("KIL03")]);
+            assert_eq!(
+                actions[1..],
+                [
+                    (STEP, Action::NoteOff { voice: 1 }),
+                    (STEP + 3 * TICK, Action::Kill { voice: 1 }),
+                ]
+            );
+        }
+
+        #[test]
+        fn off_on_a_note_releases_it_on_the_tick() {
+            let actions = timed(vec![note_with("C4", "OFF04"), Step::TIE, Step::REST]);
+            assert_eq!(actions[1..], [(4 * TICK, Action::NoteOff { voice: 1 })]);
+        }
+
+        #[test]
+        fn off_on_a_tie_releases_the_held_voice() {
+            let actions = timed(vec![note("C4"), tie_with("OFF05", None)]);
+            assert_eq!(
+                actions[1..],
+                [(STEP + 5 * TICK, Action::NoteOff { voice: 1 })]
+            );
+        }
+
+        #[test]
+        fn a_kill_or_release_that_reaches_the_next_step_does_nothing() {
+            let actions = timed(vec![note_with("C4", "KIL06"), note_with("E4", "OFFFF")]);
+            assert_eq!(
+                actions.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                vec![0, STEP, STEP, 2 * STEP],
+                "{actions:?}"
+            );
+        }
+
+        #[test]
+        fn values_that_do_nothing_play_as_if_the_command_were_not_there() {
+            // ADR 0023: PSL00, DEL00 and TPO00 do nothing.
+            assert_eq!(
+                timed(vec![
+                    note_with("C4", "PSL00"),
+                    tie_with("DEL00", Some(0.5)),
+                    rest_with("TPO00")
+                ]),
+                timed(vec![
+                    note("C4"),
+                    Step::Tie {
+                        slide: false,
+                        volume: Some(0.5),
+                        cmd: None
+                    },
+                    Step::REST
+                ]),
+            );
         }
     }
 }

@@ -84,6 +84,7 @@ mod save;
 mod session;
 mod shader;
 mod sprite_batch;
+mod step_command;
 mod synth;
 mod touch;
 mod touch_overlay;

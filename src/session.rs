@@ -4055,7 +4055,7 @@ mod tests {
             )
             .eval()
             .unwrap();
-        for genre in ["rock", "symphonic", "ambient"] {
+        for genre in ["rock", "symphonic", "electro", "ambient"] {
             assert!(demos.iter().any(|d| d == genre), "{genre}: {demos:?}");
         }
         for (i, name) in demos.iter().enumerate() {

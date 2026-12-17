@@ -2116,7 +2116,8 @@ pattern is rebuilt from it when needed.
 - `pattern.stop_all()` — stops every pattern. Live reload and reset already
   call it, so a pattern never plays on under its edited copy.
 - `pattern.step(handle)` — the current 0-based step, shared by every track:
-  the step that last started, even when a `DEL` holds back what it plays.
+  the step that last started, even when a `DEL` holds back what it plays or
+  a `HOP` sends a track elsewhere.
   Safe to poll each frame to sync visuals to the beat; `0` when stopped.
 
 All tracks of a pattern share one clock, so they never drift apart. The clock
@@ -2209,10 +2210,22 @@ Each command:
 - **`OFF xx`** — releases the track's voice xx ticks into the step, as a rest
   would: the instrument plays its release. Use it to play a sustained
   instrument shorter than a step without a click.
-- **`CHA xx`** — chance. *Not played yet: it compiles and saves, and the
-  step plays as if it weren't there.*
-- **`HOP xx`** — jump. *Not played yet: it compiles and saves, and the step
-  plays as if it weren't there.*
+- **`CHA xx`** — the note plays with chance xx/FF: `CHAFF` always plays,
+  `CHA80` about half the time, `CHA00` never. When it doesn't, the track
+  holds as if the step weren't there: the note before rings on, with no
+  release, and its arpeggio, sound and bend go on as through a tie. The draw is random on every playback, so a looping hi-hat line
+  with a few `CHA` steps varies by itself, and a game's music doesn't repeat
+  exactly. There is no seed.
+- **`HOP xx`** — after this step, this track goes to its step xx (0-based)
+  and plays on from there; the other tracks play on where they are. A `HOP`
+  back to an earlier step loops a short phrase inside a longer pattern. A
+  `HOP` past the track's end does nothing, so shortening a track doesn't
+  break the pattern. When a looping pattern starts over, every track starts
+  over at step 0 with it, unless a `HOP` on the pattern's last step sends it
+  elsewhere. In a one-shot pattern a `HOP` may keep a track, and so the
+  pattern, playing for as long as it loops; the pattern ends once every
+  track has run out. `pattern.step` and the editor's playhead keep counting
+  the pattern's shared steps, not where a `HOP` sent a track.
 - **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
   120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
   every step after it, last as long as the new tempo says. It holds until

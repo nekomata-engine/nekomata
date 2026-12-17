@@ -94,3 +94,9 @@ released.
   even when a `DEL` holds back what it plays.
 - `KIL` fades the voice out over the ~5 ms volume ramp instead of
   cutting it, so a kill doesn't click.
+- `CHA` draws from dice the pattern player owns, seeded afresh on every
+  playback; only tests can seed them.
+- After a `HOP` a track counts its own steps, but a looping pattern
+  starting over brings every track back to step 0 (unless a `HOP` on the
+  last step sends it elsewhere), so each pass plays the same.
+  `pattern.step` keeps counting the shared steps.

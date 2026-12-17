@@ -1003,11 +1003,101 @@ mod tests {
         assert!(err.contains("boom"), "{err}");
     }
 
+    /// A **bundle** whose `.lua` and `data/` files read as changed at
+    /// every check, as a project being saved over and over would. It
+    /// still can't reload.
+    struct ChangingBundle {
+        bundle: crate::vfs::BundleBacked,
+        /// Seconds past the epoch the next mtime read reports.
+        clock: std::cell::Cell<u64>,
+    }
+
+    impl ChangingBundle {
+        fn tick(&self) -> Option<SystemTime> {
+            self.clock.set(self.clock.get() + 1);
+            Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.clock.get()))
+        }
+    }
+
+    impl VirtualFs for ChangingBundle {
+        fn script_name(&self) -> String {
+            self.bundle.script_name()
+        }
+        fn read_script(&self) -> Option<Vec<u8>> {
+            self.bundle.read_script()
+        }
+        fn read_sprites(&self) -> Option<Vec<u8>> {
+            self.bundle.read_sprites()
+        }
+        fn sprites_mtime(&self) -> Option<SystemTime> {
+            self.bundle.sprites_mtime()
+        }
+        fn read_palette(&self) -> Option<Vec<u8>> {
+            self.bundle.read_palette()
+        }
+        fn palette_mtime(&self) -> Option<SystemTime> {
+            self.bundle.palette_mtime()
+        }
+        fn sfx_stems(&self) -> Vec<String> {
+            self.bundle.sfx_stems()
+        }
+        fn read_sfx(&self, stem: &str) -> Option<Vec<u8>> {
+            self.bundle.read_sfx(stem)
+        }
+        fn sfx_manifest(&self) -> std::collections::HashMap<String, SystemTime> {
+            self.bundle.sfx_manifest()
+        }
+        fn music_entries(&self) -> Vec<(String, String)> {
+            self.bundle.music_entries()
+        }
+        fn read_music(&self, stem: &str, ext: &str) -> Option<Vec<u8>> {
+            self.bundle.read_music(stem, ext)
+        }
+        fn music_manifest(&self) -> std::collections::HashMap<String, SystemTime> {
+            self.bundle.music_manifest()
+        }
+        fn image_names(&self) -> Vec<String> {
+            self.bundle.image_names()
+        }
+        fn read_image(&self, name: &str) -> Option<Vec<u8>> {
+            self.bundle.read_image(name)
+        }
+        fn image_manifest(&self) -> std::collections::HashMap<String, SystemTime> {
+            self.bundle.image_manifest()
+        }
+        fn read_module(&self, mod_name: &str) -> Option<(Vec<u8>, String)> {
+            self.bundle.read_module(mod_name)
+        }
+        fn read_file(&self, rel: &str) -> Option<Vec<u8>> {
+            self.bundle.read_file(rel)
+        }
+        fn freshest_lua_mtime(&self) -> Option<SystemTime> {
+            self.tick()
+        }
+        fn freshest_data_mtime(&self) -> Option<SystemTime> {
+            self.tick()
+        }
+        fn lua_files(&self) -> Vec<crate::vfs::LuaSource> {
+            self.bundle.lua_files()
+        }
+        fn supports_reload(&self) -> bool {
+            self.bundle.supports_reload()
+        }
+        fn as_bundle(&self) -> Option<&crate::bundle::Bundle> {
+            self.bundle.as_bundle()
+        }
+    }
+
     /// A shipped game runs from a **bundle**, even one built in dev
-    /// mode: its script never re-runs.
+    /// mode: its script never re-runs, however its files' mtimes move.
     #[test]
     fn a_game_built_from_a_bundle_never_reloads() {
-        let vfs = project(&[("main.lua", "Runs = (Runs or 0) + 1")]);
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("main.lua", b"Runs = (Runs or 0) + 1".to_vec());
+        let vfs: Rc<dyn VirtualFs> = Rc::new(ChangingBundle {
+            bundle: crate::vfs::BundleBacked::new(bundle),
+            clock: std::cell::Cell::new(0),
+        });
         let mut game = build(&vfs);
         for _ in 0..3 {
             assert_eq!(game.poll_reload(), ScriptReload::Nothing);

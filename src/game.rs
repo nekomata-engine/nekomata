@@ -1259,6 +1259,36 @@ mod tests {
             assert_eq!(score, 8, "the old _update stays bound");
         }
 
+        /// The discarded build registered a menu item before failing; its
+        /// callback lives in a Lua state that is gone, so the item must
+        /// not stay in the pause menu.
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_that_fails_to_build_leaves_no_menu_items_behind() {
+            let _audio = crate::audio_engine::lock_engine_for_test();
+            let dir = tempfile::TempDir::new().unwrap();
+            let main = dir.path().join("main.lua");
+            std::fs::write(
+                &main,
+                r#"function _init() neko.menu_item("Old", function() end) end"#,
+            )
+            .unwrap();
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(&main));
+            let mut game = build(&vfs);
+
+            std::fs::write(
+                &main,
+                r#"neko.menu_item("New", function() end); input = nil"#,
+            )
+            .unwrap();
+            assert!(!game.reset(), "the reset reports it didn't run");
+
+            assert_eq!(
+                crate::menu_items::snapshot_labels(&game.link().menu_items),
+                Vec::<String>::new()
+            );
+        }
+
         #[test]
         fn a_reset_reruns_init_in_a_fresh_lua_state() {
             let _audio = crate::audio_engine::lock_engine_for_test();

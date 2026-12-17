@@ -4,7 +4,9 @@
 //! sounds the steps on the audio thread (ADR 0017, ADR 0028). A stop is an
 //! event through the audio engine's ring; each track's position and a
 //! one-shot's end come back from atomics the mixer publishes. The pause
-//! menu's clock switch (`pattern_registry::set_paused_all`) stops songs too.
+//! menu's and the background's pause of music sequencing
+//! ([`AudioEngine::set_sequencing_paused`](crate::audio_engine::AudioEngine::set_sequencing_paused))
+//! stops songs too.
 //!
 //! The mixer can't allocate or free, so what it's handed stays owned here
 //! and is freed once the engine reports it has applied the event that let
@@ -269,7 +271,6 @@ pub(crate) fn compiled(id: u64) -> Option<Song> {
 pub(crate) mod tests {
     use super::*;
     use crate::audio_engine::lock_engine_for_test;
-    use crate::pattern_registry::set_paused_all;
     use crate::song::compile;
     use crate::song::tests::one_row;
 
@@ -302,7 +303,7 @@ pub(crate) mod tests {
     fn reset() {
         engine().install_part_renderers_for_test();
         stop_all();
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP / 4);
     }
 
@@ -406,10 +407,10 @@ pub(crate) mod tests {
         let s = song(&[("C4, D4, E4", 1.0)], true);
         assert!(play(s));
         let _ = run(STEP / 2);
-        set_paused_all(true);
+        engine().set_sequencing_paused(true);
         let _ = run(3 * STEP);
         assert_eq!(step_of(s, 0), Some(0), "the clock stood still");
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP);
         assert_eq!(step_of(s, 0), Some(1));
         reset();

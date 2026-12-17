@@ -1106,22 +1106,22 @@ impl Session {
             Some(true) => {
                 self.game.link().music.borrow_mut().pause();
                 crate::audio_engine::engine().set_paused(true);
-                crate::pattern_registry::set_paused_all(true);
+                crate::audio_engine::engine().set_sequencing_paused(true);
             }
             Some(false) => {
                 self.game.link().music.borrow_mut().resume();
                 crate::audio_engine::engine().set_paused(false);
-                crate::pattern_registry::set_paused_all(false);
+                crate::audio_engine::engine().set_sequencing_paused(false);
             }
             None => {}
         }
-        // Background pause: the UI thread silenced synth and patterns
+        // Background pause: the UI thread silenced synth and sequencing
         // when the app left the screen. Back on screen, they resume here,
         // unless the pause menu is holding them.
         #[cfg(android)]
         if crate::android::background::take_returned() && !self.pause.open {
             crate::audio_engine::engine().set_paused(false);
-            crate::pattern_registry::set_paused_all(false);
+            crate::audio_engine::engine().set_sequencing_paused(false);
         }
         self.game.link().music.borrow_mut().update();
 

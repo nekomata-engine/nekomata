@@ -363,12 +363,6 @@ pub fn set_paused(handle: PatternHandle, paused: bool) {
     PATTERN_REGISTRY.lock().unwrap().set_paused(handle, paused)
 }
 
-/// Stops or restarts every pattern's and every song's clock (the pause
-/// menu, the app in the background). Lock-free, so any thread may call it.
-pub fn set_paused_all(paused: bool) {
-    engine().set_patterns_paused(paused);
-}
-
 /// Moves a pattern to the start of `step`: that step plays next, at once
 /// if the pattern plays. Lets the pattern editor play from its cursor.
 #[cfg(desktop)]
@@ -461,7 +455,7 @@ pub(crate) mod tests {
         // Every part plays a model: give the global engine's voices theirs.
         engine().install_part_renderers_for_test();
         let _ = stop_all();
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         // Let the mixer take the stops and the voices fade.
         let _ = run(STEP / 4);
     }
@@ -685,10 +679,10 @@ pub(crate) mod tests {
         let h = compile("A4, C4, E4", true);
         assert!(play(h));
         let _ = run(STEP / 2);
-        set_paused_all(true);
+        engine().set_sequencing_paused(true);
         let _ = run(3 * STEP);
         assert_eq!(current_step(h), 0);
-        set_paused_all(false);
+        engine().set_sequencing_paused(false);
         let _ = run(STEP / 2 + 1);
         assert_eq!(current_step(h), 1, "it picks up where it stopped");
         reset();

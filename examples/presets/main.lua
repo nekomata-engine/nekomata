@@ -40,7 +40,6 @@ Presets = {
   "bass_acid",
   "bass_acid_squelch",
   "bass_contrabass",
-  "bass_finger",
   "bass_fold",
   "bass_fold_swell",
   "bass_pick",

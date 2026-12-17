@@ -733,7 +733,6 @@ synth.NOTCH = 3
 ---@field freq?   number  the note in Hz (default 440)
 ---@field volume? number  `0..1` over every part (default 1)
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
----@field slide_ms? number  beside `parts`: how long a pattern's step slide glides, in ms (default the first part's `slide_ms`)
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
 ---Use this for sound effects (jumps, coins, lasers); the voice rides the
@@ -877,7 +876,6 @@ pattern = {}
 ---@class Nekomata.Step
 ---@field note string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
 ---@field volume? number  step volume, 0 to 1
----@field slide? boolean  glide into this note, or legato from a tie
 ---@field cmd? string  step command: type and two hex digits, `"KIL03"`
 
 ---Compiles a multi-track pattern into a playable **sequence handle**.
@@ -891,24 +889,18 @@ pattern = {}
 ---elements may be per-step override tables (`{ note = "A3", volume =
 ---0.2, cmd = "KIL03" }`, a `Nekomata.Step`).
 ---
----`slide = true` makes a **glide**, and where it sits picks the kind:
----on a note it retriggers, starting at the pitch the track last played
----and gliding to its own over the instrument's `slide_ms`; on a tie
----(`{ note = "&", slide = true }`) it is legato, gliding the held note to
----the track's next note over one step, and that note carries on without
----a new attack (needs a sustaining instrument, `synth.ADSR`). The first note a
----pattern plays has nothing to glide from, so it plays plain; a loop
----wrap glides from the previous pass. `slide` must be `true` or `false`
----and can't go on a rest. This is not the instrument's `slide`, which bends
----every note away from its own pitch.
+---A **glide** is the `PSL` step command on a note (`{ note = "E4", cmd =
+---"PSL06" }`): the note glides in from the pitch the track last played
+---over that many ticks, legato while the track's note still sounds, else
+---retriggered. The step slide (`slide = true`) is retired: a step with
+---`slide` is an error that says to run `nekomata migrate`.
 ---
 ---`volume` is the step's volume, from 0 to 1 (anything else is an
 ---error): the step plays at its instrument volume × the step volume, so `1`
 ---or no `volume` plays at the instrument's level. On a note it holds for that
 ---note; on a tie (`{ note = "&", volume = 0.2 }`) it changes the held
 ---note's volume from that step on (ramped over ~5 ms, pitch untouched),
----so ties can fade a long note. A tie with nothing to hold does nothing,
----and it combines with `slide = true`.
+---so ties can fade a long note. A tie with nothing to hold does nothing.
 ---
 ---`cmd` is the step's **step command**: three upper-case letters and two
 ---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
@@ -922,9 +914,10 @@ pattern = {}
 ---Every track needs a matching entry in `opts.instruments`: the
 ---**instrument** the track plays (the same fields as `synth.sfx` opts,
 ---`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
----`synth.DRUM`, default AHD). Step volume and slide act on the whole
+---`synth.DRUM`, default AHD). Step volume and glides act on the whole
 ---instrument: a glide moves every unpinned part and keeps its
----`transpose` and `detune`, over the instrument's `slide_ms`.
+---`transpose` and `detune`. A `slide_ms` beside `parts` (the retired step
+---slide's time) is an error.
 ---Set `shape = synth.ADSR` to sustain an instrument across rest steps so
 ---ties ring out. Sequences always ride the music bus (the pause-menu Music
 ---slider). The `patches` key of before instruments is an error that says

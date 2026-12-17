@@ -19,7 +19,7 @@ return {
       { note = "D5", volume = 0.5 }, "-", { note = "C5", volume = 0.5 }, "-",
       { note = "B4", volume = 0.5 }, "&", { note = "G4", volume = 0.5 }, "-",
       { note = "B4", volume = 0.5 }, "&", { note = "C5", volume = 0.5 }, "-",
-      { note = "D5", volume = 0.5 }, "&", { note = "E5", volume = 0.5, slide = true }, "&",
+      { note = "D5", volume = 0.5 }, "&", { note = "E5", volume = 0.5, cmd = "PSL05" }, "&",
       { note = "&", volume = 1 }, "&", { note = "&", volume = 0.25 }, "-",
     },
     pad = {

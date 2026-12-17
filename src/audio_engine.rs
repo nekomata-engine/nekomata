@@ -102,6 +102,12 @@ pub const RETIRED_WAVEFORMS: [(&str, i32); 5] = [
     ("TRIANGLE", 4),
 ];
 
+/// Why an instrument refuses a `slide_ms` beside its `parts`: it timed the
+/// retired step slide (ADR 0025). A part's own `slide_ms` stays.
+pub const STEP_SLIDE_MS_RETIRED: &str = "`slide_ms` beside `parts` timed the retired step slide; \
+     a `PSL` step command times its glide now. Run `nekomata migrate` in the project to move its \
+     files over, or delete the key (see NEKOMATA_MANUAL.md, \"Migrating from the step slide\")";
+
 /// What to do about a sound written before instruments.
 pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn its patch files \
      into instrument files, and give each part a `model` (see NEKOMATA_MANUAL.md, \"Migrating \
@@ -114,10 +120,6 @@ pub const MIGRATE_HINT: &str = "run `nekomata migrate` in the project to turn it
 pub struct InstrumentOpts {
     pub freq_hz: Option<f32>,
     pub volume: Option<f32>,
-    /// How long a pattern's step slide glides, in ms (ADR 0016): the
-    /// `slide_ms` key beside `parts`. Unset, it is the first part's
-    /// `slide_ms`, so a flat one-part table leaves it to its part.
-    pub slide_ms: Option<f32>,
     /// Up to [`MAX_PARTS`] parts, in order. With none, the instrument plays
     /// one part of defaults.
     pub parts: [Option<PartOpts>; MAX_PARTS],
@@ -186,20 +188,21 @@ impl InstrumentOpts {
     /// Reads a `synth.*` options table into a `InstrumentOpts`. The one reader for
     /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
     /// window, so an instrument means the same thing everywhere. `freq` and
-    /// `volume` are the instrument's, and so is `slide_ms` beside a `parts`
-    /// list, which holds one or two part tables; without one the table
-    /// itself is the only part, and its `slide_ms` is that part's. Missing
+    /// `volume` are the instrument's; a `parts` list holds one or two part
+    /// tables, and without one the table itself is the only part. Missing
     /// keys stay `None`; a value of the wrong type, a `freq` that is not
     /// finite, a `model`, `filter` or `shape` that names no model, filter
-    /// type or shape, more than two parts, or a part still naming a
-    /// waveform (`wave`, `param`) is an error.
+    /// type or shape, more than two parts, a part still naming a waveform
+    /// (`wave`, `param`), or a `slide_ms` beside `parts` (the retired step
+    /// slide's time, ADR 0025) is an error.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let mut parts = [None; MAX_PARTS];
-        let mut slide_ms = None;
         match opts.get::<Option<mlua::Table>>("parts")? {
             None => parts[0] = Some(PartOpts::from_lua_table(opts)?),
             Some(list) => {
-                slide_ms = opts.get::<Option<f32>>("slide_ms")?;
+                if opts.contains_key("slide_ms")? {
+                    return Err(mlua::Error::runtime(STEP_SLIDE_MS_RETIRED));
+                }
                 let n = list.raw_len();
                 if n == 0 {
                     return Err(mlua::Error::runtime(
@@ -228,14 +231,12 @@ impl InstrumentOpts {
         Ok(Self {
             freq_hz,
             volume: opts.get::<Option<f32>>("volume")?,
-            slide_ms,
             parts,
         })
     }
 
     /// Resolves a InstrumentOpts into a fully-defaulted Instrument on `bus`: base
-    /// pitch 440 Hz, volume 1, the step slide time its own `slide_ms` or
-    /// else the first part's (never negative), and each part resolved by
+    /// pitch 440 Hz, volume 1, and each part resolved by
     /// [`PartOpts::resolve`].
     pub fn resolve(self, id: u32, bus: Bus) -> Instrument {
         // The reader refuses a non-finite pitch; one built elsewhere plays
@@ -251,11 +252,6 @@ impl InstrumentOpts {
             owner: 0,
             freq_hz,
             volume: self.volume.unwrap_or(1.0),
-            slide_ms: self
-                .slide_ms
-                .filter(|ms| ms.is_finite())
-                .unwrap_or_else(|| parts.iter().flatten().next().map_or(0.0, |p| p.slide_ms))
-                .max(0.0),
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
             tempo_bpm: DEFAULT_TEMPO_BPM,
@@ -639,12 +635,9 @@ pub struct Instrument {
     pub freq_hz: f32,
     /// Amplitude `0.0..=1.0`, applied on top of every part.
     pub volume: f32,
-    /// The instrument's glide window in ms for a pattern's step slide (ADR
-    /// 0016): its own `slide_ms`, or else its first part's.
-    pub slide_ms: f32,
     /// Glide start, in semitones from `freq_hz`: the unpinned parts start
     /// this far away and ramp to their own pitch over `glide_ms` (a
-    /// pattern's step slide, ADR 0016). Adds to each part's bend. `0`
+    /// `PSL` step command's glide, ADR 0025). Adds to each part's bend. `0`
     /// means no glide.
     pub glide_from_semitones: f32,
     /// Glide window in ms.
@@ -753,8 +746,8 @@ pub enum Event {
         volume: Option<f32>,
     },
     /// Legato glide: move a held voice from its current pitch to `freq_hz`
-    /// over `glide_ms`, without a new attack (a pattern's sliding tie, ADR
-    /// 0016). Any bend carries on around the new pitch. A no-op if no live
+    /// over `glide_ms`, without a new attack (an `ARP` step command's
+    /// step to its next note). Any bend carries on around the new pitch. A no-op if no live
     /// voice matches.
     Glide {
         id: u32,
@@ -2028,7 +2021,6 @@ mod tests {
             owner: 0,
             freq_hz,
             volume,
-            slide_ms: part.slide_ms,
             glide_from_semitones: 0.0,
             glide_ms: 0.0,
             tempo_bpm: DEFAULT_TEMPO_BPM,
@@ -2169,14 +2161,13 @@ mod tests {
         use crate::pattern::{Step, StepParams, parse_note_token};
         use std::collections::BTreeMap;
 
-        // Every kind of step: notes, a sliding note, a sliding tie, a rest.
+        // Every kind of step: notes, a note with a step volume, a tie, a rest.
         let note = |n| parse_note_token(n).unwrap();
-        let slide = |n| match parse_note_token(n).unwrap() {
+        let quiet = |n| match parse_note_token(n).unwrap() {
             Step::Pitch(f, _) => Step::Pitch(
                 f,
                 StepParams {
                     volume: Some(0.7),
-                    slide: Some(true),
                     cmd: None,
                 },
             ),
@@ -2184,9 +2175,8 @@ mod tests {
         };
         let steps = vec![
             note("C4"),
-            slide("E4"),
+            quiet("E4"),
             Step::Tie {
-                slide: true,
                 volume: None,
                 cmd: None,
             },
@@ -2300,7 +2290,6 @@ mod tests {
             _ => unreachable!(),
         };
         let tie = |text| Step::Tie {
-            slide: false,
             volume: Some(0.5),
             cmd: cmd(text, StepKind::Tie),
         };
@@ -2528,7 +2517,6 @@ mod tests {
             _ => unreachable!(),
         };
         let tie = |text| Step::Tie {
-            slide: false,
             volume: None,
             cmd: cmd(text, StepKind::Tie),
         };
@@ -2626,7 +2614,6 @@ mod tests {
         let lead = vec![
             note("C4", "TPOF0"),
             Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: cmd("TPOC8", StepKind::Tie),
             },
@@ -2698,7 +2685,6 @@ mod tests {
             _ => unreachable!(),
         };
         let tie = |text| Step::Tie {
-            slide: false,
             volume: Some(0.5),
             cmd: cmd(text, StepKind::Tie),
         };
@@ -2714,7 +2700,6 @@ mod tests {
             note("G4", "RET30"),
             tie("ARP4C"),
             Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None,
             },
@@ -2921,7 +2906,11 @@ mod tests {
             -0.25,
         ));
         want.push(ModSpec::envelope(ModShape::Ahd, ahd, ModDest::Level, 1.0));
-        assert_eq!(p.slide_ms, 30.0, "slide_ms still times a step slide");
+        assert_eq!(
+            p.parts[0].unwrap().slide_ms,
+            30.0,
+            "a flat table's slide_ms is its part's"
+        );
         assert_eq!(first(&mut p).mods, want);
     }
 
@@ -3101,6 +3090,21 @@ mod tests {
     }
 
     #[test]
+    fn an_instrument_level_slide_ms_is_an_error_that_names_nekomata_migrate() {
+        let err = read("return { slide_ms = 60, parts = { { model = 2 } } }").unwrap_err();
+        assert!(
+            err.contains("slide_ms") && err.contains("PSL") && err.contains("nekomata migrate"),
+            "{err}"
+        );
+        let flat = read("return { model = 2, slide = 3, slide_ms = 60 }").unwrap();
+        assert_eq!(
+            flat.parts[0].unwrap().slide_ms,
+            Some(60.0),
+            "a flat table's slide_ms is its part's bend window"
+        );
+    }
+
+    #[test]
     fn a_part_that_is_not_a_table_is_an_error_that_names_it() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua
@@ -3157,7 +3161,6 @@ mod tests {
         assert_eq!(p.bus, Bus::Sfx);
         assert_eq!(p.freq_hz, 440.0);
         assert_eq!(p.volume, 1.0);
-        assert_eq!(p.slide_ms, 120.0, "the first part's slide window");
         assert!(p.parts[1].is_none(), "one part");
         let part = first(&mut p);
         assert_eq!(part.model.model, Model::Va);
@@ -3206,7 +3209,7 @@ mod tests {
 
         assert_eq!(p.bus, Bus::Music); // bus propagates from the entry point
         assert_eq!((p.freq_hz, p.volume), (880.0, 0.5));
-        assert_eq!(p.slide_ms, 150.0);
+        assert_eq!(p.parts[0].unwrap().slide_ms, 150.0);
         let env = EnvSpec {
             attack_ms: 10.0,
             hold_ms: 5.0,
@@ -4714,7 +4717,7 @@ mod tests {
             "pinned",
         );
 
-        // A step slide's glide into a note leaves a pinned part where it is.
+        // A `PSL` glide into a note leaves a pinned part where it is.
         let e = fresh();
         let mut p = instrument(
             1,
@@ -5471,7 +5474,6 @@ mod tests {
         let mut steps = vec![Step::Pitch(220.0, StepParams::default())];
         steps.extend(
             [Step::Tie {
-                slide: false,
                 volume: None,
                 cmd: None,
             }; 7],

@@ -604,7 +604,6 @@ pub(crate) mod tests {
         reset();
         // 60 bpm, a step a beat; step 1's 0x78 = 120 bpm halves the steps.
         let tie = Step::Tie {
-            slide: false,
             volume: None,
             cmd: Some(StepCommand::parse("TPO78", StepKind::Tie).unwrap()),
         };
@@ -780,10 +779,11 @@ pub(crate) mod tests {
     }
 
     /// Patterns playing instruments of two parts (ADR 0021): step volume,
-    /// step slide, ties and rests act on the whole instrument.
+    /// a `PSL` glide, ties and rests act on the whole instrument.
     mod instruments {
         use super::*;
         use crate::pattern::{Step, StepParams, compile_multi_track_pattern_with_steps};
+        use crate::step_command::{CommandType, StepCommand};
         use std::collections::BTreeMap;
 
         fn hz(name: &str) -> f32 {
@@ -797,11 +797,15 @@ pub(crate) mod tests {
             Step::Pitch(hz(name), StepParams::default())
         }
 
-        fn slide(name: &str) -> Step {
+        /// `name` gliding in over `ticks` ticks (`PSL`, ADR 0025).
+        fn psl(name: &str, ticks: u8) -> Step {
             Step::Pitch(
                 hz(name),
                 StepParams {
-                    slide: Some(true),
+                    cmd: Some(StepCommand {
+                        kind: CommandType::Psl,
+                        value: ticks,
+                    }),
                     ..Default::default()
                 },
             )
@@ -818,12 +822,11 @@ pub(crate) mod tests {
         }
 
         /// A held sine an octave up and a held saw a fifth down detuned
-        /// 10 cents, gliding over 200 ms.
+        /// 10 cents.
         fn two_parts(volume: f32) -> InstrumentOpts {
             let held = sustaining().parts[0].unwrap();
             InstrumentOpts {
                 volume: Some(volume),
-                slide_ms: Some(200.0),
                 parts: [
                     Some(PartOpts {
                         transpose: Some(12.0),
@@ -919,18 +922,19 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn a_step_slide_glides_both_unpinned_parts_and_keeps_their_offsets() {
+        fn a_psl_glide_moves_both_unpinned_parts_and_keeps_their_offsets() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), slide("E4")], two_parts(0.5));
+            // Three ticks at 60 bpm, a step a beat: 500 ms.
+            let h = play_steps(vec![note("C4"), psl("E4", 3)], two_parts(0.5));
             let c4 = hz("C4");
             let _ = run(1);
             assert_pitches(h.id(), &[moved(c4, 12.0), moved(c4, -6.9)], "C4");
-            // Half way through the instrument's 200 ms slide, two of the
-            // four semitones from C4 to E4 are left.
-            let _ = run(STEP + STEP / 10);
+            // Half way through the glide, two of the four semitones from
+            // C4 to E4 are left.
+            let _ = run(STEP + STEP / 4 - 1);
             assert_pitches(h.id(), &[moved(c4, 14.0), moved(c4, -4.9)], "mid-glide");
-            let _ = run(STEP / 5);
+            let _ = run(STEP / 4 + STEP / 10);
             let e4 = hz("E4");
             assert_pitches(h.id(), &[moved(e4, 12.0), moved(e4, -6.9)], "E4");
             reset();
@@ -940,31 +944,10 @@ pub(crate) mod tests {
         fn a_pinned_part_does_not_glide() {
             let _guard = lock_engine_for_test();
             reset();
-            let h = play_steps(vec![note("C4"), slide("E4")], pinned_second());
-            let _ = run(STEP + STEP / 10);
+            let h = play_steps(vec![note("C4"), psl("E4", 3)], pinned_second());
+            let _ = run(STEP + STEP / 4);
             let c4 = hz("C4");
             assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-glide");
-            reset();
-        }
-
-        #[test]
-        fn a_sliding_tie_glides_the_held_instrument_and_the_next_note_continues_it() {
-            let _guard = lock_engine_for_test();
-            reset();
-            let tie = Step::Tie {
-                slide: true,
-                volume: None,
-                cmd: None,
-            };
-            let h = play_steps(vec![note("C4"), tie, note("E4")], pinned_second());
-            let c4 = hz("C4");
-            // The tie glides over its one step: half way, two semitones up.
-            let _ = run(STEP + STEP / 2);
-            let held = assert_pitches(h.id(), &[moved(c4, 14.0), 1000.0], "mid-tie");
-            let _ = run(STEP);
-            let e4 = hz("E4");
-            let continued = assert_pitches(h.id(), &[moved(e4, 12.0), 1000.0], "E4");
-            assert_eq!(continued, held, "E4 continues the held voice");
             reset();
         }
 

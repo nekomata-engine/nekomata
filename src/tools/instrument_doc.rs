@@ -7,10 +7,10 @@
 //! The file format (ADR 0014, ADR 0021): a header comment, then `return
 //! { ... }`, plain data with constants written by `synth.*` name, and no
 //! bus (the game picks it). It is the table `synth.sfx` reads. An
-//! instrument of one part and no step-slide time of its own is written
-//! flat: the part's fields, with the instrument's `freq` and `volume` right
-//! after the part's source. Otherwise `freq`, `volume` and the instrument's
-//! `slide_ms` come first, then `parts`, a list of one or two part tables.
+//! instrument of one part is written flat: the part's fields, with the
+//! instrument's `freq` and `volume` right after the part's source. An
+//! instrument of two parts writes `freq` and `volume` first, then `parts`,
+//! a list of the two part tables.
 //!
 //! A part's fields, in this order, each only when it applies:
 //!
@@ -95,9 +95,6 @@ pub(crate) enum Field {
     GateDecay,
     /// The low-pass gate's colour.
     GateColor,
-    /// The instrument's step-slide time in ms (ADR 0016): its own once
-    /// set, else its first part's `slide_ms`.
-    StepSlideMs,
     /// How far the selected modulator moves its destination.
     ModAmount,
     /// The selected LFO's rate in Hz, when it isn't synced.
@@ -135,7 +132,7 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 30] = [
+    pub(crate) const ALL: [Field; 29] = [
         Field::Freq,
         Field::Volume,
         Field::Attack,
@@ -158,7 +155,6 @@ impl Field {
         Field::Aux,
         Field::GateDecay,
         Field::GateColor,
-        Field::StepSlideMs,
         Field::ModAmount,
         Field::ModRate,
         Field::ModAttack,
@@ -194,7 +190,6 @@ impl Field {
             Field::Aux => "aux",
             Field::GateDecay => "gate_decay",
             Field::GateColor => "gate_color",
-            Field::StepSlideMs => "slide_ms",
             Field::ModAmount => "amount",
             Field::ModRate => "rate",
             Field::ModAttack => "attack",
@@ -235,7 +230,6 @@ impl Field {
             | Field::Decay
             | Field::Release
             | Field::SlideMs
-            | Field::StepSlideMs
             | Field::Delay
             | Field::ModAttack
             | Field::ModHold
@@ -307,7 +301,6 @@ impl Field {
             | Field::Decay
             | Field::Release
             | Field::SlideMs
-            | Field::StepSlideMs
             | Field::Delay
             | Field::ModAttack
             | Field::ModHold
@@ -352,7 +345,6 @@ impl Field {
             | Field::Decay
             | Field::Release
             | Field::SlideMs
-            | Field::StepSlideMs
             | Field::Delay
             | Field::ModAttack
             | Field::ModHold
@@ -367,7 +359,6 @@ impl Field {
             | Field::Decay
             | Field::Release
             | Field::SlideMs
-            | Field::StepSlideMs
             | Field::Delay
             | Field::ModAttack
             | Field::ModHold
@@ -419,7 +410,6 @@ impl Field {
             Field::Aux => rgb(0x9c, 0xdc, 0xfe),
             Field::GateDecay => rgb(0x4e, 0xc9, 0xb0),
             Field::GateColor => rgb(0xce, 0x91, 0x78),
-            Field::StepSlideMs => rgb(0xff, 0xd6, 0xe8),
             Field::ModAmount => rgb(0xf0, 0xf0, 0x90),
             Field::ModRate => rgb(0x8b, 0xe9, 0xfd),
             Field::ModAttack => rgb(0x4a, 0x8c, 0xff),
@@ -448,9 +438,6 @@ pub(crate) struct InstrumentDoc {
     pub freq: f32,
     /// Amplitude `0.0..=1.0`, on top of every part.
     pub volume: f32,
-    /// The instrument's own step-slide time in ms (ADR 0016); `None` leaves
-    /// it to the first part's `slide_ms`.
-    pub slide_ms: Option<f32>,
     pub first: PartDoc,
     pub second: Option<PartDoc>,
 }
@@ -545,7 +532,6 @@ impl InstrumentDoc {
             Field::Aux => p.aux,
             Field::GateDecay => p.gate_decay,
             Field::GateColor => p.gate_color,
-            Field::StepSlideMs => self.slide_ms.unwrap_or(self.first.slide_ms),
             Field::ModAmount
             | Field::ModRate
             | Field::ModAttack
@@ -619,10 +605,6 @@ impl InstrumentDoc {
             self.volume = v;
             return;
         }
-        if field == Field::StepSlideMs {
-            self.slide_ms = Some(v);
-            return;
-        }
         if let Some(m) = self
             .part_mut(at.part)
             .mods
@@ -662,7 +644,7 @@ impl InstrumentDoc {
             Field::Aux => &mut p.aux,
             Field::GateDecay => &mut p.gate_decay,
             Field::GateColor => &mut p.gate_color,
-            Field::Freq | Field::Volume | Field::Pin | Field::StepSlideMs => {
+            Field::Freq | Field::Volume | Field::Pin => {
                 unreachable!("set above")
             }
             // Set above, if the selected slot holds a modulator.
@@ -740,10 +722,6 @@ impl InstrumentDoc {
         InstrumentDoc {
             freq: resolved.freq_hz,
             volume: resolved.volume,
-            slide_ms: opts
-                .slide_ms
-                .filter(|ms| ms.is_finite())
-                .map(|ms| ms.max(0.0)),
             first,
             second: part(1),
         }
@@ -755,16 +733,13 @@ impl InstrumentDoc {
             ("freq", Value::Num(self.freq)),
             ("volume", Value::Num(self.volume)),
         ];
-        if self.second.is_none() && self.slide_ms.is_none() {
+        if self.second.is_none() {
             let mut entries = self.first.source();
             entries.extend(head);
             entries.extend(self.first.rest());
             return entries;
         }
         let mut entries = head.to_vec();
-        if let Some(ms) = self.slide_ms {
-            entries.push(("slide_ms", Value::Num(ms)));
-        }
         let parts = self
             .parts()
             .map(|p| {
@@ -1411,7 +1386,7 @@ fn part_key(key: &str) -> Option<Kind> {
 /// The kind of a key beside `parts`.
 fn instrument_key(key: &str) -> Option<Kind> {
     match key {
-        "freq" | "volume" | "slide_ms" => Some(Kind::Number),
+        "freq" | "volume" => Some(Kind::Number),
         "parts" => Some(Kind::Parts),
         _ => None,
     }
@@ -1457,7 +1432,9 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDo
     OPTS_LUA.with(|lua| {
         let table = if parts {
             lua_table(lua, &mut cx, entries, "", &instrument_key, &|key| {
-                if part_key(key).is_some() {
+                if key == "slide_ms" {
+                    crate::audio_engine::STEP_SLIDE_MS_RETIRED.to_string()
+                } else if part_key(key).is_some() {
                     format!("`{key}` belongs in a part beside `parts`")
                 } else {
                     format!("`{key}` isn't an instrument field")
@@ -1771,9 +1748,8 @@ pub(crate) enum Command {
     /// Sets a field to a value, kept in the field's limits.
     Set(Field, f32),
     /// Sets a field back to what the reader plays when the file leaves it
-    /// out: the instrument's step slide back to the first part's, a pin
-    /// to the instrument's pitch, a modulator's field to a `mods` entry's
-    /// default.
+    /// out: a pin to the instrument's pitch, a modulator's field to a
+    /// `mods` entry's default.
     Reset(Field),
     /// Turns a field's encoder by `travel` of its sweep (see
     /// [`geometry`]), finer when `fine`, snapped when `snap`. A `tick`
@@ -2105,7 +2081,6 @@ fn change(doc: &mut Document, edit: Command) {
     let p = &mut doc.patch;
     match edit {
         Command::Set(field, value) => p.set_at(at, field, value),
-        Command::Reset(Field::StepSlideMs) => p.slide_ms = None,
         Command::Reset(Field::Pin) => {
             let freq = p.freq;
             p.part_mut(at.part).pin = Some(freq);
@@ -2420,7 +2395,6 @@ return {
 return {
   freq = 220,
   volume = 0.8,
-  slide_ms = 90,
   parts = {
     {
       model = synth.VA,
@@ -2470,13 +2444,13 @@ return {
 
     /// Hand-written instruments the editor has to keep: models that shape
     /// their own decay with no envelope, a gated part, a mods list with a
-    /// slide time, a hex DX7 voice, an instrument slide time on one part.
+    /// slide time, a hex DX7 voice, a `parts` list of one part.
     const HAND_WRITTEN: [&str; 6] = [
         "return { model = synth.BASS_DRUM, freq = 55 }",
         "return { model = synth.STRING, low_pass_gate = true, gate_decay = 0.9 }",
         "return { model = synth.FM2, slide_ms = 40, mods = { { lfo = synth.LFO_RAMP_UP } } }",
         "return { model = synth.WAVESHAPING, shape = synth.ADSR, slide_ms = 300 }",
-        "return { slide_ms = 70, parts = { { model = synth.CHIPTUNE, transpose = -12 } } }",
+        "return { parts = { { model = synth.CHIPTUNE, transpose = -12 } } }",
         "return { parts = { { model = synth.SNARE }, { model = synth.HI_HAT, delay = 15, pin = 8000 } } }",
     ];
 
@@ -2535,7 +2509,7 @@ return {
         let doc = load(TWO_PART_FILE).unwrap();
         let p = played(&save(&doc));
 
-        assert_eq!((p.freq_hz, p.volume, p.slide_ms), (220.0, 0.8, 90.0));
+        assert_eq!((p.freq_hz, p.volume), (220.0, 0.8));
         let [Some(a), Some(b)] = p.parts else {
             panic!("two parts: {:?}", p.parts);
         };
@@ -3030,7 +3004,7 @@ return {
             p.parts[0].unwrap().mods,
             crate::modulator::ModSlots::flat(ModShape::Adsr, env, -5.0, 60.0)
         );
-        assert_eq!(p.slide_ms, 60.0);
+        assert_eq!(p.parts[0].unwrap().slide_ms, 60.0);
     }
 
     #[test]
@@ -3366,8 +3340,8 @@ return {
                     "{model:?}: the other part"
                 );
                 assert_eq!(
-                    (doc.patch().freq, doc.patch().volume, doc.patch().slide_ms),
-                    (before.freq, before.volume, before.slide_ms)
+                    (doc.patch().freq, doc.patch().volume),
+                    (before.freq, before.volume)
                 );
             }
         }
@@ -3798,18 +3772,16 @@ return {
     }
 
     #[test]
-    fn the_instrument_s_own_step_slide_time_is_set_and_cleared() {
-        // Without its own, the instrument slides over its first part's time.
-        assert_eq!(load(AHD_FILE).unwrap().get(Field::StepSlideMs), 80.0);
-        let own = edit(AHD_FILE, &[Command::Set(Field::StepSlideMs, 200.0)]);
+    fn an_instrument_level_slide_ms_opens_read_only_naming_nekomata_migrate() {
+        let text = "return { slide_ms = 60, parts = { { model = synth.VA } } }";
+        let reason = load(text).unwrap_err();
         assert!(
-            own.contains("  volume = 0.8,\n  slide_ms = 200,\n  parts = {\n"),
-            "{own}"
+            reason.contains("slide_ms") && reason.contains("nekomata migrate"),
+            "{reason}"
         );
-        assert_eq!(load(&own).unwrap().get(Field::StepSlideMs), 200.0);
-
-        let cleared = edit(TWO_PART_FILE, &[Command::Reset(Field::StepSlideMs)]);
-        assert_eq!(cleared, TWO_PART_FILE.replace("  slide_ms = 90,\n", ""));
+        // A flat one-part instrument's `slide_ms` is its part's bend window.
+        let flat = load("return { model = synth.VA, slide = 3, slide_ms = 60 }").unwrap();
+        assert_eq!(flat.get(Field::SlideMs), 60.0);
     }
 
     #[test]
@@ -4039,12 +4011,10 @@ return {
 
     #[test]
     fn a_reset_goes_back_to_what_the_reader_takes_without_the_field() {
-        // The step slide follows the first part's again; a pin goes to the
-        // instrument's pitch.
+        // A pin goes to the instrument's pitch.
         let saved = edit(
             TWO_PART_FILE,
             &[
-                Command::Reset(Field::StepSlideMs),
                 Command::Reset(Field::Detune),
                 Command::SelectPart(1),
                 Command::Reset(Field::Pin),
@@ -4053,7 +4023,6 @@ return {
         assert_eq!(
             saved,
             TWO_PART_FILE
-                .replace("  slide_ms = 90,\n", "")
                 .replace("      detune = -12,\n", "")
                 .replace("pin = 1000", "pin = 220")
         );

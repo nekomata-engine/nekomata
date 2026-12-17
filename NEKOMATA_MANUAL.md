@@ -175,9 +175,11 @@ Run with:
 - `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
   and pattern editors, palette, tile picker, animation editor, save inspector).
   See the **Tools** section below.
-- `nekomata migrate [path]` moves a project's patch files from before
-  instruments into `instruments/` as instrument files. See
-  [Migrating from patches](#migrating-from-patches).
+- `nekomata migrate [path]` brings a project's files up to date: it moves its
+  patch files from before instruments into `instruments/` as instrument files,
+  and turns its patterns' step slides into `PSL` glides. See
+  [Migrating from patches](#migrating-from-patches) and
+  [Migrating from the step slide](#migrating-from-the-step-slide).
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -1366,8 +1368,8 @@ right slider controls it. All `opts` fields are optional:
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
   `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
-  pattern step's `slide = true` is a different thing: a glide between notes
-  (see `pattern.compile`).
+  pattern's glide between notes is a different thing: the `PSL` step command
+  (see "Step commands").
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
 - `mods` (list): up to four modulators, in place of the envelope and slide
   above (see [Modulators](#modulators) below).
@@ -1433,10 +1435,11 @@ than two parts is an error.
 
 A pattern track plays an instrument too (`opts.instruments` in
 `pattern.compile`).
-Its step volume scales both parts, a rest releases both, and a step slide
-glides every unpinned part, keeping its `transpose` and `detune`. A sliding
-note glides over the instrument's `slide_ms`, set beside `parts`; without one
-it is the first part's `slide_ms`.
+Its step volume scales both parts, a rest releases both, and a `PSL` glide
+moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
+beside `parts` timed the retired step slide, and is an error now (see
+[Migrating from the step slide](#migrating-from-the-step-slide)); a part's own
+`slide_ms` is its slide's window.
 
 #### Migrating from patches
 
@@ -1475,6 +1478,31 @@ Other controls stay at `0.5`. A model plays quieter than the waveform it
 replaces, so set the part's `amp` to the last column and keep the `volume`
 (`nekomata migrate` does this; `amp` goes up to `8`, unlike `volume`). Noise
 never followed the note, so its part is pinned and drops its `slide`.
+
+#### Migrating from the step slide
+
+Before step commands, a pattern step glided with `slide = true` (ADR 0016):
+on a note a retriggered glide over the instrument's `slide_ms`, set beside
+`parts`, and on a tie a legato glide to the next note over one step. The
+`PSL` step command does both now (ADR 0025): see "Step commands". A step with
+`slide`, in a pattern file or a `pattern.compile` table, is an error that
+says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
+
+`nekomata migrate` rewrites the project's pattern files: a sliding note gets
+`PSL` with its instrument's step-slide time in ticks at the file's `bpm` and
+`steps_per_beat` (rounded, `01` to `FF`; a tick is a sixth of a step), and a
+sliding tie becomes `PSL06` on the track's next note. A note that already has
+a step command keeps it and loses the glide, with a message. It then removes
+the `slide_ms` beside `parts` from instrument files; a one-part instrument
+written flat keeps its `slide_ms`, the window of its own `slide`. Running it
+again changes nothing.
+
+Patterns written in game code (`pattern.compile` tables) are yours to change
+the same way: replace `{ note = "E4", slide = true }` with `{ note = "E4",
+cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
+onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
+note still sounds and retriggers once it has ended, so a sliding note after a
+note that still sounds now glides without a new attack.
 
 #### Modulators
 
@@ -2052,19 +2080,13 @@ pattern is rebuilt from it when needed.
     `"Db4"`), a rest `"-"` (releases the voice), or a tie `"&"` (holds the
     previous note). A track may instead be an array of tokens, where any
     element can be an override table such as
-    `{ note = "A3", volume = 0.2, slide = true }`. Don't mix step strings and
+    `{ note = "A3", volume = 0.2, cmd = "PSL03" }`. Don't mix step strings and
     token arrays in one pattern.
-  - `slide = true` in an override table makes a glide between notes. On a note
-    it retriggers: the note starts at the pitch the track last played and
-    glides to its own over the instrument's `slide_ms`. On a tie
-    (`{ note = "&", slide = true }`) it is legato: the held note glides to the
-    track's next note over one step, and that note carries on without a new
-    attack, so the instrument needs `shape = synth.ADSR` to still be sounding. The
-    first note a pattern plays has nothing to glide from and plays plain; on a
-    loop wrap it glides from the previous pass, and after a rest from the note
-    before the rest. `slide` must be `true` or `false`, and a rest can't slide.
-    It's separate from the instrument's `slide`, which bends each note away from its
-    own pitch. `examples/glide.lua` plays both kinds.
+  - A glide between notes is the `PSL` step command on the note it glides
+    into (see "Step commands"); `examples/glide.lua` plays a legato and a
+    retriggered line. The step slide (`slide = true`) is retired: a step with
+    `slide` is an error that says to run `nekomata migrate` (see
+    [Migrating from the step slide](#migrating-from-the-step-slide)).
   - `volume` in an override table is the step's volume, a number from 0 to 1
     that scales the track's instrument volume: the step plays at instrument
     volume × step volume, so `1` (or no `volume`) plays at the instrument's
@@ -2075,8 +2097,7 @@ pattern is rebuilt from it when needed.
     (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
     that step on, ramping over about 5 ms; the pitch stays put, so a run of
     ties can fade a long note. A tie with no note to hold (the first step, or
-    after a rest) does nothing. It combines with `slide = true`: the held note
-    both glides and changes volume. A `volume` that isn't a number from 0 to
+    after a rest) does nothing. A `volume` that isn't a number from 0 to
     1 is an error naming the track and step.
   - `cmd` in an override table is the step's **step command**, such as
     `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
@@ -3218,8 +3239,7 @@ its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
 
-- **INST**: the instrument's freq, volume and step-slide time (right-click
-  that knob to go back to the first part's `slide_ms`);
+- **INST**: the instrument's freq and volume;
 - **OSC**: the model's harmonics, timbre and morph;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
 - **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
@@ -3421,11 +3441,6 @@ and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
 - **Ctrl+I** interpolates the step volumes of the selected notes and ties, from
   the first note to the last note or tie, into a ramp. A note followed by ties
   fades: set the last tie's volume, select them, and press **Ctrl+I**.
-- **/** toggles the step slide of the cursor's note or tie, or of every note
-  and tie in the selection (rests are skipped): on, unless they all slide
-  already. A sliding note glides from the track's last note over its instrument's
-  `slide_ms`; a sliding tie glides legato to the next note over one step (see
-  `pattern.compile`). The grid marks a sliding step with a `/`.
 
 In either mode:
 
@@ -3442,8 +3457,6 @@ In either mode:
   notes and ties with a step volume (every note has one, 100 when bare) it adds
   the same change to each; a tie without one follows the note it holds (a
   selection of bare ties alone moves those ties).
-- The Step panel's **slide** box toggles the step slide, as **/** does. Under
-  the step it says what a slide does there.
 - **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
 - The track headers: click the name to rename the track, **M** and **S** to mute
   and solo, the instrument name to link another instrument, **^** to open it in the

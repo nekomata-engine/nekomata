@@ -4110,6 +4110,37 @@ mod tests {
         crate::pattern_registry::stop_all();
     }
 
+    /// Both of the glide example's lines compile and glide with `PSL`:
+    /// the plucked line over one tick, the held line over a step from its
+    /// ties (ADR 0025).
+    #[test]
+    fn the_glide_example_glides_each_line_with_psl() {
+        use crate::step_command::CommandType;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut game = load_example("examples/glide.lua");
+        for (line, want) in [(1, vec![1, 1, 1]), (2, vec![6, 6])] {
+            let id: u64 = game
+                .frame()
+                .lua
+                .load(format!(
+                    "State.line = {line} SongStale = true _update(1 / 60) return Song"
+                ))
+                .eval()
+                .unwrap_or_else(|e| panic!("line {line}: {e}"));
+            let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(id))
+                .expect("compiled");
+            let glides: Vec<u8> = song.tracks[0]
+                .steps
+                .iter()
+                .filter_map(|s| s.cmd())
+                .filter(|c| c.kind == CommandType::Psl)
+                .map(|c| c.value)
+                .collect();
+            assert_eq!(glides, want, "line {line}");
+        }
+        let _ = crate::pattern_registry::stop_all();
+    }
+
     /// The examples that play synth sounds play instruments: each starts
     /// its song or drone headless, and jumper's sound effects (the land
     /// thud and coin jingle one instrument of two parts each) play.
@@ -4397,7 +4428,7 @@ mod tests {
             .frame()
             .lua
             .load(
-                "local lead = { volume = 0.5, slide_ms = 30, parts = {
+                "local lead = { volume = 0.5, parts = {
                      { model = synth.VA, transpose = 12 },
                      { model = synth.PARTICLE, pin = 2000, delay = 10 } } }
                  local bass = { model = synth.CHIPTUNE, volume = 0.7 }
@@ -4420,7 +4451,6 @@ mod tests {
             assert_eq!(first.transpose, Some(12.0));
             assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
             assert_eq!(lead.volume, Some(0.5));
-            assert_eq!(lead.slide_ms, Some(30.0), "the instrument's slide time");
         }
         let bass = track(&multi, "bass");
         assert_eq!(bass.volume, Some(0.7));
@@ -5496,8 +5526,9 @@ mod tests {
         }
     }
 
-    /// `pattern.compile`'s per-step `slide` flag (ADR 0016).
-    mod step_slide_compile {
+    /// `pattern.compile`'s step volume, and its refusal of the retired
+    /// step slide (ADR 0025).
+    mod step_params_compile {
         use crate::api::engine::register_pattern_api;
         use crate::audio_engine::lock_engine_for_test;
         use mlua::Lua;
@@ -5532,21 +5563,21 @@ mod tests {
         }
 
         #[test]
-        fn slide_accepts_booleans_and_nil_on_notes_and_ties() {
-            compiles(r#"{ "C4", { note = "E4", slide = true } }"#);
-            compiles(r#"{ "C4", { note = "E4", slide = false } }"#);
-            compiles(r#"{ "C4", { note = "E4" } }"#);
-            compiles(r#"{ "C4", { note = "&", slide = true }, "E4" }"#);
-            compiles(r#"{ "C4", { note = "&", slide = false }, "E4" }"#);
-        }
-
-        #[test]
-        fn a_non_boolean_slide_is_a_compile_error() {
-            for bad in ["0", "1", r#""yes""#, "{}"] {
-                let err = error_of(&format!(r#"{{ {{ note = "E4", slide = {bad} }} }}"#));
+        fn a_step_slide_is_a_compile_error_that_names_nekomata_migrate() {
+            for track in [
+                r#"{ "C4", { note = "E4", slide = true } }"#,
+                r#"{ "C4", { note = "E4", slide = false } }"#,
+                r#"{ "C4", { note = "&", slide = true }, "E4" }"#,
+                r#"{ "C4", { note = "-", slide = true } }"#,
+                r#"{ "C4", { note = "E4", slide = 1 } }"#,
+            ] {
+                let err = error_of(track);
                 assert!(
-                    err.contains("track 'lead'") && err.contains("slide"),
-                    "slide = {bad}: {err}"
+                    err.contains("track 'lead'")
+                        && err.contains("step 2")
+                        && err.contains("PSL")
+                        && err.contains("nekomata migrate"),
+                    "{track}: {err}"
                 );
             }
         }
@@ -5585,36 +5616,21 @@ mod tests {
         fn a_tie_keeps_its_step_volume_and_a_bare_tie_has_none() {
             use crate::pattern::Step;
             let steps = steps_of(
-                r#"{ "C4", { note = "&", volume = 0.5 }, "&", { note = "&", slide = true, volume = 0.25 }, "E4" }"#,
+                r#"{ "C4", { note = "&", volume = 0.5 }, "&", { note = "&", volume = 0.25 }, "E4" }"#,
             );
             assert_eq!(
                 steps[1..4],
                 [
                     Step::Tie {
-                        slide: false,
                         volume: Some(0.5),
                         cmd: None
                     },
+                    Step::TIE,
                     Step::Tie {
-                        slide: false,
-                        volume: None,
-                        cmd: None
-                    },
-                    Step::Tie {
-                        slide: true,
                         volume: Some(0.25),
                         cmd: None
                     },
                 ]
-            );
-        }
-
-        #[test]
-        fn slide_on_a_rest_is_a_compile_error() {
-            let err = error_of(r#"{ "C4", { note = "-", slide = true } }"#);
-            assert!(
-                err.contains("track 'lead'") && err.contains("rest"),
-                "{err}"
             );
         }
     }
@@ -5747,7 +5763,6 @@ mod tests {
             assert_eq!(
                 steps[1],
                 Step::Tie {
-                    slide: false,
                     volume: Some(0.5),
                     cmd: kil(2)
                 }

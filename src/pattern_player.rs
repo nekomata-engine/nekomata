@@ -27,16 +27,15 @@ pub enum Action {
     NoteOn { note: NoteOn, voice: u32 },
     /// Release `voice`.
     NoteOff { voice: u32 },
-    /// Glide the held `voice` to `freq_hz` over `glide_ms`: a sliding tie
-    /// (ADR 0016).
+    /// Glide the held `voice` to `freq_hz` over `glide_ms`: an `ARP`'s
+    /// next note.
     Glide {
         voice: u32,
         freq_hz: f32,
         glide_ms: f32,
     },
     /// Set the held `voice`'s volume: its patch volume × a tie's step
-    /// volume, or a note's when the note continues a voice a sliding tie
-    /// glided to it.
+    /// volume.
     SetVolume { voice: u32, volume: f32 },
     /// Stop `voice` dead, release and all: a `KIL` step command.
     Kill { voice: u32 },
@@ -64,12 +63,8 @@ struct TrackPlayback {
     /// release: a `KIL` on a rest cuts it.
     released: Option<u32>,
     /// The pitch the track last played in this playback; rests keep it. A
-    /// sliding note glides from here (ADR 0016).
+    /// `PSL` note glides from here (ADR 0025).
     prev_pitch: Option<f32>,
-    /// A sliding tie has sent `voice` gliding to this pitch. The next note
-    /// continues the voice if it is that pitch; any other (after a seek)
-    /// retriggers.
-    legato_to: Option<f32>,
     /// The step the track is in, which its ticks act on.
     now: TrackStep,
     /// The voice a sound command last moved: a note that continues it
@@ -93,12 +88,10 @@ struct Arp {
     at: u8,
 }
 
-/// The step a track is in: its index in the track, and the step (`None`
-/// once a one-shot track has run out). A copy, so an edit swapped in
+/// The step a track is in (`None` once a one-shot track has run out). A copy, so an edit swapped in
 /// mid-step changes the next step, not this one.
 #[derive(Debug, Default, Clone, Copy)]
 struct TrackStep {
-    idx: usize,
     step: Option<Step>,
 }
 
@@ -186,7 +179,6 @@ impl PatternPlayer {
         self.current_step = step;
         for track in &mut self.tracks {
             track.prev_pitch = None;
-            track.legato_to = None;
             track.arp = None;
         }
     }
@@ -249,7 +241,6 @@ impl PatternPlayer {
         for (track, state) in self.tracks.iter_mut().enumerate() {
             if track < pattern.tracks.len() {
                 state.now = TrackStep {
-                    idx: step,
                     step: pattern.track_step(track, step),
                 };
             }
@@ -392,7 +383,7 @@ fn tick_track(
                     params.volume = Some(volume.clamp(0.0, 1.0));
                     step = Some(Step::Pitch(freq, params));
                 }
-                play_step(pattern, track, TrackStep { step, ..now }, state, out);
+                play_step(pattern, track, TrackStep { step }, state, out);
             }
         }
         // xx is signed: 80-FF transpose down.
@@ -517,10 +508,6 @@ fn glide_into_note(
     else {
         return play_step(pattern, track, now, state, out);
     };
-    if state.legato_to == Some(freq) {
-        // A sliding tie already glided the held voice here.
-        return play_step(pattern, track, now, state, out);
-    }
     let mut note = pattern.note_on(track, freq, params, out.owner);
     note.tempo_bpm = out.tempo_bpm;
     note.glide = Some(PitchGlide {
@@ -546,12 +533,11 @@ fn glide_into_note(
         }
         None => (out.emit)(Action::NoteOn { note, voice }),
     }
-    state.legato_to = None;
     state.prev_pitch = Some(freq);
 }
 
-/// Plays one track's step: what it sounds, releases, or glides, given what
-/// the track did before (ADR 0016).
+/// Plays one track's step: what it sounds, holds or releases, given what
+/// the track did before.
 fn play_step(
     pattern: &Pattern,
     track: usize,
@@ -561,57 +547,21 @@ fn play_step(
 ) {
     match now.step {
         Some(Step::Pitch(freq, params)) => {
-            if state.legato_to == Some(freq)
-                && let Some(voice) = state.voice
-            {
-                // A sliding tie already glided the held voice here.
-                reset_sound(voice, state, out);
-                if let Some(step_volume) = params.volume {
-                    let volume = pattern.tracks[track].voice_volume(step_volume);
-                    (out.emit)(Action::SetVolume { voice, volume });
-                }
-            } else {
-                out.release(state);
-                let mut note = pattern.note_on(track, freq, params, out.owner);
-                note.tempo_bpm = out.tempo_bpm;
-                if params.slide == Some(true)
-                    && let Some(prev) = state.prev_pitch
-                {
-                    let patch = pattern.tracks[track].patch;
-                    note.glide = Some(PitchGlide {
-                        from_semitones: 12.0 * (prev / freq).log2(),
-                        ms: patch.resolve(0, pattern.bus).slide_ms,
-                    });
-                }
-                let voice = (out.next_voice)();
-                state.voice = Some(voice);
-                (out.emit)(Action::NoteOn { note, voice });
-            }
-            state.legato_to = None;
+            out.release(state);
+            let mut note = pattern.note_on(track, freq, params, out.owner);
+            note.tempo_bpm = out.tempo_bpm;
+            let voice = (out.next_voice)();
+            state.voice = Some(voice);
+            (out.emit)(Action::NoteOn { note, voice });
             state.prev_pitch = Some(freq);
         }
-        Some(Step::Tie { slide, volume, .. }) => {
+        Some(Step::Tie { volume, .. }) => {
             if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
                 let volume = pattern.tracks[track].voice_volume(step_volume);
                 (out.emit)(Action::SetVolume { voice, volume });
             }
-            if slide
-                && state.legato_to.is_none()
-                && let (Some(voice), Some(to)) = (state.voice, pattern.next_pitch(track, now.idx))
-            {
-                let glide_ms = out.step_ms(pattern);
-                (out.emit)(Action::Glide {
-                    voice,
-                    freq_hz: to,
-                    glide_ms,
-                });
-                state.legato_to = Some(to);
-            }
         }
-        Some(Step::Rest { .. }) | None => {
-            out.release(state);
-            state.legato_to = None;
-        }
+        Some(Step::Rest { .. }) | None => out.release(state),
     }
 }
 
@@ -865,40 +815,13 @@ mod tests {
         assert_eq!(heard, vec![hz("A2"), hz("B4")]);
     }
 
-    /// Per-step slide playback (ADR 0016). One step = 1 s (60 bpm, 1 step
-    /// per beat); the default patch's `slide_ms` falls back to its 100 ms decay.
-    mod step_slide {
+    /// Step volumes on notes and ties (ADR 0018, ADR 0020), and what a
+    /// playback remembers. One step = 1 s (60 bpm, 1 step per beat).
+    mod step_volume {
         use super::*;
 
         fn note(name: &str) -> Step {
             parse_note_token(name).unwrap()
-        }
-
-        fn slide(name: &str) -> Step {
-            Step::Pitch(
-                hz(name),
-                StepParams {
-                    volume: None,
-                    slide: Some(true),
-                    cmd: None,
-                },
-            )
-        }
-
-        fn tie() -> Step {
-            Step::Tie {
-                slide: false,
-                volume: None,
-                cmd: None,
-            }
-        }
-
-        fn slide_tie() -> Step {
-            Step::Tie {
-                slide: true,
-                volume: None,
-                cmd: None,
-            }
         }
 
         fn sustaining() -> InstrumentOpts {
@@ -909,227 +832,16 @@ mod tests {
             patch
         }
 
-        /// The glide on the one note-on these actions hold.
-        fn glide_of(actions: &[Action]) -> Option<PitchGlide> {
-            let ons = note_ons(actions);
-            assert_eq!(ons.len(), 1, "expected one note-on, got {ons:?}");
-            ons[0].glide
-        }
-
-        fn glides(actions: &[Action]) -> Vec<(u32, f32, f32)> {
-            actions
-                .iter()
-                .filter_map(|a| match *a {
-                    Action::Glide {
-                        voice,
-                        freq_hz,
-                        glide_ms,
-                    } => Some((voice, freq_hz, glide_ms)),
-                    _ => None,
-                })
-                .collect()
-        }
-
-        fn assert_glide(glide: Option<PitchGlide>, from_semitones: f32, ms: f32) {
-            let g = glide.expect("expected a glide");
-            assert!(
-                (g.from_semitones - from_semitones).abs() < 0.01 && (g.ms - ms).abs() < 0.01,
-                "glide {g:?}, want from {from_semitones} st over {ms} ms"
-            );
-        }
-
-        #[test]
-        fn a_sliding_note_glides_from_the_previous_note_over_the_patch_slide_ms() {
-            let mut patch = default_patch();
-            patch.parts[0].as_mut().unwrap().slide_ms = Some(40.0);
-            let mut p = one_track(vec![note("C4"), slide("E4")], patch, false);
-            assert_eq!(glide_of(&p.run(1)), None);
-            // C4 -> E4 is 4 semitones up, so the glide starts 4 below E4.
-            assert_glide(glide_of(&p.step()), -4.0, 40.0);
-        }
-
-        #[test]
-        fn a_sliding_note_glides_over_the_instruments_slide_ms_not_its_parts() {
-            let part = |slide_ms| PartOpts {
-                slide_ms: Some(slide_ms),
-                ..default_patch().parts[0].unwrap()
-            };
-            let instrument = InstrumentOpts {
-                slide_ms: Some(25.0),
-                parts: [Some(part(40.0)), Some(part(70.0))],
-                ..default_patch()
-            };
-            let mut p = one_track(vec![note("C4"), slide("E4")], instrument, false);
-            let _ = p.run(1);
-            assert_glide(glide_of(&p.step()), -4.0, 25.0);
-        }
-
-        #[test]
-        fn the_glide_time_falls_back_to_the_patch_decay() {
-            let mut p = one_track(vec![note("C4"), slide("E4")], default_patch(), false);
-            let _ = p.run(1);
-            assert_glide(glide_of(&p.step()), -4.0, 100.0);
-        }
-
-        #[test]
-        fn a_sliding_first_step_plays_plain_then_glides_on_loop_wrap() {
-            let mut p = one_track(vec![slide("C4"), note("E4")], default_patch(), true);
-            assert_eq!(glide_of(&p.run(1)), None, "first pass");
-            assert_eq!(glide_of(&p.step()), None, "plain E4");
-            assert_glide(glide_of(&p.step()), 4.0, 100.0);
-        }
-
-        #[test]
-        fn a_sliding_note_after_a_rest_glides_from_the_note_before_it() {
-            let mut p = one_track(
-                vec![note("C4"), Step::REST, slide("E4")],
-                default_patch(),
-                false,
-            );
-            let _ = p.run(1);
-            let _ = p.step();
-            assert_glide(glide_of(&p.step()), -4.0, 100.0);
-        }
-
-        #[test]
-        fn a_sliding_note_after_a_plain_tie_glides_from_the_held_note() {
-            let mut p = one_track(vec![note("C4"), tie(), slide("E4")], sustaining(), false);
-            let _ = p.run(1);
-            let _ = p.step();
-            assert_glide(glide_of(&p.step()), -4.0, 100.0);
-        }
-
-        #[test]
-        fn a_sliding_tie_glides_the_held_voice_and_the_next_note_continues_it() {
-            let mut p = one_track(
-                vec![note("C4"), slide_tie(), note("E4")],
-                sustaining(),
-                false,
-            );
-            let first = p.run(1);
-            let Action::NoteOn {
-                voice: held_voice, ..
-            } = first[0]
-            else {
-                panic!("C4 starts a voice: {first:?}");
-            };
-
-            let tie_step = p.step();
-            let g = glides(&tie_step);
-            assert_eq!(tie_step.len(), 1, "only the glide: {tie_step:?}");
-            assert_eq!(g[0].0, held_voice);
-            assert!((g[0].1 - hz("E4")).abs() < 0.01, "to E4: {g:?}");
-            assert!((g[0].2 - 1000.0).abs() < 0.01, "one step: {g:?}");
-
-            let landing = p.step();
-            assert!(
-                landing.is_empty(),
-                "E4 continues the held voice: {landing:?}"
-            );
-        }
-
-        #[test]
-        fn a_continued_note_takes_its_step_volume() {
-            let loud_e4 = Step::Pitch(
-                hz("E4"),
-                StepParams {
-                    volume: Some(0.9),
-                    slide: None,
-                    cmd: None,
-                },
-            );
-            let mut p = one_track(vec![note("C4"), slide_tie(), loud_e4], sustaining(), false);
-            let _ = p.run(1);
-            let _ = p.step();
-            assert_eq!(
-                p.step(),
-                vec![Action::SetVolume {
-                    voice: 1,
-                    volume: 0.45
-                }],
-                "patch volume 0.5 × step volume 0.9"
-            );
-        }
-
-        #[test]
-        fn a_note_other_than_the_glide_target_retriggers_after_a_seek() {
-            // A seek skips the landing E4 to G4: G4 isn't where the held
-            // voice glided, so it must start its own voice.
-            let mut p = one_track(
-                vec![note("C4"), slide_tie(), note("E4"), note("G4")],
-                sustaining(),
-                false,
-            );
-            let _ = p.run(1);
-            assert_eq!(glides(&p.step()).len(), 1);
-            p.player.seek(3);
-            let skipped = p.run(1);
-            assert_eq!(glide_of(&skipped), None);
-            assert_eq!(
-                skipped[0],
-                Action::NoteOff { voice: 1 },
-                "the held voice is released"
-            );
-        }
-
-        #[test]
-        fn a_sliding_tie_with_no_next_note_holds() {
-            let mut p = one_track(vec![note("C4"), slide_tie()], sustaining(), false);
-            let _ = p.run(1);
-            assert!(glides(&p.step()).is_empty());
-            let mut q = one_track(
-                vec![note("C4"), slide_tie(), Step::REST, note("E4")],
-                sustaining(),
-                true,
-            );
-            let _ = q.run(1);
-            assert!(glides(&q.step()).is_empty(), "a rest comes first");
-        }
-
-        #[test]
-        fn a_sliding_tie_on_the_last_step_glides_to_the_first_note_on_loop_wrap() {
-            let mut p = one_track(
-                vec![note("C4"), note("E4"), slide_tie()],
-                sustaining(),
-                true,
-            );
-            let _ = p.run(1);
-            let _ = p.step();
-            let g = glides(&p.step());
-            assert_eq!(g.len(), 1);
-            assert!((g[0].1 - hz("C4")).abs() < 0.01);
-            assert!(note_ons(&p.step()).is_empty(), "C4 continues");
-        }
-
-        #[test]
-        fn later_ties_after_a_sliding_tie_hold_the_target() {
-            let mut p = one_track(
-                vec![note("C4"), slide_tie(), slide_tie(), tie(), note("E4")],
-                sustaining(),
-                false,
-            );
-            let _ = p.run(1);
-            assert_eq!(glides(&p.step()).len(), 1);
-            assert!(glides(&p.step()).is_empty());
-            assert!(glides(&p.step()).is_empty());
-            assert!(note_ons(&p.step()).is_empty(), "E4 continues");
-        }
-
-        fn tie_with_volume(slide: bool) -> Step {
+        fn quiet_tie() -> Step {
             Step::Tie {
                 cmd: None,
-                slide,
                 volume: Some(0.25),
             }
         }
 
         #[test]
         fn a_tie_with_a_volume_sets_the_held_voice_volume_and_leaves_the_pitch() {
-            let mut p = one_track(
-                vec![note("C4"), tie_with_volume(false)],
-                sustaining(),
-                false,
-            );
+            let mut p = one_track(vec![note("C4"), quiet_tie()], sustaining(), false);
             let _ = p.run(1);
             assert_eq!(
                 p.step(),
@@ -1147,7 +859,6 @@ mod tests {
                 hz("C4"),
                 StepParams {
                     volume: Some(0.5),
-                    slide: None,
                     cmd: None,
                 },
             );
@@ -1163,14 +874,10 @@ mod tests {
 
         #[test]
         fn a_tie_with_a_volume_and_no_held_voice_sends_nothing() {
-            let mut first = one_track(
-                vec![tie_with_volume(false), note("C4")],
-                sustaining(),
-                false,
-            );
+            let mut first = one_track(vec![quiet_tie(), note("C4")], sustaining(), false);
             assert!(first.run(1).is_empty(), "a tie on the first step");
             let mut after_rest = one_track(
-                vec![note("C4"), Step::REST, tie_with_volume(false)],
+                vec![note("C4"), Step::REST, quiet_tie()],
                 sustaining(),
                 false,
             );
@@ -1180,32 +887,27 @@ mod tests {
         }
 
         #[test]
-        fn a_sliding_tie_with_a_volume_glides_and_sets_the_volume() {
-            let mut p = one_track(
-                vec![note("C4"), tie_with_volume(true), note("E4")],
-                sustaining(),
-                false,
-            );
-            let _ = p.run(1);
-            let tie_step = p.step();
-            assert_eq!(glides(&tie_step).len(), 1, "{tie_step:?}");
-            assert!(
-                tie_step.contains(&Action::SetVolume {
-                    voice: 1,
-                    volume: 0.125
-                }),
-                "{tie_step:?}"
-            );
-            assert!(p.step().is_empty(), "E4 continues the held voice");
-        }
-
-        #[test]
         fn a_new_playback_starts_with_no_previous_note() {
-            let mut p = one_track(vec![slide("E4"), note("C4")], default_patch(), true);
+            let psl_e4 = Step::Pitch(
+                hz("E4"),
+                StepParams {
+                    volume: None,
+                    cmd: Some(
+                        crate::step_command::StepCommand::parse(
+                            "PSL06",
+                            crate::step_command::StepKind::Note,
+                        )
+                        .unwrap(),
+                    ),
+                },
+            );
+            let mut p = one_track(vec![psl_e4, note("C4")], default_patch(), true);
             let _ = p.run(1);
             let _ = p.step();
             p.player = PatternPlayer::new(8, &p.pattern, 0);
-            assert_eq!(glide_of(&p.run(1)), None);
+            let ons = note_ons(&p.run(1));
+            assert_eq!(ons.len(), 1, "{ons:?}");
+            assert_eq!(ons[0].glide, None);
         }
     }
 
@@ -1237,7 +939,6 @@ mod tests {
 
         fn tie_with(text: &str, volume: Option<f32>) -> Step {
             Step::Tie {
-                slide: false,
                 volume,
                 cmd: cmd(text, StepKind::Tie),
             }
@@ -1405,7 +1106,6 @@ mod tests {
                     StepParams {
                         volume: Some(0.9),
                         cmd: cmd("PSL03", StepKind::Note),
-                        ..StepParams::default()
                     },
                 );
                 let actions = timed(vec![note("C4"), loud_e4, Step::REST]);
@@ -1544,7 +1244,6 @@ mod tests {
                 timed(vec![
                     note("C4"),
                     Step::Tie {
-                        slide: false,
                         volume: Some(0.5),
                         cmd: None
                     },
@@ -1636,36 +1335,6 @@ mod tests {
                     "a fresh voice, nothing set on it"
                 );
                 assert!(matches!(actions[3].1, Action::NoteOn { voice: 2, .. }));
-            }
-
-            #[test]
-            fn a_note_that_continues_a_held_voice_resets_its_sound() {
-                // A sliding tie glides the voice into the note, which
-                // continues it rather than starting a fresh one.
-                let actions = timed(vec![
-                    note("C4"),
-                    Step::Tie {
-                        slide: true,
-                        volume: None,
-                        cmd: cmd("TBR10", StepKind::Tie),
-                    },
-                    note("E4"),
-                ]);
-                let resets: Vec<_> = actions
-                    .iter()
-                    .filter(|(n, a)| *n == 2 * STEP && matches!(a, Action::SetSound { .. }))
-                    .map(|(_, a)| *a)
-                    .collect();
-                assert_eq!(
-                    resets,
-                    SoundControl::ALL
-                        .map(|control| Action::SetSound {
-                            voice: 1,
-                            control,
-                            value: None
-                        })
-                        .to_vec()
-                );
             }
 
             #[test]
@@ -1779,7 +1448,6 @@ mod tests {
                     StepParams {
                         volume: Some(volume),
                         cmd: cmd(text, StepKind::Note),
-                        ..StepParams::default()
                     },
                 )
             }
@@ -2003,7 +1671,7 @@ mod tests {
             let cmd = Some(StepCommand::parse(text, kind).unwrap());
             match step {
                 Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
-                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
                 Step::Rest { .. } => Step::Rest { cmd },
             }
         }
@@ -2190,31 +1858,6 @@ mod tests {
             };
             assert_eq!(glide.ms, 250.0, "half a step at 120 bpm, not 60");
             assert_eq!(tempo, 120.0, "its synced LFOs take the new tempo too");
-        }
-
-        #[test]
-        fn a_sliding_tie_after_a_tpo_glides_over_a_step_of_its_tempo() {
-            let mut playing = tracks(
-                vec![vec![
-                    with(note("C4"), "TPO78"),
-                    Step::Tie {
-                        slide: true,
-                        volume: None,
-                        cmd: None,
-                    },
-                    note("E4"),
-                ]],
-                false,
-            );
-            let glides: Vec<_> = playing
-                .run(3 * FAST)
-                .into_iter()
-                .filter_map(|a| match a {
-                    Action::Glide { glide_ms, .. } => Some(glide_ms),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(glides, vec![500.0], "a step at 120 bpm, not 60");
         }
     }
 }

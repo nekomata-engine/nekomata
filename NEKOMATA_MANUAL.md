@@ -3561,6 +3561,13 @@ At export, `<title>Nekomata</title>` in the shell is replaced with the game's
 name, so the browser tab shows it. A custom shell that uses a different title
 keeps its own.
 
+Some browsers turn off their JavaScript optimizer for sites a player rarely
+visits: Microsoft Edge's enhanced security mode does, and so does Safari's
+Lockdown Mode. The game then runs many times slower, stutters, and its sound
+breaks up. The default page checks for this before the player clicks to play
+and, if so, tells them to add the site as an exception in Edge's
+**Enhance your security on the web** setting.
+
 ### Notes
 
 - Native zips contain a single fused executable named after the project (the

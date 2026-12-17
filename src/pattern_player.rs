@@ -23,10 +23,6 @@ use crate::step_command::CommandType;
 // actions over on the audio thread, where boxing one would allocate.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a note-on carries its whole instrument; actions are made on the audio thread, which can't box"
-)]
 pub enum Action {
     /// Start `voice` playing `note`.
     NoteOn { note: NoteOn, voice: u32 },
@@ -52,6 +48,12 @@ pub enum Action {
         control: SoundControl,
         value: Option<f32>,
     },
+    /// Glide into `note`, which carries its glide, from the held voice
+    /// `from`: a `PSL` step command (ADR 0025). Legato while `from` still
+    /// sounds: that voice moves to the note, with no new attack, and is
+    /// `voice` from then on. Once it has ended, `note` starts on `voice`
+    /// and glides from the old pitch.
+    GlideNote { from: u32, note: NoteOn, voice: u32 },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -402,6 +404,11 @@ fn tick_track(
                 out.release(state);
             }
         }
+        CommandType::Psl => {
+            if tick == 0 {
+                glide_into_note(pattern, track, now, state, cmd.value, out);
+            }
+        }
         // The note it starts, the voice a tie holds, or the one a rest
         // released takes the value; the next note's fresh voice starts
         // from the instrument's again (ADR 0024).
@@ -453,7 +460,6 @@ fn tick_track(
         CommandType::Arp
         | CommandType::Ret
         | CommandType::Pit
-        | CommandType::Psl
         | CommandType::Pbn
         | CommandType::Pvb => {
             if tick == 0 {
@@ -495,6 +501,57 @@ fn reset_sound(
             value: None,
         });
     }
+}
+
+/// Plays a `PSL` note: it glides over `ticks` ticks from the pitch the
+/// track last played in this playback, across rests, ties and the loop
+/// wrap (ADR 0025). The mixer picks the kind: legato while the track's
+/// voice still sounds, else a new voice from the old pitch. With nothing
+/// to glide from, or `PSL00`, it is a plain note.
+fn glide_into_note(
+    pattern: &Pattern,
+    track: usize,
+    now: TrackStep,
+    state: &mut TrackPlayback,
+    ticks: u8,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    let (Some(Step::Pitch(freq, params)), Some(prev), true) =
+        (now.step, state.prev_pitch, ticks > 0)
+    else {
+        return play_step(pattern, track, now, state, out);
+    };
+    if state.legato_to == Some(freq) {
+        // A sliding tie already glided the held voice here.
+        return play_step(pattern, track, now, state, out);
+    }
+    let mut note = pattern.note_on(track, freq, params, out.owner);
+    note.tempo_bpm = out.tempo_bpm;
+    note.glide = Some(PitchGlide {
+        from_semitones: 12.0 * (prev / freq).log2(),
+        // Ticks at the current tempo, which a `TPO` may have changed.
+        ms: f32::from(ticks) * out.step_ms(pattern) / crate::pattern::TICKS_PER_STEP as f32,
+    });
+    let voice = (out.next_voice)();
+    match state.voice.replace(voice) {
+        Some(from) => {
+            // If it has ended the mixer releases it: it's the track's
+            // released voice either way.
+            state.released = Some(from);
+            let sound_moved = state.sound_moved == Some(from);
+            (out.emit)(Action::GlideNote { from, note, voice });
+            // A legato glide continues `from` as `voice`: it starts from
+            // the instrument's sound like any note. A fresh voice already
+            // does, so the reset changes nothing there.
+            if sound_moved {
+                state.sound_moved = Some(voice);
+                reset_sound(voice, state, out);
+            }
+        }
+        None => (out.emit)(Action::NoteOn { note, voice }),
+    }
+    state.legato_to = None;
+    state.prev_pitch = Some(freq);
 }
 
 /// Plays one track's step: what it sounds, releases, or glides, given what
@@ -1242,6 +1299,126 @@ mod tests {
                 .collect()
         }
 
+        /// `PSL` (ADR 0025): a note glides from the track's last pitch.
+        /// A tick is 1/6 s here, so `PSL03` glides over 500 ms.
+        mod psl {
+            use super::*;
+
+            /// What was asked of the voices on sample `at`.
+            fn at(actions: &[(u64, Action)], at: u64) -> Vec<Action> {
+                actions
+                    .iter()
+                    .filter(|(n, _)| *n == at)
+                    .map(|(_, a)| *a)
+                    .collect()
+            }
+
+            fn assert_glide(glide: Option<PitchGlide>, from_semitones: f32, ms: f32) {
+                let g = glide.expect("expected a glide");
+                assert!(
+                    (g.from_semitones - from_semitones).abs() < 0.01 && (g.ms - ms).abs() < 0.01,
+                    "glide {g:?}, want from {from_semitones} st over {ms} ms"
+                );
+            }
+
+            /// The one glided note asked at `n`: the voice it glides from,
+            /// the note, and the voice it sounds on.
+            fn glide_note_at(actions: &[(u64, Action)], n: u64) -> (u32, NoteOn, u32) {
+                match at(actions, n)[..] {
+                    [Action::GlideNote { from, note, voice }] => (from, note, voice),
+                    ref other => panic!("expected one glided note at {n}: {other:?}"),
+                }
+            }
+
+            #[test]
+            fn a_held_voice_glides_into_the_note_over_its_ticks() {
+                let actions = timed(vec![note("C4"), note_with("E4", "PSL03")]);
+                let (from, note, voice) = glide_note_at(&actions, STEP);
+                assert_eq!((from, voice), (1, 2));
+                assert_eq!(note.patch.freq_hz, Some(hz("E4")));
+                // C4 -> E4 is 4 semitones up, so the glide starts 4 below E4.
+                assert_glide(note.glide, -4.0, 500.0);
+            }
+
+            #[test]
+            fn after_a_tie_the_held_voice_glides() {
+                let actions = timed(vec![note("C4"), Step::TIE, note_with("E4", "PSL06")]);
+                let (from, note, _) = glide_note_at(&actions, 2 * STEP);
+                assert_eq!(from, 1);
+                assert_glide(note.glide, -4.0, 1000.0);
+            }
+
+            #[test]
+            fn after_a_rest_a_new_voice_glides_from_the_note_before_it() {
+                let actions = timed(vec![note("G4"), Step::REST, note_with("E4", "PSL01")]);
+                match at(&actions, 2 * STEP)[..] {
+                    [Action::NoteOn { note, voice: 2 }] => {
+                        assert_eq!(note.patch.freq_hz, Some(hz("E4")));
+                        assert_glide(note.glide, 3.0, 1000.0 / 6.0);
+                    }
+                    ref other => panic!("expected a gliding note-on: {other:?}"),
+                }
+            }
+
+            #[test]
+            fn a_playbacks_first_note_plays_plain_and_glides_on_the_loop_wrap() {
+                let mut p = one_track(
+                    vec![note_with("C4", "PSL02"), note("E4")],
+                    sustaining(),
+                    true,
+                );
+                let actions = p.run_timed(2 * STEP + 1);
+                assert!(
+                    matches!(actions[0], (0, Action::NoteOn { note, .. }) if note.glide.is_none())
+                );
+                let (from, note, _) = glide_note_at(&actions, 2 * STEP);
+                assert_eq!(from, 2, "E4's voice");
+                assert_glide(note.glide, 4.0, 1000.0 / 3.0);
+
+                // A new playback has nothing to glide from.
+                p.player = PatternPlayer::new(8, &p.pattern, 0);
+                assert_eq!(note_ons(&p.run(1))[0].glide, None);
+            }
+
+            #[test]
+            fn after_a_seek_the_note_plays_plain() {
+                let mut p = one_track(
+                    vec![note("C4"), note("G4"), note_with("E4", "PSL02")],
+                    sustaining(),
+                    false,
+                );
+                let _ = p.run(STEP + 1);
+                p.player.seek(2);
+                let seeked = p.run(1);
+                assert_eq!(seeked[0], Action::NoteOff { voice: 2 });
+                assert_eq!(note_ons(&seeked)[0].glide, None);
+            }
+
+            #[test]
+            fn psl00_plays_a_plain_note() {
+                assert_eq!(
+                    timed(vec![note("C4"), note_with("E4", "PSL00")]),
+                    timed(vec![note("C4"), note("E4")])
+                );
+            }
+
+            #[test]
+            fn the_glided_note_takes_its_step_volume_and_holds_its_new_voice() {
+                let loud_e4 = Step::Pitch(
+                    hz("E4"),
+                    StepParams {
+                        volume: Some(0.9),
+                        cmd: cmd("PSL03", StepKind::Note),
+                        ..StepParams::default()
+                    },
+                );
+                let actions = timed(vec![note("C4"), loud_e4, Step::REST]);
+                let (_, note, voice) = glide_note_at(&actions, STEP);
+                assert_eq!(note.patch.volume, Some(0.45), "patch 0.5 × step 0.9");
+                assert_eq!(at(&actions, 2 * STEP), vec![Action::NoteOff { voice }]);
+            }
+        }
+
         #[test]
         fn del_on_a_note_delays_the_note_and_the_release_before_it() {
             let actions = timed(vec![note("C4"), note_with("E4", "DEL03")]);
@@ -1496,6 +1673,47 @@ mod tests {
             }
 
             #[test]
+            fn a_legato_psl_note_resets_the_sound_of_the_voice_it_continues() {
+                let actions = timed(vec![note_with("C4", "TBR10"), note_with("E4", "PSL03")]);
+                let at_step: Vec<_> = actions
+                    .iter()
+                    .filter(|(n, _)| *n == STEP)
+                    .map(|(_, a)| *a)
+                    .collect();
+                assert!(
+                    matches!(
+                        at_step[0],
+                        Action::GlideNote {
+                            from: 1,
+                            voice: 2,
+                            ..
+                        }
+                    ),
+                    "{at_step:?}"
+                );
+                // Voice 1 goes on as voice 2 when the glide is legato.
+                assert_eq!(
+                    at_step[1..],
+                    SoundControl::ALL.map(|control| Action::SetSound {
+                        voice: 2,
+                        control,
+                        value: None
+                    })
+                );
+            }
+
+            #[test]
+            fn a_psl_note_after_an_unmoved_voice_resets_nothing() {
+                let actions = timed(vec![note("C4"), note_with("E4", "PSL03")]);
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|(_, a)| matches!(a, Action::SetSound { .. })),
+                    "{actions:?}"
+                );
+            }
+
+            #[test]
             fn a_tie_or_rest_with_no_voice_sets_nothing() {
                 let actions = timed(vec![
                     Step::REST,
@@ -1686,6 +1904,27 @@ mod tests {
             assert_eq!(playing.player.current_step(), 2);
             let _ = playing.run(FAST);
             assert_eq!(playing.player.current_step(), 3);
+        }
+
+        #[test]
+        fn a_psl_after_a_tpo_glides_over_ticks_of_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![with(note("C4"), "TPO78"), with(note("E4"), "PSL03")]],
+                false,
+            );
+            let glides: Vec<_> = playing
+                .run(2 * FAST)
+                .into_iter()
+                .filter_map(|a| match a {
+                    Action::GlideNote { note, .. } => Some((note.glide, note.tempo_bpm)),
+                    _ => None,
+                })
+                .collect();
+            let [(Some(glide), tempo)] = glides[..] else {
+                panic!("expected one glided note: {glides:?}");
+            };
+            assert_eq!(glide.ms, 250.0, "half a step at 120 bpm, not 60");
+            assert_eq!(tempo, 120.0, "its synced LFOs take the new tempo too");
         }
 
         #[test]

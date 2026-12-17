@@ -2,11 +2,12 @@
 //! project's pattern files (`patterns/*.lua`), opens the picked one as a
 //! [`Document`] and shows it on a pattern grid: a header row (the picker,
 //! a read-only or unsaved mark, the PLAY badge and the pattern's options as encoders),
-//! one column per track (notes and step volumes) under a header naming the
-//! track and its linked patch, and the Step panel for the cursor's step.
-//! Arrows and clicks move the cursor, which is on one of a track's two
-//! parts, the note or the volume ([`CursorPart`]): Left/Right step through
-//! them, a click picks the one under the pointer. Space plays the pattern from the top
+//! one column per track (notes, step volumes and step commands) under a
+//! header naming the track and its linked patch, and the Step panel for
+//! the cursor's step. Arrows and clicks move the cursor, which is on one of
+//! a track's four parts, the note, the volume, or the command column's type
+//! and value ([`CursorPart`]): Left/Right step through them, a click picks
+//! the one under the pointer. Space plays the pattern from the top
 //! and stops it, Shift+Space plays from the cursor row and Ctrl+Space loops
 //! the selected rows, through the pattern player on the music bus.
 //! Shift+arrows (Shift+Left/Right a whole track at a time), Shift-click and
@@ -20,12 +21,17 @@
 //! the cursor track's patch; `Esc` toggles edit mode, where it writes notes
 //! on the note part (`Backspace` a rest, the backtick a tie) and three
 //! digits on the volume part type the step's volume (`080` is 0.8; `Enter`
-//! writes fewer, `Backspace` takes one back, `Esc` cancels), `Enter` inserts and `Delete`
+//! writes fewer, `Backspace` takes one back, `Esc` cancels); on the command
+//! type part letters narrow the types the step allows and write the one
+//! left, on the value part two hex digits type the value, and `Delete`
+//! clears the command (a note, rest or tie typed over a step keeps a
+//! command its kind allows). `Enter` inserts and `Delete`
 //! deletes a step, `/` toggles the step slide (the selection's notes and
 //! ties, or the cursor's; the Step panel's slide toggle too, in play mode
 //! as well), Ctrl+arrows change what the cursor part holds (the
 //! selection's, or the cursor's: the note part transposes, the volume part
-//! moves the step volume) and Ctrl+E sets the track's end (each selected track's) at the
+//! moves the step volume, the command type part cycles the allowed types,
+//! the value part moves the value) and Ctrl+E sets the track's end (each selected track's) at the
 //! cursor row (rows past a track's end are shown dim and take the cursor;
 //! steps a shorter end cut off come back when the track grows again, until
 //! another pattern opens), and every change is saved to the file at once. A file
@@ -61,6 +67,7 @@ use super::pattern_doc::{self, Command, Document, Pattern, PatternKind, Selectio
 use super::piano::{self, Piano};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
+use crate::step_command::{CommandType, StepCommand};
 use crate::tools::theme;
 use geometry::Grid;
 use instrument_watch::InstrumentWatch;
@@ -139,6 +146,12 @@ enum Key {
     SelectAll,
     /// A digit typed on the volume part: one of a step volume's three.
     Digit(u8),
+    /// An upper-case ASCII letter typed on the command type part: it
+    /// narrows the commands the step allows.
+    Letter(u8),
+    /// A hex digit (`0..=15`) typed on the command value part: one of a
+    /// value's two.
+    Hex(u8),
 }
 
 pub(super) struct State {
@@ -149,10 +162,11 @@ pub(super) struct State {
     patches_dir: Option<PathBuf>,
     /// The cursor's (track, row).
     cursor: (usize, usize),
-    /// The part of the cursor's cell it's on: the note or the volume.
+    /// The part of the cursor's cell it's on.
     part: CursorPart,
-    /// The digits of a step volume typed on the volume part so far,
-    /// written on the third (or `Enter`).
+    /// What's been typed on the cursor part so far: a step volume's digits
+    /// (written on the third, or `Enter`), the letters narrowing a command
+    /// type, or a command value's hex digits (written on the second).
     typing: Option<String>,
     /// Where a selection started (Shift+arrows, Shift-click or a drag):
     /// the selection runs from here to the cursor.
@@ -243,12 +257,30 @@ struct SelectionDrag {
     shown: f32,
 }
 
-/// The parts of a grid cell the cursor can be on: each track has two,
-/// the note and the volume (`C-4 │ 80`).
+/// The parts of a grid cell the cursor can be on, left to right: each
+/// track has four, the note, the volume, and the command column's type
+/// and value (`C-4 │ 80 / KIL03`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum CursorPart {
     Note,
     Volume,
+    CommandType,
+    CommandValue,
+}
+
+impl CursorPart {
+    /// Every part, in the order Left/Right steps through them.
+    const ALL: [CursorPart; 4] = [
+        CursorPart::Note,
+        CursorPart::Volume,
+        CursorPart::CommandType,
+        CursorPart::CommandValue,
+    ];
+
+    /// Whether it's one of the command column's parts.
+    fn is_command(self) -> bool {
+        matches!(self, CursorPart::CommandType | CursorPart::CommandValue)
+    }
 }
 
 /// Where a cell's volume part starts, right of the note and its slide
@@ -256,27 +288,56 @@ enum CursorPart {
 const VOLUME_PART_X: f32 = 56.0;
 /// Where a cell's volume is written, inside its volume part.
 const VOLUME_X: f32 = 60.0;
+/// Where a command's value is written, after its three-letter type at
+/// [`TINY`] size.
+const COMMAND_VALUE_X: f32 = VOLUME_X + 1.5 * TINY;
+/// Where the command value part starts, a pixel before its text.
+const COMMAND_VALUE_PART_X: f32 = COMMAND_VALUE_X - 1.0;
 
-/// The part of `cell` at `x`.
-fn part_at(cell: Rectangle, x: f32) -> CursorPart {
-    if x - cell.x < VOLUME_PART_X {
+/// The part of `cell` at `at`. A cell showing a command (`two_line`) has
+/// the volume over the command, whose type and value parts sit side by
+/// side; otherwise the volume takes the cell's right side, and the
+/// keyboard reaches the empty command column.
+fn part_at(cell: Rectangle, at: Vector2, two_line: bool) -> CursorPart {
+    let (x, y) = (at.x - cell.x, at.y - cell.y);
+    if x < VOLUME_PART_X {
         CursorPart::Note
-    } else {
+    } else if !two_line || y < cell.height / 2.0 {
         CursorPart::Volume
+    } else if x < COMMAND_VALUE_PART_X {
+        CursorPart::CommandType
+    } else {
+        CursorPart::CommandValue
     }
 }
 
-/// Where `part` of `cell` sits: the cursor draws around it.
-fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
+/// Where `part` of `cell` sits: the cursor draws around it. `two_line` as
+/// in [`part_at`].
+fn part_rect(cell: Rectangle, part: CursorPart, two_line: bool) -> Rectangle {
+    let half = cell.height / 2.0;
+    let right = |from: f32, to: f32, y: f32, h: f32| {
+        Rectangle::new(cell.x + from, cell.y + y, to - from, h)
+    };
     match part {
-        CursorPart::Note => Rectangle::new(cell.x, cell.y, VOLUME_PART_X, cell.height),
-        CursorPart::Volume => Rectangle::new(
-            cell.x + VOLUME_PART_X,
-            cell.y,
-            cell.width - VOLUME_PART_X,
-            cell.height,
-        ),
+        CursorPart::Note => right(0.0, VOLUME_PART_X, 0.0, cell.height),
+        CursorPart::Volume if two_line => right(VOLUME_PART_X, cell.width, 0.0, half),
+        CursorPart::Volume => right(VOLUME_PART_X, cell.width, 0.0, cell.height),
+        CursorPart::CommandType => right(VOLUME_PART_X, COMMAND_VALUE_PART_X, half, half),
+        CursorPart::CommandValue => right(COMMAND_VALUE_PART_X, cell.width, half, half),
     }
+}
+
+/// The toast for an edit on a row past its track's end.
+const PAST_END: &str = "past the track end: Ctrl+E sets the end";
+/// The toast for a command value edit on a step without a command.
+const NO_COMMAND: &str = "no command here: pick its type first";
+
+/// What a grid cell shows in its command column ([`State::grid_command`]).
+struct GridCommand {
+    kind: String,
+    value: String,
+    /// The part being typed in, drawn in the accent colour.
+    typing: Option<CursorPart>,
 }
 
 /// What a typed name renames.
@@ -389,12 +450,12 @@ impl State {
     /// play mode, but the encoders and track management do, so undo and
     /// redo work there too.
     fn press(&mut self, key: Key) {
-        // A volume being typed takes `Enter`, `Backspace` and `Esc`; any
-        // other key drops it.
+        // A volume, command type or value being typed takes `Enter`,
+        // `Backspace` and `Esc`; any other key drops it.
         if let Some(typed) = self.typing.as_mut() {
             match key {
-                Key::Digit(_) => {}
-                Key::Insert => return self.write_typed_volume(),
+                Key::Digit(_) | Key::Letter(_) | Key::Hex(_) => {}
+                Key::Insert => return self.write_typed(),
                 // An emptied entry stays open, so another Backspace never
                 // writes a rest over the step.
                 Key::Rest => {
@@ -434,6 +495,8 @@ impl State {
                 return;
             }
             Key::Digit(digit) => return self.type_digit(digit),
+            Key::Letter(letter) => return self.type_letter(letter),
+            Key::Hex(digit) => return self.type_hex(digit),
             Key::Paste => return self.paste(),
             Key::Interpolate => return self.interpolate(),
             Key::Slide => return self.toggle_slide(),
@@ -448,16 +511,29 @@ impl State {
             Key::Piano(midi) => Step::note(midi, self.step_volume),
             Key::Rest => Step::REST,
             Key::Tie => Step::TIE,
+            Key::Delete if self.part.is_command() => {
+                return self.change_commands(|step| step.cmd().map(|_| None), None);
+            }
             Key::Insert | Key::Delete | Key::SetEnd => {
                 return self.press_in_place(key);
             }
         };
         let (track, row) = self.cursor;
         let len = self.track_len(track);
-        if row >= len {
-            self.toast = Some("past the track end: Ctrl+E sets the end".into());
+        let Some(old) = self.cursor_step() else {
+            self.toast = Some(PAST_END.into());
             return;
-        }
+        };
+        // The step keeps its command, as an M8 keeps its FX column, unless
+        // the new kind doesn't allow it.
+        let step = match old.cmd() {
+            Some(cmd) => step.with_cmd(Some(cmd)).unwrap_or_else(|| {
+                let (kind, name) = (step.kind(), cmd.kind.info().name);
+                self.toast = Some(format!("{cmd} dropped: a {kind} doesn't take {name}"));
+                step
+            }),
+            None => step,
+        };
         self.run(Command::Set { track, row, step });
         self.cursor.1 = (row + self.edit_step).min(len - 1);
         self.clamp_cursor();
@@ -472,7 +548,7 @@ impl State {
             .and_then(|p| p.tracks.get(track))
             .and_then(|t| t.steps.get(row));
         match step {
-            None => self.toast = Some("past the track end: Ctrl+E sets the end".into()),
+            None => self.toast = Some(PAST_END.into()),
             Some(Step::Rest { .. }) => {
                 self.toast = Some("a rest has no volume: write a note".into())
             }
@@ -510,7 +586,259 @@ impl State {
     /// The volume being typed as the grid shows it, the digits still to
     /// come as `_`: `08_`.
     fn typed_volume(&self) -> Option<String> {
-        self.typing.as_ref().map(|t| format!("{t:_<3}"))
+        self.typed_on(CursorPart::Volume, 3)
+    }
+
+    /// The command value being typed as the grid shows it: `A_`.
+    fn typed_command_value(&self) -> Option<String> {
+        self.typed_on(CursorPart::CommandValue, 2)
+    }
+
+    /// What's typed on `part`, when the cursor is on it, padded with `_`
+    /// to `width`.
+    fn typed_on(&self, part: CursorPart, width: usize) -> Option<String> {
+        let typed = self.typing.as_ref().filter(|_| self.part == part)?;
+        Some(format!("{typed:_<width$}"))
+    }
+
+    /// `Enter` while typing: writes what's typed on the cursor part.
+    fn write_typed(&mut self) {
+        match self.part {
+            CursorPart::Volume | CursorPart::Note => self.write_typed_volume(),
+            CursorPart::CommandType => {
+                let first = self.typed_types().and_then(|t| t.first().copied());
+                self.typing = None;
+                if let Some(kind) = first {
+                    self.write_command_type(kind);
+                }
+            }
+            CursorPart::CommandValue => self.write_typed_command_value(),
+        }
+    }
+
+    /// The cursor's step, `None` past its track's end.
+    fn cursor_step(&self) -> Option<Step> {
+        let (track, row) = self.cursor;
+        self.pattern()?.tracks.get(track)?.steps.get(row).copied()
+    }
+
+    /// The command types the letters typed on the type part leave for the
+    /// cursor's step, in the order Ctrl+Up cycles them. `None` when no
+    /// letters are typed there.
+    fn command_choices(&self) -> Option<Vec<&'static str>> {
+        let types = self.typed_types()?;
+        Some(types.into_iter().map(|t| t.info().name).collect())
+    }
+
+    /// [`State::command_choices`], as types.
+    fn typed_types(&self) -> Option<Vec<CommandType>> {
+        let typed = self
+            .typing
+            .as_deref()
+            .filter(|_| self.part == CursorPart::CommandType)?;
+        let kind = self.cursor_step()?.kind();
+        Some(CommandType::matching(typed, kind).collect())
+    }
+
+    /// A letter typed on the command type part (edit mode): it narrows the
+    /// commands the cursor's step allows, and writes the one left. A
+    /// letter that leaves none is refused.
+    fn type_letter(&mut self, letter: u8) {
+        let Some(step) = self.cursor_step() else {
+            self.toast = Some(PAST_END.into());
+            return;
+        };
+        let typed = format!(
+            "{}{}",
+            self.typing.as_deref().unwrap_or_default(),
+            char::from(letter)
+        );
+        let choices: Vec<CommandType> = CommandType::matching(&typed, step.kind()).collect();
+        match choices[..] {
+            [] => {
+                let kind = step.kind();
+                self.toast = Some(format!("no command starting {typed} goes on a {kind}"));
+            }
+            [one] => {
+                self.typing = None;
+                self.write_command_type(one);
+            }
+            _ => self.typing = Some(typed),
+        }
+    }
+
+    /// Gives the cursor's step a command of type `kind`, keeping the value
+    /// it had (`00` for a new command). The cursor stays, for the value.
+    fn write_command_type(&mut self, kind: CommandType) {
+        let Some(step) = self.cursor_step() else {
+            return;
+        };
+        let value = step.cmd().map_or(0, |c| c.value);
+        let (track, row) = self.cursor;
+        let cmd = Some(StepCommand { kind, value });
+        self.run(Command::SetCmd { track, row, cmd });
+    }
+
+    /// A hex digit typed on the command value part (edit mode): the second
+    /// writes the value. A step needs a command type first.
+    fn type_hex(&mut self, digit: u8) {
+        match self.cursor_step() {
+            None => self.toast = Some(PAST_END.into()),
+            Some(step) if step.cmd().is_none() => self.toast = Some(NO_COMMAND.into()),
+            Some(_) => {
+                let typed = self.typing.get_or_insert_default();
+                typed.push_str(&format!("{digit:X}"));
+                if typed.len() == 2 {
+                    self.write_typed_command_value();
+                }
+            }
+        }
+    }
+
+    /// Writes the command value typed so far to the cursor's step, as one
+    /// undo, and moves the cursor down by the edit step.
+    fn write_typed_command_value(&mut self) {
+        let Some(typed) = self.typing.take() else {
+            return;
+        };
+        let (Ok(value), true) = (u8::from_str_radix(&typed, 16), self.editing) else {
+            return;
+        };
+        let Some(cmd) = self.cursor_step().and_then(|s| s.cmd()) else {
+            return;
+        };
+        let (track, row) = self.cursor;
+        let cmd = Some(StepCommand { value, ..cmd });
+        self.run(Command::SetCmd { track, row, cmd });
+        let len = self.track_len(track);
+        self.cursor.1 = (row + self.edit_step).min(len.saturating_sub(1));
+        self.clamp_cursor();
+    }
+
+    /// Gives each step of the selection, or the cursor's step, the command
+    /// `map` returns for it ([`pattern_doc::command_changes`]), as one
+    /// undo. With nothing to change, `refusal` (if any) is the toast; a
+    /// row past the track's end says so instead.
+    fn change_commands(
+        &mut self,
+        map: impl Fn(&Step) -> Option<Option<StepCommand>>,
+        refusal: Option<&str>,
+    ) {
+        let selection = self.selection().unwrap_or(Selection::cell(self.cursor));
+        let Some(pattern) = self.pattern() else {
+            return;
+        };
+        let sets = pattern_doc::command_changes(pattern, selection, map);
+        if sets.is_empty() {
+            if let Some(refusal) = refusal {
+                let past_end = self.selection().is_none() && self.cursor_step().is_none();
+                self.toast = Some(if past_end { PAST_END } else { refusal }.into());
+            }
+            return;
+        }
+        self.run(Command::Begin);
+        for command in sets {
+            self.run(command);
+        }
+        self.run(Command::End);
+    }
+
+    /// `Ctrl+Up/Down` on the command type part: cycles the command of each
+    /// selected step that has one by `by` through the types its step
+    /// allows; at the cursor alone, a step without one gets the first
+    /// (Up) or last (Down) type it allows, value `00`.
+    fn cycle_command_type(&mut self, by: i32) {
+        if by == 0 {
+            return;
+        }
+        let alone = self.selection().is_none();
+        self.change_commands(
+            |step| {
+                let cmd = step.cmd();
+                if cmd.is_none() && !alone {
+                    return None;
+                }
+                let kind = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), by)?;
+                let value = cmd.map_or(0, |c| c.value);
+                Some(Some(StepCommand { kind, value }))
+            },
+            Some(if alone {
+                NO_COMMAND
+            } else {
+                "no commands in the selection"
+            }),
+        );
+    }
+
+    /// `Ctrl+arrows` on the command value part: moves the value of each
+    /// selected command, or the cursor's, by `by`, kept in `00..=FF`.
+    fn nudge_command_value(&mut self, by: i32) {
+        let refusal = if self.selection().is_some() {
+            "no commands in the selection"
+        } else {
+            NO_COMMAND
+        };
+        self.change_commands(|step| step.cmd().map(|c| Some(c.nudged(by))), Some(refusal));
+    }
+
+    /// The Step panel's two lines about the cursor step's command: the
+    /// command, then its help (or the types the typed letters leave, then
+    /// what `Enter` picks).
+    fn command_lines(&self) -> [String; 2] {
+        if let (Some(names), Some(typed)) = (self.command_choices(), self.typing.as_deref()) {
+            let first = names.first().copied().unwrap_or("-");
+            return [
+                format!("{typed}: {}", names.join(" ")),
+                format!("enter: {first}"),
+            ];
+        }
+        match self.cursor_step().map(|s| s.cmd()) {
+            None => ["cmd --".into(), PAST_END.into()],
+            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.kind.help().into()],
+            Some(None) => ["cmd --".into(), "type a letter, or ctrl+up/down".into()],
+        }
+    }
+
+    /// Whether grid cell `cell` shows the command column: its step has a
+    /// command, or the cursor is on one of its command parts.
+    fn shows_command(&self, cell: (usize, usize)) -> bool {
+        let step = self
+            .pattern()
+            .and_then(|p| p.tracks.get(cell.0))
+            .and_then(|t| t.steps.get(cell.1));
+        step.is_some_and(|s| s.cmd().is_some()) || (self.cursor == cell && self.part.is_command())
+    }
+
+    /// What grid cell `cell` shows in its command column, as the type and
+    /// the value, with the part being typed in (if any): the command, what's
+    /// typed over it, or dashes where the cursor waits on an empty one.
+    fn grid_command(&self, cell: (usize, usize), step: Step) -> Option<GridCommand> {
+        let here = self.cursor == cell;
+        let cmd = step.cmd();
+        let mut shown = match cmd {
+            Some(cmd) => GridCommand {
+                kind: cmd.kind.info().name.into(),
+                value: format!("{:02X}", cmd.value),
+                typing: None,
+            },
+            None if here && self.part.is_command() => GridCommand {
+                kind: "---".into(),
+                value: "--".into(),
+                typing: None,
+            },
+            None => return None,
+        };
+        if here {
+            if let Some(kind) = self.typed_on(CursorPart::CommandType, 3) {
+                shown.kind = kind;
+                shown.typing = Some(CursorPart::CommandType);
+            }
+            if let Some(value) = self.typed_command_value() {
+                shown.value = value;
+                shown.typing = Some(CursorPart::CommandValue);
+            }
+        }
+        Some(shown)
     }
 
     /// `Ctrl+arrows` (edit mode): changes what the cursor part holds by
@@ -522,6 +850,8 @@ impl State {
         match self.part {
             CursorPart::Note => self.transpose(fine + coarse * 12),
             CursorPart::Volume => self.nudge_volume(fine + coarse * 10),
+            CursorPart::CommandType => self.cycle_command_type(coarse),
+            CursorPart::CommandValue => self.nudge_command_value(fine + coarse * 16),
         }
     }
 
@@ -554,7 +884,7 @@ impl State {
             self.toast = Some(if self.selection().is_some() {
                 "no notes in the selection".into()
             } else if self.cursor.1 >= self.track_len(self.cursor.0) {
-                "past the track end: Ctrl+E sets the end".into()
+                PAST_END.into()
             } else {
                 "a rest has no volume: write a note".into()
             });
@@ -595,29 +925,31 @@ impl State {
             .map_or(0, |t| t.steps.len())
     }
 
-    /// Moves the cursor `parts` parts right (a track's note, then its
-    /// volume, then the next track's note) and `rows` rows down. `extend`
-    /// (Shift) grows the selection as in [`State::move_cursor`] and, since
-    /// a selection is whole cells, moves `parts` whole tracks instead,
-    /// keeping the part.
+    /// Moves the cursor `parts` parts right (a track's note, volume,
+    /// command type and value, then the next track's note) and `rows` rows
+    /// down. `extend` (Shift) grows the selection as in
+    /// [`State::move_cursor`] and, since a selection is whole cells, moves
+    /// `parts` whole tracks instead, keeping the part.
     fn step_cursor(&mut self, parts: isize, rows: isize, extend: bool) {
+        const PER_TRACK: usize = CursorPart::ALL.len();
         let (track, row) = self.cursor;
-        let parts = if extend { parts * 2 } else { parts };
-        let last = (self.track_count() * 2).saturating_sub(1);
-        let at = track * 2 + usize::from(self.part == CursorPart::Volume);
+        let parts = if extend {
+            parts * PER_TRACK as isize
+        } else {
+            parts
+        };
+        let last = (self.track_count() * PER_TRACK).saturating_sub(1);
+        let part = CursorPart::ALL.iter().position(|&p| p == self.part);
+        let at = track * PER_TRACK + part.unwrap_or(0);
         let at = match at.checked_add_signed(parts) {
             // Shift moves whole tracks: past either end, the cursor stays.
             Some(to) if extend && to > last => at,
             None if extend => at,
             to => to.unwrap_or(0).min(last),
         };
-        let cell = (at / 2, row.saturating_add_signed(rows));
+        let cell = (at / PER_TRACK, row.saturating_add_signed(rows));
         self.move_cursor(cell, extend);
-        self.part = if at % 2 == 0 {
-            CursorPart::Note
-        } else {
-            CursorPart::Volume
-        };
+        self.part = CursorPart::ALL[at % PER_TRACK];
     }
 
     /// The selected cells: from the anchor to the cursor. `None` without
@@ -1583,13 +1915,37 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     if pressed(KeyboardKey::KEY_DELETE) {
         state.press(Key::Delete);
     }
-    if state.part == CursorPart::Volume {
-        for (key, digit) in DIGIT_KEYS {
-            if rl.is_key_pressed(key) {
-                state.press(Key::Digit(digit));
+    match state.part {
+        CursorPart::Note => {}
+        CursorPart::Volume => {
+            for (key, digit) in DIGIT_KEYS {
+                if rl.is_key_pressed(key) {
+                    state.press(Key::Digit(digit));
+                }
             }
+            return None;
         }
-        return None;
+        CursorPart::CommandType => {
+            for letter in b'A'..=b'Z' {
+                if rl.is_key_pressed(letter_key(letter)) {
+                    state.press(Key::Letter(letter));
+                }
+            }
+            return None;
+        }
+        CursorPart::CommandValue => {
+            for (key, digit) in DIGIT_KEYS {
+                if rl.is_key_pressed(key) {
+                    state.press(Key::Hex(digit));
+                }
+            }
+            for letter in b'A'..=b'F' {
+                if rl.is_key_pressed(letter_key(letter)) {
+                    state.press(Key::Hex(letter - b'A' + 10));
+                }
+            }
+            return None;
+        }
     }
     let mut toast = None;
     for key in piano::KEYS {
@@ -1601,6 +1957,16 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
         }
     }
     toast
+}
+
+/// The key of upper-case ASCII letter `letter`.
+fn letter_key(letter: u8) -> KeyboardKey {
+    use KeyboardKey::*;
+    const LETTERS: [KeyboardKey; 26] = [
+        KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
+        KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+    ];
+    LETTERS[usize::from(letter - b'A')]
 }
 
 const F_KEYS: [KeyboardKey; pattern_doc::MAX_TRACKS] = [
@@ -1773,7 +2139,8 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
         && let Some(cell) = GRID.cell_at(mouse, state.first_row, &reach)
     {
         let rect = GRID.cell_rect(cell.0, cell.1, state.first_row);
-        state.press_cell(cell, part_at(rect, mouse.x), shift);
+        let part = part_at(rect, mouse, state.shows_command(cell));
+        state.press_cell(cell, part, shift);
     } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
         state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
     } else {
@@ -2364,16 +2731,18 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
                     },
                 );
             }
+            let two_line = state.shows_command((t, row));
             if state.cursor == (t, row) {
-                d.draw_rectangle_lines_ex(part_rect(r, state.part), 2.0, cursor);
+                d.draw_rectangle_lines_ex(part_rect(r, state.part, two_line), 2.0, cursor);
             }
-            let Some(step) = track.steps.get(row) else {
+            let Some(&step) = track.steps.get(row) else {
                 continue;
             };
             let typed = (state.cursor == (t, row))
                 .then(|| state.typed_volume())
                 .flatten();
-            draw_step(d, font, *step, typed.as_deref(), r);
+            let command = state.grid_command((t, row), step);
+            draw_step(d, font, step, typed.as_deref(), command.as_ref(), r);
         }
     }
     // The border last, so the dim rows past a track's end don't cover it.
@@ -2389,10 +2758,18 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
 const SLIDE_MARK_X: f32 = 46.0;
 
 /// One cell: the note column (with its slide mark), then the volume
-/// column, or the volume being typed there (`typed`). A step with a step
-/// command shows it under its volume, both at half size, so a track's
-/// column keeps its width.
-fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&str>, r: Rectangle) {
+/// column, or the volume being typed there (`typed`). A cell showing the
+/// command column (`command`: the step's command, or the cursor on it)
+/// shows it under its volume, both at half size, so a track's column
+/// keeps its width.
+fn draw_step(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    step: Step,
+    typed: Option<&str>,
+    command: Option<&GridCommand>,
+    r: Rectangle,
+) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
     // A sliding note or tie gets a `/` before the volume column.
@@ -2400,7 +2777,7 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&s
         text(d, font, "/", r.x + SLIDE_MARK_X, r.y, theme::ACCENT);
     }
     let volume_x = r.x + VOLUME_X;
-    let size = if step.cmd().is_some() { TINY } else { SMALL };
+    let size = if command.is_some() { TINY } else { SMALL };
     let draw_volume = |d: &mut RaylibDrawHandle| {
         let (volume, color) = match typed {
             Some(typed) => (typed.to_string(), theme::ACCENT),
@@ -2408,15 +2785,27 @@ fn draw_step(d: &mut RaylibDrawHandle, font: &Font, step: Step, typed: Option<&s
         };
         d.draw_text_ex(font, &volume, Vector2::new(volume_x, r.y), size, 0.0, color);
     };
-    if let Some(cmd) = step.cmd() {
-        d.draw_text_ex(
-            font,
-            &cmd.to_string(),
-            Vector2::new(volume_x, r.y + TINY),
-            TINY,
-            0.0,
-            theme::TEXT,
-        );
+    if let Some(command) = command {
+        let ink = |part| {
+            if command.typing == Some(part) {
+                theme::ACCENT
+            } else if step.cmd().is_some() {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            }
+        };
+        let y = r.y + TINY;
+        for (s, x, part) in [
+            (&command.kind, volume_x, CursorPart::CommandType),
+            (
+                &command.value,
+                r.x + COMMAND_VALUE_X,
+                CursorPart::CommandValue,
+            ),
+        ] {
+            d.draw_text_ex(font, s, Vector2::new(x, y), TINY, 0.0, ink(part));
+        }
     }
     match step {
         Step::Note { midi, .. } => {
@@ -2519,6 +2908,22 @@ fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern
     ] {
         text(d, font, &clip(&line, 18), x, y, theme::TEXT_DIM);
         y += DETAIL_LINE_H;
+    }
+    // The command column's two lines take the slide help's place while
+    // the step has a command or the cursor is on it.
+    if step.is_some_and(|s| s.cmd().is_some()) || state.part.is_command() {
+        let [command, help] = state.command_lines();
+        text(d, font, &clip(&command, 22), x, y, theme::TEXT_DIM);
+        y += DETAIL_LINE_H;
+        d.draw_text_ex(
+            font,
+            &help,
+            Vector2::new(x, y),
+            TINY,
+            0.0,
+            theme::TEXT_MUTED,
+        );
+        return;
     }
     for line in slide_help(step) {
         text(d, font, line, x, y, theme::TEXT_MUTED);
@@ -3560,34 +3965,343 @@ mod tests {
         assert_eq!(state.cursor, (0, 2));
     }
 
+    /// The step command of step `row` of track `track`, as a file writes it.
+    fn cmd_at(state: &State, track: usize, row: usize) -> Option<String> {
+        steps(state, track)[row].cmd().map(|c| c.to_string())
+    }
+
+    /// PATTERN opened in edit mode with the cursor on `part` of `cell`.
+    fn editing_on(tag: &str, cell: (usize, usize), part: CursorPart) -> (TempDir, State) {
+        let (dir, mut state) = opened(tag, PATTERN);
+        state.press(Key::ToggleEdit);
+        state.move_cursor(cell, false);
+        state.part = part;
+        (dir, state)
+    }
+
+    fn letters(state: &mut State, text: &str) {
+        for c in text.bytes() {
+            state.press(Key::Letter(c));
+        }
+    }
+
     #[test]
-    fn left_and_right_step_through_each_tracks_note_and_volume_parts() {
+    fn left_and_right_step_through_each_tracks_note_volume_and_command_parts() {
+        use CursorPart::*;
         let (_dir, mut state) = opened("parts", PATTERN);
-        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Note));
-        state.step_cursor(1, 0, false);
-        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
-        state.step_cursor(1, 0, false);
-        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Note));
-        state.step_cursor(1, 0, false);
-        assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
-        state.step_cursor(1, 0, false);
+        let mut seen = vec![(state.cursor, state.part)];
+        for _ in 0..8 {
+            state.step_cursor(1, 0, false);
+            seen.push((state.cursor, state.part));
+        }
+        let at = |track, part| ((track, 0), part);
         assert_eq!(
-            (state.cursor, state.part),
-            ((1, 0), CursorPart::Volume),
-            "the last track's volume is the end"
+            seen,
+            [
+                at(0, Note),
+                at(0, Volume),
+                at(0, CommandType),
+                at(0, CommandValue),
+                at(1, Note),
+                at(1, Volume),
+                at(1, CommandType),
+                at(1, CommandValue),
+                at(1, CommandValue),
+            ],
+            "the last track's command value is the end"
         );
-        state.step_cursor(-1, 0, false);
-        state.step_cursor(-1, 0, false);
-        assert_eq!((state.cursor, state.part), ((0, 0), CursorPart::Volume));
-        state.step_cursor(0, 1, false);
+        state.step_cursor(-4, 1, false);
         assert_eq!(
             (state.cursor, state.part),
-            ((0, 1), CursorPart::Volume),
+            ((0, 1), CommandValue),
             "up and down keep the part"
         );
-        state.step_cursor(-1, 0, false);
-        state.step_cursor(-1, 0, false);
-        assert_eq!((state.cursor, state.part), ((0, 1), CursorPart::Note));
+        state.step_cursor(-9, 0, false);
+        assert_eq!((state.cursor, state.part), ((0, 1), Note));
+    }
+
+    #[test]
+    fn a_letter_naming_one_allowed_command_writes_it_and_saves() {
+        let (dir, mut state) = editing_on("cmd-letter", (0, 1), CursorPart::CommandType);
+        letters(&mut state, "K");
+        assert_eq!(cmd_at(&state, 0, 1).as_deref(), Some("KIL00"));
+        assert!(on_disk(&dir).contains(r#"{ note = "-", cmd = "KIL00" }"#));
+        assert_eq!(state.cursor, (0, 1), "the cursor stays for the value");
+    }
+
+    #[test]
+    fn typed_letters_narrow_the_commands_the_step_allows_until_one_is_left() {
+        let (_dir, mut state) = editing_on("cmd-narrow", (0, 0), CursorPart::CommandType);
+        letters(&mut state, "P");
+        assert_eq!(
+            cmd_at(&state, 0, 0),
+            None,
+            "PIT, PSL, PBN and PVB start with P"
+        );
+        assert_eq!(
+            state.command_choices(),
+            Some(vec!["PIT", "PSL", "PBN", "PVB"])
+        );
+        letters(&mut state, "S");
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("PSL00"));
+        assert_eq!(state.command_choices(), None);
+        // Enter takes the first left; a new type keeps the value.
+        state.part = CursorPart::CommandValue;
+        state.press(Key::Nudge { fine: 3, coarse: 0 });
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "R");
+        assert_eq!(state.command_choices(), Some(vec!["RET", "RES"]));
+        state.press(Key::Insert);
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("RET03"));
+    }
+
+    #[test]
+    fn a_letter_no_allowed_command_starts_with_is_refused() {
+        let (dir, mut state) = editing_on("cmd-refuse", (0, 1), CursorPart::CommandType);
+        // P only names commands a rest doesn't take.
+        letters(&mut state, "P");
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("no command starting P goes on a rest")
+        );
+        letters(&mut state, "Z");
+        assert!(state.toast.take().is_some());
+        assert_eq!(cmd_at(&state, 0, 1), None);
+        assert_eq!(on_disk(&dir), PATTERN);
+        // Backspace takes a letter back, Esc cancels: neither writes a rest.
+        state.move_cursor((0, 0), false);
+        letters(&mut state, "PB");
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("PBN00"));
+        letters(&mut state, "T");
+        state.press(Key::Rest);
+        state.press(Key::Rest);
+        state.press(Key::ToggleEdit);
+        assert!(state.editing, "Esc cancelled the letters");
+        assert_eq!(
+            steps(&state, 0)[0].kind(),
+            crate::step_command::StepKind::Note
+        );
+    }
+
+    #[test]
+    fn ctrl_up_and_down_cycle_only_the_commands_the_step_allows() {
+        let (_dir, mut state) = editing_on("cmd-cycle", (0, 1), CursorPart::CommandType);
+        let up = Key::Nudge { fine: 0, coarse: 1 };
+        let down = Key::Nudge {
+            fine: 0,
+            coarse: -1,
+        };
+        let mut seen = Vec::new();
+        for _ in 0..11 {
+            state.press(up);
+            seen.push(cmd_at(&state, 0, 1).unwrap());
+        }
+        assert_eq!(
+            seen,
+            [
+                "DEL00", "KIL00", "HOP00", "TPO00", "HAR00", "TBR00", "MOR00", "CUT00", "RES00",
+                "AUX00", "DEL00"
+            ],
+            "a rest skips the note commands and wraps"
+        );
+        state.press(down);
+        assert_eq!(cmd_at(&state, 0, 1).as_deref(), Some("AUX00"));
+        state.press(Key::Nudge { fine: 1, coarse: 0 });
+        assert_eq!(
+            cmd_at(&state, 0, 1).as_deref(),
+            Some("AUX00"),
+            "no Left/Right"
+        );
+        state.move_cursor((0, 0), false);
+        state.press(down);
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("AUX00"));
+    }
+
+    #[test]
+    fn two_hex_digits_set_the_value_and_move_down_by_the_edit_step() {
+        let (dir, mut state) = editing_on("cmd-hex", (0, 0), CursorPart::CommandValue);
+        state.press(Key::Hex(3));
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("no command here: pick its type first"),
+            "a value needs a type"
+        );
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "D");
+        state.part = CursorPart::CommandValue;
+        state.press(Key::Hex(0xA));
+        assert_eq!(state.typed_command_value().as_deref(), Some("A_"));
+        state.press(Key::Hex(3));
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("DELA3"));
+        assert!(on_disk(&dir).contains(r#"{ note = "C4", cmd = "DELA3" }"#));
+        assert_eq!(state.cursor, (0, state.edit_step));
+        // Enter writes one digit as the value.
+        state.move_cursor((0, 0), false);
+        state.press(Key::Hex(7));
+        state.press(Key::Insert);
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("DEL07"));
+    }
+
+    #[test]
+    fn ctrl_arrows_on_the_value_add_one_and_sixteen_clamped_to_a_byte() {
+        let (_dir, mut state) = editing_on("cmd-nudge", (0, 1), CursorPart::CommandValue);
+        state.press(Key::Nudge { fine: 1, coarse: 0 });
+        assert!(state.toast.take().is_some(), "no command to change");
+        assert_eq!(cmd_at(&state, 0, 1), None);
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "K");
+        state.part = CursorPart::CommandValue;
+        let nudge = |state: &mut State, fine, coarse| {
+            state.press(Key::Nudge { fine, coarse });
+            cmd_at(state, 0, 1).unwrap()
+        };
+        assert_eq!(nudge(&mut state, 1, 0), "KIL01");
+        assert_eq!(nudge(&mut state, 0, 1), "KIL11");
+        assert_eq!(nudge(&mut state, -1, 0), "KIL10");
+        assert_eq!(nudge(&mut state, 0, -2), "KIL00", "clamped at 00");
+        for _ in 0..17 {
+            nudge(&mut state, 0, 1);
+        }
+        assert_eq!(
+            cmd_at(&state, 0, 1).as_deref(),
+            Some("KILFF"),
+            "clamped at FF"
+        );
+    }
+
+    #[test]
+    fn ctrl_arrows_change_every_selected_command_value_as_one_undo() {
+        let (_dir, mut state) = editing_on("cmd-nudge-sel", (0, 0), CursorPart::CommandType);
+        letters(&mut state, "D");
+        state.move_cursor((0, 2), false);
+        letters(&mut state, "K");
+        state.move_cursor((0, 0), false);
+        state.part = CursorPart::CommandValue;
+        state.step_cursor(0, 3, true);
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        let cmds = |state: &State| (0..4).map(|r| cmd_at(state, 0, r)).collect::<Vec<_>>();
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(cmds(&state), [s("DEL10"), None, s("KIL10"), None]);
+        state.press(Key::Undo);
+        assert_eq!(cmds(&state), [s("DEL00"), None, s("KIL00"), None]);
+        state.press(Key::Redo);
+        assert_eq!(cmds(&state), [s("DEL10"), None, s("KIL10"), None]);
+    }
+
+    #[test]
+    fn delete_on_a_command_part_clears_the_command_and_keeps_the_step() {
+        let (dir, mut state) = editing_on("cmd-delete", (0, 0), CursorPart::CommandType);
+        letters(&mut state, "D");
+        state.move_cursor((0, 1), false);
+        letters(&mut state, "K");
+        state.press(Key::Delete);
+        assert_eq!(cmd_at(&state, 0, 1), None);
+        assert_eq!(steps(&state, 0)[2], note(64), "no step moved up");
+        state.part = CursorPart::CommandValue;
+        state.move_cursor((0, 0), false);
+        state.step_cursor(0, 1, true);
+        state.press(Key::Undo);
+        state.press(Key::Delete);
+        assert_eq!((cmd_at(&state, 0, 0), cmd_at(&state, 0, 1)), (None, None));
+        state.press(Key::Undo);
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("DEL00"));
+        assert_eq!(cmd_at(&state, 0, 1).as_deref(), Some("KIL00"), "one undo");
+        assert!(on_disk(&dir).contains(r#"cmd = "KIL00""#));
+    }
+
+    #[test]
+    fn a_note_rest_or_tie_typed_over_a_step_keeps_a_command_it_allows() {
+        let (_dir, mut state) = editing_on("cmd-keep", (0, 0), CursorPart::CommandType);
+        letters(&mut state, "D");
+        state.part = CursorPart::Note;
+        state.press(Key::Piano(62));
+        assert_eq!(
+            cmd_at(&state, 0, 0).as_deref(),
+            Some("DEL00"),
+            "M8 keeps it"
+        );
+        state.move_cursor((0, 0), false);
+        state.press(Key::Rest);
+        assert_eq!(
+            steps(&state, 0)[0].kind(),
+            crate::step_command::StepKind::Rest
+        );
+        assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("DEL00"));
+        // PSL goes on a note only: a tie typed over it drops it, and says so.
+        state.move_cursor((0, 2), false);
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "PS");
+        state.part = CursorPart::Note;
+        state.press(Key::Tie);
+        assert_eq!(steps(&state, 0)[2], Step::TIE);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("PSL00 dropped: a tie doesn't take PSL")
+        );
+    }
+
+    #[test]
+    fn the_step_panel_shows_the_cursor_commands_help_line() {
+        let (_dir, mut state) = editing_on("cmd-help", (0, 1), CursorPart::CommandType);
+        assert_eq!(
+            state.command_lines(),
+            [
+                "cmd --".to_string(),
+                "type a letter, or ctrl+up/down".into()
+            ]
+        );
+        letters(&mut state, "K");
+        state.part = CursorPart::CommandValue;
+        state.press(Key::Hex(0));
+        state.press(Key::Hex(3));
+        state.move_cursor((0, 1), false);
+        assert_eq!(
+            state.command_lines(),
+            [
+                "cmd KIL03".to_string(),
+                "stop the voice dead after xx ticks".into()
+            ]
+        );
+        state.move_cursor((0, 0), false);
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "T");
+        assert_eq!(
+            state.command_lines(),
+            ["T: TPO TBR".to_string(), "enter: TPO".into()]
+        );
+    }
+
+    #[test]
+    fn every_command_help_line_fits_the_step_panel_at_half_size() {
+        let tiny = |s| {
+            crate::font::bundled_for_measuring()
+                .measure_text(s, TINY, 0.0)
+                .x
+        };
+        for info in crate::step_command::COMMANDS {
+            assert!(tiny(info.help) <= STEP_W - 6.0, "{}", info.help);
+        }
+    }
+
+    #[test]
+    fn a_playing_pattern_plays_an_edited_command() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let dir = song_project("live-cmd");
+        let mut state = State::new(Some(&dir.0), true);
+        assert_eq!(state.play(0), None);
+        state.press(Key::ToggleEdit);
+        state.part = CursorPart::CommandType;
+        letters(&mut state, "K");
+        let compiled = crate::pattern_registry::compiled(state.playing.unwrap()).unwrap();
+        assert_eq!(
+            compiled.tracks[0].steps[0]
+                .cmd()
+                .map(|c| c.to_string())
+                .as_deref(),
+            Some("KIL00")
+        );
+        state.stop();
+        crate::pattern_registry::stop_all();
     }
 
     #[test]
@@ -3609,20 +4323,48 @@ mod tests {
     #[test]
     fn a_click_picks_the_part_under_the_pointer() {
         let cell = Rectangle::new(100.0, 50.0, GRID.col_w, GRID.row_h);
-        assert_eq!(part_at(cell, 108.0), CursorPart::Note, "on the note");
+        let at = |x, y| Vector2::new(x, y);
+        let (top, bottom) = (52.0, 70.0);
+        for two_line in [false, true] {
+            assert_eq!(part_at(cell, at(108.0, bottom), two_line), CursorPart::Note);
+            assert_eq!(
+                part_at(cell, at(100.0 + SLIDE_MARK_X, top), two_line),
+                CursorPart::Note,
+                "the slide mark"
+            );
+            assert_eq!(part_at(cell, at(162.0, top), two_line), CursorPart::Volume);
+        }
         assert_eq!(
-            part_at(cell, 100.0 + SLIDE_MARK_X),
-            CursorPart::Note,
-            "the slide mark"
+            part_at(cell, at(162.0, bottom), false),
+            CursorPart::Volume,
+            "a cell without a command is all volume on the right"
         );
-        assert_eq!(part_at(cell, 162.0), CursorPart::Volume, "on the volume");
+        assert_eq!(
+            part_at(cell, at(100.0 + VOLUME_X + 6.0, bottom), true),
+            CursorPart::CommandType,
+            "on the command's type"
+        );
+        assert_eq!(
+            part_at(cell, at(100.0 + COMMAND_VALUE_X + 6.0, bottom), true),
+            CursorPart::CommandValue,
+            "on its value"
+        );
         // The parts tile the cell, and the cursor draws around each.
+        let rect = |part, two_line| part_rect(cell, part, two_line);
         let (note, vol) = (
-            part_rect(cell, CursorPart::Note),
-            part_rect(cell, CursorPart::Volume),
+            rect(CursorPart::Note, false),
+            rect(CursorPart::Volume, false),
         );
         assert_eq!((note.x, note.x + note.width), (cell.x, vol.x));
         assert_eq!(vol.x + vol.width, cell.x + cell.width);
+        assert_eq!(vol.height, cell.height);
+        let vol = rect(CursorPart::Volume, true);
+        let kind = rect(CursorPart::CommandType, true);
+        let value = rect(CursorPart::CommandValue, true);
+        assert_eq!(vol.y + vol.height, kind.y);
+        assert_eq!((kind.x, kind.x + kind.width), (vol.x, value.x));
+        assert_eq!(value.x + value.width, cell.x + cell.width);
+        assert_eq!(kind.y + kind.height, cell.y + cell.height);
         let (_dir, mut state) = opened("click-part", PATTERN);
         state.press_cell((1, 0), CursorPart::Volume, false);
         assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));

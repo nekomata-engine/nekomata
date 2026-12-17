@@ -5,7 +5,10 @@
 //!
 //! A preset's name is flat with its category first (`fx_coin`); the
 //! [`CATEGORIES`] table gives the categories' prefixes, order and picker
-//! labels. Adding a preset is adding a file to the folder.
+//! labels. Adding a preset is adding its file to the folder, which is all
+//! the engine needs, and its name to the example game's `Presets` list in
+//! `examples/presets/main.lua` (Lua can't list a folder), in [`library`]
+//! order: a session test checks the two agree.
 
 /// A category of factory presets: the prefix that names its presets, and
 /// its label in the picker.
@@ -110,30 +113,37 @@ mod tests {
     use super::*;
     use crate::plaits::Model;
     use crate::tools::instrument_doc::{self, InstrumentDoc};
-    use crate::tools::measure::{Measurement, cents, db, measure};
+    use crate::tools::measure::{
+        C4_HZ, LOUDNESS_TOLERANCE_DB, Measurement, TUNING_NOTES, cents, db, measure,
+    };
 
-    /// The notes the tuning check plays, C2 to C6, as (name, Hz).
-    const TUNING_NOTES: [(&str, f32); 5] = [
-        ("C2", 65.406),
-        ("C3", 130.81),
-        ("C4", 261.63),
-        ("C5", 523.25),
-        ("C6", 1046.5),
-    ];
     /// How far a pitched preset may play from the note, in cents.
     const TUNING_CENTS: f32 = 10.0;
-    /// How far a preset's loudness may sit from its category's median, in dB.
-    const LOUDNESS_DB: f32 = 3.0;
     /// How many presets each model must appear in, counting either part,
     /// so that every model has examples of it in use.
     const MODEL_USES: usize = 2;
     /// Below this RMS a preset is silent, in dBFS.
     const SILENT_DB: f32 = -60.0;
-    /// Categories whose presets don't follow the note: the kit pieces, and
-    /// sound effects, whose pitch moves (a slide, a second part a fourth
-    /// up) or is noise. A preset there still has to sound, not clip and
-    /// sit at its category's loudness; only the tuning check skips it.
-    const UNPITCHED: [&str; 2] = ["drums", "fx"];
+    /// Categories whose presets don't follow the note: the kit pieces. A
+    /// preset there still has to sound, not clip and sit at its category's
+    /// loudness; only the tuning check skips it.
+    const UNPITCHED: [&str; 1] = ["drums"];
+    /// Sound effects that move off the note on purpose, so the tuning
+    /// check skips them (the other checks still apply); every other FX
+    /// preset that plays a pitch is checked like an instrument.
+    const PITCH_MOVES: [(&str, &str); 5] = [
+        (
+            "fx_blip",
+            "a chiptune chord voiced bright: its stacked notes read above the note",
+        ),
+        (
+            "fx_coin",
+            "a second part a fourth up, 60 ms late: two notes",
+        ),
+        ("fx_jump", "slides an octave up over its note"),
+        ("fx_laser", "falls 30 semitones over its note"),
+        ("fx_powerup", "a tritone up, sliding an octave and trilling"),
+    ];
     /// Models that play no single pitch: a chord, a swarm of detuned
     /// grains, noise, or the noisy kit pieces. A preset all of whose parts
     /// play one of these has no note to be in tune with: the pitch reader
@@ -158,15 +168,16 @@ mod tests {
             .unwrap_or_else(|e| panic!("{}: the editor can't read it: {e}", preset.name))
     }
 
-    /// Whether the tuning check applies: not a drum or a sound effect
-    /// ([`UNPITCHED`]), no part pinned to a fixed pitch, and some part
-    /// playing a single pitch ([`NO_SINGLE_PITCH`]).
+    /// Whether the tuning check applies: not a drum ([`UNPITCHED`]) or a
+    /// sound effect whose pitch moves ([`PITCH_MOVES`]), no part pinned to
+    /// a fixed pitch, and some part playing a single pitch
+    /// ([`NO_SINGLE_PITCH`]).
     fn pitched(preset: &FactoryPreset, doc: &InstrumentDoc) -> bool {
-        let parts = || std::iter::once(&doc.first).chain(doc.second.as_ref());
-        let pinned = parts().any(|p| p.pin.is_some());
-        let unpitched = parts().all(|p| NO_SINGLE_PITCH.contains(&p.model));
+        let pinned = doc.parts().any(|p| p.pin.is_some());
+        let unpitched = doc.parts().all(|p| NO_SINGLE_PITCH.contains(&p.model));
         let category = preset.category.map_or("", |c| c.prefix);
-        !pinned && !unpitched && !UNPITCHED.contains(&category)
+        let moves = PITCH_MOVES.iter().any(|(name, _)| *name == preset.name);
+        !pinned && !unpitched && !moves && !UNPITCHED.contains(&category)
     }
 
     /// One preset as the library test hears it.
@@ -197,13 +208,10 @@ mod tests {
                         } else {
                             Vec::new()
                         };
-                        let models = std::iter::once(&doc.first)
-                            .chain(doc.second.as_ref())
-                            .map(|p| p.model)
-                            .collect();
+                        let models = doc.parts().map(|p| p.model).collect();
                         Heard {
                             preset,
-                            at_c4: measure(&doc, TUNING_NOTES[2].1),
+                            at_c4: measure(&doc, C4_HZ),
                             tuning,
                             models,
                         }
@@ -263,7 +271,7 @@ mod tests {
                     .collect(),
             );
             let off = db(m.rms) - median;
-            if off.abs() > LOUDNESS_DB {
+            if off.abs() > LOUDNESS_TOLERANCE_DB {
                 failures.push(format!(
                     "{name}: {off:+.1} dB from the {} median ({median:.1} dBFS RMS)",
                     category.label

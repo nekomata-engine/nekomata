@@ -195,7 +195,7 @@ mod tests {
     use super::*;
     use crate::audio_engine::{AudioEngine, Bus, InstrumentOpts};
     use crate::tools::instrument_doc::{self, Command, Document};
-    use crate::tools::measure::{C4_HZ, db, measure};
+    use crate::tools::measure::{C4_HZ, LOUDNESS_TOLERANCE_DB, db, measure};
 
     #[test]
     fn every_model_has_a_model_init() {
@@ -236,7 +236,7 @@ mod tests {
             let m = measure(&picked(model), C4_HZ);
             let off = db(m.rms) - va;
             assert!(
-                off.abs() <= 3.0,
+                off.abs() <= LOUDNESS_TOLERANCE_DB,
                 "{model:?} sits {off:+.1} dB from the VA init (measured as {})",
                 if m.one_shot {
                     "a one-shot"

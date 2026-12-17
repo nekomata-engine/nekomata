@@ -16,7 +16,7 @@ mod instruments;
 mod jukebox;
 mod master_volume;
 #[cfg(test)]
-mod measure;
+pub(crate) mod measure;
 pub(crate) mod migrate;
 mod model_init;
 mod patch_rename;

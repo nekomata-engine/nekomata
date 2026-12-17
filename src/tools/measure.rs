@@ -35,8 +35,20 @@ pub(crate) const SUSTAINED_MS: usize = 1000;
 pub(crate) const ONE_SHOT_MS: usize = 4000;
 /// How far below its loudest a one-shot's decay is measured to, in dB.
 pub(crate) const DECAY_FLOOR_DB: f32 = -40.0;
-/// Middle C, the note the model inits are measured at.
+/// Middle C, the note the model inits and factory presets are measured at.
 pub(crate) const C4_HZ: f32 = 261.625_58;
+/// The Cs a tuning check plays, C2 to C6, as (name, Hz).
+pub(crate) const TUNING_NOTES: [(&str, f32); 5] = [
+    ("C2", C4_HZ / 4.0),
+    ("C3", C4_HZ / 2.0),
+    ("C4", C4_HZ),
+    ("C5", C4_HZ * 2.0),
+    ("C6", C4_HZ * 4.0),
+];
+/// How far from its reference an instrument's loudness may sit, in dB:
+/// a model init from the VA init's, a factory preset from its category's
+/// median.
+pub(crate) const LOUDNESS_TOLERANCE_DB: f32 = 3.0;
 
 /// What [`measure`] reads off an instrument.
 #[derive(Debug, Clone, Copy)]
@@ -310,14 +322,7 @@ mod tests {
             db(m.rms) - db(reference.rms),
             pitch(&m, hz),
         );
-        for (name, midi) in [
-            ("C2", 36.0),
-            ("C3", 48.0),
-            ("C4", 60.0),
-            ("C5", 72.0),
-            ("C6", 84.0),
-        ] {
-            let want = 440.0 * 2f32.powf((midi - 69.0) / 12.0);
+        for (name, want) in TUNING_NOTES {
             out.push_str(&format!("  {name} {}\n", pitch(&measure(doc, want), want)));
         }
         out

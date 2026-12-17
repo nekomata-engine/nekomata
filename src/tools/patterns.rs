@@ -3705,9 +3705,11 @@ mod tests {
             "its ADSR modulator holds"
         );
 
-        std::fs::write(&lead, TWO_PART_LEAD.replace("delay = 20", "delay = 40")).unwrap();
+        // A longer file: Windows can stamp both writes with one time, and
+        // the reload sees a save by its time or length.
+        std::fs::write(&lead, TWO_PART_LEAD.replace("delay = 20", "delay = 140")).unwrap();
         tick(&mut state);
-        assert_eq!(playing(&state).parts[1].unwrap().delay_ms, Some(40.0));
+        assert_eq!(playing(&state).parts[1].unwrap().delay_ms, Some(140.0));
         assert_eq!(state.patches.error("lead"), None);
 
         state.stop();

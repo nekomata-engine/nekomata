@@ -2,7 +2,7 @@
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   freq = 261.63,
-  volume = 0.93,
+  volume = 1,
   parts = {
     {
       model = synth.SIX_OP,

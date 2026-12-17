@@ -9,7 +9,7 @@ return {
       harmonics = 0.85,
       timbre = 1,
       morph = 0.35,
-      amp = 2.5,
+      amp = 1,
       aux = 0,
       mods = {
         { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1500, hold = 0, decay = 25 },
@@ -22,7 +22,7 @@ return {
       timbre = 0.9,
       morph = 0.75,
       pin = 6000,
-      amp = 1.25,
+      amp = 0.5,
       aux = 0,
       mods = {
         { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1500, hold = 0, decay = 25 },

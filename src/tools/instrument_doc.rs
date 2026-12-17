@@ -764,7 +764,7 @@ pub(crate) struct Word {
 
 /// Whether a resolved part's level holds while the note does: every level
 /// envelope that can end it is ADSR.
-fn holds_while_gated(part: &Part) -> bool {
+pub(crate) fn holds_while_gated(part: &Part) -> bool {
     part.mods.iter().all(|m| match m.kind {
         ModKind::Envelope { shape, .. } => {
             m.dest != ModDest::Level || m.amount < 1.0 || shape == ModShape::Adsr

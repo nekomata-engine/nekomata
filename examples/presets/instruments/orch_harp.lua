@@ -10,7 +10,7 @@ return {
       timbre = 0.45,
       morph = 0.7,
       detune = -6,
-      amp = 2.3,
+      amp = 2.6,
       aux = 0,
     },
     {
@@ -20,7 +20,7 @@ return {
       morph = 0.45,
       transpose = 12,
       detune = -6,
-      amp = 0.8,
+      amp = 0.7,
       aux = 0,
     },
   },

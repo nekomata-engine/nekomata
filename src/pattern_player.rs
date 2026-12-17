@@ -1824,6 +1824,27 @@ mod tests {
             }
 
             #[test]
+            fn a_psl_note_stops_the_arpeggio_even_when_it_continues_the_voice() {
+                let actions = timed(vec![
+                    note_with("C4", "ARP47"),
+                    note_with("E4", "PSL03"),
+                    Step::TIE,
+                ]);
+                assert!(
+                    matches!(
+                        actions.iter().find(|(n, _)| *n == STEP),
+                        Some((_, Action::GlideNote { from: 1, .. }))
+                    ),
+                    "{actions:?}"
+                );
+                let late: Vec<_> = jumps(&actions)
+                    .into_iter()
+                    .filter(|(n, ..)| *n >= STEP)
+                    .collect();
+                assert_eq!(late, [], "nothing arpeggiates the glided note");
+            }
+
+            #[test]
             fn arp_on_a_tie_arpeggiates_the_held_voice() {
                 let actions = timed(vec![note("E4"), tie_with("ARP0C", None), Step::REST]);
                 assert_eq!(note_on_at(&actions, "E4"), vec![0]);

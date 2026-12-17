@@ -2153,7 +2153,8 @@ The rules for every command:
   kind of step doesn't allow is an error naming the track and step, so it
   shows up while you develop.
 - **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
-  `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're never an error.
+  `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
+  never an error.
 - **What a command sets lasts until the track's next note**: through the ties after
   its note, and from its step on when it's on a tie. The next note starts
   from the instrument's own values again, so a looping pattern sounds the

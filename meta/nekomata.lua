@@ -732,6 +732,7 @@ synth.NOTCH = 3
 ---@class Nekomata.SynthOpts: Nekomata.SynthPart
 ---@field freq?   number  the note in Hz (default 440)
 ---@field volume? number  `0..1` over every part (default 1)
+---@field reverb? number  `0..1`: how much of the voice feeds the synth's shared reverb, after its volume and bus slider (default 0, dry)
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 ---@field slide_ms? number  beside `parts`: how long a pattern's step slide glides, in ms (default the first part's `slide_ms`)
 

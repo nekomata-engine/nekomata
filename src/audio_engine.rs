@@ -39,7 +39,7 @@ use crate::pattern::Pattern;
 use crate::pattern_player::{Action, PatternPlayer};
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
-    PartTone, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
+    PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
 use crate::synth::SAMPLE_RATE;
 
@@ -118,6 +118,9 @@ pub struct InstrumentOpts {
     /// `slide_ms` key beside `parts`. Unset, it is the first part's
     /// `slide_ms`, so a flat one-part table leaves it to its part.
     pub slide_ms: Option<f32>,
+    /// How much of the instrument feeds the reverb send (ADR 0027), shared
+    /// by its parts: the `reverb` key, beside `parts` or in a flat table.
+    pub reverb: Option<f32>,
     /// Up to [`MAX_PARTS`] parts, in order. With none, the instrument plays
     /// one part of defaults.
     pub parts: [Option<PartOpts>; MAX_PARTS],
@@ -185,8 +188,9 @@ impl From<PartOpts> for InstrumentOpts {
 impl InstrumentOpts {
     /// Reads a `synth.*` options table into a `InstrumentOpts`. The one reader for
     /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
-    /// window, so an instrument means the same thing everywhere. `freq` and
-    /// `volume` are the instrument's, and so is `slide_ms` beside a `parts`
+    /// window, so an instrument means the same thing everywhere. `freq`,
+    /// `volume` and `reverb` are the instrument's, wherever they sit, and
+    /// so is `slide_ms` beside a `parts`
     /// list, which holds one or two part tables; without one the table
     /// itself is the only part, and its `slide_ms` is that part's. Missing
     /// keys stay `None`; a value of the wrong type, a `freq` that is not
@@ -229,6 +233,7 @@ impl InstrumentOpts {
             freq_hz,
             volume: opts.get::<Option<f32>>("volume")?,
             slide_ms,
+            reverb: opts.get::<Option<f32>>("reverb")?,
             parts,
         })
     }
@@ -261,6 +266,11 @@ impl InstrumentOpts {
             tempo_bpm: DEFAULT_TEMPO_BPM,
             parts,
             bus,
+            // A level that is no number plays dry.
+            reverb: self
+                .reverb
+                .filter(|r| r.is_finite())
+                .map_or(0.0, |r| r.clamp(0.0, 1.0)),
         }
     }
 }
@@ -656,6 +666,9 @@ pub struct Instrument {
     pub parts: [Option<Part>; MAX_PARTS],
     /// Which master volume bus this voice rides (Sfx / Music slider).
     pub bus: Bus,
+    /// How much of the voice feeds the reverb **send**, `0.0..=1.0`, after
+    /// its volume and bus slider (ADR 0027). `0` plays dry.
+    pub reverb: f32,
 }
 
 /// One resolved part of a note-on: what it plays, its modulators, and
@@ -735,6 +748,9 @@ pub enum Event {
     },
     /// Release every voice (e.g. on stop / scene change).
     StopAll,
+    /// Silence the sends' ringing tails at once (a reset, F5). Voices are
+    /// left alone: post [`Event::StopAll`] too.
+    ClearSends,
     /// Start playing a pattern in mixer slot `slot`. The mixer uses both
     /// pointers until a stop or the pattern's end lets go of them; the
     /// pattern registry owns them and frees them once the mixer has.
@@ -784,6 +800,8 @@ struct Voice {
     volume_ramp_left: u32,
     /// Which master volume bus scales this voice (Sfx / Music slider).
     bus: Bus,
+    /// How much of the voice, post-fader, feeds the reverb send.
+    reverb: f32,
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
     /// Monotonic claim order, for oldest-voice tie-break when stealing.
@@ -995,6 +1013,7 @@ impl Voice {
             volume_step: 0.0,
             volume_ramp_left: 0,
             bus: Bus::Sfx,
+            reverb: 0.0,
             gate: false,
             seq: 0,
             parts: [const { PartVoice::silent() }; MAX_PARTS],
@@ -1020,6 +1039,13 @@ impl Voice {
             volume_step: 0.0,
             volume_ramp_left: 0,
             bus: p.bus,
+            // A level that is no number plays dry rather than poison the
+            // reverb.
+            reverb: if p.reverb.is_finite() {
+                p.reverb.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             gate: true,
             seq,
             parts: p.parts.map(|part| {
@@ -1252,6 +1278,10 @@ pub struct AudioEngine {
     ///
     /// [`install_part_renderers`]: AudioEngine::install_part_renderers
     parts: UnsafeCell<Option<Box<[PartRenderer]>>>,
+    /// The reverb send every voice feeds (ADR 0027). Its delay memory is
+    /// too big for the engine `static` too, so it is allocated alongside
+    /// the part renderers. Audio-thread-only after that.
+    reverb: UnsafeCell<Option<Box<Reverb>>>,
     /// Voice claim order (audio-thread-only).
     seq: UnsafeCell<u64>,
     /// The playing patterns (audio-thread-only).
@@ -1304,6 +1334,7 @@ impl AudioEngine {
             ring: EventRing::new(),
             voices: UnsafeCell::new([const { Voice::silent() }; MAX_VOICES]),
             parts: UnsafeCell::new(None),
+            reverb: UnsafeCell::new(None),
             seq: UnsafeCell::new(0),
             patterns: UnsafeCell::new([PatternSlot::FREE; MAX_PATTERNS]),
             pattern_steps: [const { AtomicU64::new(0) }; MAX_PATTERNS],
@@ -1318,7 +1349,8 @@ impl AudioEngine {
         }
     }
 
-    /// Allocates the voices' part renderers, once; later calls do nothing.
+    /// Allocates the voices' part renderers and the reverb send, once;
+    /// later calls do nothing.
     ///
     /// # Safety
     /// The mixer must not be running yet: no [`render`](Self::render) may
@@ -1332,6 +1364,11 @@ impl AudioEngine {
                     .map(|_| PartRenderer::new())
                     .collect(),
             );
+        }
+        // SAFETY: as above.
+        let reverb = unsafe { &mut *self.reverb.get() };
+        if reverb.is_none() {
+            *reverb = Some(Box::new(Reverb::new()));
         }
     }
 
@@ -1405,9 +1442,16 @@ impl AudioEngine {
         // SAFETY: consumer-thread-only access to the ring, voices and slots.
         let voices = unsafe { &mut *self.voices.get() };
         let mut parts = unsafe { (*self.parts.get()).as_deref_mut() };
+        let mut reverb = unsafe { (*self.reverb.get()).as_deref_mut() };
         let seq = unsafe { &mut *self.seq.get() };
         let slots = unsafe { &mut *self.patterns.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
+            // The sends are the render's, not the voices'.
+            if let Event::ClearSends = ev
+                && let Some(r) = reverb.as_deref_mut()
+            {
+                r.clear();
+            }
             unsafe { self.apply(voices, seq, slots, ev) };
             // Published after the event is applied: whatever it let go of
             // is no longer touched.
@@ -1435,6 +1479,8 @@ impl AudioEngine {
                 unsafe { self.tick_patterns(voices, seq, slots) };
             }
             let mut acc = 0.0f32;
+            // What the voices feed the reverb send, post-fader.
+            let mut reverb_send = 0.0f32;
             for (i, v) in voices.iter_mut().enumerate() {
                 if v.active {
                     // Scale each voice by its bus volume before summing, so the
@@ -1446,18 +1492,23 @@ impl AudioEngine {
                     let renderers = parts
                         .as_deref_mut()
                         .and_then(|p| p.get_mut(i * MAX_PARTS..(i + 1) * MAX_PARTS));
-                    acc += v.next_sample(renderers) * bus_vol;
+                    let s = v.next_sample(renderers) * bus_vol;
+                    acc += s;
+                    reverb_send += s * v.reverb;
                 }
             }
+            // The sends return in stereo over the mono dry mix.
+            let (wet_l, wet_r) = reverb
+                .as_deref_mut()
+                .map_or((0.0, 0.0), |r| r.next(reverb_send));
             // Soft-clip (tanh) so a dense chord can't blow past full-scale
             // and wrap. tanh has unit slope at 0, so quiet signals pass
             // through ~transparently; it only bends as the sum nears the
             // rail and asymptotes to +/-1 (still a hard bound). A plain
             // clamp instead flat-topped peaks, and with detuned voices the
             // clip engaged periodically -> an audible cycling buzz.
-            let s = acc.tanh();
-            buf[frame * 2] += s;
-            buf[frame * 2 + 1] += s;
+            buf[frame * 2] += (acc + wet_l).tanh();
+            buf[frame * 2 + 1] += (acc + wet_r).tanh();
         }
     }
 
@@ -1839,6 +1890,7 @@ mod tests {
             tempo_bpm: DEFAULT_TEMPO_BPM,
             parts: [Some(part), None],
             bus: Bus::Sfx,
+            reverb: 0.0,
         }
     }
 
@@ -4936,6 +4988,210 @@ mod tests {
             for (i, (got, want)) in mono.iter().zip(&want).enumerate() {
                 assert_eq!(got, want, "{what}: sample {i} differs");
             }
+        }
+    }
+
+    /// The reverb send (ADR 0027): voices feed it post-fader by their
+    /// instrument's `reverb` level, and it returns in stereo over the mono
+    /// dry mix.
+    mod reverb_send {
+        use super::*;
+
+        /// A held square at `reverb`, on `bus`.
+        fn wet(id: u32, reverb: f32) -> Instrument {
+            Instrument {
+                reverb,
+                ..patch(id, 0.8)
+            }
+        }
+
+        /// Plays `instrument` for 50 ms, releases it, and renders `after`
+        /// ms more: the stereo buffer of the whole run, and the frame the
+        /// voice had ended by.
+        fn note_then(e: &AudioEngine, instrument: Instrument, after: usize) -> (Vec<f32>, usize) {
+            let id = instrument.id;
+            e.post(Event::NoteOn(instrument));
+            let mut out = e.render_for_test(frames(50));
+            e.post(Event::NoteOff { id });
+            // The release is 5 ms; the voice has ended by 20 ms.
+            out.extend(e.render_for_test(frames(20)));
+            let ended = out.len() / 2;
+            out.extend(e.render_for_test(frames(after)));
+            (out, ended)
+        }
+
+        fn rms_of(samples: impl Iterator<Item = f32>) -> f32 {
+            let (sum, n) = samples.fold((0.0f32, 0usize), |(s, n), x| (s + x * x, n + 1));
+            (sum / n.max(1) as f32).sqrt()
+        }
+
+        /// The RMS of `buf`'s stereo frames from `from` on, both channels.
+        fn rms_from(buf: &[f32], from: usize) -> f32 {
+            rms_of(buf[from * 2..].iter().copied())
+        }
+
+        #[test]
+        fn a_voice_with_reverb_leaves_a_tail_after_its_note_ends_and_a_dry_one_none() {
+            let (dry, ended) = note_then(&fresh(), wet(1, 0.0), 300);
+            assert!(
+                dry[ended * 2..].iter().all(|s| *s == 0.0),
+                "a dry voice leaves nothing once it ends"
+            );
+
+            let (wet_run, ended) = note_then(&fresh(), wet(1, 0.8), 300);
+            let tail = rms_from(&wet_run, ended + frames(100));
+            assert!(tail > 1e-3, "the reverb rings on after the note: {tail}");
+        }
+
+        /// The correlation of two equal-length signals, `-1.0..=1.0`.
+        fn correlation(a: &[f32], b: &[f32]) -> f32 {
+            let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(x, y)| x * y).sum::<f32>();
+            dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+        }
+
+        #[test]
+        fn the_dry_mix_stays_mono_and_only_the_reverb_return_tells_left_from_right() {
+            let (dry, _) = note_then(&fresh(), wet(1, 0.0), 100);
+            for (i, frame) in dry.chunks(2).enumerate() {
+                assert_eq!(frame[0], frame[1], "frame {i}: the dry mix is mono");
+            }
+            assert!(dry.iter().any(|s| *s != 0.0), "the dry voice sounded");
+
+            // The same note, quiet enough that the soft clip stays out of
+            // the way, with a send: each channel is the dry mix plus its
+            // own return.
+            let quiet = |reverb| Instrument {
+                volume: 0.05,
+                ..wet(1, reverb)
+            };
+            let (dry, _) = note_then(&fresh(), quiet(0.0), 300);
+            let (wet_run, ended) = note_then(&fresh(), quiet(1.0), 300);
+            let returns = |channel: usize| -> Vec<f32> {
+                wet_run
+                    .chunks(2)
+                    .zip(dry.chunks(2))
+                    .map(|(w, d)| w[channel] - d[channel])
+                    .collect()
+            };
+            let (left, right) = (returns(0), returns(1));
+            assert!(
+                rms_of(left.iter().copied()) > 1e-4,
+                "the left return sounds"
+            );
+            assert!(
+                rms_of(right.iter().copied()) > 1e-4,
+                "the right return sounds"
+            );
+            let tail = ended + frames(50);
+            let c = correlation(&left[tail..], &right[tail..]);
+            assert!(
+                c.abs() < 0.5,
+                "the left and right tails are decorrelated: {c}"
+            );
+        }
+
+        #[test]
+        fn a_muted_bus_silences_both_the_voice_and_its_reverb() {
+            for bus in [Bus::Sfx, Bus::Music] {
+                let e = fresh();
+                e.set_sfx_volume(0.0);
+                e.set_music_volume(0.0);
+                let (out, _) = note_then(&e, Instrument { bus, ..wet(1, 1.0) }, 300);
+                assert!(
+                    out.iter().all(|s| *s == 0.0),
+                    "{bus:?}: a muted bus leaves neither note nor tail"
+                );
+            }
+        }
+
+        /// Whether `e`'s reverb is doing its work.
+        fn reverb_ringing(e: &AudioEngine) -> bool {
+            unsafe { &*e.reverb.get() }
+                .as_ref()
+                .is_some_and(|r| r.is_ringing())
+        }
+
+        #[test]
+        fn the_reverb_does_no_work_while_silent_and_resumes_when_fed() {
+            let e = fresh();
+            note_then(&e, wet(1, 0.0), 10);
+            assert!(!reverb_ringing(&e), "a dry voice leaves the reverb idle");
+
+            let (out, ended) = note_then(&e, wet(2, 0.8), 0);
+            assert!(reverb_ringing(&e), "a wet voice wakes the reverb");
+            assert!(out[ended * 2 - 2..].iter().any(|s| *s != 0.0));
+
+            // The tail dies out, and the reverb goes back to sleep.
+            let out = e.render_for_test(frames(10_000));
+            assert!(!reverb_ringing(&e), "the reverb sleeps once its tail dies");
+            let last = &out[out.len() - frames(100) * 2..];
+            assert!(last.iter().all(|s| *s == 0.0), "and returns silence");
+
+            let (out, ended) = note_then(&e, wet(3, 0.8), 100);
+            assert!(reverb_ringing(&e), "fed again, it wakes");
+            assert!(rms_from(&out, ended) > 1e-3, "and rings again");
+        }
+
+        #[test]
+        fn clearing_the_sends_silences_a_ringing_tail_at_once() {
+            let e = fresh();
+            note_then(&e, wet(1, 0.8), 0);
+            assert!(
+                rms_from(&e.render_for_test(frames(20)), 0) > 1e-3,
+                "it rings"
+            );
+            e.post(Event::ClearSends);
+            let out = e.render_for_test(frames(100));
+            assert!(out.iter().all(|s| *s == 0.0), "the tail is gone");
+            assert!(!reverb_ringing(&e), "and the reverb idles");
+        }
+
+        #[test]
+        fn mixing_with_the_reverb_ringing_neither_allocates_nor_frees() {
+            let e = fresh();
+            let mut buf = vec![0.0f32; 4096 * 2];
+            let before = alloc_counter::heap_calls();
+            for id in 1..=4 {
+                e.post(Event::NoteOn(wet(id, 0.25 * id as f32)));
+            }
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            // The tail rings, then is cleared mid-ring, then rings again
+            // and dies out on its own.
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::ClearSends);
+            e.post(Event::NoteOn(wet(5, 1.0)));
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            for _ in 0..frames(10_000) / 4096 {
+                unsafe { e.render(&mut buf, 4096) };
+            }
+            assert_eq!(
+                alloc_counter::heap_calls(),
+                before,
+                "the mixer touched the heap"
+            );
+            assert!(!reverb_ringing(&e), "the tail died out along the way");
+        }
+
+        #[test]
+        fn an_instrument_reads_its_reverb_level_beside_its_parts_or_in_its_one_part() {
+            let flat = instrument(1, "{ model = 0, reverb = 0.4 }");
+            assert_eq!(flat.reverb, 0.4);
+            let listed = instrument(
+                1,
+                "{ reverb = 0.7, parts = { { model = 0 }, { model = 2 } } }",
+            );
+            assert_eq!(listed.reverb, 0.7);
+            assert_eq!(instrument(1, "{ model = 0 }").reverb, 0.0, "dry by default");
+            assert_eq!(instrument(1, "{ reverb = 3 }").reverb, 1.0, "clamped");
+            assert_eq!(instrument(1, "{ reverb = -1 }").reverb, 0.0, "clamped");
+            assert_eq!(
+                instrument(1, "{ reverb = 0/0 }").reverb,
+                0.0,
+                "a NaN plays dry"
+            );
+            assert!(read("{ reverb = 'hall' }").is_err(), "a level is a number");
         }
     }
 }

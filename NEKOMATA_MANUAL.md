@@ -306,7 +306,7 @@ synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 
--- opts: freq, volume, and one part's fields or parts = { part, part }
+-- opts: freq, volume, reverb, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
@@ -1437,6 +1437,26 @@ Its step volume scales both parts, a rest releases both, and a step slide
 glides every unpinned part, keeping its `transpose` and `detune`. A sliding
 note glides over the instrument's `slide_ms`, set beside `parts`; without one
 it is the first part's `slide_ms`.
+
+#### Reverb
+
+Every synth voice can play in one shared room: the synth's **reverb**, Mutable
+Instruments' reverb from Rings and Elements. An instrument's `reverb` (number,
+`0..1`, default `0`) is how much of it feeds the room, shared by both its
+parts; set it beside `parts`, or among a one-part table's fields:
+
+```lua
+synth.sfx({ model = synth.STRING, reverb = 0.4 })
+synth.music({ reverb = 0.6, parts = { { model = synth.VA }, { model = synth.FM2 } } })
+```
+
+The voice feeds the room after its `volume` and its bus slider, so the
+pause menu's SFX or Music slider at zero leaves no tail either. The dry mix
+stays mono; the room returns different tails on the left and the right, so
+a wet voice sounds wide. The tail rings on after the note ends, and a reset
+(F5) silences it. Only synth voices reach the reverb: sampled sound effects
+and streamed music play dry. An instrument without `reverb` plays as it did.
+The room's decay, tone and level are the engine's for now.
 
 #### Migrating from patches
 

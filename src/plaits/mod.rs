@@ -68,6 +68,7 @@ mod phase_distortion;
 mod random;
 mod registry;
 mod resources;
+mod reverb;
 mod sine_oscillator;
 mod six_op;
 mod snare_drum;
@@ -95,6 +96,7 @@ pub(crate) use chord_bank::{CHORD_NAMES, chord_at, chord_centre};
 pub(crate) use dsp::hz_to_note;
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
+pub use reverb::Reverb;
 pub(crate) use six_op::dx7;
 #[cfg(any(desktop, test))]
 pub(crate) use speech::lpc_encoder;

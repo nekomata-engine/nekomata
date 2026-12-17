@@ -88,6 +88,10 @@ struct TrackPlayback {
     chance: Chance,
     /// The step is a `CHA` the dice skipped: the track holds through it.
     skipping: bool,
+    /// The instrument of the track's last note (see
+    /// [`crate::pattern::Track::instrument_at`]): a tie's step volume
+    /// scales its volume.
+    instrument: usize,
 }
 
 /// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
@@ -685,7 +689,15 @@ fn glide_into_note(
     else {
         return play_step(pattern, track, step, state, out);
     };
-    let mut note = pattern.note_on(track, freq, params, out.owner);
+    let instrument = instrument_now(pattern, track, state);
+    // A legato glide keeps the held voice's sound: into another instrument
+    // the glide starts a fresh voice from the old pitch instead.
+    let notes = &pattern.tracks[track];
+    if notes.instrument(instrument) != notes.instrument(state.instrument) {
+        out.release(state);
+    }
+    state.instrument = instrument;
+    let mut note = pattern.note_on(track, instrument, freq, params, out.owner);
     note.tempo_bpm = out.tempo_bpm;
     note.glide = Some(PitchGlide {
         from_semitones: 12.0 * (prev / freq).log2(),
@@ -719,6 +731,14 @@ fn glide_into_note(
     state.prev_pitch = Some(freq);
 }
 
+/// The instrument `track` plays at the row it is in (ADR 0028).
+fn instrument_now(pattern: &Pattern, track: usize, state: &TrackPlayback) -> usize {
+    state
+        .now
+        .row
+        .map_or(0, |row| pattern.tracks[track].instrument_at(row))
+}
+
 /// Plays one track's step: what it sounds, holds or releases, given what
 /// the track did before.
 fn play_step(
@@ -731,7 +751,8 @@ fn play_step(
     match step {
         Some(Step::Pitch(freq, params)) => {
             out.release(state);
-            let mut note = pattern.note_on(track, freq, params, out.owner);
+            state.instrument = instrument_now(pattern, track, state);
+            let mut note = pattern.note_on(track, state.instrument, freq, params, out.owner);
             note.tempo_bpm = out.tempo_bpm;
             let voice = (out.next_voice)();
             state.voice = Some(voice);
@@ -740,7 +761,7 @@ fn play_step(
         }
         Some(Step::Tie { volume, .. }) => {
             if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
-                let volume = pattern.tracks[track].voice_volume(step_volume);
+                let volume = pattern.tracks[track].voice_volume(state.instrument, step_volume);
                 (out.emit)(Action::SetVolume { voice, volume });
             }
         }

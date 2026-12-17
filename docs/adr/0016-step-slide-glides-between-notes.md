@@ -4,7 +4,8 @@ Date: 2026-12-13
 
 ## Status
 
-Accepted.
+Superseded by ADR 0025: a `PSL` step command replaces the step
+slide.
 
 ## Context
 

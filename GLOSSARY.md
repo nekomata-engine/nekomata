@@ -373,7 +373,8 @@ details, no specs.
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
   across the pattern's lifetime; invalid after live reload.
 - **Pattern clock** — the shared timing source advancing all tracks
-  within one pattern in lockstep at the authored BPM. Keeps time in audio
+  within one pattern in lockstep at the authored BPM, or the one a `TPO`
+  **step command** last set (ADR 0026). Keeps time in audio
   samples, so notes start exactly on step boundaries whatever the frame
   rate, and patterns keep time while frames stall (ADR 0017).
 - **Track** — a single named sequence of note/rest/tie steps within a

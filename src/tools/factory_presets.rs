@@ -108,6 +108,7 @@ fn sorted(files: &[(&'static str, &'static str)]) -> Vec<FactoryPreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plaits::Model;
     use crate::tools::instrument_doc::{self, InstrumentDoc};
     use crate::tools::measure::{Measurement, cents, db, measure};
 
@@ -129,6 +130,17 @@ mod tests {
     /// sound effects, whose pitch moves (a slide, a second part a fourth
     /// up) or is noise.
     const UNPITCHED: [&str; 2] = ["drums", "fx"];
+    /// Models that play no single pitch: a chord, a swarm of detuned
+    /// grains, noise, or the noisy kit pieces. A preset all of whose parts
+    /// play one of these has no note to be in tune with.
+    const NO_SINGLE_PITCH: [Model; 6] = [
+        Model::Chords,
+        Model::Swarm,
+        Model::FilteredNoise,
+        Model::Particle,
+        Model::Snare,
+        Model::HiHat,
+    ];
 
     /// `preset` read by the instrument editor's own reader, as a project
     /// opens it. A factory preset links no word file: a copy must read the
@@ -138,13 +150,14 @@ mod tests {
             .unwrap_or_else(|e| panic!("{}: the editor can't read it: {e}", preset.name))
     }
 
-    /// Whether the tuning check applies: not a drum or a sound effect, and
-    /// no part pinned to a fixed pitch.
+    /// Whether the tuning check applies: not a drum or a sound effect, no
+    /// part pinned to a fixed pitch, and some part playing a single pitch.
     fn pitched(preset: &FactoryPreset, doc: &InstrumentDoc) -> bool {
-        let pinned =
-            doc.first.pin.is_some() || doc.second.as_ref().is_some_and(|p| p.pin.is_some());
+        let parts = || std::iter::once(&doc.first).chain(doc.second.as_ref());
+        let pinned = parts().any(|p| p.pin.is_some());
+        let unpitched = parts().all(|p| NO_SINGLE_PITCH.contains(&p.model));
         let category = preset.category.map_or("", |c| c.prefix);
-        !pinned && !UNPITCHED.contains(&category)
+        !pinned && !unpitched && !UNPITCHED.contains(&category)
     }
 
     /// One preset as the library test hears it.

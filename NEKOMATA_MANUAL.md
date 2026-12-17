@@ -2277,7 +2277,9 @@ Each command:
 - **`RET xy`** — retrigger: plays the note again every y ticks, within its
   step (`RET02` plays it on ticks 0, 2 and 4: a roll). Each time, x moves the
   step volume: 0–7 lower it by x sixteenths (0 keeps it), 8–F raise it by 1
-  to 8 sixteenths (8 by one, F by eight), stopping at silence and full. With
+  to 8 sixteenths (8 by one, F by eight), stopping at silence and full. A
+  note without a `volume` is already full, so 8–F only raise a note given a
+  lower `volume` (`{ note = "C4", volume = 0.25, cmd = "RETF2" }`). With
   y = 0 the note plays once more, x ticks in, at its own volume (`RET30`: a
   flam). A rate of 6 or more, or `RET00`, plays a plain note.
 - **`DEL xx`** — waits xx ticks before playing the step. On a note it delays

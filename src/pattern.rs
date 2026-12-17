@@ -126,19 +126,32 @@ impl Pattern {
     fn note_ons_at_step(&self, step_idx: usize, owner: u64) -> Vec<NoteOn> {
         let mut notes = Vec::new();
         for track in 0..self.tracks.len() {
-            if let Some(Step::Pitch(freq, params)) = self.track_step(track, step_idx) {
+            let row = self.track_row(track, step_idx);
+            if let Some(Step::Pitch(freq, params)) = row.map(|r| self.tracks[track].steps[r]) {
                 notes.push(self.note_on(track, freq, params, owner));
             }
         }
         notes
     }
 
-    /// The step `track` plays at the shared `step_idx`, or `None` once a
-    /// one-shot track has run out.
-    pub fn track_step(&self, track: usize, step_idx: usize) -> Option<Step> {
+    /// The row of its own that `track` plays at the shared `step_idx`, or `None`
+    /// once a one-shot track has run out.
+    pub fn track_row(&self, track: usize, step_idx: usize) -> Option<usize> {
         let track = &self.tracks[track];
-        self.track_step_index(track, step_idx)
-            .map(|idx| track.steps[idx])
+        // Differing-length rule: one shared global step index; each track maps
+        // that index to its own timeline. In loop mode, each track wraps on its
+        // own length. In non-loop mode, a shorter track becomes silent once it
+        // reaches the end while longer tracks continue.
+        // A track with no steps (an edit can leave one) plays nothing.
+        if track.steps.is_empty() {
+            None
+        } else if self.looping {
+            Some(step_idx % track.steps.len())
+        } else if step_idx < track.steps.len() {
+            Some(step_idx)
+        } else {
+            None
+        }
     }
 
     /// The note-on for `track` playing `freq` with this step's params. No
@@ -156,23 +169,6 @@ impl Pattern {
             bus: self.bus,
             glide: None,
             tempo_bpm: self.bpm,
-        }
-    }
-
-    fn track_step_index(&self, track: &Track, step_idx: usize) -> Option<usize> {
-        // Differing-length rule: one shared global step index; each track maps
-        // that index to its own timeline. In loop mode, each track wraps on its
-        // own length. In non-loop mode, a shorter track becomes silent once it
-        // reaches the end while longer tracks continue.
-        // A track with no steps (an edit can leave one) plays nothing.
-        if track.steps.is_empty() {
-            None
-        } else if self.looping {
-            Some(step_idx % track.steps.len())
-        } else if step_idx < track.steps.len() {
-            Some(step_idx)
-        } else {
-            None
         }
     }
 }

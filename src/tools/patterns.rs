@@ -75,7 +75,7 @@ use std::path::{Path, PathBuf};
 use toolbar::Toolbar;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
-/// Half of [`SMALL`]: two lines fit a grid row.
+/// Half of [`SMALL`]: the Step panel's help line.
 const TINY: f32 = crate::font::MONOGRAM_SIZE as f32;
 
 /// The header row: picker, marks and the option encoders.
@@ -86,21 +86,23 @@ const KNOB_Y: f32 = HEADER_Y + 30.0;
 const TRACK_HEADER_Y: f32 = HEADER_Y + 66.0;
 const TRACK_HEADER_H: f32 = 50.0;
 
-/// The pattern grid: a row-number gutter, then 112px per track.
+/// The pattern grid: a row-number gutter, then 176px per track (note,
+/// volume and command side by side), five tracks on screen.
 const GRID: Grid = Grid {
     origin: Vector2 {
         x: PANEL_X + 10.0,
         y: TRACK_HEADER_Y + TRACK_HEADER_H + 4.0,
     },
     gutter: 40.0,
-    col_w: 112.0,
+    col_w: 176.0,
     row_h: 24.0,
+    tracks_visible: 5,
     rows_visible: ((HINT_Y - 8.0 - (TRACK_HEADER_Y + TRACK_HEADER_H + 4.0)) / 24.0) as usize,
 };
 
-/// The Step panel, right of the grid.
-const STEP_X: f32 =
-    GRID.origin.x + GRID.gutter + GRID.col_w * pattern_doc::MAX_TRACKS as f32 + 14.0;
+/// The Step panel, right of the grid and the `+` slot after its last
+/// column.
+const STEP_X: f32 = GRID.column_x(GRID.tracks_visible, 0) + track_header::ADD_W + 8.0;
 const STEP_W: f32 = PANEL_X + PANEL_W - 10.0 - STEP_X;
 
 /// An editing key, as [`State::press`] takes it.
@@ -185,6 +187,8 @@ pub(super) struct State {
     piano_voices: Vec<(KeyboardKey, u32)>,
     /// The first grid row on screen.
     first_row: usize,
+    /// The first track on screen.
+    first_track: usize,
     /// The pattern playing in the preview.
     playing: Option<PatternHandle>,
     can_play: bool,
@@ -283,43 +287,41 @@ impl CursorPart {
 const VOLUME_PART_X: f32 = 56.0;
 /// Where a cell's volume is written, inside its volume part.
 const VOLUME_X: f32 = 60.0;
-/// Where a command's value is written, after its three-letter type at
-/// [`TINY`] size.
-const COMMAND_VALUE_X: f32 = VOLUME_X + 1.5 * TINY;
-/// Where the command value part starts, a pixel before its text.
-const COMMAND_VALUE_PART_X: f32 = COMMAND_VALUE_X - 1.0;
+/// Where the command column's type part starts, right of the volume.
+const COMMAND_PART_X: f32 = 100.0;
+/// Where a command's type is written.
+const COMMAND_X: f32 = COMMAND_PART_X + 4.0;
+/// Where the command value part starts, right of the type.
+const COMMAND_VALUE_PART_X: f32 = 142.0;
+/// Where a command's value is written.
+const COMMAND_VALUE_X: f32 = COMMAND_VALUE_PART_X + 4.0;
 
-/// The part of `cell` at `at`. A cell showing a command (`two_line`) has
-/// the volume over the command, whose type and value parts sit side by
-/// side; otherwise the volume takes the cell's right side, and the
-/// keyboard reaches the empty command column.
-fn part_at(cell: Rectangle, at: Vector2, two_line: bool) -> CursorPart {
-    let (x, y) = (at.x - cell.x, at.y - cell.y);
-    if x < VOLUME_PART_X {
-        CursorPart::Note
-    } else if !two_line || y < cell.height / 2.0 {
-        CursorPart::Volume
-    } else if x < COMMAND_VALUE_PART_X {
-        CursorPart::CommandType
-    } else {
-        CursorPart::CommandValue
-    }
+/// Where each part of a cell starts, left to right; the last runs to the
+/// cell's right edge.
+const PART_XS: [(CursorPart, f32); 4] = [
+    (CursorPart::Note, 0.0),
+    (CursorPart::Volume, VOLUME_PART_X),
+    (CursorPart::CommandType, COMMAND_PART_X),
+    (CursorPart::CommandValue, COMMAND_VALUE_PART_X),
+];
+
+/// The part of `cell` at `at`: the note, the volume, then the command's
+/// type and value, side by side.
+fn part_at(cell: Rectangle, at: Vector2) -> CursorPart {
+    let x = at.x - cell.x;
+    PART_XS
+        .into_iter()
+        .rev()
+        .find(|&(_, from)| x >= from)
+        .map_or(CursorPart::Note, |(part, _)| part)
 }
 
-/// Where `part` of `cell` sits: the cursor draws around it. `two_line` as
-/// in [`part_at`].
-fn part_rect(cell: Rectangle, part: CursorPart, two_line: bool) -> Rectangle {
-    let half = cell.height / 2.0;
-    let right = |from: f32, to: f32, y: f32, h: f32| {
-        Rectangle::new(cell.x + from, cell.y + y, to - from, h)
-    };
-    match part {
-        CursorPart::Note => right(0.0, VOLUME_PART_X, 0.0, cell.height),
-        CursorPart::Volume if two_line => right(VOLUME_PART_X, cell.width, 0.0, half),
-        CursorPart::Volume => right(VOLUME_PART_X, cell.width, 0.0, cell.height),
-        CursorPart::CommandType => right(VOLUME_PART_X, COMMAND_VALUE_PART_X, half, half),
-        CursorPart::CommandValue => right(COMMAND_VALUE_PART_X, cell.width, half, half),
-    }
+/// Where `part` of `cell` sits: the cursor draws around it.
+fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
+    let at = PART_XS.iter().position(|&(p, _)| p == part).unwrap_or(0);
+    let from = PART_XS[at].1;
+    let to = PART_XS.get(at + 1).map_or(cell.width, |&(_, x)| x);
+    Rectangle::new(cell.x + from, cell.y, to - from, cell.height)
 }
 
 /// The toast for an edit on a row past its track's end.
@@ -385,6 +387,7 @@ impl State {
             piano: Piano::new(),
             piano_voices: Vec::new(),
             first_row: 0,
+            first_track: 0,
             playing: None,
             can_play,
             knobs: Encoders::new(),
@@ -788,39 +791,27 @@ impl State {
         }
         match self.cursor_step().map(|s| s.cmd()) {
             None => ["cmd --".into(), PAST_END.into()],
-            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.kind.help().into()],
+            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.explain()],
             Some(None) => ["cmd --".into(), "type a letter, or ctrl+up/down".into()],
         }
     }
 
-    /// Whether grid cell `cell` shows the command column: its step has a
-    /// command, or the cursor is on one of its command parts.
-    fn shows_command(&self, cell: (usize, usize)) -> bool {
-        let step = self
-            .pattern()
-            .and_then(|p| p.tracks.get(cell.0))
-            .and_then(|t| t.steps.get(cell.1));
-        step.is_some_and(|s| s.cmd().is_some()) || (self.cursor == cell && self.part.is_command())
-    }
-
     /// What grid cell `cell` shows in its command column, as the type and
     /// the value, with the part being typed in (if any): the command, what's
-    /// typed over it, or dashes where the cursor waits on an empty one.
-    fn grid_command(&self, cell: (usize, usize), step: Step) -> Option<GridCommand> {
+    /// typed over it, or dashes for none.
+    fn grid_command(&self, cell: (usize, usize), step: Step) -> GridCommand {
         let here = self.cursor == cell;
-        let cmd = step.cmd();
-        let mut shown = match cmd {
+        let mut shown = match step.cmd() {
             Some(cmd) => GridCommand {
                 kind: cmd.kind.info().name.into(),
                 value: format!("{:02X}", cmd.value),
                 typing: None,
             },
-            None if here && self.part.is_command() => GridCommand {
+            None => GridCommand {
                 kind: "---".into(),
                 value: "--".into(),
                 typing: None,
             },
-            None => return None,
         };
         if here {
             if let Some(kind) = self.typed_on(CursorPart::CommandType, 3) {
@@ -832,7 +823,7 @@ impl State {
                 shown.typing = Some(CursorPart::CommandValue);
             }
         }
-        Some(shown)
+        shown
     }
 
     /// `Ctrl+arrows` (edit mode): changes what the cursor part holds by
@@ -1407,6 +1398,7 @@ impl State {
             self.dragging = false;
             self.cursor = (0, 0);
             self.first_row = 0;
+            self.first_track = 0;
             self.clear_mutes();
         }
         self.clamp_cursor();
@@ -1417,6 +1409,11 @@ impl State {
         self.files.rescan();
     }
 
+    /// The grid's top-left cell on screen: (first track, first row).
+    fn first(&self) -> (usize, usize) {
+        (self.first_track, self.first_row)
+    }
+
     /// Keeps the cursor on a track, on a row a track can have (past its
     /// end, so `Ctrl+E` can lengthen it), and on screen.
     fn clamp_cursor(&mut self) {
@@ -1425,6 +1422,11 @@ impl State {
         let track = track.min(tracks.saturating_sub(1));
         self.cursor = (track, row.min(pattern_doc::MAX_ROWS - 1));
         self.first_row = GRID.first_row_showing(self.cursor.1, self.first_row);
+        // Scrolled no further than shows the last track and the `+` slot.
+        let most = (tracks + 1).saturating_sub(GRID.tracks_visible);
+        self.first_track = GRID
+            .first_track_showing(self.cursor.0, self.first_track)
+            .min(most);
     }
 }
 
@@ -1990,13 +1992,14 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
         return;
     }
     if tracks < pattern_doc::MAX_TRACKS
-        && track_header::add_rect(tracks).check_collision_point_rec(mouse)
+        && track_header::shows_add(tracks, state.first_track)
+        && track_header::add_rect(tracks, state.first_track).check_collision_point_rec(mouse)
     {
         state.menu = Some(Menu::AddTrack);
         return;
     }
     use track_header::Part;
-    match track_header::part_at(mouse, tracks) {
+    match track_header::part_at(mouse, tracks, state.first_track) {
         Some((t, Part::Name)) => {
             let name = state.pattern().map(|p| p.tracks[t].name.clone());
             state.naming = name.map(|n| (Naming::Track(t), n));
@@ -2013,8 +2016,10 @@ fn track_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
 /// Where the open patch menu hangs from.
 fn menu_anchor(state: &State, menu: Menu) -> Rectangle {
     match menu {
-        Menu::AddTrack => track_header::add_rect(state.track_count()),
-        Menu::SetPatch(t) => track_header::rect(t, track_header::Part::Instrument),
+        Menu::AddTrack => track_header::add_rect(state.track_count(), state.first_track),
+        Menu::SetPatch(t) => {
+            track_header::rect(t, track_header::Part::Instrument, state.first_track)
+        }
     }
 }
 
@@ -2102,23 +2107,38 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool, shift: bool) {
     let rows = grid_rows(&lens, state.cursor.1);
     let reach = vec![rows; lens.len()];
     if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(cell) = GRID.cell_at(mouse, state.first_row, &reach)
+        && let Some(cell) = GRID.cell_at(mouse, state.first(), &reach)
     {
-        let rect = GRID.cell_rect(cell.0, cell.1, state.first_row);
-        let part = part_at(rect, mouse, state.shows_command(cell));
-        state.press_cell(cell, part, shift);
+        let rect = GRID.cell_rect(cell.0, cell.1, state.first());
+        state.press_cell(cell, part_at(rect, mouse), shift);
     } else if rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
-        state.drag_to(GRID.cell_at_clamped(mouse, state.first_row, lens.len(), rows));
+        state.drag_to(GRID.cell_at_clamped(mouse, state.first(), lens.len(), rows));
     } else {
         state.release_drag();
     }
-    // The wheel scrolls the grid; over the header it turns the knobs.
+    // The wheel scrolls the grid, across with Shift; over the header it
+    // turns the knobs.
     let wheel = rl.get_mouse_wheel_move();
     if wheel != 0.0 && rl.get_mouse_position().y >= TRACK_HEADER_Y {
-        let rows = grid_rows(&lens, state.cursor.1);
-        let most = rows.saturating_sub(GRID.rows_visible);
-        let scrolled = state.first_row as f32 - wheel.signum() * 3.0;
-        state.first_row = (scrolled.max(0.0) as usize).min(most);
+        let back = wheel > 0.0;
+        if shift {
+            // As far as shows the last track and the `+` slot.
+            let most = (lens.len() + 1).saturating_sub(GRID.tracks_visible);
+            state.first_track = scroll(state.first_track, back, 1, most);
+        } else {
+            let rows = grid_rows(&lens, state.cursor.1);
+            let most = rows.saturating_sub(GRID.rows_visible);
+            state.first_row = scroll(state.first_row, back, 3, most);
+        }
+    }
+}
+
+/// `first` scrolled `by` places back (towards 0) or on, up to `most`.
+fn scroll(first: usize, back: bool, by: usize, most: usize) -> usize {
+    if back {
+        first.saturating_sub(by)
+    } else {
+        (first + by).min(most)
     }
 }
 
@@ -2338,6 +2358,9 @@ fn draw_patch_items(
     }
 }
 
+/// The characters of a name or patch a track header shows.
+const HEADER_CHARS: usize = (track_header::WIDE / (SMALL / 2.0)) as usize - 1;
+
 /// One track's header: number and name (or the name being typed), M and
 /// S, the linked patch (red when it doesn't load), `^` and `x`.
 fn draw_track_header(
@@ -2347,8 +2370,9 @@ fn draw_track_header(
     t: usize,
     track: &pattern_doc::Track,
 ) {
-    use track_header::{Part, rect};
-    let name = rect(t, Part::Name);
+    use track_header::Part;
+    let rect = |part| track_header::rect(t, part, state.first_track);
+    let name = rect(Part::Name);
     d.draw_rectangle_rec(
         Rectangle::new(name.x, TRACK_HEADER_Y, GRID.col_w - 4.0, TRACK_HEADER_H),
         theme::SURFACE_HIGH,
@@ -2368,7 +2392,7 @@ fn draw_track_header(
             } else {
                 theme::TEXT_MUTED
             };
-            let label = clip(&format!("{} {}", t + 1, track.name), 6);
+            let label = clip(&format!("{} {}", t + 1, track.name), HEADER_CHARS);
             text(d, font, &label, name.x + 2.0, name.y - 2.0, color);
         }
     }
@@ -2376,7 +2400,7 @@ fn draw_track_header(
         (Part::Mute, "M", state.muted[t], theme::DANGER),
         (Part::Solo, "S", state.soloed[t], theme::ACCENT),
     ] {
-        let r = rect(t, part);
+        let r = rect(part);
         let over = hover(d, r);
         if on {
             d.draw_rectangle_rec(r, lit);
@@ -2393,7 +2417,7 @@ fn draw_track_header(
         };
         text(d, font, label, r.x + 2.0, r.y - 2.0, ink);
     }
-    let patch = rect(t, Part::Instrument);
+    let patch = rect(Part::Instrument);
     let over = hover(d, patch);
     let (label, color) = if state.patches.error(&track.patch).is_some() {
         (format!("!{}", track.patch), theme::DANGER)
@@ -2406,13 +2430,13 @@ fn draw_track_header(
     text(
         d,
         font,
-        &clip(&label, 6),
+        &clip(&label, HEADER_CHARS),
         patch.x + 2.0,
         patch.y - 2.0,
         color,
     );
     for (part, label) in [(Part::Open, "^"), (Part::Remove, "x")] {
-        let r = rect(t, part);
+        let r = rect(part);
         let over = hover(d, r);
         draw_control(d, r, over);
         let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
@@ -2485,10 +2509,10 @@ fn draw_control(d: &mut RaylibDrawHandle, r: Rectangle, hovered: bool) {
 
 /// The `+` slot right of the last track, while a track can be added.
 fn draw_add_track(d: &mut RaylibDrawHandle, font: &Font, state: &State, tracks: usize) {
-    if tracks >= pattern_doc::MAX_TRACKS {
+    if tracks >= pattern_doc::MAX_TRACKS || !track_header::shows_add(tracks, state.first_track) {
         return;
     }
-    let r = track_header::add_rect(tracks);
+    let r = track_header::add_rect(tracks, state.first_track);
     let over = hovered(d, state, r);
     draw_control(d, r, over);
     let ink = if over { theme::TEXT } else { theme::TEXT_DIM };
@@ -2632,7 +2656,9 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     let rows = grid_rows(&track_lens(pattern), state.cursor.1);
     let shown = state.first_row..(state.first_row + GRID.rows_visible).min(rows);
     let selection = state.selection();
-    let grid_w = GRID.gutter + GRID.col_w * pattern.tracks.len() as f32;
+    let tracks_shown =
+        (pattern.tracks.len().saturating_sub(state.first_track)).min(GRID.tracks_visible);
+    let grid_w = GRID.gutter + GRID.col_w * tracks_shown as f32;
     let grid_h = GRID.row_h * GRID.rows_visible as f32;
     // Edit mode turns the border and the cursor red.
     let (border, border_w, cursor) = if state.editing {
@@ -2642,7 +2668,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     };
     // Row numbers and beat lines.
     for row in shown.clone() {
-        let r = GRID.cell_rect(0, row, state.first_row);
+        let r = GRID.cell_rect(0, row, state.first());
         let on_beat = knobs::on_beat(row, pattern.steps_per_beat);
         let color = if on_beat {
             theme::TEXT_DIM
@@ -2667,10 +2693,16 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
         }
     }
 
-    for (t, track) in pattern.tracks.iter().enumerate() {
-        let col_x = GRID.origin.x + GRID.gutter + t as f32 * GRID.col_w;
+    let on_screen = pattern
+        .tracks
+        .iter()
+        .enumerate()
+        .skip(state.first_track)
+        .take(GRID.tracks_visible);
+    for (t, track) in on_screen {
+        let col_x = GRID.column_x(t, state.first_track);
         draw_track_header(d, font, state, t, track);
-        if t > 0 {
+        if t > state.first_track {
             d.draw_line_ex(
                 Vector2::new(col_x, GRID.origin.y),
                 Vector2::new(col_x, GRID.origin.y + grid_h),
@@ -2679,9 +2711,9 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
             );
         }
 
-        let playhead = state.playhead(track.steps.len(), pattern.looping);
+        let playhead = state.playhead(&track.name);
         for row in shown.clone() {
-            let r = GRID.cell_rect(t, row, state.first_row);
+            let r = GRID.cell_rect(t, row, state.first());
             // Past the track's end: dim, empty, still a place for the cursor.
             if row >= track.steps.len() {
                 d.draw_rectangle_rec(r, theme::BG);
@@ -2698,9 +2730,8 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
                     },
                 );
             }
-            let two_line = state.shows_command((t, row));
             if state.cursor == (t, row) {
-                d.draw_rectangle_lines_ex(part_rect(r, state.part, two_line), 2.0, cursor);
+                d.draw_rectangle_lines_ex(part_rect(r, state.part), 2.0, cursor);
             }
             let Some(&step) = track.steps.get(row) else {
                 continue;
@@ -2709,7 +2740,7 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
                 .then(|| state.typed_volume())
                 .flatten();
             let command = state.grid_command((t, row), step);
-            draw_step(d, font, step, typed.as_deref(), command.as_ref(), r);
+            draw_step(d, font, step, typed.as_deref(), &command, r);
         }
     }
     // The border last, so the dim rows past a track's end don't cover it.
@@ -2721,52 +2752,40 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     draw_add_track(d, font, state, pattern.tracks.len());
 }
 
-/// One cell: the note column, then the volume
-/// column, or the volume being typed there (`typed`). A cell showing the
-/// command column (`command`: the step's command, or the cursor on it)
-/// shows it under its volume, both at half size, so a track's column
-/// keeps its width.
+/// One cell: the note, the volume (or the volume being typed there,
+/// `typed`), then the command column, `command`, as its type and value.
 fn draw_step(
     d: &mut RaylibDrawHandle,
     font: &Font,
     step: Step,
     typed: Option<&str>,
-    command: Option<&GridCommand>,
+    command: &GridCommand,
     r: Rectangle,
 ) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
-    let volume_x = r.x + VOLUME_X;
-    let size = if command.is_some() { TINY } else { SMALL };
+    let ink = |part| {
+        if command.typing == Some(part) {
+            theme::ACCENT
+        } else if step.cmd().is_some() {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        }
+    };
+    for (s, x, part) in [
+        (&command.kind, COMMAND_X, CursorPart::CommandType),
+        (&command.value, COMMAND_VALUE_X, CursorPart::CommandValue),
+    ] {
+        text(d, font, s, r.x + x, r.y, ink(part));
+    }
     let draw_volume = |d: &mut RaylibDrawHandle| {
         let (volume, color) = match typed {
             Some(typed) => (typed.to_string(), theme::ACCENT),
             None => (grid_volume(step), theme::TEXT_DIM),
         };
-        d.draw_text_ex(font, &volume, Vector2::new(volume_x, r.y), size, 0.0, color);
+        text(d, font, &volume, r.x + VOLUME_X, r.y, color);
     };
-    if let Some(command) = command {
-        let ink = |part| {
-            if command.typing == Some(part) {
-                theme::ACCENT
-            } else if step.cmd().is_some() {
-                theme::TEXT
-            } else {
-                theme::TEXT_MUTED
-            }
-        };
-        let y = r.y + TINY;
-        for (s, x, part) in [
-            (&command.kind, volume_x, CursorPart::CommandType),
-            (
-                &command.value,
-                r.x + COMMAND_VALUE_X,
-                CursorPart::CommandValue,
-            ),
-        ] {
-            d.draw_text_ex(font, s, Vector2::new(x, y), TINY, 0.0, ink(part));
-        }
-    }
     match step {
         Step::Note { midi, .. } => {
             text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
@@ -2953,14 +2972,12 @@ mod tests {
     }
 
     #[test]
-    fn a_step_command_and_its_volume_fit_the_cell_at_half_size() {
-        let tiny = |s| {
-            crate::font::bundled_for_measuring()
-                .measure_text(s, TINY, 0.0)
-                .x
-        };
-        assert!(VOLUME_X + tiny("ARP37").max(tiny("100")) <= GRID.col_w);
-        const { assert!(2.0 * TINY <= GRID.row_h, "volume over command") };
+    fn a_cells_note_volume_and_command_fit_side_by_side() {
+        assert!(8.0 + text_width("C#4") <= VOLUME_PART_X);
+        assert!(VOLUME_X + text_width("100") <= COMMAND_PART_X);
+        assert!(COMMAND_X + text_width("ARP") <= COMMAND_VALUE_PART_X);
+        assert!(COMMAND_VALUE_X + text_width("37") <= GRID.col_w);
+        assert!(GRID.column_x(GRID.tracks_visible, 0) + track_header::ADD_W < STEP_X);
     }
 
     #[test]
@@ -4064,7 +4081,7 @@ mod tests {
             state.command_lines(),
             [
                 "cmd KIL03".to_string(),
-                "stop the voice dead after xx ticks".into()
+                "stop the voice dead after 3 ticks".into()
             ]
         );
         state.move_cursor((0, 0), false);
@@ -4077,14 +4094,18 @@ mod tests {
     }
 
     #[test]
-    fn every_command_help_line_fits_the_step_panel_at_half_size() {
-        let tiny = |s| {
-            crate::font::bundled_for_measuring()
-                .measure_text(s, TINY, 0.0)
-                .x
-        };
+    fn every_commands_explanation_fits_the_step_panel_at_half_size() {
+        let font = crate::font::bundled_for_measuring();
+        let tiny = |s: &str| font.measure_text(s, TINY, 0.0).x;
         for info in crate::step_command::COMMANDS {
-            assert!(tiny(info.help) <= STEP_W - 6.0, "{}", info.help);
+            for value in 0..=0xFF {
+                let line = StepCommand {
+                    kind: info.kind,
+                    value,
+                }
+                .explain();
+                assert!(tiny(&line) <= STEP_W - 6.0, "{line}");
+            }
         }
     }
 
@@ -4128,47 +4149,60 @@ mod tests {
     #[test]
     fn a_click_picks_the_part_under_the_pointer() {
         let cell = Rectangle::new(100.0, 50.0, GRID.col_w, GRID.row_h);
-        let at = |x, y| Vector2::new(x, y);
-        let (top, bottom) = (52.0, 70.0);
-        for two_line in [false, true] {
-            assert_eq!(part_at(cell, at(108.0, bottom), two_line), CursorPart::Note);
-            assert_eq!(part_at(cell, at(146.0, top), two_line), CursorPart::Note);
-            assert_eq!(part_at(cell, at(162.0, top), two_line), CursorPart::Volume);
+        let at = |x| Vector2::new(100.0 + x, 60.0);
+        assert_eq!(part_at(cell, at(8.0)), CursorPart::Note);
+        assert_eq!(part_at(cell, at(VOLUME_X + 6.0)), CursorPart::Volume);
+        assert_eq!(part_at(cell, at(COMMAND_X + 6.0)), CursorPart::CommandType);
+        assert_eq!(
+            part_at(cell, at(COMMAND_VALUE_X + 6.0)),
+            CursorPart::CommandValue
+        );
+        // The parts tile the cell side by side, and the cursor draws
+        // around each.
+        let mut x = cell.x;
+        for part in CursorPart::ALL {
+            let r = part_rect(cell, part);
+            assert_eq!((r.x, r.y, r.height), (x, cell.y, cell.height), "{part:?}");
+            assert_eq!(part_at(cell, Vector2::new(r.x + 1.0, 60.0)), part);
+            x += r.width;
         }
-        assert_eq!(
-            part_at(cell, at(162.0, bottom), false),
-            CursorPart::Volume,
-            "a cell without a command is all volume on the right"
-        );
-        assert_eq!(
-            part_at(cell, at(100.0 + VOLUME_X + 6.0, bottom), true),
-            CursorPart::CommandType,
-            "on the command's type"
-        );
-        assert_eq!(
-            part_at(cell, at(100.0 + COMMAND_VALUE_X + 6.0, bottom), true),
-            CursorPart::CommandValue,
-            "on its value"
-        );
-        // The parts tile the cell, and the cursor draws around each.
-        let rect = |part, two_line| part_rect(cell, part, two_line);
-        let (note, vol) = (
-            rect(CursorPart::Note, false),
-            rect(CursorPart::Volume, false),
-        );
-        assert_eq!((note.x, note.x + note.width), (cell.x, vol.x));
-        assert_eq!(vol.x + vol.width, cell.x + cell.width);
-        assert_eq!(vol.height, cell.height);
-        let vol = rect(CursorPart::Volume, true);
-        let kind = rect(CursorPart::CommandType, true);
-        let value = rect(CursorPart::CommandValue, true);
-        assert_eq!(vol.y + vol.height, kind.y);
-        assert_eq!((kind.x, kind.x + kind.width), (vol.x, value.x));
-        assert_eq!(value.x + value.width, cell.x + cell.width);
-        assert_eq!(kind.y + kind.height, cell.y + cell.height);
+        assert_eq!(x, cell.x + cell.width);
         let (_dir, mut state) = opened("click-part", PATTERN);
         state.press_cell((1, 0), CursorPart::Volume, false);
         assert_eq!((state.cursor, state.part), ((1, 0), CursorPart::Volume));
+    }
+
+    #[test]
+    fn every_cell_shows_its_command_column_with_dashes_when_empty() {
+        let (_dir, state) = opened("cmd-column", PATTERN);
+        let shown = state.grid_command((0, 0), Step::REST);
+        assert_eq!((shown.kind.as_str(), shown.value.as_str()), ("---", "--"));
+    }
+
+    /// Eight tracks of one note each.
+    fn eight_tracks() -> String {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let tracks: Vec<String> = names.iter().map(|n| format!("{n} = \"C4\"")).collect();
+        let links: Vec<String> = names
+            .iter()
+            .map(|n| format!("{n} = require(\"instruments.{n}\")"))
+            .collect();
+        format!(
+            "return {{ tracks = {{ {} }}, opts = {{ instruments = {{ {} }} }} }}",
+            tracks.join(", "),
+            links.join(", ")
+        )
+    }
+
+    #[test]
+    fn the_grid_scrolls_across_to_keep_the_cursors_track_on_screen() {
+        let (_dir, mut state) = opened("scroll-across", &eight_tracks());
+        assert_eq!(state.pattern().unwrap().tracks.len(), 8);
+        assert_eq!(state.first_track, 0);
+        state.select_track(7);
+        assert_eq!(state.first_track, 8 - GRID.tracks_visible);
+        state.select_track(1);
+        assert_eq!(state.first_track, 1);
     }
 
     #[test]
@@ -4305,6 +4339,43 @@ mod tests {
         assert_eq!(looped.tracks[1].patch, "bass");
     }
 
+    /// Two tracks with a `TPO` on bass's row 1 and `HOP`s on lead's rows 2
+    /// and 3.
+    const TEMPO_AND_HOPS: &str = r#"return {
+  tracks = {
+    lead = { "C4", "D4", { note = "E4", cmd = "HOP01" }, { note = "F4", cmd = "HOP00" } },
+    bass = { "C2", { note = "D2", cmd = "TPO78" }, "E2", "F2" },
+  },
+  opts = { bpm = 100, instruments = { lead = require("instruments.lead"), bass = require("instruments.bass") } },
+}"#;
+
+    #[test]
+    fn a_selection_loop_takes_the_tempo_above_it_and_hops_within_its_rows() {
+        use crate::step_command::{CommandType, StepCommand};
+        let pattern = pattern_doc::load(TEMPO_AND_HOPS).unwrap();
+        let looped = loop_rows(&pattern, 1, 3);
+        assert_eq!(looped.bpm, 100.0, "row 1's own TPO plays in the loop");
+        let hop = |value| {
+            Some(StepCommand {
+                kind: CommandType::Hop,
+                value,
+            })
+        };
+        let lead = &looped.tracks[0].steps;
+        assert_eq!(
+            lead[1].cmd(),
+            hop(0),
+            "row 2's HOP to row 1: the loop's first row"
+        );
+        assert_eq!(
+            lead[2].cmd(),
+            None,
+            "row 3's HOP to row 0, outside the loop, does nothing"
+        );
+        assert_eq!(loop_rows(&pattern, 2, 3).bpm, 120.0, "the TPO above");
+        assert_eq!(loop_rows(&pattern, 0, 3).bpm, 100.0, "no TPO above row 0");
+    }
+
     /// A project with `patterns/song.lua` (one `lead` track) and its patch.
     fn song_project(tag: &str) -> TempDir {
         let dir = TempDir::new(tag);
@@ -4334,6 +4405,26 @@ mod tests {
             .find(|t| t.name == "lead")?
             .patch
             .volume
+    }
+
+    #[test]
+    fn playing_from_a_row_takes_the_tempo_of_the_last_tpo_above_it() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let dir = song_project("tempo-from-row");
+        std::fs::write(dir.0.join("patterns/song.lua"), TEMPO_AND_HOPS).unwrap();
+        std::fs::write(dir.0.join("instruments/bass.lua"), "return {}").unwrap();
+        let mut state = State::new(Some(&dir.0), true);
+        let bpm = |state: &State| crate::pattern_registry::compiled(state.playing?).map(|p| p.bpm);
+        assert_eq!(state.play(1), None);
+        assert_eq!(
+            bpm(&state),
+            Some(100.0),
+            "row 1 sets its own tempo as it plays"
+        );
+        assert_eq!(state.play(2), None);
+        assert_eq!(bpm(&state), Some(120.0));
+        state.stop();
+        crate::pattern_registry::stop_all();
     }
 
     #[test]

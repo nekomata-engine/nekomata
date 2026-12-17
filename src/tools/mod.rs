@@ -21,6 +21,7 @@ pub(crate) mod migrate;
 mod model_init;
 mod patch_rename;
 mod pattern_doc;
+pub(crate) use pattern_doc::MAX_TRACKS;
 mod patterns;
 mod piano;
 mod pitch;

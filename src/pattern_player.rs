@@ -8,10 +8,12 @@
 //! reports what to sound as [`Action`]s. The main thread builds it (that's
 //! where its per-track memory is allocated) and hands it to the mixer.
 //!
-//! Every step command acts from one place, [`tick_track`]: one arm per
-//! command type, called on each of a step's six ticks. What a command must
-//! remember past its step goes in [`TrackPlayback`], a field (or a small
-//! struct of them) per command.
+//! Step commands act in [`tick_track`]: one arm per command type, called
+//! on each of a step's six ticks. Two act before it: [`PatternPlayer`]'s
+//! step start reads every track's `TPO` first, so all tracks play at the
+//! new tempo, and a `PSL` note plays through [`glide_into_note`]. What a
+//! command must remember past its step goes in [`TrackPlayback`], a field
+//! (or a small struct of them) per command.
 
 use crate::audio_engine::{PitchMotion, SoundControl};
 use crate::effect::Xorshift32;
@@ -69,7 +71,7 @@ struct TrackPlayback {
     /// The pitch the track last played in this playback; rests keep it. A
     /// `PSL` note glides from here (ADR 0025).
     prev_pitch: Option<f32>,
-    /// The step the track is in, which its ticks act on.
+    /// The step the track is in, which its ticks act on, and its row.
     now: TrackStep,
     /// The voice a sound command last moved: a note that continues it
     /// puts its sound back to the instrument's.
@@ -98,7 +100,7 @@ struct Arp {
     /// The three offsets in semitones, the first 0.
     offsets: [u8; 3],
     /// The offset the voice sounds now.
-    at: u8,
+    sounding: u8,
 }
 
 /// Where `HOP`s have sent a track: from a `HOP`'s target on it plays its
@@ -109,23 +111,25 @@ struct Hop {
     to: Option<usize>,
     /// The track's own step since a `HOP`; `None` while it follows the
     /// shared step.
-    at: Option<usize>,
+    own_step: Option<usize>,
 }
 
 impl Hop {
     /// The step `track` plays when the pattern starts shared step `step`
     /// (wrapped in loop mode), moving on from the one before.
     fn step_at(&mut self, pattern: &Pattern, track: usize, step: usize) -> TrackStep {
-        self.at = match self.to.take() {
+        self.own_step = match self.to.take() {
             Some(to) => Some(to),
             // A looping pattern starting over brings every track back to
             // its shared step, so each pass plays the same.
             None if pattern.looping && step == 0 => None,
-            None => self.at.map(|at| at + 1),
+            None => self.own_step.map(|at| at + 1),
         };
-        let Some(at) = self.at else {
+        let Some(at) = self.own_step else {
+            let row = pattern.track_row(track, step);
             return TrackStep {
-                step: pattern.track_step(track, step),
+                row,
+                step: row.map(|row| pattern.tracks[track].steps[row]),
             };
         };
         // An edit may have shortened the track since.
@@ -135,9 +139,11 @@ impl Hop {
         } else {
             at.min(steps.len())
         };
-        self.at = Some(at);
+        self.own_step = Some(at);
+        let step = steps.get(at).copied();
         TrackStep {
-            step: steps.get(at).copied(),
+            row: step.is_some().then_some(at),
+            step,
         }
     }
 }
@@ -175,11 +181,19 @@ fn fresh_seed(id: u64) -> u32 {
     clock ^ count.wrapping_mul(0x9E37_79B9) ^ (id as u32) ^ ((id >> 32) as u32)
 }
 
-/// The step a track is in (`None` once a one-shot track has run out). A
-/// copy, so an edit swapped in
-/// mid-step changes the next step, not this one.
+/// The step a track is in, and its row: both `None` once a one-shot track
+/// has run out. The step is a copy, so an edit swapped in mid-step changes
+/// the next step, not this one.
 #[derive(Debug, Default, Clone, Copy)]
 struct TrackStep {
+    #[cfg_attr(
+        not(any(desktop, test)),
+        expect(
+            dead_code,
+            reason = "only the desktop pattern editor shows each track's row"
+        )
+    )]
+    row: Option<usize>,
     step: Option<Step>,
 }
 
@@ -192,8 +206,9 @@ pub struct PatternPlayer {
     /// One per track of the pattern it was built for.
     tracks: Vec<TrackPlayback>,
     paused: bool,
-    /// The step last started: wrapped in loop mode, the track length once
-    /// a one-shot has run out. A step starts on its first tick, even when
+    /// The shared step last started: wrapped in loop mode and in a one-shot
+    /// a `HOP` keeps playing, the track length once a one-shot has run out.
+    /// Each track's own row is in its [`TrackStep`]. A step starts on its first tick, even when
     /// a `DEL` holds back what it plays.
     current_step: usize,
     finished: bool,
@@ -201,14 +216,14 @@ pub struct PatternPlayer {
 
 /// Where a track's steps sound: the owner its voices carry, the tempo
 /// their synced LFOs take, fresh voice ids, and the actions out.
-struct Out<'a, N, E> {
+struct Emitter<'a, N, E> {
     owner: u64,
     tempo_bpm: f32,
     next_voice: &'a mut N,
     emit: &'a mut E,
 }
 
-impl<N: FnMut() -> u32, E: FnMut(Action)> Out<'_, N, E> {
+impl<N: FnMut() -> u32, E: FnMut(Action)> Emitter<'_, N, E> {
     /// A step's length in ms at the current tempo, which a `TPO` may have
     /// changed from the pattern's.
     fn step_ms(&self, pattern: &Pattern) -> f32 {
@@ -243,19 +258,14 @@ impl PatternPlayer {
         player
     }
 
-    /// Seeds every track's `CHA` dice from `seed`.
+    /// Seeds every track's `CHA` dice from `seed`. Tests seed them to draw
+    /// the same steps every time; games and the editor get a fresh draw
+    /// every playback.
     fn seed_tracks(&mut self, seed: u32) {
         let mut seeds = Xorshift32::new(seed);
         for track in &mut self.tracks {
             track.chance = Chance(Xorshift32::new(seeds.next_u32()));
         }
-    }
-
-    /// Makes `CHA` draw the same steps for the same `seed`: tests only;
-    /// games and the editor get a fresh draw every playback.
-    #[cfg(test)]
-    fn seed_chance(&mut self, seed: u32) {
-        self.seed_tracks(seed);
     }
 
     pub fn id(&self) -> u64 {
@@ -264,6 +274,19 @@ impl PatternPlayer {
 
     pub fn current_step(&self) -> usize {
         self.current_step
+    }
+
+    /// The row `track` plays, its own after a `HOP`: `None` once a one-shot
+    /// track has run out, and for a track the pattern doesn't have.
+    #[cfg_attr(
+        not(any(desktop, test)),
+        expect(
+            dead_code,
+            reason = "only the desktop pattern editor shows each track's row"
+        )
+    )]
+    pub fn track_row(&self, track: usize) -> Option<usize> {
+        self.tracks.get(track)?.now.row
     }
 
     /// A one-shot pattern that has played its last step.
@@ -292,20 +315,21 @@ impl PatternPlayer {
 
     /// Advances one output sample. If a step or one of its ticks starts on
     /// it, plays that tick on every track, sending what to sound to `emit`.
-    /// `next_voice` hands out fresh voice ids. Doesn't allocate.
+    /// `next_voice` hands out fresh voice ids. True when a step started, so
+    /// the current step and the tracks' rows moved. Doesn't allocate.
     pub fn tick(
         &mut self,
         pattern: &Pattern,
         next_voice: &mut impl FnMut() -> u32,
         emit: &mut impl FnMut(Action),
-    ) {
+    ) -> bool {
         if self.paused || self.finished {
-            return;
+            return false;
         }
         let Some(at) = self.clock.tick() else {
-            return;
+            return false;
         };
-        let mut out = Out {
+        let mut out = Emitter {
             owner: self.id,
             tempo_bpm: self.clock.bpm(),
             next_voice,
@@ -313,13 +337,14 @@ impl PatternPlayer {
         };
         if at.tick == 0 {
             self.start_step(pattern, at.step as usize, &mut out);
-            return;
+            return true;
         }
         for (track, state) in self.tracks.iter_mut().enumerate() {
             if track < pattern.tracks.len() {
                 tick_track(pattern, track, state, at.tick, &mut out);
             }
         }
+        false
     }
 
     /// Starts shared step `step` (unwrapped) on every track: its tick 0.
@@ -327,7 +352,7 @@ impl PatternPlayer {
         &mut self,
         pattern: &Pattern,
         step: usize,
-        out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+        out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
     ) {
         let len = pattern.max_track_len();
         if len == 0 {
@@ -352,7 +377,7 @@ impl PatternPlayer {
         if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
             .iter()
             .rev()
-            .find_map(|state| step_tempo(state.now))
+            .find_map(|state| step_tempo(state.now.step))
         {
             self.clock.set_bpm(bpm);
             out.tempo_bpm = bpm;
@@ -363,46 +388,46 @@ impl PatternPlayer {
             }
         }
         // A one-shot plays on past its length while a `HOP` keeps a track
-        // going.
-        self.current_step = if playing { step } else { step.min(len) };
+        // going; its step counts round the pattern meanwhile.
+        self.current_step = if playing { step % len } else { step.min(len) };
         self.finished = !pattern.looping && !playing;
     }
 }
 
 /// The tempo a step's `TPO` sets, in bpm: none for `TPO00`.
-fn step_tempo(now: TrackStep) -> Option<f32> {
-    let cmd = now.step?.cmd()?;
+fn step_tempo(step: Option<Step>) -> Option<f32> {
+    let cmd = step?.cmd()?;
     (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
-/// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: the one place
-/// a step command acts (ADR 0023). A step without one plays on its start.
-/// Ticks stop at the next step, so a command value reaching it does
-/// nothing: a `DEL06` step never plays, a `KIL06` never kills.
+/// The last of a step's ticks.
+const LAST_TICK: u8 = TICKS_PER_STEP as u8 - 1;
+
+/// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: where a step
+/// command acts (ADR 0023), apart from a `TPO`, which `start_step` reads
+/// first. A step without one plays on its start. Ticks stop at the next
+/// step, so a tick value reaching it does nothing (a `KIL06` never kills),
+/// except a `DEL`'s, which plays on the last tick.
 fn tick_track(
     pattern: &Pattern,
     track: usize,
     state: &mut TrackPlayback,
     tick: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    let now = state.now;
+    let now = state.now.step;
     // A `CHA` step the dice skip isn't there: the track holds, as through
     // a tie, so an arpeggio, sound or bend on its voice goes on.
     if tick == 0 {
         state.skipping = now
-            .step
             .and_then(|step| step.cmd())
             .is_some_and(|cmd| cmd.kind == CommandType::Cha && !state.chance.plays(cmd.value));
     }
     if state.skipping {
-        let held = TrackStep {
-            step: Some(Step::TIE),
-        };
-        return arpeggiate(held, state, tick, out);
+        return arpeggiate(Some(Step::TIE), state, tick, out);
     }
     arpeggiate(now, state, tick, out);
-    let Some(cmd) = now.step.and_then(|step| step.cmd()) else {
+    let Some(cmd) = now.and_then(|step| step.cmd()) else {
         if tick == 0 {
             play_step(pattern, track, now, state, out);
         }
@@ -410,9 +435,10 @@ fn tick_track(
     };
     match cmd.kind {
         // The whole step waits: on a note or tie the release before it
-        // too, on a rest its release.
+        // too, on a rest its release. A step or more waits to the last
+        // tick, so the step always plays.
         CommandType::Del => {
-            if tick == cmd.value {
+            if tick == cmd.value.min(LAST_TICK) {
                 play_step(pattern, track, now, state, out);
             }
         }
@@ -452,7 +478,7 @@ fn tick_track(
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
                 if let Some(voice) = state.voice.or(state.released)
-                    && let Some(control) = sound_control(cmd.kind)
+                    && let Some(control) = cmd.kind.sound_control()
                 {
                     (out.emit)(Action::SetSound {
                         voice,
@@ -501,7 +527,7 @@ fn tick_track(
                 y => tick.is_multiple_of(y).then_some(tick / y),
             };
             if let Some(nth) = nth {
-                let mut step = now.step;
+                let mut step = now;
                 if let Some(Step::Pitch(freq, mut params)) = step
                     && nth > 0
                 {
@@ -515,18 +541,18 @@ fn tick_track(
                     params.volume = Some(volume.clamp(0.0, 1.0));
                     step = Some(Step::Pitch(freq, params));
                 }
-                play_step(pattern, track, TrackStep { step }, state, out);
+                play_step(pattern, track, step, state, out);
             }
         }
         // xx is signed: 80-FF transpose down.
         CommandType::Pit => {
             if tick == 0 {
-                let mut now = now;
-                if let Some(Step::Pitch(freq, params)) = now.step {
+                let mut step = now;
+                if let Some(Step::Pitch(freq, params)) = step {
                     let by = f32::from(cmd.value as i8);
-                    now.step = Some(Step::Pitch(freq * 2f32.powf(by / 12.0), params));
+                    step = Some(Step::Pitch(freq * 2f32.powf(by / 12.0), params));
                 }
-                play_step(pattern, track, now, state, out);
+                play_step(pattern, track, step, state, out);
             }
         }
         // The dice have already rolled at the top: this step plays.
@@ -551,8 +577,8 @@ fn tick_track(
 /// Sets the arpeggio an `ARPxy` step starts on the voice it holds, once
 /// the step has played: a note's own pitch, or a tie's held one. `ARP00`
 /// stops one.
-fn start_arp(now: TrackStep, value: u8, state: &mut TrackPlayback) {
-    let base = match now.step {
+fn start_arp(step: Option<Step>, value: u8, state: &mut TrackPlayback) {
+    let base = match step {
         Some(Step::Pitch(freq, _)) => Some(freq),
         _ => state.prev_pitch,
     };
@@ -561,7 +587,7 @@ fn start_arp(now: TrackStep, value: u8, state: &mut TrackPlayback) {
             voice,
             base,
             offsets: [0, value >> 4, value & 0xF],
-            at: 0,
+            sounding: 0,
         }),
         _ => None,
     };
@@ -572,12 +598,12 @@ fn start_arp(now: TrackStep, value: u8, state: &mut TrackPlayback) {
 /// goes (ADR 0023). A step has six ticks, so every tie starts it over
 /// from the base pitch.
 fn arpeggiate(
-    now: TrackStep,
+    step: Option<Step>,
     state: &mut TrackPlayback,
     tick: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    if tick == 0 && !matches!(now.step, Some(Step::Tie { .. })) {
+    if tick == 0 && !matches!(step, Some(Step::Tie { .. })) {
         state.arp = None;
     }
     let Some(arp) = &mut state.arp else {
@@ -587,28 +613,15 @@ fn arpeggiate(
         state.arp = None;
         return;
     }
-    let at = arp.offsets[usize::from(tick % 3)];
-    if at != arp.at {
-        arp.at = at;
+    let offset = arp.offsets[usize::from(tick % 3)];
+    if offset != arp.sounding {
+        arp.sounding = offset;
         (out.emit)(Action::Glide {
             voice: arp.voice,
-            freq_hz: arp.base * 2f32.powf(f32::from(at) / 12.0),
+            freq_hz: arp.base * 2f32.powf(f32::from(offset) / 12.0),
             glide_ms: 0.0,
         });
     }
-}
-
-/// The control a sound command sets; `None` for any other type.
-fn sound_control(kind: CommandType) -> Option<SoundControl> {
-    Some(match kind {
-        CommandType::Har => SoundControl::Harmonics,
-        CommandType::Tbr => SoundControl::Timbre,
-        CommandType::Mor => SoundControl::Morph,
-        CommandType::Cut => SoundControl::Cutoff,
-        CommandType::Res => SoundControl::Resonance,
-        CommandType::Aux => SoundControl::Aux,
-        _ => return None,
-    })
 }
 
 /// What a `PBN` or `PVB` asks of the voice at a step of `step_ms`; `None`
@@ -638,7 +651,7 @@ fn pitch_motion(step_ms: f32, cmd: StepCommand) -> Option<PitchMotion> {
 fn reset_pitch(
     voice: u32,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     if state.pitch_moved.take() == Some(voice) {
         (out.emit)(Action::PitchMotion {
@@ -655,7 +668,7 @@ fn reset_pitch(
 fn reset_sound(
     voice: u32,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     if state.sound_moved.take() != Some(voice) {
         return;
@@ -677,22 +690,21 @@ fn reset_sound(
 fn glide_into_note(
     pattern: &Pattern,
     track: usize,
-    now: TrackStep,
+    step: Option<Step>,
     state: &mut TrackPlayback,
     ticks: u8,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    let (Some(Step::Pitch(freq, params)), Some(prev), true) =
-        (now.step, state.prev_pitch, ticks > 0)
+    let (Some(Step::Pitch(freq, params)), Some(prev), true) = (step, state.prev_pitch, ticks > 0)
     else {
-        return play_step(pattern, track, now, state, out);
+        return play_step(pattern, track, step, state, out);
     };
     let mut note = pattern.note_on(track, freq, params, out.owner);
     note.tempo_bpm = out.tempo_bpm;
     note.glide = Some(PitchGlide {
         from_semitones: 12.0 * (prev / freq).log2(),
         // Ticks at the current tempo, which a `TPO` may have changed.
-        ms: f32::from(ticks) * out.step_ms(pattern) / crate::pattern::TICKS_PER_STEP as f32,
+        ms: f32::from(ticks) * out.step_ms(pattern) / TICKS_PER_STEP as f32,
     });
     let voice = (out.next_voice)();
     match state.voice.replace(voice) {
@@ -726,11 +738,11 @@ fn glide_into_note(
 fn play_step(
     pattern: &Pattern,
     track: usize,
-    now: TrackStep,
+    step: Option<Step>,
     state: &mut TrackPlayback,
-    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    match now.step {
+    match step {
         Some(Step::Pitch(freq, params)) => {
             out.release(state);
             let mut note = pattern.note_on(track, freq, params, out.owner);
@@ -1374,10 +1386,13 @@ mod tests {
         }
 
         #[test]
-        fn a_delay_that_reaches_the_next_step_never_plays() {
-            let actions = timed(vec![note("C4"), note_with("E4", "DEL06"), Step::REST]);
-            assert!(note_on_at(&actions, "E4").is_empty(), "{actions:?}");
-            assert_eq!(actions[1..], [(2 * STEP, Action::NoteOff { voice: 1 })]);
+        fn a_delay_of_a_step_or_more_plays_on_the_last_tick() {
+            let del05 = timed(vec![note("C4"), note_with("E4", "DEL05"), Step::REST]);
+            assert_eq!(note_on_at(&del05, "E4"), vec![STEP + 5 * TICK]);
+            for text in ["DEL06", "DELFF"] {
+                let actions = timed(vec![note("C4"), note_with("E4", text), Step::REST]);
+                assert_eq!(actions, del05, "{text}");
+            }
         }
 
         #[test]
@@ -2453,7 +2468,7 @@ mod tests {
         /// seeded with `seed`.
         fn chance_plays(text: &str, steps: usize, seed: u32) -> Vec<bool> {
             let mut playing = tracks(vec![vec![with(note("C4"), text)]], true);
-            playing.player.seed_chance(seed);
+            playing.player.seed_tracks(seed);
             heard(&mut playing, steps)
                 .iter()
                 .map(|f| !f.is_empty())
@@ -2617,7 +2632,7 @@ mod tests {
         }
 
         #[test]
-        fn a_one_shot_kept_going_by_a_hop_plays_on_and_reports_its_step() {
+        fn a_one_shot_kept_going_by_a_hop_plays_on() {
             let mut playing = tracks(
                 vec![
                     vec![note("C4"), with(note("D4"), "HOP00")],
@@ -2629,7 +2644,6 @@ mod tests {
             assert_eq!(heard[3], vec![hz("D4")], "the other track has ended");
             assert_eq!(heard[5], vec![hz("D4")]);
             assert!(!playing.player.is_finished());
-            assert_eq!(playing.player.current_step(), 5);
         }
 
         #[test]
@@ -2644,21 +2658,62 @@ mod tests {
             assert!(playing.player.is_finished());
         }
 
-        #[test]
-        fn the_step_reports_the_shared_step_after_a_hop() {
-            let mut playing = tracks(
-                vec![vec![note("C4"), with(note("D4"), "HOP00"), note("E4")]],
-                true,
-            );
-            let steps: Vec<usize> = (0..5)
+        /// For each of the next `steps` steps: the shared step, then the
+        /// row each track plays.
+        fn steps_and_rows(playing: &mut Playing, steps: usize) -> Vec<(usize, Vec<Option<usize>>)> {
+            (0..steps)
                 .map(|_| {
                     let _ = playing.run(1);
-                    let step = playing.player.current_step();
+                    let tracks = playing.player.tracks.len();
+                    let rows = (0..tracks).map(|t| playing.player.track_row(t)).collect();
                     let _ = playing.run(STEP - 1);
-                    step
+                    (playing.player.current_step(), rows)
                 })
-                .collect();
-            assert_eq!(steps, vec![0, 1, 2, 0, 1]);
+                .collect()
+        }
+
+        #[test]
+        fn the_step_stays_shared_while_each_track_reports_its_own_row_after_a_hop() {
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("D4"), "HOP00"), note("E4")],
+                    vec![note("A2"), note("B2"), note("C3")],
+                ],
+                true,
+            );
+            assert_eq!(
+                steps_and_rows(&mut playing, 5),
+                vec![
+                    (0, vec![Some(0), Some(0)]),
+                    (1, vec![Some(1), Some(1)]),
+                    (2, vec![Some(0), Some(2)]),
+                    (0, vec![Some(0), Some(0)]),
+                    (1, vec![Some(1), Some(1)]),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_one_shot_a_hop_keeps_playing_wraps_its_step_within_the_pattern() {
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("D4"), "HOP00")],
+                    vec![note("A2"), note("B2"), note("C3")],
+                ],
+                false,
+            );
+            assert_eq!(
+                steps_and_rows(&mut playing, 6),
+                vec![
+                    (0, vec![Some(0), Some(0)]),
+                    (1, vec![Some(1), Some(1)]),
+                    (2, vec![Some(0), Some(2)]),
+                    (0, vec![Some(1), None]),
+                    (1, vec![Some(0), None]),
+                    (2, vec![Some(1), None]),
+                ]
+            );
+            assert!(!playing.player.is_finished());
         }
 
         #[test]

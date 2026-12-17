@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
-use crate::step_command::{StepCommand, StepKind};
+use crate::step_command::{CommandType, StepCommand, StepKind, ValueForm};
 
 /// The first lines of every file the editor writes.
 const HEADER: &str = "\
@@ -158,6 +158,31 @@ pub(crate) struct Pattern {
     pub looping: bool,
     /// How the file writes its tracks.
     pub form: Form,
+}
+
+impl Pattern {
+    /// The tempo the pattern has reached at row `row`, before the row's own
+    /// `TPO`: the last one above it, else the pattern's `bpm`. Where tracks
+    /// set one on the same row, the one the player picks wins: the last
+    /// track by name, as `pattern.compile` orders them.
+    pub(crate) fn tempo_before(&self, row: usize) -> f32 {
+        (0..row)
+            .rev()
+            .find_map(|row| {
+                self.tracks
+                    .iter()
+                    .filter_map(|track| {
+                        let len = track.steps.len().max(1);
+                        let row = if self.looping { row % len } else { row };
+                        let cmd = track.steps.get(row)?.cmd()?;
+                        (cmd.kind == CommandType::Tpo && cmd.value > 0)
+                            .then_some((&track.name, cmd.value))
+                    })
+                    .max_by(|a, b| a.0.cmp(b.0))
+                    .map(|(_, bpm)| f32::from(bpm))
+            })
+            .unwrap_or(self.bpm)
+    }
 }
 
 /// How a pattern file writes its tracks. `pattern.compile` refuses a
@@ -460,7 +485,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
                 let Data::Str(text) = value else {
                     return Err(reason(format!(
                         "track `{track}`: step {step_no}: {}",
-                        crate::step_command::not_a_string(kind(&value))
+                        crate::step_command::non_string_error(kind(&value))
                     )));
                 };
                 cmd_text = Some(text);
@@ -1375,7 +1400,8 @@ pub(crate) fn interpolate(pattern: &Pattern, selection: Selection) -> Vec<Comman
 /// (`Ctrl+I` on a command part), as one gesture: in each track whose
 /// steps at the selection's first and last rows carry commands of one
 /// type, the steps between get that type with values on a straight line
-/// between the two ends', rounded. Steps whose kind doesn't allow the type
+/// between the two ends', rounded ([`lerp_value`]: signed values and each
+/// digit of an `xy` value on their own lines). Steps whose kind doesn't allow the type
 /// are skipped. Tracks with no command, different types or no step at
 /// either end are left alone; empty when every track is.
 pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> Vec<Command> {
@@ -1397,10 +1423,9 @@ pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> V
         }
         for (row, &step) in track.steps.iter().enumerate().take(last).skip(first + 1) {
             let at = (row - first) as f32 / (last - first) as f32;
-            let value = (a.value as f32 + (b.value as f32 - a.value as f32) * at).round() as u8;
             let cmd = Some(StepCommand {
                 kind: a.kind,
-                value,
+                value: lerp_value(a.kind.value_form(), a.value, b.value, at),
             });
             if cmd != step.cmd() && step.with_cmd(cmd).is_some() {
                 sets.push(Command::SetCmd { track: t, row, cmd });
@@ -1414,6 +1439,21 @@ pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> V
         .chain(sets)
         .chain(std::iter::once(Command::End))
         .collect()
+}
+
+/// The command value `at` (0 to 1) of the way from `a` to `b`, rounded,
+/// as `form` reads them: a signed value passes through 00, and each digit
+/// of an `xy` value moves on its own.
+fn lerp_value(form: ValueForm, a: u8, b: u8, at: f32) -> u8 {
+    let lerp = |a: f32, b: f32| (a + (b - a) * at).round();
+    match form {
+        ValueForm::Byte => lerp(f32::from(a), f32::from(b)) as u8,
+        ValueForm::Signed => lerp(f32::from(a as i8), f32::from(b as i8)) as i8 as u8,
+        ValueForm::Digits => {
+            let digit = |v: u8, shift: u8| f32::from((v >> shift) & 0xF);
+            ((lerp(digit(a, 4), digit(b, 4)) as u8) << 4) | lerp(digit(a, 0), digit(b, 0)) as u8
+        }
+    }
 }
 
 /// The (track, row) of every step inside `selection` a step volume change
@@ -3155,6 +3195,39 @@ return {{
         let want = ["CUT00", "CUT10", "CUT20", "CUT30", "CUT40"].map(|c| Some(c.to_string()));
         assert_eq!(cmds[..5], want);
         assert_eq!(cmds[5], None);
+    }
+
+    #[test]
+    fn interpolating_a_signed_command_passes_through_zero() {
+        // PBN goes on notes and ties: rows 0, 2, 3, 4.
+        let (cmds, _) = swept(
+            &[(0, "PBN04"), (4, "PBNFC")],
+            Selection::between((0, 0), (0, 4)),
+        );
+        let want = [
+            Some("PBN04"),
+            None,
+            Some("PBN00"),
+            Some("PBNFE"),
+            Some("PBNFC"),
+        ];
+        assert_eq!(cmds[..5], want.map(|c| c.map(String::from)));
+    }
+
+    #[test]
+    fn interpolating_a_two_digit_command_sweeps_each_digit() {
+        let (cmds, _) = swept(
+            &[(0, "ARP0F"), (4, "ARPF0")],
+            Selection::between((0, 0), (0, 4)),
+        );
+        let want = [
+            Some("ARP0F"),
+            None,
+            Some("ARP88"),
+            Some("ARPB4"),
+            Some("ARPF0"),
+        ];
+        assert_eq!(cmds[..5], want.map(|c| c.map(String::from)));
     }
 
     #[test]

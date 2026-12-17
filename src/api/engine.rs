@@ -712,7 +712,7 @@ pub(crate) fn parse_token_table(
                             "pattern.compile: track '{}': step {}: {}",
                             track_name,
                             step_no,
-                            crate::step_command::not_a_string(match other {
+                            crate::step_command::non_string_error(match other {
                                 LuaValue::Integer(_) | LuaValue::Number(_) => "number",
                                 _ => other.type_name(),
                             })

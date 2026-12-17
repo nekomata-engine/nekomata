@@ -386,7 +386,9 @@ details, no specs.
   automatically; old patterns are torn down so notes don't orphan.
   Its voices can feed the **sends** (reverb, delay). Extensible to MML
   notation without breaking existing game code. May gain file-based steps later.
-  _Avoid_: tune, song (nekomata has no arrangement of patterns).
+  Being replaced by the **phrase** and the **song** (#303): a
+  pattern's tracks become phrases, played together by a one-row song.
+  _Avoid_: tune, song (a **song** is an arrangement of **chains**).
 - **Pattern handle** — an opaque integer identifier returned by
   `pattern.compile`, used to play/stop/query a compiled pattern. Stable
   across the pattern's lifetime; invalid after live reload.
@@ -399,7 +401,23 @@ details, no specs.
   pattern, each assigned an **instrument**. All tracks in a pattern share one
   clock; differing-length tracks wrap independently (loop mode) or fall
   silent past their end (one-shot). Distinct from the "music track"
-  (streamed file) concept.
+  (streamed file) concept. Once **songs** are built (#303), a track is
+  one of a song's 8 columns instead, played through its own **chains**.
+- **Song** — a piece of synth music: rows by **tracks**, where each cell
+  names a **chain** or is empty. Each track moves down its own column at
+  its own pace, so tracks need not be on the same row; a track loops back
+  to its first row at an empty one, or falls silent there in a one-shot
+  song. Holds the tempo every track plays at. (ADR 0028; not built yet.)
+  _Avoid_: arrangement, tune, sequence.
+- **Chain** — an ordered list of **phrases**, each entry with an optional
+  transpose: the unit a **song** cell plays, so a run of phrases can be
+  reused and transposed as one. (ADR 0028; not built yet.)
+  _Avoid_: phrase list, pattern list.
+- **Phrase** — one track's worth of **steps** of any length, with its own
+  step rate (steps per beat of the **song**'s tempo) and a starting
+  **instrument** that any step can change. The unit of note writing.
+  (ADR 0028; not built yet.)
+  _Avoid_: pattern (the multi-track unit it replaces), clip, sequence.
 - **Step** — one slot in a track's sequence: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
   holds the previous note). Steps fire at BPM-derived intervals. There

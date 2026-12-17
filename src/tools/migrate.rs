@@ -41,6 +41,7 @@ use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
 use crate::audio_engine::InstrumentOpts;
 use crate::modulator::{EnvSpec, ModShape, ModSlots};
+use crate::pattern::TICKS_PER_STEP;
 use crate::plaits::Model;
 use crate::step_command::StepKind;
 use std::path::{Path, PathBuf};
@@ -396,11 +397,10 @@ fn number(value: &Data) -> Option<f32> {
 
 /// A pattern file's text with its step slides as `PSL` commands, in the
 /// editor's form, and the glides it had to drop; `None` when no step has
-/// a `slide`. A sliding note glides over its instrument's step-slide time
-/// (`slide_ms`, by instrument name) in ticks at the file's tempo, rounded
-/// and held to 01–FF; a sliding tie becomes `PSL06` on the track's next
-/// note (wrapping in loop mode, none past a rest), unless that note slides
-/// itself. A note that already has a command keeps it, and loses the
+/// a `slide`. Each track's glides are [`plan_glides`]'s; a sliding note
+/// glides over its instrument's step-slide time (`slide_ms`, by
+/// instrument name) in ticks at the file's tempo, rounded and held to
+/// 01–FF. A note that already has a command keeps it, and loses the
 /// glide.
 fn pattern_without_slides(
     text: &str,
@@ -413,30 +413,8 @@ fn pattern_without_slides(
     let Data::Table(entries) = &mut data else {
         return Ok(None);
     };
-    let mut bpm = super::pattern_doc::DEFAULT_BPM;
-    let mut steps_per_beat = super::pattern_doc::DEFAULT_STEPS_PER_BEAT;
-    let mut looping = true;
-    let mut links = Vec::new();
-    if let Some((_, Data::Table(opts))) = entries.iter().find(|(k, _)| is_key(k, "opts")) {
-        for (key, value) in opts {
-            match (key, value) {
-                (Data::Str(k), v) if k == "bpm" => bpm = number(v).unwrap_or(bpm),
-                (Data::Str(k), v) if k == "steps_per_beat" => {
-                    steps_per_beat = number(v).unwrap_or(steps_per_beat);
-                }
-                (Data::Str(k), Data::Bool(b)) if k == "loop" => looping = *b,
-                (Data::Str(k), Data::Table(list)) if k == "instruments" => {
-                    for (track, link) in list {
-                        if let (Data::Str(track), Data::InstrumentLink(name)) = (track, link) {
-                            links.push((track.clone(), name.clone()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let tick_ms = 60_000.0 / (bpm * steps_per_beat) / crate::pattern::TICKS_PER_STEP as f32;
+    let opts = PatternOpts::read(entries);
+    let tick_ms = opts.tick_ms();
     let Some((_, Data::Table(tracks))) = entries.iter_mut().find(|(k, _)| is_key(k, "tracks"))
     else {
         return Ok(None);
@@ -447,25 +425,93 @@ fn pattern_without_slides(
         let (Data::Str(name), Data::Table(steps)) = (name, steps) else {
             continue;
         };
-        let instrument = links
+        let (kinds, slides) = take_slides(steps);
+        found |= slides.iter().any(Option::is_some);
+        let slides: Vec<bool> = slides
             .iter()
-            .find(|(t, _)| t == name)
-            .map(|(_, i)| i.as_str());
-        let mut psl = |kind| -> Result<u8, String> {
-            if kind == StepKind::Tie {
-                return Ok(crate::pattern::TICKS_PER_STEP as u8);
-            }
+            .map(|s| *s == Some(Data::Bool(true)))
+            .collect();
+        let instrument = opts.instrument(name);
+        let note_ticks = || -> Result<u8, String> {
             let instrument = instrument
                 .ok_or_else(|| format!("track `{name}` slides but links no instrument"))?;
             let ms =
                 slide_ms(instrument).map_err(|why| format!("track `{name}` slides, but {why}"))?;
             Ok((ms / tick_ms).round().clamp(1.0, 255.0) as u8)
         };
-        // Each step's kind, and the slides taken off it.
-        let mut kinds = Vec::with_capacity(steps.len());
-        let mut slides = Vec::with_capacity(steps.len());
-        for (_, step) in steps.iter_mut() {
-            kinds.push(step_kind(step));
+        let glides = plan_glides(&kinds, &slides, opts.looping, note_ticks)?;
+        write_glides(name, steps, &glides, &mut dropped);
+    }
+    if !found {
+        return Ok(None);
+    }
+    let pattern = super::pattern_doc::load_data(data)?;
+    Ok(Some((super::pattern_doc::save(&pattern), dropped)))
+}
+
+/// What [`pattern_without_slides`] needs of a pattern file's `opts`.
+struct PatternOpts {
+    bpm: f32,
+    steps_per_beat: f32,
+    looping: bool,
+    /// Each track's linked instrument: (track, instrument).
+    links: Vec<(String, String)>,
+}
+
+impl PatternOpts {
+    /// The `opts` of a pattern file's top-level `entries`, with the
+    /// editor's defaults for what it leaves out.
+    fn read(entries: &[(Data, Data)]) -> Self {
+        let mut opts = Self {
+            bpm: super::pattern_doc::DEFAULT_BPM,
+            steps_per_beat: super::pattern_doc::DEFAULT_STEPS_PER_BEAT,
+            looping: true,
+            links: Vec::new(),
+        };
+        let Some((_, Data::Table(fields))) = entries.iter().find(|(k, _)| is_key(k, "opts")) else {
+            return opts;
+        };
+        for (key, value) in fields {
+            match (key, value) {
+                (Data::Str(k), v) if k == "bpm" => opts.bpm = number(v).unwrap_or(opts.bpm),
+                (Data::Str(k), v) if k == "steps_per_beat" => {
+                    opts.steps_per_beat = number(v).unwrap_or(opts.steps_per_beat);
+                }
+                (Data::Str(k), Data::Bool(b)) if k == "loop" => opts.looping = *b,
+                (Data::Str(k), Data::Table(list)) if k == "instruments" => {
+                    for (track, link) in list {
+                        if let (Data::Str(track), Data::InstrumentLink(name)) = (track, link) {
+                            opts.links.push((track.clone(), name.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        opts
+    }
+
+    /// A tick's length in ms at the file's tempo.
+    fn tick_ms(&self) -> f32 {
+        60_000.0 / (self.bpm * self.steps_per_beat) / TICKS_PER_STEP as f32
+    }
+
+    /// The instrument `track` links.
+    fn instrument(&self, track: &str) -> Option<&str> {
+        self.links
+            .iter()
+            .find(|(t, _)| t == track)
+            .map(|(_, i)| i.as_str())
+    }
+}
+
+/// Takes the `slide` off each of a track's steps: each step's kind, and
+/// the `slide` value taken off it.
+fn take_slides(steps: &mut [(Data, Data)]) -> (Vec<Option<StepKind>>, Vec<Option<Data>>) {
+    steps
+        .iter_mut()
+        .map(|(_, step)| {
+            let kind = step_kind(step);
             let slide = match step {
                 Data::Table(fields) => {
                     let at = fields.iter().position(|(k, _)| is_key(k, "slide"));
@@ -473,56 +519,67 @@ fn pattern_without_slides(
                 }
                 _ => None,
             };
-            found |= slide.is_some();
-            slides.push(slide == Some(Data::Bool(true)));
+            (kind, slide)
+        })
+        .unzip()
+}
+
+/// The glide in ticks each step of a track takes in place of its step
+/// slides (`slides`, by step): a sliding note its own, `note_ticks()`; the
+/// note after a sliding tie (wrapping in loop mode, none past a rest)
+/// `PSL06`, the one step the tie glided over (ADR 0016), even when that
+/// note slides itself.
+fn plan_glides(
+    kinds: &[Option<StepKind>],
+    slides: &[bool],
+    looping: bool,
+    mut note_ticks: impl FnMut() -> Result<u8, String>,
+) -> Result<Vec<Option<u8>>, String> {
+    let mut glides = vec![None; kinds.len()];
+    let sliding = |kind| (0..kinds.len()).filter(move |&i| slides[i] && kinds[i] == Some(kind));
+    for i in sliding(StepKind::Note) {
+        glides[i] = Some(note_ticks()?);
+    }
+    for i in sliding(StepKind::Tie) {
+        if let Some(j) = next_note(kinds, i, looping) {
+            glides[j] = Some(TICKS_PER_STEP as u8);
         }
-        // The glide each note takes: its own, or a sliding tie's before it.
-        let mut glides: Vec<Option<u8>> = vec![None; steps.len()];
-        for (i, kind) in kinds.iter().enumerate() {
-            if !slides[i] {
-                continue;
-            }
-            match kind {
-                Some(StepKind::Note) => glides[i] = Some(psl(StepKind::Note)?),
-                Some(StepKind::Tie) => {
-                    if let Some(j) = next_note(&kinds, i, looping)
-                        && !slides[j]
-                    {
-                        glides[j] = Some(psl(StepKind::Tie)?);
-                    }
-                }
-                _ => {}
-            }
+    }
+    Ok(glides)
+}
+
+/// Writes each glide in `glides` as a `PSL` command on its step of track
+/// `name`; a step that already has a command keeps it, and the glide goes
+/// in `dropped`.
+fn write_glides(
+    name: &str,
+    steps: &mut [(Data, Data)],
+    glides: &[Option<u8>],
+    dropped: &mut Vec<String>,
+) {
+    for (i, glide) in glides.iter().enumerate() {
+        let Some(ticks) = glide else {
+            continue;
+        };
+        let step = &mut steps[i].1;
+        if let Data::Str(note) = step {
+            *step = Data::Table(vec![(Data::Str("note".into()), Data::Str(note.clone()))]);
         }
-        for (i, glide) in glides.into_iter().enumerate() {
-            let Some(ticks) = glide else {
-                continue;
-            };
-            let step = &mut steps[i].1;
-            if let Data::Str(note) = step {
-                *step = Data::Table(vec![(Data::Str("note".into()), Data::Str(note.clone()))]);
-            }
-            let Data::Table(fields) = step else {
-                continue;
-            };
-            if fields.iter().any(|(k, _)| is_key(k, "cmd")) {
-                dropped.push(format!(
-                    "track `{name}`: step {} keeps its `cmd`, so its glide (PSL{ticks:02X}) was dropped",
-                    i + 1
-                ));
-                continue;
-            }
-            fields.push((
-                Data::Str("cmd".into()),
-                Data::Str(format!("PSL{ticks:02X}")),
+        let Data::Table(fields) = step else {
+            continue;
+        };
+        if fields.iter().any(|(k, _)| is_key(k, "cmd")) {
+            dropped.push(format!(
+                "track `{name}`: step {} keeps its `cmd`, so its glide (PSL{ticks:02X}) was dropped",
+                i + 1
             ));
+            continue;
         }
+        fields.push((
+            Data::Str("cmd".into()),
+            Data::Str(format!("PSL{ticks:02X}")),
+        ));
     }
-    if !found {
-        return Ok(None);
-    }
-    let pattern = super::pattern_doc::load_data(data)?;
-    Ok(Some((super::pattern_doc::save(&pattern), dropped)))
 }
 
 /// A token's kind, `None` when it isn't a note string or a note table.
@@ -1243,6 +1300,17 @@ return {
 ";
 
     #[test]
+    fn a_sliding_ties_one_step_glide_wins_over_the_next_notes_own_slide() {
+        use StepKind::{Note, Rest, Tie};
+        let kinds = [Some(Note), Some(Tie), Some(Note), Some(Rest), Some(Note)];
+        let slides = [true, true, true, false, false];
+        assert_eq!(
+            plan_glides(&kinds, &slides, true, || Ok(3)),
+            Ok(vec![Some(3), None, Some(6), None, None])
+        );
+    }
+
+    #[test]
     fn migrating_turns_step_slides_into_psl_and_drops_the_instruments_slide_time_once() {
         let pattern = slide_pattern(
             r#""C4", { note = "E4", slide = true }, { note = "&", slide = true }, "G4",
@@ -1271,13 +1339,13 @@ return {
             ]
         );
         // A sliding note glides over its instrument's time; a sliding tie
-        // becomes `PSL06` on the next note (wrapping round the loop), unless
-        // that note slides itself; `slide = false` just goes.
+        // becomes `PSL06` on the next note (wrapping round the loop), even
+        // when that note slides itself; `slide = false` just goes.
         assert_eq!(
             read(&dir, "patterns/song.lua").unwrap(),
             slide_pattern(
                 r#""C4", { note = "E4", cmd = "PSL03" }, "&", { note = "G4", cmd = "PSL06" },
-      "&", { note = "A4", volume = 0.5, cmd = "PSL03" }, "&", "-",
+      "&", { note = "A4", volume = 0.5, cmd = "PSL06" }, "&", "-",
       { note = "C5", volume = 0.5 }, "-", "-", "-","#,
                 r#"{ note = "C2", volume = 0.5, cmd = "PSL06" }, { note = "D2", cmd = "PSL04" }, "&", "&","#,
             )

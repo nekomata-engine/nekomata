@@ -196,6 +196,18 @@ If the new binding accepts something mlua's typed conversion can't easily
 express (an `Option<T>`, a serializable `LuaValue`, a multi-type union), use
 `"any"` for that arg and let the Rust closure handle the variant.
 
+A callback whose body can still fail after validation (reading an options
+table, parsing, file I/O) never returns that `Err` to mlua either: return
+`caught(result)` from the callback and pass it through `fallible_at_caller`
+before `wrap`. The error is then raised by Lua's `error` at the game's calling
+line, with the same message:
+
+```rust
+let raw = lua.create_function(|_, opts: LuaTable| caught(read_opts(&opts)))?;
+let raw = fallible_at_caller(lua, raw)?;
+synth.set("sfx", wrap(lua, raw, "synth.sfx", &["table"])?)?;
+```
+
 There are regression tests in `src/api.rs` (`wrap_rejects_bad_arg_*`) that lock
 the contract in place.
 

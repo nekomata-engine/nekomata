@@ -3949,7 +3949,7 @@ mod tests {
             .eval()
             .unwrap();
         assert!(verse && chorus);
-        let _ = crate::pattern_registry::stop_all();
+        crate::pattern_registry::stop_all();
     }
 
     #[test]
@@ -4420,7 +4420,7 @@ mod tests {
             fn start_in(dir: TempDir) -> Self {
                 let audio = crate::audio_engine::lock_engine_for_test();
                 // Starts from silence, whatever an earlier test left.
-                let _ = crate::pattern_registry::stop_all();
+                crate::pattern_registry::stop_all();
                 crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
                 let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
                     &dir.path().join("main.lua"),
@@ -5196,7 +5196,7 @@ mod tests {
                 "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, patches = {{ lead = {{}} }} }})"
             );
             let result = lua.load(src).eval::<mlua::Value>();
-            let _ = crate::pattern_registry::stop_all();
+            crate::pattern_registry::stop_all();
             result
         }
 

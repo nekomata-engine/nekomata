@@ -486,7 +486,7 @@ impl Game {
                 );
                 clock.lua_reloaded = lua_now;
                 self.last_error = None;
-                let _ = crate::pattern_registry::stop_all();
+                crate::pattern_registry::stop_all();
             }
             failed => {
                 let msg = failed.to_string();
@@ -1082,7 +1082,7 @@ mod tests {
         fn a_reset_stops_every_voice_and_pattern() {
             let _guard = lock_engine_for_test();
             engine().post(Event::StopAll);
-            let _ = crate::pattern_registry::stop_all();
+            crate::pattern_registry::stop_all();
             let _ = engine().active_owners();
 
             let vfs = project(&[("main.lua", "function _init() end")]);

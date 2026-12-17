@@ -1535,14 +1535,13 @@ pub(crate) fn interpolate_commands(pattern: &Pattern, selection: Selection) -> V
         if a.kind != b.kind || first == last {
             continue;
         }
-        for row in first + 1..last {
+        for (row, &step) in track.steps.iter().enumerate().take(last).skip(first + 1) {
             let at = (row - first) as f32 / (last - first) as f32;
             let value = (a.value as f32 + (b.value as f32 - a.value as f32) * at).round() as u8;
             let cmd = Some(StepCommand {
                 kind: a.kind,
                 value,
             });
-            let step = track.steps[row];
             if cmd != step.cmd() && step.with_cmd(cmd).is_some() {
                 sets.push(Command::SetCmd { track: t, row, cmd });
             }

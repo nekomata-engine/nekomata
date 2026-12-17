@@ -29,6 +29,24 @@ pub struct PhraseSpec {
     pub step_instruments: Vec<(usize, String)>,
 }
 
+/// A chain entry as written: the phrase it plays, and the semitones that
+/// shift every note of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntrySpec {
+    pub phrase: String,
+    pub transpose: f32,
+}
+
+impl From<&str> for EntrySpec {
+    /// An entry playing `phrase` untransposed.
+    fn from(phrase: &str) -> Self {
+        Self {
+            phrase: phrase.into(),
+            transpose: 0.0,
+        }
+    }
+}
+
 /// A song as written, its parts linked by name.
 #[derive(Debug, Clone)]
 pub struct SongSpec {
@@ -36,8 +54,8 @@ pub struct SongSpec {
     pub looping: bool,
     pub instruments: BTreeMap<String, InstrumentOpts>,
     pub phrases: BTreeMap<String, PhraseSpec>,
-    /// Each chain's entries: the names of the phrases it plays, in order.
-    pub chains: BTreeMap<String, Vec<String>>,
+    /// Each chain's entries, in order.
+    pub chains: BTreeMap<String, Vec<EntrySpec>>,
     /// Each row's cells, left to right: a chain's name or empty.
     pub rows: Vec<Vec<Option<String>>>,
 }
@@ -50,19 +68,24 @@ pub struct Phrase {
 }
 
 /// A compiled chain: the phrases it plays, as indexes into
-/// [`Song::phrases`].
+/// [`Song::phrases`]. A transposed entry's is a transposed copy.
 #[derive(Debug, Clone)]
 pub struct Chain {
     pub entries: Vec<usize>,
 }
 
 /// A compiled song. Every name is resolved: a row's cells index
-/// [`Song::chains`], a chain's entries [`Song::phrases`].
+/// [`Song::chains`], a chain's entries [`Song::phrases`]. The phrases
+/// come in name order, then a copy of a phrase for each transpose a chain
+/// entry plays it at.
 #[derive(Debug, Clone)]
 pub struct Song {
     pub phrases: Vec<Phrase>,
     pub chains: Vec<Chain>,
     pub rows: Vec<[Option<usize>; MAX_TRACKS]>,
+    /// At its first empty row a track goes back to its first row; without
+    /// `looping` it falls silent there.
+    pub looping: bool,
 }
 
 impl Song {
@@ -73,6 +96,20 @@ impl Song {
         let phrase = *self.chains[chain].entries.get(entry)?;
         Some(&self.phrases[phrase])
     }
+
+    /// Where `track` goes once the phrase at `row`, entry `entry` ends:
+    /// the chain's next entry, else its own next row, else (at its first
+    /// empty row) back to its first row if the song loops. `None` when it
+    /// falls silent.
+    pub fn next_entry(&self, track: usize, row: usize, entry: usize) -> Option<(usize, usize)> {
+        if self.phrase_at(track, row, entry + 1).is_some() {
+            return Some((row, entry + 1));
+        }
+        if self.phrase_at(track, row + 1, 0).is_some() {
+            return Some((row + 1, 0));
+        }
+        (self.looping && self.phrase_at(track, 0, 0).is_some()).then_some((0, 0))
+    }
 }
 
 /// A tempo or step rate a clock can run at: NaN and infinity aren't.
@@ -82,6 +119,31 @@ fn positive(x: f32) -> bool {
 
 fn error(message: String) -> ParseError {
     ParseError { message }
+}
+
+/// The index of phrase `index` shifted by `semitones`, making the copy the
+/// first time a chain asks for it. `copies` remembers the ones made.
+fn transposed(
+    phrases: &mut Vec<Phrase>,
+    copies: &mut BTreeMap<(usize, u32), usize>,
+    index: usize,
+    semitones: f32,
+) -> usize {
+    *copies
+        .entry((index, semitones.to_bits()))
+        .or_insert_with(|| {
+            let ratio = 2f32.powf(semitones / 12.0);
+            let mut copy = phrases[index].clone();
+            for track in &mut copy.pattern.tracks {
+                for step in &mut track.steps {
+                    if let Step::Pitch(hz, _) = step {
+                        *hz *= ratio;
+                    }
+                }
+            }
+            phrases.push(copy);
+            phrases.len() - 1
+        })
 }
 
 /// Compiles `spec`, checking everything: each error names what is wrong and
@@ -140,7 +202,8 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
                 }],
                 bpm: spec.bpm,
                 steps_per_beat: phrase.steps_per_beat,
-                looping: spec.looping,
+                // A phrase runs out at its end, and the track moves on.
+                looping: false,
                 bus: Bus::Music,
             },
         });
@@ -152,23 +215,29 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         .map(|(i, name)| (name.as_str(), i))
         .collect();
     let mut chains = Vec::with_capacity(spec.chains.len());
+    // The transposed copies made so far: (phrase, transpose's bits).
+    let mut copies = BTreeMap::new();
     for (name, entries) in &spec.chains {
         if entries.is_empty() {
             return Err(error(format!("chain '{name}' has no entries")));
         }
-        let entries = entries
-            .iter()
-            .enumerate()
-            .map(|(i, phrase)| {
-                phrase_index.get(phrase.as_str()).copied().ok_or_else(|| {
-                    error(format!(
-                        "chain '{name}': entry {}: unknown phrase '{phrase}'",
-                        i + 1
-                    ))
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        chains.push(Chain { entries });
+        let mut resolved = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.iter().enumerate() {
+            let place = || format!("chain '{name}': entry {}", i + 1);
+            let phrase = &entry.phrase;
+            let Some(&index) = phrase_index.get(phrase.as_str()) else {
+                return Err(error(format!("{}: unknown phrase '{phrase}'", place())));
+            };
+            if !entry.transpose.is_finite() {
+                return Err(error(format!("{}: transpose must be a number", place())));
+            }
+            resolved.push(if entry.transpose == 0.0 {
+                index
+            } else {
+                transposed(&mut phrases, &mut copies, index, entry.transpose)
+            });
+        }
+        chains.push(Chain { entries: resolved });
     }
     if spec.rows.is_empty() {
         return Err(error("a song needs at least one row".into()));
@@ -200,6 +269,7 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         phrases,
         chains,
         rows,
+        looping: spec.looping,
     })
 }
 
@@ -246,7 +316,8 @@ pub(crate) mod tests {
                     step_instruments: Vec::new(),
                 },
             );
-            spec.chains.insert(format!("c{t}"), vec![format!("p{t}")]);
+            spec.chains
+                .insert(format!("c{t}"), vec![format!("p{t}").as_str().into()]);
             spec.rows[0].push(Some(format!("c{t}")));
         }
         spec
@@ -271,13 +342,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_unknown_phrase_names_its_chain_and_entry() {
+    fn an_unknown_phrase_or_bad_transpose_names_its_chain_and_entry() {
         let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
         spec.chains
             .insert("c0".into(), vec!["p0".into(), "verse".into()]);
         assert_eq!(
-            error_of(spec),
+            error_of(spec.clone()),
             "chain 'c0': entry 2: unknown phrase 'verse'"
+        );
+        spec.chains.get_mut("c0").unwrap()[1] = EntrySpec {
+            phrase: "p0".into(),
+            transpose: f32::NAN,
+        };
+        assert_eq!(
+            error_of(spec),
+            "chain 'c0': entry 2: transpose must be a number"
         );
     }
 

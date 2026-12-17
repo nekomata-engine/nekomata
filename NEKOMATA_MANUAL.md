@@ -2397,9 +2397,13 @@ instrument. A song is written as data, the same shape a song file under
 `songs/` holds. Like patterns, songs play on the **Music** bus, keep time
 with the audio rather than the frame rate, and pause with the pause menu.
 
-The song plays its first row: each track plays the phrase of its chain's
-first entry. Moving on through a chain's entries and down the rows is still
-to come (#303).
+Each track runs free down its own column. It plays its chain's entries in
+turn, each phrase transposed by its entry's `transpose`; once the chain
+ends, it moves down to its own next row. No track waits for another, so
+with chains of different lengths the tracks are on different rows at the
+same moment. At its first empty row a track goes back to its first row,
+or falls silent if the song doesn't `loop`. A track with no chain on the
+first row stays silent.
 
 ```lua
 local TUNE = {
@@ -2420,11 +2424,15 @@ local TUNE = {
     },
   },
   chains = {
-    ["01"] = { "01" },
-    ["02"] = { { phrase = "02" } },
+    -- The bass, then the bass a fourth up: four beats on track 1.
+    ["01"] = { "01", { phrase = "01", transpose = 5 } },
+    ["02"] = { "02" },
   },
   rows = {
+    -- Track 2 plays both rows (two beats each) while track 1 plays row 1;
+    -- track 1's empty cell on row 2 sends it back to row 1.
     { "01", "02" },
+    { false, "02" },
   },
 }
 
@@ -2461,7 +2469,8 @@ end
     can name one too (`{ note = "C4", instrument = "bass" }`): see "An
     instrument per step" below.
   - `chains` maps a name to a list of entries, each a phrase's name or
-    `{ phrase = name }`.
+    `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
+    shifts every note of the phrase, up or down.
   - `rows` is a list of rows, each a list of up to 8 cells, left to right:
     a chain's name, or `false` (or `""`) for an empty cell.
 - `song.play(handle)` — starts the song from the start of every track; a
@@ -2480,11 +2489,13 @@ Each track plays its phrase at the phrase's `steps_per_beat` against the
 song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
 and one at 3 plays triplets. Every track starts on the same sample and
 keeps time on its own, so the tracks meet exactly on every beat. With
-`loop`, each track repeats its phrase on its own length; without it, a
-track falls silent at its end, and the song has ended once every track is
-silent (its handle goes, like a one-shot pattern's). For now a `TPO` step
-command sets only its own track's tempo; it will set the whole song's
-(#303).
+`loop`, each track goes back to its first row at its own first empty
+row; without it, the track falls silent there, and the song has ended
+once every track is silent (its handle goes, like a one-shot pattern's).
+A chain whose phrases step at different rates stays on the beat too: each
+phrase starts exactly where the one before it ended. For now a `TPO` step
+command sets only its own track's tempo, for the rest of that track's
+phrases; it will set the whole song's (#303).
 
 **An instrument per step.** A step table can name one of the song's
 instruments: `{ note = "G4", instrument = "bass" }`. The step plays it, and

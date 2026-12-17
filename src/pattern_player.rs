@@ -289,6 +289,40 @@ impl PatternPlayer {
         self.paused = paused;
     }
 
+    /// The next sample starts a step past the end of one-shot `pattern` on
+    /// every track: it has run out there. A track a `HOP` keeps going
+    /// hasn't.
+    pub fn runs_out_next(&self, pattern: &Pattern) -> bool {
+        if self.paused || self.finished || pattern.looping {
+            return false;
+        }
+        let Some(at) = self.clock.peek().filter(|at| at.tick == 0) else {
+            return false;
+        };
+        self.tracks
+            .iter()
+            .enumerate()
+            .take(pattern.tracks.len())
+            .all(|(track, state)| {
+                let mut hop = state.hop;
+                hop.step_at(pattern, track, at.step as usize).step.is_none()
+            })
+    }
+
+    /// Plays on into `pattern` from the step about to start, which is its
+    /// step 0: at the clock's tempo and `pattern`'s step rate, without a
+    /// sample's drift (see [`PatternClock::restart`]). Unlike a seek, held
+    /// voices, the last pitch and an arpeggio go on, so a tie or a `PSL`
+    /// on step 0 continues from before. `pattern` has as many tracks as
+    /// the one before. Doesn't allocate.
+    pub fn continue_into(&mut self, pattern: &Pattern) {
+        self.clock.restart(pattern.steps_per_beat);
+        self.current_step = 0;
+        for track in &mut self.tracks {
+            track.hop = Hop::default();
+        }
+    }
+
     /// Moves to the start of `step`: the next tick plays it. The seek
     /// breaks any phrase: no glide from before it, no legato continuation.
     /// Held voices stay, so the step releases them.

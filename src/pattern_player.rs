@@ -13,6 +13,7 @@
 //! remember past its step goes in [`TrackPlayback`], a field (or a small
 //! struct of them) per command.
 
+use crate::audio_engine::SoundControl;
 use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step};
 use crate::step_command::CommandType;
 
@@ -43,6 +44,13 @@ pub enum Action {
     SetVolume { voice: u32, volume: f32 },
     /// Stop `voice` dead, release and all: a `KIL` step command.
     Kill { voice: u32 },
+    /// Set one sound control of `voice` to `value` on every part, or back
+    /// to the part's own value with `None`: a sound step command (ADR 0024).
+    SetSound {
+        voice: u32,
+        control: SoundControl,
+        value: Option<f32>,
+    },
 }
 
 /// What one track of a playing pattern remembers between steps.
@@ -62,6 +70,9 @@ struct TrackPlayback {
     legato_to: Option<f32>,
     /// The step the track is in, which its ticks act on.
     now: TrackStep,
+    /// The voice a sound command last moved: a note that continues it
+    /// puts its sound back to the instrument's.
+    sound_moved: Option<u32>,
 }
 
 /// The step a track is in: its index in the track, and the step (`None`
@@ -266,6 +277,29 @@ fn tick_track(
                 out.release(state);
             }
         }
+        // The note it starts, the voice a tie holds, or the one a rest
+        // released takes the value; the next note's fresh voice starts
+        // from the instrument's again (ADR 0024).
+        CommandType::Har
+        | CommandType::Tbr
+        | CommandType::Mor
+        | CommandType::Cut
+        | CommandType::Res
+        | CommandType::Aux => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+                if let Some(voice) = state.voice.or(state.released)
+                    && let Some(control) = sound_control(cmd.kind)
+                {
+                    (out.emit)(Action::SetSound {
+                        voice,
+                        control,
+                        value: Some(f32::from(cmd.value) / 255.0),
+                    });
+                    state.sound_moved = Some(voice);
+                }
+            }
+        }
         // Not played yet: the step plays as if the command weren't there.
         CommandType::Arp
         | CommandType::Ret
@@ -275,17 +309,45 @@ fn tick_track(
         | CommandType::Pit
         | CommandType::Psl
         | CommandType::Pbn
-        | CommandType::Pvb
-        | CommandType::Har
-        | CommandType::Tbr
-        | CommandType::Mor
-        | CommandType::Cut
-        | CommandType::Res
-        | CommandType::Aux => {
+        | CommandType::Pvb => {
             if tick == 0 {
                 play_step(pattern, track, now, state, out);
             }
         }
+    }
+}
+
+/// The control a sound command sets; `None` for any other type.
+fn sound_control(kind: CommandType) -> Option<SoundControl> {
+    Some(match kind {
+        CommandType::Har => SoundControl::Harmonics,
+        CommandType::Tbr => SoundControl::Timbre,
+        CommandType::Mor => SoundControl::Morph,
+        CommandType::Cut => SoundControl::Cutoff,
+        CommandType::Res => SoundControl::Resonance,
+        CommandType::Aux => SoundControl::Aux,
+        _ => return None,
+    })
+}
+
+/// Puts every sound control of `voice` back to its instrument's value if
+/// a sound command moved it: a note that continues a held voice instead
+/// of starting a fresh one starts from the instrument's sound all the same
+/// (ADR 0023).
+fn reset_sound(
+    voice: u32,
+    state: &mut TrackPlayback,
+    out: &mut Out<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    if state.sound_moved.take() != Some(voice) {
+        return;
+    }
+    for control in SoundControl::ALL {
+        (out.emit)(Action::SetSound {
+            voice,
+            control,
+            value: None,
+        });
     }
 }
 
@@ -304,6 +366,7 @@ fn play_step(
                 && let Some(voice) = state.voice
             {
                 // A sliding tie already glided the held voice here.
+                reset_sound(voice, state, out);
                 if let Some(step_volume) = params.volume {
                     let volume = pattern.tracks[track].voice_volume(step_volume);
                     (out.emit)(Action::SetVolume { voice, volume });
@@ -1167,6 +1230,132 @@ mod tests {
                     Step::REST
                 ]),
             );
+        }
+
+        /// Sound commands (ADR 0024): `HAR` `TBR` `MOR` `CUT` `RES` `AUX`.
+        mod sound {
+            use super::*;
+            use crate::audio_engine::SoundControl;
+
+            fn set(voice: u32, control: SoundControl, value: u8) -> Action {
+                Action::SetSound {
+                    voice,
+                    control,
+                    value: Some(f32::from(value) / 255.0),
+                }
+            }
+
+            #[test]
+            fn each_sound_command_sets_its_control_on_the_note_it_starts() {
+                for (text, control) in [
+                    ("HAR10", SoundControl::Harmonics),
+                    ("TBR80", SoundControl::Timbre),
+                    ("MORFF", SoundControl::Morph),
+                    ("CUT00", SoundControl::Cutoff),
+                    ("RES40", SoundControl::Resonance),
+                    ("AUXC0", SoundControl::Aux),
+                ] {
+                    let actions = timed(vec![note_with("C4", text)]);
+                    let value = u8::from_str_radix(&text[3..], 16).unwrap();
+                    assert!(
+                        matches!(actions[0], (0, Action::NoteOn { voice: 1, .. })),
+                        "{actions:?}"
+                    );
+                    assert_eq!(actions[1], (0, set(1, control, value)), "{text}");
+                }
+            }
+
+            #[test]
+            fn tbr80_sets_timbre_to_about_a_half() {
+                let actions = timed(vec![note_with("C4", "TBR80")]);
+                let Action::SetSound {
+                    value: Some(value), ..
+                } = actions[1].1
+                else {
+                    panic!("{actions:?}");
+                };
+                assert!((value - 0.5).abs() < 0.01, "{value}");
+            }
+
+            #[test]
+            fn on_a_tie_it_changes_the_held_voice_from_that_step() {
+                let actions = timed(vec![note("C4"), tie_with("CUT20", None), Step::TIE]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, set(1, SoundControl::Cutoff, 0x20)),
+                        (3 * STEP, Action::NoteOff { voice: 1 }),
+                    ],
+                    "the tie after it changes nothing more"
+                );
+            }
+
+            #[test]
+            fn on_a_rest_it_shapes_the_release_of_the_note_the_rest_released() {
+                let actions = timed(vec![note("C4"), rest_with("RESF0")]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, Action::NoteOff { voice: 1 }),
+                        (STEP, set(1, SoundControl::Resonance, 0xF0)),
+                    ]
+                );
+            }
+
+            #[test]
+            fn the_next_note_starts_from_the_instruments_values() {
+                let actions = timed(vec![note_with("C4", "MOR33"), Step::TIE, note("E4")]);
+                assert_eq!(
+                    actions[2..],
+                    [
+                        (2 * STEP, Action::NoteOff { voice: 1 }),
+                        (2 * STEP, actions[3].1),
+                        (3 * STEP, Action::NoteOff { voice: 2 }),
+                    ],
+                    "a fresh voice, nothing set on it"
+                );
+                assert!(matches!(actions[3].1, Action::NoteOn { voice: 2, .. }));
+            }
+
+            #[test]
+            fn a_note_that_continues_a_held_voice_resets_its_sound() {
+                // A sliding tie glides the voice into the note, which
+                // continues it rather than starting a fresh one.
+                let actions = timed(vec![
+                    note("C4"),
+                    Step::Tie {
+                        slide: true,
+                        volume: None,
+                        cmd: cmd("TBR10", StepKind::Tie),
+                    },
+                    note("E4"),
+                ]);
+                let resets: Vec<_> = actions
+                    .iter()
+                    .filter(|(n, a)| *n == 2 * STEP && matches!(a, Action::SetSound { .. }))
+                    .map(|(_, a)| *a)
+                    .collect();
+                assert_eq!(
+                    resets,
+                    SoundControl::ALL
+                        .map(|control| Action::SetSound {
+                            voice: 1,
+                            control,
+                            value: None
+                        })
+                        .to_vec()
+                );
+            }
+
+            #[test]
+            fn a_tie_or_rest_with_no_voice_sets_nothing() {
+                let actions = timed(vec![
+                    Step::REST,
+                    tie_with("HAR40", None),
+                    rest_with("AUX40"),
+                ]);
+                assert_eq!(actions, []);
+            }
         }
     }
 }

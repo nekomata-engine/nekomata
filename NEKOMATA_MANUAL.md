@@ -2192,12 +2192,22 @@ Each command:
   plays as if it weren't there.*
 - **`PVB xy`** — vibrato. *Not played yet: it compiles and saves, and the
   step plays as if it weren't there.*
-- **`HAR` `TBR` `MOR` `xx`** — the model's harmonics, timbre and morph. *Not
-  played yet: they compile and save, and the step plays as if they weren't
-  there.*
-- **`CUT` `RES` `AUX` `xx`** — the filter's cutoff and resonance and the aux
-  mix. *Not played yet: they compile and save, and the step plays as if they
-  weren't there.*
+- **`HAR` `TBR` `MOR` `xx`** — set the model's harmonics, timbre and morph
+  to xx/FF (`00` is 0, `80` about 0.5, `FF` 1), on every part of the
+  instrument. On the chord model `HAR` picks the chord; on the speech model
+  speaking words it picks the word, when the word starts (so on a note, not
+  mid-word on a tie).
+- **`CUT` `RES` `AUX` `xx`** — set the filter's cutoff and resonance and the
+  aux mix the same way. A part without a filter has no cutoff or resonance
+  to move.
+
+  The six sound commands *set* the control, they don't add to it, and the
+  part's modulators still move it from the new value. On a note the value
+  holds for the note and the ties after it; on a tie it changes the held
+  note from that step on, gliding there over about 5 ms so it doesn't
+  click; on a rest it shapes the release tail of the note the rest
+  released. The next note starts from the instrument's values again. The
+  model, the filter type and the low-pass gate stay as the instrument says.
 
 ### `music`
 

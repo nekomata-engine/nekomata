@@ -2205,6 +2205,82 @@ mod tests {
     }
 
     #[test]
+    fn playing_tempo_changes_neither_allocates_nor_frees() {
+        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        use std::collections::BTreeMap;
+
+        let cmd = |text, kind| Some(StepCommand::parse(text, kind).unwrap());
+        let note = |n, text| match parse_note_token(n).unwrap() {
+            Step::Pitch(f, _) => Step::Pitch(
+                f,
+                StepParams {
+                    cmd: cmd(text, StepKind::Note),
+                    ..StepParams::default()
+                },
+            ),
+            _ => unreachable!(),
+        };
+        // TPO on every kind of step, two tracks setting one on the same
+        // step, and the loop wrapping back to a faster tempo.
+        let lead = vec![
+            note("C4", "TPOF0"),
+            Step::Tie {
+                slide: false,
+                volume: None,
+                cmd: cmd("TPOC8", StepKind::Tie),
+            },
+            Step::Rest {
+                cmd: cmd("TPOFF", StepKind::Rest),
+            },
+            note("E4", "TPO00"),
+        ];
+        let bass = vec![Step::REST, note("C3", "TPOB4"), Step::REST, Step::REST];
+        let tracks = BTreeMap::from([("bass".to_string(), bass), ("lead".to_string(), lead)]);
+        let patch = InstrumentOpts {
+            volume: Some(0.5),
+            ..PartOpts {
+                model: Some(2),
+                ..Default::default()
+            }
+            .into()
+        };
+        let patches = BTreeMap::from([("bass".to_string(), patch), ("lead".to_string(), patch)]);
+        // From 240 bpm, 16 steps a beat: a step is 750 samples or fewer.
+        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
+            &tracks,
+            240.0,
+            16.0,
+            &patches,
+            true,
+            Bus::Music,
+        )
+        .unwrap();
+
+        let e = fresh();
+        let mut buf = vec![0.0f32; 4096 * 2];
+        let pattern = Box::into_raw(Box::new(pattern));
+        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
+        e.post(Event::PatternStart {
+            slot: 0,
+            player,
+            pattern,
+        });
+
+        let before = alloc_counter::heap_calls();
+        // A few passes of the loop.
+        for _ in 0..4 {
+            unsafe { e.render(&mut buf, 4096) };
+        }
+        assert_eq!(
+            alloc_counter::heap_calls(),
+            before,
+            "the mixer touched the heap"
+        );
+        // The test leaks the pattern: the registry is what frees it.
+    }
+
+    #[test]
     fn patch_opts_reads_every_synth_option_from_a_lua_table() {
         let lua = mlua::Lua::new();
         let tbl: mlua::Table = lua

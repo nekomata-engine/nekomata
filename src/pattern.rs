@@ -225,33 +225,65 @@ pub struct ClockTick {
 /// in output samples, so each step and each of its six ticks starts on an
 /// exact sample whatever the frame rate, and the clock keeps time while
 /// frames stall (ADR 0017). The mixer ticks it once per sample.
+///
+/// A `TPO` changes its tempo from the start of a step (ADR 0026): ticks
+/// are then counted from that step, so no rounding builds up into drift
+/// across tempo changes either.
 #[derive(Debug, Clone, Copy)]
 pub struct PatternClock {
-    /// Samples per step. Fractional, and each tick's start is worked out
-    /// from step 0, so rounding never accumulates into drift.
+    /// The tempo, in bpm.
+    bpm: f32,
+    steps_per_beat: f32,
+    /// Samples per step at `bpm`. Fractional: each tick's start is worked
+    /// out from `base_tick`'s, rounded once.
     step_samples: f64,
-    /// Samples since step 0 started.
+    /// Samples since the clock started.
     elapsed: u64,
     /// The next tick to start, counted from step 0's first without
     /// wrapping: step × 6 + tick.
     next_tick: u64,
+    /// The first tick of the step the tempo last changed on (or the clock
+    /// last sought to), and the sample it started on.
+    base_tick: u64,
+    base_sample: u64,
 }
 
 impl PatternClock {
     pub fn new(pattern: &Pattern) -> Self {
-        let seconds = pattern.step_duration_seconds() as f64;
         Self {
-            // At least a sample a tick, so no tick shares a sample.
-            step_samples: (seconds * crate::synth::SAMPLE_RATE as f64).max(TICKS_PER_STEP as f64),
+            bpm: pattern.bpm,
+            steps_per_beat: pattern.steps_per_beat,
+            step_samples: step_samples(pattern.bpm, pattern.steps_per_beat),
             elapsed: 0,
             next_tick: 0,
+            base_tick: 0,
+            base_sample: 0,
         }
     }
 
+    /// The tempo the clock runs at, in bpm.
+    pub fn bpm(&self) -> f32 {
+        self.bpm
+    }
+
+    /// Sets the tempo from the start of the step last started: that step's
+    /// remaining ticks and every step after it run at `bpm`.
+    pub fn set_bpm(&mut self, bpm: f32) {
+        // Before the first step after a seek has started, from that step.
+        let step_tick = (self.next_tick.saturating_sub(1) / TICKS_PER_STEP * TICKS_PER_STEP)
+            .max(self.base_tick);
+        self.base_sample = self.tick_start(step_tick);
+        self.base_tick = step_tick;
+        self.bpm = bpm;
+        self.step_samples = step_samples(bpm, self.steps_per_beat);
+    }
+
     /// Moves the clock to the start of `step`: the next sample starts it.
+    /// The tempo stays.
     pub fn seek(&mut self, step: u64) {
         self.next_tick = step * TICKS_PER_STEP;
-        self.elapsed = self.tick_start(self.next_tick);
+        self.base_tick = self.next_tick;
+        self.base_sample = self.elapsed;
     }
 
     /// Advances one sample. Returns the tick that starts on this sample,
@@ -268,13 +300,24 @@ impl PatternClock {
         started
     }
 
-    /// The sample tick `n` (step × 6 + tick) starts on: its step's start
-    /// plus a sixth of a step per tick, rounded once.
+    /// The sample tick `n` (step × 6 + tick, at or after `base_tick`)
+    /// starts on: the base step's start plus a step per step since and a
+    /// sixth of a step per tick, rounded once.
     fn tick_start(&self, n: u64) -> u64 {
-        let step = (n / TICKS_PER_STEP) as f64;
-        let tick = (n % TICKS_PER_STEP) as f64;
-        (step * self.step_samples + tick * self.step_samples / TICKS_PER_STEP as f64).round() as u64
+        let since = n - self.base_tick;
+        let steps = (since / TICKS_PER_STEP) as f64;
+        let tick = (since % TICKS_PER_STEP) as f64;
+        self.base_sample
+            + (steps * self.step_samples + tick * self.step_samples / TICKS_PER_STEP as f64).round()
+                as u64
     }
+}
+
+/// Samples in a step at `bpm`: at least a sample a tick, so no tick
+/// shares a sample.
+fn step_samples(bpm: f32, steps_per_beat: f32) -> f64 {
+    let seconds = 60.0 / (f64::from(bpm) * f64::from(steps_per_beat));
+    (seconds * f64::from(crate::synth::SAMPLE_RATE)).max(TICKS_PER_STEP as f64)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -978,6 +1021,55 @@ mod tests {
         clock.seek(2);
         let step = u64::from(crate::synth::SAMPLE_RATE);
         assert_eq!(run(&mut clock, step + 1), vec![(0, 2), (step, 3)]);
+    }
+
+    #[test]
+    fn a_tempo_change_counts_its_steps_ticks_and_the_steps_after_from_that_steps_start() {
+        // 60 bpm, one step a beat: a step is 48 000 samples. At 120 bpm
+        // it's 24 000, a tick 4 000.
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let step = u64::from(crate::synth::SAMPLE_RATE);
+        let _ = run_ticks(&mut clock, step + 1);
+        clock.set_bpm(120.0);
+        let ticks = run_ticks(&mut clock, 2 * 24_000);
+        let at = |step, tick| ClockTick { step, tick };
+        assert_eq!(ticks[0], (4_000 - 1, at(1, 1)));
+        assert_eq!(ticks[5], (24_000 - 1, at(2, 0)));
+        assert_eq!(ticks[11], (48_000 - 1, at(3, 0)));
+        assert_eq!(clock.bpm(), 120.0);
+    }
+
+    #[test]
+    fn steps_after_a_fractional_tempo_change_have_not_drifted() {
+        // From step 3 at 256 bpm, 4 steps a beat: 2812.5 samples a step.
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 4.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let started = run(&mut clock, 3 * 12_000 + 1);
+        assert_eq!(started.last(), Some(&(36_000, 3)));
+        clock.set_bpm(256.0);
+        let started = run(&mut clock, 2_812_501);
+        // Run from the sample after step 3's start.
+        assert_eq!(started[0], (2_813 - 1, 4));
+        assert_eq!(
+            started[999],
+            (2_812_500 - 1, 1003),
+            "no drift after 1000 steps"
+        );
+    }
+
+    #[test]
+    fn a_seek_keeps_the_tempo() {
+        let pattern =
+            compile_pattern("A4, -, C#4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
+        let mut clock = PatternClock::new(&pattern);
+        let _ = run(&mut clock, 1);
+        clock.set_bpm(120.0);
+        let _ = run(&mut clock, 30_000);
+        clock.seek(0);
+        assert_eq!(run(&mut clock, 24_001), vec![(0, 0), (24_000, 1)]);
     }
 
     #[test]

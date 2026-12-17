@@ -2182,8 +2182,15 @@ Each command:
   step plays as if it weren't there.*
 - **`HOP xx`** — jump. *Not played yet: it compiles and saves, and the step
   plays as if it weren't there.*
-- **`TPO xx`** — tempo. *Not played yet: it compiles and saves, and the step
-  plays as if it weren't there.*
+- **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
+  120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
+  every step after it, last as long as the new tempo says. It holds until
+  the next `TPO`, through loops, until `pattern.play` starts the pattern
+  again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
+  same. When tracks set a tempo on the same step, the rightmost wins.
+  Instruments the pattern starts from then on sync their LFOs to the new
+  tempo. For a tempo that isn't a whole bpm, or above 255, use the
+  pattern's `bpm`.
 - **`PIT xx`** — transpose. *Not played yet: it compiles and saves, and the
   step plays as if it weren't there.*
 - **`PSL xx`** — glide. *Not played yet: it compiles and saves, and the step

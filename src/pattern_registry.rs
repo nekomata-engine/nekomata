@@ -547,6 +547,85 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn note_onsets_after_a_tpo_fall_on_exact_samples_of_its_tempo() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        // 120 bpm, 4 steps a beat: 6 000 samples a step. The rest on step
+        // 1 sets 0xF0 = 240 bpm: 3 000 samples a step from step 1's start.
+        let mut patch = sustaining();
+        patch.parts[0].as_mut().unwrap().shape = Some(0); // AHD: a short blip
+        let a4 = parse_note_token("A4").unwrap();
+        let tpo = Step::Rest {
+            cmd: Some(StepCommand::parse("TPOF0", StepKind::Rest).unwrap()),
+        };
+        let steps = vec![a4, tpo, a4, Step::REST, a4, Step::REST, a4, Step::REST];
+        let tracks = std::collections::BTreeMap::from([("blip".to_string(), steps)]);
+        let patches = std::collections::BTreeMap::from([("blip".to_string(), patch)]);
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(
+                &tracks,
+                120.0,
+                4.0,
+                &patches,
+                false,
+                Bus::Music,
+            )
+            .unwrap(),
+        );
+        assert!(play(h));
+        let mut mix = Vec::new();
+        for frames in [37, 1500, 913, 4096, 7, 2211, 640].iter().cycle() {
+            if mix.len() >= 24_000 {
+                break;
+            }
+            let buf = engine().render_for_test(*frames);
+            mix.extend(buf.chunks(2).map(|f| f[0]));
+        }
+        let first_sound = |from: usize| from + mix[from..].iter().position(|s| *s != 0.0).unwrap();
+        let lead_in = first_sound(0);
+        assert!(lead_in < 4, "step 0 sounds at once");
+        for (step, onset) in [(2, 9_000), (4, 15_000), (6, 21_000)] {
+            assert!(
+                mix[onset - 2000..onset].iter().all(|s| *s == 0.0),
+                "silent before step {step}"
+            );
+            assert_eq!(first_sound(onset - 2000), onset + lead_in, "step {step}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn the_current_step_follows_a_tpo() {
+        use crate::pattern::{Step, compile_multi_track_pattern_with_steps, parse_note_token};
+        use crate::step_command::{StepCommand, StepKind};
+        let _guard = lock_engine_for_test();
+        reset();
+        // 60 bpm, a step a beat; step 1's 0x78 = 120 bpm halves the steps.
+        let tie = Step::Tie {
+            slide: false,
+            volume: None,
+            cmd: Some(StepCommand::parse("TPO78", StepKind::Tie).unwrap()),
+        };
+        let steps = vec![parse_note_token("A4").unwrap(), tie, Step::TIE, Step::TIE];
+        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
+        let patches = std::collections::BTreeMap::from([("lead".to_string(), sustaining())]);
+        let h = compile_and_add(
+            compile_multi_track_pattern_with_steps(&tracks, 60.0, 1.0, &patches, false, Bus::Music)
+                .unwrap(),
+        );
+        assert!(play(h));
+        let _ = run(STEP + STEP / 2);
+        assert_eq!(current_step(h), 1, "step 2 starts on the sample after");
+        let _ = run(1);
+        assert_eq!(current_step(h), 2);
+        let _ = run(STEP / 2);
+        assert_eq!(current_step(h), 3);
+        reset();
+    }
+
+    #[test]
     fn pausing_all_patterns_stops_their_clocks() {
         let _guard = lock_engine_for_test();
         reset();

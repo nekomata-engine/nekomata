@@ -511,6 +511,10 @@ impl Session {
         // callback: the window is sized from `_config`, and `_init` needs
         // them (input snapshot, `neko.measure_text` font, loaded music).
         let mut boot: Option<Boot> = None;
+        // The project's sends go to the mixer ahead of any note `_init`
+        // plays: the mixer applies events in the order they are posted,
+        // and keeps them until it is attached (in the link callback).
+        let sends = crate::sends::SendsFile::load(vfs.as_ref(), crate::audio_engine::engine());
         let game = Game::build(&vfs, dev, crate::config::declared_lua_vm(&vfs), |config| {
             let (opened, link) = Boot::open(&vfs, config, force_fullscreen)?;
             boot = Some(opened);
@@ -533,8 +537,6 @@ impl Session {
             thread,
             rl,
         } = boot.expect("Game::build calls the link callback before returning Ok");
-        // The mixer is attached by now (in the link callback).
-        let sends = crate::sends::SendsFile::load(vfs.as_ref(), crate::audio_engine::engine());
 
         Ok(Self {
             rt,

@@ -21,8 +21,14 @@ pub(crate) enum Action {
     /// A drag started (left press): a gesture begins.
     Begin,
     /// Turned by `travel` of the sweep. Inside a drag between `Begin` and
-    /// `End`; a wheel tick arrives alone, as a gesture of its own.
-    Turn { travel: f32, fine: bool, snap: bool },
+    /// `End`; a wheel tick arrives alone, as a gesture of its own, with
+    /// `tick` set, so a stepped encoder can move one step per tick.
+    Turn {
+        travel: f32,
+        fine: bool,
+        snap: bool,
+        tick: bool,
+    },
     /// The drag ended (left release).
     End,
     /// Right-click: back to the default value.
@@ -81,6 +87,7 @@ impl<K: Copy + PartialEq> Encoders<K> {
                         travel: geometry::drag_travel(dy_up),
                         fine,
                         snap,
+                        tick: false,
                     },
                 ));
             }
@@ -117,6 +124,7 @@ impl<K: Copy + PartialEq> Encoders<K> {
                         travel: geometry::wheel_travel(ticks),
                         fine,
                         snap,
+                        tick: true,
                     },
                 ));
             }

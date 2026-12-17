@@ -77,9 +77,9 @@ pub(super) fn left_edge(font: &Font) -> f32 {
 /// resets it to full.
 pub(super) fn level_after(level: f32, action: Action) -> f32 {
     match action {
-        Action::Turn { travel, fine, snap } => {
-            SCALE.value_at(geometry::turned(SCALE.to_n(level), travel, fine), snap)
-        }
+        Action::Turn {
+            travel, fine, snap, ..
+        } => SCALE.value_at(geometry::turned(SCALE.to_n(level), travel, fine), snap),
         Action::Reset => 1.0,
         Action::Begin | Action::End | Action::Type => level,
     }
@@ -90,7 +90,12 @@ mod tests {
     use super::*;
 
     fn turn(travel: f32, fine: bool, snap: bool) -> Action {
-        Action::Turn { travel, fine, snap }
+        Action::Turn {
+            travel,
+            fine,
+            snap,
+            tick: false,
+        }
     }
 
     #[test]

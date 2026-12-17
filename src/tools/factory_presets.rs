@@ -133,11 +133,7 @@ mod tests {
     /// preset that plays a pitch is checked like an instrument. (The hit
     /// and the explosion pin their thump to a fixed pitch, which skips
     /// them already.)
-    const PITCH_MOVES: [(&str, &str); 5] = [
-        (
-            "fx_blip",
-            "a chiptune chord voiced bright: its stacked notes read above the note",
-        ),
+    const PITCH_MOVES: [(&str, &str); 4] = [
         (
             "fx_coin",
             "a second part a fourth up, 60 ms late: two notes",

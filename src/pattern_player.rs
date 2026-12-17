@@ -100,10 +100,11 @@ pub struct PatternPlayer {
     finished: bool,
 }
 
-/// Where a track's steps sound: the owner its voices carry, fresh voice
-/// ids, and the actions out.
+/// Where a track's steps sound: the owner its voices carry, the tempo
+/// their synced LFOs take, fresh voice ids, and the actions out.
 struct Out<'a, N, E> {
     owner: u64,
+    tempo_bpm: f32,
     next_voice: &'a mut N,
     emit: &'a mut E,
 }
@@ -182,6 +183,7 @@ impl PatternPlayer {
         };
         let mut out = Out {
             owner: self.id,
+            tempo_bpm: self.clock.bpm(),
             next_voice,
             emit,
         };
@@ -225,11 +227,31 @@ impl PatternPlayer {
                     idx: step,
                     step: pattern.track_step(track, step),
                 };
+            }
+        }
+        // A `TPO` sets the tempo before any track plays, so the step's
+        // notes all take it; the rightmost wins.
+        if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
+            .iter()
+            .rev()
+            .find_map(|state| step_tempo(state.now))
+        {
+            self.clock.set_bpm(bpm);
+            out.tempo_bpm = bpm;
+        }
+        for (track, state) in self.tracks.iter_mut().enumerate() {
+            if track < pattern.tracks.len() {
                 tick_track(pattern, track, state, 0, out);
             }
         }
         self.finished = !pattern.looping && step >= len;
     }
+}
+
+/// The tempo a step's `TPO` sets, in bpm: none for `TPO00`.
+fn step_tempo(now: TrackStep) -> Option<f32> {
+    let cmd = now.step?.cmd()?;
+    (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
 /// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: the one place
@@ -300,12 +322,19 @@ fn tick_track(
                 }
             }
         }
+        // The step plays at its start, at the tempo `start_step` has
+        // already set from it: the clock has to know before any track
+        // plays (ADR 0026).
+        CommandType::Tpo => {
+            if tick == 0 {
+                play_step(pattern, track, now, state, out);
+            }
+        }
         // Not played yet: the step plays as if the command weren't there.
         CommandType::Arp
         | CommandType::Ret
         | CommandType::Cha
         | CommandType::Hop
-        | CommandType::Tpo
         | CommandType::Pit
         | CommandType::Psl
         | CommandType::Pbn
@@ -374,6 +403,7 @@ fn play_step(
             } else {
                 out.release(state);
                 let mut note = pattern.note_on(track, freq, params, out.owner);
+                note.tempo_bpm = out.tempo_bpm;
                 if params.slide == Some(true)
                     && let Some(prev) = state.prev_pitch
                 {
@@ -1356,6 +1386,188 @@ mod tests {
                 ]);
                 assert_eq!(actions, []);
             }
+        }
+    }
+
+    /// `TPO`: the pattern's tempo from the start of its step (ADR 0026).
+    mod tempo_command {
+        use super::*;
+        use crate::step_command::StepCommand;
+
+        /// A step at 120 bpm, one step a beat: half a 60 bpm one.
+        const FAST: u64 = STEP / 2;
+
+        fn with(step: Step, text: &str) -> Step {
+            let kind = step.kind();
+            let cmd = Some(StepCommand::parse(text, kind).unwrap());
+            match step {
+                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
+                Step::Tie { slide, volume, .. } => Step::Tie { slide, volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        }
+
+        fn note(name: &str) -> Step {
+            parse_note_token(name).unwrap()
+        }
+
+        /// Tracks named `a`, `b`, … left to right, at 60 bpm, one step a beat.
+        fn tracks(tracks: Vec<Vec<Step>>, looping: bool) -> Playing {
+            let names = ["a", "b", "c"].map(String::from);
+            let steps: BTreeMap<_, _> = names.iter().cloned().zip(tracks).collect();
+            let patches = steps.keys().map(|n| (n.clone(), default_patch())).collect();
+            Playing::new(
+                crate::pattern::compile_multi_track_pattern_with_steps(
+                    &steps,
+                    60.0,
+                    1.0,
+                    &patches,
+                    looping,
+                    Bus::Music,
+                )
+                .unwrap(),
+            )
+        }
+
+        impl Playing {
+            /// Runs `samples` samples: the samples (from now) notes start
+            /// on, with their pitch and the tempo their synced LFOs take.
+            fn note_ons_timed(&mut self, samples: u64) -> Vec<(u64, f32, f32)> {
+                let mut out = Vec::new();
+                let voices = &mut self.voices;
+                for n in 0..samples {
+                    self.player.tick(
+                        &self.pattern,
+                        &mut || {
+                            *voices += 1;
+                            *voices
+                        },
+                        &mut |a| {
+                            if let Action::NoteOn { note, .. } = a {
+                                out.push((n, note.patch.freq_hz.unwrap(), note.tempo_bpm));
+                            }
+                        },
+                    );
+                }
+                out
+            }
+        }
+
+        fn starts(notes: &[(u64, f32, f32)]) -> Vec<u64> {
+            notes.iter().map(|(n, ..)| *n).collect()
+        }
+
+        #[test]
+        fn steps_after_a_tpo_start_at_its_tempo() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST, STEP + 2 * FAST]);
+        }
+
+        #[test]
+        fn a_tpo_on_a_tie_or_a_rest_sets_the_tempo_too() {
+            for step in [Step::TIE, Step::REST] {
+                let mut playing = tracks(
+                    vec![vec![
+                        note("C4"),
+                        with(step, "TPO78"),
+                        note("G4"),
+                        note("C5"),
+                    ]],
+                    false,
+                );
+                let notes = playing.note_ons_timed(STEP + 2 * FAST + 1);
+                assert_eq!(starts(&notes), vec![0, STEP + FAST, STEP + 2 * FAST]);
+            }
+        }
+
+        #[test]
+        fn the_rightmost_tpo_on_a_step_wins() {
+            // 0x78 is 120 bpm, 0x1E 30 bpm: a step of two seconds.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), with(note("E4"), "TPO1E"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let notes = playing.note_ons_timed(STEP + FAST + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
+        }
+
+        #[test]
+        fn tpo00_does_nothing() {
+            let mut playing = tracks(
+                vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],
+                false,
+            );
+            let notes = playing.note_ons_timed(2 * STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP, 2 * STEP]);
+        }
+
+        #[test]
+        fn the_tempo_holds_when_the_pattern_loops() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let notes = playing.note_ons_timed(STEP + 3 * FAST + 1);
+            assert_eq!(
+                starts(&notes),
+                vec![0, STEP, STEP + FAST, STEP + 2 * FAST, STEP + 3 * FAST]
+            );
+        }
+
+        #[test]
+        fn a_replay_starts_at_the_files_bpm() {
+            let mut playing = tracks(vec![vec![note("C4"), with(note("E4"), "TPO78")]], true);
+            let _ = playing.note_ons_timed(2 * STEP);
+            playing.player = PatternPlayer::new(7, &playing.pattern, 0);
+            let notes = playing.note_ons_timed(STEP + 1);
+            assert_eq!(starts(&notes), vec![0, STEP]);
+        }
+
+        #[test]
+        fn notes_from_the_tpos_step_on_take_its_tempo_for_their_synced_lfos() {
+            // The left track's note starts before the right track's TPO is
+            // read, on the same sample: it still takes the new tempo.
+            let mut playing = tracks(
+                vec![
+                    vec![note("C4"), note("E4"), note("G4")],
+                    vec![Step::REST, with(Step::REST, "TPO78"), Step::REST],
+                ],
+                false,
+            );
+            let tempos: Vec<f32> = playing
+                .note_ons_timed(STEP + FAST + 1)
+                .iter()
+                .map(|(_, _, bpm)| *bpm)
+                .collect();
+            assert_eq!(tempos, vec![60.0, 120.0, 120.0]);
+        }
+
+        #[test]
+        fn the_current_step_stays_right_across_a_tempo_change() {
+            let mut playing = tracks(
+                vec![vec![
+                    note("C4"),
+                    with(note("E4"), "TPO78"),
+                    note("G4"),
+                    note("C5"),
+                ]],
+                false,
+            );
+            let _ = playing.run(STEP + FAST);
+            assert_eq!(playing.player.current_step(), 1, "step 2 not started yet");
+            let _ = playing.run(1);
+            assert_eq!(playing.player.current_step(), 2);
+            let _ = playing.run(FAST);
+            assert_eq!(playing.player.current_step(), 3);
         }
     }
 }

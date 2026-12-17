@@ -123,15 +123,14 @@ pub(crate) struct Game {
     dev: bool,
 }
 
-/// What the frame loop borrows from a [`Game`] to run `_update` /
-/// `_draw` and set per-frame globals such as `neko.elapsed`: the Lua
-/// state, its bound callbacks and the error slot they report into,
-/// together with the engine link for its handles.
-pub(crate) struct Running<'a> {
+/// The frame loop's borrow of a [`Game`], to run `_update` / `_draw` and
+/// set per-frame globals such as `neko.elapsed`: the Lua state, its bound
+/// callbacks and the error slot they report into. The engine link is
+/// lent on its own, by [`Game::link`].
+pub(crate) struct FrameBorrow<'a> {
     pub(crate) lua: &'a Lua,
     pub(crate) callbacks: &'a mut Callbacks,
     pub(crate) last_error: &'a mut Option<String>,
-    pub(crate) link: &'a EngineLink,
 }
 
 impl Game {
@@ -273,24 +272,17 @@ impl Game {
         &self.config
     }
 
-    /// The game's Lua state.
-    pub(crate) fn lua(&self) -> &Lua {
-        &self.lua
-    }
-
     /// The engine handles the game's Lua APIs close over.
     pub(crate) fn link(&self) -> &EngineLink {
         &self.link
     }
 
-    /// Lends the Lua state, callbacks, error slot and engine link to the
-    /// frame loop.
-    pub(crate) fn running(&mut self) -> Running<'_> {
-        Running {
+    /// Lends the Lua state, callbacks and error slot to the frame loop.
+    pub(crate) fn frame(&mut self) -> FrameBorrow<'_> {
+        FrameBorrow {
             lua: &self.lua,
             callbacks: &mut self.callbacks,
             last_error: &mut self.last_error,
-            link: &self.link,
         }
     }
 }
@@ -1102,7 +1094,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(game.poll_reload(), ScriptReload::Nothing);
         }
-        let runs: i32 = game.lua().load("return Runs").eval().unwrap();
+        let runs: i32 = game.frame().lua.load("return Runs").eval().unwrap();
         assert_eq!(runs, 1);
     }
 
@@ -1143,9 +1135,10 @@ mod tests {
         let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
             &dir.path().join("main.lua"),
         ));
-        let game = build(&vfs);
+        let mut game = build(&vfs);
         let has: bool = game
-            .lua()
+            .frame()
+            .lua
             .load(r#"return gfx.has_img("hero")"#)
             .eval()
             .unwrap();
@@ -1156,7 +1149,8 @@ mod tests {
         assert_eq!(game.rescan_images(), 1);
 
         let (has, w, h): (bool, i32, i32) = game
-            .lua()
+            .frame()
+            .lua
             .load(r#"return gfx.has_img("hero"), gfx.img_size("hero")"#)
             .eval()
             .unwrap();
@@ -1205,7 +1199,7 @@ mod tests {
 
             let vfs = project(&[("main.lua", "function _init() end")]);
             let mut game = build(&vfs);
-            let song: u64 = game.lua().load(START_SOUNDS).eval().unwrap();
+            let song: u64 = game.frame().lua.load(START_SOUNDS).eval().unwrap();
             let _ = engine().active_owners();
             assert!(!engine().held_voices().is_empty(), "a voice is sounding");
             assert!(
@@ -1239,23 +1233,23 @@ mod tests {
             .unwrap();
             let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(&main));
             let mut game = build(&vfs);
-            game.lua().load("Score = 7").exec().unwrap();
+            game.frame().lua.load("Score = 7").exec().unwrap();
 
             std::fs::write(&main, "input = nil").unwrap();
             assert!(!game.reset(), "the reset reports it didn't run");
 
             let err = game.last_error().expect("the failure is the last error");
             assert!(err.starts_with("reset: "), "{err}");
-            let score: i32 = game.lua().load("return Score").eval().unwrap();
+            let score: i32 = game.frame().lua.load("return Score").eval().unwrap();
             assert_eq!(score, 7, "the old Lua state keeps running");
             let update = game
-                .running()
+                .frame()
                 .callbacks
                 .update
                 .clone()
                 .expect("_update bound");
             update.call::<()>(()).unwrap();
-            let score: i32 = game.lua().load("return Score").eval().unwrap();
+            let score: i32 = game.frame().lua.load("return Score").eval().unwrap();
             assert_eq!(score, 8, "the old _update stays bound");
         }
 
@@ -1294,13 +1288,17 @@ mod tests {
             let _audio = crate::audio_engine::lock_engine_for_test();
             let vfs = project(&[("main.lua", "function _init() Inits = (Inits or 0) + 1 end")]);
             let mut game = build(&vfs);
-            game.lua().load("Leftover = true").exec().unwrap();
+            game.frame().lua.load("Leftover = true").exec().unwrap();
 
             assert!(game.reset());
 
             assert_eq!(game.last_error(), None);
-            let (leftover, inits): (LuaValue, i32) =
-                game.lua().load("return Leftover, Inits").eval().unwrap();
+            let (leftover, inits): (LuaValue, i32) = game
+                .frame()
+                .lua
+                .load("return Leftover, Inits")
+                .eval()
+                .unwrap();
             assert!(leftover.is_nil(), "globals from the old run survive");
             assert_eq!(inits, 1);
         }
@@ -1319,12 +1317,20 @@ mod tests {
                 "#,
             )]);
             let mut game = build(&vfs);
-            game.lua().load(r#"neko.debug.set("x", 1)"#).exec().unwrap();
+            game.frame()
+                .lua
+                .load(r#"neko.debug.set("x", 1)"#)
+                .exec()
+                .unwrap();
 
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
-            let (at_load, leftover): (bool, LuaValue) =
-                game.lua().load("return HasDebug, Leftover").eval().unwrap();
+            let (at_load, leftover): (bool, LuaValue) = game
+                .frame()
+                .lua
+                .load("return HasDebug, Leftover")
+                .eval()
+                .unwrap();
             assert!(at_load, "neko.debug is there for _init after reset");
             assert!(leftover.is_nil(), "rows from the old run survive");
             assert_eq!(
@@ -1359,7 +1365,8 @@ mod tests {
             let _audio = crate::audio_engine::lock_engine_for_test();
             let vfs = stateful_project();
             let mut game = build(&vfs);
-            game.lua()
+            game.frame()
+                .lua
                 .load(r#"Leftover = true; package.loaded["stale"] = {}"#)
                 .exec()
                 .unwrap();
@@ -1367,7 +1374,8 @@ mod tests {
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
             let (leftover, stale, loads, inits, hp): (LuaValue, LuaValue, i32, i32, i32) = game
-                .lua()
+                .frame()
+                .lua
                 .load(r#"return Leftover, package.loaded["stale"], Loads, Inits, Player.hp"#)
                 .eval()
                 .unwrap();
@@ -1382,7 +1390,7 @@ mod tests {
             let _audio = crate::audio_engine::lock_engine_for_test();
             let vfs = stateful_project();
             let mut game = build(&vfs);
-            game.lua().load("effect.hitstop(10)").exec().unwrap();
+            game.frame().lua.load("effect.hitstop(10)").exec().unwrap();
             assert!(game.link().effects.borrow().frozen());
 
             assert!(game.reset(), "the reset ran");
@@ -1412,7 +1420,7 @@ mod tests {
                 vec!["Mute"]
             );
             assert!(!game.fire_menu_item(0));
-            let picked: String = game.lua().load("return Picked").eval().unwrap();
+            let picked: String = game.frame().lua.load("return Picked").eval().unwrap();
             assert_eq!(picked, "new");
         }
 
@@ -1482,7 +1490,7 @@ mod tests {
             let mut game = build(&vfs);
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
-            let apis: Vec<String> = game.lua().load("return Apis").eval().unwrap();
+            let apis: Vec<String> = game.frame().lua.load("return Apis").eval().unwrap();
             assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
         }
 
@@ -1498,11 +1506,11 @@ mod tests {
         fn a_menu_callback_returning_true_keeps_the_menu_open() {
             let mut game = build(&project(&[("main.lua", MENU)]));
             assert!(game.fire_menu_item(0), "returning true keeps it open");
-            let picked: String = game.lua().load("return Picked").eval().unwrap();
+            let picked: String = game.frame().lua.load("return Picked").eval().unwrap();
             assert_eq!(picked, "stay");
 
             assert!(!game.fire_menu_item(1), "returning nothing closes it");
-            let picked: String = game.lua().load("return Picked").eval().unwrap();
+            let picked: String = game.frame().lua.load("return Picked").eval().unwrap();
             assert_eq!(picked, "close");
             assert_eq!(game.last_error(), None);
         }

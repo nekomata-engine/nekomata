@@ -19,7 +19,7 @@ use crate::camera::Camera;
 use crate::capture::{Recorder, save_screenshot};
 use crate::config::Config;
 use crate::effect::Effects;
-use crate::game::{Callbacks, EngineLink, GC_PAUSE, GC_STEPMUL, GC_STEPSIZE, Game, Running};
+use crate::game::{Callbacks, EngineLink, FrameBorrow, GC_PAUSE, GC_STEPMUL, GC_STEPSIZE, Game};
 use crate::images::{ImageIndex, ImageTextures};
 use crate::input;
 use crate::palette::color;
@@ -1083,7 +1083,7 @@ impl Session {
         // frame. Best-effort: if the Lua side has clobbered `neko`
         // somehow, don't tear down the session over it.
         self.elapsed += dt as f64;
-        if let Ok(neko) = self.game.lua().globals().get::<LuaTable>("neko") {
+        if let Ok(neko) = self.game.frame().lua.globals().get::<LuaTable>("neko") {
             let _ = neko.set("elapsed", self.elapsed);
         }
 
@@ -1162,10 +1162,10 @@ impl Session {
 
         self.blit_and_overlay(screen_w, screen_h);
         // Cheap when NEKOMATA_VERBOSE is off: the sampler short-circuits
-        // before touching mlua's allocator. Passing `self.game.lua()` rather
+        // before touching mlua's allocator. Passing the Lua state rather
         // than a pre-fetched `used_memory()` keeps the off-path at a
         // single bool check.
-        self.diag.record(dt, self.game.lua());
+        self.diag.record(dt, self.game.frame().lua);
         true
     }
 
@@ -1173,7 +1173,7 @@ impl Session {
     /// `run()` after `Session::new` finishes (so `_init` has executed
     /// and the Lua heap reflects steady-state). No-op when
     /// `NEKOMATA_VERBOSE` isn't set.
-    fn emit_startup_snapshot(&self) {
+    fn emit_startup_snapshot(&mut self) {
         if !crate::msg::dbg_enabled() {
             return;
         }
@@ -1201,7 +1201,7 @@ impl Session {
                 .user_font
                 .is_some_and(|f| !std::ptr::eq(f, self.font)),
             script_name: &script_name,
-            lua_heap_bytes: self.game.lua().used_memory(),
+            lua_heap_bytes: self.game.frame().lua.used_memory(),
         };
         snap.emit();
     }
@@ -1542,12 +1542,12 @@ impl Session {
             rt,
             ..
         } = self;
-        let Running {
+        let FrameBorrow {
             lua,
             callbacks: Callbacks { update, .. },
             last_error,
             ..
-        } = game.running();
+        } = game.frame();
         let Some(update_fn) = update.as_ref() else {
             return;
         };
@@ -1628,15 +1628,24 @@ impl Session {
             screen_px_used,
             ..
         } = self;
-        let Running {
+        // The frame borrow below holds the game mutably, so the link
+        // handles `_draw` needs are taken first: the font is `'static`,
+        // and the image index and debug rows are cloned `Rc`s.
+        let EngineLink {
+            user_font,
+            images,
+            debug,
+            ..
+        } = game.link();
+        // The user's `font.png`, else the bundled font, so Lua text renders.
+        let user_font: &Font = user_font.unwrap_or(*font);
+        let images = images.clone();
+        let debug = debug.clone();
+        let FrameBorrow {
             lua,
             callbacks: Callbacks { draw, .. },
             last_error,
-            link,
-        } = game.running();
-        // The user's `font.png`, else the bundled font, so Lua text renders.
-        let user_font: &Font = link.user_font.unwrap_or(*font);
-        let EngineLink { images, debug, .. } = link;
+        } = game.frame();
         camera.set(Camera::default());
         let mut d_rt = rl.begin_texture_mode(thread, rt);
         // Keep the RT's alpha opaque while drawing into it so alpha
@@ -1646,7 +1655,7 @@ impl Session {
             let d_rt_cell = std::cell::RefCell::new(&mut d_rt);
             let sprites_ref = sprites.texture();
             let image_textures_ref: &ImageTextures = image_textures;
-            let images_ref: &std::cell::RefCell<ImageIndex> = images;
+            let images_ref: &std::cell::RefCell<ImageIndex> = &images;
             let sprite_pixels_ref: Option<&crate::pixels::Pixels> = sprites.pixels();
             let screen_pixels_ref: Option<&crate::pixels::Pixels> = screen_pixels.as_ref();
             let screen_px_used_ref: &std::cell::Cell<bool> = screen_px_used;
@@ -2608,7 +2617,7 @@ fn start_audio_device() -> Result<RaylibAudio, sola_raylib::core::audio::RaylibA
 /// vfs supports reload, files are re-read on mtime change. F5 always
 /// resets state via `_init()`.
 pub fn run(vfs: Rc<dyn VirtualFs>, dev: bool, force_fullscreen: bool) -> crate::Result<()> {
-    let session = Session::new(vfs, dev, force_fullscreen)?;
+    let mut session = Session::new(vfs, dev, force_fullscreen)?;
     // The last boot breadcrumb on Android: the window is up and `_init`
     // has run. Release smoke tests wait for this line in logcat.
     #[cfg(android)]
@@ -3199,14 +3208,14 @@ mod tests {
     /// advance per glyph, 12 px line height), from `_init`.
     fn measure_hello(call: &str) -> (i32, i32) {
         let vfs = project(&[("main.lua", &format!("function _init() W, H = {call} end"))]);
-        let game = build_game_for(&vfs, false, |c: &Config| {
+        let mut game = build_game_for(&vfs, false, |c: &Config| {
             let mut link = headless_link(c)?;
             link.user_font = Some(crate::font::bundled_for_measuring());
             Ok(link)
         })
         .unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        game.lua().load("return W, H").eval().unwrap()
+        game.frame().lua.load("return W, H").eval().unwrap()
     }
 
     #[test]
@@ -3275,9 +3284,9 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let calls: Vec<String> = game.lua().load("return Calls").eval().unwrap();
+        let calls: Vec<String> = game.frame().lua.load("return Calls").eval().unwrap();
         assert_eq!(calls, vec!["config", "init"]);
     }
 
@@ -3291,14 +3300,14 @@ mod tests {
             "#,
         )]);
         let mut linked_width = None;
-        let game = build_game_for(&vfs, false, |config| {
+        let mut game = build_game_for(&vfs, false, |config| {
             linked_width = Some(config.resolution.w);
             headless_link(config)
         })
         .unwrap();
         assert_eq!(linked_width, Some(200.0));
         assert_eq!(game.config().resolution.w, 200.0);
-        let seen: Vec<f32> = game.lua().load("return Seen").eval().unwrap();
+        let seen: Vec<f32> = game.frame().lua.load("return Seen").eval().unwrap();
         assert_eq!(seen, vec![200.0, 100.0], "_init reads the configured size");
     }
 
@@ -3328,9 +3337,9 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let present: Vec<String> = game.lua().load("return Present").eval().unwrap();
+        let present: Vec<String> = game.frame().lua.load("return Present").eval().unwrap();
         assert_eq!(present.len(), 29, "missing from _init: {present:?}");
     }
 
@@ -3350,10 +3359,11 @@ mod tests {
             )],
             &[("images/hero.png", png(24, 16))],
         );
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let (w, h, has, mw, mh, has_miss): (i32, i32, bool, LuaValue, LuaValue, bool) = game
-            .lua()
+            .frame()
+            .lua
             .load("return HeroW, HeroH, HasHero, MissW, MissH, HasMiss")
             .eval()
             .unwrap();
@@ -3387,21 +3397,21 @@ mod tests {
             )],
             &[("images/hero.png", png(24, 16))],
         );
-        let check = |game: &Game, when: &str| {
+        let check = |game: &mut Game, when: &str| {
             assert!(
                 game.last_error().is_none(),
                 "{when}: {:?}",
                 game.last_error()
             );
-            let fns: Vec<String> = game.lua().load("return ImgFns").eval().unwrap();
+            let fns: Vec<String> = game.frame().lua.load("return ImgFns").eval().unwrap();
             assert_eq!(fns.len(), 6, "{when}, missing from _init: {fns:?}");
-            let w: i32 = game.lua().load("return HeroW").eval().unwrap();
+            let w: i32 = game.frame().lua.load("return HeroW").eval().unwrap();
             assert_eq!(w, 24, "{when}");
         };
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
-        check(&game, "first build");
+        check(&mut game, "first build");
         assert!(game.reset(), "the reset ran");
-        check(&game, "after reset");
+        check(&mut game, "after reset");
     }
 
     /// Every `gfx` function a built game sees, the image functions
@@ -3410,8 +3420,8 @@ mod tests {
     fn every_gfx_function_the_builder_registers_is_in_the_api_stubs() {
         let meta = include_str!("../meta/nekomata.lua");
         let vfs = project(&[("main.lua", "")]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
-        let gfx: LuaTable = game.lua().globals().get("gfx").unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let gfx: LuaTable = game.frame().lua.globals().get("gfx").unwrap();
         let mut names = Vec::new();
         for pair in gfx.pairs::<String, LuaValue>() {
             let (name, value) = pair.unwrap();
@@ -3484,9 +3494,9 @@ mod tests {
             ("main.lua", r#"Player = require("player")"#),
             ("player.lua", "return { hp = 3 }"),
         ]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let hp: i32 = game.lua().load("return Player.hp").eval().unwrap();
+        let hp: i32 = game.frame().lua.load("return Player.hp").eval().unwrap();
         assert_eq!(hp, 3);
     }
 
@@ -3502,10 +3512,11 @@ mod tests {
             .find(|f| f.rel == "main.lua")
             .expect("init writes main.lua");
         let vfs = project(&[("main.lua", &main.contents)]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let has_state: bool = game
-            .lua()
+            .frame()
+            .lua
             .load("_update(1/60) return type(State) == 'table'")
             .eval()
             .unwrap();
@@ -3518,17 +3529,19 @@ mod tests {
     fn catmark_builds_and_steps_frames_on_this_lua_vm() {
         let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
         let vfs = project(&[("main.lua", &main)]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let count: i64 = game
-            .lua()
+            .frame()
+            .lua
             .load("for _ = 1, 10 do _update(1/60) end return State.count")
             .eval()
             .unwrap();
         assert!(count > 0, "_init spawns the first batch of cats");
         // The on-screen hints name each control's binding.
         let labels: Vec<Option<String>> = game
-            .lua()
+            .frame()
+            .lua
             .load("return { input.mapping_for(input.BTN1), input.mapping_for(input.BTN2), input.mapping_for(input.BTN3), input.mapping_for(input.BTN4), input.mapping_for(input.DOWN) }")
             .eval()
             .unwrap();
@@ -3552,9 +3565,9 @@ mod tests {
 
         let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
         let vfs = project(&[("main.lua", &main)]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let lua = game.lua();
+        let lua = game.frame().lua;
         let gfx: LuaTable = lua.globals().get("gfx").unwrap();
         let spr = lua
             .create_function(|_, _: (i32, f32, f32, Option<f32>)| Ok(()))
@@ -3633,10 +3646,11 @@ mod tests {
     fn catmark_ramp_steps_and_stops_on_this_lua_vm() {
         let main = std::fs::read_to_string("examples/catmark.lua").unwrap();
         let vfs = project(&[("main.lua", &main)]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let (start, after_step, still_on, after_stop, stopped): (i64, i64, bool, i64, bool) = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "print = function() end
                  local start = State.count
@@ -3662,10 +3676,11 @@ mod tests {
     /// whichever Lua VM this build links, in dev, where live reload counts.
     #[test]
     fn the_luajit_example_passes_its_checks_on_this_lua_vm() {
-        let game = load_example("examples/luajit/main.lua");
+        let mut game = load_example("examples/luajit/main.lua");
         assert_eq!(game.config().lua_vm, LuaVm::Luajit);
         let failed: Vec<String> = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local failed = {}
                  for _, c in ipairs(Checks) do
@@ -3676,7 +3691,7 @@ mod tests {
             .eval()
             .unwrap();
         assert!(failed.is_empty(), "failing checks: {failed:?}");
-        let reloads: i64 = game.lua().load("return Reloads").eval().unwrap();
+        let reloads: i64 = game.frame().lua.load("return Reloads").eval().unwrap();
         assert_eq!(reloads, 0, "a fresh VM has not reloaded yet");
     }
 
@@ -3684,9 +3699,10 @@ mod tests {
     /// with no input, and a bonk that reports its event and then ends.
     #[test]
     fn the_animation_example_plays_its_animation_file() {
-        let game = load_example("examples/animation/main.lua");
+        let mut game = load_example("examples/animation/main.lua");
         let (name, spr, bonk_events, done): (String, i64, String, bool) = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "_update(1 / 60)
                  local name, spr = State.cat.name, State.cat:spr()
@@ -3704,9 +3720,10 @@ mod tests {
     /// and the HUD tally counts every lunge.
     #[test]
     fn the_util_example_lunges_every_three_seconds_and_counts_it() {
-        let game = load_example("examples/util.lua");
+        let mut game = load_example("examples/util.lua");
         let counts: Vec<i64> = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local out = {}
                  for _ = 1, 179 do _update(1 / 60) end
@@ -3727,9 +3744,10 @@ mod tests {
     /// shows past an edge.
     #[test]
     fn the_scrolling_example_keeps_its_camera_inside_the_level() {
-        let game = load_example("examples/scrolling/main.lua");
+        let mut game = load_example("examples/scrolling/main.lua");
         let cams: Vec<f64> = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local out = {}
                  local function record()
@@ -3759,9 +3777,10 @@ mod tests {
     /// returns the previous position.
     #[test]
     fn the_pico8_shim_camera_persists_across_draw_calls() {
-        let game = load_example("examples/pico8/main.lua");
+        let mut game = load_example("examples/pico8/main.lua");
         let log: Vec<String> = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local log = {}
                  -- Record every gfx call the shim makes, by name and args.
@@ -3808,9 +3827,10 @@ mod tests {
     /// camera centres the ship and stops at the world's edges.
     #[test]
     fn the_pico8_example_scrolls_with_the_ship() {
-        let game = load_example("examples/pico8/main.lua");
+        let mut game = load_example("examples/pico8/main.lua");
         let cams: Vec<f64> = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local out = {}
                  for _, x in ipairs({ 312, 0, 10000 }) do
@@ -3826,7 +3846,8 @@ mod tests {
         assert_eq!(cams, vec![160.0, 0.0, 640.0]);
         // Its _draw scrolls the world, then draws the HUD unshifted.
         let (first, last): (String, String) = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "local cams = {}
                  gfx = setmetatable({ camera = function(x, y)
@@ -3846,7 +3867,7 @@ mod tests {
     /// makes exactly one switch.
     #[test]
     fn the_scene_switching_example_fades_between_scenes() {
-        let game = load_example("examples/scene_switching/main.lua");
+        let mut game = load_example("examples/scene_switching/main.lua");
         let (launch, fade_out, fade_in, after, back): (
             Vec<f64>,
             Vec<f64>,
@@ -3854,7 +3875,8 @@ mod tests {
             String,
             String,
         ) = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "Pressing = false
                      input.pressed = function() return Pressing end
@@ -3931,9 +3953,10 @@ mod tests {
     #[test]
     fn the_band_example_plays_its_pattern_files() {
         let _guard = crate::audio_engine::lock_engine_for_test();
-        let game = load_example("examples/band/main.lua");
+        let mut game = load_example("examples/band/main.lua");
         let (verse, chorus): (bool, bool) = game
-            .lua()
+            .frame()
+            .lua
             .load(
                 "_update()
                  local verse = Song ~= nil and not SongStale
@@ -3994,11 +4017,12 @@ mod tests {
             function _init() Seen = { mask = MASK, unpack = unpack, jit = jit } end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         assert_eq!(game.config().lua_vm, LuaVm::Luajit);
         let (mask, unpack_nil, jit_nil): (i64, bool, bool) = game
-            .lua()
+            .frame()
+            .lua
             .load("return Seen.mask, Seen.unpack == nil, Seen.jit == nil")
             .eval()
             .unwrap();
@@ -4013,18 +4037,22 @@ mod tests {
             function _init() HasBit = bit ~= nil; HasJit = jit ~= nil end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let (has_bit, has_jit): (bool, bool) =
-            game.lua().load("return HasBit, HasJit").eval().unwrap();
+        let (has_bit, has_jit): (bool, bool) = game
+            .frame()
+            .lua
+            .load("return HasBit, HasJit")
+            .eval()
+            .unwrap();
         assert_eq!((has_bit, has_jit), (cfg!(luajit), cfg!(luajit)));
     }
 
     #[test]
     fn build_game_passes_dev_mode_to_the_api() {
         let vfs = project(&[("main.lua", "")]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
-        let dev: bool = game.lua().load("return neko.IS_DEV").eval().unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
+        let dev: bool = game.frame().lua.load("return neko.IS_DEV").eval().unwrap();
         assert!(dev);
     }
 
@@ -4047,11 +4075,11 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let got: Vec<String> = game.lua().load("return Got").eval().unwrap();
+        let got: Vec<String> = game.frame().lua.load("return Got").eval().unwrap();
         assert_eq!(got, vec!["hi", "42", "1.5", "false", "nil"]);
-        let unknown: LuaValue = game.lua().load("return Unknown").eval().unwrap();
+        let unknown: LuaValue = game.frame().lua.load("return Unknown").eval().unwrap();
         assert!(
             unknown.is_nil(),
             "unknown key reads as nil, got {unknown:?}"
@@ -4072,11 +4100,12 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         type Got = (bool, bool, bool, String, bool, String, bool, String);
         let (empty_ok, pairs_ok, odd_ok, odd_err, nan_ok, nan_err, arg_ok, arg_err): Got = game
-            .lua()
+            .frame()
+            .lua
             .load("return EmptyOk, PairsOk, OddOk, OddErr, NanOk, NanErr, ArgOk, ArgErr")
             .eval()
             .unwrap();
@@ -4114,11 +4143,12 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         type Got = (bool, bool, bool, String, bool, String, bool, String);
         let (empty_ok, pairs_ok, odd_ok, odd_err, type_ok, type_err, miss_ok, miss_err): Got = game
-            .lua()
+            .frame()
+            .lua
             .load("return EmptyOk, PairsOk, OddOk, OddErr, TypeOk, TypeErr, MissOk, MissErr")
             .eval()
             .unwrap();
@@ -4155,10 +4185,11 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, true, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, true, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let (set_ok, set_err, get_ok, get_err, bare): (bool, String, bool, String, String) = game
-            .lua()
+            .frame()
+            .lua
             .load("return SetOk, SetErr, GetOk, GetErr, Bare")
             .eval()
             .unwrap();
@@ -4188,9 +4219,9 @@ mod tests {
             end
             "#,
         )]);
-        let game = build_game_for(&vfs, false, headless_link).unwrap();
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let playing: bool = game.lua().load("return Playing").eval().unwrap();
+        let playing: bool = game.frame().lua.load("return Playing").eval().unwrap();
         assert!(!playing, "nothing plays without an audio device");
     }
 
@@ -4274,12 +4305,12 @@ mod tests {
             }
 
             /// Evaluates `code` in the game's Lua state.
-            fn eval<T: FromLuaMulti>(&self, code: &str) -> T {
-                self.game.lua().load(code).eval().unwrap()
+            fn eval<T: FromLuaMulti>(&mut self, code: &str) -> T {
+                self.game.frame().lua.load(code).eval().unwrap()
             }
 
             fn update(&mut self) {
-                let update = self.game.running().callbacks.update.clone().unwrap();
+                let update = self.game.frame().callbacks.update.clone().unwrap();
                 update.call::<()>(()).unwrap();
             }
         }
@@ -4316,7 +4347,7 @@ mod tests {
             crate::vfs::touch(&dir.path().join("main.lua"), later);
 
             assert_eq!(game.poll_reload(), ScriptReload::Nothing);
-            let runs: i32 = game.lua().load("return Runs").eval().unwrap();
+            let runs: i32 = game.frame().lua.load("return Runs").eval().unwrap();
             assert_eq!(runs, 1);
         }
 
@@ -4865,7 +4896,8 @@ mod tests {
                 dev.save("enemy.lua", &enemy_with_speed(n));
                 assert_eq!(dev.reload(), ScriptReload::Reloaded);
                 dev.game
-                    .lua()
+                    .frame()
+                    .lua
                     .load(format!("Spawned{n} = Enemy.new()"))
                     .exec()
                     .unwrap();
@@ -4905,7 +4937,7 @@ mod tests {
                 ("main.lua", r#"Tune = require("tune")"#),
                 ("tune.lua", "return { gravity = 9, drag = 1 }"),
             ]);
-            dev.game.lua().load("Held = Tune").exec().unwrap();
+            dev.game.frame().lua.load("Held = Tune").exec().unwrap();
 
             dev.save("tune.lua", "return { gravity = 9 }");
 
@@ -4928,7 +4960,7 @@ mod tests {
                 ("main.lua", r#"Make = require("make")"#),
                 ("make.lua", &callable(1)),
             ]);
-            dev.game.lua().load("Held = Make").exec().unwrap();
+            dev.game.frame().lua.load("Held = Make").exec().unwrap();
 
             dev.save("make.lua", &callable(2));
 
@@ -4942,7 +4974,12 @@ mod tests {
                 ("main.lua", r#"Tune = require("tune")"#),
                 ("tune.lua", "return { jump = { height = 3, hang = 1 } }"),
             ]);
-            dev.game.lua().load("OldJump = Tune.jump").exec().unwrap();
+            dev.game
+                .frame()
+                .lua
+                .load("OldJump = Tune.jump")
+                .exec()
+                .unwrap();
 
             dev.save("tune.lua", "return { jump = { height = 4 } }");
 
@@ -4989,9 +5026,14 @@ mod tests {
             }
             assert!(dev.game.reset(), "the reset ran");
 
-            let game = &dev.game;
+            let game = &mut dev.game;
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
-            let speed: i32 = game.lua().load("return State.e:speed()").eval().unwrap();
+            let speed: i32 = game
+                .frame()
+                .lua
+                .load("return State.e:speed()")
+                .eval()
+                .unwrap();
             assert_eq!(speed, 3);
         }
     }

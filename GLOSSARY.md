@@ -280,6 +280,10 @@ details, no specs.
   cursor moves down after a note, rest, tie or typed **step volume** is
   entered. Adjustable;
   `0` keeps the cursor in place.
+- **Shadow** — in the **pattern editor**, the **steps** `Ctrl+E` cut off
+  a **track**'s end, kept so lengthening the track brings them back. It
+  follows the track through a rename and comes back with it on undo.
+  Never saved; forgotten when another **pattern file** opens.
 - **Pattern file** — a **module** under the **project**'s `patterns/`
   folder holding one **pattern**'s data, named after the file. Owned by
   the **pattern editor**: plain data only, rewritten whole on save. A

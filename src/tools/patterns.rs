@@ -3138,6 +3138,24 @@ mod tests {
     }
 
     #[test]
+    fn the_cut_steps_survive_an_outside_change() {
+        let (dir, mut state) = opened("end-reread", PATTERN);
+        state.press(Key::ToggleEdit);
+        // lead is C4, -, E4, &.
+        let lead = steps(&state, 0);
+        state.cursor = (0, 0);
+        state.press(Key::SetEnd);
+        let mut outside = pattern_doc::load(&on_disk(&dir)).unwrap();
+        outside.bpm = 90.0;
+        std::fs::write(dir.0.join("patterns/song.lua"), pattern_doc::save(&outside)).unwrap();
+        state.sync(0.0);
+        assert_eq!(state.pattern().unwrap().bpm, 90.0, "read again");
+        state.cursor = (0, 3);
+        state.press(Key::SetEnd);
+        assert_eq!(steps(&state, 0), lead, "the cut steps come back");
+    }
+
+    #[test]
     fn the_cut_steps_are_forgotten_when_another_pattern_opens() {
         let (dir, mut state) = opened("end-forgets", PATTERN);
         std::fs::write(dir.0.join("patterns/other.lua"), PATTERN).unwrap();

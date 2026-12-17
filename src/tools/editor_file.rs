@@ -46,6 +46,13 @@ pub(super) trait Kind {
     fn stem(&self) -> &str;
     /// A document opened on `data`, with no undo history.
     fn open(&self, data: Self::Data) -> Self::Doc;
+    /// A document opened on `data`, the open file read again after an
+    /// outside change; `earlier` is the document it replaces. Like
+    /// [`Kind::open`] unless the kind keeps unsaved editor state across a
+    /// re-read.
+    fn reopen(&self, _earlier: &Self::Doc, data: Self::Data) -> Self::Doc {
+        self.open(data)
+    }
     fn data<'a>(&self, doc: &'a Self::Doc) -> &'a Self::Data;
     /// Applies `command`, or refuses it with the reason, changing nothing.
     fn apply(&self, doc: &mut Self::Doc, command: Self::Command) -> Result<(), String>;
@@ -493,12 +500,22 @@ impl<K: Kind> EditorFiles<K> {
         };
         let fingerprint = Fingerprint::of(&path);
         let mut links = Links::default();
+        // The file read again: the document it replaces.
+        let earlier = self
+            .open
+            .as_ref()
+            .filter(|open| open.name == name)
+            .and_then(|open| open.state.as_ref().ok())
+            .map(|editing| &editing.doc);
         let state = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 links = Links::of(self.kind.links(&text));
                 match self.kind.load(&text) {
                     Ok(data) => Ok(Editing {
-                        doc: self.kind.open(data.clone()),
+                        doc: match earlier {
+                            Some(earlier) => self.kind.reopen(earlier, data.clone()),
+                            None => self.kind.open(data.clone()),
+                        },
                         on_disk: data,
                     }),
                     Err(reason) => Err(ReadOnly { reason, text }),

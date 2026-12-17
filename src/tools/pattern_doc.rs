@@ -745,6 +745,9 @@ impl super::editor_file::Kind for PatternKind {
     fn open(&self, pattern: Pattern) -> Document {
         Document::new(pattern)
     }
+    fn reopen(&self, earlier: &Document, pattern: Pattern) -> Document {
+        Document::reread(earlier, pattern)
+    }
     fn data<'a>(&self, doc: &'a Document) -> &'a Pattern {
         doc.pattern()
     }
@@ -821,8 +824,9 @@ struct Snapshot {
 }
 
 /// A pattern being edited: the [`Pattern`] plus its tracks' shadows and
-/// its undo history. The shadows are editor state, never saved, so a
-/// document opened again starts without them. Other editor state that
+/// its undo history. The shadows are editor state, never saved: another
+/// pattern opening forgets them, the file read again after an outside
+/// change keeps them ([`Document::reread`]). Other editor state that
 /// isn't saved (edit mode, edit step, default step volume, mute, solo)
 /// lives in the tab, not here.
 #[derive(Debug, Clone, PartialEq)]
@@ -846,6 +850,21 @@ impl Document {
             redo: Vec::new(),
             gesture: None,
         }
+    }
+
+    /// `pattern`, the file read again after an outside change, replacing
+    /// `earlier`: no undo history, but the shadows of the tracks it still
+    /// has stay.
+    pub(crate) fn reread(earlier: &Document, pattern: Pattern) -> Self {
+        let mut doc = Document::new(pattern);
+        doc.now.shadows = earlier
+            .now
+            .shadows
+            .iter()
+            .filter(|(name, _)| doc.now.pattern.tracks.iter().any(|t| &t.name == *name))
+            .map(|(name, shadow)| (name.clone(), shadow.clone()))
+            .collect();
+        doc
     }
 
     pub(crate) fn pattern(&self) -> &Pattern {
@@ -2218,6 +2237,22 @@ return {{
         // At the track's last step: nothing changes.
         assert_eq!(edit(STRINGS_FILE, &[set_end(1, 3)]), STRINGS_FILE);
         assert_eq!(edit(STRINGS_FILE, &[set_end(2, 3)]), STRINGS_FILE);
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_cut_steps_with_their_track() {
+        let lead = "C4 - E4 & G#4 - - -";
+        let remove = Command::RemoveTrack { track: 0 };
+        let removed = [set_end(0, 0), remove, Command::Undo, Command::Redo];
+        let mut commands = removed.to_vec();
+        commands.extend([Command::Undo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the removal undone");
+        let renamed = [set_end(0, 0), rename_track(0, "melody")];
+        let mut commands = renamed.to_vec();
+        commands.extend([Command::Undo, Command::Redo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the rename redone");
+        commands.extend([Command::Undo, Command::Undo, set_end(0, 7)]);
+        assert_eq!(rows(&commands)[0], lead, "the rename undone");
     }
 
     #[test]

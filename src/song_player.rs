@@ -11,6 +11,12 @@
 //! empty row it goes back to its first row with `loop`, or falls silent
 //! without it, and the song has ended once every track has.
 //!
+//! A `TPO` on any track's step sets the song's tempo: before any track
+//! plays that sample, every track's clock takes the new tempo from the
+//! step's exact start, part-way through its own step or not, the rightmost
+//! track winning a tie ([`PatternPlayer::tempo_due`]). Each keeps its own
+//! step rate, so the tracks still meet on the beat (ADR 0028).
+//!
 //! Pure and allocation-free once built, like [`PatternPlayer`]: the main
 //! thread builds it and hands it to the mixer, which ticks it once a sample.
 
@@ -53,7 +59,7 @@ impl SongPlayer {
             Some(TrackPlayer {
                 row: 0,
                 entry: 0,
-                player: PatternPlayer::new(id, &phrase.pattern, 0),
+                player: PatternPlayer::for_phrase(id, &phrase.pattern),
             })
         });
         let mut player = Self {
@@ -97,7 +103,10 @@ impl SongPlayer {
         if self.finished {
             return false;
         }
-        let mut started = false;
+        // Every track moves on to its next phrase first, so the steps about
+        // to start are known: a `TPO` on one sets the song's tempo on every
+        // track before any plays (ADR 0028). The rightmost wins a tie.
+        let mut tempo = None;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
@@ -111,6 +120,19 @@ impl SongPlayer {
                 (t.row, t.entry, phrase) = (row, entry, next);
                 t.player.continue_into(&phrase.pattern);
             }
+            tempo = t.player.tempo_due(&phrase.pattern).or(tempo);
+        }
+        if let Some((bpm, at)) = tempo {
+            for t in self.tracks.iter_mut().flatten() {
+                t.player.retime(bpm, at);
+            }
+        }
+        let mut started = false;
+        for (track, slot) in self.tracks.iter_mut().enumerate() {
+            let Some(t) = slot else { continue };
+            let Some(phrase) = song.phrase_at(track, t.row, t.entry) else {
+                continue;
+            };
             started |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
                 *slot = None;
@@ -621,5 +643,168 @@ mod tests {
                 113_143, 123_429
             ]
         );
+    }
+
+    /// `TPO` sets the song's tempo, on every track (ADR 0028).
+    mod tempo {
+        use super::*;
+        use crate::step_command::StepCommand;
+
+        /// A step at 120 bpm, one step a beat: half a 60 bpm one.
+        const FAST: u64 = STEP / 2;
+
+        /// `step` with step command `text`.
+        fn with(step: Step, text: &str) -> Step {
+            let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
+            match step {
+                Step::Pitch(hz, params) => {
+                    Step::Pitch(hz, crate::pattern::StepParams { cmd, ..params })
+                }
+                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
+                Step::Rest { .. } => Step::Rest { cmd },
+            }
+        }
+
+        /// A one-row song at `bpm`: a track per (steps, steps_per_beat),
+        /// with `commands` (track, step, command) on its steps.
+        fn song(
+            bpm: f32,
+            looping: bool,
+            tracks: &[(&str, f32)],
+            commands: &[(usize, usize, &str)],
+        ) -> Song {
+            let mut spec = one_row(bpm, looping, tracks);
+            for (track, step, text) in commands {
+                let steps = &mut spec.phrases.get_mut(&format!("p{track}")).unwrap().steps;
+                steps[*step] = with(steps[*step], text);
+            }
+            compile(spec).unwrap()
+        }
+
+        /// Runs `song` for `samples` samples: each note-on's sample, pitch
+        /// and the tempo its synced LFOs take.
+        fn played(player: &mut SongPlayer, song: &Song, samples: u64) -> Vec<(u64, f32, f32)> {
+            let mut voices = 0;
+            let mut out = Vec::new();
+            for sample in 0..samples {
+                player.tick(
+                    song,
+                    &mut || {
+                        voices += 1;
+                        voices
+                    },
+                    &mut |a| {
+                        if let Action::NoteOn { note, .. } = a {
+                            out.push((sample, note.patch.freq_hz.unwrap(), note.tempo_bpm));
+                        }
+                    },
+                );
+            }
+            out
+        }
+
+        fn starts(notes: &[(u64, f32, f32)], note: &str) -> Vec<u64> {
+            let pairs: Vec<(u64, f32)> = notes.iter().map(|(s, f, _)| (*s, *f)).collect();
+            at(&pairs, note)
+        }
+
+        #[test]
+        fn a_tpo_on_one_track_sets_the_tempo_of_every_track_from_its_step() {
+            let song = song(
+                60.0,
+                false,
+                &[("C4,C4,C4,C4", 1.0), ("E4,E4,E4,E4,E4,E4,E4,E4", 2.0)],
+                &[(0, 1, "TPO78")],
+            );
+            let notes = played(&mut SongPlayer::new(3, &song), &song, 4 * STEP);
+            assert_eq!(
+                starts(&notes, "C4"),
+                [0, STEP, STEP + FAST, STEP + 2 * FAST]
+            );
+            assert_eq!(
+                starts(&notes, "E4"),
+                [
+                    0,
+                    STEP / 2,
+                    STEP,
+                    STEP + FAST / 2,
+                    STEP + FAST,
+                    STEP + 3 * FAST / 2,
+                    STEP + 2 * FAST,
+                    STEP + 5 * FAST / 2
+                ]
+            );
+        }
+
+        #[test]
+        fn a_tpo_part_way_through_another_tracks_step_shortens_the_rest_of_it() {
+            // Half a beat in, track 2 doubles the tempo: track 1's last
+            // half beat takes a quarter of a 60 bpm beat, so both still
+            // meet on the beat.
+            let song = song(
+                60.0,
+                false,
+                &[("C4,C4", 1.0), ("E4,E4,E4", 2.0)],
+                &[(1, 1, "TPO78")],
+            );
+            let notes = played(&mut SongPlayer::new(3, &song), &song, 2 * STEP);
+            assert_eq!(starts(&notes, "C4"), [0, STEP / 2 + FAST / 2]);
+            assert_eq!(starts(&notes, "E4"), [0, STEP / 2, STEP / 2 + FAST / 2]);
+        }
+
+        #[test]
+        fn tracks_retimed_by_a_tpo_stay_on_the_beat_without_drift() {
+            // 70 bpm at 48 kHz, a beat 41 142.857 samples; a quarter beat
+            // in, track 2's TPO5B makes it 91 bpm, a beat 31 648.352.
+            let song = song(
+                70.0,
+                true,
+                &[("C4,C4,C4", 3.0), ("E4,E4,E4,E4", 4.0)],
+                &[(1, 1, "TPO5B")],
+            );
+            let notes = played(&mut SongPlayer::new(3, &song), &song, 41_143 + 31_649 * 60);
+            let (tri, six) = (starts(&notes, "C4"), starts(&notes, "E4"));
+            let tpo = 41_142.857_142_857 / 4.0;
+            let fast_beat = 48_000.0 * 60.0 / 91.0;
+            for b in 1..60 {
+                let beat = (tpo + (b as f64 - 0.25) * fast_beat).round() as u64;
+                assert!(tri.contains(&beat), "beat {b} at {beat} on the triplets");
+                assert!(six.contains(&beat), "beat {b} at {beat} on the sixteenths");
+            }
+        }
+
+        #[test]
+        fn the_rightmost_tpo_on_a_tick_wins_and_every_note_on_it_takes_it() {
+            // 0x1E is 30 bpm, 0x78 120.
+            let song = song(
+                60.0,
+                false,
+                &[("C4,C4,C4", 1.0), ("E4,E4,E4", 1.0)],
+                &[(0, 1, "TPO1E"), (1, 1, "TPO78")],
+            );
+            let notes = played(&mut SongPlayer::new(3, &song), &song, STEP + FAST + 1);
+            assert_eq!(starts(&notes, "C4"), [0, STEP, STEP + FAST]);
+            assert_eq!(starts(&notes, "E4"), [0, STEP, STEP + FAST]);
+            let tempos: Vec<f32> = notes.iter().map(|(.., bpm)| *bpm).collect();
+            assert_eq!(tempos, [60.0, 60.0, 120.0, 120.0, 120.0, 120.0]);
+        }
+
+        #[test]
+        fn the_tempo_holds_through_a_loop_and_a_fresh_play_starts_at_the_songs_bpm() {
+            let song = song(
+                60.0,
+                true,
+                &[("C4,C4", 1.0), ("E4", 1.0)],
+                &[(0, 1, "TPO78")],
+            );
+            let mut player = SongPlayer::new(3, &song);
+            let notes = played(&mut player, &song, STEP + 3 * FAST + 1);
+            assert_eq!(
+                starts(&notes, "E4"),
+                [0, STEP, STEP + FAST, STEP + 2 * FAST, STEP + 3 * FAST]
+            );
+            let notes = played(&mut SongPlayer::new(3, &song), &song, STEP + 1);
+            assert_eq!(starts(&notes, "E4"), [0, STEP], "back at 60 bpm");
+        }
     }
 }

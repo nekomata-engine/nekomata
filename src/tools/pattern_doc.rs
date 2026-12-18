@@ -394,7 +394,10 @@ fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), String> {
             }
             Data::Table(tokens) => {
                 forms.push(Form::Tokens);
-                read_tokens(&name, tokens)?
+                read_tokens(&format!("track `{name}`"), tokens, Tokens::Pattern)?
+                    .into_iter()
+                    .map(|(step, _)| step)
+                    .collect()
             }
             other => {
                 return Err(reason(format!(
@@ -420,10 +423,28 @@ fn read_tracks(value: Data) -> Result<(Vec<NamedSteps>, Form), String> {
     Ok((tracks, form))
 }
 
-/// A token array's steps, in order.
-fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, String> {
+/// Which file a token array is read for: a pattern file's steps take
+/// `note`, `volume` and `cmd`; a song file's phrase steps an `instrument`
+/// too (ADR 0028).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tokens {
+    Pattern,
+    Phrase,
+}
+
+/// A step and the instrument it names, if any.
+pub(crate) type TokenStep = (Step, Option<String>);
+
+/// A token array's steps, in order, each with the instrument it names
+/// (never one in a pattern file). `place` names the array in reasons:
+/// "track `bass`".
+pub(crate) fn read_tokens(
+    place: &str,
+    entries: Vec<(Data, Data)>,
+    tokens: Tokens,
+) -> Result<Vec<TokenStep>, String> {
     if entries.is_empty() {
-        return Err(reason(format!("track `{track}` has no steps")));
+        return Err(reason(format!("{place} has no steps")));
     }
     let mut steps = Vec::with_capacity(entries.len());
     for (i, (key, token)) in entries.into_iter().enumerate() {
@@ -431,34 +452,39 @@ fn read_tokens(track: &str, entries: Vec<(Data, Data)>) -> Result<Vec<Step>, Str
             Data::Int(n) if n == i as i64 + 1 => {}
             Data::Str(key) => {
                 return Err(reason(format!(
-                    "track `{track}` has a named entry `{key}`; a token array only lists steps"
+                    "{place} has a named entry `{key}`; a token array only lists steps"
                 )));
             }
             _ => {
                 return Err(reason(format!(
-                    "track `{track}` has a step out of order; a token array only lists steps"
+                    "{place} has a step out of order; a token array only lists steps"
                 )));
             }
         }
-        steps.push(read_token(track, steps.len() + 1, token)?);
+        steps.push(read_token(place, steps.len() + 1, token, tokens)?);
     }
     Ok(steps)
 }
 
 /// One entry of a token array: `"C4"`, `"-"`, `"&"`, or a note table
 /// `{ note = "C4", volume = 0.8, cmd = "DEL02" }` (or `{ "C4", ... }`).
-fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> {
+fn read_token(
+    place: &str,
+    step_no: usize,
+    token: Data,
+    tokens: Tokens,
+) -> Result<TokenStep, String> {
     let note = |text: &str| {
         crate::pattern::parse_note_token(text)
             .map(from_engine)
-            .map_err(|e| reason(format!("track `{track}`: {e}")))
+            .map_err(|e| reason(format!("{place}: {e}")))
     };
     let fields = match token {
-        Data::Str(text) => return note(&text),
+        Data::Str(text) => return Ok((note(&text)?, None)),
         Data::Table(fields) => fields,
         other => {
             return Err(reason(format!(
-                "track `{track}` has a {} step; a step is a note string or a note table",
+                "{place} has a {} step; a step is a note string or a note table",
                 kind(&other)
             )));
         }
@@ -466,13 +492,14 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
     let mut step = None;
     let mut volume = None;
     let mut cmd_text = None;
+    let mut instrument = None;
     for (key, value) in fields {
         let key = match key {
             Data::Int(1) => "note".to_string(),
             Data::Str(key) => key,
             other => {
                 return Err(reason(format!(
-                    "track `{track}` has a step with a {} key",
+                    "{place} has a step with a {} key",
                     kind(&other)
                 )));
             }
@@ -481,7 +508,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
             "note" => {
                 let Data::Str(text) = value else {
                     return Err(reason(format!(
-                        "track `{track}` has a step note that is a {}, not a string",
+                        "{place} has a step note that is a {}, not a string",
                         kind(&value)
                     )));
                 };
@@ -497,7 +524,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
                         None => format!("a {}", kind(&value)),
                     };
                     return Err(reason(format!(
-                        "track `{track}`: step {step_no}: volume must be a number from 0 to 1, got {got}"
+                        "{place}: step {step_no}: volume must be a number from 0 to 1, got {got}"
                     )));
                 };
                 volume = Some(v);
@@ -505,7 +532,7 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
             "cmd" => {
                 let Data::Str(text) = value else {
                     return Err(reason(format!(
-                        "track `{track}`: step {step_no}: {}",
+                        "{place}: step {step_no}: {}",
                         crate::step_command::non_string_error(kind(&value))
                     )));
                 };
@@ -513,41 +540,58 @@ fn read_token(track: &str, step_no: usize, token: Data) -> Result<Step, String> 
             }
             "slide" => {
                 return Err(reason(format!(
-                    "track `{track}`: step {step_no}: {}",
+                    "{place}: step {step_no}: {}",
                     crate::pattern::SLIDE_RETIRED
                 )));
             }
+            "instrument" if tokens == Tokens::Phrase => {
+                // Empty, as `song.compile` reads it, names none.
+                match value {
+                    Data::Bool(false) => {}
+                    Data::Str(name) if name.is_empty() => {}
+                    Data::Str(name) => instrument = Some(name),
+                    other => {
+                        return Err(reason(format!(
+                            "{place}: step {step_no}: `instrument` must be an instrument's name, got a {}",
+                            kind(&other)
+                        )));
+                    }
+                }
+            }
             _ => {
+                let keys = match tokens {
+                    Tokens::Pattern => "`note`, `volume` and `cmd`",
+                    Tokens::Phrase => "`note`, `volume`, `cmd` and `instrument`",
+                };
                 return Err(reason(format!(
-                    "track `{track}` has a step with `{key}`; the editor writes only `note`, `volume` and `cmd`"
+                    "{place} has a step with `{key}`; the editor writes only {keys}"
                 )));
             }
         }
     }
     let Some(step) = step else {
-        return Err(reason(format!(
-            "track `{track}` has a step table without a note"
-        )));
+        return Err(reason(format!("{place} has a step table without a note")));
     };
     // Checked as pattern.compile checks it, so the editor never opens what
     // the game refuses (ADR 0023).
     let cmd = match cmd_text {
         Some(text) => Some(
             StepCommand::parse(&text, step.kind())
-                .map_err(|e| reason(format!("track `{track}`: step {step_no}: {e}")))?,
+                .map_err(|e| reason(format!("{place}: step {step_no}: {e}")))?,
         ),
         None => None,
     };
-    match step {
-        Step::Note { midi, .. } => Ok(Step::Note { midi, volume, cmd }),
-        Step::Tie { .. } => Ok(Step::Tie { volume, cmd }),
+    let step = match step {
+        Step::Note { midi, .. } => Step::Note { midi, volume, cmd },
+        Step::Tie { .. } => Step::Tie { volume, cmd },
         // The engine plays a rest the same with or without a volume.
-        Step::Rest { .. } => Ok(Step::Rest { cmd }),
-    }
+        Step::Rest { .. } => Step::Rest { cmd },
+    };
+    Ok((step, instrument))
 }
 
 /// An engine step as a document step.
-fn from_engine(step: crate::pattern::Step) -> Step {
+pub(crate) fn from_engine(step: crate::pattern::Step) -> Step {
     match step {
         crate::pattern::Step::Pitch(hz, params) => Step::Note {
             midi: super::pitch::hz_to_midi(hz).round() as i32,
@@ -581,13 +625,19 @@ fn token(step: Step) -> String {
 /// command is a table (`note`, then `volume`, then `cmd`). A note at 1 is
 /// bare.
 pub(crate) fn token_entry(step: Step) -> String {
+    token_entry_naming(step, None)
+}
+
+/// [`token_entry`] for a phrase step, which can also name the instrument
+/// it changes to: then it is a table, `instrument` last.
+pub(crate) fn token_entry_naming(step: Step, instrument: Option<&str>) -> String {
     let volume = match step {
         Step::Note { volume, .. } => volume.and_then(note_volume),
         Step::Tie { volume, .. } => volume,
         Step::Rest { .. } => None,
     };
     let cmd = step.cmd();
-    if volume.is_none() && cmd.is_none() {
+    if volume.is_none() && cmd.is_none() && instrument.is_none() {
         return format!("\"{}\"", token(step));
     }
     let mut out = format!("{{ note = \"{}\"", token(step));
@@ -596,6 +646,9 @@ pub(crate) fn token_entry(step: Step) -> String {
     }
     if let Some(cmd) = cmd {
         out.push_str(&format!(", cmd = \"{cmd}\""));
+    }
+    if let Some(name) = instrument {
+        out.push_str(&format!(", instrument = {}", lua_string(name)));
     }
     out.push_str(" }");
     out
@@ -1221,7 +1274,7 @@ fn set_step_volume(pattern: &mut Pattern, track: usize, row: usize, volume: f32)
 
 /// A note's step volume as stored: none at 1, the level a bare note plays
 /// at. A tie keeps its 1, since a bare tie follows the note it holds.
-fn note_volume(volume: f32) -> Option<f32> {
+pub(crate) fn note_volume(volume: f32) -> Option<f32> {
     (volume != 1.0).then_some(volume)
 }
 

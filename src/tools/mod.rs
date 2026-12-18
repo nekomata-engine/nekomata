@@ -32,6 +32,9 @@ mod sends;
 mod sends_doc;
 mod sheet_reload;
 mod sheet_view;
+mod song_doc;
+mod songs;
+mod step_cell;
 pub(super) mod theme;
 mod tilepicker;
 mod timeline;
@@ -67,12 +70,16 @@ enum Tool {
     Animations,
     Patterns,
     Sends,
+    Songs,
 }
 
 impl Tool {
     /// Whether the tab plays sound, so the header shows the master volume.
     fn plays_audio(self) -> bool {
-        matches!(self, Tool::Jukebox | Tool::Instruments | Tool::Patterns)
+        matches!(
+            self,
+            Tool::Jukebox | Tool::Instruments | Tool::Patterns | Tool::Songs
+        )
     }
 }
 
@@ -101,6 +108,7 @@ struct State {
     animations: animations::State,
     patterns: patterns::State,
     sends: sends::State,
+    songs: songs::State,
     master_volume: master_volume::MasterVolume,
     /// The tab the mouse button went down on. A tab opens only on a click
     /// that starts and ends on it, so a knob drag released over the tab
@@ -216,6 +224,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         patterns: patterns::State::new(project_dir.as_deref(), audio.is_some()),
         sends: sends::State::new(project_dir.as_deref()),
+        songs: songs::State::new(project_dir.as_deref(), audio.is_some()),
         master_volume: master_volume::MasterVolume::new(),
         pressed_tab: None,
         toast: None,
@@ -295,14 +304,21 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // The Patterns tab takes Escape for its edit mode.
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing())
-            || (state.active == Tool::Sends && state.sends.is_typing());
+            || (state.active == Tool::Sends && state.sends.is_typing())
+            || (state.active == Tool::Songs && state.songs.is_typing());
         let quits = !typing && state.active != Tool::Patterns;
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching
         // takes effect on the same frame. The Instruments tab keeps the number
-        // keys: they are its piano's sharps, as they are the Patterns tab's.
-        if !typing && !matches!(state.active, Tool::Instruments | Tool::Patterns) {
+        // keys: they are its piano's sharps, as they are the Patterns and
+        // Songs tabs'.
+        if !typing
+            && !matches!(
+                state.active,
+                Tool::Instruments | Tool::Patterns | Tool::Songs
+            )
+        {
             // Number key N opens the Nth tab.
             for (key, (tool, _)) in TAB_KEYS.into_iter().zip(TABS) {
                 if rl.is_key_pressed(key) {
@@ -360,6 +376,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
+            Tool::Songs => {
+                if let Some(msg) = songs::handle_input(&mut rl, &mut state.songs, dt) {
+                    state.toast = Some(Toast::new(msg));
+                }
+            }
         }
         // Only the animation editor asks for a cursor other than the arrow.
         let want = match state.active {
@@ -372,6 +393,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         // The pattern preview keeps time whichever tab shows.
         patterns::tick(&mut state.patterns);
+        songs::tick(&mut state.songs);
 
         {
             let mut d = rl.begin_drawing(&thread);
@@ -439,6 +461,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                             state.toast = Some(Toast::new(msg));
                         }
                     }
+                    Tool::Songs => songs::draw(&mut d_rt, &font, &mut state.songs),
                 }
 
                 if let Some(toast) = &state.toast {
@@ -640,21 +663,23 @@ fn apply_theme(rl: &mut RaylibHandle) {
 }
 
 /// The tab bar, left to right: each tool and its label, with the number
-/// key that switches to it. The labels go without a space before the key
-/// so all eight end before the header's volume knob.
-const TABS: [(Tool, &str); 8] = [
+/// key that switches to it. The labels go without a space before the key,
+/// and the longest names are cut (`Instr`, `Anim`), so all nine end
+/// before the header's volume knob.
+const TABS: [(Tool, &str); 9] = [
     (Tool::Jukebox, "Jukebox[1]"),
-    (Tool::Instruments, "Instruments[2]"),
+    (Tool::Instruments, "Instr[2]"),
     (Tool::Patterns, "Patterns[3]"),
     (Tool::ColorPalette, "Palette[4]"),
     (Tool::TilePicker, "Tiles[5]"),
     (Tool::Animations, "Anim[6]"),
     (Tool::SaveInspector, "Saves[7]"),
     (Tool::Sends, "Sends[8]"),
+    (Tool::Songs, "Song[9]"),
 ];
 
 /// The number keys that open the tabs, in [`TABS`] order.
-const TAB_KEYS: [KeyboardKey; 8] = [
+const TAB_KEYS: [KeyboardKey; 9] = [
     KeyboardKey::KEY_ONE,
     KeyboardKey::KEY_TWO,
     KeyboardKey::KEY_THREE,
@@ -663,14 +688,15 @@ const TAB_KEYS: [KeyboardKey; 8] = [
     KeyboardKey::KEY_SIX,
     KeyboardKey::KEY_SEVEN,
     KeyboardKey::KEY_EIGHT,
+    KeyboardKey::KEY_NINE,
 ];
 
 const TAB_X: f32 = 20.0;
 const TAB_Y: f32 = 20.0;
 const TAB_H: f32 = 36.0;
-const TAB_GAP: f32 = 6.0;
+const TAB_GAP: f32 = 4.0;
 /// Room around a label inside its button, so raygui never clips it.
-const TAB_PADDING: f32 = 22.0;
+const TAB_PADDING: f32 = 20.0;
 
 /// How wide a tab label draws at raygui's text size.
 fn tab_label_width(font: &Font, label: &str) -> f32 {
@@ -802,6 +828,14 @@ mod tab_bar_tests {
         assert_eq!(TABS[7].1, "Sends[8]");
         assert_eq!(TAB_KEYS[7], KeyboardKey::KEY_EIGHT);
         assert!(!Tool::Sends.plays_audio());
+    }
+
+    #[test]
+    fn the_songs_tab_opens_with_the_nine_key_and_plays_audio() {
+        let at = TABS.iter().position(|(tool, _)| *tool == Tool::Songs);
+        assert_eq!(at, Some(8));
+        assert_eq!(TAB_KEYS[8], KeyboardKey::KEY_NINE);
+        assert!(Tool::Songs.plays_audio());
     }
 
     #[test]

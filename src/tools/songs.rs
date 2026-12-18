@@ -1,0 +1,1899 @@
+//! Songs tab: the song editor's phrase screen (ADR 0028, layout C of
+//! #318). Lists the project's song files (`songs/*.lua`), opens the
+//! picked one as a [`Document`] and edits one **phrase** of it at full
+//! width.
+//!
+//! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown` pick
+//!   another, `Ctrl+Shift+N` saves a new `song_<n>`), the phrase on
+//!   screen, the phrase's steps per beat and length and the song's bpm as
+//!   encoders, the phrase's starting instrument (a click picks the next
+//!   instrument, a right-click the one before), and PLAY while the phrase
+//!   plays.
+//! - **Phrase list** (left): the song's phrases by name. A click, or
+//!   `PageUp` / `PageDown`, puts one on screen; `Ctrl+N` makes the next
+//!   `01`, `02`, ... and `Ctrl+R` renames the phrase on screen, which
+//!   renames every chain entry that plays it.
+//! - **Step list** (middle): one row per step, each a pattern editor
+//!   [step cell](super::step_cell) (note, volume, command column) and the
+//!   instrument the step plays, dimmed where it keeps the one before. The
+//!   cursor is on a part of a row: Left/Right step through the note, the
+//!   volume, the command's type and value, and the instrument.
+//! - **Step panel** (bottom): the cursor step in words.
+//!
+//! Writing is always on, with the pattern editor's keys: the piano writes
+//! a note (and plays it on the instrument the step plays), `Backspace` a
+//! rest, the backtick a tie; three digits on the volume part type the
+//! step volume; letters on the command type part narrow the commands the
+//! step allows, two hex digits on the value part type the value, and
+//! `Delete` there clears the command; `Enter` inserts and `Delete`
+//! deletes a step. `Ctrl+arrows` change what the cursor part holds: the
+//! note part transposes, the volume part moves the step volume, the
+//! command parts cycle the type and move the value, and the instrument
+//! part picks the step's instrument (an instrument file the song doesn't
+//! link yet is linked under its own name); `Delete` there clears it.
+//! `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, over every edit of the song
+//! file. `Ctrl+D` (clone) is refused here. `Space` plays the phrase alone,
+//! as `song.play` would, at the song's bpm, and stops it.
+//!
+//! Every change saves the whole file at once ([`editor_file`](super::editor_file)); a file
+//! that isn't plain song data opens read-only with its reason.
+
+use super::audition;
+use super::editor_file::{EditorFiles, Event};
+use super::encoder::geometry::{Curve, Scale, Snap};
+use super::encoder::{self, Action, Encoders, Entry, TextEntry};
+use super::instrument_doc;
+use super::piano::{self, Piano};
+use super::song_doc::{self, Command, Document, Phrase, Song, SongKind};
+use super::step_cell::{
+    self, CELL_W, CursorPart, DIGIT_KEYS, Letter, NO_COMMAND, draw_step, letter_key, part_at,
+    part_rect,
+};
+use super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
+use crate::song::SongHandle;
+use crate::step_command::{CommandType, StepCommand};
+use crate::tools::pattern_doc::Step;
+use crate::tools::theme;
+use sola_raylib::prelude::*;
+use std::path::{Path, PathBuf};
+
+const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+/// A glyph's width at [`SMALL`]: monogram's are half its size.
+const CHAR_W: f32 = SMALL / 2.0;
+const ROW_H: f32 = 24.0;
+
+/// The header: field labels on top, their values and encoders below.
+const HEADER_Y: f32 = PANEL_Y + 8.0;
+const KNOB_RADIUS: f32 = 16.0;
+const KNOB_Y: f32 = HEADER_Y + 30.0;
+/// How far right of an encoder's centre its label and value start.
+const KNOB_LABEL_DX: f32 = 24.0;
+
+/// The phrase list, left: 18 characters wide.
+const LIST_X: f32 = PANEL_X + 10.0;
+const LIST_Y: f32 = PANEL_Y + 66.0;
+const LIST_W: f32 = 18.0 * CHAR_W;
+
+/// The step list: a step-number gutter, the step cell, the instrument.
+const GRID_X: f32 = LIST_X + LIST_W + 12.0;
+const GUTTER: f32 = 40.0;
+const CELL_X: f32 = GRID_X + GUTTER;
+const INSTRUMENT_X: f32 = CELL_X + CELL_W;
+/// The instrument column: 20 characters.
+const INSTRUMENT_W: f32 = 20.0 * CHAR_W + 12.0;
+/// The step list's column titles; its rows start one row below.
+const GRID_Y: f32 = LIST_Y;
+const ROWS_Y: f32 = GRID_Y + ROW_H;
+/// The step panel along the bottom: five lines.
+const DETAIL_H: f32 = 5.0 * ROW_H + 12.0;
+const DETAIL_Y: f32 = HINT_Y - 8.0 - DETAIL_H;
+/// How many steps the list shows.
+const ROWS_VISIBLE: usize = ((DETAIL_Y - 8.0 - ROWS_Y) / ROW_H) as usize;
+
+/// The part of a step row the cursor is on: one of the step cell's, or
+/// the instrument right of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    Cell(CursorPart),
+    Instrument,
+}
+
+impl Part {
+    /// Every part, in the order Left/Right steps through them.
+    const ALL: [Part; 5] = [
+        Part::Cell(CursorPart::Note),
+        Part::Cell(CursorPart::Volume),
+        Part::Cell(CursorPart::CommandType),
+        Part::Cell(CursorPart::CommandValue),
+        Part::Instrument,
+    ];
+}
+
+/// An encoder of the phrase screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Knob {
+    /// The phrase's steps per beat.
+    StepsPerBeat,
+    /// The phrase's length in steps.
+    Length,
+    /// The song's bpm.
+    Bpm,
+    /// The piano's octave: editor state, never saved.
+    Octave,
+}
+
+impl Knob {
+    /// The header's encoders, left to right.
+    const ALL: [Knob; 4] = [Knob::StepsPerBeat, Knob::Length, Knob::Bpm, Knob::Octave];
+
+    fn label(self) -> &'static str {
+        match self {
+            Knob::StepsPerBeat => "steps/beat",
+            Knob::Length => "length",
+            Knob::Bpm => "bpm",
+            Knob::Octave => "octave",
+        }
+    }
+
+    fn scale(self) -> Scale {
+        let linear = |min, max| Scale {
+            curve: Curve::Linear { min, max },
+            snap: Snap::Step(1.0),
+            per_unit: 1.0,
+        };
+        match self {
+            Knob::StepsPerBeat => linear(1.0, 7.0),
+            Knob::Length => linear(1.0, song_doc::MAX_PHRASE_STEPS as f32),
+            Knob::Bpm => linear(40.0, 200.0),
+            Knob::Octave => linear(1.0, 7.0),
+        }
+    }
+
+    /// The value right-click resets to.
+    fn default_value(self) -> f32 {
+        match self {
+            Knob::StepsPerBeat => song_doc::DEFAULT_STEPS_PER_BEAT,
+            Knob::Length => song_doc::NEW_PHRASE_STEPS as f32,
+            Knob::Bpm => song_doc::DEFAULT_BPM,
+            Knob::Octave => 4.0,
+        }
+    }
+
+    /// `value` made one the knob holds, or `None`: whole, in range, and
+    /// positive.
+    fn fit(self, value: f32) -> Option<f32> {
+        if !value.is_finite() {
+            return None;
+        }
+        let v = value.round();
+        let v = match self {
+            Knob::StepsPerBeat => v.max(1.0),
+            Knob::Length => v.clamp(1.0, song_doc::MAX_PHRASE_STEPS as f32),
+            Knob::Bpm => v,
+            Knob::Octave => v.clamp(0.0, 7.0),
+        };
+        (v > 0.0 || self == Knob::Octave).then_some(v)
+    }
+
+    /// Whether the knob changes the file (a drag is then one undo).
+    fn saved(self) -> bool {
+        self != Knob::Octave
+    }
+}
+
+/// An editing key, as [`State::press`] takes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Key {
+    /// A piano key, as the MIDI note it plays.
+    Piano(i32),
+    /// `Backspace`.
+    Rest,
+    /// The backtick key.
+    Tie,
+    /// `Ctrl+Z`.
+    Undo,
+    /// `Ctrl+Shift+Z`.
+    Redo,
+    /// `Enter`: wrapping insert at the cursor.
+    Insert,
+    /// `Delete`: deletes the cursor step; on the command or instrument
+    /// part, clears that.
+    Delete,
+    /// `Ctrl+arrows`: changes what the cursor part holds by `fine` small
+    /// steps (`Ctrl+Right` is +1) and `coarse` large ones (`Ctrl+Up` is
+    /// +1).
+    Nudge { fine: i32, coarse: i32 },
+    /// A digit typed on the volume part.
+    Digit(u8),
+    /// An upper-case letter typed on the command type part.
+    Letter(u8),
+    /// A hex digit typed on the command value part.
+    Hex(u8),
+    /// `Ctrl+D`: clone, which the phrase screen refuses.
+    Clone,
+}
+
+/// What a step's (or a phrase's) instrument can be set to.
+#[derive(Debug, Clone, PartialEq)]
+enum Choice {
+    /// None: a step keeps the instrument before it.
+    Keep,
+    /// An instrument the song links, by name.
+    Linked(String),
+    /// An instrument file the song doesn't link yet.
+    File(String),
+}
+
+/// The toast for a key with no phrase on screen.
+const NO_PHRASE: &str = "no phrase: Ctrl+N makes one";
+
+pub(super) struct State {
+    /// The song files in the project's `songs/` folder, and the open one.
+    files: EditorFiles<SongKind>,
+    /// The project's `instruments/` folder.
+    instruments_dir: Option<PathBuf>,
+    /// The phrase on screen, by name.
+    phrase: Option<String>,
+    /// The cursor's step.
+    cursor: usize,
+    part: Part,
+    /// What's been typed on the cursor part so far: a step volume's
+    /// digits, the letters narrowing a command type, or a command value's
+    /// hex digits.
+    typing: Option<String>,
+    /// The first step on screen.
+    first_step: usize,
+    piano: Piano,
+    /// Sustained piano voices, by the key holding them.
+    piano_voices: Vec<(KeyboardKey, u32)>,
+    /// The phrase playing alone.
+    playing: Option<SongHandle>,
+    can_play: bool,
+    knobs: Encoders<Knob>,
+    /// The knob being dragged and its unsnapped sweep position.
+    turning: Option<(Knob, f32)>,
+    /// The text box a double-click opened over a knob.
+    entry: Option<TextEntry<Knob>>,
+    /// The phrase's new name being typed (`Ctrl+R`).
+    naming: Option<String>,
+    toast: Option<String>,
+}
+
+impl State {
+    /// `project_dir` is the project root; song files live in its `songs/`
+    /// folder and the instruments they link in `instruments/`. `can_play`
+    /// is false without an audio device.
+    pub fn new(project_dir: Option<&Path>, can_play: bool) -> Self {
+        let mut state = Self {
+            files: EditorFiles::new(SongKind, project_dir.map(|d| d.join("songs"))),
+            instruments_dir: project_dir.map(|d| d.join("instruments")),
+            phrase: None,
+            cursor: 0,
+            part: Part::Cell(CursorPart::Note),
+            typing: None,
+            first_step: 0,
+            piano: Piano::new(),
+            piano_voices: Vec::new(),
+            playing: None,
+            can_play,
+            knobs: Encoders::new(),
+            turning: None,
+            entry: None,
+            naming: None,
+            toast: None,
+        };
+        state.sync(0.0);
+        state
+    }
+
+    /// Whether the tab takes typed text: a phrase name, a step volume, a
+    /// command or a knob's value. `Esc` cancels it, and the number keys
+    /// type.
+    pub fn is_typing(&self) -> bool {
+        self.naming.is_some() || self.typing.is_some() || self.entry.is_some()
+    }
+
+    fn doc(&self) -> Option<&Document> {
+        self.files.doc()
+    }
+
+    fn song(&self) -> Option<&Song> {
+        self.doc().map(Document::song)
+    }
+
+    /// The phrase on screen.
+    fn phrase(&self) -> Option<&Phrase> {
+        self.song()?.phrase(self.phrase.as_deref()?)
+    }
+
+    fn phrase_name(&self) -> Option<String> {
+        self.phrase().map(|p| p.name.clone())
+    }
+
+    fn cursor_step(&self) -> Option<Step> {
+        Some(self.phrase()?.steps.get(self.cursor)?.step)
+    }
+
+    /// Runs `command` on the open song and saves it; a refusal, a failed
+    /// write or an outside change saved over is the toast.
+    fn run(&mut self, command: Command) {
+        let outcome = self.files.run(command);
+        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
+            self.toast = Some(msg);
+        }
+        self.clamp_cursor();
+    }
+
+    /// Reads the open file again if it changed, or opens another, and
+    /// keeps a phrase on screen.
+    fn sync(&mut self, dt: f32) {
+        let event = self.files.poll(dt);
+        match event {
+            Event::Nothing => {}
+            Event::Closed => {
+                self.stop();
+                self.phrase = None;
+            }
+            Event::Opened => {
+                self.stop();
+                self.typing = None;
+                self.naming = None;
+                self.phrase = None;
+                self.cursor = 0;
+                self.first_step = 0;
+            }
+            Event::Reread => self.typing = None,
+        }
+        self.clamp_cursor();
+    }
+
+    /// Keeps a phrase on screen while the song has one, and the cursor on
+    /// one of its steps.
+    fn clamp_cursor(&mut self) {
+        if self.phrase().is_none() {
+            self.phrase = self
+                .song()
+                .and_then(|s| s.phrases.first())
+                .map(|p| p.name.clone());
+            self.cursor = 0;
+        }
+        let len = self.phrase().map_or(0, |p| p.steps.len());
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+        if self.cursor < self.first_step {
+            self.first_step = self.cursor;
+        } else if self.cursor >= self.first_step + ROWS_VISIBLE {
+            self.first_step = self.cursor + 1 - ROWS_VISIBLE;
+        }
+    }
+
+    /// Puts phrase `name` on screen, at its first step.
+    fn show_phrase(&mut self, name: &str) {
+        if self.phrase.as_deref() != Some(name) {
+            self.stop();
+            self.typing = None;
+            self.phrase = Some(name.to_string());
+            self.cursor = 0;
+            self.first_step = 0;
+        }
+        self.clamp_cursor();
+    }
+
+    /// Puts the phrase `by` places on in the list on screen, wrapping.
+    fn step_phrase(&mut self, by: i32) {
+        let Some(song) = self.song() else { return };
+        let names: Vec<String> = song.phrases.iter().map(|p| p.name.clone()).collect();
+        if names.is_empty() {
+            return;
+        }
+        let at = self
+            .phrase
+            .as_ref()
+            .and_then(|n| names.iter().position(|m| m == n))
+            .unwrap_or(0) as i32;
+        let next = (at + by).rem_euclid(names.len() as i32) as usize;
+        self.show_phrase(&names[next]);
+    }
+
+    /// Opens the song file `by` places on, wrapping.
+    fn step_song(&mut self, by: i32) {
+        let n = self.files.names().len() as i32;
+        if n > 0 {
+            let at = self.files.picked().map_or(0, |i| i as i32);
+            self.files.pick(Some((at + by).rem_euclid(n) as usize));
+            self.sync(0.0);
+        }
+    }
+
+    /// Saves a new song file and opens it.
+    fn new_song(&mut self) {
+        match self.files.create() {
+            Ok(name) => {
+                self.sync(0.0);
+                self.toast = Some(format!("saved songs/{name}.lua"));
+            }
+            Err(e) => self.toast = Some(e),
+        }
+    }
+
+    /// Makes the next `01`, `02`, ... phrase and puts it on screen. It
+    /// starts on the instrument the phrase on screen starts on, else the
+    /// song's first.
+    fn new_phrase(&mut self) {
+        let Some(song) = self.song() else {
+            self.toast = Some(self.no_song());
+            return;
+        };
+        let name = song_doc::next_phrase_name(song);
+        let instrument = self
+            .phrase()
+            .and_then(|p| p.instrument_at(0))
+            .map(|(name, _)| name.to_string())
+            .or_else(|| song.instruments.first().map(|l| l.name.clone()));
+        self.run(Command::NewPhrase {
+            name: name.clone(),
+            instrument,
+        });
+        if self.song().is_some_and(|s| s.phrase(&name).is_some()) {
+            self.show_phrase(&name);
+        }
+    }
+
+    /// Why there's nothing to edit: no project, no song file, or a
+    /// read-only one.
+    fn no_song(&self) -> String {
+        match self.files.read_only() {
+            Some(read_only) => read_only.refusal(),
+            None if self.files.dir().is_none() => "no project: nowhere to save a song".into(),
+            None => "no song open: Ctrl+Shift+N makes one".into(),
+        }
+    }
+
+    /// Renames the phrase on screen to `new`, and every chain entry that
+    /// plays it. Returns why it can't, or `None`.
+    fn rename_phrase(&mut self, new: &str) -> Option<String> {
+        let old = self.phrase_name()?;
+        if old == new {
+            return None;
+        }
+        let outcome = self.files.run(Command::RenamePhrase {
+            old,
+            new: new.to_string(),
+        });
+        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
+            if !outcome.changed() {
+                return Some(msg);
+            }
+            self.toast = Some(msg);
+        }
+        self.phrase = Some(new.to_string());
+        self.clamp_cursor();
+        None
+    }
+
+    /// Applies an editing key. While a volume or command is being typed,
+    /// `Enter` writes it and `Backspace` takes a character back; any other
+    /// key drops it first.
+    fn press(&mut self, key: Key) {
+        if let Some(typed) = self.typing.as_mut() {
+            match key {
+                Key::Digit(_) | Key::Letter(_) | Key::Hex(_) => {}
+                Key::Insert => return self.write_typed(),
+                Key::Rest => {
+                    typed.pop();
+                    return;
+                }
+                _ => self.typing = None,
+            }
+        }
+        match key {
+            Key::Undo => return self.run(Command::Undo),
+            Key::Redo => return self.run(Command::Redo),
+            Key::Clone => {
+                let refusal = "clone: no chain or phrase cell here";
+                crate::msg::info!("songs: {refusal}");
+                return;
+            }
+            _ => {}
+        }
+        if let Some(read_only) = self.files.read_only() {
+            self.toast = Some(read_only.refusal());
+            return;
+        }
+        let Some(phrase) = self.phrase_name() else {
+            self.toast = Some(if self.song().is_some() {
+                NO_PHRASE.into()
+            } else {
+                self.no_song()
+            });
+            return;
+        };
+        let at = self.cursor;
+        let step = match key {
+            Key::Undo | Key::Redo | Key::Clone => unreachable!("handled above"),
+            Key::Digit(digit) => return self.type_digit(digit),
+            Key::Letter(letter) => return self.type_letter(letter),
+            Key::Hex(digit) => return self.type_hex(digit),
+            Key::Nudge { fine, coarse } => return self.nudge(fine, coarse),
+            Key::Insert => return self.run(Command::Insert { phrase, at }),
+            Key::Delete => {
+                return match self.part {
+                    Part::Instrument => self.set_step_instrument(Choice::Keep),
+                    Part::Cell(part) if part.is_command() => self.run(Command::SetCmd {
+                        phrase,
+                        at,
+                        cmd: None,
+                    }),
+                    Part::Cell(_) => self.run(Command::Delete { phrase, at }),
+                };
+            }
+            Key::Piano(midi) => Step::note(midi, 1.0),
+            Key::Rest => Step::REST,
+            Key::Tie => Step::TIE,
+        };
+        let Some(old) = self.cursor_step() else {
+            return;
+        };
+        // The step keeps its command, as in the pattern editor, unless the
+        // new kind doesn't allow it.
+        let step = match old.cmd() {
+            Some(cmd) => step.with_cmd(Some(cmd)).unwrap_or_else(|| {
+                let (kind, name) = (step.kind(), cmd.kind.info().name);
+                self.toast = Some(format!("{cmd} dropped: a {kind} doesn't take {name}"));
+                step
+            }),
+            None => step,
+        };
+        self.run(Command::Set { phrase, at, step });
+        self.move_down();
+    }
+
+    /// The cursor moves down a step after a write, staying on the last.
+    fn move_down(&mut self) {
+        self.cursor += 1;
+        self.clamp_cursor();
+    }
+
+    /// A digit typed on the volume part: the third writes the volume. A
+    /// rest takes none.
+    fn type_digit(&mut self, digit: u8) {
+        if self.part != Part::Cell(CursorPart::Volume) {
+            return;
+        }
+        match self.cursor_step() {
+            None => {}
+            Some(Step::Rest { .. }) => {
+                self.toast = Some("a rest has no volume: write a note".into())
+            }
+            Some(_) => {
+                let typed = self.typing.get_or_insert_default();
+                typed.push(char::from(b'0' + digit));
+                if typed.len() == 3 {
+                    self.write_typed();
+                }
+            }
+        }
+    }
+
+    /// A letter typed on the command type part: it narrows the commands
+    /// the step allows, and writes the one left.
+    fn type_letter(&mut self, letter: u8) {
+        let Some(step) = self.cursor_step() else {
+            return;
+        };
+        if self.part != Part::Cell(CursorPart::CommandType) {
+            return;
+        }
+        match step_cell::type_letter(self.typing.as_deref(), step, letter) {
+            Letter::Refused(toast) => self.toast = Some(toast),
+            Letter::Picked(kind) => {
+                self.typing = None;
+                self.write_command_type(kind);
+            }
+            Letter::Narrowed(typed) => self.typing = Some(typed),
+        }
+    }
+
+    /// A hex digit typed on the command value part: the second writes the
+    /// value. The step needs a command type first.
+    fn type_hex(&mut self, digit: u8) {
+        if self.part != Part::Cell(CursorPart::CommandValue) {
+            return;
+        }
+        match self.cursor_step() {
+            None => {}
+            Some(step) if step.cmd().is_none() => self.toast = Some(NO_COMMAND.into()),
+            Some(_) => {
+                let typed = self.typing.get_or_insert_default();
+                typed.push_str(&format!("{digit:X}"));
+                if typed.len() == 2 {
+                    self.write_typed();
+                }
+            }
+        }
+    }
+
+    /// Writes what's typed on the cursor part, as one undo.
+    fn write_typed(&mut self) {
+        let Some(typed) = self.typing.take() else {
+            return;
+        };
+        let (Some(phrase), Some(step)) = (self.phrase_name(), self.cursor_step()) else {
+            return;
+        };
+        let at = self.cursor;
+        match self.part {
+            Part::Cell(CursorPart::Volume) => {
+                let Ok(hundredths) = typed.parse::<u16>() else {
+                    return;
+                };
+                let volume = f32::from(hundredths.min(100)) / 100.0;
+                self.run(Command::SetVolume { phrase, at, volume });
+                self.move_down();
+            }
+            Part::Cell(CursorPart::CommandType) => {
+                if let Some(&kind) = step_cell::typed_types(&typed, step).first() {
+                    self.write_command_type(kind);
+                }
+            }
+            Part::Cell(CursorPart::CommandValue) => {
+                let (Ok(value), Some(cmd)) = (u8::from_str_radix(&typed, 16), step.cmd()) else {
+                    return;
+                };
+                let cmd = Some(StepCommand { value, ..cmd });
+                self.run(Command::SetCmd { phrase, at, cmd });
+                self.move_down();
+            }
+            Part::Cell(CursorPart::Note) | Part::Instrument => {}
+        }
+    }
+
+    /// Gives the cursor's step a command of type `kind`, keeping the value
+    /// it had (`00` for a new command).
+    fn write_command_type(&mut self, kind: CommandType) {
+        let (Some(phrase), Some(step)) = (self.phrase_name(), self.cursor_step()) else {
+            return;
+        };
+        let value = step.cmd().map_or(0, |c| c.value);
+        let at = self.cursor;
+        let cmd = Some(StepCommand { kind, value });
+        self.run(Command::SetCmd { phrase, at, cmd });
+    }
+
+    /// `Ctrl+arrows`: changes what the cursor part holds by `fine` small
+    /// and `coarse` large steps.
+    fn nudge(&mut self, fine: i32, coarse: i32) {
+        let (Some(phrase), Some(step)) = (self.phrase_name(), self.cursor_step()) else {
+            return;
+        };
+        let at = self.cursor;
+        match self.part {
+            Part::Cell(CursorPart::Note) => self.run(Command::Transpose {
+                phrase,
+                at,
+                semitones: fine + coarse * 12,
+            }),
+            Part::Cell(CursorPart::Volume) => match step.plays_volume() {
+                None if matches!(step, Step::Rest { .. }) => {
+                    self.toast = Some("a rest has no volume: write a note".into())
+                }
+                held => {
+                    let hundredths = fine + coarse * 10;
+                    let volume = held.unwrap_or(1.0) + hundredths as f32 / 100.0;
+                    self.run(Command::SetVolume { phrase, at, volume });
+                }
+            },
+            Part::Cell(CursorPart::CommandType) => {
+                if coarse == 0 {
+                    return;
+                }
+                let cmd = step.cmd();
+                if let Some(kind) = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), coarse) {
+                    let value = cmd.map_or(0, |c| c.value);
+                    let cmd = Some(StepCommand { kind, value });
+                    self.run(Command::SetCmd { phrase, at, cmd });
+                }
+            }
+            Part::Cell(CursorPart::CommandValue) => match step.cmd() {
+                None => self.toast = Some(NO_COMMAND.into()),
+                Some(cmd) => {
+                    let cmd = Some(cmd.nudged(fine + coarse * 16));
+                    self.run(Command::SetCmd { phrase, at, cmd });
+                }
+            },
+            Part::Instrument => {
+                let by = fine + coarse;
+                let named = self
+                    .phrase()
+                    .and_then(|p| p.steps.get(at)?.instrument.clone());
+                if let Some(choice) = self.choice_after(named.as_deref(), by) {
+                    self.set_step_instrument(choice);
+                }
+            }
+        }
+    }
+
+    /// What an instrument can be set to, in order: keep the one before,
+    /// each instrument the song links, then each instrument file in
+    /// `instruments/` it doesn't link yet.
+    fn choices(&self) -> Vec<Choice> {
+        let Some(song) = self.song() else {
+            return Vec::new();
+        };
+        let mut out = vec![Choice::Keep];
+        out.extend(
+            song.instruments
+                .iter()
+                .map(|l| Choice::Linked(l.name.clone())),
+        );
+        let files = self
+            .instruments_dir
+            .as_deref()
+            .map(super::patch_rename::lua_files)
+            .unwrap_or_default();
+        out.extend(
+            files
+                .into_iter()
+                .map(|(stem, _)| stem)
+                .filter(|f| song.linked_as(f).is_none() && song.link(f).is_none())
+                .map(Choice::File),
+        );
+        out
+    }
+
+    /// The choice `by` places from the instrument named `now`, wrapping.
+    fn choice_after(&self, now: Option<&str>, by: i32) -> Option<Choice> {
+        let choices = self.choices();
+        if by == 0 || choices.is_empty() {
+            return None;
+        }
+        let at = match now {
+            None => 0,
+            Some(name) => choices
+                .iter()
+                .position(|c| *c == Choice::Linked(name.to_string()))
+                .unwrap_or(0),
+        } as i32;
+        let next = (at + by).rem_euclid(choices.len() as i32) as usize;
+        Some(choices[next].clone())
+    }
+
+    /// Links `choice`'s file if the song doesn't yet, as part of the same
+    /// gesture, and returns the instrument's name.
+    fn link(&mut self, choice: Choice) -> Option<String> {
+        match choice {
+            Choice::Keep => None,
+            Choice::Linked(name) => Some(name),
+            Choice::File(file) => {
+                self.run(Command::Link { file: file.clone() });
+                Some(file)
+            }
+        }
+    }
+
+    /// Sets the cursor step's instrument, as one undo.
+    fn set_step_instrument(&mut self, choice: Choice) {
+        let Some(phrase) = self.phrase_name() else {
+            return;
+        };
+        let at = self.cursor;
+        self.run(Command::Begin);
+        let name = self.link(choice);
+        self.run(Command::SetStepInstrument { phrase, at, name });
+        self.run(Command::End);
+    }
+
+    /// Steps the phrase's starting instrument `by` places through the
+    /// choices (the header's INSTRUMENT field), as one undo.
+    fn cycle_phrase_instrument(&mut self, by: i32) {
+        let Some(phrase) = self.phrase() else {
+            self.toast = Some(NO_PHRASE.into());
+            return;
+        };
+        let (name, now) = (phrase.name.clone(), phrase.instrument.clone());
+        let Some(choice) = self.choice_after(now.as_deref(), by) else {
+            return;
+        };
+        self.run(Command::Begin);
+        let instrument = self.link(choice);
+        self.run(Command::SetPhraseInstrument {
+            phrase: name,
+            name: instrument,
+        });
+        self.run(Command::End);
+    }
+
+    /// Moves the cursor by `parts` across and `steps` down.
+    fn step_cursor(&mut self, parts: isize, steps: isize) {
+        if parts != 0 {
+            let at = Part::ALL.iter().position(|p| *p == self.part).unwrap_or(0) as isize;
+            let to = (at + parts).clamp(0, Part::ALL.len() as isize - 1) as usize;
+            self.part = Part::ALL[to];
+        }
+        self.cursor = self.cursor.saturating_add_signed(steps);
+        self.clamp_cursor();
+    }
+
+    /// A knob's value, `None` when it has nothing to set.
+    fn knob_value(&self, knob: Knob) -> Option<f32> {
+        match knob {
+            Knob::StepsPerBeat => self.phrase().map(|p| p.steps_per_beat),
+            Knob::Length => self.phrase().map(|p| p.steps.len() as f32),
+            Knob::Bpm => self.song().map(|s| s.bpm),
+            Knob::Octave => Some(self.piano.octave() as f32),
+        }
+    }
+
+    /// Sets what `knob` holds to `value`.
+    fn set_knob(&mut self, knob: Knob, value: f32) {
+        let Some(value) = knob.fit(value) else { return };
+        let phrase = self.phrase_name();
+        match (knob, phrase) {
+            (Knob::Octave, _) => self.piano.shift(value as i32 - self.piano.octave()),
+            (Knob::Bpm, _) => self.run(Command::SetBpm(value)),
+            (Knob::StepsPerBeat, Some(phrase)) => self.run(Command::SetStepsPerBeat {
+                phrase,
+                steps_per_beat: value,
+            }),
+            (Knob::Length, Some(phrase)) => self.run(Command::SetLength {
+                phrase,
+                len: value as usize,
+            }),
+            _ => {}
+        }
+    }
+
+    /// What the mouse did to `knob`.
+    fn knob(&mut self, knob: Knob, action: Action) {
+        let Some(current) = self.knob_value(knob) else {
+            return;
+        };
+        let scale = knob.scale();
+        match action {
+            Action::Begin => {
+                self.turning = Some((knob, scale.to_n(current)));
+                if knob.saved() {
+                    self.run(Command::Begin);
+                }
+            }
+            Action::Turn {
+                travel, fine, snap, ..
+            } => {
+                let n = match self.turning {
+                    Some((k, n)) if k == knob => n,
+                    _ => scale.to_n(current),
+                };
+                let n = encoder::geometry::turned(n, travel, fine);
+                if let Some((k, held)) = &mut self.turning
+                    && *k == knob
+                {
+                    *held = n;
+                }
+                self.set_knob(knob, scale.value_at(n, snap));
+            }
+            Action::End => {
+                self.turning = None;
+                if knob.saved() {
+                    self.run(Command::End);
+                }
+            }
+            Action::Reset => self.set_knob(knob, knob.default_value()),
+            Action::Type => {
+                let shown = instrument_doc::format_number(current);
+                self.entry = Some(TextEntry::new(knob, &shown));
+            }
+        }
+    }
+
+    /// Applies a value typed into a knob's text box.
+    fn type_knob(&mut self, knob: Knob, typed: &str) {
+        self.entry = None;
+        match typed.trim().parse::<f32>().ok().and_then(|v| knob.fit(v)) {
+            Some(v) => self.set_knob(knob, v),
+            None => self.toast = Some(format!("`{}` isn't a {} value", typed.trim(), knob.label())),
+        }
+    }
+
+    /// Plays the phrase on screen alone, as `song.play` would: the song's
+    /// bpm, a one-row song of a chain holding just the phrase, looping.
+    /// Returns why it can't.
+    fn play(&mut self) -> Option<String> {
+        self.stop();
+        if !self.can_play {
+            return Some("no audio device".into());
+        }
+        let (song, phrase) = (self.song()?, self.phrase.clone()?);
+        let dir = self.instruments_dir.clone()?;
+        let load = |file: &str| {
+            let text = std::fs::read_to_string(dir.join(format!("{file}.lua")))
+                .map_err(|_| format!("can't play: instrument `{file}` is missing"))?;
+            instrument_doc::load_in(&text, dir.parent())
+                .map(|doc| doc.to_opts())
+                .map_err(|r| format!("can't play: instrument `{file}` is read-only: {r}"))
+        };
+        let spec = match song_doc::audition_spec(song, &phrase, load) {
+            Ok(spec) => spec,
+            Err(e) => return Some(e),
+        };
+        match crate::song::compile(spec) {
+            Ok(compiled) => {
+                let handle = crate::song_registry::add(compiled);
+                crate::song_registry::play(handle);
+                self.playing = Some(handle);
+                None
+            }
+            Err(e) => Some(format!("can't play: {}", e.message)),
+        }
+    }
+
+    /// Stops the phrase playing.
+    fn stop(&mut self) {
+        if let Some(handle) = self.playing.take() {
+            crate::song_registry::stop(handle);
+        }
+    }
+
+    /// The step the phrase playing is on.
+    fn playhead(&self) -> Option<usize> {
+        crate::song_registry::position(self.playing?, 0).map(|p| p.step)
+    }
+
+    /// Plays `midi` on the instrument the cursor step plays, held while
+    /// `key` is.
+    fn audition(&mut self, key: KeyboardKey, midi: i32) -> Option<String> {
+        if !self.can_play {
+            return None;
+        }
+        let name = self.phrase()?.instrument_at(self.cursor)?.0.to_string();
+        let file = self.song()?.link(&name)?.to_string();
+        let path = self.instruments_dir.as_ref()?.join(format!("{file}.lua"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Some(format!("instrument `{file}` is missing"));
+        };
+        let project = path.parent().and_then(Path::parent);
+        let doc = match instrument_doc::load_in(&text, project) {
+            Ok(doc) => doc,
+            Err(r) => return Some(format!("instrument `{file}` is read-only: {r}")),
+        };
+        let id = audition::note_on(&instrument_doc::InstrumentDoc {
+            freq: super::pitch::midi_to_hz(midi as f32),
+            ..doc.clone()
+        });
+        if doc.sustains() {
+            self.piano_voices.push((key, id));
+        }
+        None
+    }
+
+    /// The header and file mark: why the open file isn't being saved.
+    fn file_mark(&self) -> Option<&'static str> {
+        if self.files.read_only().is_some() {
+            Some("read-only")
+        } else if self.files.is_unsaved() {
+            Some("unsaved")
+        } else {
+            None
+        }
+    }
+}
+
+// ------------------------------------------------------------------ input
+
+/// Where each header field sits: the song, the phrase, the encoders, the
+/// instrument and PLAY.
+const SONG_X: f32 = PANEL_X + 10.0;
+/// How much of the song name and its mark the header shows.
+const SONG_CHARS: usize = 17;
+const PHRASE_X: f32 = SONG_X + (SONG_CHARS + 1) as f32 * CHAR_W;
+const KNOB_X: f32 = PHRASE_X + 10.0 * CHAR_W + KNOB_RADIUS;
+const KNOB_GAP: f32 = 165.0;
+const INSTRUMENT_FIELD_X: f32 = KNOB_X + 4.0 * KNOB_GAP;
+
+/// The centre of header knob `i`, in [`Knob::ALL`] order.
+fn knob_center(i: usize) -> Vector2 {
+    Vector2::new(KNOB_X + i as f32 * KNOB_GAP, KNOB_Y)
+}
+
+/// The INSTRUMENT field, which a click steps through the instruments.
+fn instrument_field() -> Rectangle {
+    Rectangle::new(INSTRUMENT_FIELD_X, HEADER_Y, 16.0 * CHAR_W, 56.0)
+}
+
+/// The phrase list's line `i`.
+fn list_line(i: usize) -> Rectangle {
+    Rectangle::new(LIST_X, LIST_Y + 2.0 + (i + 1) as f32 * ROW_H, LIST_W, ROW_H)
+}
+
+/// The rectangle of the step list's row `shown` (from the top).
+fn row_rect(shown: usize) -> Rectangle {
+    Rectangle::new(CELL_X, ROWS_Y + shown as f32 * ROW_H, CELL_W, ROW_H)
+}
+
+pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    state.sync(dt);
+    let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
+        || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    let shift =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+    if state.naming.is_some() {
+        return type_name(rl, state).or_else(|| state.toast.take());
+    }
+    if state.entry.is_some() {
+        return state.toast.take();
+    }
+    let layout: Vec<(Knob, Vector2)> = Knob::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| (k, knob_center(i)))
+        .collect();
+    for (knob, action) in state.knobs.update(rl, &layout, KNOB_RADIUS) {
+        state.knob(knob, action);
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.typing = None;
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    let pages = i32::from(pressed(KeyboardKey::KEY_PAGE_DOWN))
+        - i32::from(pressed(KeyboardKey::KEY_PAGE_UP));
+    if pages != 0 {
+        if ctrl {
+            state.step_song(pages);
+        } else {
+            state.step_phrase(pages);
+        }
+    }
+    if ctrl {
+        if rl.is_key_pressed(KeyboardKey::KEY_Z) {
+            state.press(if shift { Key::Redo } else { Key::Undo });
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_N) {
+            if shift {
+                state.new_song();
+            } else {
+                state.new_phrase();
+            }
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_R) {
+            match state.phrase_name() {
+                Some(name) => state.naming = Some(name),
+                None => state.toast = Some(NO_PHRASE.into()),
+            }
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_D) {
+            state.press(Key::Clone);
+        }
+    }
+    mouse_input(rl, state);
+    cursor_input(rl, state, ctrl);
+    let toast = edit_input(rl, state, ctrl);
+    if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+        if state.playing.is_some() {
+            state.stop();
+        } else if let Some(msg) = state.play() {
+            return Some(msg);
+        }
+    }
+    toast.or_else(|| state.toast.take())
+}
+
+/// Clicks on the header's INSTRUMENT field, the phrase list and the step
+/// list, and the wheel over the step list.
+fn mouse_input(rl: &RaylibHandle, state: &mut State) {
+    let mouse = rl.get_mouse_position();
+    let left = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT);
+    let right = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT);
+    if instrument_field().check_collision_point_rec(mouse) {
+        if left {
+            state.cycle_phrase_instrument(1);
+        } else if right {
+            state.cycle_phrase_instrument(-1);
+        }
+        return;
+    }
+    if !left {
+        let wheel = rl.get_mouse_wheel_move();
+        if wheel != 0.0 && mouse.x >= GRID_X && mouse.y >= ROWS_Y {
+            let len = state.phrase().map_or(0, |p| p.steps.len());
+            let most = len.saturating_sub(ROWS_VISIBLE);
+            state.first_step = if wheel > 0.0 {
+                state.first_step.saturating_sub(3)
+            } else {
+                (state.first_step + 3).min(most)
+            };
+        }
+        return;
+    }
+    let names: Vec<String> = state
+        .song()
+        .map(|s| s.phrases.iter().map(|p| p.name.clone()).collect())
+        .unwrap_or_default();
+    if let Some(i) = (0..=names.len()).find(|&i| list_line(i).check_collision_point_rec(mouse)) {
+        match names.get(i) {
+            Some(name) => state.show_phrase(name),
+            // The line after the last: a new phrase.
+            None => state.new_phrase(),
+        }
+        return;
+    }
+    let len = state.phrase().map_or(0, |p| p.steps.len());
+    for shown in 0..ROWS_VISIBLE.min(len.saturating_sub(state.first_step)) {
+        let r = row_rect(shown);
+        let instrument = Rectangle::new(INSTRUMENT_X, r.y, INSTRUMENT_W, ROW_H);
+        if r.check_collision_point_rec(mouse) || instrument.check_collision_point_rec(mouse) {
+            state.typing = None;
+            state.cursor = state.first_step + shown;
+            state.part = if instrument.check_collision_point_rec(mouse) {
+                Part::Instrument
+            } else {
+                Part::Cell(part_at(r, mouse))
+            };
+            state.clamp_cursor();
+            return;
+        }
+    }
+}
+
+/// Arrows move the cursor; with Ctrl they change what it's on.
+fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    let arrow = |key, delta: isize| if pressed(key) { delta } else { 0 };
+    let across = arrow(KeyboardKey::KEY_RIGHT, 1) + arrow(KeyboardKey::KEY_LEFT, -1);
+    let steps = arrow(KeyboardKey::KEY_DOWN, 1) + arrow(KeyboardKey::KEY_UP, -1);
+    if ctrl {
+        let (fine, coarse) = (across as i32, -(steps as i32));
+        if (fine, coarse) != (0, 0) {
+            state.press(Key::Nudge { fine, coarse });
+        }
+    } else if (across, steps) != (0, 0) {
+        state.typing = None;
+        state.step_cursor(across, steps);
+    }
+}
+
+/// The piano and the editing keys, as in the pattern editor's edit mode.
+fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
+    state.piano_voices.retain(|&(key, id)| {
+        let held = rl.is_key_down(key);
+        if !held {
+            audition::note_off(id);
+        }
+        held
+    });
+    if ctrl {
+        return None;
+    }
+    if rl.is_key_pressed(piano::OCTAVE_DOWN) {
+        state.piano.shift(-1);
+    }
+    if rl.is_key_pressed(piano::OCTAVE_UP) {
+        state.piano.shift(1);
+    }
+    let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    if pressed(KeyboardKey::KEY_BACKSPACE) {
+        state.press(Key::Rest);
+    }
+    if pressed(KeyboardKey::KEY_GRAVE) {
+        state.press(Key::Tie);
+    }
+    if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
+        state.press(Key::Insert);
+    }
+    if pressed(KeyboardKey::KEY_DELETE) {
+        state.press(Key::Delete);
+    }
+    match state.part {
+        Part::Cell(CursorPart::Note) => {}
+        Part::Cell(CursorPart::Volume) => {
+            for (key, digit) in DIGIT_KEYS {
+                if rl.is_key_pressed(key) {
+                    state.press(Key::Digit(digit));
+                }
+            }
+            return None;
+        }
+        Part::Cell(CursorPart::CommandType) => {
+            for letter in b'A'..=b'Z' {
+                if rl.is_key_pressed(letter_key(letter)) {
+                    state.press(Key::Letter(letter));
+                }
+            }
+            return None;
+        }
+        Part::Cell(CursorPart::CommandValue) => {
+            for (key, digit) in DIGIT_KEYS {
+                if rl.is_key_pressed(key) {
+                    state.press(Key::Hex(digit));
+                }
+            }
+            for letter in b'A'..=b'F' {
+                if rl.is_key_pressed(letter_key(letter)) {
+                    state.press(Key::Hex(letter - b'A' + 10));
+                }
+            }
+            return None;
+        }
+        Part::Instrument => return None,
+    }
+    let mut toast = None;
+    for key in piano::KEYS {
+        if rl.is_key_pressed(key)
+            && let Some(midi) = state.piano.note(key)
+        {
+            toast = toast.or(state.audition(key, midi));
+            state.press(Key::Piano(midi));
+        }
+    }
+    toast
+}
+
+/// The phrase's new name, typed: `Enter` renames, `Esc` cancels.
+fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
+    let typed = state.naming.as_mut()?;
+    while let Some(c) = rl.get_char_pressed() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
+            typed.push(c);
+        }
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE)
+    {
+        typed.pop();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.naming = None;
+        return None;
+    }
+    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        return None;
+    }
+    let typed = typed.clone();
+    let problem = state.rename_phrase(&typed);
+    if problem.is_none() {
+        state.naming = None;
+    }
+    problem
+}
+
+/// Follows the phrase playing. Runs every frame, whichever tab shows.
+pub(super) fn tick(state: &mut State) {
+    let ended = crate::song_registry::poll();
+    if state.playing.is_some_and(|h| ended.contains(&h)) {
+        state.playing = None;
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
+    d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
+}
+
+/// `s` cut to `max` characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+/// The hint line's keys.
+const HINT: &str = "ctrl+arrows: change  space: play  pgup/pgdn: phrase  ctrl+n: new  \
+                    ctrl+r: rename";
+
+pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    d.gui_panel(
+        Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, super::PANEL_H),
+        "",
+    );
+    let Some(dir) = state.files.dir() else {
+        text(
+            d,
+            font,
+            "no project: run `nekomata tools <project>` to edit its songs",
+            LIST_X,
+            LIST_Y,
+            theme::TEXT_MUTED,
+        );
+        return;
+    };
+    if state.files.names().is_empty() {
+        let line = format!("no song files in {}: Ctrl+Shift+N makes one", dir.display());
+        text(d, font, &line, LIST_X, LIST_Y, theme::TEXT_MUTED);
+        return;
+    }
+    draw_header(d, font, state);
+    if let Some(read_only) = state.files.read_only() {
+        let reason = format!("read-only: {}", read_only.reason);
+        text(d, font, &clip(&reason, 96), LIST_X, LIST_Y, theme::DANGER);
+        return;
+    }
+    draw_list(d, font, state);
+    draw_steps(d, font, state);
+    draw_detail(d, font, state);
+    text(d, font, HINT, PANEL_X + 10.0, HINT_Y, theme::TEXT_MUTED);
+}
+
+/// The header: song, phrase, encoders, instrument and PLAY.
+fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+    let label_y = HEADER_Y;
+    let value_y = HEADER_Y + 24.0;
+    text(d, font, "SONG", SONG_X, label_y, theme::TEXT_MUTED);
+    let song = state.files.open_name().unwrap_or("-").to_string();
+    let song = match state.file_mark() {
+        Some(mark) => format!("{song} ({mark})"),
+        None => song,
+    };
+    text(
+        d,
+        font,
+        &clip(&song, SONG_CHARS),
+        SONG_X,
+        value_y,
+        theme::TEXT,
+    );
+    text(d, font, "PHRASE", PHRASE_X, label_y, theme::TEXT_MUTED);
+    match &state.naming {
+        Some(typed) => {
+            let r = Rectangle::new(PHRASE_X - 4.0, value_y - 2.0, 11.0 * CHAR_W, ROW_H + 4.0);
+            d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+            d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+            text(
+                d,
+                font,
+                &format!("{typed}_"),
+                PHRASE_X,
+                value_y,
+                theme::TEXT,
+            );
+        }
+        None => {
+            let name = state.phrase.clone().unwrap_or_else(|| "--".into());
+            text(d, font, &name, PHRASE_X, value_y, theme::ACCENT);
+        }
+    }
+    for (i, knob) in Knob::ALL.into_iter().enumerate() {
+        let Some(value) = state.knob_value(knob) else {
+            continue;
+        };
+        let center = knob_center(i);
+        let n = knob.scale().to_n(value);
+        let selected = state.knobs.dragging() == Some(knob);
+        encoder::draw(d, center, KNOB_RADIUS, n, theme::ACCENT, true, selected);
+        let kx = center.x + KNOB_LABEL_DX;
+        text(d, font, knob.label(), kx, label_y, theme::TEXT_MUTED);
+        let shown = instrument_doc::format_number(value);
+        text(d, font, &shown, kx, value_y, theme::TEXT);
+    }
+    let field = instrument_field();
+    text(d, font, "INSTRUMENT", field.x, label_y, theme::TEXT_MUTED);
+    let instrument = state
+        .phrase()
+        .map(|p| p.instrument.clone().unwrap_or_else(|| "--".into()));
+    if let Some(instrument) = instrument {
+        text(
+            d,
+            font,
+            &clip(&instrument, 15),
+            field.x,
+            value_y,
+            theme::TEXT,
+        );
+    }
+    if let Some(entry) = &mut state.entry {
+        let i = Knob::ALL.iter().position(|k| *k == entry.key).unwrap_or(0);
+        let c = knob_center(i);
+        let bounds = Rectangle::new(c.x - 44.0, c.y + KNOB_RADIUS + 4.0, 88.0, 30.0);
+        match entry.draw(d, bounds) {
+            None => {}
+            Some(Entry::Cancel) => state.entry = None,
+            Some(Entry::Commit(typed)) => {
+                let knob = entry.key;
+                state.type_knob(knob, &typed);
+            }
+        }
+    }
+}
+
+/// The phrase list, the phrase on screen lit, and a line for a new one.
+fn draw_list(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
+    let h = DETAIL_Y + DETAIL_H - LIST_Y + 2.0;
+    let pane = Rectangle::new(LIST_X, LIST_Y - 2.0, LIST_W, h);
+    d.draw_rectangle_rec(pane, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(pane, 1.0, theme::BORDER);
+    text(
+        d,
+        font,
+        "PHRASES",
+        LIST_X + 6.0,
+        LIST_Y + 2.0,
+        theme::TEXT_MUTED,
+    );
+    if state.playing.is_some() {
+        let x = LIST_X + LIST_W - 6.0 - 4.0 * CHAR_W;
+        text(d, font, "PLAY", x, LIST_Y + 2.0, theme::ACCENT);
+    }
+    let Some(song) = state.song() else { return };
+    let fits = ((h / ROW_H) as usize).saturating_sub(2);
+    for (i, phrase) in song.phrases.iter().enumerate().take(fits) {
+        let r = list_line(i);
+        let on = state.phrase.as_deref() == Some(phrase.name.as_str());
+        if on {
+            d.draw_rectangle_rec(r, theme::BG);
+        }
+        let color = if on { theme::ACCENT } else { theme::TEXT };
+        text(d, font, &phrase.name, r.x + 6.0, r.y, color);
+        let len = format!("{:>3}", phrase.steps.len());
+        let x = r.x + r.width - 4.0 * CHAR_W;
+        text(d, font, &len, x, r.y, theme::TEXT_MUTED);
+    }
+    let r = list_line(song.phrases.len().min(fits));
+    text(d, font, "+ new", r.x + 6.0, r.y, theme::TEXT_MUTED);
+}
+
+/// The step list: titles, step numbers, beat lines, cells, instruments,
+/// the cursor and the playhead.
+fn draw_steps(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
+    let titles = [
+        ("NOTE", CELL_X + 8.0),
+        ("VO", CELL_X + step_cell::VOLUME_X),
+        ("CMD", CELL_X + step_cell::COMMAND_X),
+        ("INSTRUMENT", INSTRUMENT_X + 8.0),
+    ];
+    for (title, x) in titles {
+        text(d, font, title, x, GRID_Y, theme::TEXT_MUTED);
+    }
+    let Some(phrase) = state.phrase() else {
+        text(d, font, NO_PHRASE, CELL_X, ROWS_Y, theme::TEXT_MUTED);
+        return;
+    };
+    let width = GUTTER + CELL_W + INSTRUMENT_W;
+    let playhead = state.playhead();
+    let shown = (state.first_step..phrase.steps.len()).take(ROWS_VISIBLE);
+    for (row, at) in shown.enumerate() {
+        let r = row_rect(row);
+        let line = Rectangle::new(GRID_X, r.y, width, ROW_H);
+        let on_beat = super::patterns::knobs::on_beat(at, phrase.steps_per_beat);
+        if on_beat && row > 0 {
+            d.draw_line_ex(
+                Vector2::new(GRID_X, r.y),
+                Vector2::new(GRID_X + width, r.y),
+                1.0,
+                theme::BORDER,
+            );
+        }
+        if playhead == Some(at) {
+            d.draw_rectangle_rec(line, theme::SURFACE_HIGH);
+        }
+        let number = if on_beat {
+            theme::TEXT_DIM
+        } else {
+            theme::TEXT_MUTED
+        };
+        text(d, font, &format!("{at:02}"), GRID_X + 8.0, r.y, number);
+        let step = &phrase.steps[at];
+        let here = state.cursor == at;
+        let typed = state.typing.as_deref().filter(|_| here);
+        let volume = typed
+            .filter(|_| state.part == Part::Cell(CursorPart::Volume))
+            .map(|t| format!("{t:_<3}"));
+        let command_typed = match (typed, state.part) {
+            (Some(t), Part::Cell(part)) if part.is_command() => Some((part, t)),
+            _ => None,
+        };
+        let command = step_cell::grid_command(step.step, command_typed);
+        draw_step(d, font, step.step, volume.as_deref(), &command, r);
+        // The instrument it plays: named here, else dimmed.
+        let (name, color) = match (&step.instrument, phrase.instrument_at(at)) {
+            (Some(name), _) => (name.clone(), theme::TEXT),
+            (None, Some((name, _))) => (name.to_string(), theme::TEXT_MUTED),
+            (None, None) => ("--".into(), theme::TEXT_MUTED),
+        };
+        text(d, font, &clip(&name, 20), INSTRUMENT_X + 8.0, r.y, color);
+        if here {
+            let cursor = match state.part {
+                Part::Cell(part) => part_rect(r, part),
+                Part::Instrument => Rectangle::new(INSTRUMENT_X, r.y, INSTRUMENT_W, ROW_H),
+            };
+            d.draw_rectangle_lines_ex(cursor, 2.0, theme::ACCENT);
+        }
+    }
+    d.draw_rectangle_lines_ex(
+        Rectangle::new(GRID_X, ROWS_Y, width, ROW_H * ROWS_VISIBLE as f32),
+        1.0,
+        theme::BORDER,
+    );
+}
+
+/// The step panel: the cursor step in words.
+fn draw_detail(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
+    let w = PANEL_X + PANEL_W - 10.0 - GRID_X;
+    let r = Rectangle::new(GRID_X, DETAIL_Y, w, DETAIL_H);
+    d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+    for (i, line) in detail_lines(state).iter().enumerate() {
+        let color = if i == 0 { theme::ACCENT } else { theme::TEXT };
+        text(
+            d,
+            font,
+            &clip(line, 80),
+            r.x + 8.0,
+            r.y + 6.0 + i as f32 * ROW_H,
+            color,
+        );
+    }
+}
+
+/// The step panel's lines for the cursor step.
+fn detail_lines(state: &State) -> Vec<String> {
+    let Some(phrase) = state.phrase() else {
+        return Vec::new();
+    };
+    let at = state.cursor;
+    let Some(step) = phrase.steps.get(at) else {
+        return Vec::new();
+    };
+    let spb = phrase.steps_per_beat.max(f32::MIN_POSITIVE);
+    let beat = (at as f32 / spb).floor() as usize + 1;
+    let beats = instrument_doc::format_number(phrase.steps.len() as f32 / spb);
+    let note = match step.step {
+        Step::Note { midi, .. } => step_cell::grid_note(midi),
+        Step::Rest { .. } => "rest".into(),
+        Step::Tie { .. } => "tie".into(),
+    };
+    let instrument = match (&step.instrument, phrase.instrument_at(at)) {
+        (Some(name), _) => format!("{name} (set here)"),
+        (None, Some((name, Some(from)))) => format!("{name} (from step {from:02})"),
+        (None, Some((name, None))) => format!("{name} (from the phrase)"),
+        (None, None) => "-- (none: Ctrl+Up on the instrument picks one)".into(),
+    };
+    let typed = state
+        .typing
+        .as_deref()
+        .filter(|_| state.part == Part::Cell(CursorPart::CommandType));
+    let [cmd, help] = step_cell::command_lines(Some(step.step), typed, "");
+    vec![
+        format!("step {at:02}  beat {beat} of {beats}"),
+        format!("note {note}  volume {}", step_cell::grid_volume(step.step)),
+        format!("instrument {instrument}"),
+        cmd,
+        help,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temporary project folder, removed on drop.
+    struct TempDir(tempfile::TempDir);
+
+    impl TempDir {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    const BASS: &str = "return { model = synth.VIRTUAL_ANALOG }\n";
+
+    /// A project with instruments `bass` and `lead`, and `songs/tune.lua`
+    /// holding `text`, opened in the tab.
+    fn opened(text: &str) -> (TempDir, State) {
+        let dir = TempDir(tempfile::tempdir().unwrap());
+        let instruments = dir.path().join("instruments");
+        std::fs::create_dir_all(&instruments).unwrap();
+        std::fs::write(instruments.join("bass.lua"), BASS).unwrap();
+        std::fs::write(instruments.join("lead.lua"), BASS).unwrap();
+        std::fs::create_dir_all(dir.path().join("songs")).unwrap();
+        std::fs::write(dir.path().join("songs/tune.lua"), text).unwrap();
+        let state = State::new(Some(dir.path()), false);
+        (dir, state)
+    }
+
+    fn on_disk(dir: &TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("songs/tune.lua")).unwrap()
+    }
+
+    fn new_song_text() -> String {
+        song_doc::save(&song_doc::new_song())
+    }
+
+    fn steps(state: &State) -> Vec<Step> {
+        state
+            .phrase()
+            .unwrap()
+            .steps
+            .iter()
+            .map(|s| s.step)
+            .collect()
+    }
+
+    #[test]
+    fn a_new_phrase_is_made_shown_and_saved() {
+        let (dir, mut state) = opened(&new_song_text());
+        assert_eq!(state.phrase, None);
+        state.new_phrase();
+        assert_eq!(state.phrase.as_deref(), Some("01"));
+        let song = song_doc::load(&on_disk(&dir)).unwrap();
+        assert_eq!(song.phrases.len(), 1);
+        state.new_phrase();
+        assert_eq!(state.phrase.as_deref(), Some("02"));
+    }
+
+    #[test]
+    fn writing_steps_instruments_and_commands_saves_and_reopens_unchanged() {
+        let (dir, mut state) = opened(&new_song_text());
+        state.new_phrase();
+        state.press(Key::Piano(60));
+        assert_eq!(state.cursor, 1, "the cursor moves down a step");
+        state.press(Key::Tie);
+        state.press(Key::Rest);
+        // The volume and a command on step 0.
+        state.cursor = 0;
+        state.part = Part::Cell(CursorPart::Volume);
+        for digit in [0, 5, 0] {
+            state.press(Key::Digit(digit));
+        }
+        state.cursor = 0;
+        state.part = Part::Cell(CursorPart::CommandType);
+        state.press(Key::Letter(b'P'));
+        state.press(Key::Letter(b'S'));
+        state.part = Part::Cell(CursorPart::CommandValue);
+        state.press(Key::Hex(0));
+        state.press(Key::Hex(5));
+        // Step 0 plays `lead` (linked now), step 2 changes to `bass`.
+        state.cursor = 0;
+        state.part = Part::Instrument;
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        state.cursor = 2;
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        let text = on_disk(&dir);
+        let p = &song_doc::load(&text).unwrap().phrases[0];
+        assert_eq!(
+            p.steps[0].step,
+            Step::Note {
+                midi: 60,
+                volume: Some(0.5),
+                cmd: Some(StepCommand {
+                    kind: CommandType::Psl,
+                    value: 5
+                }),
+            }
+        );
+        assert_eq!(p.steps[1].step, Step::TIE);
+        assert_eq!(p.steps[0].instrument.as_deref(), Some("bass"));
+        assert_eq!(p.steps[2].instrument.as_deref(), Some("lead"));
+
+        // Reopened, it reads and saves the same.
+        let state = State::new(Some(dir.path()), false);
+        assert_eq!(state.song(), Some(&song_doc::load(&text).unwrap()));
+        assert_eq!(song_doc::save(state.song().unwrap()), text);
+    }
+
+    #[test]
+    fn instruments_cycle_through_the_linked_ones_then_the_projects_files() {
+        let (_dir, mut state) = opened(&new_song_text());
+        state.new_phrase();
+        let choices = state.choices();
+        assert_eq!(
+            choices,
+            [
+                Choice::Keep,
+                Choice::File("bass".into()),
+                Choice::File("lead".into())
+            ]
+        );
+        state.cycle_phrase_instrument(1);
+        assert_eq!(state.phrase().unwrap().instrument.as_deref(), Some("bass"));
+        assert_eq!(state.song().unwrap().link("bass"), Some("bass"));
+        state.cycle_phrase_instrument(-1);
+        assert_eq!(state.phrase().unwrap().instrument, None);
+    }
+
+    #[test]
+    fn renaming_a_phrase_renames_its_chain_entries_on_disk() {
+        let text = "return { phrases = { a = { steps = { \"C4\" } } }, chains = { c = { \"a\", \"a\" } } }";
+        let (dir, mut state) = opened(text);
+        assert_eq!(state.phrase.as_deref(), Some("a"));
+        assert_eq!(state.rename_phrase("intro"), None);
+        assert_eq!(state.phrase.as_deref(), Some("intro"));
+        let song = song_doc::load(&on_disk(&dir)).unwrap();
+        let plays: Vec<&str> = song.chains[0]
+            .entries
+            .iter()
+            .map(|e| e.phrase.as_str())
+            .collect();
+        assert_eq!(plays, ["intro", "intro"]);
+        assert_eq!(
+            state.rename_phrase("Intro"),
+            Some("\"Intro\" isn't a phrase name: use 1 to 8 of a-z, 0-9 and _".into())
+        );
+    }
+
+    #[test]
+    fn undo_takes_back_every_kind_of_edit_on_screen() {
+        let (dir, mut state) = opened(&new_song_text());
+        let mut seen = vec![on_disk(&dir)];
+        let mut check = |state: &State| {
+            let now = on_disk(&dir);
+            assert_ne!(seen.last(), Some(&now));
+            seen.push(now);
+            let _ = state;
+        };
+        state.new_phrase();
+        check(&state);
+        state.press(Key::Piano(62));
+        check(&state);
+        state.cursor = 0;
+        state.press(Key::Insert);
+        check(&state);
+        state.press(Key::Delete);
+        check(&state);
+        state.set_knob(Knob::Length, 8.0);
+        check(&state);
+        state.set_knob(Knob::StepsPerBeat, 3.0);
+        check(&state);
+        state.set_knob(Knob::Bpm, 90.0);
+        check(&state);
+        state.cycle_phrase_instrument(1);
+        check(&state);
+        assert_eq!(state.rename_phrase("hook"), None);
+        check(&state);
+        let seen = seen.clone();
+        for before in seen.iter().rev().skip(1) {
+            state.press(Key::Undo);
+            assert_eq!(&on_disk(&dir), before);
+        }
+    }
+
+    #[test]
+    fn a_file_that_isnt_plain_data_opens_read_only_and_refuses_edits() {
+        let (dir, mut state) = opened("local x = 1\nreturn { bpm = x }\n");
+        assert!(state.files.read_only().is_some());
+        state.press(Key::Piano(60));
+        assert!(state.toast.take().unwrap().starts_with("read-only: "));
+        state.new_phrase();
+        assert!(state.toast.take().unwrap().starts_with("read-only: "));
+        assert_eq!(on_disk(&dir), "local x = 1\nreturn { bpm = x }\n");
+    }
+
+    #[test]
+    fn a_note_keeps_the_command_its_step_had() {
+        let text =
+            "return { phrases = { a = { steps = { { note = \"C4\", cmd = \"PSL05\" } } } } }";
+        let (_dir, mut state) = opened(text);
+        state.press(Key::Piano(64));
+        assert_eq!(
+            steps(&state)[0].cmd(),
+            Some(StepCommand {
+                kind: CommandType::Psl,
+                value: 5
+            })
+        );
+        state.press(Key::Rest);
+        assert_eq!(steps(&state)[0], Step::REST);
+        assert!(state.toast.take().unwrap().contains("dropped"));
+    }
+
+    #[test]
+    fn clone_is_refused_here_and_changes_nothing() {
+        let (dir, mut state) = opened(&new_song_text());
+        state.new_phrase();
+        let before = on_disk(&dir);
+        state.press(Key::Clone);
+        assert_eq!(on_disk(&dir), before);
+        assert_eq!(state.toast, None, "refusals are logged, not shown");
+    }
+
+    #[test]
+    fn page_keys_step_through_the_phrases() {
+        let text = "return { phrases = { a = { steps = \"C4\" }, b = { steps = \"D4, E4\" } } }";
+        let (_dir, mut state) = opened(text);
+        state.step_phrase(1);
+        assert_eq!(state.phrase.as_deref(), Some("b"));
+        state.cursor = 1;
+        state.step_phrase(1);
+        assert_eq!(state.phrase.as_deref(), Some("a"));
+        assert_eq!(state.cursor, 0);
+    }
+
+    #[test]
+    fn every_hint_line_and_column_fits_the_panel() {
+        let font = crate::font::bundled_for_measuring();
+        let width = |s: &str| font.measure_text(s, SMALL, 0.0).x;
+        assert!(width(HINT) <= PANEL_W - 20.0, "{}", width(HINT));
+        const { assert!(INSTRUMENT_X + INSTRUMENT_W <= PANEL_X + PANEL_W - 10.0) };
+        assert!(
+            instrument_field().x + instrument_field().width <= PANEL_X + PANEL_W,
+            "the header fits"
+        );
+        const { assert!(ROWS_VISIBLE >= 14, "about 16 steps on screen") };
+    }
+
+    #[test]
+    fn each_header_label_ends_before_the_next_field() {
+        let font = crate::font::bundled_for_measuring();
+        let width = |s: &str| font.measure_text(s, SMALL, 0.0).x;
+        assert!(SONG_X + width(&"m".repeat(SONG_CHARS)) < PHRASE_X);
+        assert!(PHRASE_X + width("12345678") <= knob_center(0).x - KNOB_RADIUS);
+        for (i, knob) in Knob::ALL.into_iter().enumerate() {
+            let end = knob_center(i).x + KNOB_LABEL_DX + width(knob.label());
+            let next = knob_center(i + 1).x - KNOB_RADIUS;
+            assert!(
+                end <= next,
+                "{knob:?} ends at {end}, the next starts at {next}"
+            );
+        }
+        assert_eq!(
+            knob_center(Knob::ALL.len()).x - KNOB_RADIUS,
+            INSTRUMENT_FIELD_X - KNOB_RADIUS
+        );
+    }
+
+    /// Renders `song` from its start on a mixer of its own.
+    fn render(song: crate::song::Song, frames: usize) -> Vec<f32> {
+        use crate::audio_engine::{AudioEngine, Event};
+        let e = AudioEngine::new_for_test();
+        let song = Box::into_raw(Box::new(song));
+        let player = Box::new(crate::song_player::SongPlayer::new(1, unsafe { &*song }));
+        e.post(Event::SongStart {
+            slot: 0,
+            player: Box::into_raw(player),
+            song,
+        });
+        e.render_for_test(frames)
+    }
+
+    #[test]
+    fn the_audition_plays_the_phrase_as_song_play_would() {
+        use crate::game::{EngineLink, Game};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let (dir, _) = opened(&new_song_text());
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        let band = Path::new("examples/band/instruments");
+        for name in ["bass", "lead"] {
+            let text = std::fs::read_to_string(band.join(format!("{name}.lua"))).unwrap();
+            std::fs::write(dir.path().join(format!("instruments/{name}.lua")), text).unwrap();
+        }
+        let mut state = State::new(Some(dir.path()), true);
+        state.new_phrase();
+        state.cycle_phrase_instrument(1);
+        for midi in [45, 48, 52] {
+            state.press(Key::Piano(midi));
+        }
+        state.cursor = 2;
+        state.part = Part::Instrument;
+        state.press(Key::Nudge { fine: 0, coarse: 2 });
+        state.set_knob(Knob::Bpm, 140.0);
+        assert_eq!(state.play(), None);
+        let handle = state.playing.unwrap();
+        let ours = crate::song_registry::compiled(handle).unwrap();
+        crate::song_registry::stop_all();
+
+        // The same phrase, alone in a song the game compiles.
+        let vfs: std::rc::Rc<dyn crate::vfs::VirtualFs> = std::rc::Rc::new(
+            crate::vfs::FsBacked::from_project_dir(dir.path().to_path_buf()),
+        );
+        let mut game = Game::build(&vfs, false, crate::config::declared_lua_vm(&vfs), |_| {
+            Ok(EngineLink::headless(crate::game_id::GameId::resolve(
+                Some("com.nekomata.test"),
+                None,
+                None,
+            )))
+        })
+        .unwrap();
+        let id: u64 = game
+            .frame()
+            .lua
+            .load(
+                "local s = require('songs.tune')
+                 return song.compile({ bpm = s.bpm, instruments = s.instruments,
+                   phrases = { ['01'] = s.phrases['01'] }, chains = { ['01'] = { '01' } },
+                   rows = { { '01' } } })",
+            )
+            .eval()
+            .unwrap();
+        let theirs = crate::song_registry::compiled(SongHandle::new(id)).unwrap();
+        crate::song_registry::stop_all();
+        let frames = 2 * crate::synth::SAMPLE_RATE as usize;
+        let (a, b) = (render(ours, frames), render(theirs, frames));
+        assert!(a.iter().any(|s| s.abs() > 0.01), "the phrase sounds");
+        assert!(a == b, "sample for sample");
+    }
+}

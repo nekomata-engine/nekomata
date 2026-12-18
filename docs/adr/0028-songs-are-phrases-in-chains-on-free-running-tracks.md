@@ -115,6 +115,11 @@ away.
 - 8 tracks are 8 voices of the 16 the synth shares with sound effects
   (`MAX_VOICES`), so two full songs at once steal voices. A larger pool
   would be its own decision.
+- The phrase screen (#323) writes a song file whole, as plain data, as
+  the pattern editor writes a pattern file. Changing a phrase's steps per
+  beat keeps its steps, so the phrase plays them at the new rate; a step's
+  instrument is picked from the song's links, and an instrument file the
+  song doesn't link yet is linked under its file name.
 - Out of scope, each its own ticket: per-song sends (ADR 0027 keeps one
   set per project), three command columns per phrase step with `PVX` and
   `ARC`, and a tools window that uses the whole monitor.

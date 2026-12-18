@@ -175,7 +175,7 @@ struct Spec {
 /// Whether grid row `row` starts a beat at `steps_per_beat` steps a beat:
 /// a beat line falls inside the row. With a fractional `steps_per_beat`
 /// beats fall on uneven rows (2.5: rows 0, 2, 5, 7, 10).
-pub(super) fn on_beat(row: usize, steps_per_beat: f32) -> bool {
+pub(in crate::tools) fn on_beat(row: usize, steps_per_beat: f32) -> bool {
     if steps_per_beat <= 0.0 {
         return false;
     }

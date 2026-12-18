@@ -274,7 +274,15 @@ details, no specs.
 - **Tools window** — the in-engine developer workbench, separate from any
   running **session**. Its tabs: jukebox, **instrument editor**,
   **pattern editor**, color palette, tilepicker, **animation editor**,
-  save inspector and the **sends** tab. **Desktop-only**.
+  save inspector, the **sends** tab and the **song editor**. **Desktop-only**.
+- **Song editor** — the **tools window** tab for writing **song files**
+  (`songs/<name>.lua`). Its **phrase screen** edits one **phrase** at full
+  width: each step a **step cell** (note, **step volume**, **command
+  column**) and the **instrument** it plays. Every edit of the song file
+  shares one undo history. (ADR 0028)
+- **Step cell** — one step as the **pattern editor**'s grid and the
+  **phrase screen** show it: note, **step volume** and **command column**
+  side by side, each a **cursor part**.
 - **Pattern editor** — the **tools window** tab for authoring a
   **pattern** on a step grid while hearing it exactly as the game will.
   It reads and writes **pattern files**. It never edits an

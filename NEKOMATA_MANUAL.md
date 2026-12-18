@@ -3442,41 +3442,43 @@ browse and adapt.
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the
-instrument, pattern and animation files under `instruments/`, `patterns/` and
-`animations/`.
+instrument, pattern, song and animation files under `instruments/`, `patterns/`,
+`songs/` and `animations/`.
 Without a path the tools open with empty state.
 
 Switch tools via the tab buttons or with the number keys, which match the tab
 bar left to right:
 
-| Key | Tab         | Section                                 |
-| --- | ----------- | --------------------------------------- |
-| 1   | Jukebox     | [Jukebox](#jukebox)                     |
-| 2   | Instruments | [Instrument editor](#instrument-editor) |
-| 3   | Patterns    | [Patterns](#patterns)                   |
-| 4   | Palette     | [Palette](#palette)                     |
-| 5   | Tiles       | [Tiles](#tiles)                         |
-| 6   | Anim        | [Animation editor](#animation-editor)   |
-| 7   | Saves       | [Saves](#saves)                         |
-| 8   | Sends       | [Sends](#sends)                         |
+| Key | Tab      | Section                                 |
+| --- | -------- | --------------------------------------- |
+| 1   | Jukebox  | [Jukebox](#jukebox)                     |
+| 2   | Instr    | [Instrument editor](#instrument-editor) |
+| 3   | Patterns | [Patterns](#patterns)                   |
+| 4   | Palette  | [Palette](#palette)                     |
+| 5   | Tiles    | [Tiles](#tiles)                         |
+| 6   | Anim     | [Animation editor](#animation-editor)   |
+| 7   | Saves    | [Saves](#saves)                         |
+| 8   | Sends    | [Sends](#sends)                         |
+| 9   | Song     | [Songs](#songs)                         |
 
-The number keys don't switch tabs from Instruments or Patterns, where they are
-the piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instruments, Anim or Sends (a file or animation
-name, a knob's exact value or an animation event name); there Escape cancels the
+The number keys don't switch tabs from Instr, Patterns or Song, where they are
+the piano's sharps: click a tab button to leave those three. They also don't
+switch tabs while text is being typed in Instr, Anim, Sends or Song (a file,
+animation or phrase name, a knob's exact value, an animation event name, or a
+step volume or command); there Escape cancels the
 typing. Escape otherwise
 quits the tools window, except in Patterns, which uses it to switch between
 play and edit mode.
 
-The Jukebox, Instruments and Patterns tabs, which play sound, show a master volume
+The Jukebox, Instr, Patterns and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, pattern or
+`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, pattern, song or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instruments, Patterns, Anim and Sends) save every finished change to its
+The editor tabs (Instr, Patterns, Anim, Sends and Song) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -3796,6 +3798,70 @@ In either mode:
 Every change is saved to the file at once, and a pattern file changed outside
 the tools window is re-read, as in [Instruments](#instrument-editor). A track whose instrument doesn't load (missing, or not
 plain data) shows the error in its header.
+
+### Songs
+
+The Song tab edits the song files under `songs/` (see [`song`](#song)). It
+shows the **phrase screen**: one phrase of the open song at full width. The
+arrangement screen, for the song grid and its chains, comes later; until then
+write rows and chains by hand, or with `nekomata migrate`, and the tab keeps
+them as they are.
+
+- **Header:** the song file, the phrase on screen, encoders for the phrase's
+  steps per beat and length and the song's bpm (they work like the instrument
+  editor's: drag, wheel, double-click to type, right-click to reset), the
+  piano's octave, and the phrase's starting INSTRUMENT: click it for the next
+  instrument, right-click for the one before. `Ctrl+PageUp` / `Ctrl+PageDown`
+  open the song file before or after, and `Ctrl+Shift+N` saves a new
+  `song_<n>`.
+- **Phrase list** (left): the song's phrases. Click one, or press `PageUp` /
+  `PageDown`, to put it on screen; click `+ new` or press `Ctrl+N` for a new
+  phrase, named `01`, `02`, ... in turn, 16 rests long. `Ctrl+R` renames the
+  phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every chain entry
+  that plays it follows.
+- **Step list** (middle): one row per step, as a pattern track shows it (note,
+  step volume, command column), then the instrument the step plays. An
+  instrument the step names itself is bright; one it keeps from a step before,
+  or from the phrase, is dimmed. Beat lines follow the phrase's steps per beat.
+- **Step panel** (bottom): the step under the cursor, its beat, where its
+  instrument comes from, and its command with a line of help.
+
+Writing is always on; there is no edit mode. The keys are the pattern editor's:
+
+| Key                           | Does                                                              |
+| ----------------------------- | ----------------------------------------------------------------- |
+| Arrows                        | move the cursor; Left/Right step through note, volume, command type, command value and instrument |
+| Piano keys                    | write a note and play it on the step's instrument; the cursor moves down |
+| `[` / `]`                     | piano octave down / up                                            |
+| `Backspace`                   | write a rest                                                      |
+| `` ` ``                       | write a tie                                                       |
+| digits (volume)               | type the step volume, three digits (`050` is 0.5)                 |
+| letters (command type)        | narrow the step commands the step allows; the last one left is written |
+| hex digits (command value)    | type the command's value, two digits                              |
+| `Enter`                       | insert a step (the last wraps to the cursor); writes what's typed |
+| `Delete`                      | delete the step; on the command or instrument, clear that         |
+| `Ctrl+arrows`                 | transpose the note, move the volume, cycle the command type, move its value, or pick the step's instrument |
+| `Ctrl+Z` / `Ctrl+Shift+Z`     | undo / redo                                                       |
+| `Space`                       | play the phrase alone, and stop it                                |
+
+A step's instrument is picked from the instruments the song links, then the
+instrument files in `instruments/` it doesn't link yet; picking one of those
+links it in the song's `instruments` under its file name. A step with no
+instrument keeps the one before it.
+
+Changing a phrase's steps per beat keeps its steps: the phrase plays them
+faster or slower. Shortening a phrase drops the steps past its new end (undo
+brings them back, and so does lengthening it again in the same drag).
+
+`Space` plays the phrase on its own, as `song.play` plays it inside a song: at
+the song's bpm, on its instruments, looping. Undo covers every edit, one
+history for the whole song file. `Ctrl+D` (clone) does nothing on this screen.
+
+The tab saves the whole file on every change, as plain data with the
+header comment `-- Song file written by the nekomata song editor.`: phrases as
+token arrays, a step that names an instrument as
+`{ note = "C4", instrument = "lead" }`. A song file that isn't plain data opens
+read-only with the reason.
 
 ### Palette
 

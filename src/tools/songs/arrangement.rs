@@ -11,7 +11,6 @@
 //! raylib. A refused action changes nothing, shows nothing, and writes
 //! one line to the log.
 
-use super::super::editor_file::Outcome;
 use super::super::encoder::{self, Entry};
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
 use super::super::song_time::{TimeLayout, scrolled};
@@ -209,19 +208,7 @@ impl State {
             refuse(&self.no_song());
             return false;
         }
-        let outcome = self.files.run(command);
-        let done = match &outcome {
-            Outcome::Refused(reason) => {
-                refuse(reason);
-                false
-            }
-            other => {
-                if let Some(msg) = other.message(self.files.open_name().unwrap_or_default()) {
-                    self.toast = Some(msg);
-                }
-                true
-            }
-        };
+        let done = self.went_through(command);
         self.clamp_arrangement();
         done
     }
@@ -250,7 +237,7 @@ impl State {
     /// The instrument a new phrase starts on: the one the chain's last
     /// phrase starts on, else the song's first, else the project's first
     /// instrument file.
-    fn new_phrase_instrument(&self, chain: Option<&str>) -> Option<String> {
+    pub(super) fn new_phrase_instrument(&self, chain: Option<&str>) -> Option<String> {
         let song = self.song()?;
         let continued = chain
             .and_then(|c| song.chain(c)?.entries.last())
@@ -447,7 +434,11 @@ impl State {
                     Some(entry) => self.open_phrase(&chain, line, &entry.phrase),
                     None => {
                         let instrument = self.new_phrase_instrument(Some(&chain));
-                        self.edit(Command::NewEntry { chain, instrument });
+                        self.edit(Command::NewEntry {
+                            chain,
+                            at: len,
+                            instrument,
+                        });
                     }
                 }
             }

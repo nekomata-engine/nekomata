@@ -2,7 +2,7 @@
 //! (no drawing): a [`Step`] holds a MIDI note, a step volume and a step
 //! command (ADR 0020, ADR 0023). [`read_tokens`] reads a token array of
 //! steps, checked as `song.compile` checks them, so the editor never opens
-//! what the game refuses; [`token_entry_naming`] writes one step back.
+//! what the game refuses; [`file_token_with_instrument`] writes one step back.
 //! `nekomata migrate` reads and writes a pattern file's steps with them too.
 
 use super::instrument_doc::format_number;
@@ -18,7 +18,7 @@ pub(crate) const HIGHEST_NOTE: i32 = 119;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
     /// A note: its MIDI number, its step volume if it has one (a note
-    /// without one plays at 1, its patch's volume; ADR 0020).
+    /// without one plays at 1, its instrument's volume; ADR 0020).
     Note {
         midi: i32,
         volume: Option<f32>,
@@ -28,7 +28,7 @@ pub(crate) enum Step {
         cmd: Option<StepCommand>,
     },
     /// Holds the note before: its step volume if it has one (the held
-    /// note changes to its patch volume × it; ADR 0018, ADR 0020).
+    /// note changes to its instrument's volume × it; ADR 0018, ADR 0020).
     Tie {
         volume: Option<f32>,
         cmd: Option<StepCommand>,
@@ -37,7 +37,7 @@ pub(crate) enum Step {
 
 impl Step {
     /// A note at step volume `volume`, without a step command. At 1 it has
-    /// no step volume: a bare note plays at its patch's volume.
+    /// no step volume: a bare note plays at its instrument's volume.
     pub(crate) fn note(midi: i32, volume: f32) -> Step {
         Step::Note {
             midi,
@@ -85,7 +85,7 @@ impl Step {
     }
 
     /// The step volume a note or tie plays at on its own: a note's, or 1
-    /// (its patch's level) without one; a tie's, `None` without one (it
+    /// (its instrument's level) without one; a tie's, `None` without one (it
     /// follows the note it holds) and on a rest (ADR 0020).
     pub(crate) fn plays_volume(&self) -> Option<f32> {
         match *self {
@@ -219,7 +219,7 @@ fn read_token(
                 step = Some(note(&text)?);
             }
             "volume" => {
-                // It scales the patch volume (ADR 0020); worded as
+                // It scales the instrument's volume (ADR 0020); worded as
                 // `song.compile` words it.
                 let in_range = number(&value).filter(|v| (0.0..=1.0).contains(v));
                 let Some(v) = in_range else {
@@ -325,16 +325,16 @@ pub(crate) fn token(step: Step) -> String {
     }
 }
 
-/// A step as a token-array entry: a step with a step volume or a step
-/// command is a table (`note`, then `volume`, then `cmd`). A note at 1 is
-/// bare.
-pub(crate) fn token_entry(step: Step) -> String {
-    token_entry_naming(step, None)
+/// A step as its file token in a token array: a step with a step volume
+/// or a step command is a table (`note`, then `volume`, then `cmd`). A
+/// note at 1 is bare.
+pub(crate) fn file_token(step: Step) -> String {
+    file_token_with_instrument(step, None)
 }
 
-/// [`token_entry`] for a phrase step, which can also name the instrument
+/// [`file_token`] for a phrase step, which can also name the instrument
 /// it changes to: then it is a table, `instrument` last.
-pub(crate) fn token_entry_naming(step: Step, instrument: Option<&str>) -> String {
+pub(crate) fn file_token_with_instrument(step: Step, instrument: Option<&str>) -> String {
     let volume = match step {
         Step::Note { volume, .. } => volume.and_then(note_volume),
         Step::Tie { volume, .. } => volume,

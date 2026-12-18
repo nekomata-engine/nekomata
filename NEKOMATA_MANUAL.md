@@ -3592,7 +3592,8 @@ the other tabs.
 New chains and phrases take the next free name, `01`, `02`, ..., with no
 prompt. A new phrase is 16 rests long and starts on the instrument the chain's
 last phrase starts on, else the song's first instrument, else the first
-instrument file in `instruments/`. To put a new chain in a filled song cell,
+instrument file in `instruments/`; a phrase always starts on an instrument, so
+with no instrument file at all, making one is refused. To put a new chain in a filled song cell,
 `Delete` it, then `Enter`. A chain holds 1 to 16 chain entries, none of them
 empty; removing a chain entry keeps its phrase in the song.
 
@@ -3624,7 +3625,8 @@ refuses changes nothing, shows nothing, and writes one line to the log: a
 clone or rename on an empty song cell, a clone on the phrase screen, removing
 or cutting a chain's last chain entry, a 17th chain entry, a clone with no
 free name left, a rename to a name in use or one outside the rules, and a move
-past either end. A paste cut short logs how many song cells or chain entries
+past either end. The phrase screen's refusals are logged the same way. A
+paste cut short logs how many song cells or chain entries
 it dropped.
 
 `Space` plays the whole song, as `song.play` would, from the top, or with
@@ -3649,7 +3651,9 @@ written from the bottom up.
   `PageUp` / `PageDown`, to put its phrase on screen. `F` turns **Follow** on
   or off: with Follow on, while the song plays, the screen tracks the chain
   and chain entry its track is playing. `Ctrl+N` makes a new phrase, named
-  `01`, `02`, ... in turn, 16 rests long, placed in no chain. `Ctrl+R`
+  `01`, `02`, ... in turn, 16 rests long, on the instrument the phrase on
+  screen starts on, and adds a chain entry playing it after the one on
+  screen, which it lights (a 17th chain entry is refused). `Ctrl+R`
   renames the phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every
   chain entry that plays it follows.
 - **Step list** (middle): one row per step, each a step cell (note, step

@@ -61,9 +61,9 @@
 //!   entry lit. A click, or `PageUp` / `PageDown`, puts another of its
 //!   chain entries on screen. `F` turns Follow on or off: with it, while
 //!   the song plays, the screen tracks the chain entry the track plays.
-//!   `Ctrl+N` makes the next `01`, `02`, ... phrase, placed nowhere, and
-//!   `Ctrl+R` renames the phrase on screen, which renames every chain
-//!   entry that plays it.
+//!   `Ctrl+N` makes the next `01`, `02`, ... phrase and adds a chain entry
+//!   playing it after the one on screen, and `Ctrl+R` renames the phrase
+//!   on screen, which renames every chain entry that plays it.
 //! - **Step list** (middle): one row per step, each a
 //!   [step cell](super::step_cell) (note, volume, command column) and the
 //!   instrument the step plays, dimmed where it keeps the one before. The
@@ -84,7 +84,8 @@
 //! link yet is linked under its own name); `Delete` there clears it.
 //! `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, over every edit of the song
 //! file. `Ctrl+D` (clone) is refused here. `Space` plays the phrase alone,
-//! as `song.play` would, at the song's bpm, and stops it.
+//! as `song.play` would, at the song's bpm, and stops it. As on the
+//! arrangement screen, a refused action changes nothing and logs one line.
 //!
 //! Every change saves the whole file at once ([`editor_file`](super::editor_file)); a file
 //! that isn't plain song data, or doesn't compile, opens read-only with
@@ -93,7 +94,7 @@
 mod arrangement;
 
 use super::audition;
-use super::editor_file::{EditorFiles, Event};
+use super::editor_file::{EditorFiles, Event, Outcome};
 use super::encoder::geometry::{Curve, Scale, Snap};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc;
@@ -104,7 +105,7 @@ use super::step_cell::{
     part_rect,
 };
 use super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
-use crate::song::SongHandle;
+use crate::song::{MAX_NAME_LEN, SongHandle};
 use crate::step_command::{CommandType, StepCommand};
 use crate::tools::step_doc::Step;
 use crate::tools::theme;
@@ -408,14 +409,29 @@ impl State {
         Some(self.phrase()?.steps.get(self.cursor)?.step)
     }
 
-    /// Runs `command` on the open song and saves it; a refusal, a failed
-    /// write or an outside change saved over is the toast.
+    /// Runs `command` on the open song and saves it. A refusal is logged; a
+    /// failed write or an outside change saved over is the toast.
     fn run(&mut self, command: Command) {
+        self.went_through(command);
+    }
+
+    /// [`Self::run`], returning whether the command went through.
+    fn went_through(&mut self, command: Command) -> bool {
         let outcome = self.files.run(command);
-        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
-            self.toast = Some(msg);
-        }
+        let done = match &outcome {
+            Outcome::Refused(reason) => {
+                arrangement::refuse(reason);
+                false
+            }
+            other => {
+                if let Some(msg) = other.message(self.files.open_name().unwrap_or_default()) {
+                    self.toast = Some(msg);
+                }
+                true
+            }
+        };
         self.clamp_cursor();
+        done
     }
 
     /// Reads the open file again if it changed, or opens another, and
@@ -525,26 +541,37 @@ impl State {
         }
     }
 
-    /// Makes the next `01`, `02`, ... phrase and puts it on screen. It
-    /// starts on the instrument the phrase on screen starts on, else the
-    /// song's first.
+    /// `Ctrl+N`: makes the next `01`, `02`, ... phrase, puts it in the
+    /// open chain after the chain entry on screen, and shows it. It starts
+    /// on the instrument the phrase on screen starts on, else the song's
+    /// first, else the project's first instrument file. With no chain
+    /// open it is refused: a phrase placed nowhere can't be reached here.
     fn new_phrase(&mut self) {
-        let Some(song) = self.song() else {
-            self.toast = Some(self.no_song());
+        if !self.files.is_open() {
+            arrangement::refuse(&self.no_song());
+            return;
+        }
+        let (Some(opened), Some(_)) = (self.arr.opened.clone(), self.opened_chain()) else {
+            arrangement::refuse("new phrase: no chain open to put it in");
             return;
         };
-        let name = song_doc::next_phrase_name(song);
         let instrument = self
             .phrase()
             .and_then(|p| p.instrument_at(0))
             .map(|(name, _)| name.to_string())
-            .or_else(|| song.instruments.first().map(|l| l.name.clone()));
-        self.run(Command::NewPhrase {
-            name: name.clone(),
+            .or_else(|| self.new_phrase_instrument(Some(&opened.chain)));
+        let at = opened.entry + 1;
+        let added = self.went_through(Command::NewEntry {
+            chain: opened.chain.clone(),
+            at,
             instrument,
         });
-        if self.song().is_some_and(|s| s.phrase(&name).is_some()) {
-            self.show_phrase(&name);
+        let phrase = self
+            .opened_chain()
+            .and_then(|c| c.entries.get(at))
+            .map(|e| e.phrase.clone());
+        if let (true, Some(phrase)) = (added, phrase) {
+            self.open_entry(at, &phrase);
         }
     }
 
@@ -558,26 +585,33 @@ impl State {
         }
     }
 
-    /// Renames the phrase on screen to `new`, and every chain entry that
-    /// plays it. Returns why it can't, or `None`.
-    fn rename_phrase(&mut self, new: &str) -> Option<String> {
-        let old = self.phrase_name()?;
-        if old == new {
-            return None;
+    /// A character typed into the phrase name box: a name character, up
+    /// to [`MAX_NAME_LEN`].
+    fn type_name_char(&mut self, c: char) {
+        if let Some(typed) = self.naming.as_mut()
+            && (c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && typed.len() < MAX_NAME_LEN
+        {
+            typed.push(c);
         }
-        let outcome = self.files.run(Command::RenamePhrase {
-            old,
-            new: new.to_string(),
-        });
-        if let Some(msg) = outcome.message(self.files.open_name().unwrap_or_default()) {
-            if !outcome.changed() {
-                return Some(msg);
-            }
-            self.toast = Some(msg);
+    }
+
+    /// `Enter` in the phrase name box: renames the phrase on screen to
+    /// what's typed, and every chain entry that plays it. A refusal is
+    /// logged.
+    fn finish_naming(&mut self) {
+        let (Some(new), Some(old)) = (self.naming.take(), self.phrase_name()) else {
+            return;
+        };
+        if old != new
+            && self.went_through(Command::RenamePhrase {
+                old,
+                new: new.clone(),
+            })
+        {
+            self.phrase = Some(new);
+            self.clamp_cursor();
         }
-        self.phrase = Some(new.to_string());
-        self.clamp_cursor();
-        None
     }
 
     /// Applies an editing key. While a volume or command is being typed,
@@ -596,8 +630,14 @@ impl State {
             }
         }
         match key {
-            Key::Undo => return self.run(Command::Undo),
-            Key::Redo => return self.run(Command::Redo),
+            Key::Undo | Key::Redo => {
+                self.run(if key == Key::Undo {
+                    Command::Undo
+                } else {
+                    Command::Redo
+                });
+                return;
+            }
             Key::Clone => {
                 arrangement::refuse("clone: there is no clone on the phrase screen");
                 return;
@@ -605,7 +645,7 @@ impl State {
             _ => {}
         }
         if let Some(read_only) = self.files.read_only() {
-            self.toast = Some(read_only.refusal());
+            arrangement::refuse(&read_only.refusal());
             return;
         }
         let Some(phrase) = self.phrase_name() else {
@@ -837,7 +877,7 @@ impl State {
         let files = self
             .instruments_dir
             .as_deref()
-            .map(super::patch_rename::lua_files)
+            .map(super::instrument_rename::lua_files)
             .unwrap_or_default();
         out.extend(
             files
@@ -892,16 +932,26 @@ impl State {
     }
 
     /// Steps the phrase's starting instrument `by` places through the
-    /// choices (the header's INSTRUMENT field), as one undo.
+    /// instruments (the header's INSTRUMENT field), as one undo. It never
+    /// steps to none: a phrase always starts on an instrument.
     fn cycle_phrase_instrument(&mut self, by: i32) {
         let Some(phrase) = self.phrase() else {
             self.toast = Some(NO_PHRASE.into());
             return;
         };
         let (name, now) = (phrase.name.clone(), phrase.instrument.clone());
-        let Some(choice) = self.choice_after(now.as_deref(), by) else {
+        let choices: Vec<Choice> = self
+            .choices()
+            .into_iter()
+            .filter(|c| *c != Choice::Keep)
+            .collect();
+        if by == 0 || choices.is_empty() {
             return;
-        };
+        }
+        let at = now
+            .and_then(|n| choices.iter().position(|c| *c == Choice::Linked(n.clone())))
+            .map_or(if by > 0 { -1 } else { 0 }, |i| i as i32);
+        let choice = choices[(at + by).rem_euclid(choices.len() as i32) as usize].clone();
         self.run(Command::Begin);
         let instrument = self.link(choice);
         self.run(Command::SetPhraseInstrument {
@@ -1141,7 +1191,8 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     let shift =
         rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
     if state.naming.is_some() {
-        return type_name(rl, state).or_else(|| state.toast.take());
+        type_name(rl, state);
+        return state.toast.take();
     }
     if state.entry.is_some() {
         return state.toast.take();
@@ -1251,20 +1302,13 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
             .map(|s| s.phrases.iter().map(|p| p.name.clone()).collect())
             .unwrap_or_default(),
     };
-    let lines = if state.opened_entries().is_some() {
-        0..0
-    } else {
-        0..names.len() + 1
-    };
-    if let Some(i) = lines
-        .into_iter()
-        .find(|&i| list_line(i).check_collision_point_rec(mouse))
+    if let Some(name) = names
+        .iter()
+        .enumerate()
+        .find(|(i, _)| list_line(*i).check_collision_point_rec(mouse))
+        .map(|(_, name)| name.clone())
     {
-        match names.get(i) {
-            Some(name) => state.show_phrase(name),
-            // The line after the last: a new phrase.
-            None => state.new_phrase(),
-        }
+        state.show_phrase(&name);
         return;
     }
     let len = state.phrase().map_or(0, |p| p.steps.len());
@@ -1379,31 +1423,23 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
 }
 
 /// The phrase's new name, typed: `Enter` renames, `Esc` cancels.
-fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
-    let typed = state.naming.as_mut()?;
+fn type_name(rl: &mut RaylibHandle, state: &mut State) {
     while let Some(c) = rl.get_char_pressed() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
-            typed.push(c);
-        }
+        state.type_name_char(c);
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
-        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE)
+    if (rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE))
+        && let Some(typed) = state.naming.as_mut()
     {
         typed.pop();
     }
     if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
         state.naming = None;
-        return None;
+    } else if rl.is_key_pressed(KeyboardKey::KEY_ENTER)
+        || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER)
+    {
+        state.finish_naming();
     }
-    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
-        return None;
-    }
-    let typed = typed.clone();
-    let problem = state.rename_phrase(&typed);
-    if problem.is_none() {
-        state.naming = None;
-    }
-    problem
 }
 
 /// Follows what plays. Runs every frame, whichever tab shows.
@@ -1620,8 +1656,6 @@ fn draw_list(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
         let x = r.x + r.width - 4.0 * CHAR_W;
         text(d, font, &len, x, r.y, theme::TEXT_MUTED);
     }
-    let r = list_line(song.phrases.len().min(fits));
-    text(d, font, "+ new", r.x + 6.0, r.y, theme::TEXT_MUTED);
 }
 
 /// The step list: titles, step numbers, beat lines, cells, instruments,
@@ -1757,6 +1791,7 @@ fn detail_lines(state: &State) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrangement::Arrange;
 
     /// A temporary project folder, removed on drop.
     struct TempDir(tempfile::TempDir);
@@ -1801,22 +1836,87 @@ mod tests {
             .collect()
     }
 
+    /// Runs `act` and returns the warnings it logged.
+    fn logged(act: impl FnOnce()) -> Vec<String> {
+        crate::msg::take_warnings();
+        act();
+        crate::msg::take_warnings()
+    }
+
+    /// `Enter` three times on the first song cell: a new chain `01`
+    /// holding new phrase `01`, its chain pane, then the phrase screen.
+    fn enter_phrase_screen(state: &mut State) {
+        for _ in 0..3 {
+            state.arrange(Arrange::Enter);
+        }
+        assert_eq!(state.screen, Screen::Phrase);
+    }
+
+    /// Chain `name`'s phrases, by chain entry.
+    fn chain_phrases(state: &State, name: &str) -> Vec<String> {
+        let chain = state.song().unwrap().chain(name).unwrap();
+        chain.entries.iter().map(|e| e.phrase.clone()).collect()
+    }
+
+    /// A song with chain `c` playing phrases `a` and `b` (on `bass`) in
+    /// the first song cell.
+    const CHAINED: &str = "return { instruments = { bass = require(\"instruments.bass\") }, \
+        phrases = { a = { instrument = \"bass\", steps = \"C4\" }, \
+                    b = { instrument = \"bass\", steps = \"D4, E4\" } }, \
+        chains = { c = { \"a\", \"b\" } }, rows = { { \"c\" } } }";
+
     #[test]
-    fn a_new_phrase_is_made_shown_and_saved() {
-        let (dir, mut state) = opened(&new_song_text());
-        assert_eq!(state.phrase, None);
+    fn a_new_phrase_goes_in_the_open_chain_after_the_phrase_on_screen() {
+        let (dir, mut state) = opened(CHAINED);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        assert_eq!(state.phrase.as_deref(), Some("a"));
         state.new_phrase();
+        assert_eq!(chain_phrases(&state, "c"), ["a", "01", "b"]);
         assert_eq!(state.phrase.as_deref(), Some("01"));
+        assert_eq!(state.arr.opened.as_ref().unwrap().entry, 1, "lit");
         let song = song_doc::load(&on_disk(&dir)).unwrap();
-        assert_eq!(song.phrases.len(), 1);
+        let p = song.phrase("01").unwrap();
+        assert_eq!(p.instrument.as_deref(), Some("bass"), "a's instrument");
         state.new_phrase();
-        assert_eq!(state.phrase.as_deref(), Some("02"));
+        assert_eq!(chain_phrases(&state, "c"), ["a", "01", "02", "b"]);
+    }
+
+    #[test]
+    fn a_new_phrase_in_a_full_chain_or_with_no_chain_open_is_refused_and_logged() {
+        let sixteen = format!("c = {{ {} }}", ["\"a\""; 16].join(", "));
+        let full = CHAINED.replace("c = { \"a\", \"b\" }", &sixteen);
+        let (dir, mut state) = opened(&full);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        let before = on_disk(&dir);
+        let warnings = logged(|| state.new_phrase());
+        assert_eq!(warnings, ["songs: chain c already has 16 chain entries"]);
+        assert_eq!(on_disk(&dir), before);
+        assert_eq!(state.toast, None);
+        // The chain gone (an outside edit): nothing to place it in.
+        state.arr.opened = None;
+        let warnings = logged(|| state.new_phrase());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(on_disk(&dir), before);
+        assert_eq!(state.toast, None);
+    }
+
+    #[test]
+    fn a_new_chain_with_no_instrument_anywhere_is_refused_and_logged() {
+        let (dir, mut state) = opened(&new_song_text());
+        for file in ["bass", "lead"] {
+            std::fs::remove_file(dir.path().join(format!("instruments/{file}.lua"))).unwrap();
+        }
+        let warnings = logged(|| state.arrange(Arrange::Enter));
+        assert_eq!(warnings, [format!("songs: {}", song_doc::NO_INSTRUMENT)]);
+        assert_eq!(on_disk(&dir), new_song_text());
     }
 
     #[test]
     fn writing_steps_instruments_and_commands_saves_and_reopens_unchanged() {
         let (dir, mut state) = opened(&new_song_text());
-        state.new_phrase();
+        enter_phrase_screen(&mut state);
         state.press(Key::Piano(60));
         assert_eq!(state.cursor, 1, "the cursor moves down a step");
         state.press(Key::Tie);
@@ -1865,31 +1965,63 @@ mod tests {
     }
 
     #[test]
-    fn instruments_cycle_through_the_linked_ones_then_the_projects_files() {
+    fn the_phrase_instrument_cycles_through_instruments_and_never_to_none() {
         let (_dir, mut state) = opened(&new_song_text());
-        state.new_phrase();
-        let choices = state.choices();
+        enter_phrase_screen(&mut state);
         assert_eq!(
-            choices,
+            state.phrase().unwrap().instrument.as_deref(),
+            Some("bass"),
+            "the project's first instrument, linked"
+        );
+        assert_eq!(
+            state.choices(),
             [
                 Choice::Keep,
-                Choice::File("bass".into()),
+                Choice::Linked("bass".into()),
                 Choice::File("lead".into())
             ]
         );
         state.cycle_phrase_instrument(1);
+        assert_eq!(state.phrase().unwrap().instrument.as_deref(), Some("lead"));
+        assert_eq!(state.song().unwrap().link("lead"), Some("lead"));
+        state.cycle_phrase_instrument(1);
         assert_eq!(state.phrase().unwrap().instrument.as_deref(), Some("bass"));
-        assert_eq!(state.song().unwrap().link("bass"), Some("bass"));
         state.cycle_phrase_instrument(-1);
-        assert_eq!(state.phrase().unwrap().instrument, None);
+        assert_eq!(state.phrase().unwrap().instrument.as_deref(), Some("lead"));
+    }
+
+    #[test]
+    fn clearing_the_only_instrument_a_phrase_names_is_refused_and_logged() {
+        let text = CHAINED.replace(
+            "a = { instrument = \"bass\", steps = \"C4\" }",
+            "a = { steps = { { note = \"C4\", instrument = \"bass\" } } }",
+        );
+        let (dir, mut state) = opened(&text);
+        assert_eq!(state.phrase.as_deref(), Some("a"));
+        state.part = Part::Instrument;
+        let before = on_disk(&dir);
+        let warnings = logged(|| state.press(Key::Delete));
+        assert_eq!(warnings, ["songs: phrase 'a' names no instrument"]);
+        assert_eq!(on_disk(&dir), before);
+        assert_eq!(state.toast, None);
+    }
+
+    /// Types `text` into the phrase name box and presses `Enter`.
+    fn rename(state: &mut State, text: &str) {
+        state.naming = Some(String::new());
+        for c in text.chars() {
+            state.type_name_char(c);
+        }
+        state.finish_naming();
     }
 
     #[test]
     fn renaming_a_phrase_renames_its_chain_entries_on_disk() {
-        let text = "return { phrases = { a = { steps = { \"C4\" } } }, chains = { c = { \"a\", \"a\" } } }";
-        let (dir, mut state) = opened(text);
+        let text = CHAINED.replace("c = { \"a\", \"b\" }", "c = { \"a\", \"a\" }");
+        let (dir, mut state) = opened(&text);
         assert_eq!(state.phrase.as_deref(), Some("a"));
-        assert_eq!(state.rename_phrase("intro"), None);
+        rename(&mut state, "intro");
+        assert_eq!(state.naming, None);
         assert_eq!(state.phrase.as_deref(), Some("intro"));
         let song = song_doc::load(&on_disk(&dir)).unwrap();
         let plays: Vec<&str> = song.chains[0]
@@ -1898,10 +2030,27 @@ mod tests {
             .map(|e| e.phrase.as_str())
             .collect();
         assert_eq!(plays, ["intro", "intro"]);
-        assert_eq!(
-            state.rename_phrase("Intro"),
-            Some("\"Intro\" isn't a phrase name: use 1 to 8 of a-z, 0-9 and _".into())
-        );
+    }
+
+    #[test]
+    fn a_refused_rename_is_logged_not_shown() {
+        let (dir, mut state) = opened(CHAINED);
+        let before = on_disk(&dir);
+        let warnings = logged(|| rename(&mut state, "b"));
+        assert_eq!(warnings, ["songs: a phrase named b already exists"]);
+        assert_eq!(state.toast, None);
+        assert_eq!(on_disk(&dir), before);
+        assert_eq!(state.phrase.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_typed_phrase_name_stops_at_8_characters() {
+        let (_dir, mut state) = opened(CHAINED);
+        state.naming = Some(String::new());
+        for c in "abcdefghij".chars() {
+            state.type_name_char(c);
+        }
+        assert_eq!(state.naming.as_deref(), Some("abcdefgh"));
     }
 
     #[test]
@@ -1914,6 +2063,8 @@ mod tests {
             seen.push(now);
             let _ = state;
         };
+        enter_phrase_screen(&mut state);
+        check(&state);
         state.new_phrase();
         check(&state);
         state.press(Key::Piano(62));
@@ -1931,7 +2082,7 @@ mod tests {
         check(&state);
         state.cycle_phrase_instrument(1);
         check(&state);
-        assert_eq!(state.rename_phrase("hook"), None);
+        rename(&mut state, "hook");
         check(&state);
         let seen = seen.clone();
         for before in seen.iter().rev().skip(1) {
@@ -1941,21 +2092,28 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_isnt_plain_data_opens_read_only_and_refuses_edits() {
+    fn a_file_that_isnt_plain_data_opens_read_only_and_logs_each_refused_edit() {
         let (dir, mut state) = opened("local x = 1\nreturn { bpm = x }\n");
         assert!(state.files.read_only().is_some());
-        state.press(Key::Piano(60));
-        assert!(state.toast.take().unwrap().starts_with("read-only: "));
-        state.new_phrase();
-        assert!(state.toast.take().unwrap().starts_with("read-only: "));
+        for key in [Key::Piano(60), Key::Undo, Key::Redo] {
+            let warnings = logged(|| state.press(key));
+            assert_eq!(warnings.len(), 1, "{key:?}: {warnings:?}");
+            assert!(
+                warnings[0].starts_with("songs: read-only: "),
+                "{warnings:?}"
+            );
+        }
+        assert_eq!(state.toast, None);
         assert_eq!(on_disk(&dir), "local x = 1\nreturn { bpm = x }\n");
     }
 
     #[test]
     fn a_note_keeps_the_command_its_step_had() {
-        let text =
-            "return { phrases = { a = { steps = { { note = \"C4\", cmd = \"PSL05\" } } } } }";
-        let (_dir, mut state) = opened(text);
+        let text = CHAINED.replace(
+            "steps = \"C4\"",
+            "steps = { { note = \"C4\", cmd = \"PSL05\" } }",
+        );
+        let (_dir, mut state) = opened(&text);
         state.press(Key::Piano(64));
         assert_eq!(
             steps(&state)[0].cmd(),
@@ -1972,17 +2130,17 @@ mod tests {
     #[test]
     fn clone_is_refused_here_and_changes_nothing() {
         let (dir, mut state) = opened(&new_song_text());
-        state.new_phrase();
+        enter_phrase_screen(&mut state);
         let before = on_disk(&dir);
-        state.press(Key::Clone);
+        let warnings = logged(|| state.press(Key::Clone));
+        assert_eq!(warnings.len(), 1);
         assert_eq!(on_disk(&dir), before);
         assert_eq!(state.toast, None, "refusals are logged, not shown");
     }
 
     #[test]
     fn page_keys_step_through_the_phrases() {
-        let text = "return { phrases = { a = { steps = \"C4\" }, b = { steps = \"D4, E4\" } } }";
-        let (_dir, mut state) = opened(text);
+        let (_dir, mut state) = opened(CHAINED);
         state.step_phrase(1);
         assert_eq!(state.phrase.as_deref(), Some("b"));
         state.cursor = 1;
@@ -2050,8 +2208,7 @@ mod tests {
             std::fs::write(dir.path().join(format!("instruments/{name}.lua")), text).unwrap();
         }
         let mut state = State::new(Some(dir.path()), true);
-        state.new_phrase();
-        state.cycle_phrase_instrument(1);
+        enter_phrase_screen(&mut state);
         for midi in [45, 48, 52] {
             state.press(Key::Piano(midi));
         }

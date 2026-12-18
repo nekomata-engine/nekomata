@@ -1961,7 +1961,7 @@ impl super::editor_file::Kind for InstrumentKind {
     type Data = InstrumentDoc;
     type Doc = Document;
     type Command = Command;
-    type Moved = super::patch_rename::Renamed;
+    type Moved = super::instrument_rename::Renamed;
 
     fn noun(&self) -> &'static str {
         "patch"
@@ -1995,22 +1995,22 @@ impl super::editor_file::Kind for InstrumentKind {
         doc.in_gesture()
     }
     /// Renames the instrument file and rewrites the song files that link it
-    /// ([`patch_rename::rename`](super::patch_rename::rename)).
+    /// ([`instrument_rename::rename`](super::instrument_rename::rename)).
     fn move_file(
         &self,
         dir: &std::path::Path,
         old: &str,
         new: &str,
-    ) -> Result<super::patch_rename::Renamed, String> {
+    ) -> Result<super::instrument_rename::Renamed, String> {
         let project = dir.parent().unwrap_or(dir);
-        super::patch_rename::rename(project, old, new)
+        super::instrument_rename::rename(project, old, new)
     }
     /// Refuses while a song file links the instrument, or one can't be
     /// read: deleting it would leave a dangling `require`.
     fn check_delete(&self, dir: &std::path::Path, name: &str) -> Result<(), String> {
         let project = dir.parent().unwrap_or(dir);
         let refuse = |why: String| Err(format!("can't delete instruments/{name}.lua: {why}"));
-        match super::patch_rename::linking_songs(project, name) {
+        match super::instrument_rename::linking_songs(project, name) {
             Err(reason) => refuse(reason),
             Ok(songs) if songs.is_empty() => Ok(()),
             Ok(songs) => {

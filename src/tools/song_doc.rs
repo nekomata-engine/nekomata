@@ -68,8 +68,7 @@ pub(crate) struct Phrase {
     pub name: String,
     pub steps_per_beat: f32,
     /// The instrument it starts on, by its name in the song's
-    /// `instruments`; `None` when its first step names one, or nothing
-    /// does yet.
+    /// `instruments`; `None` when its first step names one.
     pub instrument: Option<String>,
     pub steps: Vec<PhraseStep>,
 }
@@ -144,14 +143,14 @@ impl Song {
     }
 
     /// The chain song cell (`row`, `track`) names, if it names one.
-    pub(crate) fn cell(&self, row: usize, track: usize) -> Option<&str> {
+    pub(crate) fn song_cell(&self, row: usize, track: usize) -> Option<&str> {
         self.rows.get(row)?.get(track)?.as_deref()
     }
 
     /// Writes song cell (`row`, `track`), adding the rows and song cells
     /// it needs.
-    fn set_cell(&mut self, row: usize, track: usize, chain: Option<String>) {
-        if chain.is_none() && self.cell(row, track).is_none() {
+    fn set_song_cell(&mut self, row: usize, track: usize, chain: Option<String>) {
+        if chain.is_none() && self.song_cell(row, track).is_none() {
             return;
         }
         if self.rows.len() <= row {
@@ -336,18 +335,12 @@ fn trim_rows(song: &mut Song) {
     }
 }
 
-/// An instrument name no link can have (a file's name has no spaces): what
-/// [`compile_problem`] starts a phrase on that names none yet.
-const UNNAMED: &str = " ";
-
 /// Why `song.compile` would refuse `song`, or `None` when it compiles. The
-/// links stand for their instruments, so no instrument file is read. Two
-/// things the editor lets a song leave unfinished pass: a phrase that
-/// names no instrument yet, and a song with no rows (the editor writes
-/// one empty row).
+/// links stand for their instruments, so no instrument file is read. A
+/// song with no rows passes: the editor writes one empty row.
 pub(crate) fn compile_problem(song: &Song) -> Option<String> {
     use crate::song::{EntrySpec, SongSpec};
-    let mut instruments: std::collections::BTreeMap<_, _> = song
+    let instruments: std::collections::BTreeMap<_, _> = song
         .instruments
         .iter()
         .map(|l| {
@@ -357,18 +350,10 @@ pub(crate) fn compile_problem(song: &Song) -> Option<String> {
             )
         })
         .collect();
-    instruments.insert(UNNAMED.into(), Default::default());
     let phrases = song
         .phrases
         .iter()
-        .map(|p| {
-            let mut spec = phrase_spec(p);
-            let first_names_one = p.steps.first().is_some_and(|s| s.instrument.is_some());
-            if spec.instrument.is_none() && !first_names_one {
-                spec.instrument = Some(UNNAMED.into());
-            }
-            (p.name.clone(), spec)
-        })
+        .map(|p| (p.name.clone(), phrase_spec(p)))
         .collect();
     let chains = song
         .chains
@@ -682,7 +667,7 @@ pub(crate) fn save(song: &Song) -> String {
         for line in phrase.steps.chunks(TOKENS_PER_LINE) {
             let entries: Vec<String> = line
                 .iter()
-                .map(|s| step_doc::token_entry_naming(s.step, s.instrument.as_deref()))
+                .map(|s| step_doc::file_token_with_instrument(s.step, s.instrument.as_deref()))
                 .collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }
@@ -741,13 +726,6 @@ pub(crate) enum Command {
     Undo,
     /// Puts back the last gesture undone, until a new edit.
     Redo,
-    /// Adds phrase `name` ([`NEW_PHRASE_STEPS`] rests at
-    /// [`DEFAULT_STEPS_PER_BEAT`]) starting on `instrument`. Refused for a
-    /// name [`phrase_name_problem`] refuses.
-    NewPhrase {
-        name: String,
-        instrument: Option<String>,
-    },
     /// Renames phrase `old` to `new`, and every chain entry that plays
     /// it. Refused for a name [`phrase_name_problem`] refuses.
     RenamePhrase { old: String, new: String },
@@ -815,7 +793,8 @@ pub(crate) enum Command {
     /// Puts a new chain (the next `01`, `02`, ...) in song cell (`row`,
     /// `track`), with one chain entry playing a new phrase (the next free
     /// name too) that starts on `instrument`: a name the song links, or an
-    /// instrument file, which is linked under its own name.
+    /// instrument file, which is linked under its own name. Refused
+    /// without one ([`NO_INSTRUMENT`]).
     NewChainAt {
         row: usize,
         track: usize,
@@ -856,10 +835,13 @@ pub(crate) enum Command {
         at: usize,
         entry: ChainEntry,
     },
-    /// Adds a chain entry at the end of `chain`, playing a new phrase that
-    /// starts on `instrument`, as [`Command::NewChainAt`]'s.
+    /// Adds a chain entry at `at` in `chain` (one past the last adds it at
+    /// the end), pushing the rest down, playing a new phrase that starts on
+    /// `instrument`, as [`Command::NewChainAt`]'s. Refused for a 17th
+    /// chain entry.
     NewEntry {
         chain: String,
+        at: usize,
         instrument: Option<String>,
     },
     /// Copies chain entry `at`, transpose included, pushing the rest down.
@@ -990,17 +972,6 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
         Command::Begin | Command::End | Command::Undo | Command::Redo => {
             unreachable!("not an edit")
         }
-        Command::NewPhrase { name, instrument } => {
-            if let Some(problem) = phrase_name_problem(song, None, &name) {
-                return Err(problem);
-            }
-            song.phrases.push(Phrase {
-                name,
-                steps_per_beat: DEFAULT_STEPS_PER_BEAT,
-                instrument,
-                steps: vec![PhraseStep::REST; NEW_PHRASE_STEPS],
-            });
-        }
         Command::RenamePhrase { old, new } => {
             if old == new || song.phrase(&old).is_none() {
                 return Ok(());
@@ -1039,7 +1010,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     transpose: 0,
                 }],
             });
-            song.set_cell(row, track, Some(name));
+            song.set_song_cell(row, track, Some(name));
             song.tidy_rows();
         }
         Command::SetCell { row, track, chain } => {
@@ -1049,14 +1020,14 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 return Err(format!("the song has no chain {name}"));
             }
             if track < MAX_TRACKS {
-                song.set_cell(row, track, chain);
+                song.set_song_cell(row, track, chain);
                 song.tidy_rows();
             }
         }
         Command::ClearCells(Cells { rows, tracks }) => {
             for row in rows {
                 for track in tracks.clone() {
-                    song.set_cell(row, track, None);
+                    song.set_song_cell(row, track, None);
                 }
             }
             song.tidy_rows();
@@ -1065,7 +1036,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             for (r, line) in cells.into_iter().enumerate() {
                 for (t, chain) in line.into_iter().enumerate() {
                     if track + t < MAX_TRACKS {
-                        song.set_cell(row + r, track + t, chain);
+                        song.set_song_cell(row + r, track + t, chain);
                     }
                 }
             }
@@ -1087,7 +1058,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     (rows.start, rows.end + 1)
                 };
                 let mut column: Vec<Option<String>> = (from..to)
-                    .map(|r| song.cell(r, track).map(str::to_string))
+                    .map(|r| song.song_cell(r, track).map(str::to_string))
                     .collect();
                 if up {
                     column.rotate_left(1);
@@ -1095,7 +1066,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     column.rotate_right(1);
                 }
                 for (r, chain) in (from..to).zip(column) {
-                    song.set_cell(r, track, chain);
+                    song.set_song_cell(r, track, chain);
                 }
             }
             song.tidy_rows();
@@ -1124,7 +1095,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             let mut phrases: Vec<(String, String)> = Vec::new();
             for row in rows {
                 for track in tracks.clone() {
-                    let Some(name) = song.cell(row, track).map(str::to_string) else {
+                    let Some(name) = song.song_cell(row, track).map(str::to_string) else {
                         continue;
                     };
                     let copy = match chains.iter().find(|(from, _)| *from == name) {
@@ -1135,7 +1106,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                             copy
                         }
                     };
-                    song.set_cell(row, track, Some(copy));
+                    song.set_song_cell(row, track, Some(copy));
                 }
             }
             if chains.is_empty() {
@@ -1151,13 +1122,22 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 entries.push(entry);
             }
         }
-        Command::NewEntry { chain, instrument } => {
+        Command::NewEntry {
+            chain,
+            at,
+            instrument,
+        } => {
+            let len = chain_of(song, &chain)?.entries.len();
+            if at > len {
+                return Ok(());
+            }
             room_for_one(&chain, &chain_of(song, &chain)?.entries)?;
             let phrase = new_phrase(song, instrument)?;
-            chain_of(song, &chain)?.entries.push(ChainEntry {
+            let entry = ChainEntry {
                 phrase,
                 transpose: 0,
-            });
+            };
+            chain_of(song, &chain)?.entries.insert(at, entry);
         }
         Command::InsertEntry { chain, at } => {
             let entries = &mut chain_of(song, &chain)?.entries;
@@ -1333,23 +1313,30 @@ fn link(song: &mut Song, file: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusal for a new phrase with no instrument to start on.
+pub(crate) const NO_INSTRUMENT: &str =
+    "no instrument for a new phrase to start on: make one in the Instruments tab";
+
 /// Adds a new phrase under the next free name, starting on `instrument`
 /// (a name the song links, else an instrument file it links now), and
-/// returns its name.
+/// returns its name. Refused without an instrument: `song.compile`
+/// refuses a phrase naming none.
 fn new_phrase(song: &mut Song, instrument: Option<String>) -> Result<String, String> {
     let instrument = match instrument {
-        Some(name) if song.link(&name).is_some() => Some(name),
+        Some(name) if song.link(&name).is_some() => name,
         Some(file) => {
             link(song, file.clone())?;
-            song.linked_as(&file).map(str::to_string)
+            song.linked_as(&file)
+                .map(str::to_string)
+                .ok_or_else(|| unlinked(&file))?
         }
-        None => None,
+        None => return Err(NO_INSTRUMENT.into()),
     };
     let name = next_phrase_name(song);
     song.phrases.push(Phrase {
         name: name.clone(),
         steps_per_beat: DEFAULT_STEPS_PER_BEAT,
-        instrument,
+        instrument: Some(instrument),
         steps: vec![PhraseStep::REST; NEW_PHRASE_STEPS],
     });
     Ok(name)
@@ -1726,9 +1713,53 @@ return {
     }
 
     #[test]
-    fn what_the_phrase_screen_leaves_unfinished_still_opens() {
-        // A phrase naming no instrument yet, and no rows.
+    fn a_phrase_naming_no_instrument_opens_read_only_as_song_compile_refuses_it() {
         let text = "return { phrases = { a = { steps = { \"C4\" } } } }";
+        assert_eq!(load(text).unwrap_err(), "phrase 'a' names no instrument");
+    }
+
+    #[test]
+    fn a_new_phrase_with_no_instrument_to_start_on_is_refused() {
+        let mut doc = doc(&save(&new_song()));
+        let refusal = Err(NO_INSTRUMENT.to_string());
+        assert_eq!(
+            doc.apply(Command::NewChainAt {
+                row: 0,
+                track: 0,
+                instrument: None,
+            }),
+            refusal
+        );
+        assert_eq!(doc.song(), &new_song());
+    }
+
+    #[test]
+    fn a_phrase_never_loses_the_instrument_it_starts_on() {
+        let mut doc = doc(&save(&new_song()));
+        edit(
+            &mut doc,
+            Command::NewChainAt {
+                row: 0,
+                track: 0,
+                instrument: Some("lead".into()),
+            },
+        );
+        assert_eq!(doc.song().link("lead"), Some("lead"), "linked");
+        let before = doc.song().clone();
+        assert_eq!(
+            doc.apply(Command::SetPhraseInstrument {
+                phrase: "01".into(),
+                name: None,
+            }),
+            Err("phrase '01' names no instrument".into())
+        );
+        assert_eq!(doc.song(), &before);
+    }
+
+    #[test]
+    fn a_song_with_no_rows_still_opens() {
+        let text = "return { instruments = { bass = require(\"instruments.bass\") }, \
+                    phrases = { a = { instrument = \"bass\", steps = { \"C4\" } } } }";
         assert!(load(text).is_ok());
         // The editor writes one empty row, so the file compiles in game.
         let saved = save(&load(text).unwrap());
@@ -1751,22 +1782,16 @@ return {
         assert_eq!(next_phrase_name(doc.song()), "01");
         edit(
             &mut doc,
-            Command::NewPhrase {
-                name: "01".into(),
-                instrument: None,
+            Command::NewChainAt {
+                row: 0,
+                track: 0,
+                instrument: Some("bass".into()),
             },
         );
         assert_eq!(next_phrase_name(doc.song()), "02");
         let p = phrase(&doc, "01");
         assert_eq!(p.steps, vec![PhraseStep::REST; NEW_PHRASE_STEPS]);
         assert_eq!(p.steps_per_beat, 4.0);
-        assert_eq!(
-            doc.apply(Command::NewPhrase {
-                name: "01".into(),
-                instrument: None,
-            }),
-            Err("a phrase named 01 already exists".into())
-        );
     }
 
     #[test]
@@ -1780,8 +1805,9 @@ return {
         );
         edit(
             &mut doc,
-            Command::NewPhrase {
-                name: "01".into(),
+            Command::NewChainAt {
+                row: 0,
+                track: 0,
                 instrument: Some("lead".into()),
             },
         );
@@ -1951,7 +1977,7 @@ return {
             },
             Command::SetPhraseInstrument {
                 phrase: p(),
-                name: None,
+                name: Some("lead".into()),
             },
             Command::SetStepsPerBeat {
                 phrase: p(),
@@ -1963,9 +1989,10 @@ return {
             },
             Command::SetBpm(90.0),
             Command::Link { file: "pad".into() },
-            Command::NewPhrase {
-                name: "02".into(),
-                instrument: None,
+            Command::NewEntry {
+                chain: "tail".into(),
+                at: 0,
+                instrument: Some("pad".into()),
             },
             Command::RenamePhrase {
                 old: "01".into(),
@@ -2318,6 +2345,7 @@ return {
             &mut doc,
             Command::NewEntry {
                 chain: chain(),
+                at: 2,
                 instrument: Some("lead".into()),
             },
         );
@@ -2358,6 +2386,7 @@ return {
             },
             Command::NewEntry {
                 chain: "tail".into(),
+                at: 16,
                 instrument: None,
             },
         ];
@@ -2628,7 +2657,8 @@ return {
             },
             Command::NewEntry {
                 chain: "tail".into(),
-                instrument: None,
+                at: 0,
+                instrument: Some("bass".into()),
             },
             Command::InsertEntry {
                 chain: "tail".into(),

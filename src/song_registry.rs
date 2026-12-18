@@ -24,7 +24,7 @@ lazy_static::lazy_static! {
 }
 
 /// A compiled song.
-struct Entry {
+struct Compiled {
     song: Song,
     /// The row every track starts on.
     start_row: usize,
@@ -40,7 +40,7 @@ struct Live {
 }
 
 struct SongRegistry {
-    entries: HashMap<u64, Entry>,
+    songs: HashMap<u64, Compiled>,
     next_id: u64,
     /// Which song plays in each mixer slot.
     slots: [Option<u64>; MAX_SONGS],
@@ -54,7 +54,7 @@ unsafe impl Send for SongRegistry {}
 impl SongRegistry {
     fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            songs: HashMap::new(),
             next_id: SongHandle::FIRST_ID,
             slots: [None; MAX_SONGS],
             mixer: MixerHandoff::new(),
@@ -64,9 +64,9 @@ impl SongRegistry {
     fn add(&mut self, song: Song) -> SongHandle {
         let id = self.next_id;
         self.next_id += 1;
-        self.entries.insert(
+        self.songs.insert(
             id,
-            Entry {
+            Compiled {
                 song,
                 start_row: 0,
                 live: None,
@@ -77,21 +77,21 @@ impl SongRegistry {
 
     fn play(&mut self, handle: SongHandle, row: usize) -> bool {
         let id = handle.id();
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let Some(compiled) = self.songs.get_mut(&id) else {
             return false;
         };
-        if entry.live.is_some() {
+        if compiled.live.is_some() {
             return true;
         }
         let Some(slot) = self.slots.iter().position(Option::is_none) else {
             crate::msg::warn!("song.play: {MAX_SONGS} songs are already playing; stop one first");
             return false;
         };
-        entry.start_row = row;
-        let player = Box::new(SongPlayer::starting_at(id, &entry.song, row));
+        compiled.start_row = row;
+        let player = Box::new(SongPlayer::starting_at(id, &compiled.song, row));
         let player = Box::into_raw(player);
-        let song = Box::into_raw(Box::new(entry.song.clone()));
-        entry.live = Some(Live { slot, player, song });
+        let song = Box::into_raw(Box::new(compiled.song.clone()));
+        compiled.live = Some(Live { slot, player, song });
         self.slots[slot] = Some(id);
         self.post(Event::SongStart { slot, player, song });
         true
@@ -99,10 +99,10 @@ impl SongRegistry {
 
     fn stop(&mut self, handle: SongHandle) -> bool {
         let id = handle.id();
-        let Some(entry) = self.entries.remove(&id) else {
+        let Some(compiled) = self.songs.remove(&id) else {
             return false;
         };
-        if let Some(live) = entry.live {
+        if let Some(live) = compiled.live {
             self.slots[live.slot] = None;
             self.post(Event::SongStop {
                 slot: live.slot,
@@ -114,7 +114,7 @@ impl SongRegistry {
     }
 
     fn stop_all(&mut self) {
-        let ids: Vec<u64> = self.entries.keys().copied().collect();
+        let ids: Vec<u64> = self.songs.keys().copied().collect();
         for id in ids {
             self.stop(SongHandle::new(id));
         }
@@ -134,9 +134,9 @@ impl SongRegistry {
                 continue;
             }
             self.slots[slot] = None;
-            if let Some(Entry {
+            if let Some(Compiled {
                 live: Some(live), ..
-            }) = self.entries.remove(&id)
+            }) = self.songs.remove(&id)
             {
                 self.retire(live);
             }
@@ -148,18 +148,21 @@ impl SongRegistry {
 
     fn position(&self, handle: SongHandle, track: usize) -> Option<TrackPosition> {
         let id = handle.id();
-        let entry = self.entries.get(&id)?;
+        let compiled = self.songs.get(&id)?;
         if track >= MAX_TRACKS {
             return None;
         }
         // Until the mixer has it, the song is where it starts.
-        let row = entry.start_row;
-        let start = entry.song.phrase_at(track, row, 0).map(|_| TrackPosition {
-            row,
-            entry: 0,
-            step: 0,
-        });
-        match &entry.live {
+        let row = compiled.start_row;
+        let start = compiled
+            .song
+            .phrase_at(track, row, 0)
+            .map(|_| TrackPosition {
+                row,
+                entry: 0,
+                step: 0,
+            });
+        match &compiled.live {
             Some(live) => engine()
                 .song_position(live.slot, id, track)
                 .unwrap_or(start),
@@ -235,7 +238,7 @@ pub fn position(handle: SongHandle, track: usize) -> Option<TrackPosition> {
 #[cfg(test)]
 pub(crate) fn compiled(handle: SongHandle) -> Option<Song> {
     let registry = SONG_REGISTRY.lock().unwrap();
-    registry.entries.get(&handle.id()).map(|e| e.song.clone())
+    registry.songs.get(&handle.id()).map(|e| e.song.clone())
 }
 
 #[cfg(test)]

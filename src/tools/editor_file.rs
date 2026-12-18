@@ -643,7 +643,7 @@ impl<K: Kind> EditorFiles<K> {
 /// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
 /// has none.
 fn file_names(dir: &Path) -> Vec<String> {
-    super::patch_rename::lua_files(dir)
+    super::instrument_rename::lua_files(dir)
         .into_iter()
         .map(|(stem, _)| stem)
         .collect()

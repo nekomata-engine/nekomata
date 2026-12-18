@@ -11,7 +11,6 @@
 //! raylib. A refused action changes nothing, shows nothing, and writes
 //! one line to the log.
 
-use super::super::editor_file::Outcome;
 use super::super::encoder::{self, Entry};
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
 use super::super::song_time::{TimeLayout, scrolled};
@@ -173,7 +172,7 @@ impl State {
     /// The chain under the song grid's cursor.
     pub(super) fn cursor_chain(&self) -> Option<&song_doc::Chain> {
         let song = self.view()?;
-        song.chain(song.cell(self.arr.row, self.arr.track)?)
+        song.chain(song.song_cell(self.arr.row, self.arr.track)?)
     }
 
     fn cursor_chain_name(&self) -> Option<String> {
@@ -209,19 +208,7 @@ impl State {
             refuse(&self.no_song());
             return false;
         }
-        let outcome = self.files.run(command);
-        let done = match &outcome {
-            Outcome::Refused(reason) => {
-                refuse(reason);
-                false
-            }
-            other => {
-                if let Some(msg) = other.message(self.files.open_name().unwrap_or_default()) {
-                    self.toast = Some(msg);
-                }
-                true
-            }
-        };
+        let done = self.went_through(command);
         self.clamp_arrangement();
         done
     }
@@ -250,7 +237,7 @@ impl State {
     /// The instrument a new phrase starts on: the one the chain's last
     /// phrase starts on, else the song's first, else the project's first
     /// instrument file.
-    fn new_phrase_instrument(&self, chain: Option<&str>) -> Option<String> {
+    pub(super) fn new_phrase_instrument(&self, chain: Option<&str>) -> Option<String> {
         let song = self.song()?;
         let continued = chain
             .and_then(|c| song.chain(c)?.entries.last())
@@ -377,7 +364,7 @@ impl State {
                         cells
                             .tracks
                             .clone()
-                            .map(|t| song.cell(r, t).map(str::to_string))
+                            .map(|t| song.song_cell(r, t).map(str::to_string))
                             .collect()
                     })
                     .collect();
@@ -447,7 +434,11 @@ impl State {
                     Some(entry) => self.open_phrase(&chain, line, &entry.phrase),
                     None => {
                         let instrument = self.new_phrase_instrument(Some(&chain));
-                        self.edit(Command::NewEntry { chain, instrument });
+                        self.edit(Command::NewEntry {
+                            chain,
+                            at: len,
+                            instrument,
+                        });
                     }
                 }
             }
@@ -975,7 +966,7 @@ impl State {
                     return;
                 };
                 let Some(song) = self.song() else { return };
-                let Some(chain) = song.cell(p.row, opened.track) else {
+                let Some(chain) = song.song_cell(p.row, opened.track) else {
                     return;
                 };
                 let Some(entry) = song.chain(chain).and_then(|c| c.entries.get(p.entry)) else {
@@ -1002,7 +993,7 @@ impl State {
         let (p, chain) = match self.plays.as_ref()? {
             Plays::Song => {
                 let p = self.track_position(opened.track)?;
-                (p, self.song()?.cell(p.row, opened.track)?.to_string())
+                (p, self.song()?.song_cell(p.row, opened.track)?.to_string())
             }
             Plays::Chain(name) => (
                 crate::song_registry::position(self.playing?, 0)?,
@@ -1455,7 +1446,7 @@ fn draw_grid(
             if typing {
                 typed_at = Some(r);
             } else {
-                let (name, color) = match song.cell(row, track) {
+                let (name, color) = match song.song_cell(row, track) {
                     Some(chain) if selected => (chain.to_string(), theme::ON_SELECTION),
                     Some(chain) => (chain.to_string(), theme::TEXT),
                     None => ("--".into(), theme::BORDER),
@@ -1486,7 +1477,7 @@ fn draw_pane(
     let focused = state.screen == Screen::Chain;
     text(d, font, "CHAIN", PANE_X, GRID_Y, theme::TEXT_MUTED);
     let Some(chain) = song
-        .cell(state.arr.row, state.arr.track)
+        .song_cell(state.arr.row, state.arr.track)
         .and_then(|c| song.chain(c))
     else {
         text(d, font, "--", PANE_X + 6.0 * CHAR_W, GRID_Y, theme::BORDER);

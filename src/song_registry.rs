@@ -26,6 +26,8 @@ lazy_static::lazy_static! {
 /// A compiled song.
 struct Entry {
     song: Song,
+    /// The row every track starts on.
+    start_row: usize,
     /// What the mixer holds, while it plays.
     live: Option<Live>,
 }
@@ -62,11 +64,18 @@ impl SongRegistry {
     fn add(&mut self, song: Song) -> SongHandle {
         let id = self.next_id;
         self.next_id += 1;
-        self.entries.insert(id, Entry { song, live: None });
+        self.entries.insert(
+            id,
+            Entry {
+                song,
+                start_row: 0,
+                live: None,
+            },
+        );
         SongHandle::new(id)
     }
 
-    fn play(&mut self, handle: SongHandle) -> bool {
+    fn play(&mut self, handle: SongHandle, row: usize) -> bool {
         let id = handle.id();
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
@@ -78,7 +87,9 @@ impl SongRegistry {
             crate::msg::warn!("song.play: {MAX_SONGS} songs are already playing; stop one first");
             return false;
         };
-        let player = Box::into_raw(Box::new(SongPlayer::new(id, &entry.song)));
+        entry.start_row = row;
+        let player = Box::new(SongPlayer::starting_at(id, &entry.song, row));
+        let player = Box::into_raw(player);
         let song = Box::into_raw(Box::new(entry.song.clone()));
         entry.live = Some(Live { slot, player, song });
         self.slots[slot] = Some(id);
@@ -142,8 +153,9 @@ impl SongRegistry {
             return None;
         }
         // Until the mixer has it, the song is where it starts.
-        let start = entry.song.phrase_at(track, 0, 0).map(|_| TrackPosition {
-            row: 0,
+        let row = entry.start_row;
+        let start = entry.song.phrase_at(track, row, 0).map(|_| TrackPosition {
+            row,
             entry: 0,
             step: 0,
         });
@@ -181,7 +193,16 @@ pub fn add(song: Song) -> SongHandle {
 /// Starts a song from the start of every track; a playing song plays on.
 /// False on an unknown handle, or when [`MAX_SONGS`] songs already play.
 pub fn play(handle: SongHandle) -> bool {
-    SONG_REGISTRY.lock().unwrap().play(handle)
+    SONG_REGISTRY.lock().unwrap().play(handle, 0)
+}
+
+/// Starts a song from row `row` (from 0): each track with a chain there
+/// starts on it, the others stay silent (see
+/// [`SongPlayer::starting_at`]). A playing song plays on. False as for
+/// [`play`]. The song editor plays from its cursor's row with it.
+#[cfg(desktop)]
+pub fn play_from(handle: SongHandle, row: usize) -> bool {
+    SONG_REGISTRY.lock().unwrap().play(handle, row)
 }
 
 /// Stops a song and forgets its handle. The mixer releases its voices.
@@ -288,6 +309,21 @@ pub(crate) mod tests {
         assert_eq!(step_of(s, 0), Some(0), "the third step of two: wrapped");
         assert_eq!(step_of(s, 1), Some(1), "the fifth step of three: wrapped");
         assert_eq!(held(s), 2, "both tracks sound");
+        reset();
+    }
+
+    #[test]
+    fn a_song_played_from_a_row_reports_each_track_from_there() {
+        let _guard = lock_engine_for_test();
+        reset();
+        let mut spec = one_row(60.0, true, &[("C4, D4", 1.0), ("E4", 1.0)]);
+        spec.rows.push(vec![None, Some("c1".into())]);
+        let s = add(compile(spec).unwrap());
+        let row_entry = |t| position(s, t).map(|p| (p.row, p.entry));
+        assert!(play_from(s, 1));
+        assert_eq!((row_entry(0), row_entry(1)), (None, Some((1, 0))));
+        let _ = run(STEP / 2);
+        assert_eq!((row_entry(0), row_entry(1)), (None, Some((1, 0))));
         reset();
     }
 

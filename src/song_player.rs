@@ -54,10 +54,17 @@ impl SongPlayer {
     /// A player for `song`, about to start every track's first step.
     /// Allocates: build it on the main thread.
     pub fn new(id: u64, song: &Song) -> Self {
+        Self::starting_at(id, song, 0)
+    }
+
+    /// A player for `song` about to start every track at row `row`: a
+    /// track with no chain there stays silent, and the others move down
+    /// their own columns from it. Allocates: build it on the main thread.
+    pub fn starting_at(id: u64, song: &Song, row: usize) -> Self {
         let tracks = std::array::from_fn(|track| {
-            let phrase = song.phrase_at(track, 0, 0)?;
+            let phrase = song.phrase_at(track, row, 0)?;
             Some(TrackPlayer {
-                row: 0,
+                row,
                 entry: 0,
                 player: PatternPlayer::for_phrase(id, &phrase.pattern),
             })
@@ -389,6 +396,38 @@ mod tests {
         assert_eq!(rows(0), [0, 0, 1, 1, 0]);
         assert_eq!(rows(1), [0, 0, 0, 0, 0], "row 2 is empty, so row 1 repeats");
         assert!(seen.iter().all(|s| s[2].is_none()), "no chain on row 1");
+    }
+
+    #[test]
+    fn a_song_played_from_a_row_starts_each_track_there() {
+        let song = arranged(
+            true,
+            &[("two", "C4, D4", 1.0), ("one", "E4", 1.0)],
+            &[("a", &[("two", 0.0)]), ("b", &[("one", 0.0)])],
+            &[&["a", "b", ""], &["a", "", "b"], &["", "b", "b"]],
+        );
+        let mut from_1 = Playing {
+            player: SongPlayer::starting_at(3, &song, 1),
+            song,
+            voices: 0,
+        };
+        assert_eq!(
+            from_1.at(3),
+            [Some((1, 0, 0)), None, Some((1, 0, 0))],
+            "a track with no chain on that row is silent"
+        );
+        from_1.run(STEP);
+        assert_eq!(from_1.at(3), [Some((1, 0, 0)), None, Some((1, 0, 0))]);
+        from_1.run(STEP);
+        assert_eq!(
+            from_1.at(3),
+            [Some((1, 0, 1)), None, Some((2, 0, 0))],
+            "each moves down its own column from there"
+        );
+        from_1.run(STEP);
+        assert_eq!(from_1.at(3)[0], Some((0, 0, 0)), "and loops to its first");
+        let past_the_end = SongPlayer::starting_at(3, &from_1.song, 9);
+        assert!(past_the_end.is_finished());
     }
 
     #[test]

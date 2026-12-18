@@ -6,7 +6,7 @@
 --   includes caches and counters inside modules: a `local` re-binds on
 --   every save, so modules hold no mutable state.
 -- * The top level of a file only declares things: locals, functions,
---   `require`s, data reads. Actions (playing a sound or pattern, setting
+--   `require`s, data reads. Actions (playing a sound or song, setting
 --   a shader) go in `_init` or the callbacks, or they repeat on each save.
 -- * To add a field to `State` mid-session, set it up where it's used:
 --   `State.x = State.x or 0`. `_init` doesn't run again until F5 (reset).

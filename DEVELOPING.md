@@ -392,9 +392,9 @@ finished stages skip themselves.
 2. Run `just examples` to verify everything is working as expected
 3. Test syntax error recovery in a `require` to ensure it works
 4. Test `nekomata tools`: open `examples/band` and click through every tab
-   (Jukebox, Instr, Patterns, Palette, Tiles, Anim, Saves, Sends, Song); play a
-   patch and the verse pattern, and edit a step and undo it. In Song, play a
-   phrase of `songs/verse.lua`, write a note and undo it. Open
+   (Jukebox, Instr, Song, Palette, Tiles, Anim, Saves, Sends); play an
+   instrument and turn a knob. In Song, play a phrase of `songs/verse.lua`,
+   write a note and undo it. Open
    `examples/animation` for the Anim tab
 5. Verify web builds work with `just push-web-test notetris` and test at
    [https://github.com/nekomata-engine/nekomata](https://github.com/nekomata-engine/nekomata)
@@ -721,7 +721,7 @@ the browser runs JavaScript and WebAssembly with its optimizer on. Some turn
 it off for sites a user rarely visits (Microsoft Edge's enhanced security
 mode, Safari's Lockdown Mode). The game then runs 10-20x slower, and since
 the synth renders on the page's main thread (miniaudio's
-`ScriptProcessorNode`), its sound drops out and patterns lose tempo. The
+`ScriptProcessorNode`), its sound drops out and songs lose tempo. The
 loop takes a few ms optimized and tens of ms without (2.6 ms vs 36 ms under
 node with and without `--jitless`), so past 20 ms the overlay tells the
 player how to turn it back on for the site.

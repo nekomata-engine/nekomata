@@ -15,10 +15,10 @@ Performance-critical or engine-level systems implemented in Rust:
 - particle system (emitters defined in Lua, simulated in Rust, drawn through the **Sprite batch**)
 
 **Tool authoring:**
-- optional schema check for **Data files** read via `neko.read_json` (fails in **Dev mode**, like pattern parse errors)
+- optional schema check for **Data files** read via `neko.read_json` (fails in **Dev mode**, like song parse errors)
 
 **Audio:**
-- **MML** notation for `pattern.compile`
+- **MML** notation for a phrase's steps in `song.compile`
 - tracker tool with export (the jukebox only plays)
 
 ---
@@ -61,7 +61,7 @@ Ideas from earlier drafts that the engine already provides:
 - Multiple sprite sheets → **Images** (`gfx.img`, `gfx.img_sspr`, `gfx.img_sspr_ex`)
 - Pause/resume → **Pause menu**, **Focus pause**, **Background pause**, `effect.hitstop` / `effect.slow_mo`
 - Asset loading → **VFS** (`vfs.rs`, `assets.rs`)
-- Sequencer → **Pattern** (`pattern.compile`, **Step strings**)
+- Sequencer → **Song** (`song.compile`, **Phrases**, **Step strings**)
 - JSON parsing → `neko.read_json` / `neko.to_json`
 - High-volume sprite rendering → **Sprite batch** (`gfx.spr_batch`, `examples/catmark.lua`)
 - Scene switching → `examples/scene_switching` (a Lua pattern, not an engine concept)

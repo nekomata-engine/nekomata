@@ -19,7 +19,7 @@ use crate::step_command::CommandType;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Span {
     pub row: usize,
-    pub entry: usize,
+    pub chain_entry: usize,
     pub chain: String,
     pub phrase: String,
     /// The beat its first step starts on, from the song's start.
@@ -154,7 +154,7 @@ impl TimeLayout {
                     .tracks
                     .get(track)?
                     .iter()
-                    .filter(|s| s.row == p.row && s.entry == p.entry && p.step < s.steps)
+                    .filter(|s| s.row == p.row && s.chain_entry == p.entry && p.step < s.steps)
                     .map(|s| s.step_start(p.step))
                     .collect();
                 (!beats.is_empty()).then_some(beats)
@@ -206,7 +206,7 @@ impl TimeLayout {
             .max(0.0);
         Some(Place {
             row: span.row,
-            entry: span.entry,
+            entry: span.chain_entry,
             chain: &span.chain,
             phrase: &span.phrase,
             step: (step as usize).min(span.steps - 1),
@@ -246,7 +246,7 @@ pub(crate) struct Place<'a> {
 /// no time: a name the song lacks, an empty chain or phrase, or a step
 /// rate that isn't positive (a read-only song may hold any of them).
 fn chain_spans(song: &Song, track: usize, row: usize, start: f64) -> Option<Vec<Span>> {
-    let name = song.cell(row, track)?;
+    let name = song.song_cell(row, track)?;
     let chain = song.chain(name)?;
     let mut spans = Vec::with_capacity(chain.entries.len());
     let mut at = start;
@@ -258,7 +258,7 @@ fn chain_spans(song: &Song, track: usize, row: usize, start: f64) -> Option<Vec<
         }
         let span = Span {
             row,
-            entry,
+            chain_entry: entry,
             chain: name.to_string(),
             phrase: phrase.name.clone(),
             start: at,
@@ -339,7 +339,10 @@ return {
         );
         assert_eq!(spans(&layout, 1), [span("c", "c", 0.0, 3.0)]);
         assert!(layout.tracks[2..].iter().all(Vec::is_empty));
-        let rows: Vec<_> = layout.tracks[0].iter().map(|s| (s.row, s.entry)).collect();
+        let rows: Vec<_> = layout.tracks[0]
+            .iter()
+            .map(|s| (s.row, s.chain_entry))
+            .collect();
         assert_eq!(rows, [(0, 0), (0, 1), (1, 0), (1, 1)]);
         assert_eq!(layout.beats, 6.0, "it runs until the last track ends");
         // Steps that start together, whatever their rates.

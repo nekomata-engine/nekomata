@@ -7,7 +7,7 @@
 use super::editor_file::is_file_name;
 use std::path::Path;
 
-/// `text` with every `require` link to patch `old` pointed at `new`, or
+/// `text` with every `require` link to instrument `old` pointed at `new`, or
 /// `None` when it has no such link (the file is then left untouched).
 pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
@@ -85,7 +85,7 @@ impl Renamed {
 
 /// Renames `instruments/<old>.lua` to `instruments/<new>.lua` under `project_dir`
 /// and rewrites the links in `songs/*.lua`. Refuses, changing nothing,
-/// when `new` isn't a valid patch name or a patch file already has it.
+/// when `new` isn't a valid instrument name or an instrument file already has it.
 pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
     if !is_file_name(new) {
         return Err(format!(
@@ -95,12 +95,12 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
     if new == old {
         return Err(format!("the instrument is already named {old}"));
     }
-    let patches = project_dir.join("instruments");
-    let from = patches.join(format!("{old}.lua"));
-    let to = patches.join(format!("{new}.lua"));
+    let instruments = project_dir.join("instruments");
+    let from = instruments.join(format!("{old}.lua"));
+    let to = instruments.join(format!("{new}.lua"));
     // Case-insensitive, so the check holds on macOS and Windows file
-    // systems too; changing only the case of the patch's own name is fine.
-    if lua_files(&patches)
+    // systems too; changing only the case of the instrument's own name is fine.
+    if lua_files(&instruments)
         .iter()
         .any(|(stem, _)| stem != old && stem.eq_ignore_ascii_case(new))
     {
@@ -204,7 +204,7 @@ mod tests {
     const LINKS_LEAD: &str = "return { instruments = { l = require(\"instruments.lead\") } }\n";
 
     #[test]
-    fn rename_moves_the_patch_file_and_rewrites_the_linking_songs() {
+    fn rename_moves_the_instrument_file_and_rewrites_the_linking_songs() {
         let p = Project::new("moves");
         p.write("instruments/bass.lua", BASS);
         p.write("songs/verse.lua", LINKS_BASS);
@@ -223,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_another_patch_has_is_refused_and_nothing_changes() {
+    fn a_name_another_instrument_has_is_refused_and_nothing_changes() {
         let p = Project::new("clash");
         p.write("instruments/bass.lua", BASS);
         p.write("instruments/lead.lua", "return {}\n");
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn only_the_links_to_the_renamed_instrument_are_rewritten_across_song_files() {
         let files = [
-            // Two tracks on the renamed patch, in every call form, beside
+            // Two tracks on the renamed instrument, in every call form, beside
             // names that merely start with it.
             concat!(
                 "return {\n",
@@ -289,7 +289,7 @@ mod tests {
                 "  },\n",
                 "}\n",
             ),
-            // Links only other patches.
+            // Links only other instruments.
             "return { instruments = { lead = require(\"instruments.lead\") } }\n",
             // Mentions the name, but not as a link.
             "-- uses \"instruments.bass\" later\nreturn { name = \"instruments.bass\", x = myrequire(\"instruments.bass\") }\n",

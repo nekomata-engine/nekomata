@@ -143,14 +143,14 @@ impl Song {
     }
 
     /// The chain song cell (`row`, `track`) names, if it names one.
-    pub(crate) fn cell(&self, row: usize, track: usize) -> Option<&str> {
+    pub(crate) fn song_cell(&self, row: usize, track: usize) -> Option<&str> {
         self.rows.get(row)?.get(track)?.as_deref()
     }
 
     /// Writes song cell (`row`, `track`), adding the rows and song cells
     /// it needs.
-    fn set_cell(&mut self, row: usize, track: usize, chain: Option<String>) {
-        if chain.is_none() && self.cell(row, track).is_none() {
+    fn set_song_cell(&mut self, row: usize, track: usize, chain: Option<String>) {
+        if chain.is_none() && self.song_cell(row, track).is_none() {
             return;
         }
         if self.rows.len() <= row {
@@ -667,7 +667,7 @@ pub(crate) fn save(song: &Song) -> String {
         for line in phrase.steps.chunks(TOKENS_PER_LINE) {
             let entries: Vec<String> = line
                 .iter()
-                .map(|s| step_doc::token_entry_naming(s.step, s.instrument.as_deref()))
+                .map(|s| step_doc::file_token_with_instrument(s.step, s.instrument.as_deref()))
                 .collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }
@@ -1010,7 +1010,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     transpose: 0,
                 }],
             });
-            song.set_cell(row, track, Some(name));
+            song.set_song_cell(row, track, Some(name));
             song.tidy_rows();
         }
         Command::SetCell { row, track, chain } => {
@@ -1020,14 +1020,14 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 return Err(format!("the song has no chain {name}"));
             }
             if track < MAX_TRACKS {
-                song.set_cell(row, track, chain);
+                song.set_song_cell(row, track, chain);
                 song.tidy_rows();
             }
         }
         Command::ClearCells(Cells { rows, tracks }) => {
             for row in rows {
                 for track in tracks.clone() {
-                    song.set_cell(row, track, None);
+                    song.set_song_cell(row, track, None);
                 }
             }
             song.tidy_rows();
@@ -1036,7 +1036,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             for (r, line) in cells.into_iter().enumerate() {
                 for (t, chain) in line.into_iter().enumerate() {
                     if track + t < MAX_TRACKS {
-                        song.set_cell(row + r, track + t, chain);
+                        song.set_song_cell(row + r, track + t, chain);
                     }
                 }
             }
@@ -1058,7 +1058,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     (rows.start, rows.end + 1)
                 };
                 let mut column: Vec<Option<String>> = (from..to)
-                    .map(|r| song.cell(r, track).map(str::to_string))
+                    .map(|r| song.song_cell(r, track).map(str::to_string))
                     .collect();
                 if up {
                     column.rotate_left(1);
@@ -1066,7 +1066,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                     column.rotate_right(1);
                 }
                 for (r, chain) in (from..to).zip(column) {
-                    song.set_cell(r, track, chain);
+                    song.set_song_cell(r, track, chain);
                 }
             }
             song.tidy_rows();
@@ -1095,7 +1095,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             let mut phrases: Vec<(String, String)> = Vec::new();
             for row in rows {
                 for track in tracks.clone() {
-                    let Some(name) = song.cell(row, track).map(str::to_string) else {
+                    let Some(name) = song.song_cell(row, track).map(str::to_string) else {
                         continue;
                     };
                     let copy = match chains.iter().find(|(from, _)| *from == name) {
@@ -1106,7 +1106,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                             copy
                         }
                     };
-                    song.set_cell(row, track, Some(copy));
+                    song.set_song_cell(row, track, Some(copy));
                 }
             }
             if chains.is_empty() {

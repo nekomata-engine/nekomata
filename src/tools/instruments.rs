@@ -23,7 +23,7 @@
 //! The files are handled by [`editor_file`]. A file that isn't plain
 //! instrument data opens read-only with its reason, and an edit says so.
 //! Ctrl+R renames the open file, keeping its undo history, and rewrites
-//! the song files that link it ([`patch_rename`](super::patch_rename)).
+//! the song files that link it ([`instrument_rename`](super::instrument_rename)).
 //! Delete, left of Undo, deletes it after a second click, unless a
 //! song file links it: then it says which, and nothing is deleted.
 //! The two-octave [`piano`] plays the instrument at any note without

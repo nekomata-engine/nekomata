@@ -877,7 +877,7 @@ impl State {
         let files = self
             .instruments_dir
             .as_deref()
-            .map(super::patch_rename::lua_files)
+            .map(super::instrument_rename::lua_files)
             .unwrap_or_default();
         out.extend(
             files

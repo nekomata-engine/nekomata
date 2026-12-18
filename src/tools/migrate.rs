@@ -257,7 +257,7 @@ fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 /// track order. Each instrument the pattern links is linked once, under
 /// its file's name.
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
-    use super::step_doc::{TOKENS_PER_LINE, key, lua_string, token_entry};
+    use super::step_doc::{TOKENS_PER_LINE, file_token, key, lua_string};
     let mut pattern = pattern_file::load(pattern_text)?;
     if pattern.looping {
         let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
@@ -306,7 +306,7 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
         ));
         out.push_str("      steps = {\n");
         for line in track.steps.chunks(TOKENS_PER_LINE) {
-            let entries: Vec<String> = line.iter().map(|s| token_entry(*s)).collect();
+            let entries: Vec<String> = line.iter().map(|s| file_token(*s)).collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }
         out.push_str("      },\n    },\n");

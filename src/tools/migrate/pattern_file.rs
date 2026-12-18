@@ -7,8 +7,8 @@
 use crate::tools::instrument_doc::format_number;
 use crate::tools::restricted_loader::{self, Data};
 use crate::tools::step_doc::{
-    Step, TOKENS_PER_LINE, Tokens, from_engine, key, kind, lua_string, number, read_tokens, token,
-    token_entry,
+    Step, TOKENS_PER_LINE, Tokens, file_token, from_engine, key, kind, lua_string, number,
+    read_tokens, token,
 };
 
 /// The first lines of every file the pattern editor wrote.
@@ -324,7 +324,7 @@ pub(crate) fn save(pattern: &Pattern) -> String {
             Form::Tokens => {
                 out.push_str(&format!("    {} = {{\n", key(&track.name)));
                 for line in track.steps.chunks(TOKENS_PER_LINE) {
-                    let entries: Vec<String> = line.iter().map(|s| token_entry(*s)).collect();
+                    let entries: Vec<String> = line.iter().map(|s| file_token(*s)).collect();
                     out.push_str(&format!("      {},\n", entries.join(", ")));
                 }
                 out.push_str("    },\n");

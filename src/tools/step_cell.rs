@@ -102,7 +102,7 @@ pub(super) fn grid_note(midi: i32) -> String {
 }
 
 /// A step's volume as the grid's volume column shows it: `80` for 0.8.
-/// A bare note shows `100`, the patch's level it plays at (ADR 0020); a
+/// A bare note shows `100`, the instrument's level it plays at (ADR 0020); a
 /// bare tie (and a rest) `--`.
 pub(super) fn grid_volume(step: Step) -> String {
     match step.plays_volume() {
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(grid_volume(Step::note(60, 0.8)), "80");
         assert_eq!(grid_volume(Step::note(60, 0.05)), "5");
         assert_eq!(grid_volume(tie(Some(1.0))), "100");
-        // A bare note plays at 1, its patch's level; a bare tie follows
+        // A bare note plays at 1, its instrument's level; a bare tie follows
         // the note it holds.
         assert_eq!(grid_volume(Step::note(60, 1.0)), "100");
         assert_eq!(grid_volume(Step::TIE), "--");

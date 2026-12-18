@@ -21,14 +21,14 @@ details, no specs.
   Shipped games run without it.
 - **Live reload** — re-applying edited **project** files to a running
   **session** in **dev mode** while keeping game state. Playing
-  **patterns** stop; sounding **voices** keep playing, since the game
+  **songs** stop; sounding **voices** keep playing, since the game
   still holds their **voice ids** and can stop them. Distinct from
   **reset**.
   _Avoid_: hot reload, hot restart.
 - **Reset** — wiping all game state without restarting the **session**:
   the game's Lua state is rebuilt from scratch (globals and loaded
   modules included), registered **menu items** and active **effects** are
-  cleared, every sounding **voice** and playing **pattern** stops (no
+  cleared, every sounding **voice** and playing **song** stops (no
   voice id survives to stop them later), and `_init` runs again. The
   settings `_config` gave at startup stay: a reset names each `_config`
   field that changed, which applies on restart.
@@ -139,7 +139,7 @@ details, no specs.
 
 - **Effect** — an engine-level "juice" primitive: **hitstop**, **screen
   shake**, **flash**, or **slow-mo**, each running for a duration in real
-  time. Distinct from a **step command**, which changes how a **pattern**
+  time. Distinct from a **step command**, which changes how a **phrase**'s
   **step** plays.
 - **Hitstop** — a brief freeze of game logic (drawing continues) to sell
   an impact.
@@ -273,8 +273,8 @@ details, no specs.
 
 - **Tools window** — the in-engine developer workbench, separate from any
   running **session**. Its tabs: jukebox, **instrument editor**,
-  **pattern editor**, color palette, tilepicker, **animation editor**,
-  save inspector, the **sends** tab and the **song editor**. **Desktop-only**.
+  **song editor**, color palette, tilepicker, **animation editor**,
+  save inspector and the **sends** tab. **Desktop-only**.
 - **Song editor** — the **tools window** tab for writing **song files**
   (`songs/<name>.lua`). Its **phrase screen** edits one **phrase** at full
   width: each step a **step cell** (note, **step volume**, **command
@@ -285,36 +285,24 @@ details, no specs.
   so steps that start together line up whatever **row** each track is
   on. It follows the playhead; a click moves the song grid's cursor
   there. (ADR 0028)
-- **Step cell** — one step as the **pattern editor**'s grid and the
-  **phrase screen** show it: note, **step volume** and **command column**
+- **Step cell** — one step as the **phrase screen** shows it: note,
+  **step volume** and **command column**
   side by side, each a **cursor part**.
-- **Pattern editor** — the **tools window** tab for authoring a
-  **pattern** on a step grid while hearing it exactly as the game will.
-  It reads and writes **pattern files**. It never edits an
-  **instrument**: it plays each track's **instrument file** as last saved
-  by the **instrument editor**.
-  _Avoid_: tracker, sequencer.
-- **Cursor part** — in the **pattern editor**, the part of a grid cell
-  the cursor is on: a track's note, its **step volume**, or its **step
+- **Cursor part** — on the **phrase screen**, the part of a **step
+  cell** the cursor is on: the note, its **step volume**, or its **step
   command**'s type or value. Left/Right step through them; digits typed on
   the volume part write the step volume.
-- **Command column** — in the **pattern editor**, the part of a track's
-  column, after the **step volume**, that shows each step's **step
-  command**. One per track.
-- **Edit step** — in the **pattern editor**, how many **steps** the
-  cursor moves down after a note, rest, tie or typed **step volume** is
-  entered. Adjustable;
-  `0` keeps the cursor in place.
-- **Shadow** — in the **pattern editor**, the **steps** `Ctrl+E` cut off
-  a **track**'s end, kept so lengthening the track brings them back. It
-  follows the track through a rename and comes back with it on undo.
-  Never saved; forgotten when another **pattern file** opens.
-- **Pattern file** — a **module** under the **project**'s `patterns/`
-  folder holding one **pattern**'s data, named after the file. Owned by
-  the **pattern editor**: plain data only, rewritten whole on save. A
-  game requires it and compiles it. Its **tracks**' **instruments** are
-  links to **instrument files**, never copies, so editing an instrument
-  file changes every pattern that uses it.
+- **Command column** — on the **phrase screen**, the part of each
+  **step cell**, after the **step volume**, that shows the step's **step
+  command**.
+- **Song file** — a **module** under the **project**'s `songs/` folder
+  holding one **song**'s data, named after the file. Owned by the **song
+  editor**: plain data only, rewritten whole on save. A game requires it
+  and compiles it (`song.compile`). Its **instruments** are links to
+  **instrument files**, never copies, so editing an instrument file
+  changes every song that uses it. `nekomata migrate` writes one from
+  each pattern file of before songs.
+  _Avoid_: pattern file (retired with patterns, ADR 0028).
 - **Instrument editor** — the **tools window** tab for shaping one
   **instrument**, a **part** at a time, and auditioning it at any pitch.
   It reads and writes **instrument files**.
@@ -353,7 +341,7 @@ details, no specs.
   `instruments/` folder holding one **instrument**, named after the file,
   linked as `require("instruments.<name>")`. Carries no **bus**: the game
   picks the bus where it plays the instrument. Its frequency is the
-  instrument's base pitch, which a **pattern**'s notes override.
+  instrument's base pitch, which a **song**'s notes override.
   `nekomata migrate` turns the patch files of before instruments into
   instrument files.
   _Avoid_: patch file (retired, ADR 0021).
@@ -366,7 +354,7 @@ details, no specs.
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
-- **Editor file** — an **instrument file**, **pattern file** or **animation
+- **Editor file** — an **instrument file**, **song file** or **animation
   file**: a **module** a **tools window** editor owns, holding plain data
   that the editor rewrites whole. Its name is letters, digits, `_` and
   `-`, so `require` links it.
@@ -382,40 +370,27 @@ details, no specs.
   the **sfx bus**. Overlapping file plays are served by a **voice pool**.
 - **Bus** — the volume role a sounding voice belongs to, governed by one
   pause-menu slider: the **sfx bus** or the **music bus**. Orthogonal to
-  the trigger namespace (`sfx` / `music` / `pattern`) — a voice declares its
+  the trigger namespace (`sfx` / `music` / `song`) — a voice declares its
   bus independently of how it was triggered. Direct synth calls
   (`synth.sfx` / `synth.music`) choose their bus at the call site;
-  patterns always ride the music bus.
-- **Pattern** — a synth pattern played on a clock: multi-track note/step
-  sequences fired as synth voices over time. Authored as declarative data
-  (note strings / tables) rather than imperative scheduling code.
-  Compiled once at init (`pattern.compile`), then played/stopped by
-  handle. Its own trigger namespace (`pattern`), distinct from one-shot
-  `sfx` and streamed `music`. Always rides the **music bus** (the
-  pause-menu Music slider). Tracks share one clock so they stay
-  synchronized (no drift). Parse errors fail at compile time (dev live
-  reload), not when first triggered in a shipped game. The current step
-  is pollable for syncing visuals to beats. Live reload re-compiles
-  automatically; old patterns are torn down so notes don't orphan.
-  Its voices can feed the **sends** (reverb, delay). Extensible to MML
-  notation without breaking existing game code. May gain file-based steps later.
-  Being replaced by the **phrase** and the **song** (#303): a
-  pattern's tracks become phrases, played together by a one-row song.
-  _Avoid_: tune, song (a **song** is an arrangement of **chains**).
-- **Pattern handle** — an opaque integer identifier returned by
-  `pattern.compile`, used to play/stop/query a compiled pattern. Stable
-  across the pattern's lifetime; invalid after live reload.
-- **Pattern clock** — the shared timing source advancing all tracks
-  within one pattern in lockstep at the authored BPM, or the one a `TPO`
-  **step command** last set (ADR 0026). Keeps time in audio
-  samples, so notes start exactly on step boundaries whatever the frame
-  rate, and patterns keep time while frames stall (ADR 0017).
-- **Track** — a single named sequence of note/rest/tie steps within a
-  pattern, each assigned an **instrument**. All tracks in a pattern share one
-  clock; differing-length tracks wrap independently (loop mode) or fall
-  silent past their end (one-shot). Distinct from the "music track"
-  (streamed file) concept. Once **songs** are built (#303), a track is
-  one of a song's 8 columns instead, played through its own **chains**.
+  songs always ride the music bus.
+- **Pattern** — retired (ADR 0028): a multi-track sequence of steps on
+  one clock, played with `pattern.*`, which now raises an error naming
+  `song` and `nekomata migrate`. Each pattern became a one-row **song**,
+  its tracks **phrases**. In the engine, `Pattern` still names the form a
+  **phrase** compiles to: tracks of **steps** on one **pattern clock**.
+  _Avoid_: for anything a game writes; say **song** or **phrase**.
+- **Pattern clock** — the timing source a **track** of a **song** plays
+  its **phrases** on, at the **song**'s BPM or the one a `TPO` **step
+  command** last set (ADR 0026), each phrase at its own step rate. Keeps
+  time in audio samples, so notes start exactly on step boundaries
+  whatever the frame rate, and songs keep time while frames stall (ADR
+  0017).
+- **Track** — one of a **song**'s up to 8 columns: it plays the **chain**
+  in its **song cell** on each **row**, phrase by phrase, moving down its
+  own column at its own pace. Each **step** plays the **instrument** the
+  phrase gives it. Distinct from the "music track" (streamed file)
+  concept.
 - **Song** — a piece of synth music: **rows** by **tracks**, where each
   **song cell** names a **chain** or is empty. Each track moves down its own column at
   its own pace, so tracks need not be on the same row; a track loops back
@@ -441,8 +416,8 @@ details, no specs.
   step rate (steps per beat of the **song**'s tempo) and a starting
   **instrument** that any step can change. The unit of note writing.
   (ADR 0028)
-  _Avoid_: pattern (the multi-track unit it replaces), clip, sequence.
-- **Step** — one slot in a track's sequence: a **pitch** (note name like
+  _Avoid_: pattern (the retired multi-track unit it replaced), clip, sequence.
+- **Step** — one slot of a **phrase**: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
   holds the previous note). Steps fire at BPM-derived intervals. There
   is no empty step: a rest is what a cleared or new step holds.
@@ -471,7 +446,7 @@ details, no specs.
   pitch.
   _Avoid_: portamento, porta, step slide (the per-step flag `PSL`
   replaced).
-- **Step string** — a compact pattern authoring format: comma-delimited
+- **Step string** — a compact way to write a **phrase**'s steps: comma-delimited
   note tokens (`"A3, -, C4, &"`), one token per step, whitespace
   optional. Pitch-only by design (no duration/effect syntax); richer
   notation is deferred to future MML support.
@@ -480,7 +455,7 @@ details, no specs.
   and octave in fewer characters than step strings. Digits mean duration
   (not octave, unlike step strings' scientific pitch). Stateful: octave
   and default duration carry forward. When implemented, will compile
-  through the same `pattern.compile` entry point as step strings.
+  through the same `song.compile` entry point as step strings.
 - **Voice pool** — the fixed set of simultaneously-playable copies of one
   sound. When all are busy, the oldest is stolen for the next play.
 - **File-stem sound** — an sfx whose identity is the filename (without
@@ -488,7 +463,7 @@ details, no specs.
 - **Music** — streamed file playback only (ogg/mp3/wav/flac under
   `music/`), one track at a time, on the **music bus**. The trigger
   namespace `music` is file-streaming exclusively; synth-composed songs
-  live under `pattern`, not `music`.
+  live under `song`, not `music`.
 - **Synthesized sound (synth sound)** — audio generated at runtime by an
   **instrument**'s **models** and **modulators** rather than loaded from a
   file. Synthesized and
@@ -510,7 +485,7 @@ details, no specs.
   the callback mixer. Full ring drops events rather than blocking the
   audio thread.
 - **Voice** — one sounding instance of an **instrument**, posted on
-  note-on by `synth.sfx(opts)`, `synth.music(opts)` or a **pattern**, and
+  note-on by `synth.sfx(opts)`, `synth.music(opts)` or a **song**, and
   owned by the audio thread.
   A **one-shot** voice self-terminates (an AHD / DRUM envelope runs to
   zero on its own); a **sustained** voice (ADSR) holds until the game
@@ -571,7 +546,7 @@ details, no specs.
   _Avoid_: word bank (Plaits' fixed sets of TI words, which nekomata
   doesn't ship), phrase, sample.
 - **LFO** (ADR 0021) — a **modulator** that repeats a contour at a
-  rate in Hz or at a beat division locked to the **pattern clock**'s
+  rate in Hz or at a beat division locked to the **song**'s
   tempo; played as a sound effect, with no clock, it keeps 120 bpm.
 
 - **Low-pass gate** (ADR 0021) — an optional decay on a **part**

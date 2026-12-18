@@ -75,6 +75,18 @@ return function(retired, hint)
 end
 "##;
 
+/// Lua source of `pattern`'s `__index`: songs replaced patterns (ADR 0028),
+/// so reading any `pattern` function (`pattern.compile`, `pattern.play`,
+/// ...) raises at the game's line, naming `song` and `nekomata migrate`.
+const RETIRED_PATTERN_INDEX_LUA: &str = r##"
+local error, tostring = error, tostring
+return function(_, key)
+  error("pattern." .. tostring(key) .. " is gone: songs replaced patterns (ADR 0028); "
+    .. "use `song` (song.compile, song.play), and run `nekomata migrate` in the "
+    .. "project to turn its pattern files into song files", 2)
+end
+"##;
+
 /// Wraps `raw`, whose body returns [`caught`]'s result, so its error is
 /// raised from Lua at the game's calling line with the same message,
 /// instead of returned to mlua as a Rust `Err` (which aborts on Windows
@@ -529,7 +541,16 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     synth.set_metatable(Some(retired))?;
     lua.globals().set("synth", synth)?;
 
+    // Songs replaced patterns (ADR 0028): reading any `pattern` function
+    // raises at the game's line, saying how to move on.
+    let retired_pattern: LuaFunction = lua
+        .load(RETIRED_PATTERN_INDEX_LUA)
+        .set_name("=nekomata/pattern.lua")
+        .eval()?;
     let pattern = lua.create_table()?;
+    let retired = lua.create_table()?;
+    retired.set("__index", retired_pattern)?;
+    pattern.set_metatable(Some(retired))?;
     lua.globals().set("pattern", pattern)?;
     lua.globals().set("song", lua.create_table()?)?;
 

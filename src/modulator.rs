@@ -12,7 +12,7 @@
 //! repeats a [`LfoShape`] swinging `-1.0..=1.0` (`0.0..=1.0` aimed at the
 //! level, so it dips from full) at a rate in Hz or a beat division
 //! ([`LfoRate`]). A synced LFO keeps the tempo its note-on carries: its
-//! pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect. An LFO never
+//! song's, or [`DEFAULT_TEMPO_BPM`] for a sound effect. An LFO never
 //! ends its part.
 //!
 //! Three shapes:
@@ -512,11 +512,11 @@ pub enum LfoRate {
     /// Cycles a second.
     Hz(f32),
     /// Beats a cycle lasts, synced to the tempo the note plays at: its
-    /// pattern's, or [`DEFAULT_TEMPO_BPM`] for a sound effect.
+    /// song's, or [`DEFAULT_TEMPO_BPM`] for a sound effect.
     Beats(f32),
 }
 
-/// The tempo a synced LFO keeps when its note has no pattern clock (a
+/// The tempo a synced LFO keeps when its note has no song clock (a
 /// sound effect).
 pub const DEFAULT_TEMPO_BPM: f32 = 120.0;
 

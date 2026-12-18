@@ -1,6 +1,6 @@
 //! Pitch helpers shared by the tools-window editors: Hz to MIDI note
 //! numbers and back, and note names (`A4`, `C#3`) both ways. A4 is MIDI 69
-//! at 440 Hz, as in the pattern step strings.
+//! at 440 Hz, as in step strings.
 
 /// MIDI note number (fractional) for a frequency.
 pub(crate) fn hz_to_midi(hz: f32) -> f32 {

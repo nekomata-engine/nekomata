@@ -1,11 +1,11 @@
-//! A **step cell**, as the pattern editor's grid and the phrase screen
-//! both show and edit it: the note, the step volume and the command
-//! column (`C-4 │ 80 / KIL03`), the parts of it the cursor can be on
-//! ([`CursorPart`]), and how typing in the command column narrows and
-//! writes a step command. The tabs keep their own cursors and documents;
-//! this module holds what a cell looks like and how its typing reads.
+//! A **step cell**, as the phrase screen shows and edits it: the note,
+//! the step volume and the command column (`C-4 │ 80 / KIL03`), the parts
+//! of it the cursor can be on ([`CursorPart`]), how typing in the command
+//! column narrows and writes a step command, and where the beat lines
+//! fall ([`on_beat`]). The tab keeps its own cursor and document; this
+//! module holds what a cell looks like and how its typing reads.
 
-use super::pattern_doc::{self, Step};
+use super::step_doc::{self, Step};
 use crate::step_command::CommandType;
 use crate::tools::theme;
 use sola_raylib::prelude::*;
@@ -32,14 +32,6 @@ pub(super) enum CursorPart {
 }
 
 impl CursorPart {
-    /// Every part, in the order Left/Right steps through them.
-    pub(super) const ALL: [CursorPart; 4] = [
-        CursorPart::Note,
-        CursorPart::Volume,
-        CursorPart::CommandType,
-        CursorPart::CommandValue,
-    ];
-
     /// Whether it's one of the command column's parts.
     pub(super) fn is_command(self) -> bool {
         matches!(self, CursorPart::CommandType | CursorPart::CommandValue)
@@ -101,7 +93,7 @@ pub(super) struct GridCommand {
 /// A note as the grid shows it: three characters, a natural with a dash
 /// (`C-4`), a sharp with its `#` (`C#4`).
 pub(super) fn grid_note(midi: i32) -> String {
-    let name = pattern_doc::note_name(midi);
+    let name = step_doc::note_name(midi);
     if name.as_bytes().get(1) == Some(&b'#') {
         name
     } else {
@@ -299,10 +291,30 @@ pub(super) fn command_lines(step: Option<Step>, typed: Option<&str>, missing: &s
     }
 }
 
+/// Whether step `row` starts a beat at `steps_per_beat` steps a beat: a
+/// beat line falls inside the row. With a fractional `steps_per_beat`
+/// beats fall on uneven rows (2.5: rows 0, 2, 5, 7, 10).
+pub(super) fn on_beat(row: usize, steps_per_beat: f32) -> bool {
+    if steps_per_beat <= 0.0 {
+        return false;
+    }
+    let beat = (row as f32 / steps_per_beat - 1e-4).ceil();
+    beat * steps_per_beat < row as f32 + 1.0 - 1e-4
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::step_command::StepCommand;
+
+    #[test]
+    fn beat_lines_follow_steps_per_beat() {
+        let beats = |spb| (0..12).filter(|&r| on_beat(r, spb)).collect::<Vec<_>>();
+        assert_eq!(beats(4.0), [0, 4, 8]);
+        assert_eq!(beats(3.0), [0, 3, 6, 9]);
+        assert_eq!(beats(2.5), [0, 2, 5, 7, 10]);
+        assert_eq!(beats(0.5), (0..12).collect::<Vec<_>>());
+    }
 
     #[test]
     fn the_grid_writes_naturals_with_a_dash_and_sharps_with_a_hash() {

@@ -1,6 +1,6 @@
 //! The game thread's side of handing memory to the mixer, which the
-//! pattern and song registries share. The mixer can't allocate or free, so
-//! what a registry hands it (a player, a copy of what it plays) stays the
+//! song registry uses. The mixer can't allocate or free, so
+//! what the registry hands it (a player, a copy of what it plays) stays the
 //! registry's: events carry raw pointers through the audio engine's ring,
 //! and whatever the mixer lets go of is freed here once the engine reports
 //! it has applied the event that let go of it (ADR 0017).

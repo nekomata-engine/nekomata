@@ -16,16 +16,15 @@
 //! chains and phrases ([`clone_name`]).
 //!
 //! The phrase screen edits one **phrase** at a time, by name. Its steps
-//! are the pattern editor's [`Step`]s, each with the instrument it may
-//! change to; the step volume and step command rules are the pattern
-//! editor's ([`pattern_doc`]), so the editor never writes what
-//! `song.compile` refuses.
+//! are [`Step`]s, each with the instrument it may change to; the step
+//! volume and step command rules are [`step_doc`]'s, so the editor never
+//! writes what `song.compile` refuses.
 
 use super::instrument_doc::format_number;
-use super::pattern_doc::{
+use super::restricted_loader::{self, Data};
+use super::step_doc::{
     self, HIGHEST_NOTE, LOWEST_NOTE, Step, TOKENS_PER_LINE, Tokens, key, lua_string,
 };
-use super::restricted_loader::{self, Data};
 use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, is_valid_name};
 use crate::step_command::StepCommand;
 
@@ -42,9 +41,9 @@ pub(crate) const DEFAULT_STEPS_PER_BEAT: f32 = 4.0;
 /// How many rests a new phrase starts with: a bar at four steps a beat.
 pub(crate) const NEW_PHRASE_STEPS: usize = 16;
 
-/// The most steps the editor gives a phrase, as many as a pattern track
-/// holds. A longer phrase written by hand still opens.
-pub(crate) const MAX_PHRASE_STEPS: usize = pattern_doc::MAX_ROWS;
+/// The most steps the editor gives a phrase. A longer phrase written by
+/// hand still opens.
+pub(crate) const MAX_PHRASE_STEPS: usize = 64;
 
 /// One step of a phrase: a note, rest or tie (with its step volume and
 /// step command), and the instrument it changes to, if it names one. A
@@ -542,11 +541,11 @@ fn read_steps(place: &str, value: Data) -> Result<Vec<PhraseStep>, String> {
             .map_err(|e| format!("{place}: {e}"))?
             .into_iter()
             .map(|s| PhraseStep {
-                step: pattern_doc::from_engine(s),
+                step: step_doc::from_engine(s),
                 instrument: None,
             })
             .collect(),
-        Data::Table(entries) => pattern_doc::read_tokens(place, entries, Tokens::Phrase)?
+        Data::Table(entries) => step_doc::read_tokens(place, entries, Tokens::Phrase)?
             .into_iter()
             .map(|(step, instrument)| PhraseStep { step, instrument })
             .collect(),
@@ -683,7 +682,7 @@ pub(crate) fn save(song: &Song) -> String {
         for line in phrase.steps.chunks(TOKENS_PER_LINE) {
             let entries: Vec<String> = line
                 .iter()
-                .map(|s| pattern_doc::token_entry_naming(s.step, s.instrument.as_deref()))
+                .map(|s| step_doc::token_entry_naming(s.step, s.instrument.as_deref()))
                 .collect();
             out.push_str(&format!("        {},\n", entries.join(", ")));
         }
@@ -1299,7 +1298,7 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             }
             let volume = volume.clamp(0.0, 1.0);
             match step_mut(song, &phrase, at).map(|s| &mut s.step) {
-                Some(Step::Note { volume: held, .. }) => *held = pattern_doc::note_volume(volume),
+                Some(Step::Note { volume: held, .. }) => *held = step_doc::note_volume(volume),
                 Some(Step::Tie { volume: held, .. }) => *held = Some(volume),
                 _ => {}
             }

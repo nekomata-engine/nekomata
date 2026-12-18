@@ -1,5 +1,5 @@
-//! The game-thread side of song playback, as `pattern_registry` is for
-//! patterns. Compiled songs live here by handle; playing one hands a
+//! The game-thread side of song playback. Compiled songs live here by
+//! handle; playing one hands a
 //! [`SongPlayer`] and a copy of the song to the mixer, which keeps time and
 //! sounds the steps on the audio thread (ADR 0017, ADR 0028). A stop is an
 //! event through the audio engine's ring; each track's position and a
@@ -250,7 +250,7 @@ pub(crate) mod tests {
 
     /// Renders `frames` frames of the global engine in buffer-sized chunks,
     /// polling between them as the game loop would. The songs that ended.
-    fn run(frames: usize) -> Vec<SongHandle> {
+    pub(crate) fn run(frames: usize) -> Vec<SongHandle> {
         let mut ended = Vec::new();
         let mut left = frames;
         while left > 0 {

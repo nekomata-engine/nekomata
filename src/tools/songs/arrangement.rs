@@ -13,9 +13,9 @@
 
 use super::super::editor_file::Outcome;
 use super::super::encoder::{self, Entry};
-use super::super::pattern_doc::Step;
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
 use super::super::song_time::{TimeLayout, scrolled};
+use super::super::step_doc::Step;
 use super::super::theme;
 use super::super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use super::{

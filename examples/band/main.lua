@@ -3,7 +3,6 @@
 --   instruments/  one sound per file: bass, lead, pad, kick, hat, coin
 --   songs/        verse and chorus, each one row of a phrase per track,
 --                 linking the tracks' instruments
---   patterns/     the pattern files `nekomata migrate` wrote the songs from
 --
 -- Open the instruments with `nekomata tools examples/band` and edit while
 -- this game runs: a saved instrument plays here at the next live reload.

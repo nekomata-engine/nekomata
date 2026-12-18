@@ -47,6 +47,10 @@ pub struct SongPlayer {
     /// The song's handle id; voices it starts carry it as their owner.
     id: u64,
     tracks: [Option<TrackPlayer>; MAX_TRACKS],
+    /// Each silent track's player, kept rather than dropped: the mixer
+    /// ticks the song and must never free (a player holds its tracks in a
+    /// `Vec`). Freed with the song player, on the main thread.
+    silent: [Option<TrackPlayer>; MAX_TRACKS],
     finished: bool,
 }
 
@@ -73,6 +77,7 @@ impl SongPlayer {
         let mut player = Self {
             id,
             tracks,
+            silent: [const { None }; MAX_TRACKS],
             finished: false,
         };
         player.finished = player.tracks.iter().all(Option::is_none);
@@ -121,7 +126,7 @@ impl SongPlayer {
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
             let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
-                *slot = None;
+                self.silent[track] = slot.take();
                 moved = true;
                 continue;
             };
@@ -146,7 +151,7 @@ impl SongPlayer {
             };
             moved |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
-                *slot = None;
+                self.silent[track] = slot.take();
                 moved = true;
             }
         }

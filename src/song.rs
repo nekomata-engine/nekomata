@@ -6,7 +6,7 @@
 //! what a song file holds) into a [`Song`], resolving every name and
 //! refusing what can't play, each error naming its place. A compiled phrase
 //! is a one-track [`Pattern`] at the song's tempo and the phrase's step
-//! rate, so a track plays it through the pattern clock and step playback
+//! rate, so a track plays it through the step clock and step playback
 //! (ADR 0017, ADR 0023): see `song_player`.
 
 use crate::audio_engine::{Bus, InstrumentOpts};
@@ -46,15 +46,14 @@ fn check_name(kind: &str, name: &str) -> Result<(), ParseError> {
 /// A compiled song's handle, as `song.compile` gives it to Lua. Its id is
 /// also the owner the mixer gives the song's voices, so stopping the song
 /// stops only its own: song ids count up from [`SongHandle::FIRST_ID`],
-/// past any pattern's (which count up from 1), so a song never shares an
-/// owner with a pattern.
+/// clear of the owner sound effects' voices carry (0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SongHandle {
     id: u64,
 }
 
 impl SongHandle {
-    /// The first song's id: `2^32`, which no pattern's id reaches.
+    /// The first song's id: `2^32`.
     pub const FIRST_ID: u64 = 1 << 32;
 
     pub fn new(id: u64) -> Self {

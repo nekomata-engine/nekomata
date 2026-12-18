@@ -6,10 +6,12 @@ Date: 2026-12-17
 
 Accepted. Amends ADR 0013 (pikutracker's model), ADR 0014 (pattern
 files) and ADR 0026 (what `TPO` sets). Decided in the design Q&A on
-#303; being built: `song.*` plays songs whose tracks run free through
-their chains and rows, a step can change its phrase's instrument, `TPO`
-sets the song's tempo, and `nekomata migrate` turns pattern files into
-songs (#319, #320, #321, #322, #326).
+#303. Built: `song.*` plays songs whose tracks run free through their
+chains and rows, a step can change its phrase's instrument, `TPO` sets
+the song's tempo, `nekomata migrate` turns pattern files into songs
+(#319, #320, #321, #322, #326), and patterns are gone: `pattern.*`
+calls fail naming `song` and `nekomata migrate`, and the Patterns tab
+is removed (#327).
 
 ## Context
 
@@ -116,7 +118,7 @@ away.
   (`MAX_VOICES`), so two full songs at once steal voices. A larger pool
   would be its own decision.
 - The phrase screen (#323) writes a song file whole, as plain data, as
-  the pattern editor writes a pattern file. Changing a phrase's steps per
+  the pattern editor wrote a pattern file. Changing a phrase's steps per
   beat keeps its steps, so the phrase plays them at the new rate; a step's
   instrument is picked from the song's links, and an instrument file the
   song doesn't link yet is linked under its file name.

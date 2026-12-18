@@ -140,7 +140,7 @@ impl Default for Effects {
 }
 
 /// Tiny xorshift32 RNG, for the shake angle, the instrument editor's
-/// Randomize and Mutate, and the pattern player's `CHA` step command.
+/// Randomize and Mutate, and the song player's `CHA` step command.
 /// Inlined to avoid pulling in the `rand` crate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Xorshift32(u32);

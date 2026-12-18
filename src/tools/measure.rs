@@ -17,7 +17,7 @@
 //!   released, as a game's `synth.sfx` plays it, so a long string or bell
 //!   rings out whole, unless some part of it holds while its note does (a
 //!   pad under a struck part): that part is released at [`RELEASE_MS`],
-//!   as a pattern's note would end it, rather than held for the whole
+//!   as a song's note would end it, rather than held for the whole
 //!   render.
 //!
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a

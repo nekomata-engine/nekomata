@@ -1,11 +1,21 @@
+//! Steps and the form they play in. A [`Step`] is a note, rest or tie
+//! with its step volume and step command; [`parse_step_string`] and
+//! [`parse_note_token`] read the step strings `song.compile` takes. A
+//! [`Pattern`] is tracks of steps on one [`PatternClock`]: a song compiles
+//! each phrase into a one-track `Pattern` (`crate::song`), which
+//! `crate::pattern_player` plays. The name is the engine's from before
+//! songs replaced patterns (ADR 0028): no Lua API or project file holds a
+//! pattern any more.
+
 use crate::step_command::{StepCommand, StepKind};
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
 
 /// Why a step's `slide` is refused (ADR 0025), after the track and step
-/// that carry it: `pattern.compile` and the pattern editor's reader say it.
+/// that carry it: `song.compile` and the song editor's reader say it.
 pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides into a note now; \
-     run `nekomata migrate` to rewrite a project's pattern files (see NEKOMATA_MANUAL.md, \
+     run `nekomata migrate` to rewrite a project's files (see NEKOMATA_MANUAL.md, \
      \"Migrating from the step slide\")";
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -149,18 +159,6 @@ impl Pattern {
         self.step_duration_seconds() * self.max_track_len() as f32
     }
 
-    /// Puts the tracks in `order` (`opts.order`), which must name every
-    /// track exactly once.
-    pub fn put_in_order(&mut self, order: &[String]) -> Result<(), ParseError> {
-        let names: Vec<&str> = self.tracks.iter().map(|t| t.name.as_str()).collect();
-        if let Some(message) = order_problem(&names, order) {
-            return Err(ParseError { message });
-        }
-        self.tracks
-            .sort_by_key(|t| order.iter().position(|name| *name == t.name));
-        Ok(())
-    }
-
     pub fn max_track_len(&self) -> usize {
         self.tracks.iter().map(|t| t.steps.len()).max().unwrap_or(0)
     }
@@ -222,21 +220,6 @@ impl Pattern {
             glide: None,
             tempo_bpm: self.bpm,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PatternHandle {
-    id: u64,
-}
-
-impl PatternHandle {
-    pub fn new(id: u64) -> Self {
-        Self { id }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
     }
 }
 
@@ -513,27 +496,6 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     let freq = note_to_freq(letter, accidental, octave);
     Ok(Step::Pitch(freq, StepParams::default()))
 }
-
-/// The error for an `opts.order` that isn't a list of strings.
-pub(crate) const ORDER_NOT_NAMES: &str = "`opts.order` must list track names";
-
-/// What's wrong with `order` (`opts.order`) as the column order of
-/// `tracks`: it must name every track exactly once.
-pub(crate) fn order_problem(tracks: &[&str], order: &[String]) -> Option<String> {
-    for (i, name) in order.iter().enumerate() {
-        if order[..i].contains(name) {
-            return Some(format!("`opts.order` names track '{name}' twice"));
-        }
-        if !tracks.contains(&name.as_str()) {
-            return Some(format!("`opts.order` names '{name}', which isn't a track"));
-        }
-    }
-    let left_out = tracks
-        .iter()
-        .find(|t| !order.iter().any(|name| name == *t))?;
-    Some(format!("`opts.order` leaves out track '{left_out}'"))
-}
-
 pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {
     let tokens: Vec<&str> = input.split(',').collect();
     let mut steps = Vec::new();
@@ -554,6 +516,7 @@ pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {
     Ok(steps)
 }
 
+#[cfg(test)]
 pub fn compile_pattern(
     step_string: &str,
     bpm: f32,
@@ -571,6 +534,7 @@ pub fn compile_pattern(
     compile_multi_track_pattern(&tracks, bpm, steps_per_beat, &patches, looping, bus)
 }
 
+#[cfg(test)]
 pub fn compile_multi_track_pattern(
     track_steps: &BTreeMap<String, String>,
     bpm: f32,
@@ -640,7 +604,7 @@ pub fn compile_multi_track_pattern(
     })
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn compile_multi_track_pattern_with_steps(
     track_steps: &BTreeMap<String, Vec<Step>>,
     bpm: f32,

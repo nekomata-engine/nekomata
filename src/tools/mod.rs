@@ -301,12 +301,15 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // While a tab takes typed text, its keys are its own: no tab
         // shortcuts, and Escape cancels the typing instead of quitting.
-        // The Patterns tab takes Escape for its edit mode.
+        // The Patterns tab takes Escape for its edit mode, and the Songs
+        // tab to go up a level from its chain pane and phrase screen.
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing())
             || (state.active == Tool::Sends && state.sends.is_typing())
             || (state.active == Tool::Songs && state.songs.is_typing());
-        let quits = !typing && state.active != Tool::Patterns;
+        let quits = !typing
+            && state.active != Tool::Patterns
+            && !(state.active == Tool::Songs && state.songs.takes_escape());
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
 
         // Global tab shortcuts. Applied before per-tool input so switching

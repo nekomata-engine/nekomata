@@ -120,6 +120,13 @@ away.
   beat keeps its steps, so the phrase plays them at the new rate; a step's
   instrument is picked from the song's links, and an instrument file the
   song doesn't link yet is linked under its file name.
+- The arrangement screen (#324) never leaves a song `song.compile`
+  refuses: every edit is checked, and a song file changed outside the
+  tool that doesn't compile opens read-only. It lets a song be unfinished
+  in two ways only: a phrase that names no instrument yet, and no rows
+  (it writes one empty row). It plays a song from any row: each track
+  with a chain on that row starts there, the others stay silent. Lua has
+  no such seek.
 - Out of scope, each its own ticket: per-song sends (ADR 0027 keeps one
   set per project), three command columns per phrase step with `PVX` and
   `ARC`, and a tools window that uses the whole monitor.

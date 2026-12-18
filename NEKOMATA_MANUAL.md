@@ -3468,7 +3468,8 @@ animation or phrase name, a knob's exact value, an animation event name, or a
 step volume or command); there Escape cancels the
 typing. Escape otherwise
 quits the tools window, except in Patterns, which uses it to switch between
-play and edit mode.
+play and edit mode, and in Song away from the song grid, where it goes up a
+level.
 
 The Jukebox, Instr, Patterns and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
@@ -3801,11 +3802,92 @@ plain data) shows the error in its header.
 
 ### Songs
 
-The Song tab edits the song files under `songs/` (see [`song`](#song)). It
-shows the **phrase screen**: one phrase of the open song at full width. The
-arrangement screen, for the song grid and its chains, comes later; until then
-write rows and chains by hand, or with `nekomata migrate`, and the tab keeps
-them as they are.
+The Song tab edits the song files under `songs/` (see [`song`](#song)) on two
+screens: the **arrangement screen**, where the song grid and its chains are
+laid out, and the **phrase screen**, one phrase of the song at full width.
+`Enter` goes one level down, from a song cell to the chain pane to the phrase
+screen, and `Esc` one level up. `Esc` on the song grid does what it does on
+the other tabs.
+
+#### Arrangement screen
+
+- **Header:** the song file, the song's bpm (an encoder, as on the phrase
+  screen), LOOP (click to turn it on or off) and what is playing.
+  `Ctrl+PageUp` / `Ctrl+PageDown` open the song file before or after, and
+  `Ctrl+Shift+N` saves a new `song_<n>`.
+- **Song grid** (left): the song's rows, one **song cell** per track (8),
+  each naming a chain or empty, and above each track the row it is playing.
+  There is no row limit: the grid scrolls past the last filled row, and the
+  empty rows after it aren't written.
+- **Chain pane** (right): the chain under the cursor, one line per **chain
+  entry** (its phrase and transpose), up to 16, then an empty line for
+  adding one.
+
+| Key                         | On the song grid                                                  | On the chain pane                                       |
+| --------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
+| Arrows                      | move the cursor                                                   | move the cursor; Left/Right pick phrase or transpose    |
+| `Enter`                     | open the chain in the chain pane; on an empty song cell, make a new chain holding a new phrase | open the phrase on the phrase screen; on the empty line, add a chain entry with a new phrase |
+| `Esc`                       | drop the selection                                                | drop the selection, else back to the song grid         |
+| `Ctrl+Left/Right`, `Ctrl+Up/Down` | pick the chain by name, by 1 / by 5                          | pick the phrase by 1 / by 5, or move the transpose by 1 / 12 semitones |
+| letters, digits, `_`        | search the chains by name                                         | search the phrases by name (phrase column)              |
+| `Delete`                    | clear the song cells in place; nothing shifts                     | remove the chain entries, closing the gap               |
+| `Insert`                    |                                                                   | copy the chain entry, transpose included, pushing the rest down |
+| `Shift+arrows`              | select a rectangle of song cells                                  | select chain entries (Up/Down)                          |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy, cut (clearing in place), paste (overwriting down and right, cut short at track 8) | copy, cut (closing the gap), paste (overwriting down, cut short at line 16) |
+| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass           | move the chain entries a place, swapping likewise       |
+| `Ctrl+D`                    | clone each distinct chain the song cells name                     | clone the chain entries' phrases                        |
+| `Ctrl+Shift+D`              | deep clone: the chains and each distinct phrase they play         | as `Ctrl+D`                                             |
+| `Ctrl+R`                    | rename the chain everywhere                                       | rename the phrase everywhere                            |
+| `Space` / `Shift+Space`     | play the song from the top / from the cursor's row, and stop      | play the chain alone, and stop                          |
+| `Ctrl+Z` / `Ctrl+Shift+Z`   | undo / redo                                                       | undo / redo                                             |
+
+New chains and phrases take the next free name, `01`, `02`, ..., with no
+prompt. A new phrase is 16 rests long and starts on the instrument the chain's
+last phrase starts on, else the song's first instrument, else the first
+instrument file in `instruments/`. To put a new chain in a filled song cell,
+`Delete` it, then `Enter`. A chain holds 1 to 16 chain entries, none of them
+empty; removing a chain entry keeps its phrase in the song.
+
+Typing on a song cell, or on a chain entry's phrase, searches by name in the
+cell itself: the typed letters bright, the rest of the first match dim. With
+several matches a list opens below, sorted by name, four at a time; `Up` /
+`Down` choose, `Enter` picks, `Backspace` takes a letter back and `Esc`
+cancels, leaving the cell as it was. Nothing changes until `Enter`, and a
+letter that matches no name is ignored. While the cursor is on a song cell or
+a phrase, the number keys type into the search; they never switch tabs on the
+Song tab.
+
+There is one clipboard for song cells and one for chain entries; `Ctrl+V`
+pastes the one for where the cursor is.
+
+A clone is named after the original: its first characters, `_` and the lowest
+free number, 8 characters in all, so `abcdefgh` clones to `abcde_01` (then
+`abcde_02`, ..., `abcd_100`, up to `a_999999`), `lead` to `lead_01`, and a
+clone of `abcde_01` is `abcde_02`. The clone replaces the original only in the
+song cells or chain entries cloned; elsewhere the original plays on. A deep
+clone copies each phrase once, so phrases the chains shared stay shared
+between the copies. A rename (`Ctrl+R`: 1 to 8 of `a-z`, `0-9` and `_`;
+`Enter` renames, `Esc` cancels) changes every song cell or chain entry that
+names the chain or phrase. Chains and phrases nothing names stay in the song
+file.
+
+The editor never leaves a song that `song.compile` refuses. An action it
+refuses changes nothing, shows nothing, and writes one line to the log: a
+clone or rename on an empty song cell, a clone on the phrase screen, removing
+or cutting a chain's last chain entry, a 17th chain entry, a clone with no
+free name left, a rename to a name in use or one outside the rules, and a move
+past either end. A paste cut short logs how many song cells or chain entries
+it dropped.
+
+`Space` plays the whole song, as `song.play` would, from the top, or with
+`Shift+Space` from the cursor's row: each track with a chain on that row starts
+there, and the others stay silent. Each track's row is lit as it plays, and
+the song grid's cursor follows its track's playhead. Opening a chain or a
+phrase doesn't place it in the song, and `Space` on the chain pane or the
+phrase screen plays just that chain or phrase, looping, so a song can be
+written from the bottom up.
+
+#### Phrase screen
 
 - **Header:** the song file, the phrase on screen, encoders for the phrase's
   steps per beat and length and the song's bpm (they work like the instrument
@@ -3814,11 +3896,14 @@ them as they are.
   instrument, right-click for the one before. `Ctrl+PageUp` / `Ctrl+PageDown`
   open the song file before or after, and `Ctrl+Shift+N` saves a new
   `song_<n>`.
-- **Phrase list** (left): the song's phrases. Click one, or press `PageUp` /
-  `PageDown`, to put it on screen; click `+ new` or press `Ctrl+N` for a new
-  phrase, named `01`, `02`, ... in turn, 16 rests long. `Ctrl+R` renames the
-  phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every chain entry
-  that plays it follows.
+- **Chain** (left): the chain the phrase was opened from, with its track and
+  row, and the chain entry on screen lit. Click a chain entry, or press
+  `PageUp` / `PageDown`, to put its phrase on screen. `F` turns **Follow** on
+  or off: with Follow on, while the song plays, the screen tracks the chain
+  and chain entry its track is playing. `Ctrl+N` makes a new phrase, named
+  `01`, `02`, ... in turn, 16 rests long, placed in no chain. `Ctrl+R`
+  renames the phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every
+  chain entry that plays it follows.
 - **Step list** (middle): one row per step, as a pattern track shows it (note,
   step volume, command column), then the instrument the step plays. An
   instrument the step names itself is bright; one it keeps from a step before,
@@ -3843,6 +3928,8 @@ Writing is always on; there is no edit mode. The keys are the pattern editor's:
 | `Ctrl+arrows`                 | transpose the note, move the volume, cycle the command type, move its value, or pick the step's instrument |
 | `Ctrl+Z` / `Ctrl+Shift+Z`     | undo / redo                                                       |
 | `Space`                       | play the phrase alone, and stop it                                |
+| `F`                           | Follow on / off                                                   |
+| `Esc`                         | back to the chain pane                                            |
 
 A step's instrument is picked from the instruments the song links, then the
 instrument files in `instruments/` it doesn't link yet; picking one of those
@@ -3855,13 +3942,16 @@ brings them back, and so does lengthening it again in the same drag).
 
 `Space` plays the phrase on its own, as `song.play` plays it inside a song: at
 the song's bpm, on its instruments, looping. Undo covers every edit, one
-history for the whole song file. `Ctrl+D` (clone) does nothing on this screen.
+history for the whole song file, both screens. `Ctrl+D` (clone) is refused on
+this screen.
 
 The tab saves the whole file on every change, as plain data with the
 header comment `-- Song file written by the nekomata song editor.`: phrases as
 token arrays, a step that names an instrument as
-`{ note = "C4", instrument = "lead" }`. A song file that isn't plain data opens
-read-only with the reason.
+`{ note = "C4", instrument = "lead" }`. A song file that isn't plain data, or
+that `song.compile` refuses (changed outside the tool), opens read-only: one red
+line, `read-only: <reason>`, with the song still drawn and every edit refused.
+It opens again for editing when the file changes on disk.
 
 ### Palette
 

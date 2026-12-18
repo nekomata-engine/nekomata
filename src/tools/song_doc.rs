@@ -4,6 +4,17 @@
 //! turns it back into file text, and [`Document`] edits it with one undo
 //! history for the whole file: its phrases, chains and rows alike.
 //!
+//! The editor never leaves a song `song.compile` refuses: [`load`] opens
+//! one that doesn't compile read-only with the compile error, and
+//! [`Document::apply`] refuses an edit that would make one
+//! ([`compile_problem`]).
+//!
+//! The arrangement screen edits the **song grid** (rows of **song cells**,
+//! each naming a chain or empty) and the **chain entries** of a chain:
+//! placing, clearing, pasting and moving song cells, adding, copying,
+//! removing, pasting and moving chain entries, and cloning and renaming
+//! chains and phrases ([`clone_name`]).
+//!
 //! The phrase screen edits one **phrase** at a time, by name. Its steps
 //! are the pattern editor's [`Step`]s, each with the instrument it may
 //! change to; the step volume and step command rules are the pattern
@@ -125,6 +136,46 @@ impl Song {
         self.phrases.iter_mut().find(|p| p.name == name)
     }
 
+    pub(crate) fn chain(&self, name: &str) -> Option<&Chain> {
+        self.chains.iter().find(|c| c.name == name)
+    }
+
+    fn chain_mut(&mut self, name: &str) -> Option<&mut Chain> {
+        self.chains.iter_mut().find(|c| c.name == name)
+    }
+
+    /// The chain song cell (`row`, `track`) names, if it names one.
+    pub(crate) fn cell(&self, row: usize, track: usize) -> Option<&str> {
+        self.rows.get(row)?.get(track)?.as_deref()
+    }
+
+    /// Writes song cell (`row`, `track`), adding the rows and song cells
+    /// it needs.
+    fn set_cell(&mut self, row: usize, track: usize, chain: Option<String>) {
+        if chain.is_none() && self.cell(row, track).is_none() {
+            return;
+        }
+        if self.rows.len() <= row {
+            self.rows.resize(row + 1, Vec::new());
+        }
+        let cells = &mut self.rows[row];
+        if cells.len() <= track {
+            cells.resize(track + 1, None);
+        }
+        cells[track] = chain;
+    }
+
+    /// Drops what an edit to the song grid left empty at the ends: each
+    /// row's trailing empty song cells, and the trailing empty rows.
+    fn tidy_rows(&mut self) {
+        for row in &mut self.rows {
+            while row.last().is_some_and(Option::is_none) {
+                row.pop();
+            }
+        }
+        trim_rows(self);
+    }
+
     /// The instrument file the song links under `name`.
     pub(crate) fn link(&self, name: &str) -> Option<&str> {
         self.instruments
@@ -164,6 +215,49 @@ pub(crate) fn next_phrase_name(song: &Song) -> String {
         .expect("some number is free")
 }
 
+/// The name a new chain gets: the lowest free `01`, `02`, ...
+pub(crate) fn next_chain_name(song: &Song) -> String {
+    (1..)
+        .map(|n| format!("{n:02}"))
+        .find(|name| song.chain(name).is_none())
+        .expect("some number is free")
+}
+
+/// A clone's name: `name`'s first characters, `_` and the lowest number
+/// `taken` doesn't refuse, eight characters at most (`abcdefgh` ->
+/// `abcde_01`, ..., `abcd_100`, ... `a_999999`). A clone of a clone
+/// counts on from its stem (`abcde_01` -> `abcde_02`). `None` when every
+/// number is taken.
+pub(crate) fn clone_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    let stem = match name.rsplit_once('_') {
+        Some((stem, number))
+            if !stem.is_empty()
+                && !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            stem
+        }
+        _ => name,
+    };
+    (1..1_000_000).find_map(|n| {
+        let number = format!("{n:02}");
+        let keep = MAX_NAME_LEN.checked_sub(number.len() + 1)?;
+        let clone = format!("{}_{number}", &stem[..stem.len().min(keep)]);
+        (keep > 0 && !taken(&clone)).then_some(clone)
+    })
+}
+
+/// Why `new` can't be chain `old`'s name, or `None` when it can.
+pub(crate) fn chain_name_problem(song: &Song, old: Option<&str>, new: &str) -> Option<String> {
+    if !is_valid_name(new) {
+        return Some(format!(
+            "\"{new}\" isn't a chain name: use 1 to {MAX_NAME_LEN} of a-z, 0-9 and _"
+        ));
+    }
+    (old != Some(new) && song.chain(new).is_some())
+        .then(|| format!("a chain named {new} already exists"))
+}
+
 /// Why `new` can't be phrase `old`'s name, or `None` when it can.
 pub(crate) fn phrase_name_problem(song: &Song, old: Option<&str>, new: &str) -> Option<String> {
     if !is_valid_name(new) {
@@ -178,8 +272,20 @@ pub(crate) fn phrase_name_problem(song: &Song, old: Option<&str>, new: &str) -> 
 // ---------------------------------------------------------------- loading
 
 /// Reads a song file's text into a song, or the reason it opens
-/// read-only.
+/// read-only: it isn't plain song data, or it doesn't compile
+/// ([`compile_problem`]).
 pub(crate) fn load(text: &str) -> Result<Song, String> {
+    let song = read(text)?;
+    match compile_problem(&song) {
+        Some(problem) => Err(problem),
+        None => Ok(song),
+    }
+}
+
+/// Reads a song file's text into a song without compiling it: what a
+/// read-only file still draws. The reason when it isn't plain song data.
+/// Trailing empty rows are dropped, as the editor doesn't write them.
+pub(crate) fn read(text: &str) -> Result<Song, String> {
     let Data::Table(entries) = restricted_loader::read(text)? else {
         return Err("it doesn't return a table".into());
     };
@@ -215,7 +321,100 @@ pub(crate) fn load(text: &str) -> Result<Song, String> {
             }
         }
     }
+    trim_rows(&mut song);
     Ok(song)
+}
+
+/// Drops the trailing empty rows: the grid scrolls past the last filled
+/// row, and nothing below it is written.
+fn trim_rows(song: &mut Song) {
+    while song
+        .rows
+        .last()
+        .is_some_and(|row| row.iter().all(Option::is_none))
+    {
+        song.rows.pop();
+    }
+}
+
+/// An instrument name no link can have (a file's name has no spaces): what
+/// [`compile_problem`] starts a phrase on that names none yet.
+const UNNAMED: &str = " ";
+
+/// Why `song.compile` would refuse `song`, or `None` when it compiles. The
+/// links stand for their instruments, so no instrument file is read. Two
+/// things the editor lets a song leave unfinished pass: a phrase that
+/// names no instrument yet, and a song with no rows (the editor writes
+/// one empty row).
+pub(crate) fn compile_problem(song: &Song) -> Option<String> {
+    use crate::song::{EntrySpec, SongSpec};
+    let mut instruments: std::collections::BTreeMap<_, _> = song
+        .instruments
+        .iter()
+        .map(|l| {
+            (
+                l.name.clone(),
+                crate::audio_engine::InstrumentOpts::default(),
+            )
+        })
+        .collect();
+    instruments.insert(UNNAMED.into(), Default::default());
+    let phrases = song
+        .phrases
+        .iter()
+        .map(|p| {
+            let mut spec = phrase_spec(p);
+            let first_names_one = p.steps.first().is_some_and(|s| s.instrument.is_some());
+            if spec.instrument.is_none() && !first_names_one {
+                spec.instrument = Some(UNNAMED.into());
+            }
+            (p.name.clone(), spec)
+        })
+        .collect();
+    let chains = song
+        .chains
+        .iter()
+        .map(|c| {
+            let entries = c
+                .entries
+                .iter()
+                .map(|e| EntrySpec {
+                    phrase: e.phrase.clone(),
+                    transpose: e.transpose as f32,
+                })
+                .collect();
+            (c.name.clone(), entries)
+        })
+        .collect();
+    let rows = if song.rows.is_empty() {
+        vec![Vec::new()]
+    } else {
+        song.rows.clone()
+    };
+    let spec = SongSpec {
+        bpm: song.bpm,
+        looping: song.looping,
+        instruments,
+        phrases,
+        chains,
+        rows,
+    };
+    crate::song::compile(spec).err().map(|e| e.message)
+}
+
+/// A phrase as `song.compile` reads it.
+fn phrase_spec(p: &Phrase) -> crate::song::PhraseSpec {
+    crate::song::PhraseSpec {
+        steps: p.steps.iter().map(|s| engine_step(s.step)).collect(),
+        steps_per_beat: p.steps_per_beat,
+        instrument: p.instrument.clone(),
+        step_instruments: p
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, s.instrument.clone()?)))
+            .collect(),
+    }
 }
 
 fn kind(data: &Data) -> &'static str {
@@ -507,6 +706,10 @@ pub(crate) fn save(song: &Song) -> String {
         ));
     }
     out.push_str("  },\n  rows = {\n");
+    if song.rows.is_empty() {
+        // `song.compile` wants a row.
+        out.push_str("    {},\n");
+    }
     for row in &song.rows {
         let cells: Vec<String> = row
             .iter()
@@ -608,6 +811,94 @@ pub(crate) enum Command {
     /// Links instrument file `file` under its own name, unless the song
     /// links it already. Refused when another file has that name.
     Link { file: String },
+    /// Sets the song's `loop`.
+    SetLoop(bool),
+    /// Puts a new chain (the next `01`, `02`, ...) in song cell (`row`,
+    /// `track`), with one chain entry playing a new phrase (the next free
+    /// name too) that starts on `instrument`: a name the song links, or an
+    /// instrument file, which is linked under its own name.
+    NewChainAt {
+        row: usize,
+        track: usize,
+        instrument: Option<String>,
+    },
+    /// Makes song cell (`row`, `track`) name `chain`, or empty. Refused
+    /// for a chain the song doesn't have.
+    SetCell {
+        row: usize,
+        track: usize,
+        chain: Option<String>,
+    },
+    /// Empties song cells in place; nothing shifts.
+    ClearCells(Cells),
+    /// Writes `cells` (rows of song cells) down and right from (`row`,
+    /// `track`), over what is there. What falls right of track 8 is
+    /// dropped.
+    PasteCells {
+        row: usize,
+        track: usize,
+        cells: Vec<Vec<Option<String>>>,
+    },
+    /// Moves song cells one row up or down, each track's song cell they
+    /// pass taking the place they leave. Refused past the first row.
+    MoveCells { cells: Cells, up: bool },
+    /// Renames chain `old` to `new`, and every song cell that names it.
+    /// Refused for a name [`chain_name_problem`] refuses.
+    RenameChain { old: String, new: String },
+    /// Copies each distinct chain the song cells name, once, under its
+    /// [clone name](clone_name), and puts the copy in those song cells
+    /// only. `deep` copies each distinct phrase of those chains once too,
+    /// the copies keeping the originals' sharing. Refused when the song
+    /// cells name no chain.
+    CloneCells { cells: Cells, deep: bool },
+    /// Writes chain entry `at` of `chain`; `at` one past the last adds it.
+    SetEntry {
+        chain: String,
+        at: usize,
+        entry: ChainEntry,
+    },
+    /// Adds a chain entry at the end of `chain`, playing a new phrase that
+    /// starts on `instrument`, as [`Command::NewChainAt`]'s.
+    NewEntry {
+        chain: String,
+        instrument: Option<String>,
+    },
+    /// Copies chain entry `at`, transpose included, pushing the rest down.
+    InsertEntry { chain: String, at: usize },
+    /// Removes chain entries, closing the gap; their phrases stay in the
+    /// song. Refused for every chain entry of the chain.
+    RemoveEntries {
+        chain: String,
+        entries: std::ops::Range<usize>,
+    },
+    /// Writes `entries` from chain entry `at` down, over what is there;
+    /// what falls past the 16th is dropped.
+    PasteEntries {
+        chain: String,
+        at: usize,
+        entries: Vec<ChainEntry>,
+    },
+    /// Moves chain entries one place up or down, the one they pass taking
+    /// the place they leave. Refused past either end.
+    MoveEntries {
+        chain: String,
+        entries: std::ops::Range<usize>,
+        up: bool,
+    },
+    /// Copies each distinct phrase of the chain entries once, under its
+    /// clone name, and makes those chain entries play the copy.
+    CloneEntries {
+        chain: String,
+        entries: std::ops::Range<usize>,
+    },
+}
+
+/// A rectangle of song cells: its rows and tracks (from 0, ends
+/// excluded).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cells {
+    pub rows: std::ops::Range<usize>,
+    pub tracks: std::ops::Range<usize>,
 }
 
 /// A song being edited, with its undo history. Editor state that isn't
@@ -676,6 +967,10 @@ impl Document {
             edit => {
                 let mut song = self.now.clone();
                 change(&mut song, self.gesture.as_ref(), edit)?;
+                // The editor never leaves a song `song.compile` refuses.
+                if let Some(problem) = compile_problem(&song) {
+                    return Err(problem);
+                }
                 let own_gesture = self.gesture.is_none();
                 if own_gesture {
                     self.gesture = Some(std::mem::replace(&mut self.now, song));
@@ -726,20 +1021,198 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 entry.phrase = new.clone();
             }
         }
-        Command::Link { file } => {
-            if song.linked_as(&file).is_some() {
+        Command::Link { file } => link(song, file)?,
+        Command::SetLoop(looping) => song.looping = looping,
+        Command::NewChainAt {
+            row,
+            track,
+            instrument,
+        } => {
+            if track >= MAX_TRACKS {
                 return Ok(());
             }
-            if !super::editor_file::is_file_name(&file) {
-                return Err(format!("\"{file}\" isn't an instrument file's name"));
-            }
-            if song.link(&file).is_some() {
-                return Err(format!("the song already names another instrument {file}"));
-            }
-            song.instruments.push(Link {
-                name: file.clone(),
-                file,
+            let phrase = new_phrase(song, instrument)?;
+            let name = next_chain_name(song);
+            song.chains.push(Chain {
+                name: name.clone(),
+                entries: vec![ChainEntry {
+                    phrase,
+                    transpose: 0,
+                }],
             });
+            song.set_cell(row, track, Some(name));
+            song.tidy_rows();
+        }
+        Command::SetCell { row, track, chain } => {
+            if let Some(name) = chain.as_deref()
+                && song.chain(name).is_none()
+            {
+                return Err(format!("the song has no chain {name}"));
+            }
+            if track < MAX_TRACKS {
+                song.set_cell(row, track, chain);
+                song.tidy_rows();
+            }
+        }
+        Command::ClearCells(Cells { rows, tracks }) => {
+            for row in rows {
+                for track in tracks.clone() {
+                    song.set_cell(row, track, None);
+                }
+            }
+            song.tidy_rows();
+        }
+        Command::PasteCells { row, track, cells } => {
+            for (r, line) in cells.into_iter().enumerate() {
+                for (t, chain) in line.into_iter().enumerate() {
+                    if track + t < MAX_TRACKS {
+                        song.set_cell(row + r, track + t, chain);
+                    }
+                }
+            }
+            song.tidy_rows();
+        }
+        Command::MoveCells { cells, up } => {
+            let Cells { rows, tracks } = cells;
+            if rows.is_empty() {
+                return Ok(());
+            }
+            if up && rows.start == 0 {
+                return Err("move: the song cells are on the first row".into());
+            }
+            for track in tracks.start..tracks.end.min(MAX_TRACKS) {
+                // The song cells the block passes, and the block's.
+                let (from, to) = if up {
+                    (rows.start - 1, rows.end)
+                } else {
+                    (rows.start, rows.end + 1)
+                };
+                let mut column: Vec<Option<String>> = (from..to)
+                    .map(|r| song.cell(r, track).map(str::to_string))
+                    .collect();
+                if up {
+                    column.rotate_left(1);
+                } else {
+                    column.rotate_right(1);
+                }
+                for (r, chain) in (from..to).zip(column) {
+                    song.set_cell(r, track, chain);
+                }
+            }
+            song.tidy_rows();
+        }
+        Command::RenameChain { old, new } => {
+            if old == new || song.chain(&old).is_none() {
+                return Ok(());
+            }
+            if let Some(problem) = chain_name_problem(song, Some(&old), &new) {
+                return Err(problem);
+            }
+            if let Some(chain) = song.chain_mut(&old) {
+                chain.name = new.clone();
+            }
+            for cell in song.rows.iter_mut().flatten() {
+                if cell.as_deref() == Some(old.as_str()) {
+                    *cell = Some(new.clone());
+                }
+            }
+        }
+        Command::CloneCells { cells, deep } => {
+            let Cells { rows, tracks } = cells;
+            let tracks = tracks.start..tracks.end.min(MAX_TRACKS);
+            // Each original's copy, by name.
+            let mut chains: Vec<(String, String)> = Vec::new();
+            let mut phrases: Vec<(String, String)> = Vec::new();
+            for row in rows {
+                for track in tracks.clone() {
+                    let Some(name) = song.cell(row, track).map(str::to_string) else {
+                        continue;
+                    };
+                    let copy = match chains.iter().find(|(from, _)| *from == name) {
+                        Some((_, copy)) => copy.clone(),
+                        None => {
+                            let copy = clone_chain(song, &name, deep, &mut phrases)?;
+                            chains.push((name, copy.clone()));
+                            copy
+                        }
+                    };
+                    song.set_cell(row, track, Some(copy));
+                }
+            }
+            if chains.is_empty() {
+                return Err("clone: no chain in the song cells".into());
+            }
+        }
+        Command::SetEntry { chain, at, entry } => {
+            let entries = &mut chain_of(song, &chain)?.entries;
+            if at < entries.len() {
+                entries[at] = entry;
+            } else if at == entries.len() {
+                room_for_one(&chain, entries)?;
+                entries.push(entry);
+            }
+        }
+        Command::NewEntry { chain, instrument } => {
+            room_for_one(&chain, &chain_of(song, &chain)?.entries)?;
+            let phrase = new_phrase(song, instrument)?;
+            chain_of(song, &chain)?.entries.push(ChainEntry {
+                phrase,
+                transpose: 0,
+            });
+        }
+        Command::InsertEntry { chain, at } => {
+            let entries = &mut chain_of(song, &chain)?.entries;
+            if let Some(entry) = entries.get(at).cloned() {
+                room_for_one(&chain, entries)?;
+                entries.insert(at, entry);
+            }
+        }
+        Command::RemoveEntries { chain, entries } => {
+            let list = &mut chain_of(song, &chain)?.entries;
+            let range = entries.start.min(list.len())..entries.end.min(list.len());
+            if range.len() == list.len() {
+                return Err(format!("chain {chain} keeps at least one chain entry"));
+            }
+            list.drain(range);
+        }
+        Command::PasteEntries { chain, at, entries } => {
+            let list = &mut chain_of(song, &chain)?.entries;
+            if at > list.len() {
+                return Ok(());
+            }
+            for (i, entry) in entries.into_iter().enumerate() {
+                match at + i {
+                    n if n >= MAX_CHAIN_ENTRIES => break,
+                    n if n < list.len() => list[n] = entry,
+                    _ => list.push(entry),
+                }
+            }
+        }
+        Command::MoveEntries { chain, entries, up } => {
+            let list = &mut chain_of(song, &chain)?.entries;
+            if entries.is_empty() || entries.end > list.len() {
+                return Ok(());
+            }
+            if up && entries.start == 0 {
+                return Err("move: the chain entries are first in the chain".into());
+            }
+            if !up && entries.end == list.len() {
+                return Err("move: the chain entries are last in the chain".into());
+            }
+            if up {
+                list[entries.start - 1..entries.end].rotate_left(1);
+            } else {
+                list[entries.start..entries.end + 1].rotate_right(1);
+            }
+        }
+        Command::CloneEntries { chain, entries } => {
+            let len = chain_of(song, &chain)?.entries.len();
+            let mut phrases: Vec<(String, String)> = Vec::new();
+            for at in entries.start..entries.end.min(len) {
+                let original = chain_of(song, &chain)?.entries[at].phrase.clone();
+                let copy = clone_phrase(song, &original, &mut phrases)?;
+                chain_of(song, &chain)?.entries[at].phrase = copy;
+            }
         }
         Command::SetBpm(bpm) => {
             if bpm.is_finite() && bpm > 0.0 {
@@ -842,6 +1315,109 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
     Ok(())
 }
 
+/// Links instrument file `file` under its own name, unless the song links
+/// it already.
+fn link(song: &mut Song, file: String) -> Result<(), String> {
+    if song.linked_as(&file).is_some() {
+        return Ok(());
+    }
+    if !super::editor_file::is_file_name(&file) {
+        return Err(format!("\"{file}\" isn't an instrument file's name"));
+    }
+    if song.link(&file).is_some() {
+        return Err(format!("the song already names another instrument {file}"));
+    }
+    song.instruments.push(Link {
+        name: file.clone(),
+        file,
+    });
+    Ok(())
+}
+
+/// Adds a new phrase under the next free name, starting on `instrument`
+/// (a name the song links, else an instrument file it links now), and
+/// returns its name.
+fn new_phrase(song: &mut Song, instrument: Option<String>) -> Result<String, String> {
+    let instrument = match instrument {
+        Some(name) if song.link(&name).is_some() => Some(name),
+        Some(file) => {
+            link(song, file.clone())?;
+            song.linked_as(&file).map(str::to_string)
+        }
+        None => None,
+    };
+    let name = next_phrase_name(song);
+    song.phrases.push(Phrase {
+        name: name.clone(),
+        steps_per_beat: DEFAULT_STEPS_PER_BEAT,
+        instrument,
+        steps: vec![PhraseStep::REST; NEW_PHRASE_STEPS],
+    });
+    Ok(name)
+}
+
+/// Chain `name`, or the refusal for one the song doesn't have.
+fn chain_of<'a>(song: &'a mut Song, name: &str) -> Result<&'a mut Chain, String> {
+    song.chain_mut(name)
+        .ok_or_else(|| format!("the song has no chain {name}"))
+}
+
+/// Refuses a 17th chain entry.
+fn room_for_one(chain: &str, entries: &[ChainEntry]) -> Result<(), String> {
+    if entries.len() >= MAX_CHAIN_ENTRIES {
+        return Err(format!(
+            "chain {chain} already has {MAX_CHAIN_ENTRIES} chain entries"
+        ));
+    }
+    Ok(())
+}
+
+/// Copies chain `name` under its clone name and returns it; `deep` copies
+/// its phrases too, once each: `phrases` pairs each original copied so
+/// far with its copy.
+fn clone_chain(
+    song: &mut Song,
+    name: &str,
+    deep: bool,
+    phrases: &mut Vec<(String, String)>,
+) -> Result<String, String> {
+    let Some(mut chain) = song.chain(name).cloned() else {
+        return Err(format!("the song has no chain {name}"));
+    };
+    let copy = clone_name(name, |n| song.chain(n).is_some())
+        .ok_or_else(|| format!("clone: no free name left for a clone of chain {name}"))?;
+    if deep {
+        for entry in &mut chain.entries {
+            entry.phrase = clone_phrase(song, &entry.phrase, phrases)?;
+        }
+    }
+    chain.name = copy.clone();
+    song.chains.push(chain);
+    Ok(copy)
+}
+
+/// Phrase `name`'s copy: the one made already (`phrases` pairs each
+/// original copied so far with its copy), else a new one under its clone
+/// name.
+fn clone_phrase(
+    song: &mut Song,
+    name: &str,
+    phrases: &mut Vec<(String, String)>,
+) -> Result<String, String> {
+    if let Some((_, copy)) = phrases.iter().find(|(from, _)| from == name) {
+        return Ok(copy.clone());
+    }
+    let Some(mut phrase) = song.phrase(name).cloned() else {
+        return Err(format!("the song has no phrase {name}"));
+    };
+    let copy = clone_name(name, |n| song.phrase(n).is_some())
+        .ok_or_else(|| format!("clone: no free name left for a clone of phrase {name}"))?;
+    phrase.name = copy.clone();
+    song.phrases.push(phrase);
+    phrases.push((name.to_string(), copy.clone()));
+    Ok(copy)
+}
+
 /// The refusal for an instrument name the song doesn't link.
 fn unlinked(name: &str) -> String {
     format!("the song links no instrument named {name}")
@@ -909,7 +1485,7 @@ pub(crate) fn audition_spec(
     phrase: &str,
     load: impl Fn(&str) -> Result<crate::audio_engine::InstrumentOpts, String>,
 ) -> Result<crate::song::SongSpec, String> {
-    use crate::song::{EntrySpec, PhraseSpec, SongSpec};
+    use crate::song::{EntrySpec, SongSpec};
     use std::collections::BTreeMap;
     let p = song
         .phrase(phrase)
@@ -928,17 +1504,7 @@ pub(crate) fn audition_spec(
         let file = song.link(name).ok_or_else(|| unlinked(name))?;
         instruments.insert(name.clone(), load(file)?);
     }
-    let spec = PhraseSpec {
-        steps: p.steps.iter().map(|s| engine_step(s.step)).collect(),
-        steps_per_beat: p.steps_per_beat,
-        instrument: p.instrument.clone(),
-        step_instruments: p
-            .steps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| Some((i, s.instrument.clone()?)))
-            .collect(),
-    };
+    let spec = phrase_spec(p);
     Ok(SongSpec {
         bpm: song.bpm,
         looping: true,
@@ -946,6 +1512,73 @@ pub(crate) fn audition_spec(
         phrases: BTreeMap::from([(phrase.to_string(), spec)]),
         chains: BTreeMap::from([(phrase.to_string(), vec![EntrySpec::from(phrase)])]),
         rows: vec![vec![Some(phrase.to_string())]],
+    })
+}
+
+/// The song `song.play` would play for `rows` of the song's song cells:
+/// the whole song (its own rows and `loop`), or a chain alone (one row of
+/// it, looping). Only the chains the rows name go in, with their phrases
+/// and the instruments those name, so a part the rows don't reach never
+/// stops them playing. `load` reads an instrument file by name, or says
+/// why it can't.
+pub(crate) fn arrangement_spec(
+    song: &Song,
+    rows: Vec<Vec<Option<String>>>,
+    looping: bool,
+    load: impl Fn(&str) -> Result<crate::audio_engine::InstrumentOpts, String>,
+) -> Result<crate::song::SongSpec, String> {
+    use crate::song::{EntrySpec, SongSpec};
+    use std::collections::BTreeMap;
+    let mut chains = BTreeMap::new();
+    let mut phrases = BTreeMap::new();
+    let mut instruments = BTreeMap::new();
+    for name in rows.iter().flatten().flatten() {
+        if chains.contains_key(name) {
+            continue;
+        }
+        let chain = song
+            .chain(name)
+            .ok_or_else(|| format!("the song has no chain {name}"))?;
+        for entry in &chain.entries {
+            if phrases.contains_key(&entry.phrase) {
+                continue;
+            }
+            let p = song
+                .phrase(&entry.phrase)
+                .ok_or_else(|| format!("the song has no phrase {}", entry.phrase))?;
+            let names = p
+                .instrument
+                .iter()
+                .chain(p.steps.iter().filter_map(|s| s.instrument.as_ref()));
+            for name in names {
+                if !instruments.contains_key(name) {
+                    let file = song.link(name).ok_or_else(|| unlinked(name))?;
+                    instruments.insert(name.clone(), load(file)?);
+                }
+            }
+            phrases.insert(entry.phrase.clone(), phrase_spec(p));
+        }
+        let entries = chain
+            .entries
+            .iter()
+            .map(|e| EntrySpec {
+                phrase: e.phrase.clone(),
+                transpose: e.transpose as f32,
+            })
+            .collect();
+        chains.insert(name.clone(), entries);
+    }
+    Ok(SongSpec {
+        bpm: song.bpm,
+        looping,
+        instruments,
+        phrases,
+        chains,
+        rows: if rows.is_empty() {
+            vec![Vec::new()]
+        } else {
+            rows
+        },
     })
 }
 
@@ -1075,6 +1708,42 @@ return {
             .starts_with("phrase `a`: step 1:"),
             "a command its step refuses names the step"
         );
+    }
+
+    #[test]
+    fn a_song_that_doesnt_compile_opens_read_only_with_the_compile_error() {
+        let text = SONG.replace("tail = { \"hook\" }", "tail = { \"gone\" }");
+        assert_eq!(
+            load(&text).unwrap_err(),
+            "chain 'tail': entry 1: unknown phrase 'gone'"
+        );
+        let drawn = read(&text).expect("still reads, to be drawn");
+        assert_eq!(drawn.chains[1].entries[0].phrase, "gone");
+        let text = SONG.replace("{ false, \"tail\" }", "{ false, \"tale\" }");
+        assert_eq!(
+            load(&text).unwrap_err(),
+            "row 2, track 2: unknown chain 'tale'"
+        );
+    }
+
+    #[test]
+    fn what_the_phrase_screen_leaves_unfinished_still_opens() {
+        // A phrase naming no instrument yet, and no rows.
+        let text = "return { phrases = { a = { steps = { \"C4\" } } } }";
+        assert!(load(text).is_ok());
+        // The editor writes one empty row, so the file compiles in game.
+        let saved = save(&load(text).unwrap());
+        assert!(saved.contains("  rows = {\n    {},\n  },\n"), "{saved}");
+        assert_eq!(load(&saved).unwrap(), load(text).unwrap());
+    }
+
+    #[test]
+    fn trailing_empty_rows_arent_written() {
+        let text = SONG.replace(
+            "{ false, \"tail\" },",
+            "{ false, \"tail\" },\n    {}, { false },",
+        );
+        assert_eq!(save(&load(&text).unwrap()), SONG);
     }
 
     #[test]
@@ -1419,5 +2088,583 @@ return {
         let song = load(SONG).unwrap();
         let err = audition_spec(&song, "hook", |file| Err(format!("{file} is missing")));
         assert_eq!(err.unwrap_err(), "lead is missing");
+    }
+
+    // ------------------------------------------------------ arrangement
+
+    /// Each row's song cells, `""` for an empty one.
+    fn grid(doc: &Document) -> Vec<Vec<&str>> {
+        doc.song()
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|c| c.as_deref().unwrap_or("")).collect())
+            .collect()
+    }
+
+    fn cells(rows: std::ops::Range<usize>, tracks: std::ops::Range<usize>) -> Cells {
+        Cells { rows, tracks }
+    }
+
+    #[test]
+    fn a_clone_takes_the_first_characters_an_underscore_and_the_lowest_free_number() {
+        let none = |_: &str| false;
+        assert_eq!(clone_name("abcdefgh", none).unwrap(), "abcde_01");
+        assert_eq!(clone_name("lead", none).unwrap(), "lead_01");
+        let taken = |n: &str| n == "abcde_01";
+        assert_eq!(clone_name("abcde_01", taken).unwrap(), "abcde_02");
+        assert_eq!(clone_name("01", none).unwrap(), "01_01");
+        // Past 99 the number takes a character more of the eight.
+        let below_100 = |n: &str| n.starts_with("abcde_");
+        assert_eq!(clone_name("abcdefgh", below_100).unwrap(), "abcd_100");
+        let below_100000 = |n: &str| n.len() == 8 && !n.starts_with("a_");
+        assert_eq!(clone_name("abcdefgh", below_100000).unwrap(), "a_100000");
+        assert_eq!(clone_name("abcdefgh", |_| true), None, "no free name left");
+    }
+
+    #[test]
+    fn a_new_chain_on_an_empty_song_cell_plays_a_new_phrase() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::NewChainAt {
+                row: 3,
+                track: 2,
+                instrument: Some("bass".into()),
+            },
+        );
+        assert_eq!(
+            grid(&doc),
+            [
+                vec!["verse", "", "tail"],
+                vec!["", "tail"],
+                vec![],
+                vec!["", "", "01"]
+            ]
+        );
+        let chain = doc.song().chain("01").unwrap();
+        assert_eq!(
+            chain.entries,
+            [ChainEntry {
+                phrase: "02".into(),
+                transpose: 0
+            }]
+        );
+        let p = phrase(&doc, "02");
+        assert_eq!(p.instrument.as_deref(), Some("bass"));
+        assert_eq!(p.steps.len(), NEW_PHRASE_STEPS);
+        assert_eq!(load(&save(doc.song())).unwrap(), *doc.song(), "saves");
+    }
+
+    #[test]
+    fn a_new_phrase_links_an_instrument_file_the_song_doesnt_link_yet() {
+        let mut doc = doc(&save(&new_song()));
+        edit(
+            &mut doc,
+            Command::NewChainAt {
+                row: 0,
+                track: 0,
+                instrument: Some("pad".into()),
+            },
+        );
+        assert_eq!(doc.song().link("pad"), Some("pad"));
+        assert_eq!(phrase(&doc, "01").instrument.as_deref(), Some("pad"));
+    }
+
+    #[test]
+    fn song_cells_take_a_chain_and_clear_in_place() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::SetCell {
+                row: 1,
+                track: 0,
+                chain: Some("verse".into()),
+            },
+        );
+        assert_eq!(grid(&doc)[1], ["verse", "tail"]);
+        assert_eq!(
+            doc.apply(Command::SetCell {
+                row: 0,
+                track: 1,
+                chain: Some("chorus".into()),
+            }),
+            Err("the song has no chain chorus".into())
+        );
+        edit(&mut doc, Command::ClearCells(cells(0..2, 0..2)));
+        assert_eq!(grid(&doc), [vec!["", "", "tail"]], "nothing shifts");
+        edit(&mut doc, Command::ClearCells(cells(0..1, 2..3)));
+        assert_eq!(grid(&doc), Vec::<Vec<&str>>::new(), "no rows left");
+        assert!(compile_problem(doc.song()).is_none());
+    }
+
+    #[test]
+    fn a_paste_overwrites_down_and_right_and_stops_at_track_8() {
+        let mut doc = doc(SONG);
+        let clip = vec![
+            vec![Some("tail".to_string()), None, Some("verse".to_string())],
+            vec![Some("verse".to_string()), Some("tail".to_string()), None],
+        ];
+        edit(
+            &mut doc,
+            Command::PasteCells {
+                row: 1,
+                track: 6,
+                cells: clip,
+            },
+        );
+        assert_eq!(
+            grid(&doc),
+            [
+                vec!["verse", "", "tail"],
+                vec!["", "tail", "", "", "", "", "tail"],
+                vec!["", "", "", "", "", "", "verse", "tail"],
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_song_cells_swaps_them_with_the_row_they_pass() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::MoveCells {
+                cells: cells(0..1, 0..2),
+                up: false,
+            },
+        );
+        assert_eq!(grid(&doc), [vec!["", "tail", "tail"], vec!["verse"]]);
+        edit(
+            &mut doc,
+            Command::MoveCells {
+                cells: cells(1..2, 0..1),
+                up: true,
+            },
+        );
+        assert_eq!(grid(&doc), [vec!["verse", "tail", "tail"]]);
+        let before = doc.song().clone();
+        assert_eq!(
+            doc.apply(Command::MoveCells {
+                cells: cells(0..1, 0..1),
+                up: true,
+            }),
+            Err("move: the song cells are on the first row".into())
+        );
+        assert_eq!(doc.song(), &before);
+    }
+
+    /// Chain `name`'s chain entries as `phrase` or `phrase+transpose`.
+    fn entries(doc: &Document, name: &str) -> Vec<String> {
+        doc.song()
+            .chain(name)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|e| match e.transpose {
+                0 => e.phrase.clone(),
+                t => format!("{}{t:+}", e.phrase),
+            })
+            .collect()
+    }
+
+    fn entry(phrase: &str, transpose: i32) -> ChainEntry {
+        ChainEntry {
+            phrase: phrase.into(),
+            transpose,
+        }
+    }
+
+    #[test]
+    fn a_chain_entry_is_set_added_copied_and_removed() {
+        let mut doc = doc(SONG);
+        let chain = || "verse".to_string();
+        edit(
+            &mut doc,
+            Command::SetEntry {
+                chain: chain(),
+                at: 0,
+                entry: entry("hook", 12),
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["hook+12", "hook-5"]);
+        edit(
+            &mut doc,
+            Command::SetEntry {
+                chain: chain(),
+                at: 2,
+                entry: entry("01", 0),
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["hook+12", "hook-5", "01"]);
+        edit(
+            &mut doc,
+            Command::InsertEntry {
+                chain: chain(),
+                at: 0,
+            },
+        );
+        assert_eq!(
+            entries(&doc, "verse"),
+            ["hook+12", "hook+12", "hook-5", "01"]
+        );
+        edit(
+            &mut doc,
+            Command::RemoveEntries {
+                chain: chain(),
+                entries: 1..3,
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["hook+12", "01"]);
+        assert!(doc.song().phrase("hook").is_some(), "its phrase stays");
+        edit(
+            &mut doc,
+            Command::NewEntry {
+                chain: chain(),
+                instrument: Some("lead".into()),
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["hook+12", "01", "02"]);
+        assert_eq!(phrase(&doc, "02").instrument.as_deref(), Some("lead"));
+    }
+
+    #[test]
+    fn a_chain_keeps_one_to_sixteen_chain_entries() {
+        let mut doc = doc(SONG);
+        let before = doc.song().clone();
+        assert_eq!(
+            doc.apply(Command::RemoveEntries {
+                chain: "verse".into(),
+                entries: 0..2,
+            }),
+            Err("chain verse keeps at least one chain entry".into())
+        );
+        let full = vec![entry("01", 0); MAX_CHAIN_ENTRIES - 1];
+        edit(
+            &mut doc,
+            Command::PasteEntries {
+                chain: "tail".into(),
+                at: 1,
+                entries: full,
+            },
+        );
+        let full = doc.song().clone();
+        let refused = [
+            Command::InsertEntry {
+                chain: "tail".into(),
+                at: 0,
+            },
+            Command::SetEntry {
+                chain: "tail".into(),
+                at: 16,
+                entry: entry("01", 0),
+            },
+            Command::NewEntry {
+                chain: "tail".into(),
+                instrument: None,
+            },
+        ];
+        for command in refused {
+            assert_eq!(
+                doc.apply(command),
+                Err("chain tail already has 16 chain entries".into())
+            );
+            assert_eq!(doc.song(), &full);
+        }
+        edit(&mut doc, Command::Undo);
+        assert_eq!(doc.song(), &before);
+    }
+
+    #[test]
+    fn a_paste_of_chain_entries_overwrites_and_stops_at_line_16() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::PasteEntries {
+                chain: "verse".into(),
+                at: 1,
+                entries: vec![entry("hook", 3), entry("01", 0)],
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["01", "hook+3", "01"]);
+        edit(
+            &mut doc,
+            Command::PasteEntries {
+                chain: "verse".into(),
+                at: 3,
+                entries: vec![entry("hook", 0); 15],
+            },
+        );
+        assert_eq!(entries(&doc, "verse").len(), 16, "cut short at line 16");
+    }
+
+    #[test]
+    fn moving_chain_entries_swaps_them_with_the_one_they_pass() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::PasteEntries {
+                chain: "verse".into(),
+                at: 2,
+                entries: vec![entry("hook", 0)],
+            },
+        );
+        edit(
+            &mut doc,
+            Command::MoveEntries {
+                chain: "verse".into(),
+                entries: 1..3,
+                up: true,
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["hook-5", "hook", "01"]);
+        for (entries, up) in [(0..1, true), (2..3, false)] {
+            assert!(
+                doc.apply(Command::MoveEntries {
+                    chain: "verse".into(),
+                    entries,
+                    up,
+                })
+                .unwrap_err()
+                .starts_with("move: ")
+            );
+        }
+    }
+
+    #[test]
+    fn renaming_a_chain_renames_every_song_cell_that_names_it() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::RenameChain {
+                old: "tail".into(),
+                new: "outro".into(),
+            },
+        );
+        assert_eq!(grid(&doc), [vec!["verse", "", "outro"], vec!["", "outro"]]);
+        assert!(doc.song().chain("tail").is_none());
+        let before = doc.song().clone();
+        for new in ["verse", "Outro", "much_too_long"] {
+            assert!(
+                doc.apply(Command::RenameChain {
+                    old: "outro".into(),
+                    new: new.into(),
+                })
+                .is_err()
+            );
+        }
+        assert_eq!(doc.song(), &before);
+    }
+
+    #[test]
+    fn a_clone_of_song_cells_copies_each_distinct_chain_once() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::SetCell {
+                row: 1,
+                track: 0,
+                chain: Some("verse".into()),
+            },
+        );
+        // Rows 0 and 1, tracks 0 and 1: verse twice and tail once.
+        edit(
+            &mut doc,
+            Command::CloneCells {
+                cells: cells(0..2, 0..2),
+                deep: false,
+            },
+        );
+        assert_eq!(
+            grid(&doc),
+            [vec!["verse_01", "", "tail"], vec!["verse_01", "tail_01"]],
+            "only the cloned range takes the copy"
+        );
+        assert_eq!(entries(&doc, "verse_01"), entries(&doc, "verse"));
+        assert_eq!(
+            entries(&doc, "verse_01"),
+            ["01", "hook-5"],
+            "phrases shared"
+        );
+        assert_eq!(doc.song().phrases.len(), 2);
+    }
+
+    #[test]
+    fn a_deep_clone_also_copies_each_distinct_phrase_once() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::CloneCells {
+                cells: cells(0..1, 0..3),
+                deep: true,
+            },
+        );
+        assert_eq!(
+            grid(&doc),
+            [vec!["verse_01", "", "tail_01"], vec!["", "tail"]]
+        );
+        // `hook` is in both chains: one copy, shared by both clones.
+        assert_eq!(entries(&doc, "verse_01"), ["01_01", "hook_01-5"]);
+        assert_eq!(entries(&doc, "tail_01"), ["hook_01"]);
+        assert_eq!(phrase(&doc, "hook_01").steps, phrase(&doc, "hook").steps);
+        assert_eq!(entries(&doc, "tail"), ["hook"], "the original is untouched");
+    }
+
+    #[test]
+    fn a_clone_of_chain_entries_copies_their_phrases() {
+        let mut doc = doc(SONG);
+        edit(
+            &mut doc,
+            Command::PasteEntries {
+                chain: "verse".into(),
+                at: 2,
+                entries: vec![entry("hook", 0)],
+            },
+        );
+        edit(
+            &mut doc,
+            Command::CloneEntries {
+                chain: "verse".into(),
+                entries: 1..3,
+            },
+        );
+        assert_eq!(entries(&doc, "verse"), ["01", "hook_01-5", "hook_01"]);
+        assert_eq!(entries(&doc, "tail"), ["hook"]);
+    }
+
+    #[test]
+    fn a_clone_of_empty_song_cells_or_with_no_free_name_is_refused() {
+        let mut doc = doc(SONG);
+        let before = doc.song().clone();
+        assert_eq!(
+            doc.apply(Command::CloneCells {
+                cells: cells(1..2, 0..1),
+                deep: false,
+            }),
+            Err("clone: no chain in the song cells".into())
+        );
+        assert_eq!(doc.song(), &before);
+    }
+
+    #[test]
+    fn the_songs_loop_is_saved() {
+        let mut doc = doc(SONG);
+        edit(&mut doc, Command::SetLoop(true));
+        assert!(save(doc.song()).contains("  loop = true,\n"));
+    }
+
+    #[test]
+    fn the_song_plays_with_just_the_chains_phrases_and_instruments_its_rows_name() {
+        let mut doc = doc(SONG);
+        // A phrase and chain no row names, on an instrument that's missing.
+        edit(&mut doc, Command::Link { file: "pad".into() });
+        edit(
+            &mut doc,
+            Command::NewChainAt {
+                row: 0,
+                track: 7,
+                instrument: Some("pad".into()),
+            },
+        );
+        edit(&mut doc, Command::ClearCells(cells(0..1, 7..8)));
+        let loads = |file: &str| match file {
+            "pad" => Err("pad is missing".to_string()),
+            _ => Ok(crate::audio_engine::InstrumentOpts::default()),
+        };
+        let spec = arrangement_spec(doc.song(), doc.song().rows.clone(), false, loads).unwrap();
+        assert_eq!(spec.rows, doc.song().rows);
+        assert_eq!(spec.chains.keys().collect::<Vec<_>>(), ["tail", "verse"]);
+        assert_eq!(spec.phrases.keys().collect::<Vec<_>>(), ["01", "hook"]);
+        assert_eq!(
+            spec.instruments.keys().collect::<Vec<_>>(),
+            ["bass", "lead"]
+        );
+        assert!(!spec.looping, "the song's own loop");
+        assert!(crate::song::compile(spec).is_ok());
+        // A chain alone: one row, on the first track, looping.
+        let spec =
+            arrangement_spec(doc.song(), vec![vec![Some("tail".into())]], true, loads).unwrap();
+        assert_eq!(spec.chains.keys().collect::<Vec<_>>(), ["tail"]);
+        assert_eq!(spec.phrases.keys().collect::<Vec<_>>(), ["hook"]);
+        let spec = arrangement_spec(doc.song(), vec![vec![Some("01".into())]], true, loads);
+        assert_eq!(spec.unwrap_err(), "pad is missing");
+    }
+
+    #[test]
+    fn every_arrangement_edit_is_one_undo_and_leaves_a_song_that_compiles() {
+        let original = load(SONG).unwrap();
+        let mut doc = Document::new(original.clone());
+        let edits = [
+            Command::SetLoop(true),
+            Command::NewChainAt {
+                row: 2,
+                track: 0,
+                instrument: Some("lead".into()),
+            },
+            Command::SetCell {
+                row: 0,
+                track: 1,
+                chain: Some("01".into()),
+            },
+            Command::PasteCells {
+                row: 1,
+                track: 0,
+                cells: vec![vec![Some("tail".into())]],
+            },
+            Command::MoveCells {
+                cells: cells(1..2, 0..2),
+                up: false,
+            },
+            Command::ClearCells(cells(2..3, 1..2)),
+            Command::RenameChain {
+                old: "verse".into(),
+                new: "intro".into(),
+            },
+            Command::CloneCells {
+                cells: cells(0..1, 0..3),
+                deep: true,
+            },
+            Command::SetEntry {
+                chain: "tail".into(),
+                at: 0,
+                entry: entry("hook", 7),
+            },
+            Command::NewEntry {
+                chain: "tail".into(),
+                instrument: None,
+            },
+            Command::InsertEntry {
+                chain: "tail".into(),
+                at: 0,
+            },
+            Command::MoveEntries {
+                chain: "tail".into(),
+                entries: 1..2,
+                up: false,
+            },
+            Command::PasteEntries {
+                chain: "tail".into(),
+                at: 3,
+                entries: vec![entry("01", 0)],
+            },
+            Command::CloneEntries {
+                chain: "tail".into(),
+                entries: 0..2,
+            },
+            Command::RemoveEntries {
+                chain: "tail".into(),
+                entries: 1..3,
+            },
+        ];
+        let mut seen = vec![original];
+        for command in edits {
+            edit(&mut doc, command.clone());
+            assert_ne!(doc.song(), seen.last().unwrap(), "{command:?} changed it");
+            assert_eq!(compile_problem(doc.song()), None, "after {command:?}");
+            assert_eq!(load(&save(doc.song())).unwrap(), *doc.song());
+            seen.push(doc.song().clone());
+        }
+        for before in seen.iter().rev().skip(1) {
+            edit(&mut doc, Command::Undo);
+            assert_eq!(doc.song(), before);
+        }
     }
 }

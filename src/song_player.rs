@@ -53,6 +53,7 @@ pub struct SongPlayer {
 impl SongPlayer {
     /// A player for `song`, about to start every track's first step.
     /// Allocates: build it on the main thread.
+    #[cfg(test)]
     pub fn new(id: u64, song: &Song) -> Self {
         Self::starting_at(id, song, 0)
     }

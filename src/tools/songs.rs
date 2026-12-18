@@ -1,7 +1,48 @@
-//! Songs tab: the song editor's phrase screen (ADR 0028, layout C of
-//! #318). Lists the project's song files (`songs/*.lua`), opens the
-//! picked one as a [`Document`] and edits one **phrase** of it at full
-//! width.
+//! Songs tab: the song editor (ADR 0028). Lists the project's song files
+//! (`songs/*.lua`), opens the picked one as a [`Document`] and edits it on
+//! two screens: the arrangement screen ([`arrangement`], layout A of
+//! #318), and the phrase screen (layout C), which edits one **phrase** at
+//! full width. `Enter` goes one level down, song cell -> chain pane ->
+//! phrase screen, and `Esc` one level up; `Esc` on the song grid is the
+//! tools window's.
+//!
+//! # Arrangement screen
+//!
+//! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
+//!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
+//!   it), and what plays.
+//! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
+//!   name or empty, and each track's playing row. It scrolls past the last
+//!   filled row. `Enter` on a song cell opens its chain in the chain pane;
+//!   on an empty one it makes a new chain (`01`, `02`, ...) holding a new
+//!   phrase. `Delete` clears song cells in place, `Shift+arrows` select a
+//!   rectangle, `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut (clearing) and
+//!   paste (overwriting down and right, cut short at track 8), and
+//!   `Alt+Up` / `Alt+Down` move the song cells a row, swapping with what
+//!   they pass.
+//! - **Chain pane** (right): the chain under the cursor, one line per
+//!   **chain entry** (phrase and transpose) and an empty line for a new
+//!   one; `Left` / `Right` pick the column. `Enter` opens the chain
+//!   entry's phrase on the phrase screen; on the empty line it adds a
+//!   chain entry with a new phrase. `Insert` copies the chain entry,
+//!   `Delete` removes it (its phrase stays), `Shift+Up/Down` select, and
+//!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` and `Alt+Up/Down` work as on the grid
+//!   (pasting cut short at line 16).
+//!
+//! On a song cell and a chain entry's phrase, `Ctrl+Left/Right` step
+//! through the names by 1 and `Ctrl+Up/Down` by 5, and typing (letters,
+//! digits, `_`) searches by prefix: `Up` / `Down` choose among several
+//! matches, `Enter` picks, `Backspace` takes a letter back, `Esc` cancels.
+//! On the transpose, `Ctrl+Left/Right` change it by 1 semitone and
+//! `Ctrl+Up/Down` by 12. `Ctrl+D` clones (on song cells each distinct
+//! chain, on chain entries their phrases), `Ctrl+Shift+D` deep-clones
+//! (song cells' phrases too), and `Ctrl+R` renames the chain or phrase
+//! everywhere it's named. `Space` plays the song from the top on the grid
+//! (`Shift+Space` from the cursor's row) and the chain alone on the chain
+//! pane; while the song plays the grid's cursor follows the playhead. A
+//! refused action changes nothing and logs one line.
+//!
+//! # Phrase screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown` pick
 //!   another, `Ctrl+Shift+N` saves a new `song_<n>`), the phrase on
@@ -9,10 +50,13 @@
 //!   encoders, the phrase's starting instrument (a click picks the next
 //!   instrument, a right-click the one before), and PLAY while the phrase
 //!   plays.
-//! - **Phrase list** (left): the song's phrases by name. A click, or
-//!   `PageUp` / `PageDown`, puts one on screen; `Ctrl+N` makes the next
-//!   `01`, `02`, ... and `Ctrl+R` renames the phrase on screen, which
-//!   renames every chain entry that plays it.
+//! - **Chain** (left): the chain the phrase was opened from, its chain
+//!   entry lit. A click, or `PageUp` / `PageDown`, puts another of its
+//!   chain entries on screen. `F` turns Follow on or off: with it, while
+//!   the song plays, the screen tracks the chain entry the track plays.
+//!   `Ctrl+N` makes the next `01`, `02`, ... phrase, placed nowhere, and
+//!   `Ctrl+R` renames the phrase on screen, which renames every chain
+//!   entry that plays it.
 //! - **Step list** (middle): one row per step, each a pattern editor
 //!   [step cell](super::step_cell) (note, volume, command column) and the
 //!   instrument the step plays, dimmed where it keeps the one before. The
@@ -36,7 +80,10 @@
 //! as `song.play` would, at the song's bpm, and stops it.
 //!
 //! Every change saves the whole file at once ([`editor_file`](super::editor_file)); a file
-//! that isn't plain song data opens read-only with its reason.
+//! that isn't plain song data, or doesn't compile, opens read-only with
+//! its reason, still drawn.
+
+mod arrangement;
 
 use super::audition;
 use super::editor_file::{EditorFiles, Event};
@@ -54,6 +101,7 @@ use crate::song::SongHandle;
 use crate::step_command::{CommandType, StepCommand};
 use crate::tools::pattern_doc::Step;
 use crate::tools::theme;
+use arrangement::Arrangement;
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -224,6 +272,23 @@ enum Choice {
     File(String),
 }
 
+/// Which screen the tab shows: the arrangement screen's song grid or
+/// chain pane, or the phrase screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Grid,
+    Chain,
+    Phrase,
+}
+
+/// What plays: the song, a chain alone, or the phrase on screen alone.
+#[derive(Debug, Clone, PartialEq)]
+enum Plays {
+    Song,
+    Chain(String),
+    Phrase,
+}
+
 /// The toast for a key with no phrase on screen.
 const NO_PHRASE: &str = "no phrase: Ctrl+N makes one";
 
@@ -246,8 +311,14 @@ pub(super) struct State {
     piano: Piano,
     /// Sustained piano voices, by the key holding them.
     piano_voices: Vec<(KeyboardKey, u32)>,
-    /// The phrase playing alone.
+    /// What plays: the song, a chain or the phrase alone.
     playing: Option<SongHandle>,
+    plays: Option<Plays>,
+    screen: Screen,
+    /// The arrangement screen's cursors, clipboards and typing.
+    arr: Arrangement,
+    /// A read-only file's song as it reads, still drawn.
+    read_only_song: Option<Song>,
     can_play: bool,
     knobs: Encoders<Knob>,
     /// The knob being dragged and its unsnapped sweep position.
@@ -275,6 +346,10 @@ impl State {
             piano: Piano::new(),
             piano_voices: Vec::new(),
             playing: None,
+            plays: None,
+            screen: Screen::Grid,
+            arr: Arrangement::default(),
+            read_only_song: None,
             can_play,
             knobs: Encoders::new(),
             turning: None,
@@ -290,7 +365,19 @@ impl State {
     /// command or a knob's value. `Esc` cancels it, and the number keys
     /// type.
     pub fn is_typing(&self) -> bool {
-        self.naming.is_some() || self.typing.is_some() || self.entry.is_some()
+        self.naming.is_some()
+            || self.typing.is_some()
+            || self.entry.is_some()
+            || self.arr.search.is_some()
+            || self.arr.renaming.is_some()
+    }
+
+    /// Whether `Esc` is the tab's own: it goes up a level from the chain
+    /// pane and the phrase screen, and drops a selection on the song grid.
+    /// On the song grid with nothing to drop, `Esc` does what it does on
+    /// the other tabs.
+    pub fn takes_escape(&self) -> bool {
+        self.screen != Screen::Grid || self.arr.anchor.is_some()
     }
 
     fn doc(&self) -> Option<&Document> {
@@ -341,10 +428,24 @@ impl State {
                 self.phrase = None;
                 self.cursor = 0;
                 self.first_step = 0;
+                self.screen = Screen::Grid;
+                self.arr = Arrangement::default();
             }
-            Event::Reread => self.typing = None,
+            Event::Reread => {
+                self.typing = None;
+                self.arr.search = None;
+                self.arr.renaming = None;
+            }
+        }
+        if event != Event::Nothing {
+            self.read_only_song = self
+                .files
+                .read_only()
+                .and_then(|r| song_doc::read(&r.text).ok());
         }
         self.clamp_cursor();
+        self.clamp_arrangement();
+        self.follow_playhead();
     }
 
     /// Keeps a phrase on screen while the song has one, and the cursor on
@@ -369,7 +470,9 @@ impl State {
     /// Puts phrase `name` on screen, at its first step.
     fn show_phrase(&mut self, name: &str) {
         if self.phrase.as_deref() != Some(name) {
-            self.stop();
+            if self.plays == Some(Plays::Phrase) {
+                self.stop();
+            }
             self.typing = None;
             self.phrase = Some(name.to_string());
             self.cursor = 0;
@@ -489,8 +592,7 @@ impl State {
             Key::Undo => return self.run(Command::Undo),
             Key::Redo => return self.run(Command::Redo),
             Key::Clone => {
-                let refusal = "clone: no chain or phrase cell here";
-                crate::msg::info!("songs: {refusal}");
+                arrangement::refuse("clone: there is no clone on the phrase screen");
                 return;
             }
             _ => {}
@@ -902,14 +1004,7 @@ impl State {
             return Some("no audio device".into());
         }
         let (song, phrase) = (self.song()?, self.phrase.clone()?);
-        let dir = self.instruments_dir.clone()?;
-        let load = |file: &str| {
-            let text = std::fs::read_to_string(dir.join(format!("{file}.lua")))
-                .map_err(|_| format!("can't play: instrument `{file}` is missing"))?;
-            instrument_doc::load_in(&text, dir.parent())
-                .map(|doc| doc.to_opts())
-                .map_err(|r| format!("can't play: instrument `{file}` is read-only: {r}"))
-        };
+        let load = self.instrument_loader()?;
         let spec = match song_doc::audition_spec(song, &phrase, load) {
             Ok(spec) => spec,
             Err(e) => return Some(e),
@@ -919,22 +1014,43 @@ impl State {
                 let handle = crate::song_registry::add(compiled);
                 crate::song_registry::play(handle);
                 self.playing = Some(handle);
+                self.plays = Some(Plays::Phrase);
                 None
             }
             Err(e) => Some(format!("can't play: {}", e.message)),
         }
     }
 
-    /// Stops the phrase playing.
+    /// Reads an instrument file of the project by name, for playing, or
+    /// says why it can't.
+    fn instrument_loader(
+        &self,
+    ) -> Option<impl Fn(&str) -> Result<crate::audio_engine::InstrumentOpts, String> + use<>> {
+        let dir = self.instruments_dir.clone()?;
+        Some(move |file: &str| {
+            let text = std::fs::read_to_string(dir.join(format!("{file}.lua")))
+                .map_err(|_| format!("can't play: instrument `{file}` is missing"))?;
+            instrument_doc::load_in(&text, dir.parent())
+                .map(|doc| doc.to_opts())
+                .map_err(|r| format!("can't play: instrument `{file}` is read-only: {r}"))
+        })
+    }
+
+    /// Stops what plays.
     fn stop(&mut self) {
         if let Some(handle) = self.playing.take() {
             crate::song_registry::stop(handle);
         }
+        self.plays = None;
     }
 
-    /// The step the phrase playing is on.
+    /// The step of the phrase on screen that plays now: playing alone, or
+    /// in the chain entry it was opened from.
     fn playhead(&self) -> Option<usize> {
-        crate::song_registry::position(self.playing?, 0).map(|p| p.step)
+        match self.plays.as_ref()? {
+            Plays::Phrase => crate::song_registry::position(self.playing?, 0).map(|p| p.step),
+            Plays::Song | Plays::Chain(_) => self.opened_playhead(),
+        }
     }
 
     /// Plays `midi` on the instrument the cursor step plays, held while
@@ -1010,6 +1126,9 @@ fn row_rect(shown: usize) -> Rectangle {
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
     state.sync(dt);
+    if state.screen != Screen::Phrase {
+        return arrangement::handle_input(rl, state);
+    }
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
     let shift =
@@ -1028,8 +1147,16 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     for (knob, action) in state.knobs.update(rl, &layout, KNOB_RADIUS) {
         state.knob(knob, action);
     }
-    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
-        state.typing = None;
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) && state.typing.take().is_none() {
+        state.leave_phrase_screen();
+        return state.toast.take();
+    }
+    // F toggles Follow, except where letters type a command.
+    if !ctrl
+        && rl.is_key_pressed(KeyboardKey::KEY_F)
+        && !matches!(state.part, Part::Cell(part) if part.is_command())
+    {
+        state.arr.follow = !state.arr.follow;
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
     let pages = i32::from(pressed(KeyboardKey::KEY_PAGE_DOWN))
@@ -1037,7 +1164,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if pages != 0 {
         if ctrl {
             state.step_song(pages);
-        } else {
+        } else if !state.step_entry(pages) {
             state.step_phrase(pages);
         }
     }
@@ -1102,11 +1229,30 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
         }
         return;
     }
-    let names: Vec<String> = state
-        .song()
-        .map(|s| s.phrases.iter().map(|p| p.name.clone()).collect())
-        .unwrap_or_default();
-    if let Some(i) = (0..=names.len()).find(|&i| list_line(i).check_collision_point_rec(mouse)) {
+    // The chain the phrase came from: a click opens one of its entries.
+    if let Some(entries) = state.opened_entries() {
+        let hit = (0..entries.len()).find(|&i| list_line(i + 1).check_collision_point_rec(mouse));
+        if let Some(i) = hit {
+            state.open_entry(i, &entries[i]);
+            return;
+        }
+    }
+    let names: Vec<String> = match state.opened_entries() {
+        Some(_) => Vec::new(),
+        None => state
+            .song()
+            .map(|s| s.phrases.iter().map(|p| p.name.clone()).collect())
+            .unwrap_or_default(),
+    };
+    let lines = if state.opened_entries().is_some() {
+        0..0
+    } else {
+        0..names.len() + 1
+    };
+    if let Some(i) = lines
+        .into_iter()
+        .find(|&i| list_line(i).check_collision_point_rec(mouse))
+    {
         match names.get(i) {
             Some(name) => state.show_phrase(name),
             // The line after the last: a new phrase.
@@ -1253,11 +1399,12 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     problem
 }
 
-/// Follows the phrase playing. Runs every frame, whichever tab shows.
+/// Follows what plays. Runs every frame, whichever tab shows.
 pub(super) fn tick(state: &mut State) {
     let ended = crate::song_registry::poll();
     if state.playing.is_some_and(|h| ended.contains(&h)) {
         state.playing = None;
+        state.plays = None;
     }
 }
 
@@ -1273,8 +1420,8 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// The hint line's keys.
-const HINT: &str = "ctrl+arrows: change  space: play  pgup/pgdn: phrase  ctrl+n: new  \
-                    ctrl+r: rename";
+const HINT: &str = "ctrl+arrows: change  space: play  pgup/pgdn: chain entry  f: follow  \
+                    ctrl+r: rename  esc: chain";
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     d.gui_panel(
@@ -1296,6 +1443,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         let line = format!("no song files in {}: Ctrl+Shift+N makes one", dir.display());
         text(d, font, &line, LIST_X, LIST_Y, theme::TEXT_MUTED);
         return;
+    }
+    if state.screen != Screen::Phrase {
+        return arrangement::draw(d, font, state);
     }
     draw_header(d, font, state);
     if let Some(read_only) = state.files.read_only() {
@@ -1390,12 +1540,53 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 }
 
-/// The phrase list, the phrase on screen lit, and a line for a new one.
+/// The left pane: the chain the phrase was opened from, or (with no
+/// chain) the song's phrases.
 fn draw_list(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     let h = DETAIL_Y + DETAIL_H - LIST_Y + 2.0;
     let pane = Rectangle::new(LIST_X, LIST_Y - 2.0, LIST_W, h);
     d.draw_rectangle_rec(pane, theme::SURFACE_HIGH);
     d.draw_rectangle_lines_ex(pane, 1.0, theme::BORDER);
+    if let (Some(opened), Some(chain)) = (&state.arr.opened, state.opened_chain()) {
+        let title = format!("CHAIN {}", opened.chain);
+        text(
+            d,
+            font,
+            &title,
+            LIST_X + 6.0,
+            LIST_Y + 2.0,
+            theme::TEXT_MUTED,
+        );
+        let r = list_line(0);
+        let place = format!("T{} r{:02}", opened.track + 1, opened.row);
+        text(d, font, &place, r.x + 6.0, r.y, theme::TEXT_MUTED);
+        let follow = if state.arr.follow { "follow" } else { "" };
+        let x = r.x + r.width - 7.0 * CHAR_W;
+        text(d, font, follow, x, r.y, theme::ACCENT);
+        for (i, entry) in chain.entries.iter().enumerate() {
+            let r = list_line(i + 1);
+            let on = i == opened.entry;
+            if on {
+                d.draw_rectangle_rec(r, theme::BG);
+            }
+            text(
+                d,
+                font,
+                &format!("{i:02}"),
+                r.x + 6.0,
+                r.y,
+                theme::TEXT_MUTED,
+            );
+            let color = if on { theme::ACCENT } else { theme::TEXT };
+            text(d, font, &entry.phrase, r.x + 4.0 * CHAR_W, r.y, color);
+            if entry.transpose != 0 {
+                let t = format!("{:+3}", entry.transpose);
+                let x = r.x + r.width - 4.0 * CHAR_W;
+                text(d, font, &t, x, r.y, theme::ACCENT);
+            }
+        }
+        return;
+    }
     text(
         d,
         font,

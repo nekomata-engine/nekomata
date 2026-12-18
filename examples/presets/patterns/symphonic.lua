@@ -38,7 +38,7 @@ return {
       { note = "E5", volume = 0.6 }, "&", { note = "C#5", volume = 0.6 }, "&",
       { note = "A4", volume = 0.6 }, "&", { note = "E4", volume = 0.6 }, "&",
     },
-    strings_lo = {
+    str_lo = {
       { note = "F3", volume = 0.55 }, "&", "&", "&",
       "&", "&", "&", "&",
       "&", "&", "&", "&",
@@ -56,7 +56,7 @@ return {
       "&", "&", "&", "&",
       "&", "&", "-", "-",
     },
-    strings_hi = {
+    str_hi = {
       { note = "A3", volume = 0.55 }, "&", "&", "&",
       "&", "&", "&", "&",
       "&", "&", "&", "&",
@@ -151,12 +151,12 @@ return {
     bpm = 84,
     steps_per_beat = 4,
     loop = true,
-    order = { "horn", "harp", "strings_lo", "strings_hi", "choir", "bass", "timpani", "crash" },
+    order = { "horn", "harp", "str_lo", "str_hi", "choir", "bass", "timpani", "crash" },
     instruments = {
       horn = require("instruments.orch_horn"),
       harp = require("instruments.orch_harp"),
-      strings_lo = require("instruments.pad_strings_section"),
-      strings_hi = require("instruments.pad_strings_section"),
+      str_lo = require("instruments.pad_strings_section"),
+      str_hi = require("instruments.pad_strings_section"),
       choir = require("instruments.voice_choir"),
       bass = require("instruments.bass_contrabass"),
       timpani = require("instruments.orch_timpani"),

@@ -204,8 +204,51 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
     Ok(Some(instrument_doc::save(&InstrumentDoc::from_opts(opts))))
 }
 
+/// Each track's name cut to fit a song's phrase and chain names
+/// ([`crate::song::is_valid_name`]), in the order given: uppercase
+/// lowercased, any other character not a-z, 0-9 or `_` replaced with `_`,
+/// then cut to 8. Where a cut name clashes with an earlier one it takes
+/// the clone-name form, the first characters, `_` and the lowest number no
+/// other name has (`abcdefgh` -> `abcde_01`).
+fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    use crate::song::MAX_NAME_LEN;
+    let cut: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let fitted: String = name
+                .chars()
+                .map(|c| match c.to_ascii_lowercase() {
+                    c @ ('a'..='z' | '0'..='9' | '_') => c,
+                    _ => '_',
+                })
+                .take(MAX_NAME_LEN)
+                .collect();
+            if fitted.is_empty() {
+                "_".into()
+            } else {
+                fitted
+            }
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::with_capacity(cut.len());
+    for name in &cut {
+        if !out.contains(name) {
+            out.push(name.clone());
+            continue;
+        }
+        let stem: String = name.chars().take(MAX_NAME_LEN - 3).collect();
+        let clone = (1..100)
+            .map(|n| format!("{stem}_{n:02}"))
+            .find(|c| !out.contains(c) && !cut.contains(c))
+            .expect("a song has at most 8 tracks");
+        out.push(clone);
+    }
+    out
+}
+
 /// A pattern file's text as a song file's (ADR 0028), or why it can't be
-/// read: one row, and per track a phrase of the track's name, playing its
+/// read: one row, and per track a phrase of the track's name (cut to fit
+/// by [`fitted_names`]), playing its
 /// steps at the pattern's `steps_per_beat` and starting on its instrument,
 /// in a chain of the same name holding just that phrase. The song takes
 /// the pattern's `bpm` and `loop`, and its columns keep the pattern's
@@ -247,9 +290,10 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             ));
         }
     }
+    let names = fitted_names(pattern.tracks.iter().map(|t| t.name.as_str()));
     out.push_str("  },\n  phrases = {\n");
-    for track in &pattern.tracks {
-        out.push_str(&format!("    {} = {{\n", key(&track.name)));
+    for (track, name) in pattern.tracks.iter().zip(&names) {
+        out.push_str(&format!("    {} = {{\n", key(name)));
         out.push_str(&format!(
             "      steps_per_beat = {},\n",
             number(pattern.steps_per_beat)
@@ -266,14 +310,14 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
         out.push_str("      },\n    },\n");
     }
     out.push_str("  },\n  chains = {\n");
-    for track in &pattern.tracks {
+    for name in &names {
         out.push_str(&format!(
             "    {} = {{ {} }},\n",
-            key(&track.name),
-            lua_string(&track.name)
+            key(name),
+            lua_string(name)
         ));
     }
-    let cells: Vec<String> = pattern.tracks.iter().map(|t| lua_string(&t.name)).collect();
+    let cells: Vec<String> = names.iter().map(|name| lua_string(name)).collect();
     let row = if cells.is_empty() {
         "{}".to_string()
     } else {
@@ -1730,6 +1774,41 @@ return {
   },
 }
 "#
+        );
+    }
+
+    #[test]
+    fn long_track_names_are_cut_to_fit_and_a_clash_takes_the_clone_name_form() {
+        let pattern = r#"return {
+  tracks = {
+    Strings_High = { "C4" },
+    strings_low = { "C3" },
+    ["drum-kit"] = { "C2" },
+    strin_01 = { "C5" },
+  },
+  opts = {
+    order = { "Strings_High", "strings_low", "drum-kit", "strin_01" },
+    instruments = {
+      Strings_High = require("instruments.keys"),
+      strings_low = require("instruments.keys"),
+      ["drum-kit"] = require("instruments.keys"),
+      strin_01 = require("instruments.keys"),
+    },
+  },
+}"#;
+        let song = song_text(pattern).unwrap();
+        assert!(
+            song.contains(
+                "  chains = {\n    strings_ = { \"strings_\" },\n    \
+                 strin_02 = { \"strin_02\" },\n    drum_kit = { \"drum_kit\" },\n    \
+                 strin_01 = { \"strin_01\" },\n  },\n  rows = {\n    \
+                 { \"strings_\", \"strin_02\", \"drum_kit\", \"strin_01\" },\n"
+            ),
+            "{song}"
+        );
+        assert!(
+            song.contains("    strin_02 = {\n      steps_per_beat"),
+            "{song}"
         );
     }
 

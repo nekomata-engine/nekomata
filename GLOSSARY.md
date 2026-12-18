@@ -280,6 +280,11 @@ details, no specs.
   width: each step a **step cell** (note, **step volume**, **command
   column**) and the **instrument** it plays. Every edit of the song file
   shares one undo history. (ADR 0028)
+- **Song overview** — the strip along the bottom of the **song editor**'s
+  arrangement screen: the **song** in time order, a lane per **track**,
+  so steps that start together line up whatever **row** each track is
+  on. It follows the playhead; a click moves the song grid's cursor
+  there. (ADR 0028)
 - **Step cell** — one step as the **pattern editor**'s grid and the
   **phrase screen** show it: note, **step volume** and **command column**
   side by side, each a **cursor part**.

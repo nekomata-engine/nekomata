@@ -1,8 +1,10 @@
 //! The Songs tab's arrangement screen (ADR 0028, layout A of #318): the
 //! **song grid** (rows by 8 tracks, each **song cell** naming a chain or
 //! empty) with the **chain pane** beside it (the chain under the cursor,
-//! one line per **chain entry**), and the song's `bpm` and `loop` above.
-//! The keys are in the tab's module docs ([`super`]).
+//! one line per **chain entry**), the song's `bpm` and `loop` above, and
+//! the **song overview** along the bottom: the song in time order, a lane
+//! per track, laid out by [`TimeLayout`]. The keys are in the tab's module
+//! docs ([`super`]).
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
@@ -11,7 +13,9 @@
 
 use super::super::editor_file::Outcome;
 use super::super::encoder::{self, Entry};
+use super::super::pattern_doc::Step;
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
+use super::super::song_time::{TimeLayout, scrolled};
 use super::super::theme;
 use super::super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use super::{
@@ -97,6 +101,12 @@ pub(super) struct Arrangement {
     /// The phrase screen tracks the playing chain entry while the song
     /// plays.
     pub follow: bool,
+    /// The row the song last played from.
+    pub played_from: usize,
+    /// The song overview's playhead, in beats, while the song plays.
+    pub playhead: Option<f64>,
+    /// The first beat the song overview shows.
+    pub first_beat: f64,
 }
 
 /// An arrangement screen key, as [`State::arrange`] takes it.
@@ -818,7 +828,63 @@ impl State {
     pub(super) fn play_song(&mut self, from: Option<usize>) -> Option<String> {
         let rows = self.song()?.rows.clone();
         let looping = self.song()?.looping;
-        self.play_rows(rows, looping, Plays::Song, from.unwrap_or(0))
+        let from = from.unwrap_or(0);
+        self.arr.played_from = from;
+        self.arr.playhead = None;
+        self.play_rows(rows, looping, Plays::Song, from)
+    }
+
+    // ------------------------------------------------------ song overview
+
+    /// The song overview's time layout: from the row the song plays from
+    /// while it plays, else from the top.
+    pub(super) fn overview(&self) -> Option<TimeLayout> {
+        let from = match self.plays {
+            Some(Plays::Song) => self.arr.played_from,
+            _ => 0,
+        };
+        Some(TimeLayout::new(self.view()?, from))
+    }
+
+    /// The song overview's playhead, in beats, while the song plays.
+    pub(super) fn overview_playhead(&self) -> Option<f64> {
+        (self.plays == Some(Plays::Song))
+            .then_some(self.arr.playhead)
+            .flatten()
+    }
+
+    /// A click on the song overview, on `track` at `beat`: the song grid's
+    /// cursor goes to the song cell playing there, the chain pane to its
+    /// chain entry, and the phrase screen to its phrase, at the step. A
+    /// place where the track is silent changes nothing.
+    pub(super) fn select_in_overview(&mut self, track: usize, beat: f64) {
+        let Some(layout) = self.overview() else {
+            return;
+        };
+        let Some(place) = layout.at(track, beat) else {
+            return;
+        };
+        let (row, entry, step) = (place.row, place.entry, place.step);
+        let (chain, phrase) = (place.chain.to_string(), place.phrase.to_string());
+        self.arr.search = None;
+        self.arr.renaming = None;
+        self.arr.anchor = None;
+        self.arr.line_anchor = None;
+        self.arr.row = row;
+        self.arr.track = track;
+        self.arr.line = entry;
+        self.arr.column = Column::Phrase;
+        self.screen = Screen::Chain;
+        self.arr.opened = Some(Opened {
+            chain,
+            entry,
+            row,
+            track,
+        });
+        self.show_phrase(&phrase);
+        self.cursor = step;
+        self.clamp_cursor();
+        self.clamp_arrangement();
     }
 
     /// Plays chain `chain` alone, looping. Returns why it can't.
@@ -886,8 +952,14 @@ impl State {
     /// entry its track plays.
     pub(super) fn follow_playhead(&mut self) {
         if self.plays != Some(Plays::Song) {
+            self.arr.playhead = None;
             return;
         }
+        let positions: Vec<Option<TrackPosition>> =
+            (0..MAX_TRACKS).map(|t| self.track_position(t)).collect();
+        self.arr.playhead = self
+            .overview()
+            .and_then(|layout| layout.playhead(&positions, self.arr.playhead));
         match self.screen {
             Screen::Grid if self.arr.search.is_none() && self.arr.anchor.is_none() => {
                 if let Some(p) = self.track_position(self.arr.track) {
@@ -989,7 +1061,33 @@ const LINES_Y: f32 = GRID_Y + ROW_H + 8.0;
 
 /// How many rows the grid shows.
 const fn rows_shown() -> usize {
-    ((HINT_Y - 8.0 - ROWS_Y) / ROW_H) as usize
+    ((OVERVIEW_Y - 8.0 - ROWS_Y) / ROW_H) as usize
+}
+
+/// The song overview, a strip along the bottom: a time ruler, then a lane
+/// per track, each led by its track's number.
+const RULER_H: f32 = 16.0;
+const LANE_H: f32 = 12.0;
+const OVERVIEW_H: f32 = RULER_H + MAX_TRACKS as f32 * LANE_H;
+const OVERVIEW_Y: f32 = HINT_Y - 8.0 - OVERVIEW_H;
+const LANES_Y: f32 = OVERVIEW_Y + RULER_H;
+/// Where time starts, right of the track numbers.
+const TIME_X: f32 = PANEL_X + 10.0 + 2.5 * CHAR_W;
+const TIME_W: f32 = PANEL_X + PANEL_W - 10.0 - TIME_X;
+/// The fewest pixels a beat gets: a song too long to fit at this scrolls.
+const MIN_BEAT_W: f32 = 8.0;
+/// A step is marked when steps are at least this far apart.
+const MIN_STEP_W: f32 = 2.0;
+
+/// The song overview's scale: pixels a beat, and how many beats show.
+fn overview_scale(layout: &TimeLayout) -> (f32, f64) {
+    let beat_w = (TIME_W / layout.beats.max(1.0) as f32).max(MIN_BEAT_W);
+    (beat_w, f64::from(TIME_W / beat_w))
+}
+
+/// The lanes of the song overview, where a click picks a place.
+fn overview_lanes() -> Rectangle {
+    Rectangle::new(TIME_X, LANES_Y, TIME_W, MAX_TRACKS as f32 * LANE_H)
 }
 
 fn song_cell_rect(shown: usize, track: usize) -> Rectangle {
@@ -1107,7 +1205,14 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
         let wheel = rl.get_mouse_wheel_move();
-        if wheel != 0.0 && mouse.x < PANE_X && mouse.y >= ROWS_Y {
+        if wheel != 0.0 && mouse.y >= OVERVIEW_Y {
+            if let Some(layout) = state.overview() {
+                let (_, visible) = overview_scale(&layout);
+                let by = visible / 8.0 * f64::from(-wheel.signum());
+                let last = (layout.beats - visible).max(0.0);
+                state.arr.first_beat = (state.arr.first_beat + by).clamp(0.0, last);
+            }
+        } else if wheel != 0.0 && mouse.x < PANE_X && mouse.y >= ROWS_Y {
             state.arr.first_row = if wheel > 0.0 {
                 state.arr.first_row.saturating_sub(3)
             } else {
@@ -1123,6 +1228,15 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
         return;
     }
     if state.arr.search.is_some() || state.arr.renaming.is_some() {
+        return;
+    }
+    if overview_lanes().check_collision_point_rec(mouse) {
+        if let Some(layout) = state.overview() {
+            let (beat_w, _) = overview_scale(&layout);
+            let track = ((mouse.y - LANES_Y) / LANE_H) as usize;
+            let beat = state.arr.first_beat + f64::from((mouse.x - TIME_X) / beat_w);
+            state.select_in_overview(track.min(MAX_TRACKS - 1), beat);
+        }
         return;
     }
     for shown in 0..rows_shown() {
@@ -1182,6 +1296,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         return;
     };
     let search_at = draw_grid(d, font, state, &song).or(draw_pane(d, font, state, &song));
+    draw_overview(d, font, state, &song);
     match state.files.read_only() {
         Some(read_only) => {
             let line = clip(&read_only.refusal(), 96);
@@ -1237,6 +1352,19 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         Some(Plays::Song) => Some("song".to_string()),
         Some(Plays::Chain(name)) => Some(format!("chain {name}")),
         Some(Plays::Phrase) | None => None,
+    };
+    // The song's play time at the overview's playhead, at the tempos the
+    // song has played at, and the tempo it plays at now.
+    let time = state
+        .overview_playhead()
+        .zip(state.overview())
+        .map(|(beat, layout)| {
+            let bpm = super::super::instrument_doc::format_number(layout.bpm_at(beat));
+            format!("{} {bpm}bpm", clock(layout.seconds_at(beat)))
+        });
+    let playing = match (playing, time) {
+        (Some(what), Some(time)) => Some(format!("{what} {time}")),
+        (what, _) => what,
     };
     if let Some(what) = playing {
         text(d, font, "PLAY", PLAY_X, label_y, theme::ACCENT);
@@ -1452,6 +1580,135 @@ fn draw_pane(
         }
     }
     typed_at
+}
+
+/// `seconds` as `m:ss`.
+fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Text at monogram's own size, for the song overview's small print.
+fn tiny(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
+    let size = crate::font::MONOGRAM_SIZE as f32;
+    d.draw_text_ex(font, s, Vector2::new(x, y), size, 0.0, color);
+}
+
+/// A chain's colour in the song overview, the same wherever it plays.
+fn chain_color(name: &str) -> Color {
+    let hue = name
+        .bytes()
+        .fold(0u32, |h, b| (h * 31 + u32::from(b)) % 360);
+    Color::color_from_hsv(hue as f32, 0.35, 0.45)
+}
+
+/// The song overview: the song in time order, a lane per track, so the
+/// steps that start together line up whatever row each track is on. Each
+/// chain entry's phrase is a block in its chain's colour, its notes
+/// marked when there's room; the cursor's song cell is outlined and,
+/// while the song plays, the playhead drawn, the view turning a page to
+/// keep it in sight. The ruler gives the play time at each bar, at the
+/// tempos `TPO`s set on the way.
+fn draw_overview(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, song: &Song) {
+    let Some(layout) = state.overview() else {
+        return;
+    };
+    let (beat_w, visible) = overview_scale(&layout);
+    let playhead = state.overview_playhead();
+    if let Some(beat) = playhead {
+        state.arr.first_beat = scrolled(state.arr.first_beat, beat, visible, layout.beats);
+    }
+    state.arr.first_beat = state
+        .arr
+        .first_beat
+        .min((layout.beats - visible).max(0.0))
+        .max(0.0);
+    let first = state.arr.first_beat;
+    let x_of = |beat: f64| TIME_X + ((beat - first) as f32) * beat_w;
+    let area = Rectangle::new(TIME_X, OVERVIEW_Y, TIME_W, OVERVIEW_H);
+    d.draw_rectangle_rec(area, theme::BG);
+    for track in 0..MAX_TRACKS {
+        let color = if track == state.arr.track {
+            theme::ACCENT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let y = LANES_Y + track as f32 * LANE_H;
+        tiny(
+            d,
+            font,
+            &format!("T{}", track + 1),
+            PANEL_X + 10.0,
+            y,
+            color,
+        );
+    }
+    let mut d = d.begin_scissor_mode(
+        area.x as i32,
+        area.y as i32,
+        area.width as i32,
+        area.height as i32,
+    );
+    // The ruler: a line every bar of 4 beats, labelled with its time.
+    let bar_w = 4.0 * beat_w;
+    let label_every = (48.0 / bar_w).ceil().max(1.0) as usize;
+    let first_bar = (first / 4.0).floor() as usize;
+    let last_bar = ((first + visible) / 4.0).ceil() as usize;
+    for bar in first_bar..=last_bar {
+        let beat = bar as f64 * 4.0;
+        let x = x_of(beat);
+        d.draw_rectangle_rec(
+            Rectangle::new(x, OVERVIEW_Y, 1.0, OVERVIEW_H),
+            theme::SURFACE,
+        );
+        if bar.is_multiple_of(label_every) {
+            let label = clock(layout.seconds_at(beat));
+            tiny(
+                &mut d,
+                font,
+                &label,
+                x + 2.0,
+                OVERVIEW_Y + 2.0,
+                theme::TEXT_MUTED,
+            );
+        }
+    }
+    let shown = first - 1e-9..first + visible;
+    for (track, spans) in layout.tracks.iter().enumerate() {
+        let y = LANES_Y + track as f32 * LANE_H;
+        for span in spans {
+            if span.end() <= shown.start || span.start >= shown.end {
+                continue;
+            }
+            let (x, w) = (x_of(span.start), span.beats() as f32 * beat_w);
+            let block = Rectangle::new(x + 1.0, y + 1.0, (w - 1.0).max(1.0), LANE_H - 2.0);
+            d.draw_rectangle_rec(block, chain_color(&span.chain));
+            let step_w = beat_w / span.steps_per_beat as f32;
+            if step_w >= MIN_STEP_W
+                && let Some(phrase) = song.phrase(&span.phrase)
+            {
+                for (i, step) in phrase.steps.iter().enumerate() {
+                    if matches!(step.step, Step::Note { .. }) {
+                        let sx = x_of(span.step_start(i));
+                        d.draw_rectangle_rec(
+                            Rectangle::new(sx + 1.0, y + 3.0, 1.0, LANE_H - 6.0),
+                            theme::TEXT,
+                        );
+                    }
+                }
+            }
+            if track == state.arr.track && span.row == state.arr.row {
+                let r = Rectangle::new(x, y, w.max(2.0), LANE_H);
+                d.draw_rectangle_lines_ex(r, 1.0, theme::ACCENT);
+            }
+        }
+    }
+    if let Some(beat) = playhead {
+        d.draw_rectangle_rec(
+            Rectangle::new(x_of(beat) - 1.0, OVERVIEW_Y, 2.0, OVERVIEW_H),
+            theme::ACCENT,
+        );
+    }
 }
 
 /// An open search or rename, drawn in place of the name in `at`: a

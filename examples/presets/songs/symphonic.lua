@@ -56,7 +56,7 @@ return {
         { note = "A4", volume = 0.6 }, "&", { note = "E4", volume = 0.6 }, "&",
       },
     },
-    strings_lo = {
+    str_lo = {
       steps_per_beat = 4,
       instrument = "pad_strings_section",
       steps = {
@@ -78,7 +78,7 @@ return {
         "&", "&", "-", "-",
       },
     },
-    strings_hi = {
+    str_hi = {
       steps_per_beat = 4,
       instrument = "pad_strings_section",
       steps = {
@@ -192,14 +192,14 @@ return {
   chains = {
     horn = { "horn" },
     harp = { "harp" },
-    strings_lo = { "strings_lo" },
-    strings_hi = { "strings_hi" },
+    str_lo = { "str_lo" },
+    str_hi = { "str_hi" },
     choir = { "choir" },
     bass = { "bass" },
     timpani = { "timpani" },
     crash = { "crash" },
   },
   rows = {
-    { "horn", "harp", "strings_lo", "strings_hi", "choir", "bass", "timpani", "crash" },
+    { "horn", "harp", "str_lo", "str_hi", "choir", "bass", "timpani", "crash" },
   },
 }

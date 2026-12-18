@@ -983,8 +983,8 @@ song = {}
 ---@field steps_per_beat? number  steps per beat of the song's tempo (default 4)
 ---@field instrument? string  the name of one of the song's `instruments`; optional when the first step names one
 
----A chain entry: a phrase's name, or a table naming it and the semitones
----that shift every note of it (`transpose`, default 0).
+---A chain entry: a phrase's name, or a table naming it and the whole
+---semitones that shift every note of it (`transpose`, default 0).
 ---@alias Nekomata.ChainEntry string|{ phrase: string, transpose?: number }
 
 ---A song's data, the shape a song file holds.
@@ -992,14 +992,16 @@ song = {}
 ---@field bpm? number  beats per minute (default 120)
 ---@field loop? boolean  each track goes back to its first row at its first empty row (default true); without it the track falls silent there
 ---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
----@field phrases table<string, Nekomata.Phrase>  phrases by name
----@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the phrases each plays
+---@field phrases table<string, Nekomata.Phrase>  phrases by name (1 to 8 of `a-z`, `0-9`, `_`, as chain names)
+---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the 1 to 16 chain entries each plays
 ---@field rows (string|false)[][]  rows of up to 8 cells, left to right: a chain's name, or `false` (or `""`) for an empty cell
 
 ---Compiles a song into a playable handle, checking everything first: an
----unknown phrase, chain or instrument name, a bad step, or a row of more
----than 8 tracks raises an error naming what is wrong and where (the phrase
----and step, the chain and entry, the row and track).
+---unknown phrase, chain or instrument name, a bad step, a row of more
+---than 8 tracks, a chain of more than 16 entries, a fractional transpose,
+---or a chain or phrase name not 1 to 8 of `a-z`, `0-9` and `_` raises an
+---error naming what is wrong and where (the phrase and step, the chain and
+---entry, the row and track).
 ---@param data Nekomata.SongData
 ---@return integer handle  pass to `song.play` / `song.stop` / `song.position`
 function song.compile(data) end

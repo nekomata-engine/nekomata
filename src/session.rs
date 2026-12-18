@@ -1125,9 +1125,8 @@ impl Session {
         }
         self.game.link().music.borrow_mut().update();
 
-        // Patterns and songs keep time in the mixer (ADR 0017); this only
+        // Songs keep time in the mixer (ADR 0017); this only
         // collects finished one-shots and frees what the mixer let go of.
-        let _ = crate::pattern_registry::poll();
         let _ = crate::song_registry::poll();
 
         // Focus pause: silent (no menu overlay), so the game freezes on
@@ -3383,9 +3382,9 @@ mod tests {
                 if v ~= nil then table.insert(Present, path) end
               end
               for _, p in ipairs({
-                "gfx", "input", "sfx", "music", "synth", "pattern", "song", "effect",
+                "gfx", "input", "sfx", "music", "synth", "song", "effect",
                 "neko", "util", "anim",
-                "input.pressed", "music.play", "synth.sfx", "pattern.play", "song.play",
+                "input.pressed", "music.play", "synth.sfx", "song.play",
                 "effect.flash", "neko.menu_item", "neko.save", "neko.load",
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
@@ -3397,7 +3396,7 @@ mod tests {
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let present: Vec<String> = game.frame().lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 31, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 29, "missing from _init: {present:?}");
     }
 
     #[test]
@@ -4275,29 +4274,34 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
-    /// A pattern names its tracks' sounds `instruments`; the key patches
-    /// had is an error that says how to move on.
+    /// Songs replaced patterns (ADR 0028): calling any `pattern` function
+    /// raises at the game's line, naming `song` and `nekomata migrate`.
     #[test]
-    fn pattern_compile_refuses_the_retired_patches_key_and_says_how_to_migrate() {
-        let _guard = crate::audio_engine::lock_engine_for_test();
+    fn calling_any_pattern_function_says_to_use_song_and_migrate() {
         let vfs = project(&[("main.lua", "")]);
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
-        let mut compile = |key: &str| {
-            game.frame()
+        for call in [
+            "pattern.compile({ lead = 'C4' }, {})",
+            "pattern.play(1)",
+            "pattern.stop(1)",
+            "pattern.stop_all()",
+            "pattern.step(1)",
+        ] {
+            let err = game
+                .frame()
                 .lua
-                .load(format!(
-                    "return pattern.compile({{ lead = 'C4' }}, {{ {key} = {{ lead = {{}} }} }})"
-                ))
+                .load(format!("local _ = 0\nreturn {call}"))
+                .set_name("=main.lua")
                 .eval::<mlua::Value>()
-        };
-        assert!(compile("instruments").is_ok());
-        let err = compile("patches").unwrap_err().to_string();
-        assert!(
-            err.contains("`opts.patches` is now `opts.instruments`")
-                && err.contains("nekomata migrate"),
-            "{err}"
-        );
-        let _ = crate::pattern_registry::stop_all();
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("main.lua:2:")
+                    && err.contains("`song`")
+                    && err.contains("nekomata migrate"),
+                "{call}: {err}"
+            );
+        }
     }
 
     /// The waveform constants are gone; reading one says how to move on,
@@ -4425,10 +4429,10 @@ mod tests {
         assert!(err.contains("at most two parts"), "{err}");
     }
 
-    /// A pattern file links a two-part instrument file, one of whose parts
-    /// links a word file, and `pattern.compile` plays it.
+    /// A song file links a two-part instrument file, one of whose parts
+    /// links a word file, and `song.compile` plays it.
     #[test]
-    fn pattern_compile_plays_the_instrument_files_a_pattern_file_links() {
+    fn song_compile_plays_the_instrument_files_a_song_file_links() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let vfs = project(&[
             ("main.lua", ""),
@@ -4470,10 +4474,13 @@ mod tests {
 ",
             ),
             (
-                "patterns/song.lua",
+                "songs/tune.lua",
                 "return {
-  tracks = { duo = { \"C4\", \"E4\" } },
-  opts = { bpm = 120, instruments = { duo = require(\"instruments.duo\") } },
+  bpm = 120,
+  instruments = { duo = require(\"instruments.duo\") },
+  phrases = { [\"01\"] = { instrument = \"duo\", steps = { \"C4\", \"E4\" } } },
+  chains = { [\"01\"] = { \"01\" } },
+  rows = { { \"01\" } },
 }
 ",
             ),
@@ -4482,15 +4489,12 @@ mod tests {
         let handle: u64 = game
             .frame()
             .lua
-            .load(
-                "local song = require('patterns.song')
-                 return pattern.compile(song.tracks, song.opts)",
-            )
+            .load("return song.compile(require('songs.tune'))")
             .eval()
             .unwrap();
-        let song = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(handle))
-            .expect("compiled");
-        let duo = song.tracks[0].patch;
+        let tune =
+            crate::song_registry::compiled(crate::song::SongHandle::new(handle)).expect("compiled");
+        let duo = tune.phrases[0].pattern.tracks[0].patch;
         assert_eq!((duo.freq_hz, duo.volume), (Some(220.0), Some(0.5)));
         let [speech, hat] = duo.parts.map(Option::unwrap);
         assert!(speech.words.is_some(), "the word file's word");
@@ -4501,14 +4505,14 @@ mod tests {
         assert!(hat.mods.is_some());
     }
 
-    /// `pattern.compile` takes an instrument for each track, and a flat
+    /// `song.compile` takes instruments of up to two parts, and a flat
     /// patch table as an instrument of one part.
     #[test]
-    fn pattern_compile_plays_an_instrument_on_each_track() {
+    fn song_compile_plays_an_instrument_of_parts_or_a_flat_one() {
         let _guard = crate::audio_engine::lock_engine_for_test();
         let vfs = project(&[("main.lua", "")]);
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
-        let (multi, single): (u64, u64) = game
+        let handle: u64 = game
             .frame()
             .lua
             .load(
@@ -4516,31 +4520,30 @@ mod tests {
                      { model = synth.VA, transpose = 12 },
                      { model = synth.PARTICLE, pin = 2000, delay = 10 } } }
                  local bass = { model = synth.CHIPTUNE, volume = 0.7 }
-                 local multi = pattern.compile({ lead = 'C4, E4', bass = 'C2' },
-                     { instruments = { lead = lead, bass = bass } })
-                 local single = pattern.compile('C4', { instrument = lead })
-                 return multi, single",
+                 return song.compile({
+                   instruments = { lead = lead, bass = bass },
+                   phrases = {
+                     a = { instrument = 'lead', steps = 'C4, E4' },
+                     b = { instrument = 'bass', steps = 'C2' },
+                   },
+                   chains = { a = { 'a' }, b = { 'b' } },
+                   rows = { { 'a', 'b' } },
+                 })",
             )
             .eval()
             .unwrap();
-        let multi = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(multi))
-            .expect("compiled");
-        let single = crate::pattern_registry::compiled(crate::pattern::PatternHandle::new(single))
-            .expect("compiled");
-        let track = |p: &crate::pattern::Pattern, name: &str| {
-            p.tracks.iter().find(|t| t.name == name).unwrap().patch
-        };
-        for lead in [track(&multi, "lead"), single.tracks[0].patch] {
-            let [first, second] = lead.parts.map(Option::unwrap);
-            assert_eq!(first.transpose, Some(12.0));
-            assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
-            assert_eq!(lead.volume, Some(0.5));
-        }
-        let bass = track(&multi, "bass");
+        let tune =
+            crate::song_registry::compiled(crate::song::SongHandle::new(handle)).expect("compiled");
+        // Phrases come in name order.
+        let lead = tune.phrases[0].pattern.tracks[0].patch;
+        let [first, second] = lead.parts.map(Option::unwrap);
+        assert_eq!(first.transpose, Some(12.0));
+        assert_eq!((second.pin_hz, second.delay_ms), (Some(2000.0), Some(10.0)));
+        assert_eq!(lead.volume, Some(0.5));
+        let bass = tune.phrases[1].pattern.tracks[0].patch;
         assert_eq!(bass.volume, Some(0.7));
         assert_eq!(bass.parts[0].unwrap().model, Some(21), "one part");
         assert!(bass.parts[1].is_none());
-        let _ = crate::pattern_registry::stop_all();
     }
 
     #[test]
@@ -4811,7 +4814,7 @@ mod tests {
         /// for its saves: each save lands one second after the last, so
         /// live reload sees it however coarse the filesystem's mtimes are.
         struct Dev {
-            /// A successful reload stops every pattern in the process, so
+            /// A successful reload stops every song in the process, so
             /// a game that reloads holds the audio test lock.
             _audio: std::sync::MutexGuard<'static, ()>,
             /// Kept alive for as long as the game runs.
@@ -4839,7 +4842,6 @@ mod tests {
             fn start_in(dir: TempDir) -> Self {
                 let audio = crate::audio_engine::lock_engine_for_test();
                 // Starts from silence, whatever an earlier test left.
-                crate::pattern_registry::stop_all();
                 crate::song_registry::stop_all();
                 crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
                 let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
@@ -5007,49 +5009,16 @@ mod tests {
             assert_eq!(dev.eval::<i32>("return Player.hp"), 3);
         }
 
-        /// A reload stops every **pattern**, whose handles the re-run
-        /// script compiles afresh, but not a **voice** the game still
-        /// holds the id of.
+        /// A reload stops every **song**, whose handles the re-run script
+        /// compiles afresh, but not a **voice** the game still holds the
+        /// id of.
         #[test]
-        fn a_reload_stops_patterns_and_keeps_voices_sounding() {
+        fn a_reload_stops_songs_and_keeps_voices_sounding() {
             use crate::audio_engine::{Event, engine};
-            use crate::pattern_registry::tests::run;
+            use crate::song_registry::tests::run;
             let main = r#"
                 function _init()
                   Voice = synth.sfx({ shape = synth.ADSR, freq = 440 })
-                  Song = pattern.compile({ lead = "C4" },
-                    { bpm = 60, instruments = { lead = { shape = synth.ADSR } } })
-                  pattern.play(Song)
-                end
-            "#;
-            let mut dev = Dev::start(&[("main.lua", main)]);
-            let song: u64 = dev.eval("return Song");
-            let sounding = || {
-                let _ = run(512);
-                let held = engine().held_voices();
-                (
-                    held.iter().any(|(owner, _)| *owner == song),
-                    held.iter().any(|(_, freq)| *freq == 440.0),
-                )
-            };
-            assert_eq!(sounding(), (true, true), "pattern and voice before");
-
-            dev.save("main.lua", &format!("{main}\n-- edited"));
-            assert_eq!(dev.reload(), ScriptReload::Reloaded);
-
-            assert_eq!(sounding(), (false, true), "pattern and voice after");
-            engine().post(Event::StopAll);
-            let _ = run(4_410);
-        }
-
-        /// A reload stops every **song** as it does every pattern: the
-        /// re-run script compiles them afresh.
-        #[test]
-        fn a_reload_stops_songs() {
-            use crate::audio_engine::{Event, engine};
-            use crate::pattern_registry::tests::run;
-            let main = r#"
-                function _init()
                   Tune = song.compile({
                     bpm = 60,
                     instruments = { lead = { shape = synth.ADSR } },
@@ -5064,17 +5033,18 @@ mod tests {
             let tune: u64 = dev.eval("return Tune");
             let sounding = || {
                 let _ = run(512);
-                engine()
-                    .held_voices()
-                    .iter()
-                    .any(|(owner, _)| *owner == tune)
+                let held = engine().held_voices();
+                (
+                    held.iter().any(|(owner, _)| *owner == tune),
+                    held.iter().any(|(_, freq)| *freq == 440.0),
+                )
             };
-            assert!(sounding(), "the song plays before");
+            assert_eq!(sounding(), (true, true), "song and voice before");
 
             dev.save("main.lua", &format!("{main}\n-- edited"));
             assert_eq!(dev.reload(), ScriptReload::Reloaded);
 
-            assert!(!sounding(), "the song is stopped after");
+            assert_eq!(sounding(), (false, true), "song and voice after");
             assert!(
                 !dev.eval::<bool>("return song.position(Tune, 0) ~= nil"),
                 "its handle is gone"
@@ -5631,7 +5601,7 @@ mod tests {
 
         #[test]
         fn a_reset_after_reloads_rebuilds_modules_from_scratch() {
-            // A reset stops the global synth and pattern registry; `Dev`
+            // A reset stops the global synth and song registry; `Dev`
             // holds the audio test lock.
             let mut dev = Dev::start(&[("main.lua", ENEMY_MAIN), ("enemy.lua", ENEMY)]);
             for n in 2..4 {
@@ -5652,25 +5622,25 @@ mod tests {
         }
     }
 
-    /// `pattern.compile`'s step volume, and its refusal of the retired
-    /// step slide (ADR 0025).
+    /// `song.compile`'s step volume, and its refusal of the retired step
+    /// slide (ADR 0025).
     mod step_params_compile {
-        use crate::api::engine::register_pattern_api;
+        use crate::api::engine::register_song_api;
         use crate::audio_engine::lock_engine_for_test;
         use mlua::Lua;
 
-        fn compile(track: &str) -> mlua::Result<mlua::Value> {
+        fn compile(steps: &str) -> mlua::Result<mlua::Value> {
             let lua = Lua::new();
             lua.globals()
-                .set("pattern", lua.create_table().unwrap())
+                .set("song", lua.create_table().unwrap())
                 .unwrap();
-            register_pattern_api(&lua).unwrap();
+            register_song_api(&lua).unwrap();
             let src = format!(
-                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
+                "return song.compile({{ instruments = {{ lead = {{}} }},
+                   phrases = {{ lead = {{ instrument = 'lead', steps = {steps} }} }},
+                   chains = {{ a = {{ 'lead' }} }}, rows = {{ {{ 'a' }} }} }})"
             );
-            let result = lua.load(src).eval::<mlua::Value>();
-            crate::pattern_registry::stop_all();
-            result
+            lua.load(src).eval::<mlua::Value>()
         }
 
         fn error_of(track: &str) -> String {
@@ -5699,7 +5669,7 @@ mod tests {
             ] {
                 let err = error_of(track);
                 assert!(
-                    err.contains("track 'lead'")
+                    err.contains("phrase 'lead'")
                         && err.contains("step 2")
                         && err.contains("PSL")
                         && err.contains("nekomata migrate"),
@@ -5715,7 +5685,7 @@ mod tests {
                     r#"{{ "C4", "-", {{ note = "E4", volume = {bad} }} }}"#
                 ));
                 assert!(
-                    err.contains("track 'lead'")
+                    err.contains("phrase 'lead'")
                         && err.contains("step 3")
                         && err.contains("volume"),
                     "volume = {bad}: {err}"
@@ -5735,7 +5705,7 @@ mod tests {
         fn steps_of(track: &str) -> Vec<crate::pattern::Step> {
             let lua = Lua::new();
             let tbl: mlua::Table = lua.load(format!("return {track}")).eval().unwrap();
-            crate::api::engine::parse_token_table(&tbl, "lead").unwrap()
+            crate::api::engine::parse_steps(&tbl, "phrase 'lead'").unwrap()
         }
 
         #[test]
@@ -5761,25 +5731,25 @@ mod tests {
         }
     }
 
-    /// `pattern.compile`'s per-step `cmd`: a step command (ADR 0023).
+    /// `song.compile`'s per-step `cmd`: a step command (ADR 0023).
     mod step_command_compile {
-        use crate::api::engine::register_pattern_api;
+        use crate::api::engine::register_song_api;
         use crate::audio_engine::lock_engine_for_test;
         use crate::step_command::{COMMANDS, CommandType, StepCommand};
         use mlua::Lua;
 
-        fn compile(track: &str) -> mlua::Result<mlua::Value> {
+        fn compile(steps: &str) -> mlua::Result<mlua::Value> {
             let lua = Lua::new();
             lua.globals()
-                .set("pattern", lua.create_table().unwrap())
+                .set("song", lua.create_table().unwrap())
                 .unwrap();
-            register_pattern_api(&lua).unwrap();
+            register_song_api(&lua).unwrap();
             let src = format!(
-                "return pattern.compile({{ lead = {track} }}, {{ bpm = 120, instruments = {{ lead = {{}} }} }})"
+                "return song.compile({{ instruments = {{ lead = {{}} }},
+                   phrases = {{ lead = {{ instrument = 'lead', steps = {steps} }} }},
+                   chains = {{ a = {{ 'lead' }} }}, rows = {{ {{ 'a' }} }} }})"
             );
-            let result = lua.load(src).eval::<mlua::Value>();
-            crate::pattern_registry::stop_all();
-            result
+            lua.load(src).eval::<mlua::Value>()
         }
 
         fn error_of(track: &str) -> String {
@@ -5801,7 +5771,7 @@ mod tests {
         fn steps_of(track: &str) -> Vec<crate::pattern::Step> {
             let lua = Lua::new();
             let tbl: mlua::Table = lua.load(format!("return {track}")).eval().unwrap();
-            crate::api::engine::parse_token_table(&tbl, "lead").unwrap()
+            crate::api::engine::parse_steps(&tbl, "phrase 'lead'").unwrap()
         }
 
         /// Whether ADR 0023's table allows `name` on a note, a tie and a
@@ -5834,7 +5804,7 @@ mod tests {
                     } else {
                         let err = error_of(&track);
                         assert!(
-                            err.contains("track 'lead'")
+                            err.contains("phrase 'lead'")
                                 && err.contains("step 2")
                                 && err.contains(info.name),
                             "{track}: {err}"
@@ -5845,7 +5815,7 @@ mod tests {
         }
 
         #[test]
-        fn a_malformed_cmd_is_a_compile_error_naming_the_track_and_step() {
+        fn a_malformed_cmd_is_a_compile_error_naming_the_phrase_and_step() {
             for bad in [
                 r#""XYZ03""#,
                 r#""KIL3""#,
@@ -5861,7 +5831,7 @@ mod tests {
                     r#"{{ "C4", "-", {{ note = "E4", cmd = {bad} }} }}"#
                 ));
                 assert!(
-                    err.contains("track 'lead'") && err.contains("step 3") && err.contains("cmd"),
+                    err.contains("phrase 'lead'") && err.contains("step 3") && err.contains("cmd"),
                     "cmd = {bad}: {err}"
                 );
             }
@@ -5895,77 +5865,6 @@ mod tests {
             );
             assert_eq!(steps[2], Step::Rest { cmd: kil(0xFF) });
             assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmd.is_none()));
-        }
-    }
-
-    /// `pattern.compile`'s `opts.order`: the tracks' column order, which
-    /// a pattern file can't keep in its `tracks` table (ADR 0026).
-    mod track_order_compile {
-        use crate::api::engine::register_pattern_api;
-        use crate::audio_engine::lock_engine_for_test;
-        use mlua::Lua;
-
-        /// The track names of the pattern `opts` compiles to (tracks
-        /// `bass`, `lead` and `kick`), or compile's error.
-        fn compile(opts: &str) -> Result<Vec<String>, String> {
-            let _guard = lock_engine_for_test();
-            let lua = Lua::new();
-            lua.globals()
-                .set("pattern", lua.create_table().unwrap())
-                .unwrap();
-            register_pattern_api(&lua).unwrap();
-            let src = format!(
-                r#"return pattern.compile(
-                    {{ bass = "A2", lead = "E4", kick = "C2" }},
-                    {{ instruments = {{ bass = {{}}, lead = {{}}, kick = {{}} }}{opts} }})"#
-            );
-            let result = lua.load(src).eval::<u64>();
-            let names = result.map_err(|e| e.to_string()).map(|id| {
-                let handle = crate::pattern::PatternHandle::new(id);
-                let pattern = crate::pattern_registry::compiled(handle).unwrap();
-                pattern.tracks.iter().map(|t| t.name.clone()).collect()
-            });
-            crate::pattern_registry::stop_all();
-            names
-        }
-
-        #[test]
-        fn tracks_follow_opts_order_where_it_disagrees_with_name_order() {
-            assert_eq!(
-                compile(r#", order = { "lead", "kick", "bass" }"#).unwrap(),
-                ["lead", "kick", "bass"]
-            );
-        }
-
-        #[test]
-        fn without_opts_order_tracks_are_in_name_order() {
-            assert_eq!(compile("").unwrap(), ["bass", "kick", "lead"]);
-        }
-
-        #[test]
-        fn an_order_that_does_not_name_every_track_exactly_once_is_refused() {
-            for (order, problem) in [
-                (
-                    r#"{ "lead", "bass" }"#,
-                    "`opts.order` leaves out track 'kick'",
-                ),
-                (
-                    r#"{ "lead", "kick", "bass", "lead" }"#,
-                    "`opts.order` names track 'lead' twice",
-                ),
-                (
-                    r#"{ "lead", "kick", "bass", "hat" }"#,
-                    "`opts.order` names 'hat', which isn't a track",
-                ),
-                (
-                    r#"{ "lead", "kick", 3 }"#,
-                    "`opts.order` must list track names",
-                ),
-                (r#""lead""#, "`opts.order` must list track names"),
-            ] {
-                let err = compile(&format!(", order = {order}")).unwrap_err();
-                assert!(err.contains(problem), "{order}: {err}");
-            }
         }
     }
 }

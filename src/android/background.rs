@@ -5,7 +5,7 @@
 //! thread can't act: music starves and stops by itself, but the audio
 //! thread keeps rendering whatever synth voice was sounding. So
 //! [`enter`], called on the UI thread from the activity's `onPause`,
-//! silences synth and patterns directly (both switches are thread-safe).
+//! silences synth voices and songs directly (both switches are thread-safe).
 //! Resuming waits for the game thread ([`take_returned`]), which knows
 //! whether the pause menu still holds the audio.
 
@@ -17,7 +17,7 @@ static BACKGROUNDED: AtomicBool = AtomicBool::new(false);
 static RETURNED: AtomicBool = AtomicBool::new(false);
 
 /// The app left the screen: silence synth voices and pause music
-/// sequencing (patterns and songs) now.
+/// sequencing (songs) now.
 pub fn enter() {
     if !BACKGROUNDED.swap(true, Ordering::SeqCst) {
         crate::audio_engine::engine().set_paused(true);

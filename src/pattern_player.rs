@@ -1,4 +1,5 @@
-//! One playing pattern, on the audio side: its [`PatternClock`] and what
+//! One playing pattern (a song's phrase on one track: see `song_player`),
+//! on the audio side: its [`PatternClock`] and what
 //! each track remembers between steps. The mixer ticks it once per output
 //! sample, so a step's notes start on the exact sample the step does (ADR
 //! 0017), and a step command's tick-timed actions on the exact sample of
@@ -205,7 +206,6 @@ pub struct PatternPlayer {
     clock: PatternClock,
     /// One per track of the pattern it was built for.
     tracks: Vec<TrackPlayback>,
-    paused: bool,
     /// The shared step last started: wrapped in loop mode and in a one-shot
     /// a `HOP` keeps playing, the track length once a one-shot has run out.
     /// Each track's own row is in its [`TrackStep`]. A step starts on its first tick, even when
@@ -252,7 +252,6 @@ impl PatternPlayer {
             id,
             clock,
             tracks: vec![TrackPlayback::default(); pattern.tracks.len()],
-            paused: false,
             current_step: from,
             finished: false,
             song_tempo: false,
@@ -282,15 +281,11 @@ impl PatternPlayer {
         }
     }
 
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
     /// The tempo a `TPO` on the step starting on the next sample sets, the
     /// rightmost track's, and the exact sample that step starts on. Reads
     /// the step as [`PatternPlayer::tick`] will play it. Doesn't allocate.
     pub fn tempo_due(&self, pattern: &Pattern) -> Option<(f32, f64)> {
-        if self.paused || self.finished {
+        if self.finished {
             return None;
         }
         let at = self.clock.peek().filter(|at| at.tick == 0)?;
@@ -334,16 +329,11 @@ impl PatternPlayer {
         self.finished
     }
 
-    /// A paused player's clock stands still.
-    pub fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
-    }
-
     /// The next sample starts a step past the end of one-shot `pattern` on
     /// every track: it has run out there. A track a `HOP` keeps going
     /// hasn't.
     pub fn runs_out_next(&self, pattern: &Pattern) -> bool {
-        if self.paused || self.finished || pattern.looping {
+        if self.finished || pattern.looping {
             return false;
         }
         let Some(at) = self.clock.peek().filter(|at| at.tick == 0) else {
@@ -361,7 +351,7 @@ impl PatternPlayer {
 
     /// Plays on into `pattern` from the step about to start, which is its
     /// step 0: at the clock's tempo and `pattern`'s step rate, without a
-    /// sample's drift (see [`PatternClock::restart`]). Unlike a seek, held
+    /// sample's drift (see [`PatternClock::restart`]). Unlike a fresh player, held
     /// voices, the last pitch, the held voice's instrument and an arpeggio
     /// go on, so a tie or a `PSL` on step 0 continues from before. `pattern` has as many tracks as
     /// the one before. Doesn't allocate.
@@ -369,20 +359,6 @@ impl PatternPlayer {
         self.clock.restart(pattern.steps_per_beat);
         self.current_step = 0;
         for track in &mut self.tracks {
-            track.hop = Hop::default();
-        }
-    }
-
-    /// Moves to the start of `step`: the next tick plays it. The seek
-    /// breaks any phrase: no glide from before it, no legato continuation.
-    /// Held voices stay, so the step releases them.
-    #[cfg(any(desktop, test))]
-    pub fn seek(&mut self, step: usize) {
-        self.clock.seek(step as u64);
-        self.current_step = step;
-        for track in &mut self.tracks {
-            track.prev_pitch = None;
-            track.arp = None;
             track.hop = Hop::default();
         }
     }
@@ -397,7 +373,7 @@ impl PatternPlayer {
         next_voice: &mut impl FnMut() -> u32,
         emit: &mut impl FnMut(Action),
     ) -> bool {
-        if self.paused || self.finished {
+        if self.finished {
             return false;
         }
         let Some(at) = self.clock.tick() else {
@@ -1010,18 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_player_stands_still() {
-        let p = compile_pattern("A4, C4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
-        let mut playing = Playing::new(p);
-        let _ = playing.run(STEP / 2);
-        playing.player.set_paused(true);
-        assert!(playing.run(3 * STEP).is_empty());
-        playing.player.set_paused(false);
-        assert!(playing.run(STEP / 2).is_empty(), "half a step was left");
-        assert_eq!(freqs(&playing.run(1)), vec![hz("C4")]);
-    }
-
-    #[test]
     fn a_player_built_from_a_step_starts_there() {
         let p =
             compile_pattern("A4, C4, E4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
@@ -1029,24 +993,6 @@ mod tests {
         playing.player = PatternPlayer::new(7, &p, 2);
         assert_eq!(playing.player.current_step(), 2);
         assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
-    }
-
-    #[test]
-    fn a_seek_plays_that_step_on_the_next_sample() {
-        let p = compile_pattern(
-            "A4, C4, E4, G4",
-            60.0,
-            1.0,
-            default_patch(),
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-        let mut playing = Playing::new(p);
-        let _ = playing.run(10);
-        playing.player.seek(2);
-        assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
-        assert_eq!(freqs(&playing.run(STEP)), vec![hz("G4")]);
     }
 
     #[test]
@@ -1367,20 +1313,6 @@ mod tests {
                 // A new playback has nothing to glide from.
                 p.player = PatternPlayer::new(8, &p.pattern, 0);
                 assert_eq!(note_ons(&p.run(1))[0].glide, None);
-            }
-
-            #[test]
-            fn after_a_seek_the_note_plays_plain() {
-                let mut p = one_track(
-                    vec![note("C4"), note("G4"), note_with("E4", "PSL02")],
-                    sustaining(),
-                    false,
-                );
-                let _ = p.run(STEP + 1);
-                p.player.seek(2);
-                let seeked = p.run(1);
-                assert_eq!(seeked[0], Action::NoteOff { voice: 2 });
-                assert_eq!(note_ons(&seeked)[0].glide, None);
             }
 
             #[test]
@@ -2413,25 +2345,6 @@ mod tests {
         }
 
         #[test]
-        fn the_rightmost_tpo_follows_opts_order_not_track_names() {
-            // `a` sorts first but `opts.order` puts it rightmost, so its
-            // 120 bpm beats `b`'s 30.
-            let mut playing = tracks(
-                vec![
-                    vec![note("C4"), with(note("E4"), "TPO78"), note("G4")],
-                    vec![Step::REST, with(Step::REST, "TPO1E"), Step::REST],
-                ],
-                false,
-            );
-            playing
-                .pattern
-                .put_in_order(&["b".to_string(), "a".to_string()])
-                .unwrap();
-            let notes = playing.note_ons_timed(STEP + FAST + 1);
-            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
-        }
-
-        #[test]
         fn tpo00_does_nothing() {
             let mut playing = tracks(
                 vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],
@@ -2828,17 +2741,6 @@ mod tests {
                 ]
             );
             assert!(!playing.player.is_finished());
-        }
-
-        #[test]
-        fn a_seek_drops_a_pending_hop() {
-            let mut playing = tracks(
-                vec![vec![note("C4"), with(note("D4"), "HOP00"), note("E4")]],
-                true,
-            );
-            let _ = playing.run(STEP + 1);
-            playing.player.seek(2);
-            assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
         }
     }
 }

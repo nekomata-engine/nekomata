@@ -11,9 +11,9 @@
 
 use crate::api::engine::{
     InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
-    register_input_api, register_music_api, register_nekomata_measure_text, register_pattern_api,
-    register_quit_api, register_save_api, register_sfx_api, register_song_api,
-    register_sprite_batch_api, register_synth_api,
+    register_input_api, register_music_api, register_nekomata_measure_text, register_quit_api,
+    register_save_api, register_sfx_api, register_song_api, register_sprite_batch_api,
+    register_synth_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
 use crate::assets::{
@@ -289,8 +289,8 @@ impl Game {
 
 /// **Reset** and pause-menu **menu items**.
 impl Game {
-    /// **Reset**: stops every sounding **voice**, playing **pattern** and
-    /// playing **song** (no voice id survives to stop them later), silences
+    /// **Reset**: stops every sounding **voice** and every playing
+    /// **song** (no voice id survives to stop them later), silences
     /// the **sends'** tails, clears **menu items**, running **effects** and
     /// **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
@@ -305,7 +305,6 @@ impl Game {
     pub(crate) fn reset(&mut self) -> bool {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
         crate::audio_engine::engine().post(crate::audio_engine::Event::ClearSends);
-        crate::pattern_registry::stop_all();
         crate::song_registry::stop_all();
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
@@ -453,7 +452,7 @@ impl Game {
     /// Every `.lua` file changed since the last *successful* reload is
     /// compiled first, and a compile error skips the reload, so a
     /// half-typed save is never half-applied. A successful reload clears
-    /// the last error and stops every playing **pattern** and **song**
+    /// the last error and stops every playing **song**
     /// (sounding **voices** keep playing: the game still holds their ids);
     /// a skipped or failed one becomes the last error. Either way the
     /// change counts as checked, so a broken save isn't retried until the
@@ -489,7 +488,6 @@ impl Game {
                 );
                 clock.lua_reloaded = lua_now;
                 self.last_error = None;
-                crate::pattern_registry::stop_all();
                 crate::song_registry::stop_all();
             }
             failed => {
@@ -642,7 +640,6 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     register_sfx_api(lua, &link.sfx).map_err(ctx("sfx.* API"))?;
     register_music_api(lua, &link.music).map_err(ctx("music.* API"))?;
     register_synth_api(lua).map_err(ctx("synth.* API"))?;
-    register_pattern_api(lua).map_err(ctx("pattern API"))?;
     register_song_api(lua).map_err(ctx("song API"))?;
     register_shader_api(lua, &link.shader).map_err(ctx("gfx.shader_* API"))?;
     register_effect_api(lua, &link.effects).map_err(ctx("effect.* API"))?;
@@ -1388,45 +1385,27 @@ mod tests {
     mod reset_and_menu_items {
         use super::*;
         use crate::audio_engine::{Event, engine, lock_engine_for_test};
-        use crate::pattern::PatternHandle;
-
-        /// Starts a held synth voice and a looping pattern, the way a game
-        /// would mid-run. Returns the pattern's id.
-        const START_SOUNDS: &str = r#"
-            synth.sfx({ shape = synth.ADSR, sustain = 0.8 })
-            local song = pattern.compile(
-              { lead = { "C4", "E4", "G4", "C5" } },
-              { bpm = 120, loop = true, instruments = { lead = {} } }
-            )
-            pattern.play(song)
-            return song
-        "#;
 
         #[test]
-        fn a_reset_stops_every_voice_and_pattern() {
+        fn a_reset_stops_every_voice() {
             let _guard = lock_engine_for_test();
             engine().post(Event::StopAll);
-            crate::pattern_registry::stop_all();
             let _ = engine().active_owners();
 
             let vfs = project(&[("main.lua", "function _init() end")]);
             let mut game = build(&vfs);
-            let song: u64 = game.frame().lua.load(START_SOUNDS).eval().unwrap();
+            game.frame()
+                .lua
+                .load("synth.sfx({ shape = synth.ADSR, sustain = 0.8 })")
+                .exec()
+                .unwrap();
             let _ = engine().active_owners();
             assert!(!engine().held_voices().is_empty(), "a voice is sounding");
-            assert!(
-                crate::pattern_registry::compiled(PatternHandle::new(song)).is_some(),
-                "the pattern is playing"
-            );
 
             assert!(game.reset());
 
             let _ = engine().active_owners();
             assert_eq!(engine().held_voices(), vec![], "voices survive a reset");
-            assert!(
-                crate::pattern_registry::compiled(PatternHandle::new(song)).is_none(),
-                "patterns survive a reset"
-            );
         }
 
         #[test]
@@ -1434,7 +1413,7 @@ mod tests {
             let _guard = lock_engine_for_test();
             engine().install_part_renderers_for_test();
             engine().post(Event::StopAll);
-            crate::pattern_registry::stop_all();
+            crate::song_registry::stop_all();
             let vfs = project(&[("main.lua", "function _init() end")]);
             let mut game = build(&vfs);
             let id: u32 = game
@@ -1462,7 +1441,7 @@ mod tests {
             engine().install_part_renderers_for_test();
             engine().post(Event::StopAll);
             engine().post(Event::ClearSends);
-            crate::pattern_registry::stop_all();
+            crate::song_registry::stop_all();
             let vfs = project(&[("main.lua", "function _init() end")]);
             let mut game = build(&vfs);
             let id: u32 = game
@@ -1747,7 +1726,7 @@ mod tests {
                   sfx.play("jump")
                   Apis = {}
                   for _, t in ipairs({
-                    "gfx", "input", "sfx", "music", "synth", "pattern", "song", "effect",
+                    "gfx", "input", "sfx", "music", "synth", "song", "effect",
                     "neko", "util", "anim",
                   }) do
                     if type(_G[t]) == "table" then table.insert(Apis, t) end
@@ -1759,7 +1738,7 @@ mod tests {
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
             let apis: Vec<String> = game.frame().lua.load("return Apis").eval().unwrap();
-            assert_eq!(apis.len(), 11, "missing after reset: {apis:?}");
+            assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
         }
 
         const MENU: &str = r#"

@@ -71,7 +71,6 @@ mod msg;
 mod palette;
 mod pattern;
 mod pattern_player;
-mod pattern_registry;
 mod pause;
 mod pixels;
 mod plaits;
@@ -295,10 +294,10 @@ enum Command {
     /// its waveform mapped to the nearest model, and every
     /// `require("patches.<name>")` links the instrument file. Step slides
     /// become `PSL` step commands in pattern files, and instrument files
-    /// lose the step slide's `slide_ms` beside `parts`. Each
-    /// `patterns/<name>.lua` gets a song file, `songs/<name>.lua`, and the
-    /// Lua files still calling `pattern.*` are listed. Running it again
-    /// changes nothing.
+    /// lose the step slide's `slide_ms` beside `parts`. Songs replaced
+    /// patterns: each `patterns/<name>.lua` gets a song file,
+    /// `songs/<name>.lua`, and the Lua files still calling `pattern.*` are
+    /// listed to move to `song`. Running it again changes nothing.
     Migrate {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

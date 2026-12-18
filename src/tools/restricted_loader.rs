@@ -1,7 +1,7 @@
 //! The restricted file loader (ADR 0014): reads a plain-data Lua file
 //! without running it. A file is one `return { ... }` table constructor
 //! whose values are literals (numbers, strings, booleans) or nested tables
-//! of the same; comments are allowed. Instrument and pattern files ([`read`])
+//! of the same; comments are allowed. Instrument, song and pattern files ([`read`])
 //! may also use `synth.<CONST>`, `require("instruments.<name>")` and
 //! `require("words.<name>")`; animation files ([`read_plain`]) may not. A
 //! word file ([`read_word`]) returns one string. Anything else (arithmetic, a local, a
@@ -65,7 +65,7 @@ pub(crate) const KEYWORDS: [&str; 22] = [
 /// What a file may use beyond literals and tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialect {
-    /// Instrument and pattern files: synth constants and links too.
+    /// Instrument, song and pattern files: synth constants and links too.
     Synth,
     /// A patch file from before instruments ([`read_patch_file`]): as
     /// [`Dialect::Synth`], and the retired waveform constants too.
@@ -74,7 +74,7 @@ enum Dialect {
     Plain,
 }
 
-/// Reads a patch or pattern file's `text` as [`Data`]: the table the file
+/// Reads an instrument, song or pattern file's `text` as [`Data`]: the table the file
 /// returns, or why the file isn't plain data. Synth constants and
 /// `require("instruments.<name>")` are allowed.
 pub(crate) fn read(text: &str) -> Result<Data, String> {

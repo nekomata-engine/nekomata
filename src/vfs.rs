@@ -359,7 +359,7 @@ pub(crate) fn for_each_data_file<F: FnMut(&std::fs::DirEntry, &str)>(dir: &Path,
 /// never runs, which a script's **live reload** ignores: the
 /// `meta/nekomata.lua` LSP stub `nekomata init` ships (never executable
 /// per `is_meta_chunk`), and the `sends.lua` settings, which reload on
-/// their own without re-running the script or stopping patterns.
+/// their own without re-running the script or stopping songs.
 /// Name-specific, not directory-wide.
 #[cfg(not(android))]
 fn is_not_a_script(rel: &Path) -> bool {

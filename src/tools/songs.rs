@@ -57,14 +57,14 @@
 //!   `Ctrl+N` makes the next `01`, `02`, ... phrase, placed nowhere, and
 //!   `Ctrl+R` renames the phrase on screen, which renames every chain
 //!   entry that plays it.
-//! - **Step list** (middle): one row per step, each a pattern editor
+//! - **Step list** (middle): one row per step, each a
 //!   [step cell](super::step_cell) (note, volume, command column) and the
 //!   instrument the step plays, dimmed where it keeps the one before. The
 //!   cursor is on a part of a row: Left/Right step through the note, the
 //!   volume, the command's type and value, and the instrument.
 //! - **Step panel** (bottom): the cursor step in words.
 //!
-//! Writing is always on, with the pattern editor's keys: the piano writes
+//! Writing is always on: the piano writes
 //! a note (and plays it on the instrument the step plays), `Backspace` a
 //! rest, the backtick a tie; three digits on the volume part type the
 //! step volume; letters on the command type part narrow the commands the
@@ -99,7 +99,7 @@ use super::step_cell::{
 use super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use crate::song::SongHandle;
 use crate::step_command::{CommandType, StepCommand};
-use crate::tools::pattern_doc::Step;
+use crate::tools::step_doc::Step;
 use crate::tools::theme;
 use arrangement::Arrangement;
 use sola_raylib::prelude::*;
@@ -635,7 +635,7 @@ impl State {
         let Some(old) = self.cursor_step() else {
             return;
         };
-        // The step keeps its command, as in the pattern editor, unless the
+        // The step keeps its command, unless the
         // new kind doesn't allow it.
         let step = match old.cmd() {
             Some(cmd) => step.with_cmd(Some(cmd)).unwrap_or_else(|| {
@@ -1295,7 +1295,7 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
     }
 }
 
-/// The piano and the editing keys, as in the pattern editor's edit mode.
+/// The piano and the editing keys.
 fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
         let held = rl.is_key_down(key);
@@ -1639,7 +1639,7 @@ fn draw_steps(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     for (row, at) in shown.enumerate() {
         let r = row_rect(row);
         let line = Rectangle::new(GRID_X, r.y, width, ROW_H);
-        let on_beat = super::patterns::knobs::on_beat(at, phrase.steps_per_beat);
+        let on_beat = super::step_cell::on_beat(at, phrase.steps_per_beat);
         if on_beat && row > 0 {
             d.draw_line_ex(
                 Vector2::new(GRID_X, r.y),

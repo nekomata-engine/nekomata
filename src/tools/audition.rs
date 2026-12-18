@@ -1,5 +1,5 @@
 //! The tools window playing synth voices through the same callback mixer a
-//! game uses. Shared by the patch and pattern editors.
+//! game uses. Shared by the instrument and song editors.
 //!
 //! Auditioning ignores the game's saved volume settings: the tools process
 //! never reads them, and [`attach_mixer`] sets both synth buses to full.
@@ -9,7 +9,7 @@ use crate::audio_engine::{Bus, Event, engine};
 use sola_raylib::prelude::RaylibAudio;
 
 /// The owner tag on every voice the tools window starts, so they can be
-/// stopped together. Pattern ids count up from 1 and never reach it.
+/// stopped together. Song ids count up from `2^32` and never reach it.
 pub(crate) const AUDITION_OWNER: u64 = u64::MAX;
 
 /// Attaches the callback mixer to the tools window's audio device. The

@@ -1994,7 +1994,7 @@ impl super::editor_file::Kind for InstrumentKind {
     fn in_gesture(&self, doc: &Document) -> bool {
         doc.in_gesture()
     }
-    /// Renames the patch file and rewrites the pattern files that link it
+    /// Renames the instrument file and rewrites the song files that link it
     /// ([`patch_rename::rename`](super::patch_rename::rename)).
     fn move_file(
         &self,
@@ -2005,21 +2005,17 @@ impl super::editor_file::Kind for InstrumentKind {
         let project = dir.parent().unwrap_or(dir);
         super::patch_rename::rename(project, old, new)
     }
-    /// Refuses while a pattern file links the instrument, or one can't be
+    /// Refuses while a song file links the instrument, or one can't be
     /// read: deleting it would leave a dangling `require`.
     fn check_delete(&self, dir: &std::path::Path, name: &str) -> Result<(), String> {
         let project = dir.parent().unwrap_or(dir);
         let refuse = |why: String| Err(format!("can't delete instruments/{name}.lua: {why}"));
-        match super::patch_rename::linking_patterns(project, name) {
+        match super::patch_rename::linking_songs(project, name) {
             Err(reason) => refuse(reason),
-            Ok(patterns) if patterns.is_empty() => Ok(()),
-            Ok(patterns) => {
-                let noun = if patterns.len() == 1 {
-                    "pattern"
-                } else {
-                    "patterns"
-                };
-                refuse(format!("linked by {noun} {}", patterns.join(", ")))
+            Ok(songs) if songs.is_empty() => Ok(()),
+            Ok(songs) => {
+                let noun = if songs.len() == 1 { "song" } else { "songs" };
+                refuse(format!("linked by {noun} {}", songs.join(", ")))
             }
         }
     }

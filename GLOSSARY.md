@@ -403,18 +403,27 @@ details, no specs.
   silent past their end (one-shot). Distinct from the "music track"
   (streamed file) concept. Once **songs** are built (#303), a track is
   one of a song's 8 columns instead, played through its own **chains**.
-- **Song** — a piece of synth music: rows by **tracks**, where each cell
-  names a **chain** or is empty. Each track moves down its own column at
+- **Song** — a piece of synth music: **rows** by **tracks**, where each
+  **song cell** names a **chain** or is empty. Each track moves down its own column at
   its own pace, so tracks need not be on the same row; a track loops back
   to its first row at an empty one, or falls silent there in a one-shot
   song. Holds the tempo every track plays at. (ADR 0028)
   _Avoid_: arrangement, tune, sequence.
-- **Chain** — an ordered list of **phrases**, each entry with an optional
-  transpose: the unit a **song** cell plays, so a run of phrases can be
-  reused and transposed as one. Once an entry's phrase ends, the track
-  plays the next entry; after the last, it moves to its next row.
+- **Row** — one line of a **song**: its index and one **song cell** per
+  **track**. (ADR 0028)
+- **Song cell** — one **track**'s place on a **row**, naming a **chain**
+  or empty. Always "song cell", since the phrase screen has cells too.
+  _Avoid_: song entry, a bare "cell", slot.
+- **Chain** — an ordered list of 1 to 16 **chain entries**: the unit a
+  **song cell** plays, so a run of **phrases** can be reused and
+  transposed as one. Once a chain entry's phrase ends, the track plays
+  the next; after the last, it moves to its next **row**. Chains and
+  phrases are named with 1 to 8 of lowercase `a-z`, digits and `_`.
   (ADR 0028)
   _Avoid_: phrase list, pattern list.
+- **Chain entry** — one position in a **chain**: a **phrase** and its
+  transpose, in whole semitones.
+  _Avoid_: a bare "entry", slot.
 - **Phrase** — one track's worth of **steps** of any length, with its own
   step rate (steps per beat of the **song**'s tempo) and a starting
   **instrument** that any step can change. The unit of note writing.

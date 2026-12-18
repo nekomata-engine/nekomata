@@ -16,6 +16,33 @@ use std::collections::BTreeMap;
 /// The most tracks a song has: the cells of one row.
 pub const MAX_TRACKS: usize = 8;
 
+/// The most chain entries a chain holds.
+pub const MAX_CHAIN_ENTRIES: usize = 16;
+
+/// The longest name a chain or phrase takes.
+pub const MAX_NAME_LEN: usize = 8;
+
+/// Whether `name` fits a chain or phrase: 1 to [`MAX_NAME_LEN`] of
+/// lowercase `a-z`, digits and `_`, what the song editor shows and types.
+pub fn is_valid_name(name: &str) -> bool {
+    (1..=MAX_NAME_LEN).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The error a name that isn't [valid](is_valid_name) gives, naming
+/// its `kind` ("chain" or "phrase").
+fn check_name(kind: &str, name: &str) -> Result<(), ParseError> {
+    if is_valid_name(name) {
+        Ok(())
+    } else {
+        Err(error(format!(
+            "{kind} '{name}': a name is 1 to {MAX_NAME_LEN} of a-z, 0-9 and _"
+        )))
+    }
+}
+
 /// A compiled song's handle, as `song.compile` gives it to Lua. Its id is
 /// also the owner the mixer gives the song's voices, so stopping the song
 /// stops only its own: song ids count up from [`SongHandle::FIRST_ID`],
@@ -54,7 +81,7 @@ pub struct PhraseSpec {
 }
 
 /// A chain entry as written: the phrase it plays, and the semitones that
-/// shift every note of it.
+/// shift every note of it, a whole number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntrySpec {
     pub phrase: String,
@@ -184,6 +211,7 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         .collect();
     let mut phrases = Vec::with_capacity(spec.phrases.len());
     for (name, phrase) in &spec.phrases {
+        check_name("phrase", name)?;
         if !positive(phrase.steps_per_beat) {
             return Err(error(format!(
                 "phrase '{name}': steps_per_beat must be positive"
@@ -245,6 +273,13 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         if entries.is_empty() {
             return Err(error(format!("chain '{name}' has no entries")));
         }
+        check_name("chain", name)?;
+        if entries.len() > MAX_CHAIN_ENTRIES {
+            return Err(error(format!(
+                "chain '{name}' has {} entries; a chain has at most {MAX_CHAIN_ENTRIES}",
+                entries.len()
+            )));
+        }
         let mut resolved = Vec::with_capacity(entries.len());
         for (i, entry) in entries.iter().enumerate() {
             let place = || format!("chain '{name}': entry {}", i + 1);
@@ -254,6 +289,12 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
             };
             if !entry.transpose.is_finite() {
                 return Err(error(format!("{}: transpose must be a number", place())));
+            }
+            if entry.transpose.fract() != 0.0 {
+                return Err(error(format!(
+                    "{}: transpose must be whole semitones",
+                    place()
+                )));
             }
             resolved.push(if entry.transpose == 0.0 {
                 index
@@ -382,6 +423,59 @@ pub(crate) mod tests {
             error_of(spec),
             "chain 'c0': entry 2: transpose must be a number"
         );
+    }
+
+    #[test]
+    fn a_fractional_transpose_names_its_chain_and_entry() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.chains.get_mut("c0").unwrap().push(EntrySpec {
+            phrase: "p0".into(),
+            transpose: 2.5,
+        });
+        assert_eq!(
+            error_of(spec.clone()),
+            "chain 'c0': entry 2: transpose must be whole semitones"
+        );
+        spec.chains.get_mut("c0").unwrap()[1].transpose = -7.0;
+        assert!(compile(spec).is_ok());
+    }
+
+    #[test]
+    fn a_chain_of_more_than_sixteen_entries_is_refused() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        spec.chains.insert("c0".into(), vec!["p0".into(); 16]);
+        assert!(compile(spec.clone()).is_ok());
+        spec.chains.get_mut("c0").unwrap().push("p0".into());
+        assert_eq!(
+            error_of(spec),
+            "chain 'c0' has 17 entries; a chain has at most 16"
+        );
+    }
+
+    #[test]
+    fn a_bad_chain_or_phrase_name_is_refused() {
+        let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
+        let phrase = spec.phrases.remove("p0").unwrap();
+        spec.phrases.insert("a_23456789".into(), phrase.clone());
+        spec.chains.insert("c0".into(), vec!["a_23456789".into()]);
+        assert_eq!(
+            error_of(spec.clone()),
+            "phrase 'a_23456789': a name is 1 to 8 of a-z, 0-9 and _"
+        );
+        spec.phrases.clear();
+        spec.phrases.insert("a_234567".into(), phrase);
+        spec.chains.insert("c0".into(), vec!["a_234567".into()]);
+        assert!(compile(spec.clone()).is_ok());
+        for bad in ["Verse", "", "drum-1"] {
+            let mut spec = spec.clone();
+            let entries = spec.chains.remove("c0").unwrap();
+            spec.chains.insert(bad.into(), entries);
+            spec.rows[0][0] = Some(bad.into());
+            assert_eq!(
+                error_of(spec),
+                format!("chain '{bad}': a name is 1 to 8 of a-z, 0-9 and _")
+            );
+        }
     }
 
     #[test]

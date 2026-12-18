@@ -51,7 +51,7 @@
 
 mod geometry;
 mod instrument_watch;
-mod knobs;
+pub(super) mod knobs;
 mod playback;
 mod toolbar;
 mod track_header;
@@ -63,6 +63,10 @@ use super::instrument_doc;
 use super::patch_rename;
 use super::pattern_doc::{self, CmdEdit, Command, Document, Pattern, PatternKind, Selection, Step};
 use super::piano::{self, Piano};
+use super::step_cell::{
+    self, CursorPart, DIGIT_KEYS, GridCommand, Letter, NO_COMMAND, draw_step, letter_key, part_at,
+    part_rect,
+};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::pattern::PatternHandle;
 use crate::step_command::{CommandType, StepCommand};
@@ -94,7 +98,7 @@ const GRID: Grid = Grid {
         y: TRACK_HEADER_Y + TRACK_HEADER_H + 4.0,
     },
     gutter: 40.0,
-    col_w: 176.0,
+    col_w: step_cell::CELL_W,
     row_h: 24.0,
     tracks_visible: 5,
     rows_visible: ((HINT_Y - 8.0 - (TRACK_HEADER_Y + TRACK_HEADER_H + 4.0)) / 24.0) as usize,
@@ -257,88 +261,11 @@ struct SelectionDrag {
     shown: f32,
 }
 
-/// The parts of a grid cell the cursor can be on, left to right: each
-/// track has four, the note, the volume, and the command column's type
-/// and value (`C-4 │ 80 / KIL03`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum CursorPart {
-    Note,
-    Volume,
-    CommandType,
-    CommandValue,
-}
-
-impl CursorPart {
-    /// Every part, in the order Left/Right steps through them.
-    const ALL: [CursorPart; 4] = [
-        CursorPart::Note,
-        CursorPart::Volume,
-        CursorPart::CommandType,
-        CursorPart::CommandValue,
-    ];
-
-    /// Whether it's one of the command column's parts.
-    fn is_command(self) -> bool {
-        matches!(self, CursorPart::CommandType | CursorPart::CommandValue)
-    }
-}
-
-/// Where a cell's volume part starts, right of the note.
-const VOLUME_PART_X: f32 = 56.0;
-/// Where a cell's volume is written, inside its volume part.
-const VOLUME_X: f32 = 60.0;
-/// Where the command column's type part starts, right of the volume.
-const COMMAND_PART_X: f32 = 100.0;
-/// Where a command's type is written.
-const COMMAND_X: f32 = COMMAND_PART_X + 4.0;
-/// Where the command value part starts, right of the type.
-const COMMAND_VALUE_PART_X: f32 = 142.0;
-/// Where a command's value is written.
-const COMMAND_VALUE_X: f32 = COMMAND_VALUE_PART_X + 4.0;
-
-/// Where each part of a cell starts, left to right; the last runs to the
-/// cell's right edge.
-const PART_XS: [(CursorPart, f32); 4] = [
-    (CursorPart::Note, 0.0),
-    (CursorPart::Volume, VOLUME_PART_X),
-    (CursorPart::CommandType, COMMAND_PART_X),
-    (CursorPart::CommandValue, COMMAND_VALUE_PART_X),
-];
-
-/// The part of `cell` at `at`: the note, the volume, then the command's
-/// type and value, side by side.
-fn part_at(cell: Rectangle, at: Vector2) -> CursorPart {
-    let x = at.x - cell.x;
-    PART_XS
-        .into_iter()
-        .rev()
-        .find(|&(_, from)| x >= from)
-        .map_or(CursorPart::Note, |(part, _)| part)
-}
-
-/// Where `part` of `cell` sits: the cursor draws around it.
-fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
-    let at = PART_XS.iter().position(|&(p, _)| p == part).unwrap_or(0);
-    let from = PART_XS[at].1;
-    let to = PART_XS.get(at + 1).map_or(cell.width, |&(_, x)| x);
-    Rectangle::new(cell.x + from, cell.y, to - from, cell.height)
-}
-
 /// The toast for an edit on a row past its track's end.
 const PAST_END: &str = "past the track end: Ctrl+E sets the end";
-/// The toast for a command value edit on a step without a command.
-const NO_COMMAND: &str = "no command here: pick its type first";
 
 /// The toast for a command change over a selection that holds no command.
 const NO_COMMANDS_SELECTED: &str = "no commands in the selection";
-
-/// What a grid cell shows in its command column ([`State::grid_command`]).
-struct GridCommand {
-    kind: String,
-    value: String,
-    /// The part being typed in, drawn in the accent colour.
-    typing: Option<CursorPart>,
-}
 
 /// What a typed name renames.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -595,11 +522,6 @@ impl State {
         self.typed_on(CursorPart::Volume, 3)
     }
 
-    /// The command value being typed as the grid shows it: `A_`.
-    fn typed_command_value(&self) -> Option<String> {
-        self.typed_on(CursorPart::CommandValue, 2)
-    }
-
     /// What's typed on `part`, when the cursor is on it, padded with `_`
     /// to `width`.
     fn typed_on(&self, part: CursorPart, width: usize) -> Option<String> {
@@ -631,19 +553,12 @@ impl State {
     /// The command types the letters typed on the type part leave for the
     /// cursor's step, in the order Ctrl+Up cycles them. `None` when no
     /// letters are typed there.
-    fn command_choices(&self) -> Option<Vec<&'static str>> {
-        let types = self.typed_types()?;
-        Some(types.into_iter().map(|t| t.info().name).collect())
-    }
-
-    /// [`State::command_choices`], as types.
     fn typed_types(&self) -> Option<Vec<CommandType>> {
         let typed = self
             .typing
             .as_deref()
             .filter(|_| self.part == CursorPart::CommandType)?;
-        let kind = self.cursor_step()?.kind();
-        Some(CommandType::matching(typed, kind).collect())
+        Some(step_cell::typed_types(typed, self.cursor_step()?))
     }
 
     /// A letter typed on the command type part (edit mode): it narrows the
@@ -654,22 +569,13 @@ impl State {
             self.toast = Some(PAST_END.into());
             return;
         };
-        let typed = format!(
-            "{}{}",
-            self.typing.as_deref().unwrap_or_default(),
-            char::from(letter)
-        );
-        let choices: Vec<CommandType> = CommandType::matching(&typed, step.kind()).collect();
-        match choices[..] {
-            [] => {
-                let kind = step.kind();
-                self.toast = Some(format!("no command starting {typed} goes on a {kind}"));
-            }
-            [one] => {
+        match step_cell::type_letter(self.typing.as_deref(), step, letter) {
+            Letter::Refused(toast) => self.toast = Some(toast),
+            Letter::Picked(one) => {
                 self.typing = None;
                 self.write_command_type(one);
             }
-            _ => self.typing = Some(typed),
+            Letter::Narrowed(typed) => self.typing = Some(typed),
         }
     }
 
@@ -796,48 +702,23 @@ impl State {
     /// command, then its help (or the types the typed letters leave, then
     /// what `Enter` picks).
     fn command_lines(&self) -> [String; 2] {
-        if let (Some(names), Some(typed)) = (self.command_choices(), self.typing.as_deref()) {
-            let first = names.first().copied().unwrap_or("-");
-            return [
-                format!("{typed}: {}", names.join(" ")),
-                format!("enter: {first}"),
-            ];
-        }
-        match self.cursor_step().map(|s| s.cmd()) {
-            None => ["cmd --".into(), PAST_END.into()],
-            Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.explain()],
-            Some(None) => ["cmd --".into(), "type a letter, or ctrl+up/down".into()],
-        }
+        let typed = self
+            .typing
+            .as_deref()
+            .filter(|_| self.part == CursorPart::CommandType);
+        step_cell::command_lines(self.cursor_step(), typed, PAST_END)
     }
 
     /// What grid cell `cell` shows in its command column, as the type and
     /// the value, with the part being typed in (if any): the command, what's
     /// typed over it, or dashes for none.
     fn grid_command(&self, cell: (usize, usize), step: Step) -> GridCommand {
-        let here = self.cursor == cell;
-        let mut shown = match step.cmd() {
-            Some(cmd) => GridCommand {
-                kind: cmd.kind.info().name.into(),
-                value: format!("{:02X}", cmd.value),
-                typing: None,
-            },
-            None => GridCommand {
-                kind: "---".into(),
-                value: "--".into(),
-                typing: None,
-            },
-        };
-        if here {
-            if let Some(kind) = self.typed_on(CursorPart::CommandType, 3) {
-                shown.kind = kind;
-                shown.typing = Some(CursorPart::CommandType);
-            }
-            if let Some(value) = self.typed_command_value() {
-                shown.value = value;
-                shown.typing = Some(CursorPart::CommandValue);
-            }
-        }
-        shown
+        let typed = self
+            .typing
+            .as_deref()
+            .filter(|_| self.cursor == cell && self.part.is_command())
+            .map(|typed| (self.part, typed));
+        step_cell::grid_command(step, typed)
     }
 
     /// `Ctrl+arrows` (edit mode): changes what the cursor part holds by
@@ -1676,27 +1557,6 @@ fn track_lens(pattern: &Pattern) -> Vec<usize> {
     pattern.tracks.iter().map(|t| t.steps.len()).collect()
 }
 
-/// A note as the grid shows it: three characters, a natural with a dash
-/// (`C-4`), a sharp with its `#` (`C#4`).
-fn grid_note(midi: i32) -> String {
-    let name = pattern_doc::note_name(midi);
-    if name.as_bytes().get(1) == Some(&b'#') {
-        name
-    } else {
-        format!("{}-{}", &name[..1], &name[1..])
-    }
-}
-
-/// A step's volume as the grid's volume column shows it: `80` for 0.8.
-/// A bare note shows `100`, the patch's level it plays at (ADR 0020); a
-/// bare tie (and a rest) `--`.
-fn grid_volume(step: Step) -> String {
-    match step.plays_volume() {
-        Some(v) => format!("{:.0}", (v * 100.0).clamp(0.0, 100.0)),
-        None => "--".into(),
-    }
-}
-
 /// Follows the preview. Runs every frame, whichever tab shows; the mixer
 /// keeps the pattern's time (ADR 0017).
 pub(super) fn tick(state: &mut State) {
@@ -1838,30 +1698,6 @@ fn knob_input(rl: &RaylibHandle, state: &mut State) {
     }
 }
 
-/// The digit keys, top row and keypad, by the digit they type.
-const DIGIT_KEYS: [(KeyboardKey, u8); 20] = [
-    (KeyboardKey::KEY_ZERO, 0),
-    (KeyboardKey::KEY_ONE, 1),
-    (KeyboardKey::KEY_TWO, 2),
-    (KeyboardKey::KEY_THREE, 3),
-    (KeyboardKey::KEY_FOUR, 4),
-    (KeyboardKey::KEY_FIVE, 5),
-    (KeyboardKey::KEY_SIX, 6),
-    (KeyboardKey::KEY_SEVEN, 7),
-    (KeyboardKey::KEY_EIGHT, 8),
-    (KeyboardKey::KEY_NINE, 9),
-    (KeyboardKey::KEY_KP_0, 0),
-    (KeyboardKey::KEY_KP_1, 1),
-    (KeyboardKey::KEY_KP_2, 2),
-    (KeyboardKey::KEY_KP_3, 3),
-    (KeyboardKey::KEY_KP_4, 4),
-    (KeyboardKey::KEY_KP_5, 5),
-    (KeyboardKey::KEY_KP_6, 6),
-    (KeyboardKey::KEY_KP_7, 7),
-    (KeyboardKey::KEY_KP_8, 8),
-    (KeyboardKey::KEY_KP_9, 9),
-];
-
 /// The piano (audition, and a note in edit mode), `[` / `]` for its
 /// octave (as in the instrument editor), `Backspace` for a rest and the
 /// backtick for a tie. On the volume part the digits type the step's
@@ -1939,16 +1775,6 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
         }
     }
     toast
-}
-
-/// The key of upper-case ASCII letter `letter`.
-fn letter_key(letter: u8) -> KeyboardKey {
-    use KeyboardKey::*;
-    const LETTERS: [KeyboardKey; 26] = [
-        KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
-        KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
-    ];
-    LETTERS[usize::from(letter - b'A')]
 }
 
 const F_KEYS: [KeyboardKey; pattern_doc::MAX_TRACKS] = [
@@ -2766,67 +2592,6 @@ fn draw_grid(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pat
     draw_add_track(d, font, state, pattern.tracks.len());
 }
 
-/// One cell: the note, the volume (or the volume being typed there,
-/// `typed`), then the command column, `command`, as its type and value.
-fn draw_step(
-    d: &mut RaylibDrawHandle,
-    font: &Font,
-    step: Step,
-    typed: Option<&str>,
-    command: &GridCommand,
-    r: Rectangle,
-) {
-    let note_x = r.x + 8.0;
-    let mid_y = r.y + r.height / 2.0;
-    let ink = |part| {
-        if command.typing == Some(part) {
-            theme::ACCENT
-        } else if step.cmd().is_some() {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
-        }
-    };
-    for (s, x, part) in [
-        (&command.kind, COMMAND_X, CursorPart::CommandType),
-        (&command.value, COMMAND_VALUE_X, CursorPart::CommandValue),
-    ] {
-        text(d, font, s, r.x + x, r.y, ink(part));
-    }
-    let draw_volume = |d: &mut RaylibDrawHandle| {
-        let (volume, color) = match typed {
-            Some(typed) => (typed.to_string(), theme::ACCENT),
-            None => (grid_volume(step), theme::TEXT_DIM),
-        };
-        text(d, font, &volume, r.x + VOLUME_X, r.y, color);
-    };
-    match step {
-        Step::Note { midi, .. } => {
-            text(d, font, &grid_note(midi), note_x, r.y, theme::TEXT);
-            draw_volume(d);
-        }
-        // A dim `···`.
-        Step::Rest { .. } => {
-            for i in 0..3 {
-                d.draw_rectangle_rec(
-                    Rectangle::new(note_x + 4.0 + i as f32 * 10.0, mid_y, 2.0, 2.0),
-                    theme::TEXT_MUTED,
-                );
-            }
-        }
-        // A `│` through the cell: the note before holds.
-        Step::Tie { .. } => {
-            d.draw_line_ex(
-                Vector2::new(note_x + 16.0, r.y),
-                Vector2::new(note_x + 16.0, r.y + r.height),
-                2.0,
-                theme::TEXT_DIM,
-            );
-            draw_volume(d);
-        }
-    }
-}
-
 /// The cursor step's details.
 fn draw_step_panel(d: &mut RaylibDrawHandle, font: &Font, state: &State, pattern: &Pattern) {
     let x = STEP_X;
@@ -2950,8 +2715,16 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::playback::{compile_preview, loop_rows};
+    use super::step_cell::{COMMAND_VALUE_X, COMMAND_X, VOLUME_X};
     use super::*;
     use crate::audio_engine::Bus;
+
+    /// The command types the letters typed on the type part leave, by
+    /// name.
+    fn choices(state: &State) -> Option<Vec<&'static str>> {
+        let types = state.typed_types()?;
+        Some(types.into_iter().map(|t| t.info().name).collect())
+    }
 
     /// A throwaway folder, removed on drop even when the test fails.
     struct TempDir(PathBuf);
@@ -2971,14 +2744,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_grid_writes_naturals_with_a_dash_and_sharps_with_a_hash() {
-        assert_eq!(grid_note(60), "C-4");
-        assert_eq!(grid_note(61), "C#4");
-        assert_eq!(grid_note(69), "A-4");
-        assert_eq!(grid_note(35), "B-1");
-    }
-
     fn text_width(s: &str) -> f32 {
         crate::font::bundled_for_measuring()
             .measure_text(s, SMALL, 0.0)
@@ -2986,11 +2751,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cells_note_volume_and_command_fit_side_by_side() {
-        assert!(8.0 + text_width("C#4") <= VOLUME_PART_X);
-        assert!(VOLUME_X + text_width("100") <= COMMAND_PART_X);
-        assert!(COMMAND_X + text_width("ARP") <= COMMAND_VALUE_PART_X);
-        assert!(COMMAND_VALUE_X + text_width("37") <= GRID.col_w);
+    fn a_grid_column_holds_a_step_cell_and_the_step_panel_sits_right_of_the_grid() {
+        assert_eq!(GRID.col_w, step_cell::CELL_W);
         assert!(GRID.column_x(GRID.tracks_visible, 0) + track_header::ADD_W < STEP_X);
     }
 
@@ -3106,18 +2868,6 @@ mod tests {
         assert_eq!(signed_hundredths(0.15), "+15");
         assert_eq!(signed_hundredths(-0.2), "-20");
         assert_eq!(signed_hundredths(0.0), "0");
-    }
-
-    #[test]
-    fn the_volume_column_shows_hundredths_or_dashes() {
-        let tie = |volume| Step::Tie { cmd: None, volume };
-        assert_eq!(grid_volume(Step::note(60, 0.8)), "80");
-        assert_eq!(grid_volume(Step::note(60, 0.05)), "5");
-        assert_eq!(grid_volume(tie(Some(1.0))), "100");
-        // A bare note plays at 1, its patch's level; a bare tie follows
-        // the note it holds.
-        assert_eq!(grid_volume(Step::note(60, 1.0)), "100");
-        assert_eq!(grid_volume(Step::TIE), "--");
     }
 
     const PATTERN: &str = r#"return {
@@ -3887,19 +3637,16 @@ mod tests {
             None,
             "PIT, PSL, PBN and PVB start with P"
         );
-        assert_eq!(
-            state.command_choices(),
-            Some(vec!["PIT", "PSL", "PBN", "PVB"])
-        );
+        assert_eq!(choices(&state), Some(vec!["PIT", "PSL", "PBN", "PVB"]));
         letters(&mut state, "S");
         assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("PSL00"));
-        assert_eq!(state.command_choices(), None);
+        assert_eq!(choices(&state), None);
         // Enter takes the first left; a new type keeps the value.
         state.part = CursorPart::CommandValue;
         state.press(Key::Nudge { fine: 3, coarse: 0 });
         state.part = CursorPart::CommandType;
         letters(&mut state, "R");
-        assert_eq!(state.command_choices(), Some(vec!["RET", "RES"]));
+        assert_eq!(choices(&state), Some(vec!["RET", "RES"]));
         state.press(Key::Insert);
         assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("RET03"));
     }
@@ -3979,7 +3726,15 @@ mod tests {
         letters(&mut state, "D");
         state.part = CursorPart::CommandValue;
         state.press(Key::Hex(0xA));
-        assert_eq!(state.typed_command_value().as_deref(), Some("A_"));
+        assert_eq!(
+            Some(
+                state
+                    .grid_command(state.cursor, state.cursor_step().unwrap())
+                    .value
+                    .as_str()
+            ),
+            Some("A_")
+        );
         state.press(Key::Hex(3));
         assert_eq!(cmd_at(&state, 0, 0).as_deref(), Some("DELA3"));
         assert!(on_disk(&dir).contains(r#"{ note = "C4", cmd = "DELA3" }"#));

@@ -32,6 +32,7 @@ mod sends;
 mod sends_doc;
 mod sheet_reload;
 mod sheet_view;
+mod step_cell;
 pub(super) mod theme;
 mod tilepicker;
 mod timeline;

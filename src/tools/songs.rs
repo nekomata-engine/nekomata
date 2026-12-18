@@ -10,7 +10,7 @@
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
 //!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
-//!   it), and what plays.
+//!   it), and what plays (for the song, its play time and tempo).
 //! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
 //!   name or empty, and each track's playing row. It scrolls past the last
 //!   filled row. `Enter` on a song cell opens its chain in the chain pane;
@@ -28,6 +28,13 @@
 //!   `Delete` removes it (its phrase stays), `Shift+Up/Down` select, and
 //!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` and `Alt+Up/Down` work as on the grid
 //!   (pasting cut short at line 16).
+//! - **Song overview** (bottom): the song in time order from the row it
+//!   plays from (the top while nothing plays), a lane per track, so steps
+//!   that start together line up whatever row each track is on
+//!   ([`song_time`](super::song_time)). The ruler gives the play time at
+//!   each bar; while the song plays the playhead is drawn and the view
+//!   follows it. A click moves the song grid's cursor, the chain pane and
+//!   the phrase screen to the step playing there; the wheel scrolls it.
 //!
 //! On a song cell and a chain entry's phrase, `Ctrl+Left/Right` step
 //! through the names by 1 and `Ctrl+Up/Down` by 5, and typing (letters,

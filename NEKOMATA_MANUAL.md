@@ -3546,7 +3546,8 @@ the other tabs.
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
-  screen), LOOP (click to turn it on or off) and what is playing.
+  screen), LOOP (click to turn it on or off) and what is playing; for the
+  song, its play time and the tempo it is playing at.
   `Ctrl+PageUp` / `Ctrl+PageDown` open the song file before or after, and
   `Ctrl+Shift+N` saves a new `song_<n>`.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),
@@ -3556,6 +3557,19 @@ the other tabs.
 - **Chain pane** (right): the chain under the cursor, one line per **chain
   entry** (its phrase and transpose), up to 16, then an empty line for
   adding one.
+- **Song overview** (bottom): the whole song in time order, one lane per
+  track, so steps that start together sit one above the other whatever row
+  each track is on. Each chain entry's phrase is a block in its chain's
+  colour, as long as its steps last at its own steps per beat, with its notes
+  marked when there is room; the cursor's song cell is outlined. It runs
+  until the last track reaches its first empty row; with LOOP on, a track
+  that gets there sooner starts over from the first row. The ruler gives the
+  play time at each bar, counting every `TPO` the song plays on the way.
+  While the song plays, a line marks the playhead and the overview turns a
+  page to keep it in sight; played from the cursor's row, the overview starts
+  at that row. Click a place to move the song grid's cursor, the chain pane
+  and the phrase screen to the step playing there; the mouse wheel scrolls a
+  song too long to fit.
 
 | Key                         | On the song grid                                                  | On the chain pane                                       |
 | --------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |

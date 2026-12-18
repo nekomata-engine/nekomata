@@ -639,5 +639,60 @@ fn every_hint_line_and_the_chain_pane_fit_the_panel() {
     // A chain entry: number, an 8-character name, a transpose.
     const { assert!(PANE_W >= (4 + 9 + 5) as f32 * CHAR_W) };
     assert!(PLAY_X + width("chain abcdefgh") <= PANEL_X + PANEL_W);
+    assert!(PLAY_X + width("song 59:59 999.99bpm") <= PANE_X + PANE_W);
     const { assert!(rows_shown() >= 16) };
+}
+
+#[test]
+fn selecting_a_place_in_the_overview_moves_the_cursor_and_panes_to_what_plays_there() {
+    // Track 1 plays `verse`: `01` (2 steps, half a beat), then `hook`.
+    let (_dir, mut state) = opened(SONG);
+    state.select_in_overview(0, 0.3);
+    assert_eq!((state.arr.row, state.arr.track), (0, 0));
+    assert_eq!(state.screen, Screen::Chain);
+    assert_eq!(state.arr.line, 0);
+    assert_eq!(state.phrase.as_deref(), Some("01"));
+    assert_eq!(state.cursor, 1, "the step that plays there");
+    state.select_in_overview(0, 0.6);
+    assert_eq!(state.arr.line, 1);
+    assert_eq!(state.phrase.as_deref(), Some("hook"));
+    keys(&mut state, &[Arrange::Enter]);
+    assert_eq!(state.screen, Screen::Phrase);
+    let opened = state.arr.opened.clone().unwrap();
+    assert_eq!((opened.chain.as_str(), opened.entry), ("verse", 1));
+    // Track 3 plays `tail`; track 2 plays nothing, so nothing moves.
+    state.leave_phrase_screen();
+    state.select_in_overview(2, 0.1);
+    assert_eq!((state.arr.row, state.arr.track), (0, 2));
+    assert_eq!(state.phrase.as_deref(), Some("hook"));
+    state.select_in_overview(1, 0.1);
+    assert_eq!((state.arr.row, state.arr.track), (0, 2));
+}
+
+#[test]
+fn the_overview_follows_the_playhead_from_the_row_the_song_plays_from() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(DRIFTING);
+    assert_eq!(state.overview_playhead(), None, "nothing plays");
+    keys(&mut state, &[Arrange::Play { from_cursor: false }]);
+    render(BEAT + BEAT / 2);
+    state.sync(0.0);
+    assert_eq!(state.overview_playhead(), Some(1.0));
+    render(2 * BEAT);
+    state.sync(0.0);
+    assert_eq!(state.overview_playhead(), Some(3.0));
+    // From row 2, the overview starts there.
+    keys(&mut state, &[Arrange::Play { from_cursor: false }]);
+    state.arr.row = 2;
+    keys(&mut state, &[Arrange::Play { from_cursor: true }]);
+    let layout = state.overview().unwrap();
+    assert_eq!(layout.tracks[0][0].row, 2);
+    render(BEAT / 2);
+    state.sync(0.0);
+    assert_eq!(state.overview_playhead(), Some(0.0));
+    keys(&mut state, &[Arrange::Play { from_cursor: false }]);
+    state.sync(0.0);
+    assert_eq!(state.overview_playhead(), None, "stopped");
+    assert_eq!(state.overview().unwrap().tracks[0][0].row, 0);
+    crate::song_registry::stop_all();
 }

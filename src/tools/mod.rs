@@ -33,6 +33,7 @@ mod sends_doc;
 mod sheet_reload;
 mod sheet_view;
 mod song_doc;
+mod song_time;
 mod songs;
 mod step_cell;
 pub(super) mod theme;

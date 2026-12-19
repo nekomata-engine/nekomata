@@ -152,6 +152,18 @@ impl Spaces {
         changed
     }
 
+    /// The names of every space but the default, in name order.
+    #[cfg(desktop)]
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.named.keys().map(String::as_str)
+    }
+
+    /// The playing space's name; `None` for the default.
+    #[cfg(desktop)]
+    pub(crate) fn playing(&self) -> Option<&str> {
+        self.playing.as_deref()
+    }
+
     /// Reads the named space `name`, and remembers its file's mtime.
     fn read_named(&mut self, vfs: &dyn VirtualFs, name: String) {
         let file = file_of(&name);
@@ -175,7 +187,7 @@ impl Spaces {
 }
 
 /// The file of the space `name`, relative to the project root.
-fn file_of(name: &str) -> String {
+pub(crate) fn file_of(name: &str) -> String {
     format!("{DIR}/{name}.lua")
 }
 

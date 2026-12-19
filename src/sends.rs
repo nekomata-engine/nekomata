@@ -92,8 +92,15 @@ const fn unit(section: Section, key: &'static str, field: fn(&mut Sends) -> &mut
 const HOOK_STEP: u32 = 10_000;
 const MAX_HOOK_STEPS: u32 = 100;
 
-/// Reads a `sends.lua`'s `text`: the settings it sets, and a warning for
-/// each problem found.
+/// [`read_named`], for `sends.lua`.
+#[cfg(test)]
+pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
+    read_named(FILE, text)
+}
+
+/// Reads the text of a space's file `file` (relative to the project root,
+/// `sends.lua` or `sends/<name>.lua`): the settings it sets, and a warning
+/// naming `file` for each problem found.
 ///
 /// The file runs in an empty Lua state (no standard library, a bound on
 /// its work) and must return a table. A file that fails to run or returns
@@ -101,13 +108,6 @@ const MAX_HOOK_STEPS: u32 = 100;
 /// it gives as a number in range applies; a missing one keeps its default,
 /// and one out of range or no number keeps its default with a warning, as
 /// does an unknown key.
-#[cfg(any(desktop, test))]
-pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
-    read_named(FILE, text)
-}
-
-/// [`read`], for the file `file` (relative to the project root), which
-/// the warnings name.
 pub(crate) fn read_named(file: &str, text: &str) -> (Sends, Vec<String>) {
     let mut sends = Sends::default();
     let mut warnings = Vec::new();

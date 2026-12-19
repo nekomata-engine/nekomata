@@ -7,7 +7,7 @@
 //! something else writes it. It also creates, renames and deletes the
 //! spaces other than the default.
 //!
-//! A file is opened with the game's own reader ([`crate::sends::read`]),
+//! A file is opened with the game's own reader ([`crate::sends::read_named`]),
 //! so the tab and the game can't disagree about the settings. One that
 //! isn't plain data (checked by the restricted loader, never run for that)
 //! opens read-only and is never overwritten. The tab writes every setting,
@@ -161,15 +161,22 @@ pub(crate) struct SendsDoc {
 }
 
 impl SendsDoc {
-    /// Opens a `sends.lua`'s `text`, or the defaults when there's no file,
-    /// with the reader's warnings. A file that isn't plain data shows its
-    /// settings but opens read-only, so a save never loses it.
+    /// Opens a `sends.lua`'s `text` ([`SendsDoc::open_file`]).
+    #[cfg(test)]
     pub(crate) fn open(text: Option<&str>) -> (Self, Vec<String>) {
+        Self::open_file(crate::sends::FILE, text)
+    }
+
+    /// Opens the space file `file`'s `text`, or the defaults when there's
+    /// no file, with the reader's warnings, which name `file`. A file that
+    /// isn't plain data shows its settings but opens read-only, so a save
+    /// never loses it.
+    pub(crate) fn open_file(file: &str, text: Option<&str>) -> (Self, Vec<String>) {
         let Some(text) = text else {
             return (Self::new(Sends::default(), None), Vec::new());
         };
         let read_only = super::restricted_loader::read_plain(text).err();
-        let (sends, warnings) = crate::sends::read(text);
+        let (sends, warnings) = crate::sends::read_named(file, text);
         (Self::new(sends, read_only), warnings)
     }
 
@@ -469,10 +476,11 @@ impl SendsEditor {
         let Some(project) = &self.project else {
             return Vec::new();
         };
-        let path = project.root.join(project.spaces.playing().file());
+        let file = project.spaces.playing().file();
+        let path = project.root.join(&file);
         let seen = Fingerprint::of(&path);
         let text = std::fs::read_to_string(&path).ok();
-        let (doc, warnings) = SendsDoc::open(text.as_deref());
+        let (doc, warnings) = SendsDoc::open_file(&file, text.as_deref());
         self.file = Some((path, seen));
         self.doc = doc;
         // An armed delete was for the space that was open.
@@ -980,6 +988,19 @@ mod tests {
             assert!(!editor.delete_armed());
             assert!(editor.press_delete().is_err());
             assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
+        }
+
+        #[test]
+        fn a_spaces_warnings_name_its_own_file() {
+            let bad = "return { delay = { time = -1 } }";
+            let dir = project(&[("sends/cave.lua", bad)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            assert_eq!(
+                editor.open_space(&named("cave")),
+                Ok(vec![
+                    "sends/cave.lua: `delay.time` is -1, outside 1-2000; using 300".into()
+                ])
+            );
         }
 
         #[cfg(unix)]

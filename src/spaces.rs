@@ -1,7 +1,7 @@
 //! A project's **spaces** (ADR 0029): the sets of the **sends'** settings
 //! a game switches between. The root `sends.lua` is the **default space**
 //! (the engine's defaults without it); every `sends/<name>.lua` is another,
-//! named by its file stem, in the same format ([`crate::sends::read`]).
+//! named by its file stem, in the same format ([`crate::sends::read_named`]).
 //! All are read and checked when they load, so a switch reads no file.
 
 use std::cell::RefCell;

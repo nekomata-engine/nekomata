@@ -34,7 +34,7 @@ a copy there, it tells you how to remove it, so only one `nekomata` is on `PATH`
 Manual download:
 [GitHub Releases](https://github.com/nekomata-engine/nekomata/releases/latest)
 
-Latest release: **v2.1.0**.
+Latest release: **v3.0.0**.
 
 [View the changelog.](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md)
 
@@ -3355,6 +3355,8 @@ browse and adapt.
 
 ## Tools
 
+![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
+
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the
@@ -3413,7 +3415,7 @@ can just arrow through the list to hear each one.
 
 ### Instrument editor
 
-![The Instruments tab with the band example's bass open: its source, envelope and knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/patches.png)
+![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
 
 The Instruments tab (ADR 0013). An **instrument file** under
 `<project>/instruments/` holds one instrument: the same fields as

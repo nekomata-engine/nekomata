@@ -3813,6 +3813,7 @@ Writing is always on; there is no edit mode. The keys:
 | `Enter`                       | insert a step (the last wraps to the cursor); writes what's typed |
 | `Delete`                      | delete the step; on a command column or the instrument, clear that |
 | `Ctrl+arrows`                 | transpose the note, move the volume, cycle the command type, move its value, or pick the step's instrument |
+| `Ctrl+I`                      | interpolate the column under the cursor (volume or a command column) between the steps around the cursor |
 | `Ctrl+Z` / `Ctrl+Shift+Z`     | undo / redo                                                       |
 | `Space`                       | play the phrase alone, and stop it                                |
 | `F`                           | Follow on / off                                                   |
@@ -3826,6 +3827,17 @@ instrument keeps the one before it.
 Changing a phrase's steps per beat keeps its steps: the phrase plays them
 faster or slower. Shortening a phrase drops the steps past its new end (undo
 brings them back, and so does lengthening it again in the same drag).
+
+`Ctrl+I` ramps the column under the cursor. It takes two anchors: the nearest
+step at or above the cursor holding a value in that column, and the next step
+below holding one. On a command column both must hold a command of one type
+(`TBR10` and `TBR40`): the steps between get that type, values in a straight
+line from one to the other (`TBR1C`, `TBR28`, `TBR34`), except those whose
+kind doesn't take it (a `PSL` skips ties and rests). On the volume part a note
+or a tie with a step volume is an anchor, and the bare ties between get
+volumes, so a note fades out over its ties. One `Ctrl+I` is one undo. Without
+two anchors, with two command types, or with no step between to fill, it
+changes nothing and says why.
 
 `Space` plays the phrase on its own, as `song.play` plays it inside a song: at
 the song's bpm, on its instruments, looping. Undo covers every edit, one

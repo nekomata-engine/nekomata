@@ -7,7 +7,7 @@
 //! like and how its typing reads.
 
 use super::step_doc::{self, Step};
-use crate::step_command::{COLUMN_KEYS, COLUMNS, CommandType};
+use crate::step_command::{COLUMN_KEYS, COLUMNS, CommandType, StepCommand};
 use crate::tools::theme;
 use sola_raylib::prelude::*;
 
@@ -113,6 +113,105 @@ pub(super) fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
 
 /// The toast for a command value edit on a step without a command.
 pub(super) const NO_COMMAND: &str = "no command here: pick its type first";
+
+/// What `Ctrl+I` writes on one step ([`interpolate`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Fill {
+    Volume {
+        at: usize,
+        volume: f32,
+    },
+    Cmd {
+        at: usize,
+        column: usize,
+        cmd: StepCommand,
+    },
+}
+
+/// `Ctrl+I` on `part` of step `cursor`: what fills the steps between two
+/// anchors, the nearest at or above the cursor and the next below it,
+/// with values ramping linearly from one to the other (ADR 0023, ADR
+/// 0030).
+///
+/// - On a command column, an anchor is a step with a command in that
+///   column, and both must be of one type. The steps between have none
+///   there; each that allows the type gets it, the others are skipped.
+/// - On the volume part, an anchor is a note (a bare one is at 1) or a tie
+///   with a step volume (ADR 0018). The bare ties between get a volume, to
+///   the hundredth; rests are skipped.
+///
+/// `Err` is the toast when there is nothing to fill: no anchor at or above
+/// the cursor or none below it, two command types, or no step between
+/// that takes a value. The note part has nothing to interpolate.
+pub(super) fn interpolate(
+    steps: &[Step],
+    cursor: usize,
+    part: CursorPart,
+) -> Result<Vec<Fill>, String> {
+    let anchors = |value: &dyn Fn(Step) -> Option<f32>| {
+        let top = (0..=cursor.min(steps.len().checked_sub(1)?))
+            .rev()
+            .find(|&i| value(steps[i]).is_some())?;
+        let bottom = (top + 1..steps.len()).find(|&i| value(steps[i]).is_some())?;
+        Some((top, bottom))
+    };
+    // How far step `at` is from `top` to `bottom`, 0 to 1.
+    let along = |at: usize, top: usize, bottom: usize| (at - top) as f32 / (bottom - top) as f32;
+    let fills = match part {
+        CursorPart::Note => return Err("Ctrl+I: pick the volume or a command column".into()),
+        CursorPart::Volume => {
+            let Some((top, bottom)) = anchors(&|s| s.plays_volume()) else {
+                return Err("Ctrl+I needs a volume at or above the cursor and one below".into());
+            };
+            let (from, to) = (steps[top].plays_volume(), steps[bottom].plays_volume());
+            let (from, to) = (from.unwrap_or(1.0), to.unwrap_or(1.0));
+            (top + 1..bottom)
+                .filter(|&at| matches!(steps[at], Step::Tie { .. }))
+                .map(|at| {
+                    let volume = from + (to - from) * along(at, top, bottom);
+                    Fill::Volume {
+                        at,
+                        volume: (volume * 100.0).round() / 100.0,
+                    }
+                })
+                .collect::<Vec<_>>()
+        }
+        CursorPart::CommandType(column) | CursorPart::CommandValue(column) => {
+            let value = |s: Step| s.cmd(column).map(|c| f32::from(c.value));
+            let Some((top, bottom)) = anchors(&value) else {
+                return Err(
+                    "Ctrl+I needs a command at or above the cursor and one below, in this column"
+                        .into(),
+                );
+            };
+            let (from, to) = (steps[top].cmd(column), steps[bottom].cmd(column));
+            let (Some(from), Some(to)) = (from, to) else {
+                unreachable!("anchors hold a command");
+            };
+            if from.kind != to.kind {
+                let (a, b) = (from.kind.info().name, to.kind.info().name);
+                return Err(format!("Ctrl+I: {a} above, {b} below: it needs one type"));
+            }
+            let kind = from.kind;
+            let (a, b) = (f32::from(from.value), f32::from(to.value));
+            (top + 1..bottom)
+                .filter(|&at| kind.allowed_on(steps[at].kind()))
+                .map(|at| {
+                    let value = (a + (b - a) * along(at, top, bottom)).round() as u8;
+                    Fill::Cmd {
+                        at,
+                        column,
+                        cmd: StepCommand { kind, value },
+                    }
+                })
+                .collect()
+        }
+    };
+    if fills.is_empty() {
+        return Err("Ctrl+I: no step between takes a value".into());
+    }
+    Ok(fills)
+}
 
 /// What a grid cell shows in one command column ([`grid_command`]).
 #[derive(Debug)]

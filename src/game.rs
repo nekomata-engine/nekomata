@@ -1289,6 +1289,37 @@ mod tests {
         }
 
         #[test]
+        fn an_exported_game_switches_spaces_from_lua() {
+            use crate::spaces::test_support::{CAVE, cave, heard, project, test_mixer};
+            let _guard = lock_engine_for_test();
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let bundle = crate::bundle::Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+            let mut bytes = Vec::new();
+            bundle.serialize(&mut bytes).unwrap();
+            let shipped =
+                crate::bundle::Bundle::deserialize(&mut std::io::Cursor::new(bytes)).unwrap();
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::BundleBacked::new(shipped));
+
+            let mixer = test_mixer();
+            let link = EngineLink {
+                spaces: crate::spaces::Spaces::shared(vfs.as_ref(), mixer),
+                ..EngineLink::headless(crate::game_id::GameId::resolve(
+                    Some("com.nekomata.test"),
+                    None,
+                    None,
+                ))
+            };
+            let lua_vm = crate::config::declared_lua_vm(&vfs);
+            let mut game = Game::build(&vfs, true, lua_vm, move |_| Ok(link)).unwrap();
+            game.frame()
+                .lua
+                .load(r#"synth.space("cave")"#)
+                .exec()
+                .unwrap();
+            assert_eq!(heard(mixer), cave());
+        }
+
+        #[test]
         fn synth_space_switches_the_projects_spaces_and_a_reset_goes_back_to_the_default() {
             use crate::sends::Sends;
             let _guard = lock_engine_for_test();

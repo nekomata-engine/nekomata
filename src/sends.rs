@@ -15,21 +15,6 @@ pub(crate) struct Sends {
     pub(crate) delay: DelaySettings,
 }
 
-/// The sends' settings of the project behind `vfs`: its `sends.lua`
-/// read ([`read`]), each problem logged as a warning, or the defaults
-/// when it has none.
-#[cfg(test)]
-pub(crate) fn read_project(vfs: &dyn crate::vfs::VirtualFs) -> Sends {
-    let Some(bytes) = vfs.read_file(FILE) else {
-        return Sends::default();
-    };
-    let (sends, warnings) = read(&String::from_utf8_lossy(&bytes));
-    for warning in warnings {
-        crate::msg::warn!("{warning}");
-    }
-    sends
-}
-
 /// A section of the file: the settings of one send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -107,8 +92,15 @@ const fn unit(section: Section, key: &'static str, field: fn(&mut Sends) -> &mut
 const HOOK_STEP: u32 = 10_000;
 const MAX_HOOK_STEPS: u32 = 100;
 
-/// Reads a `sends.lua`'s `text`: the settings it sets, and a warning for
-/// each problem found.
+/// [`read_named`], for `sends.lua`.
+#[cfg(test)]
+pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
+    read_named(FILE, text)
+}
+
+/// Reads the text of a space's file `file` (relative to the project root,
+/// `sends.lua` or `sends/<name>.lua`): the settings it sets, and a warning
+/// naming `file` for each problem found.
 ///
 /// The file runs in an empty Lua state (no standard library, a bound on
 /// its work) and must return a table. A file that fails to run or returns
@@ -116,13 +108,6 @@ const MAX_HOOK_STEPS: u32 = 100;
 /// it gives as a number in range applies; a missing one keeps its default,
 /// and one out of range or no number keeps its default with a warning, as
 /// does an unknown key.
-#[cfg(any(desktop, test))]
-pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
-    read_named(FILE, text)
-}
-
-/// [`read`], for the file `file` (relative to the project root), which
-/// the warnings name.
 pub(crate) fn read_named(file: &str, text: &str) -> (Sends, Vec<String>) {
     let mut sends = Sends::default();
     let mut warnings = Vec::new();
@@ -236,6 +221,7 @@ fn key_name(key: &mlua::Value) -> String {
 mod tests {
     use super::*;
     use crate::bundle::Bundle;
+    use crate::spaces::read_space;
     use crate::vfs::{BundleBacked, FsBacked, VirtualFs};
     use std::fs;
     use std::time::{Duration, SystemTime};
@@ -280,18 +266,18 @@ mod tests {
     fn a_project_without_the_file_gets_the_defaults_quietly() {
         let dir = project(None);
         crate::msg::take_warnings();
-        assert_eq!(read_project(&fs_vfs(&dir)), Sends::default());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), Sends::default());
         assert_eq!(crate::msg::take_warnings(), Vec::<String>::new());
     }
 
     #[test]
     fn a_project_file_is_read_and_its_problems_logged() {
         let dir = project(Some(SLOW_ECHO));
-        assert_eq!(read_project(&fs_vfs(&dir)), slow_echo());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), slow_echo());
 
         let dir = project(Some("return { delay = { time = -1 } }"));
         crate::msg::take_warnings();
-        assert_eq!(read_project(&fs_vfs(&dir)), Sends::default());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), Sends::default());
         assert_eq!(
             crate::msg::take_warnings(),
             ["sends.lua: `delay.time` is -1, outside 1-2000; using 300"]
@@ -307,7 +293,7 @@ mod tests {
         let mut bytes = Vec::new();
         bundle.serialize(&mut bytes).unwrap();
         let shipped = Bundle::deserialize(&mut std::io::Cursor::new(bytes)).unwrap();
-        assert_eq!(read_project(&BundleBacked::new(shipped)), slow_echo());
+        assert_eq!(read_space(&BundleBacked::new(shipped), FILE), slow_echo());
     }
 
     #[test]

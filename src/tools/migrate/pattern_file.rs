@@ -43,12 +43,12 @@ impl Track {
         self.steps
             .iter()
             .map(|step| match *step {
-                Step::Note { midi, volume, cmd } => E::Pitch(
+                Step::Note { midi, volume, cmds } => E::Pitch(
                     crate::pattern::midi_to_freq(midi),
-                    StepParams { volume, cmd },
+                    StepParams { volume, cmds },
                 ),
-                Step::Rest { cmd } => E::Rest { cmd },
-                Step::Tie { volume, cmd } => E::Tie { volume, cmd },
+                Step::Rest { cmds } => E::Rest { cmds },
+                Step::Tie { volume, cmds } => E::Tie { volume, cmds },
             })
             .collect()
     }
@@ -426,13 +426,13 @@ return {
                 Step::Note {
                     midi: 48,
                     volume: Some(0.8),
-                    cmd: None
+                    cmds: crate::step_command::StepCommands::NONE
                 },
                 Step::REST,
                 Step::Note {
                     midi: 48,
                     volume: None,
-                    cmd: None
+                    cmds: crate::step_command::StepCommands::NONE
                 },
             ]
         );
@@ -659,7 +659,7 @@ return {
             pattern.tracks[0].steps[3],
             Step::Tie {
                 volume: Some(0.4),
-                cmd: None
+                cmds: crate::step_command::StepCommands::NONE
             }
         );
         assert_eq!(save(&pattern), text);
@@ -685,19 +685,19 @@ return {
                 Step::Note {
                     midi: 48,
                     volume: Some(0.8),
-                    cmd: cmd(CommandType::Del, 2)
+                    cmds: crate::step_command::StepCommands::one(cmd(CommandType::Del, 2))
                 },
                 Step::Rest {
-                    cmd: cmd(CommandType::Kil, 3)
+                    cmds: crate::step_command::StepCommands::one(cmd(CommandType::Kil, 3))
                 },
                 Step::Note {
                     midi: 48,
                     volume: None,
-                    cmd: cmd(CommandType::Off, 1)
+                    cmds: crate::step_command::StepCommands::one(cmd(CommandType::Off, 1))
                 },
                 Step::Tie {
                     volume: Some(0.5),
-                    cmd: cmd(CommandType::Arp, 0x37)
+                    cmds: crate::step_command::StepCommands::one(cmd(CommandType::Arp, 0x37))
                 },
             ]
         );

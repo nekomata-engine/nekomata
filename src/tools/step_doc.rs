@@ -1,20 +1,21 @@
 //! The steps the song editor reads and writes, as the editor sees them
-//! (no drawing): a [`Step`] holds a MIDI note, a step volume and a step
-//! command (ADR 0020, ADR 0023). [`read_tokens`] reads a token array of
+//! (no drawing): a [`Step`] holds a MIDI note, a step volume and up to
+//! three step commands, one per command column (ADR 0020, ADR 0023, ADR
+//! 0030). [`read_tokens`] reads a token array of
 //! steps, checked as `song.compile` checks them, so the editor never opens
 //! what the game refuses; [`file_token_with_instrument`] writes one step back.
 //! `nekomata migrate` reads and writes a pattern file's steps with them too.
 
 use super::instrument_doc::format_number;
 use super::restricted_loader::{self, Data};
-use crate::step_command::{StepCommand, StepKind};
+use crate::step_command::{COLUMN_KEYS, COLUMNS, StepCommand, StepCommands, StepKind};
 
 /// The notes the editor writes, as MIDI numbers: C0 to B8.
 pub(crate) const LOWEST_NOTE: i32 = 12;
 pub(crate) const HIGHEST_NOTE: i32 = 119;
 
-/// One step. Any step can carry a step command (`cmd`, ADR
-/// 0023) its kind allows.
+/// One step. Any step can carry step commands (`cmd`, `cmd2`, `cmd3`;
+/// ADR 0023, ADR 0030) its kind allows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Step {
     /// A note: its MIDI number, its step volume if it has one (a note
@@ -22,16 +23,16 @@ pub(crate) enum Step {
     Note {
         midi: i32,
         volume: Option<f32>,
-        cmd: Option<StepCommand>,
+        cmds: StepCommands,
     },
     Rest {
-        cmd: Option<StepCommand>,
+        cmds: StepCommands,
     },
     /// Holds the note before: its step volume if it has one (the held
     /// note changes to its instrument's volume × it; ADR 0018, ADR 0020).
     Tie {
         volume: Option<f32>,
-        cmd: Option<StepCommand>,
+        cmds: StepCommands,
     },
 }
 
@@ -42,24 +43,31 @@ impl Step {
         Step::Note {
             midi,
             volume: note_volume(volume),
-            cmd: None,
+            cmds: StepCommands::NONE,
         }
     }
 
     /// A tie without a step volume or a step command.
     pub(crate) const TIE: Step = Step::Tie {
         volume: None,
-        cmd: None,
+        cmds: StepCommands::NONE,
     };
 
     /// A rest without a step command.
-    pub(crate) const REST: Step = Step::Rest { cmd: None };
+    pub(crate) const REST: Step = Step::Rest {
+        cmds: StepCommands::NONE,
+    };
 
-    /// The step's command, if it has one.
-    pub(crate) fn cmd(&self) -> Option<StepCommand> {
+    /// The step's commands.
+    pub(crate) fn cmds(&self) -> StepCommands {
         match *self {
-            Step::Note { cmd, .. } | Step::Rest { cmd } | Step::Tie { cmd, .. } => cmd,
+            Step::Note { cmds, .. } | Step::Rest { cmds } | Step::Tie { cmds, .. } => cmds,
         }
+    }
+
+    /// The command in command column `column`, if it holds one.
+    pub(crate) fn cmd(&self, column: usize) -> Option<StepCommand> {
+        self.cmds().column(column)
     }
 
     /// Which kind of step it is, for the step commands it allows.
@@ -71,17 +79,23 @@ impl Step {
         }
     }
 
-    /// The step with step command `new` (`None`: without one), or `None`
-    /// when its kind doesn't allow that command.
-    pub(crate) fn with_cmd(self, new: Option<StepCommand>) -> Option<Step> {
+    /// The step with step command `new` in command column `column`
+    /// (`None`: without one), or `None` when its kind doesn't allow that
+    /// command.
+    pub(crate) fn with_cmd(self, column: usize, new: Option<StepCommand>) -> Option<Step> {
         if new.is_some_and(|c| !c.kind.allowed_on(self.kind())) {
             return None;
         }
+        Some(self.with_cmds(self.cmds().with_column(column, new)))
+    }
+
+    /// The step with commands `new`, which its kind must allow.
+    pub(crate) fn with_cmds(self, new: StepCommands) -> Step {
         let mut step = self;
         match &mut step {
-            Step::Note { cmd, .. } | Step::Rest { cmd } | Step::Tie { cmd, .. } => *cmd = new,
+            Step::Note { cmds, .. } | Step::Rest { cmds } | Step::Tie { cmds, .. } => *cmds = new,
         }
-        Some(step)
+        step
     }
 
     /// The step volume a note or tie plays at on its own: a note's, or 1
@@ -171,7 +185,8 @@ pub(crate) fn read_tokens(
 }
 
 /// One entry of a token array: `"C4"`, `"-"`, `"&"`, or a note table
-/// `{ note = "C4", volume = 0.8, cmd = "DEL02" }` (or `{ "C4", ... }`).
+/// `{ note = "C4", volume = 0.8, cmd = "DEL02", cmd3 = "KIL04" }` (or
+/// `{ "C4", ... }`).
 fn read_token(
     place: &str,
     step_no: usize,
@@ -195,7 +210,7 @@ fn read_token(
     };
     let mut step = None;
     let mut volume = None;
-    let mut cmd_text = None;
+    let mut cmd_texts: [Option<String>; COLUMNS] = Default::default();
     let mut instrument = None;
     for (key, value) in fields {
         let key = match key {
@@ -233,14 +248,19 @@ fn read_token(
                 };
                 volume = Some(v);
             }
-            "cmd" => {
+            // A pattern file's steps have the one column (ADR 0023).
+            key if key == "cmd" || (tokens == Tokens::Phrase && COLUMN_KEYS.contains(&key)) => {
                 let Data::Str(text) = value else {
                     return Err(reason(format!(
                         "{place}: step {step_no}: {}",
-                        crate::step_command::non_string_error(kind(&value))
+                        crate::step_command::non_string_error(key, kind(&value))
                     )));
                 };
-                cmd_text = Some(text);
+                let column = COLUMN_KEYS
+                    .iter()
+                    .position(|&k| k == key)
+                    .expect("a column key");
+                cmd_texts[column] = Some(text);
             }
             "slide" => {
                 return Err(reason(format!(
@@ -265,7 +285,7 @@ fn read_token(
             _ => {
                 let keys = match tokens {
                     Tokens::Pattern => "`note`, `volume` and `cmd`",
-                    Tokens::Phrase => "`note`, `volume`, `cmd` and `instrument`",
+                    Tokens::Phrase => "`note`, `volume`, `cmd`, `cmd2`, `cmd3` and `instrument`",
                 };
                 return Err(reason(format!(
                     "{place} has a step with `{key}`; the editor writes only {keys}"
@@ -278,18 +298,19 @@ fn read_token(
     };
     // Checked as song.compile checks it, so the editor never opens what
     // the game refuses (ADR 0023).
-    let cmd = match cmd_text {
-        Some(text) => Some(
-            StepCommand::parse(&text, step.kind())
-                .map_err(|e| reason(format!("{place}: step {step_no}: {e}")))?,
-        ),
-        None => None,
-    };
+    let mut cmds = StepCommands::NONE;
+    for (column, text) in cmd_texts.into_iter().enumerate() {
+        if let Some(text) = text {
+            let cmd = StepCommand::parse_in(&text, step.kind(), column)
+                .map_err(|e| reason(format!("{place}: step {step_no}: {e}")))?;
+            cmds = cmds.with_column(column, Some(cmd));
+        }
+    }
     let step = match step {
-        Step::Note { midi, .. } => Step::Note { midi, volume, cmd },
-        Step::Tie { .. } => Step::Tie { volume, cmd },
+        Step::Note { midi, .. } => Step::Note { midi, volume, cmds },
+        Step::Tie { .. } => Step::Tie { volume, cmds },
         // The engine plays a rest the same with or without a volume.
-        Step::Rest { .. } => Step::Rest { cmd },
+        Step::Rest { .. } => Step::Rest { cmds },
     };
     Ok((step, instrument))
 }
@@ -300,10 +321,10 @@ pub(crate) fn from_engine(step: crate::pattern::Step) -> Step {
         crate::pattern::Step::Pitch(hz, params) => Step::Note {
             midi: super::pitch::hz_to_midi(hz).round() as i32,
             volume: params.volume,
-            cmd: params.cmd,
+            cmds: params.cmds,
         },
-        crate::pattern::Step::Rest { cmd } => Step::Rest { cmd },
-        crate::pattern::Step::Tie { volume, cmd } => Step::Tie { volume, cmd },
+        crate::pattern::Step::Rest { cmds } => Step::Rest { cmds },
+        crate::pattern::Step::Tie { volume, cmds } => Step::Tie { volume, cmds },
     }
 }
 
@@ -326,8 +347,8 @@ pub(crate) fn token(step: Step) -> String {
 }
 
 /// A step as its file token in a token array: a step with a step volume
-/// or a step command is a table (`note`, then `volume`, then `cmd`). A
-/// note at 1 is bare.
+/// or a step command is a table (`note`, then `volume`, then the command
+/// columns that hold one, `cmd`, `cmd2`, `cmd3`). A note at 1 is bare.
 pub(crate) fn file_token(step: Step) -> String {
     file_token_with_instrument(step, None)
 }
@@ -340,16 +361,16 @@ pub(crate) fn file_token_with_instrument(step: Step, instrument: Option<&str>) -
         Step::Tie { volume, .. } => volume,
         Step::Rest { .. } => None,
     };
-    let cmd = step.cmd();
-    if volume.is_none() && cmd.is_none() && instrument.is_none() {
+    let cmds = step.cmds();
+    if volume.is_none() && cmds.is_empty() && instrument.is_none() {
         return format!("\"{}\"", token(step));
     }
     let mut out = format!("{{ note = \"{}\"", token(step));
     if let Some(v) = volume {
         out.push_str(&format!(", volume = {}", format_number(v)));
     }
-    if let Some(cmd) = cmd {
-        out.push_str(&format!(", cmd = \"{cmd}\""));
+    for (key, cmd) in cmds.keyed() {
+        out.push_str(&format!(", {key} = \"{cmd}\""));
     }
     if let Some(name) = instrument {
         out.push_str(&format!(", instrument = {}", lua_string(name)));

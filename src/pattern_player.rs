@@ -21,7 +21,7 @@ use crate::effect::Xorshift32;
 use crate::pattern::{
     InstrumentIndex, NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP, voice_volume,
 };
-use crate::step_command::{CommandType, StepCommand};
+use crate::step_command::{ArpShape, CommandType, PVX_TIMES, StepCommand, StepCommands};
 
 /// What a step asks of the voices.
 // A note-on carries its patch, modulator slots and all; the mixer hands
@@ -82,6 +82,9 @@ struct TrackPlayback {
     /// The arpeggio an `ARP` set on the held voice, which goes on through
     /// the ties after it.
     arp: Option<Arp>,
+    /// How the arpeggio plays: what the last `ARC` set, until the next
+    /// note or rest (ADR 0030).
+    arp_shape: ArpShape,
     /// The voice a `PBN` or `PVB` last moved: a note that continues it
     /// stops the bend and vibrato.
     pitch_moved: Option<u32>,
@@ -99,7 +102,7 @@ struct TrackPlayback {
 }
 
 /// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
-/// semitones, one per tick.
+/// semitones, walked as the track's `ARC` shapes it.
 #[derive(Debug, Clone, Copy)]
 struct Arp {
     voice: u32,
@@ -109,6 +112,8 @@ struct Arp {
     offsets: [u8; 3],
     /// The offset the voice sounds now.
     sounding: u8,
+    /// Ticks since it started, or since an `ARC` reshaped it.
+    elapsed: u32,
 }
 
 /// Where `HOP`s have sent a track: from a `HOP`'s target on it plays its
@@ -167,6 +172,13 @@ impl Default for Chance {
 }
 
 impl Chance {
+    /// Whether the dice skip `step`: a `CHA` in any of its columns that
+    /// doesn't play. Rolls only for a step with a `CHA`.
+    fn skips(&mut self, step: Option<Step>) -> bool {
+        step.and_then(|s| s.cmds().get(CommandType::Cha))
+            .is_some_and(|cha| !self.plays(cha.value))
+    }
+
     /// Whether a `CHA` step with `value` plays: with chance value/FF, so
     /// `CHAFF` always plays and `CHA00` never does.
     fn plays(&mut self, value: u8) -> bool {
@@ -303,7 +315,11 @@ impl PatternPlayer {
             .rev()
             .find_map(|(track, state)| {
                 let mut hop = state.hop;
-                step_tempo(hop.step_at(pattern, track, step).step)
+                let now = hop.step_at(pattern, track, step).step;
+                // The same roll `start_step` will make: a skipped `CHA`
+                // step's `TPO` doesn't apply.
+                let mut chance = state.chance;
+                step_tempo(now).filter(|_| !chance.skips(now))
             })?;
         Some((bpm, self.clock.next_tick_at()))
     }
@@ -420,6 +436,8 @@ impl PatternPlayer {
             if track < pattern.tracks.len() {
                 state.now = state.hop.step_at(pattern, track, step);
                 playing |= state.now.step.is_some();
+                // A `CHA` step the dice skip isn't there, `TPO` and all.
+                state.skipping = state.chance.skips(state.now.step);
             }
         }
         // A `TPO` sets the tempo before any track plays, so the step's
@@ -428,6 +446,7 @@ impl PatternPlayer {
         if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
             .iter()
             .rev()
+            .filter(|state| !state.skipping)
             .find_map(|state| step_tempo(state.now.step))
             .filter(|_| !self.song_tempo)
         {
@@ -448,18 +467,22 @@ impl PatternPlayer {
 
 /// The tempo a step's `TPO` sets, in bpm: none for `TPO00`.
 fn step_tempo(step: Option<Step>) -> Option<f32> {
-    let cmd = step?.cmd()?;
-    (cmd.kind == CommandType::Tpo && cmd.value > 0).then(|| f32::from(cmd.value))
+    let cmd = step?.cmds().get(CommandType::Tpo)?;
+    (cmd.value > 0).then(|| f32::from(cmd.value))
 }
 
 /// The last of a step's ticks.
 const LAST_TICK: u8 = TICKS_PER_STEP as u8 - 1;
 
-/// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: where a step
-/// command acts (ADR 0023), apart from a `TPO`, which `start_step` reads
-/// first. A step without one plays on its start. Ticks stop at the next
-/// step, so a tick value reaching it does nothing (a `KIL06` never kills),
-/// except a `DEL`'s, which plays on the last tick.
+/// Tick `tick` (0 to 5; 0 is the start) of `track`'s step: where its step
+/// commands act (ADR 0023), apart from a `TPO`, which `start_step` reads
+/// first. Commands of different types all apply, the shadowed one of two
+/// of a type doesn't (ADR 0030). The step's note plays first, with its
+/// `PIT` and `PSL`, and the rest act on it. A `CHA` or `DEL` in any
+/// column acts on the whole step, and the other commands count their
+/// ticks from where a `DEL` starts it. Ticks stop at the next step, so a
+/// tick value reaching it does nothing (a `KIL06` never kills), except a
+/// `DEL`'s, which plays on the last tick.
 fn tick_track(
     pattern: &Pattern,
     track: usize,
@@ -468,168 +491,169 @@ fn tick_track(
     out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
     let now = state.now.step;
-    // A `CHA` step the dice skip isn't there: the track holds, as through
-    // a tie, so an arpeggio, sound or bend on its voice goes on.
-    if tick == 0 {
-        state.skipping = now
-            .and_then(|step| step.cmd())
-            .is_some_and(|cmd| cmd.kind == CommandType::Cha && !state.chance.plays(cmd.value));
-    }
+    let cmds = now.map_or(StepCommands::NONE, |step| step.cmds());
+    // A `CHA` step the dice skipped (`start_step` rolled them) isn't
+    // there: the track holds, as through a tie, so an arpeggio, sound or
+    // bend on its voice goes on.
     if state.skipping {
-        return arpeggiate(Some(Step::TIE), state, tick, out);
+        return advance_arp(state, out);
     }
-    arpeggiate(now, state, tick, out);
-    let Some(cmd) = now.and_then(|step| step.cmd()) else {
-        if tick == 0 {
-            play_step(pattern, track, now, state, out);
-        }
-        return;
+    // The whole step waits: on a note or tie the release before it too,
+    // on a rest its release. A step or more waits to the last tick, so
+    // the step always plays. Until then the step before goes on.
+    let delay = cmds
+        .get(CommandType::Del)
+        .map_or(0, |cmd| cmd.value.min(LAST_TICK));
+    let Some(tick) = tick.checked_sub(delay) else {
+        return advance_arp(state, out);
     };
-    match cmd.kind {
-        // The whole step waits: on a note or tie the release before it
-        // too, on a rest its release. A step or more waits to the last
-        // tick, so the step always plays.
-        CommandType::Del => {
-            if tick == cmd.value.min(LAST_TICK) {
-                play_step(pattern, track, now, state, out);
-            }
+    if tick == 0 {
+        start_arp_step(now, cmds, state, out);
+    } else {
+        advance_arp(state, out);
+    }
+    // xx is signed: 80-FF transpose down.
+    let mut step = now;
+    if let Some(pit) = cmds.get(CommandType::Pit)
+        && let Some(Step::Pitch(freq, params)) = step
+    {
+        let by = f32::from(pit.value as i8);
+        step = Some(Step::Pitch(freq * 2f32.powf(by / 12.0), params));
+    }
+    if tick == 0 {
+        match cmds.get(CommandType::Psl) {
+            Some(psl) => glide_into_note(pattern, track, step, state, psl.value, out),
+            None => play_step(pattern, track, step, state, out),
         }
-        // The held voice, or on a rest the one it released, stops dead.
-        CommandType::Kil => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-            }
-            if tick == cmd.value
-                && let Some(voice) = state.voice.take().or(state.released.take())
-            {
-                (out.emit)(Action::Kill { voice });
-            }
-        }
-        CommandType::Off => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-            }
-            if tick == cmd.value {
-                out.release(state);
-            }
-        }
-        CommandType::Psl => {
-            if tick == 0 {
-                glide_into_note(pattern, track, now, state, cmd.value, out);
-            }
-        }
-        // The note it starts, the voice a tie holds, or the one a rest
-        // released takes the value; the next note's fresh voice starts
-        // from the instrument's again (ADR 0024).
-        CommandType::Har
-        | CommandType::Tbr
-        | CommandType::Mor
-        | CommandType::Cut
-        | CommandType::Res
-        | CommandType::Aux => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-                if let Some(voice) = state.voice.or(state.released)
-                    && let Some(control) = cmd.kind.sound_control()
-                {
-                    (out.emit)(Action::SetSound {
-                        voice,
-                        control,
-                        value: Some(f32::from(cmd.value) / 255.0),
-                    });
-                    state.sound_moved = Some(voice);
-                }
-            }
-        }
-        // The note it starts, or the voice a tie holds, bends or swings
-        // until the next note (whose fresh voice starts still).
-        CommandType::Pbn | CommandType::Pvb => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-                if let Some(voice) = state.voice
-                    && let Some(motion) = pitch_motion(out.step_ms(pattern), cmd)
-                {
-                    (out.emit)(Action::PitchMotion { voice, motion });
-                    state.pitch_moved = Some(voice);
-                }
-            }
-        }
-        // The step plays at its start, at the tempo `start_step` has
-        // already set from it: the clock has to know before any track
-        // plays (ADR 0026).
-        CommandType::Tpo => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-            }
-        }
-        // From the next tick on, `arpeggiate` steps through the offsets.
-        CommandType::Arp => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-                start_arp(now, cmd.value, state);
-            }
-        }
-        // The note again every y ticks, its volume moved by x each time;
-        // with y = 0, once on tick x.
-        CommandType::Ret => {
-            let (x, y) = (cmd.value >> 4, cmd.value & 0xF);
-            let nth = match y {
-                _ if tick == 0 => Some(0),
-                0 => (x > 0 && tick == x).then_some(0),
-                y => tick.is_multiple_of(y).then_some(tick / y),
-            };
-            if let Some(nth) = nth {
-                let mut step = now;
-                if let Some(Step::Pitch(freq, mut params)) = step
-                    && nth > 0
-                {
-                    // x 0-7 lowers by x sixteenths, 8-F raises by 1-8.
-                    let by = if x < 8 {
-                        -f32::from(x)
-                    } else {
-                        f32::from(x - 7)
-                    };
-                    let volume = params.volume.unwrap_or(1.0) + f32::from(nth) * by / 16.0;
-                    params.volume = Some(volume.clamp(0.0, 1.0));
-                    step = Some(Step::Pitch(freq, params));
-                }
-                play_step(pattern, track, step, state, out);
-            }
-        }
-        // xx is signed: 80-FF transpose down.
-        CommandType::Pit => {
-            if tick == 0 {
-                let mut step = now;
-                if let Some(Step::Pitch(freq, params)) = step {
-                    let by = f32::from(cmd.value as i8);
-                    step = Some(Step::Pitch(freq * 2f32.powf(by / 12.0), params));
-                }
-                play_step(pattern, track, step, state, out);
-            }
-        }
-        // The dice have already rolled at the top: this step plays.
-        CommandType::Cha => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-            }
+        act_on_voice(pattern, cmds, state, out);
+        if let Some(arp) = cmds.get(CommandType::Arp) {
+            start_arp(step, arp.value, state, out);
         }
         // After this step the track goes to step xx; past its end, nowhere.
-        CommandType::Hop => {
-            if tick == 0 {
-                play_step(pattern, track, now, state, out);
-                let to = usize::from(cmd.value);
-                if to < pattern.tracks[track].steps.len() {
-                    state.hop.to = Some(to);
-                }
+        if let Some(hop) = cmds.get(CommandType::Hop) {
+            let to = usize::from(hop.value);
+            if to < pattern.tracks[track].steps.len() {
+                state.hop.to = Some(to);
             }
+        }
+    }
+    // The note again every y ticks, its volume moved by x each time; with
+    // y = 0, once on tick x. The fresh voice takes the step's other
+    // commands too.
+    if let Some(ret) = cmds.get(CommandType::Ret)
+        && tick > 0
+    {
+        let (x, y) = (ret.value >> 4, ret.value & 0xF);
+        let nth = match y {
+            0 => (tick == x).then_some(0),
+            y => tick.is_multiple_of(y).then_some(tick / y),
+        };
+        if let Some(nth) = nth {
+            let mut again = step;
+            if let Some(Step::Pitch(freq, mut params)) = again
+                && nth > 0
+            {
+                // x 0-7 lowers by x sixteenths, 8-F raises by 1-8.
+                let by = if x < 8 {
+                    -f32::from(x)
+                } else {
+                    f32::from(x - 7)
+                };
+                let volume = params.volume.unwrap_or(1.0) + f32::from(nth) * by / 16.0;
+                params.volume = Some(volume.clamp(0.0, 1.0));
+                again = Some(Step::Pitch(freq, params));
+            }
+            play_step(pattern, track, again, state, out);
+            act_on_voice(pattern, cmds, state, out);
+            follow_with_arp(state, out);
+        }
+    }
+    // The held voice, or on a rest the one it released, stops dead.
+    if let Some(kil) = cmds.get(CommandType::Kil)
+        && tick == kil.value
+        && let Some(voice) = state.voice.take().or(state.released.take())
+    {
+        (out.emit)(Action::Kill { voice });
+    }
+    if let Some(off) = cmds.get(CommandType::Off)
+        && tick == off.value
+    {
+        out.release(state);
+    }
+}
+
+/// What a step's sound, bend and vibrato commands do to the voice it has
+/// just played. The note it starts, the voice a tie holds, or the one a
+/// rest released takes a sound value; the next note's fresh voice starts
+/// from the instrument's again (ADR 0024). The note it starts, or the
+/// voice a tie holds, bends or swings until the next note.
+fn act_on_voice(
+    pattern: &Pattern,
+    cmds: StepCommands,
+    state: &mut TrackPlayback,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    for cmd in cmds.playing() {
+        if let Some(control) = cmd.kind.sound_control() {
+            if let Some(voice) = state.voice.or(state.released) {
+                (out.emit)(Action::SetSound {
+                    voice,
+                    control,
+                    value: Some(f32::from(cmd.value) / 255.0),
+                });
+                state.sound_moved = Some(voice);
+            }
+        } else if let Some(voice) = state.voice
+            && let Some(motion) = pitch_motion(out.step_ms(pattern), cmd)
+        {
+            (out.emit)(Action::PitchMotion { voice, motion });
+            state.pitch_moved = Some(voice);
         }
     }
 }
 
+/// At the start of a step, before it plays: a note or rest ends the
+/// arpeggio, and its `ARC` (or none, the plain shape) shapes the next one.
+/// A tie's `ARC` reshapes the arpeggio running from its first note; a tie
+/// without one moves it on.
+fn start_arp_step(
+    step: Option<Step>,
+    cmds: StepCommands,
+    state: &mut TrackPlayback,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    let arc = cmds
+        .get(CommandType::Arc)
+        .map(|c| ArpShape::from_arc(c.value));
+    if !matches!(step, Some(Step::Tie { .. })) {
+        state.arp = None;
+        state.arp_shape = arc.unwrap_or_default();
+        return;
+    }
+    let Some(arc) = arc else {
+        // A tie's own `ARP` starts afresh once the tie plays; `ARP00`
+        // stops the arpeggio back on the note.
+        if cmds.get(CommandType::Arp).is_none_or(|arp| arp.value == 0) {
+            advance_arp(state, out);
+        }
+        return;
+    };
+    state.arp_shape = arc;
+    if let Some(arp) = &mut state.arp {
+        arp.elapsed = 0;
+    }
+    sound_arp(state, out);
+}
+
 /// Sets the arpeggio an `ARPxy` step starts on the voice it holds, once
-/// the step has played: a note's own pitch, or a tie's held one. `ARP00`
-/// stops one.
-fn start_arp(step: Option<Step>, value: u8, state: &mut TrackPlayback) {
+/// the step has played: a note's own pitch, or a tie's held one, in the
+/// shape the track's `ARC` set. `ARP00` stops one.
+fn start_arp(
+    step: Option<Step>,
+    value: u8,
+    state: &mut TrackPlayback,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
     let base = match step {
         Some(Step::Pitch(freq, _)) => Some(freq),
         _ => state.prev_pitch,
@@ -640,24 +664,44 @@ fn start_arp(step: Option<Step>, value: u8, state: &mut TrackPlayback) {
             base,
             offsets: [0, value >> 4, value & 0xF],
             sounding: 0,
+            elapsed: 0,
         }),
         _ => None,
     };
+    // A downward arpeggio starts on its top note.
+    sound_arp(state, out);
 }
 
-/// Moves the track's arpeggio, if one plays, to tick `tick`'s pitch. It
-/// goes on through ties until the next note or rest, or until its voice
-/// goes (ADR 0023). A step has six ticks, so every tie starts it over
-/// from the base pitch.
-fn arpeggiate(
-    step: Option<Step>,
+/// Moves the track's arpeggio, if one plays, on a tick. It goes on through
+/// ties until the next note or rest, or until its voice goes (ADR 0023).
+fn advance_arp(
     state: &mut TrackPlayback,
-    tick: u8,
     out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
 ) {
-    if tick == 0 && !matches!(step, Some(Step::Tie { .. })) {
-        state.arp = None;
+    if let Some(arp) = &mut state.arp {
+        arp.elapsed += 1;
     }
+    sound_arp(state, out);
+}
+
+/// Moves the arpeggio onto the voice a `RET` has just started, from its
+/// base pitch, which the fresh voice sounds.
+fn follow_with_arp(
+    state: &mut TrackPlayback,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
+    if let (Some(arp), Some(voice)) = (&mut state.arp, state.voice) {
+        arp.voice = voice;
+        arp.sounding = 0;
+    }
+    sound_arp(state, out);
+}
+
+/// Glides the arpeggio's voice to the note it is on, if it isn't there.
+fn sound_arp(
+    state: &mut TrackPlayback,
+    out: &mut Emitter<impl FnMut() -> u32, impl FnMut(Action)>,
+) {
     let Some(arp) = &mut state.arp else {
         return;
     };
@@ -665,7 +709,8 @@ fn arpeggiate(
         state.arp = None;
         return;
     }
-    let offset = arp.offsets[usize::from(tick % 3)];
+    let nth = arp.elapsed / u32::from(state.arp_shape.rate);
+    let offset = state.arp_shape.offset(arp.offsets, nth);
     if offset != arp.sounding {
         arp.sounding = offset;
         (out.emit)(Action::Glide {
@@ -676,23 +721,26 @@ fn arpeggiate(
     }
 }
 
-/// What a `PBN` or `PVB` asks of the voice at a step of `step_ms`; `None`
-/// for one that does nothing (no rate, speed or depth) and any other type.
-/// `PBNxx`: a signed bend of xx sixteenths of a semitone a tick, 00-7F up,
-/// 80-FF down. `PVBxy`: a cycle every 64/x ticks, y eighths of a semitone
-/// either side.
+/// What a `PBN`, `PVB` or `PVX` asks of the voice at a step of `step_ms`;
+/// `None` for one that does nothing (no rate, speed or depth) and any other
+/// type. `PBNxx`: a signed bend of xx sixteenths of a semitone a tick,
+/// 00-7F up, 80-FF down. `PVBxy`: a cycle every 64/x ticks, y eighths of a
+/// semitone either side; `PVXxy` 4× as fast and as deep (ADR 0030).
 fn pitch_motion(step_ms: f32, cmd: StepCommand) -> Option<PitchMotion> {
     let ticks_per_second = TICKS_PER_STEP as f32 * 1000.0 / step_ms;
+    let (x, y) = (cmd.value >> 4, cmd.value & 0xF);
+    let vibrato = |times: f32| {
+        Some(PitchMotion::Vibrato {
+            hz: f32::from(x) * ticks_per_second / 64.0 * times,
+            semitones: f32::from(y) / 8.0 * times,
+        })
+    };
     match cmd.kind {
         CommandType::Pbn if cmd.value != 0 => Some(PitchMotion::Bend {
             semitones_per_second: f32::from(cmd.value as i8) / 16.0 * ticks_per_second,
         }),
-        CommandType::Pvb if cmd.value >> 4 != 0 && cmd.value & 0xF != 0 => {
-            Some(PitchMotion::Vibrato {
-                hz: f32::from(cmd.value >> 4) * ticks_per_second / 64.0,
-                semitones: f32::from(cmd.value & 0xF) / 8.0,
-            })
-        }
+        CommandType::Pvb if x != 0 && y != 0 => vibrato(1.0),
+        CommandType::Pvx if x != 0 && y != 0 => vibrato(PVX_TIMES),
         _ => None,
     }
 }
@@ -1072,7 +1120,7 @@ mod tests {
 
         fn quiet_tie() -> Step {
             Step::Tie {
-                cmd: None,
+                cmds: crate::step_command::StepCommands::NONE,
                 volume: Some(0.25),
             }
         }
@@ -1097,7 +1145,7 @@ mod tests {
                 hz("C4"),
                 StepParams {
                     volume: Some(0.5),
-                    cmd: None,
+                    cmds: crate::step_command::StepCommands::NONE,
                 },
             );
             let mut p = one_track(vec![quiet_c4, note("E4")], default_patch(), false);
@@ -1130,13 +1178,13 @@ mod tests {
                 hz("E4"),
                 StepParams {
                     volume: None,
-                    cmd: Some(
+                    cmds: crate::step_command::StepCommands::one(Some(
                         crate::step_command::StepCommand::parse(
                             "PSL06",
                             crate::step_command::StepKind::Note,
                         )
                         .unwrap(),
-                    ),
+                    )),
                 },
             );
             let mut p = one_track(vec![psl_e4, note("C4")], default_patch(), true);
@@ -1169,7 +1217,7 @@ mod tests {
             Step::Pitch(
                 hz(name),
                 StepParams {
-                    cmd: cmd(text, StepKind::Note),
+                    cmds: crate::step_command::StepCommands::one(cmd(text, StepKind::Note)),
                     ..StepParams::default()
                 },
             )
@@ -1178,13 +1226,13 @@ mod tests {
         fn tie_with(text: &str, volume: Option<f32>) -> Step {
             Step::Tie {
                 volume,
-                cmd: cmd(text, StepKind::Tie),
+                cmds: crate::step_command::StepCommands::one(cmd(text, StepKind::Tie)),
             }
         }
 
         fn rest_with(text: &str) -> Step {
             Step::Rest {
-                cmd: cmd(text, StepKind::Rest),
+                cmds: crate::step_command::StepCommands::one(cmd(text, StepKind::Rest)),
             }
         }
 
@@ -1329,7 +1377,7 @@ mod tests {
                     hz("E4"),
                     StepParams {
                         volume: Some(0.9),
-                        cmd: cmd("PSL03", StepKind::Note),
+                        cmds: crate::step_command::StepCommands::one(cmd("PSL03", StepKind::Note)),
                     },
                 );
                 let actions = timed(vec![note("C4"), loud_e4, Step::REST]);
@@ -1346,7 +1394,7 @@ mod tests {
                     note("C4"),
                     Step::Tie {
                         volume: Some(0.5),
-                        cmd: None,
+                        cmds: crate::step_command::StepCommands::NONE,
                     },
                     note_with("E4", "PSL03"),
                 ]);
@@ -1499,7 +1547,7 @@ mod tests {
                     note("C4"),
                     Step::Tie {
                         volume: Some(0.5),
-                        cmd: None
+                        cmds: crate::step_command::StepCommands::NONE
                     },
                     Step::REST
                 ]),
@@ -1701,7 +1749,7 @@ mod tests {
                     hz(name),
                     StepParams {
                         volume: Some(volume),
-                        cmd: cmd(text, StepKind::Note),
+                        cmds: crate::step_command::StepCommands::one(cmd(text, StepKind::Note)),
                     },
                 )
             }
@@ -2026,6 +2074,305 @@ mod tests {
             }
         }
 
+        /// Three command columns on a step (ADR 0030): different types all
+        /// apply, the rightmost of a type plays, `CHA` and `DEL` act on
+        /// the whole step, and `ARC` shapes the `ARP`.
+        mod columns {
+            use super::*;
+            use crate::audio_engine::{PitchMotion, SoundControl};
+            use crate::step_command::StepCommands;
+
+            /// `step` with `texts` in its three command columns.
+            fn with_columns(step: Step, texts: [Option<&str>; 3]) -> Step {
+                let kind = step.kind();
+                step.with_cmds(StepCommands(texts.map(|t| cmd(t?, kind))))
+            }
+
+            fn note_cols(name: &str, texts: [Option<&str>; 3]) -> Step {
+                with_columns(note(name), texts)
+            }
+
+            #[test]
+            fn of_two_commands_of_a_type_only_the_rightmost_plays() {
+                let actions = timed(vec![note_cols("C4", [Some("TBR20"), None, Some("TBR80")])]);
+                let timbre: Vec<_> = actions
+                    .iter()
+                    .filter_map(|(_, a)| match a {
+                        Action::SetSound {
+                            control: SoundControl::Timbre,
+                            value,
+                            ..
+                        } => Some(*value),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(timbre, [Some(128.0 / 255.0)], "{actions:?}");
+            }
+
+            /// The vibratos `step` starts.
+            fn vibratos(step: Step) -> Vec<PitchMotion> {
+                timed(vec![step])
+                    .into_iter()
+                    .filter_map(|(_, a)| match a {
+                        Action::PitchMotion { motion, .. } => Some(motion),
+                        _ => None,
+                    })
+                    .collect()
+            }
+
+            #[test]
+            fn pvb_and_pvx_count_as_one_type() {
+                let pvx = PitchMotion::Vibrato {
+                    hz: 3.0,
+                    semitones: 2.0,
+                };
+                let pvb = PitchMotion::Vibrato {
+                    hz: 0.75,
+                    semitones: 0.5,
+                };
+                assert_eq!(
+                    vibratos(note_cols("C4", [Some("PVB84"), None, Some("PVX84")])),
+                    [pvx]
+                );
+                assert_eq!(
+                    vibratos(note_cols("C4", [Some("PVX84"), Some("PVB84"), None])),
+                    [pvb]
+                );
+            }
+
+            #[test]
+            fn pvx_swings_four_times_as_fast_and_as_deep_as_pvb() {
+                for digits in ["84", "13", "F1"] {
+                    let [
+                        PitchMotion::Vibrato {
+                            hz: pvb_hz,
+                            semitones: pvb_depth,
+                        },
+                    ] = vibratos(note_with("C4", &format!("PVB{digits}")))[..]
+                    else {
+                        panic!("PVB{digits} swings");
+                    };
+                    let [PitchMotion::Vibrato { hz, semitones }] =
+                        vibratos(note_with("C4", &format!("PVX{digits}")))[..]
+                    else {
+                        panic!("PVX{digits} swings");
+                    };
+                    assert_eq!((hz, semitones), (4.0 * pvb_hz, 4.0 * pvb_depth), "{digits}");
+                }
+            }
+
+            #[test]
+            fn commands_of_different_types_all_apply() {
+                let actions = timed(vec![note_cols(
+                    "C4",
+                    [Some("TBR80"), Some("PBN10"), Some("KIL02")],
+                )]);
+                assert!(actions.iter().any(|(n, a)| *n == 0
+                    && matches!(
+                        a,
+                        Action::SetSound {
+                            control: SoundControl::Timbre,
+                            ..
+                        }
+                    )));
+                assert!(actions.iter().any(|(n, a)| *n == 0
+                    && matches!(
+                        a,
+                        Action::PitchMotion {
+                            motion: PitchMotion::Bend { .. },
+                            ..
+                        }
+                    )));
+                assert!(
+                    actions.contains(&(2 * TICK, Action::Kill { voice: 1 })),
+                    "{actions:?}"
+                );
+            }
+
+            #[test]
+            fn a_skipped_cha_applies_none_of_its_steps_commands_wherever_it_sits() {
+                for column in 0..3 {
+                    let mut texts = [Some("TBR10"), Some("ARP37"), Some("PBN10")];
+                    texts[column] = Some("CHA00");
+                    let actions = timed(vec![note("C4"), note_cols("E4", texts), Step::TIE]);
+                    let in_step: Vec<_> = actions
+                        .iter()
+                        .filter(|(n, _)| (STEP..3 * STEP).contains(n))
+                        .collect();
+                    assert_eq!(in_step, [] as [&(u64, Action); 0], "CHA in column {column}");
+                    texts[column] = Some("CHAFF");
+                    let actions = timed(vec![note("C4"), note_cols("E4", texts)]);
+                    assert_eq!(
+                        note_on_at(&actions, "E4"),
+                        [STEP],
+                        "CHAFF in column {column}"
+                    );
+                }
+            }
+
+            #[test]
+            fn del_delays_the_whole_step_and_the_other_commands_count_from_there() {
+                for (del, ret) in [(0, 1), (1, 0)] {
+                    let mut texts = [None; 3];
+                    texts[del] = Some("DEL02");
+                    texts[ret] = Some("RET02");
+                    let actions = timed(vec![note_cols("C4", texts), Step::REST]);
+                    // On tick 2, then every 2 ticks from there: tick 4. Its
+                    // tick 6 would be the next step's, where ticks stop.
+                    assert_eq!(note_on_at(&actions, "C4"), [2 * TICK, 4 * TICK]);
+                }
+                let actions = timed(vec![note_cols("C4", [Some("KIL02"), None, Some("DEL02")])]);
+                assert!(
+                    actions.contains(&(4 * TICK, Action::Kill { voice: 1 })),
+                    "{actions:?}"
+                );
+            }
+
+            /// The semitones above C4 the arpeggio sounds on each of the
+            /// first `ticks` ticks of `steps`.
+            fn arp_ticks(steps: Vec<Step>, ticks: u64) -> Vec<i32> {
+                let actions = timed(steps);
+                let mut sounding = 0;
+                (0..ticks)
+                    .map(|tick| {
+                        for (n, a) in &actions {
+                            if *n == tick * TICK
+                                && let Action::Glide { freq_hz, .. } = a
+                            {
+                                sounding = (12.0 * (freq_hz / hz("C4")).log2()).round() as i32;
+                            }
+                        }
+                        sounding
+                    })
+                    .collect()
+            }
+
+            /// `ARP37` on C4 shaped by `ARC<arc>`, then ties.
+            fn shaped(arc: &str) -> Vec<i32> {
+                let arc = format!("ARC{arc}");
+                arp_ticks(
+                    vec![
+                        note_cols("C4", [Some("ARP37"), Some(&arc), None]),
+                        Step::TIE,
+                    ],
+                    9,
+                )
+            }
+
+            #[test]
+            fn arc_sets_the_arpeggios_direction_and_octaves() {
+                assert_eq!(shaped("00"), [0, 3, 7, 0, 3, 7, 0, 3, 7], "up");
+                assert_eq!(shaped("10"), [7, 3, 0, 7, 3, 0, 7, 3, 0], "down");
+                assert_eq!(shaped("20"), [0, 3, 7, 3, 0, 3, 7, 3, 0], "up and down");
+                assert_eq!(
+                    shaped("30"),
+                    [0, 3, 7, 12, 15, 19, 0, 3, 7],
+                    "up, +1 octave"
+                );
+                assert_eq!(
+                    shaped("40"),
+                    [19, 15, 12, 7, 3, 0, 19, 15, 12],
+                    "down, +1 octave"
+                );
+                assert_eq!(
+                    shaped("50"),
+                    [0, 3, 7, 12, 15, 19, 15, 12, 7],
+                    "up and down, +1 octave"
+                );
+            }
+
+            #[test]
+            fn arc_y_holds_each_arpeggio_note_y_ticks() {
+                assert_eq!(shaped("02"), [0, 0, 3, 3, 7, 7, 0, 0, 3], "up");
+                assert_eq!(shaped("12"), [7, 7, 3, 3, 0, 0, 7, 7, 3], "down");
+                assert_eq!(shaped("22"), [0, 0, 3, 3, 7, 7, 3, 3, 0], "up and down");
+                assert_eq!(
+                    shaped("32"),
+                    [0, 0, 3, 3, 7, 7, 12, 12, 15],
+                    "up, +1 octave"
+                );
+                assert_eq!(
+                    shaped("42"),
+                    [19, 19, 15, 15, 12, 12, 7, 7, 3],
+                    "down, +1 octave"
+                );
+                assert_eq!(
+                    shaped("52"),
+                    [0, 0, 3, 3, 7, 7, 12, 12, 15],
+                    "up and down, +1 octave"
+                );
+            }
+
+            #[test]
+            fn arc_alone_does_nothing() {
+                let actions = timed(vec![
+                    note_cols("C4", [None, Some("ARC52"), None]),
+                    Step::TIE,
+                ]);
+                assert!(
+                    !actions
+                        .iter()
+                        .any(|(_, a)| matches!(a, Action::Glide { .. })),
+                    "{actions:?}"
+                );
+            }
+
+            #[test]
+            fn arc_on_a_tie_reshapes_the_running_arpeggio() {
+                let ticks = arp_ticks(
+                    vec![
+                        note_with("C4", "ARP37"),
+                        with_columns(Step::TIE, [None, None, Some("ARC10")]),
+                        Step::TIE,
+                    ],
+                    15,
+                );
+                assert_eq!(ticks, [0, 3, 7, 0, 3, 7, 7, 3, 0, 7, 3, 0, 7, 3, 0]);
+            }
+
+            #[test]
+            fn an_arc_on_a_note_shapes_an_arp_on_a_tie_after_it() {
+                let ticks = arp_ticks(
+                    vec![
+                        note_cols("C4", [Some("ARC10"), None, None]),
+                        tie_with("ARP37", None),
+                    ],
+                    9,
+                );
+                assert_eq!(ticks, [0, 0, 0, 0, 0, 0, 7, 3, 0]);
+            }
+
+            #[test]
+            fn arp_with_psl_glides_into_the_note_then_arpeggiates_it() {
+                let actions = timed(vec![
+                    note("C4"),
+                    note_cols("E4", [Some("ARP37"), None, Some("PSL03")]),
+                    Step::TIE,
+                ]);
+                assert!(
+                    matches!(
+                        actions.iter().find(|(n, _)| *n == STEP),
+                        Some((
+                            _,
+                            Action::GlideNote {
+                                from: 1,
+                                voice: 2,
+                                ..
+                            }
+                        ))
+                    ),
+                    "{actions:?}"
+                );
+                let e = hz("E4");
+                let up3 = e * 2f32.powf(3.0 / 12.0);
+                assert!(
+                    actions.iter().any(|(n, a)| *n == STEP + TICK
+                        && matches!(a, Action::Glide { voice: 2, freq_hz, .. } if (freq_hz - up3).abs() < 0.01)),
+                    "{actions:?}"
+                );
+            }
+        }
+
         /// Pitch commands that last until the next note: `PBN` and `PVB`.
         mod pitch {
             use super::*;
@@ -2202,7 +2549,7 @@ mod tests {
                         note("C4"),
                         Step::Tie {
                             volume: Some(0.5),
-                            cmd: None
+                            cmds: crate::step_command::StepCommands::NONE
                         }
                     ]),
                 );
@@ -2241,11 +2588,7 @@ mod tests {
         fn with(step: Step, text: &str) -> Step {
             let kind = step.kind();
             let cmd = Some(StepCommand::parse(text, kind).unwrap());
-            match step {
-                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
-                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
-                Step::Rest { .. } => Step::Rest { cmd },
-            }
+            step.with_cmds(crate::step_command::StepCommands::one(cmd))
         }
 
         fn note(name: &str) -> Step {
@@ -2342,6 +2685,18 @@ mod tests {
             );
             let notes = playing.note_ons_timed(STEP + FAST + 1);
             assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
+        }
+
+        #[test]
+        fn a_tpo_on_a_step_cha_skips_sets_no_tempo() {
+            use crate::step_command::{StepCommands, StepKind};
+            let cmd = |text| Some(StepCommand::parse(text, StepKind::Note).unwrap());
+            for (cha, want) in [("CHA00", 2 * STEP), ("CHAFF", STEP + FAST)] {
+                let skipped = note("E4").with_cmds(StepCommands([cmd("TPO78"), None, cmd(cha)]));
+                let mut playing = tracks(vec![vec![note("C4"), skipped, note("G4")]], false);
+                let notes = playing.note_ons_timed(2 * STEP + 1);
+                assert_eq!(starts(&notes).last(), Some(&want), "{cha}");
+            }
         }
 
         #[test]
@@ -2445,11 +2800,7 @@ mod tests {
 
         fn with(step: Step, text: &str) -> Step {
             let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
-            match step {
-                Step::Pitch(freq, params) => Step::Pitch(freq, StepParams { cmd, ..params }),
-                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
-                Step::Rest { .. } => Step::Rest { cmd },
-            }
+            step.with_cmds(crate::step_command::StepCommands::one(cmd))
         }
 
         /// Tracks named `t0`, `t1`, … left to right, at 60 bpm, one step a beat.

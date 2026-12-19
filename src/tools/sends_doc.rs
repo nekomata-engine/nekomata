@@ -400,12 +400,21 @@ impl SendsEditor {
     /// reader's warnings.
     pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
         let project = self.project.as_mut()?;
-        if project.spaces.reload_if_changed(&project.vfs) {
-            crate::msg::info!("tools reloaded {}", crate::sends::FILE);
+        for file in project.spaces.reload_if_changed(&project.vfs) {
+            crate::msg::info!("tools reloaded {file}");
         }
-        let (path, seen) = self.file.as_ref()?;
-        if Fingerprint::of(path) == *seen {
+        let (path, seen) = self.file.as_mut()?;
+        let now = Fingerprint::of(path);
+        if now == *seen {
             return None;
+        }
+        // A removed space keeps playing, so its settings stay open.
+        if let Some(name) = project.spaces.playing()
+            && now.is_missing()
+        {
+            *seen = now;
+            let file = crate::spaces::file_of(name);
+            return Some(vec![format!("{file} was removed; an edit saves it again")]);
         }
         Some(self.reopen())
     }
@@ -695,6 +704,41 @@ mod tests {
             assert_eq!(editor.space(), Some("cave"));
             assert_eq!(editor.doc().sends().delay.time_ms, 40.0);
             assert!(!editor.doc().can_undo());
+        }
+
+        #[test]
+        fn an_edit_reaches_the_mixer_once_the_spaces_reload() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+            // A save within the same mtime tick reads as unchanged.
+            let path = dir.path().join("sends/cave.lua");
+            crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(7));
+            editor.poll();
+            assert_eq!(heard(mixer).delay.level, 0.1);
+        }
+
+        #[test]
+        fn removing_the_open_spaces_file_keeps_its_settings_open_and_warns() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
+            let warnings = editor.poll().expect("noticed");
+            assert_eq!(
+                warnings,
+                ["sends/cave.lua was removed; an edit saves it again"]
+            );
+            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(editor.doc().sends().delay.time_ms, 900.0);
+            assert_eq!(heard(mixer).delay.time_ms, 900.0);
+            assert_eq!(editor.poll(), None);
+
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+            assert!(text(&dir, "sends/cave.lua").is_some());
         }
     }
 

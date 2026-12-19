@@ -147,7 +147,7 @@ impl Fingerprint {
         )
     }
 
-    fn is_missing(self) -> bool {
+    pub fn is_missing(self) -> bool {
         self.0.is_none()
     }
 }

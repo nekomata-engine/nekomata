@@ -117,6 +117,18 @@ impl Spaces {
         true
     }
 
+    /// The names of every space but the default, in name order.
+    #[cfg(desktop)]
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.named.keys().map(String::as_str)
+    }
+
+    /// The playing space's name; `None` for the default.
+    #[cfg(desktop)]
+    pub(crate) fn playing(&self) -> Option<&str> {
+        self.playing.as_deref()
+    }
+
     /// Hands the playing space's settings to the mixer.
     fn hand_over(&self) {
         let sends = match &self.playing {
@@ -128,7 +140,7 @@ impl Spaces {
 }
 
 /// The file of the space `name`, relative to the project root.
-fn file_of(name: &str) -> String {
+pub(crate) fn file_of(name: &str) -> String {
     format!("{DIR}/{name}.lua")
 }
 

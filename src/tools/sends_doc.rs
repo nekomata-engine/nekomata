@@ -1,8 +1,10 @@
-//! The Sends tab's document: the project's `sends.lua` as the tab sees it.
-//! No drawing: [`SendsDoc`] holds the settings, their undo history and
-//! the edits the knobs make, [`write()`] turns them back into file text,
-//! and [`SendsEditor`] ties a document to the project's file, saving every
-//! finished change and reopening the file when something else writes it.
+//! The Sends tab's document: the project's **spaces** as the tab sees
+//! them. No drawing: [`SendsDoc`] holds one space's settings, their undo
+//! history and the edits the knobs make, [`write()`] turns them back into
+//! file text, and [`SendsEditor`] holds the project's spaces, opens one
+//! (which the tools window then plays through) and ties a document to its
+//! file, saving every finished change and reopening the file when
+//! something else writes it.
 //!
 //! A file is opened with the game's own reader ([`crate::sends::read`]),
 //! so the tab and the game can't disagree about the settings. One that
@@ -13,8 +15,11 @@
 use super::editor_file::Fingerprint;
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::instrument_doc::format_number;
+use crate::audio_engine::AudioEngine;
 use crate::plaits::DELAY_MAX_TIME_MS;
 use crate::sends::{SETTINGS, Section, Sends, Setting};
+use crate::spaces::Spaces;
+use crate::vfs::FsBacked;
 use std::path::{Path, PathBuf};
 
 /// The first lines of every `sends.lua` the tab writes.
@@ -268,41 +273,111 @@ impl SendsDoc {
     }
 }
 
-/// The project's `sends.lua` open in the tab: the document, saved at
-/// every finished change, and reopened when something else writes the
-/// file.
+/// The name the tab shows for a space: its file stem, or `default` for
+/// the **default space** (`None`).
+pub(crate) fn space_label(space: Option<&str>) -> &str {
+    space.unwrap_or("default")
+}
+
+/// The file of a space, relative to the project root: `sends.lua` for the
+/// default (`None`), else `sends/<name>.lua`.
+pub(crate) fn space_file(space: Option<&str>) -> String {
+    space.map_or_else(|| crate::sends::FILE.to_string(), crate::spaces::file_of)
+}
+
+/// The project behind the tab: its folder, and its spaces, which play
+/// through the tools window's mixer.
+struct Project {
+    root: PathBuf,
+    vfs: FsBacked,
+    spaces: Spaces,
+}
+
+/// The project's spaces as the tab edits them: the open space's file as a
+/// document, saved at every finished change and reopened when something
+/// else writes it. The open space is the one the tools window's mixer
+/// plays through, so every tab hears it.
 pub(crate) struct SendsEditor {
-    /// The file and how it looked when last read or written; `None` with
-    /// no project open.
+    /// `None` with no project open.
+    project: Option<Project>,
+    /// The open space's file and how it looked when last read or written;
+    /// `None` with no project open.
     file: Option<(PathBuf, Fingerprint)>,
     doc: SendsDoc,
 }
 
 impl SendsEditor {
-    /// Opens the `sends.lua` of the project at `project`, with the
-    /// reader's warnings. With no project, the defaults show read-only.
-    pub(crate) fn open(project: Option<&Path>) -> (Self, Vec<String>) {
-        let Some(project) = project else {
-            let doc = SendsDoc::new(Sends::default(), Some("no project is open".into()));
-            return (SendsEditor { file: None, doc }, Vec::new());
+    /// Opens the default space of the project at `project`, with the
+    /// reader's warnings, and hands its settings to `mixer`. With no
+    /// project, the defaults show read-only.
+    pub(crate) fn open(project: Option<&Path>, mixer: &'static AudioEngine) -> (Self, Vec<String>) {
+        let project = project.map(|root| {
+            let vfs = FsBacked::from_project_dir(root.to_path_buf());
+            let spaces = Spaces::load(&vfs, mixer);
+            Project {
+                root: root.to_path_buf(),
+                vfs,
+                spaces,
+            }
+        });
+        let mut editor = SendsEditor {
+            project,
+            file: None,
+            doc: SendsDoc::new(Sends::default(), Some("no project is open".into())),
         };
-        let path = project.join(crate::sends::FILE);
+        let warnings = editor.reopen();
+        (editor, warnings)
+    }
+
+    /// Every space the picker lists: the default (`None`) first, then the
+    /// others by name.
+    pub(crate) fn spaces(&self) -> Vec<Option<&str>> {
+        let named = self.project.iter().flat_map(|p| p.spaces.names());
+        std::iter::once(None).chain(named.map(Some)).collect()
+    }
+
+    /// The open space, which the tools window plays through; `None` for
+    /// the default.
+    pub(crate) fn space(&self) -> Option<&str> {
+        self.project.as_ref()?.spaces.playing()
+    }
+
+    /// Opens `space` (`None` for the default): the tools window's mixer
+    /// gets its settings, and the tab edits its file, dropping the undo
+    /// history. Returns the reader's warnings; the error is the toast.
+    pub(crate) fn open_space(&mut self, space: Option<&str>) -> Result<Vec<String>, String> {
+        let Some(project) = &mut self.project else {
+            return Err("no project is open".into());
+        };
+        match space {
+            Some(name) => project.spaces.select(name)?,
+            None => project.spaces.select_default(),
+        }
+        Ok(self.reopen())
+    }
+
+    /// Reads the open space's file into a fresh document; the reader's
+    /// warnings.
+    fn reopen(&mut self) -> Vec<String> {
+        let Some(project) = &self.project else {
+            return Vec::new();
+        };
+        let path = project.root.join(space_file(project.spaces.playing()));
         let seen = Fingerprint::of(&path);
         let text = std::fs::read_to_string(&path).ok();
         let (doc, warnings) = SendsDoc::open(text.as_deref());
-        let editor = SendsEditor {
-            file: Some((path, seen)),
-            doc,
-        };
-        (editor, warnings)
+        self.file = Some((path, seen));
+        self.doc = doc;
+        warnings
     }
 
     pub(crate) fn doc(&self) -> &SendsDoc {
         &self.doc
     }
 
-    /// Runs `command` on the document and saves the file when it finished
-    /// a change. The error is the toast: a refusal, or a failed write.
+    /// Runs `command` on the document and saves the open space's file when
+    /// it finished a change. The error is the toast: a refusal, or a
+    /// failed write.
     pub(crate) fn run(&mut self, command: Command) -> Result<(), String> {
         if !self.doc.run(command)? {
             return Ok(());
@@ -310,23 +385,29 @@ impl SendsEditor {
         let Some((path, seen)) = &mut self.file else {
             return Ok(());
         };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let written = std::fs::write(&*path, write(self.doc.sends()));
         *seen = Fingerprint::of(path);
-        written.map_err(|e| format!("couldn't save {}: {e}", crate::sends::FILE))
+        written.map_err(|e| format!("couldn't save {}: {e}", space_file(self.space())))
     }
 
-    /// **Live reload**: when something else wrote (or removed) the file
-    /// since the tab last read or wrote it, reopens it, dropping the undo
-    /// history, and returns the reader's warnings.
+    /// **Live reload**: the spaces re-read their changed files (the open
+    /// one reaching the mixer), and when something else wrote (or
+    /// removed) the open space's file since the tab last read or wrote
+    /// it, the tab reopens it, dropping the undo history, and returns the
+    /// reader's warnings.
     pub(crate) fn poll(&mut self) -> Option<Vec<String>> {
+        let project = self.project.as_mut()?;
+        if project.spaces.reload_if_changed(&project.vfs) {
+            crate::msg::info!("tools reloaded {}", crate::sends::FILE);
+        }
         let (path, seen) = self.file.as_ref()?;
         if Fingerprint::of(path) == *seen {
             return None;
         }
-        let project = path.parent().map(Path::to_path_buf);
-        let (editor, warnings) = Self::open(project.as_deref());
-        *self = editor;
-        Some(warnings)
+        Some(self.reopen())
     }
 }
 
@@ -390,6 +471,11 @@ mod tests {
         let (doc, warnings) = SendsDoc::open(Some(&write(&Sends::default())));
         assert_eq!(doc.read_only(), None);
         assert!(warnings.is_empty());
+    }
+
+    /// A mixer of the test's own, its sends read back after a render.
+    fn mixer() -> &'static AudioEngine {
+        Box::leak(AudioEngine::new_for_test())
     }
 
     fn turn(knob: Knob, travel: f32) -> Command {
@@ -480,6 +566,138 @@ mod tests {
         );
     }
 
+    mod spaces {
+        use super::*;
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        use tempfile::TempDir;
+
+        /// A project folder holding `main.lua` and each of `files`, by path.
+        fn project(files: &[(&str, &str)]) -> TempDir {
+            let dir = TempDir::new().unwrap();
+            fs::write(dir.path().join("main.lua"), "function _init() end").unwrap();
+            for (path, text) in files {
+                let path = dir.path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            dir
+        }
+
+        /// What `mixer` plays through, once it has applied what it was sent.
+        fn heard(mixer: &AudioEngine) -> Sends {
+            mixer.render_for_test(1);
+            mixer.sends_for_test()
+        }
+
+        const CAVE: &str = "return { delay = { time = 900 } }";
+        const HALL: &str = "return { reverb = { decay = 0.9 } }";
+
+        #[test]
+        fn the_picker_lists_the_default_then_the_spaces_by_name() {
+            let dir = project(&[("sends/hall.lua", HALL), ("sends/cave.lua", CAVE)]);
+            let (editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            assert_eq!(editor.spaces(), [None, Some("cave"), Some("hall")]);
+            assert_eq!(editor.space(), None, "the default space opens first");
+            assert_eq!(space_label(editor.space()), "default");
+            assert_eq!(space_label(Some("cave")), "cave");
+        }
+
+        #[test]
+        fn opening_a_space_hands_its_settings_to_the_mixer_and_edits_them() {
+            let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            assert_eq!(heard(mixer).reverb.decay, 0.9, "the default plays first");
+
+            assert_eq!(editor.open_space(Some("cave")), Ok(Vec::new()));
+            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(heard(mixer).delay.time_ms, 900.0);
+            assert_eq!(heard(mixer).reverb, Sends::default().reverb);
+            assert_eq!(editor.doc().sends().delay.time_ms, 900.0);
+
+            editor.open_space(None).unwrap();
+            assert_eq!(heard(mixer).reverb.decay, 0.9);
+            assert_eq!(editor.doc().sends().reverb.decay, 0.9);
+        }
+
+        #[test]
+        fn opening_a_space_drops_the_last_ones_undo_history() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
+            editor.open_space(Some("cave")).unwrap();
+            assert!(!editor.doc().can_undo());
+        }
+
+        #[test]
+        fn an_unknown_space_is_refused_and_changes_nothing() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            assert!(editor.open_space(Some("cvae")).is_err());
+            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(heard(mixer).delay.time_ms, 900.0);
+        }
+
+        #[test]
+        fn with_no_project_only_the_default_is_listed() {
+            let (mut editor, _) = SendsEditor::open(None, mixer());
+            assert_eq!(editor.spaces(), [None]);
+            assert!(editor.open_space(None).is_err());
+        }
+
+        fn text(dir: &TempDir, path: &str) -> Option<String> {
+            fs::read_to_string(dir.path().join(path)).ok()
+        }
+
+        #[test]
+        fn edits_save_to_the_open_spaces_own_file() {
+            let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.open_space(Some("cave")).unwrap();
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+
+            assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
+            let (cave, warnings) = sends::read(&text(&dir, "sends/cave.lua").unwrap());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(cave.delay.time_ms, 900.0);
+            assert_eq!(cave.delay.level, 0.1);
+        }
+
+        #[test]
+        fn a_space_that_isnt_plain_data_opens_read_only_and_is_never_overwritten() {
+            let odd = "local t = 120\nreturn { delay = { time = t } }\n";
+            let dir = project(&[("sends/cave.lua", odd)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            assert!(editor.doc().read_only().is_some());
+            assert_eq!(heard(mixer).delay.time_ms, 120.0, "it still plays");
+            assert!(editor.run(Command::Reset(Knob::DelayTime)).is_err());
+            assert_eq!(text(&dir, "sends/cave.lua").as_deref(), Some(odd));
+        }
+
+        #[test]
+        fn a_space_changed_outside_the_tab_is_reread() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.open_space(Some("cave")).unwrap();
+            editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
+            assert_eq!(editor.poll(), None, "its own save isn't an outside change");
+
+            let path = dir.path().join("sends/cave.lua");
+            fs::write(&path, "return { delay = { time = 40, bogus = 1 } }").unwrap();
+            crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+            let warnings = editor.poll().expect("reopened");
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(editor.doc().sends().delay.time_ms, 40.0);
+            assert!(!editor.doc().can_undo());
+        }
+    }
+
     #[test]
     fn undo_takes_back_a_whole_gesture_and_asks_for_a_save() {
         let (mut doc, _) = SendsDoc::open(None);
@@ -539,20 +757,20 @@ mod tests {
         #[test]
         fn it_opens_the_projects_file_and_writes_nothing_until_a_change() {
             let dir = project(None);
-            let (editor, warnings) = SendsEditor::open(Some(dir.path()));
+            let (editor, warnings) = SendsEditor::open(Some(dir.path()), mixer());
             assert_eq!(*editor.doc().sends(), Sends::default());
             assert!(warnings.is_empty());
             assert_eq!(file_text(&dir), None);
 
             let dir = project(Some("return { delay = { time = 120 } }"));
-            let (editor, _) = SendsEditor::open(Some(dir.path()));
+            let (editor, _) = SendsEditor::open(Some(dir.path()), mixer());
             assert_eq!(editor.doc().sends().delay.time_ms, 120.0);
         }
 
         #[test]
         fn a_finished_change_saves_a_file_the_game_reads_the_same() {
             let dir = project(None);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()));
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
             editor.run(Command::Begin).unwrap();
             editor.run(turn(Knob::DelayFeedback, 0.3)).unwrap();
             assert_eq!(file_text(&dir), None, "no save mid-drag");
@@ -569,14 +787,14 @@ mod tests {
         fn a_read_only_file_is_never_overwritten() {
             let text = "local t = { reverb = { level = 1 } }\nreturn t\n";
             let dir = project(Some(text));
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()));
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
             assert!(editor.run(Command::Reset(Knob::ReverbLevel)).is_err());
             assert_eq!(file_text(&dir).as_deref(), Some(text));
         }
 
         #[test]
         fn with_no_project_every_edit_is_refused() {
-            let (mut editor, _) = SendsEditor::open(None);
+            let (mut editor, _) = SendsEditor::open(None, mixer());
             assert_eq!(*editor.doc().sends(), Sends::default());
             assert!(editor.run(Command::Reset(Knob::ReverbLevel)).is_err());
         }
@@ -584,7 +802,7 @@ mod tests {
         #[test]
         fn an_outside_change_reopens_the_file_and_its_own_save_does_not() {
             let dir = project(None);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()));
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
             editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
             assert_eq!(editor.poll(), None);
             assert!(editor.doc().can_undo());

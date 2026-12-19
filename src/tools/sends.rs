@@ -1,14 +1,15 @@
-//! The Sends tab: a knob for each setting of the project's `sends.lua`
-//! (ADR 0027), the reverb's and the delay's. Every finished change is
-//! saved at once, and the tools window's live reload hands the new
-//! settings to the mixer, so previewing an instrument in the instrument
-//! editor plays through them. The tab plays nothing itself. The document
+//! The Sends tab: a picker of the project's **spaces** (ADR 0029), and a
+//! knob for each setting of the open one (ADR 0027), the reverb's and the
+//! delay's. The open space is the one the whole tools window plays
+//! through. Every finished change is saved to its file at once, and the
+//! spaces' live reload hands the new settings to the mixer, so previewing
+//! an instrument plays through them. The tab plays nothing itself. The document
 //! lives in [`sends_doc`](super::sends_doc); this module only turns input
 //! into its commands and draws it.
 
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc::Field;
-use super::sends_doc::{Command, Knob, SendsEditor, parse_value};
+use super::sends_doc::{Command, Knob, SendsEditor, parse_value, space_file, space_label};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
 use crate::sends::Section;
 use sola_raylib::prelude::*;
@@ -21,6 +22,11 @@ const KNOB_STEP: f32 = 120.0;
 const GROUP_GAP: f32 = 80.0;
 const KNOB_Y: f32 = PANEL_Y + 220.0;
 const FIRST_X: f32 = PANEL_X + 120.0;
+/// The space picker's row of buttons, between the intro and the knobs.
+const PICKER_Y: f32 = PANEL_Y + 70.0;
+const PICKER_H: f32 = 36.0;
+const PICKER_PADDING: f32 = 24.0;
+const PICKER_GAP: f32 = 6.0;
 
 pub(super) struct State {
     editor: SendsEditor,
@@ -32,7 +38,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(project: Option<&Path>) -> Self {
-        let (editor, warnings) = SendsEditor::open(project);
+        let (editor, warnings) = SendsEditor::open(project, crate::audio_engine::engine());
         State {
             editor,
             warnings,
@@ -71,6 +77,20 @@ fn knob_layout() -> [(Knob, Vector2); 8] {
         x += KNOB_STEP;
         (knob, Vector2::new(x, KNOB_Y))
     })
+}
+
+/// Where each of the space picker's buttons sits, for labels `widths`
+/// wide: one row under the intro, the default first.
+fn picker_rects(widths: impl IntoIterator<Item = f32>) -> Vec<Rectangle> {
+    let mut x = PANEL_X + 10.0;
+    widths
+        .into_iter()
+        .map(|w| {
+            let rect = Rectangle::new(x, PICKER_Y, w + PICKER_PADDING, PICKER_H);
+            x += rect.width + PICKER_GAP;
+            rect
+        })
+        .collect()
 }
 
 /// A knob's colour: the instrument editor's colour for the level that
@@ -136,13 +156,40 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     };
     let centred = |s: &str, x: f32| x - font.measure_text(s, SMALL, 0.0).x / 2.0;
 
+    let mut toast = None;
+    let labels: Vec<(Option<String>, String)> = state
+        .editor
+        .spaces()
+        .into_iter()
+        .map(|s| (s.map(str::to_string), space_label(s).to_string()))
+        .collect();
+    let widths = labels
+        .iter()
+        .map(|(_, l)| font.measure_text(l, SMALL, 0.0).x);
+    let open = state.editor.space().map(str::to_string);
+    let mut picked = None;
+    for ((space, label), rect) in labels.iter().zip(picker_rects(widths)) {
+        if super::tab_button(d, rect, label, *space == open) && *space != open {
+            picked = Some(space.clone());
+        }
+    }
+    if let Some(space) = picked {
+        match state.editor.open_space(space.as_deref()) {
+            Ok(warnings) => {
+                state.warnings = warnings;
+                state.entry = None;
+            }
+            Err(e) => toast = Some(e),
+        }
+    }
+
     let doc = state.editor.doc();
+    let file = space_file(state.editor.space());
     let intro = match doc.read_only() {
-        Some(reason) => format!("{} is read-only: {reason}", crate::sends::FILE),
+        Some(reason) => format!("{file} is read-only: {reason}"),
         None => format!(
-            "{}: the reverb and delay every instrument feeds. \
-             Preview an instrument to hear them.",
-            crate::sends::FILE
+            "{file}: the reverb and delay every instrument feeds. \
+             Every tab plays through the space open here."
         ),
     };
     let intro_color = if doc.read_only().is_some() {
@@ -199,6 +246,16 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         theme::TEXT_MUTED,
     );
 
+    toast.or_else(|| draw_entry(d, state, &layout))
+}
+
+/// Draws an open text box under its knob, and sets the typed value once
+/// it is committed; the toast, if any.
+fn draw_entry(
+    d: &mut RaylibDrawHandle,
+    state: &mut State,
+    layout: &[(Knob, Vector2)],
+) -> Option<String> {
     let entry = state.entry.as_mut()?;
     let c = layout
         .iter()

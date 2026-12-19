@@ -155,21 +155,16 @@ function _config()
 end
 
 -- The song's notes are top-level data, so edits apply on save. A live
--- reload or reset re-runs this file and stops every pattern, which leaves
+-- reload or reset re-runs this file and stops every song, which leaves
 -- the old handle dead; this flag asks `_update` to start the song again.
 -- The handle lives in a global outside `State` because it only lasts until
 -- the next live reload.
 SongStale = true
 
-local SONG_TRACKS = {
-  bass = BASS_SEQ,
-  pad1 = PAD_PARTS[1],
-  pad2 = PAD_PARTS[2],
-  pad3 = PAD_PARTS[3],
-}
-local SONG_OPTS = {
+-- One row of four tracks, each a chain of one phrase: the bass, then the
+-- pad's three voices. Every phrase is 32 steps, so they loop together.
+local SONG = {
   bpm = 167,
-  steps_per_beat = 2,
   loop = true,
   instruments = {
     bass = {
@@ -179,23 +174,37 @@ local SONG_OPTS = {
       hold = 40,
       decay = 120,
     },
-    pad1 = PAD,
-    pad2 = PAD,
-    pad3 = PAD,
+    pad = PAD,
   },
+  phrases = {
+    bass = { steps = BASS_SEQ, steps_per_beat = 2, instrument = "bass" },
+    pad1 = { steps = PAD_PARTS[1], steps_per_beat = 2, instrument = "pad" },
+    pad2 = { steps = PAD_PARTS[2], steps_per_beat = 2, instrument = "pad" },
+    pad3 = { steps = PAD_PARTS[3], steps_per_beat = 2, instrument = "pad" },
+  },
+  chains = {
+    bass = { "bass" },
+    pad1 = { "pad1" },
+    pad2 = { "pad2" },
+    pad3 = { "pad3" },
+  },
+  rows = { { "bass", "pad1", "pad2", "pad3" } },
 }
 
 local function start_song_if_stale()
   if not SongStale then return end
-  if Song then pattern.stop(Song) end -- a no-op if the handle is dead
-  Song = pattern.compile(SONG_TRACKS, SONG_OPTS)
-  pattern.play(Song)
+  if Song then song.stop(Song) end -- a no-op if the handle is dead
+  Song = song.compile(SONG)
+  song.play(Song)
   SongStale = false
 end
 
--- The song's current step, or 0 before it has started.
+-- The song's current step (the bass track's, which the pad's keep pace
+-- with), or 0 before it has started.
 local function song_step()
-  return Song and pattern.step(Song) or 0
+  if not Song then return 0 end
+  local _, _, step = song.position(Song, 0)
+  return step or 0
 end
 
 function _init()

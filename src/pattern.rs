@@ -1,11 +1,21 @@
+//! Steps and the form they play in. A [`Step`] is a note, rest or tie
+//! with its step volume and step command; [`parse_step_string`] and
+//! [`parse_note_token`] read the step strings `song.compile` takes. A
+//! [`Pattern`] is tracks of steps on one [`PatternClock`]: a song compiles
+//! each phrase into a one-track `Pattern` (`crate::song`), which
+//! `crate::pattern_player` plays. The name is the engine's from before
+//! songs replaced patterns (ADR 0028): no Lua API or project file holds a
+//! pattern any more.
+
 use crate::step_command::{StepCommand, StepKind};
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
 
 /// Why a step's `slide` is refused (ADR 0025), after the track and step
-/// that carry it: `pattern.compile` and the pattern editor's reader say it.
+/// that carry it: `song.compile` and the song editor's reader say it.
 pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides into a note now; \
-     run `nekomata migrate` to rewrite a project's pattern files (see NEKOMATA_MANUAL.md, \
+     run `nekomata migrate` to rewrite a project's files (see NEKOMATA_MANUAL.md, \
      \"Migrating from the step slide\")";
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -67,16 +77,44 @@ pub struct Track {
     #[allow(dead_code)]
     pub name: String,
     pub steps: Vec<Step>,
+    /// The instrument the track starts on.
     pub patch: crate::audio_engine::InstrumentOpts,
+    /// A phrase's instrument changes (ADR 0028), as (row, instrument) in
+    /// row order: from each change's row on the track plays its
+    /// instrument, until the next. A pattern's tracks have none.
+    pub instrument_changes: Vec<(usize, crate::audio_engine::InstrumentOpts)>,
 }
 
+/// Which of a track's instruments plays: 0 is [`Track::patch`], n the
+/// nth of [`Track::instrument_changes`]. Only means something against the
+/// track it came from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InstrumentIndex(usize);
+
 impl Track {
-    /// The volume a voice of this track plays at for `step_volume`: the
-    /// patch volume (1 when the patch sets none) × the step volume
-    /// (ADR 0020).
-    pub fn voice_volume(&self, step_volume: f32) -> f32 {
-        self.patch.volume.unwrap_or(1.0) * step_volume
+    /// Which instrument the track plays at `row`.
+    pub fn instrument_at(&self, row: usize) -> InstrumentIndex {
+        InstrumentIndex(
+            self.instrument_changes
+                .partition_point(|(from, _)| *from <= row),
+        )
     }
+
+    /// The instrument at `index`: the starting one for an index an edit
+    /// has taken away.
+    pub fn instrument(&self, index: InstrumentIndex) -> &crate::audio_engine::InstrumentOpts {
+        index
+            .0
+            .checked_sub(1)
+            .and_then(|i| self.instrument_changes.get(i))
+            .map_or(&self.patch, |(_, patch)| patch)
+    }
+}
+
+/// The volume a voice of `instrument` plays at for `step_volume`: its
+/// volume (1 when it sets none) × the step volume (ADR 0020).
+pub fn voice_volume(instrument: &crate::audio_engine::InstrumentOpts, step_volume: f32) -> f32 {
+    instrument.volume.unwrap_or(1.0) * step_volume
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,18 +159,6 @@ impl Pattern {
         self.step_duration_seconds() * self.max_track_len() as f32
     }
 
-    /// Puts the tracks in `order` (`opts.order`), which must name every
-    /// track exactly once.
-    pub fn put_in_order(&mut self, order: &[String]) -> Result<(), ParseError> {
-        let names: Vec<&str> = self.tracks.iter().map(|t| t.name.as_str()).collect();
-        if let Some(message) = order_problem(&names, order) {
-            return Err(ParseError { message });
-        }
-        self.tracks
-            .sort_by_key(|t| order.iter().position(|name| *name == t.name));
-        Ok(())
-    }
-
     pub fn max_track_len(&self) -> usize {
         self.tracks.iter().map(|t| t.steps.len()).max().unwrap_or(0)
     }
@@ -143,7 +169,8 @@ impl Pattern {
         for track in 0..self.tracks.len() {
             let row = self.track_row(track, step_idx);
             if let Some(Step::Pitch(freq, params)) = row.map(|r| self.tracks[track].steps[r]) {
-                notes.push(self.note_on(track, freq, params, owner));
+                let instrument = self.tracks[track].instrument_at(row.unwrap());
+                notes.push(self.note_on(track, instrument, freq, params, owner));
             }
         }
         notes
@@ -169,14 +196,22 @@ impl Pattern {
         }
     }
 
-    /// The note-on for `track` playing `freq` with this step's params. No
-    /// glide: the caller adds one from the track's playback history.
-    pub fn note_on(&self, track: usize, freq: f32, params: StepParams, owner: u64) -> NoteOn {
+    /// The note-on for `track` playing `freq` on its instrument at
+    /// `instrument` (see [`Track::instrument_at`]) with this step's params.
+    /// No glide: the caller adds one from the track's playback history.
+    pub fn note_on(
+        &self,
+        track: usize,
+        instrument: InstrumentIndex,
+        freq: f32,
+        params: StepParams,
+        owner: u64,
+    ) -> NoteOn {
         let track = &self.tracks[track];
-        let mut patch = track.patch;
+        let mut patch = *track.instrument(instrument);
         patch.freq_hz = Some(freq);
         if let Some(step_volume) = params.volume {
-            patch.volume = Some(track.voice_volume(step_volume));
+            patch.volume = Some(voice_volume(track.instrument(instrument), step_volume));
         }
         NoteOn {
             owner,
@@ -185,21 +220,6 @@ impl Pattern {
             glide: None,
             tempo_bpm: self.bpm,
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PatternHandle {
-    id: u64,
-}
-
-impl PatternHandle {
-    pub fn new(id: u64) -> Self {
-        Self { id }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
     }
 }
 
@@ -236,9 +256,12 @@ pub struct PatternClock {
     /// wrapping: step × 6 + tick.
     next_tick: u64,
     /// The first tick of the step the tempo last changed on (or the clock
-    /// last sought to), and the sample it started on.
+    /// last sought or restarted to), and the sample it started on:
+    /// fractional after a restart or a tempo change, so neither rounds an
+    /// error into the steps after it, and a pattern's `TPO` times its
+    /// steps as a song's does (ADR 0028).
     base_tick: u64,
-    base_sample: u64,
+    base_sample: f64,
 }
 
 impl PatternClock {
@@ -250,7 +273,7 @@ impl PatternClock {
             elapsed: 0,
             next_tick: 0,
             base_tick: 0,
-            base_sample: 0,
+            base_sample: 0.0,
         }
     }
 
@@ -265,10 +288,29 @@ impl PatternClock {
         // Before the first step after a seek has started, from that step.
         let step_tick = (self.next_tick.saturating_sub(1) / TICKS_PER_STEP * TICKS_PER_STEP)
             .max(self.base_tick);
-        self.base_sample = self.tick_start(step_tick);
+        self.base_sample = self.exact_start(step_tick);
         self.base_tick = step_tick;
         self.bpm = bpm;
         self.step_samples = step_samples(bpm, self.steps_per_beat);
+    }
+
+    /// The exact, unrounded sample the next tick starts on.
+    pub fn next_tick_at(&self) -> f64 {
+        self.exact_start(self.next_tick)
+    }
+
+    /// Sets the tempo from sample `at` (exact, unrounded), between ticks:
+    /// what's left of the tick under way then lasts as long as the new
+    /// tempo says, and every tick after it runs at `bpm`. How a song's
+    /// `TPO` retimes every track's clock at once, each part-way through
+    /// its own step (ADR 0028). Kept fractional, so it drifts no sample.
+    pub fn retime(&mut self, bpm: f32, at: f64) {
+        let left = self.next_tick_at() - at;
+        let old = self.step_samples;
+        self.step_samples = step_samples(bpm, self.steps_per_beat);
+        self.base_sample = at + left * self.step_samples / old;
+        self.base_tick = self.next_tick;
+        self.bpm = bpm;
     }
 
     /// Moves the clock to the start of `step`: the next sample starts it.
@@ -276,7 +318,30 @@ impl PatternClock {
     pub fn seek(&mut self, step: u64) {
         self.next_tick = step * TICKS_PER_STEP;
         self.base_tick = self.next_tick;
-        self.base_sample = self.elapsed;
+        self.base_sample = self.elapsed as f64;
+    }
+
+    /// The tick the next [`PatternClock::tick`] starts, if it starts one.
+    pub fn peek(&self) -> Option<ClockTick> {
+        (self.elapsed >= self.tick_start(self.next_tick)).then_some(ClockTick {
+            step: self.next_tick / TICKS_PER_STEP,
+            tick: (self.next_tick % TICKS_PER_STEP) as u8,
+        })
+    }
+
+    /// Counts the step about to start as step 0 and runs at
+    /// `steps_per_beat` from it, at the same tempo. It starts on the
+    /// sample it would have, and the steps after it are worked out from
+    /// its exact, unrounded start, so restarting the clock at every
+    /// phrase of a song drifts no sample from a clock never restarted.
+    /// Call it between ticks, while no step is part-way through.
+    pub fn restart(&mut self, steps_per_beat: f32) {
+        let step_tick = self.next_tick.div_ceil(TICKS_PER_STEP) * TICKS_PER_STEP;
+        self.base_sample = self.exact_start(step_tick);
+        self.base_tick = 0;
+        self.next_tick = 0;
+        self.steps_per_beat = steps_per_beat;
+        self.step_samples = step_samples(self.bpm, steps_per_beat);
     }
 
     /// Advances one sample. Returns the tick that starts on this sample,
@@ -297,12 +362,17 @@ impl PatternClock {
     /// starts on: the base step's start plus a step per step since and a
     /// sixth of a step per tick, rounded once.
     fn tick_start(&self, n: u64) -> u64 {
+        self.exact_start(n).round() as u64
+    }
+
+    /// The sample tick `n` starts on, unrounded.
+    fn exact_start(&self, n: u64) -> f64 {
         let since = n - self.base_tick;
         let steps = (since / TICKS_PER_STEP) as f64;
         let tick = (since % TICKS_PER_STEP) as f64;
         self.base_sample
-            + (steps * self.step_samples + tick * self.step_samples / TICKS_PER_STEP as f64).round()
-                as u64
+            + steps * self.step_samples
+            + tick * self.step_samples / TICKS_PER_STEP as f64
     }
 }
 
@@ -426,27 +496,6 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     let freq = note_to_freq(letter, accidental, octave);
     Ok(Step::Pitch(freq, StepParams::default()))
 }
-
-/// The error for an `opts.order` that isn't a list of strings.
-pub(crate) const ORDER_NOT_NAMES: &str = "`opts.order` must list track names";
-
-/// What's wrong with `order` (`opts.order`) as the column order of
-/// `tracks`: it must name every track exactly once.
-pub(crate) fn order_problem(tracks: &[&str], order: &[String]) -> Option<String> {
-    for (i, name) in order.iter().enumerate() {
-        if order[..i].contains(name) {
-            return Some(format!("`opts.order` names track '{name}' twice"));
-        }
-        if !tracks.contains(&name.as_str()) {
-            return Some(format!("`opts.order` names '{name}', which isn't a track"));
-        }
-    }
-    let left_out = tracks
-        .iter()
-        .find(|t| !order.iter().any(|name| name == *t))?;
-    Some(format!("`opts.order` leaves out track '{left_out}'"))
-}
-
 pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {
     let tokens: Vec<&str> = input.split(',').collect();
     let mut steps = Vec::new();
@@ -467,6 +516,7 @@ pub fn parse_step_string(input: &str) -> Result<Vec<Step>, ParseError> {
     Ok(steps)
 }
 
+#[cfg(test)]
 pub fn compile_pattern(
     step_string: &str,
     bpm: f32,
@@ -484,6 +534,7 @@ pub fn compile_pattern(
     compile_multi_track_pattern(&tracks, bpm, steps_per_beat, &patches, looping, bus)
 }
 
+#[cfg(test)]
 pub fn compile_multi_track_pattern(
     track_steps: &BTreeMap<String, String>,
     bpm: f32,
@@ -540,6 +591,7 @@ pub fn compile_multi_track_pattern(
             name: track_name.clone(),
             steps,
             patch,
+            instrument_changes: Vec::new(),
         });
     }
 
@@ -552,7 +604,7 @@ pub fn compile_multi_track_pattern(
     })
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn compile_multi_track_pattern_with_steps(
     track_steps: &BTreeMap<String, Vec<Step>>,
     bpm: f32,
@@ -608,6 +660,7 @@ pub fn compile_multi_track_pattern_with_steps(
             name: track_name.clone(),
             steps: steps.clone(),
             patch,
+            instrument_changes: Vec::new(),
         });
     }
 

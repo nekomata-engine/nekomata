@@ -1713,7 +1713,7 @@ mod tests {
     /// The session pauses audio while the menu is open and resumes it
     /// when it closes. F5 / Ctrl+R closes the menu before the frame's
     /// `update`, which used to swallow the close edge and leave music,
-    /// synth voices and patterns paused after the reset.
+    /// synth voices and songs paused after the reset.
     #[test]
     fn close_before_update_still_reports_the_change() {
         let mut m = PauseMenu::new();

@@ -1,9 +1,9 @@
 //! Step commands (ADR 0023): a three-letter type and a two-hex-digit value
 //! a step carries, written `cmd = "ARP37"`. This module is the one table
 //! of them: the types, which kind of step allows each, the parser
-//! `pattern.compile` and the pattern editor share, and the Step panel's
-//! line on what a command's value does. What a command *does* lives in the
-//! pattern player.
+//! `song.compile` and the song editor share, and the Step panel's line on
+//! what a command's value does. What a command *does* lives in the step
+//! player (`pattern_player`).
 
 use crate::audio_engine::SoundControl;
 use std::fmt;
@@ -151,33 +151,6 @@ impl CommandType {
     }
 }
 
-/// How a type reads its two hex digits.
-#[cfg(desktop)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueForm {
-    /// One number, 00–FF.
-    Byte,
-    /// One signed number: 00–7F up, 80–FF down (`PIT`, `PBN`).
-    Signed,
-    /// Two numbers, a digit each: `xy` (`ARP`, `RET`, `PVB`).
-    Digits,
-}
-
-#[cfg(desktop)]
-impl CommandType {
-    /// How the type reads its value.
-    pub fn value_form(self) -> ValueForm {
-        use CommandType::*;
-        match self {
-            Pit | Pbn => ValueForm::Signed,
-            Arp | Ret | Pvb => ValueForm::Digits,
-            Del | Kil | Off | Cha | Hop | Tpo | Psl | Har | Tbr | Mor | Cut | Res | Aux => {
-                ValueForm::Byte
-            }
-        }
-    }
-}
-
 impl StepCommand {
     /// The command with its value moved by `by`, kept in `0x00..=0xFF`.
     #[cfg(desktop)]
@@ -280,7 +253,7 @@ impl StepCommand {
                 _ => format!("play {percent}% of the time, else hold"),
             },
             Hop => format!("then jump this track to step {v}"),
-            Tpo => format!("set the pattern tempo to {v} bpm"),
+            Tpo => format!("set the song tempo to {v} bpm"),
             Pit => format!("transpose {}", semitones(f32::from(v as i8))),
             Psl => format!("glide into the note over {}", ticks(v)),
             Pbn => format!("bend {:+} semitone a tick", f32::from(v as i8) / 16.0),
@@ -423,7 +396,7 @@ mod tests {
         assert_eq!(explained("CHAFF"), "always play");
         assert_eq!(explained("CHA00"), "never play: the track holds");
         assert_eq!(explained("HOP0A"), "then jump this track to step 10");
-        assert_eq!(explained("TPO78"), "set the pattern tempo to 120 bpm");
+        assert_eq!(explained("TPO78"), "set the song tempo to 120 bpm");
     }
 
     #[test]

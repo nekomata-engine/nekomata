@@ -1,13 +1,13 @@
 //! Renaming an instrument file. The one cross-file operation of the instrument editor
-//! (ADR 0014): every pattern file under `patterns/` that links the old name
+//! (ADR 0014): every song file under `songs/` that links the old name
 //! through `require("instruments.<old>")` is rewritten to the new name.
-//! Deleting one is refused while a pattern file links it
-//! ([`linking_patterns`]).
+//! Deleting one is refused while a song file links it
+//! ([`linking_songs`]).
 
 use super::editor_file::is_file_name;
 use std::path::Path;
 
-/// `text` with every `require` link to patch `old` pointed at `new`, or
+/// `text` with every `require` link to instrument `old` pointed at `new`, or
 /// `None` when it has no such link (the file is then left untouched).
 pub(crate) fn rewrite_links(text: &str, old: &str, new: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
@@ -65,27 +65,27 @@ fn is_ident_char(c: char) -> bool {
 /// What a rename changed.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Renamed {
-    /// The pattern files (stems) whose links were rewritten, sorted.
-    pub patterns: Vec<String>,
+    /// The song files (stems) whose links were rewritten, sorted.
+    pub songs: Vec<String>,
 }
 
 impl Renamed {
     /// The toast after renaming `old` to `new`: what changed, and a
     /// warning that game code's own `require` calls weren't touched.
     pub(crate) fn toast(&self, old: &str, new: &str) -> String {
-        let n = self.patterns.len();
-        let patterns = if n == 1 { "pattern" } else { "patterns" };
+        let n = self.songs.len();
+        let songs = if n == 1 { "song" } else { "songs" };
         format!(
             "renamed {old} to {new}\n\
-             {n} {patterns} updated\n\
+             {n} {songs} updated\n\
              fix require(\"instruments.{old}\") in game code by hand"
         )
     }
 }
 
 /// Renames `instruments/<old>.lua` to `instruments/<new>.lua` under `project_dir`
-/// and rewrites the links in `patterns/*.lua`. Refuses, changing nothing,
-/// when `new` isn't a valid patch name or a patch file already has it.
+/// and rewrites the links in `songs/*.lua`. Refuses, changing nothing,
+/// when `new` isn't a valid instrument name or an instrument file already has it.
 pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed, String> {
     if !is_file_name(new) {
         return Err(format!(
@@ -95,12 +95,12 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
     if new == old {
         return Err(format!("the instrument is already named {old}"));
     }
-    let patches = project_dir.join("instruments");
-    let from = patches.join(format!("{old}.lua"));
-    let to = patches.join(format!("{new}.lua"));
+    let instruments = project_dir.join("instruments");
+    let from = instruments.join(format!("{old}.lua"));
+    let to = instruments.join(format!("{new}.lua"));
     // Case-insensitive, so the check holds on macOS and Windows file
-    // systems too; changing only the case of the patch's own name is fine.
-    if lua_files(&patches)
+    // systems too; changing only the case of the instrument's own name is fine.
+    if lua_files(&instruments)
         .iter()
         .any(|(stem, _)| stem != old && stem.eq_ignore_ascii_case(new))
     {
@@ -108,45 +108,43 @@ pub(crate) fn rename(project_dir: &Path, old: &str, new: &str) -> Result<Renamed
     }
 
     // Work out every rewrite before touching anything, so an unreadable
-    // pattern file stops the rename before the patch file moves.
+    // song file stops the rename before the instrument file moves.
     let mut rewrites = Vec::new();
-    for (stem, path, text) in pattern_texts(project_dir)? {
+    for (stem, path, text) in song_texts(project_dir)? {
         if let Some(text) = rewrite_links(&text, old, new) {
             rewrites.push((stem, path, text));
         }
     }
 
     std::fs::rename(&from, &to).map_err(|e| format!("can't rename {old}: {e}"))?;
-    let mut renamed = Renamed {
-        patterns: Vec::new(),
-    };
+    let mut renamed = Renamed { songs: Vec::new() };
     for (stem, path, text) in rewrites {
         std::fs::write(&path, text)
-            .map_err(|e| format!("renamed {old} to {new}, but can't update pattern {stem}: {e}"))?;
-        renamed.patterns.push(stem);
+            .map_err(|e| format!("renamed {old} to {new}, but can't update song {stem}: {e}"))?;
+        renamed.songs.push(stem);
     }
     Ok(renamed)
 }
 
-/// The pattern files (stems, sorted) under `project_dir` that link
-/// instrument `name`. Fails when a pattern file can't be read, since it
+/// The song files (stems, sorted) under `project_dir` that link
+/// instrument `name`. Fails when a song file can't be read, since it
 /// might link it.
-pub(crate) fn linking_patterns(project_dir: &Path, name: &str) -> Result<Vec<String>, String> {
-    Ok(pattern_texts(project_dir)?
+pub(crate) fn linking_songs(project_dir: &Path, name: &str) -> Result<Vec<String>, String> {
+    Ok(song_texts(project_dir)?
         .into_iter()
         .filter(|(_, _, text)| links_to(text, name))
         .map(|(stem, _, _)| stem)
         .collect())
 }
 
-/// Every pattern file under `project_dir` as (stem, path, text), sorted
+/// Every song file under `project_dir` as (stem, path, text), sorted
 /// by stem, or why one can't be read.
-fn pattern_texts(project_dir: &Path) -> Result<Vec<(String, std::path::PathBuf, String)>, String> {
-    lua_files(&project_dir.join("patterns"))
+fn song_texts(project_dir: &Path) -> Result<Vec<(String, std::path::PathBuf, String)>, String> {
+    lua_files(&project_dir.join("songs"))
         .into_iter()
         .map(|(stem, path)| match std::fs::read_to_string(&path) {
             Ok(text) => Ok((stem, path, text)),
-            Err(e) => Err(format!("can't read pattern {stem}: {e}")),
+            Err(e) => Err(format!("can't read song {stem}: {e}")),
         })
         .collect()
 }
@@ -184,7 +182,7 @@ mod tests {
                 std::env::temp_dir().join(format!("nekomata-rename-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("instruments")).unwrap();
-            std::fs::create_dir_all(dir.join("patterns")).unwrap();
+            std::fs::create_dir_all(dir.join("songs")).unwrap();
             Self(dir)
         }
         fn write(&self, rel: &str, text: &str) {
@@ -206,30 +204,30 @@ mod tests {
     const LINKS_LEAD: &str = "return { instruments = { l = require(\"instruments.lead\") } }\n";
 
     #[test]
-    fn rename_moves_the_patch_file_and_rewrites_the_linking_patterns() {
+    fn rename_moves_the_instrument_file_and_rewrites_the_linking_songs() {
         let p = Project::new("moves");
         p.write("instruments/bass.lua", BASS);
-        p.write("patterns/verse.lua", LINKS_BASS);
-        p.write("patterns/intro.lua", LINKS_LEAD);
+        p.write("songs/verse.lua", LINKS_BASS);
+        p.write("songs/intro.lua", LINKS_LEAD);
 
         let renamed = rename(&p.0, "bass", "sub").unwrap();
 
-        assert_eq!(renamed.patterns, ["verse"]);
+        assert_eq!(renamed.songs, ["verse"]);
         assert_eq!(p.read("instruments/bass.lua"), None);
         assert_eq!(p.read("instruments/sub.lua").as_deref(), Some(BASS));
         assert_eq!(
-            p.read("patterns/verse.lua").as_deref(),
+            p.read("songs/verse.lua").as_deref(),
             Some("return { instruments = { b = require(\"instruments.sub\") } }\n")
         );
-        assert_eq!(p.read("patterns/intro.lua").as_deref(), Some(LINKS_LEAD));
+        assert_eq!(p.read("songs/intro.lua").as_deref(), Some(LINKS_LEAD));
     }
 
     #[test]
-    fn a_name_another_patch_has_is_refused_and_nothing_changes() {
+    fn a_name_another_instrument_has_is_refused_and_nothing_changes() {
         let p = Project::new("clash");
         p.write("instruments/bass.lua", BASS);
         p.write("instruments/lead.lua", "return {}\n");
-        p.write("patterns/verse.lua", LINKS_BASS);
+        p.write("songs/verse.lua", LINKS_BASS);
 
         assert_eq!(
             rename(&p.0, "bass", "lead"),
@@ -240,7 +238,7 @@ mod tests {
             p.read("instruments/lead.lua").as_deref(),
             Some("return {}\n")
         );
-        assert_eq!(p.read("patterns/verse.lua").as_deref(), Some(LINKS_BASS));
+        assert_eq!(p.read("songs/verse.lua").as_deref(), Some(LINKS_BASS));
     }
 
     #[test]
@@ -276,9 +274,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_links_to_the_renamed_patch_are_rewritten_across_pattern_files() {
+    fn only_the_links_to_the_renamed_instrument_are_rewritten_across_song_files() {
         let files = [
-            // Two tracks on the renamed patch, in every call form, beside
+            // Two tracks on the renamed instrument, in every call form, beside
             // names that merely start with it.
             concat!(
                 "return {\n",
@@ -291,7 +289,7 @@ mod tests {
                 "  },\n",
                 "}\n",
             ),
-            // Links only other patches.
+            // Links only other instruments.
             "return { instruments = { lead = require(\"instruments.lead\") } }\n",
             // Mentions the name, but not as a link.
             "-- uses \"instruments.bass\" later\nreturn { name = \"instruments.bass\", x = myrequire(\"instruments.bass\") }\n",
@@ -319,46 +317,43 @@ mod tests {
     }
 
     #[test]
-    fn the_patterns_linking_an_instrument_are_found_by_exact_name() {
+    fn the_songs_linking_an_instrument_are_found_by_exact_name() {
         let project = Project::new("linking");
         project.write(
-            "patterns/a.lua",
+            "songs/a.lua",
             "return { x = require(\"instruments.bass\") }",
         );
         project.write(
-            "patterns/b.lua",
+            "songs/b.lua",
             "return { x = require(\"instruments.bass2\") }",
         );
-        project.write(
-            "patterns/c.lua",
-            "return { x = require 'instruments.bass' }",
-        );
-        project.write("patterns/d.lua", "-- instruments.bass\nreturn {}");
-        assert_eq!(linking_patterns(&project.0, "bass").unwrap(), ["a", "c"]);
-        assert_eq!(linking_patterns(&project.0, "bass2").unwrap(), ["b"]);
-        assert!(linking_patterns(&project.0, "lead").unwrap().is_empty());
+        project.write("songs/c.lua", "return { x = require 'instruments.bass' }");
+        project.write("songs/d.lua", "-- instruments.bass\nreturn {}");
+        assert_eq!(linking_songs(&project.0, "bass").unwrap(), ["a", "c"]);
+        assert_eq!(linking_songs(&project.0, "bass2").unwrap(), ["b"]);
+        assert!(linking_songs(&project.0, "lead").unwrap().is_empty());
         assert!(
-            linking_patterns(&project.0.join("nothing"), "bass")
+            linking_songs(&project.0.join("nothing"), "bass")
                 .unwrap()
                 .is_empty(),
-            "no patterns folder links nothing"
+            "no songs folder links nothing"
         );
     }
 
     #[test]
-    fn the_toast_counts_the_patterns_and_warns_about_game_code() {
+    fn the_toast_counts_the_songs_and_warns_about_game_code() {
         let two = Renamed {
-            patterns: vec!["intro".into(), "verse".into()],
+            songs: vec!["intro".into(), "verse".into()],
         };
         assert_eq!(
             two.toast("bass", "sub"),
             "renamed bass to sub\n\
-             2 patterns updated\n\
+             2 songs updated\n\
              fix require(\"instruments.bass\") in game code by hand"
         );
         let one = Renamed {
-            patterns: vec!["verse".into()],
+            songs: vec!["verse".into()],
         };
-        assert!(one.toast("bass", "sub").contains("\n1 pattern updated\n"));
+        assert!(one.toast("bass", "sub").contains("\n1 song updated\n"));
     }
 }

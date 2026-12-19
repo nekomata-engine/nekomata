@@ -55,7 +55,7 @@ Latest release: **v2.1.0**.
 - **Constraints to inspire creativity.** 320x180 default resolution, 16x16
   default sprite grid, a single `sprites.png` for textures.
 
-Synth sound effects, music patterns and sprite animations are authored in the
+Synth sound effects, songs and sprite animations are authored in the
 built-in [tools window](#tools); bring your own sprite editor, map editor and
 `.wav` sound tools.
 
@@ -174,13 +174,15 @@ Run with:
   saved preference for that run only; the saved setting is left unchanged.
   Useful for launchers.
 - `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
-  and pattern editors, palette, tile picker, animation editor, save inspector).
+  and song editors, palette, tile picker, animation editor, save inspector).
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
-  and turns its patterns' step slides into `PSL` glides. See
-  [Migrating from patches](#migrating-from-patches) and
-  [Migrating from the step slide](#migrating-from-the-step-slide).
+  turns its patterns' step slides into `PSL` glides, and writes a song file
+  for each pattern file. See
+  [Migrating from patches](#migrating-from-patches),
+  [Migrating from the step slide](#migrating-from-the-step-slide) and
+  [Migrating from patterns](#migrating-from-patterns).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -207,7 +209,7 @@ The canonical game-state container is `State`, set inside `_init`. Module
 imports kept as globals are `Player = require("player")`. The shipped
 `.luarc.json` enables `lowercase-global`, so any unguarded lowercase assignment
 at file scope is flagged as an accidental missing `local`. Engine API (`gfx`,
-`input`, `sfx`, `music`, `synth`, `pattern`, `effect`, `neko`, `util`, `anim`) stays
+`input`, `sfx`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
 lowercase and is exempt
 from the lint via `meta/nekomata.lua`.
 
@@ -328,13 +330,13 @@ synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
 synth.LOWPASS, synth.HIGHPASS, synth.BANDPASS, synth.NOTCH       -- filter
 synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
--- Pattern (synth sequences on a shared clock, Music bus)
+-- Song (rows of chains of phrases, up to 8 tracks, Music bus)
 
-pattern.compile(tracks, opts) -- returns handle; opts: bpm, steps_per_beat, loop, order, instruments
-pattern.play(handle)
-pattern.stop(handle)
-pattern.stop_all()
-pattern.step(handle)          -- current 0-based step, poll to sync visuals
+song.compile(data)            -- returns handle; data: bpm, loop, instruments, phrases, chains, rows
+song.play(handle)
+song.stop(handle)
+song.stop_all()
+song.position(handle, track)  -- track 0-7: its 0-based row, entry, step; nothing when silent
 
 -- Input -- actions
 
@@ -1372,7 +1374,7 @@ right slider controls it. All `opts` fields are optional:
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
   `slide_ms` then held (default `0`). The arcade jump/coin/laser knob. A
-  pattern's glide between notes is a different thing: the `PSL` step command
+  song's glide between notes is a different thing: the `PSL` step command
   (see "Step commands").
 - `slide_ms` (number): slide window in ms (defaults to `decay`).
 - `mods` (list): up to four modulators, in place of the envelope and slide
@@ -1426,19 +1428,18 @@ against the note:
 - `detune` (number): cents from the note, on top of `transpose` (default `0`).
   Two parts detuned a few cents apart beat against each other.
 - `pin` (number): a fixed pitch in Hz the part plays on every note, ignoring
-  the note, `synth.set_freq` and a pattern's glide (its own `slide` still
+  the note, `synth.set_freq` and a song's glide (its own `slide` still
   bends it). For a noise or click layer that shouldn't follow the melody.
 - `delay` (number): ms after the note-on before the part starts (default `0`).
 
 `synth.stop` releases every part, and cancels a part still waiting out its
-delay: it never starts. A pattern step's note ending (the next note, a rest)
+delay: it never starts. A song step's note ending (the next note, a rest)
 doesn't cancel it: the late part starts on time and plays the note for as
 long as it was held, then releases. `synth.set_freq` moves every unpinned part and keeps
 each one's `transpose` and `detune`; `synth.set_volume` scales both parts. More
 than two parts is an error.
 
-A pattern track plays an instrument too (`opts.instruments` in
-`pattern.compile`).
+A song plays instruments too (`instruments` in `song.compile`).
 Its step volume scales both parts, a rest releases both, and a `PSL` glide
 moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
 beside `parts` timed the retired step slide, and is an error now (see
@@ -1519,7 +1520,7 @@ value.
 A game can't change the sends: there is no Lua call for them, so a game has
 one space for its whole run. `sends.lua` ships in an export like any other
 project file. In `nekomata dev`, saving it applies the new settings at once
-without re-running your script or stopping patterns, and tails already ringing
+without re-running your script or stopping songs, and tails already ringing
 carry on; a delay time change glides the echoes to the new time, bending
 their pitch on the way, rather than clicking. The tools window reads the same
 file, so the instrument editor's preview sounds as the game does.
@@ -1568,7 +1569,7 @@ Before step commands, a pattern step glided with `slide = true` (ADR 0016):
 on a note a retriggered glide over the instrument's `slide_ms`, set beside
 `parts`, and on a tie a legato glide to the next note over one step. The
 `PSL` step command does both now (ADR 0025): see "Step commands". A step with
-`slide`, in a pattern file or a `pattern.compile` table, is an error that
+`slide`, in a song or a pattern file, is an error that
 says to run `nekomata migrate`, as is a `slide_ms` beside `parts`.
 
 `nekomata migrate` rewrites the project's pattern files: a sliding note gets
@@ -1587,6 +1588,54 @@ cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
 onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
 note still sounds and retriggers once it has ended, so a sliding note after a
 note that still sounds now glides without a new attack.
+
+#### Migrating from patterns
+
+Songs replace patterns (ADR 0028). `nekomata migrate` writes a song file
+`songs/<name>.lua` for each pattern file `patterns/<name>.lua`, which plays
+it as the pattern did, sample for sample:
+
+- the song has one row, and the pattern's `bpm` and `loop`;
+- each track becomes a phrase of the same name, at the pattern's
+  `steps_per_beat`, starting on the track's instrument, in a chain of the
+  same name holding just that phrase; the row's cells keep the pattern's
+  track order, so the rightmost track's `TPO` still wins a tie;
+- each instrument file the pattern links is linked once, under its file's
+  name.
+
+A looping pattern starts every track over each time its longest track does,
+where a phrase wraps on its own length; and a `HOP` holds in a pattern only
+until it starts over, in a phrase for good. So in a looping pattern a track
+whose length doesn't fit its longest track's a whole number of times, or
+that `HOP`s, becomes a phrase that writes out the steps it played, without
+its `HOP`s. A `HOP` on the last step of a pass that never leads back to the
+first pass has no phrase: that pattern file is left without a song, with
+the reason.
+
+Calling any `pattern` function is an error now, naming `song` and
+`nekomata migrate`. Migrate deletes nothing: the pattern files stay where
+they are, and a song file that already exists is left as it is, so running
+it again changes nothing. Migrate can't rewrite game code: it lists the
+`.lua` files (and lines) that still call `pattern.*`. Play the song instead:
+
+```lua
+-- Before
+local verse = require("patterns.verse")
+Tune = pattern.compile(verse.tracks, verse.opts)
+pattern.play(Tune)
+local step = pattern.step(Tune)
+
+-- After
+Tune = song.compile(require("songs.verse"))
+song.play(Tune)
+local _, _, step = song.position(Tune, 0) -- the first track's step
+```
+
+`pattern.stop` and `pattern.stop_all` become `song.stop` and
+`song.stop_all`. A pattern written in game code (a `pattern.compile` table)
+becomes a song the same way migrate writes one: one row, a phrase and a
+one-phrase chain per track. Once nothing calls `pattern.*`, delete
+`patterns/`.
 
 #### Modulators
 
@@ -1634,7 +1683,7 @@ finishes after the stop. A part ends once a `LEVEL` envelope at amount `1`
 runs out. A part whose level never runs out is a held note, like an `ADSR`
 one: a `LEVEL` envelope at an amount below `1` (its level settles at `1 -
 amount`), a level LFO, or no level modulator at all. It plays until
-`synth.stop` (or its pattern's note-off), then fades out over 5 ms.
+`synth.stop` (or its song's note-off), then fades out over 5 ms.
 An attack of a few ms starts a sound without a click.
 
 An entry with an `lfo` field is an **LFO** instead of an envelope: it repeats
@@ -1651,9 +1700,9 @@ never ends a part.
 - `sync`: instead of `rate`, a beat division the cycle lasts, locked to the
   tempo: `synth.SYNC_4_1`, `SYNC_2_1`, `SYNC_1_1` (four bars, two, one),
   `SYNC_1_2`, `SYNC_1_4` (one beat), `SYNC_1_8`, `SYNC_1_16`, `SYNC_1_32`, and
-  the triplets `SYNC_1_4T`, `SYNC_1_8T`, `SYNC_1_16T`. In a pattern the tempo
-  is the pattern's `bpm`; played with `synth.sfx` or `synth.music`, which have
-  no pattern clock, it is 120 bpm.
+  the triplets `SYNC_1_4T`, `SYNC_1_8T`, `SYNC_1_16T`. In a song the tempo
+  is the song's (its `bpm`, or the last `TPO`); played with `synth.sfx` or
+  `synth.music`, which have no song clock, it is 120 bpm.
 
 ```lua
 -- A bass whose filter opens and closes once a beat.
@@ -2111,131 +2160,187 @@ synth.sfx({ freq = 220, parts = {
 } })
 ```
 
-### `pattern`
+### `song`
 
-Synth sequences: note steps fired as `synth` voices on a shared clock, written as
-data instead of hand-rolled timing code. Patterns always play on the **Music**
-bus (the pause-menu Music slider). Compile once, then play the returned handle.
-`examples/jumper.lua` is the worked example. The tools window's
-[pattern editor](#patterns) writes patterns as pattern files you `require`.
+Synth music arranged as a **song** (ADR 0028): rows by up to 8 **tracks**,
+where each cell names a **chain** or is empty, a chain is a list of
+**phrases**, and a phrase is one track's steps with its own step rate and
+instrument. A song is written as data, the same shape a song file under
+`songs/` holds. Songs play on the **Music** bus (the pause-menu Music
+slider), keep time with the audio rather than the frame rate, and pause with
+the pause menu. The tools window's [Song tab](#songs) writes song files you
+`require`.
+
+Each track runs free down its own column. It plays its chain's entries in
+turn, each phrase transposed by its entry's `transpose`; once the chain
+ends, it moves down to its own next row. No track waits for another, so
+with chains of different lengths the tracks are on different rows at the
+same moment. At its first empty row a track goes back to its first row,
+or falls silent if the song doesn't `loop`. A track with no chain on the
+first row stays silent.
 
 ```lua
-local SONG = {
-  bass = "A2, -, A2, &, C3, -, E3, -",
-  lead = "A4, &, &, -, G4, &, E4, -",
-}
-local SONG_OPTS = {
-  bpm = 120,
+local TUNE = {
+  bpm = 100,
   loop = true,
   instruments = {
     bass = { model = synth.VA, morph = 1, decay = 120 },
-    lead = { model = synth.VA, timbre = 0, morph = 0, aux = 1, shape = synth.ADSR, volume = 0.35 },
+    lead = { model = synth.VA, shape = synth.ADSR, volume = 0.35 },
+  },
+  phrases = {
+    -- Half-time bass under a lead in triplets.
+    ["01"] = { steps = "A2, -, E2, -", steps_per_beat = 2, instrument = "bass" },
+    ["02"] = {
+      -- The last step plays the bass, and so would any after it.
+      steps = { "A4", "C5", { note = "E5", cmd = "ARP37" }, "&", "-", { note = "G4", instrument = "bass" } },
+      steps_per_beat = 3,
+      instrument = "lead",
+    },
+  },
+  chains = {
+    -- The bass, then the bass a fourth up: four beats on track 1.
+    ["01"] = { "01", { phrase = "01", transpose = 5 } },
+    ["02"] = { "02" },
+  },
+  rows = {
+    -- Track 2 plays both rows (two beats each) while track 1 plays row 1;
+    -- track 1's empty cell on row 2 sends it back to row 1.
+    { "01", "02" },
+    { false, "02" },
   },
 }
 
--- A live reload or reset re-runs this file and stops every pattern, which
--- leaves the old handle dead. This flag asks `_update` to start the song
--- again, with any edits to the notes.
-SongStale = true
-
-function _init()
-  State = { music_on = true }
-end
+TuneStale = true -- a live reload or reset re-runs this file
 
 function _update(dt)
-  if SongStale and State.music_on then
-    if Song then pattern.stop(Song) end -- a no-op if the handle is dead
-    Song = pattern.compile(SONG, SONG_OPTS)
-    pattern.play(Song)
-    SongStale = false
+  if TuneStale then
+    Tune = song.compile(TUNE)
+    song.play(Tune)
+    TuneStale = false
   end
+end
+
+function _draw()
+  local _, _, step = song.position(Tune, 1)
+  if step then gfx.text("lead step " .. step, 4, 4) end
 end
 ```
 
-The handle lives in a global outside `State` because it is only valid until the
-next live reload; `State` holds what the game decides (`music_on`), and the
-pattern is rebuilt from it when needed.
+- `song.compile(data)` — checks a song and returns an integer handle.
+  Everything is checked here, so a mistake shows up while you develop: an
+  unknown phrase, chain or instrument name, a bad step, or a row of more
+  than 8 tracks is an error that names what is wrong and where (`phrase
+  '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
+  track 2: unknown chain '04'`).
+  - `bpm` beats per minute (default `120`); `loop` (default `true`).
+  - `instruments` maps a name to an instrument: the same fields as
+    `synth.sfx` opts, often `require("instruments.<name>")` of an
+    instrument file.
+  - `phrases` maps a name to a phrase: `steps` (see "Steps" below);
+    `steps_per_beat` (default `4`); and `instrument`, the name of the
+    instrument it starts on. A step table can name one too
+    (`{ note = "C4", instrument = "bass" }`): see "An instrument per step"
+    below.
+  - `chains` maps a name to a list of entries, each a phrase's name or
+    `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
+    shifts every note of the phrase, up or down.
+  - `rows` is a list of rows, each a list of up to 8 cells, left to right:
+    a chain's name, or `false` (or `""`) for an empty cell.
+- `song.play(handle)` — starts the song from the start of every track; a
+  playing song plays on. At most 8 songs play at once: playing another
+  while 8 play does nothing and logs a warning.
+- `song.stop(handle)` — stops one song and releases its voices.
+- `song.stop_all()` — stops every song. Live reload and reset already call
+  it, and every handle is dead afterwards, so recompile (as above).
+- `song.position(handle, track)` — where track `track` (0 to 7, a row's
+  cells from the left) is: its row, the entry of that row's chain, and the
+  step of that entry's phrase, all 0-based: the step that last started,
+  even when a `DEL` holds back what it plays or a `HOP` sends the track
+  elsewhere. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
+  frame to sync visuals.
 
-- `pattern.compile(tracks, opts)` — compiles a pattern and returns an integer
-  handle. Raises on a malformed step, so mistakes surface while developing
-  rather than in a shipped game.
-  - `tracks` maps a track name to a **step string**: comma-separated tokens,
-    one per step. A token is a note in scientific pitch (`"A3"`, `"C#4"`,
-    `"Db4"`), a rest `"-"` (releases the voice), or a tie `"&"` (holds the
-    previous note). A track may instead be an array of tokens, where any
-    element can be an override table such as
-    `{ note = "A3", volume = 0.2, cmd = "PSL03" }`. Don't mix step strings and
-    token arrays in one pattern.
-  - A glide between notes is the `PSL` step command on the note it glides
-    into (see "Step commands"); `examples/glide.lua` plays a legato and a
-    retriggered line. The step slide (`slide = true`) is retired: a step with
-    `slide` is an error that says to run `nekomata migrate` (see
-    [Migrating from the step slide](#migrating-from-the-step-slide)).
-  - `volume` in an override table is the step's volume, a number from 0 to 1
-    that scales the track's instrument volume: the step plays at instrument
-    volume × step volume, so `1` (or no `volume`) plays at the instrument's
-    level and turning the instrument down turns every step down with it. A
-    step can't be louder than its instrument: for accents, set the instrument
-    to the loudest level
-    and the other steps below it. On a note it holds for that note. On a tie
-    (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
-    that step on, ramping over about 5 ms; the pitch stays put, so a run of
-    ties can fade a long note. A tie with no note to hold (the first step, or
-    after a rest) does nothing. A `volume` that isn't a number from 0 to
-    1 is an error naming the track and step.
-  - `cmd` in an override table is the step's **step command**, such as
-    `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
-    "Step commands" below.
-  - `opts.instruments` maps each track name to an instrument: the same
-    fields as `synth.sfx` opts, so it can have two `parts` (see
-    "Instruments"). Use `shape = synth.ADSR` to let tied notes ring out.
-    (`opts.patches`, from before instruments, is an error that says how to
-    migrate.)
-  - `opts.bpm` beats per minute (default `120`); `opts.steps_per_beat` (default
-    `4`); `opts.loop` repeats forever (default `true`).
-  - `opts.order` lists the track names left to right, such as
-    `{ "bass", "lead" }`: a Lua table forgets the order its keys were
-    written in, so this is the only place it's kept. It matters where tracks
-    disagree: when two set a tempo on the same step, the rightmost wins.
-    Without it the tracks go in name order. An `order` that doesn't name
-    every track exactly once is an error saying what's wrong. The pattern
-    editor always writes it.
-- `pattern.play(handle)` — starts or resumes playback from the current step.
-  At most 8 patterns play at once: playing another while 8 play does nothing
-  and logs a warning, so stop one first.
-- `pattern.stop(handle)` — stops one pattern and releases its voices.
-- `pattern.stop_all()` — stops every pattern. Live reload and reset already
-  call it, so a pattern never plays on under its edited copy.
-- `pattern.step(handle)` — the current 0-based step, shared by every track:
-  the step that last started, even when a `DEL` holds back what it plays or
-  a `HOP` sends a track elsewhere. It wraps with the longest track, in a loop
-  and in a one-shot a `HOP` keeps playing.
-  Safe to poll each frame to sync visuals to the beat; `0` when stopped.
+Each track plays its phrase at the phrase's `steps_per_beat` against the
+song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
+and one at 3 plays triplets. Every track starts on the same sample and
+keeps time on its own, so the tracks meet exactly on every beat. With
+`loop`, each track goes back to its first row at its own first empty
+row; without it, the track falls silent there, and the song has ended
+once every track is silent (its handle goes).
+A chain whose phrases step at different rates stays on the beat too: each
+phrase starts exactly where the one before it ended. A `TPO` step command
+in any phrase sets the whole song's tempo, on every track, from its step on
+(see `TPO` under step commands).
 
-All tracks of a pattern share one clock, so they never drift apart. The clock
-runs with the audio, not the frame rate: every note starts exactly on its step,
-and a pattern keeps time through a slow frame or a hidden window. The pause
-menu pauses it. Tracks of different lengths wrap on their own length when
-looping, or fall silent past their end when not. `util.note(name)` and `util.midi_to_freq(midi)` expose the
-same pitch math for hand-rolled `synth` scheduling.
+**An instrument per step.** A step table can name one of the song's
+instruments: `{ note = "G4", instrument = "bass" }`. The step plays it, and
+so does every step after it that names none, until a step names another.
+Before the first step that names one, the phrase plays its starting
+`instrument`; a phrase whose first step names one needs no starting one.
+Each time a phrase starts, it starts on its own instrument again,
+whichever its last pass, or the phrase before it, ended on, so a phrase
+sounds the same on its own as in a song. Every note retriggers on its
+instrument as usual: a tie (`"&"`) holds the note before it, on that
+note's instrument, and a `PSL` glides into its note, legato on the same
+instrument and from a fresh voice into another. A rest or tie can name an
+instrument too, for the notes after it. An unknown name is an error naming
+the step (`phrase '02': step 6: unknown instrument 'bas'`).
+
+**Steps.** A phrase's `steps` is a **step string**: comma-separated tokens,
+one per step. A token is a note in scientific pitch (`"A3"`, `"C#4"`,
+`"Db4"`), a rest `"-"` (releases the voice), or a tie `"&"` (holds the
+previous note). It may instead be an array of tokens, where any element can be
+a step table such as `{ note = "A3", volume = 0.2, cmd = "PSL03" }`.
+
+- A glide between notes is the `PSL` step command on the note it glides into
+  (see "Step commands"); `examples/glide.lua` plays a legato and a
+  retriggered line. The step slide (`slide = true`) is retired: a step with
+  `slide` is an error that says to run `nekomata migrate` (see
+  [Migrating from the step slide](#migrating-from-the-step-slide)).
+- `volume` in a step table is the step's volume, a number from 0 to 1 that
+  scales the step's instrument volume: the step plays at instrument volume ×
+  step volume, so `1` (or no `volume`) plays at the instrument's level and
+  turning the instrument down turns every step down with it. A step can't be
+  louder than its instrument: for accents, set the instrument to the loudest
+  level and the other steps below it. On a note it holds for that note. On a
+  tie (`{ note = "&", volume = 0.2 }`) it changes the held note's volume from
+  that step on, ramping over about 5 ms; the pitch stays put, so a run of
+  ties can fade a long note. A tie with no note to hold (the first step, or
+  after a rest) does nothing. A `volume` that isn't a number from 0 to 1 is
+  an error naming the phrase and step.
+- `cmd` in a step table is the step's **step command**, such as
+  `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
+  "Step commands" below.
+- Use `shape = synth.ADSR` on an instrument to let tied notes ring out.
+
+`util.note(name)` and `util.midi_to_freq(midi)` expose the same pitch math
+for hand-rolled `synth` scheduling.
 
 #### Step commands
 
 A step can carry one **step command**, as on the Dirtywave M8: three
 upper-case letters for its type and two upper-case hex digits for its value,
 written `cmd = "ARP37"` in a note, tie or rest table. Step strings can't carry
-one; use a token array. The pattern editor shows a step's command after its
-volume.
+one; use a token array. The Song tab's phrase screen shows a step's command
+after its volume.
 
 ```lua
-local beat = pattern.compile({
-  lead = {
-    { note = "C4", cmd = "OFF03" }, -- released halfway through its step
-    { note = "E4", cmd = "DEL02" }, -- starts two ticks late
-    "&",
-    { note = "-", cmd = "KIL01" }, -- cuts the release tail a tick in
+local beat = song.compile({
+  bpm = 100,
+  instruments = { lead = require("instruments.lead") },
+  phrases = {
+    lead = {
+      instrument = "lead",
+      steps = {
+        { note = "C4", cmd = "OFF03" }, -- released halfway through its step
+        { note = "E4", cmd = "DEL02" }, -- starts two ticks late
+        "&",
+        { note = "-", cmd = "KIL01" }, -- cuts the release tail a tick in
+      },
+    },
   },
-}, { bpm = 100, instruments = { lead = require("instruments.lead") } })
+  chains = { lead = { "lead" } },
+  rows = { { "lead" } },
+})
 ```
 
 A step has six **ticks**. Commands that count time count in ticks, and each
@@ -2251,8 +2356,8 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
-| `HOP` | `xx` | After this step, this track jumps to step xx | ✓ | ✓ | ✓ |
-| `TPO` | `xx` | Pattern tempo in bpm | ✓ | ✓ | ✓ |
+| `HOP` | `xx` | After this step, the track jumps to step xx of its phrase | ✓ | ✓ | ✓ |
+| `TPO` | `xx` | Song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
 | `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
@@ -2264,15 +2369,15 @@ The rules for every command:
 
 - **The kind of step decides what's allowed.** ✓ marks where each type may
   go. An unknown type, anything but two upper-case hex digits, or a type the
-  kind of step doesn't allow is an error naming the track and step, so it
+  kind of step doesn't allow is an error naming the phrase and step, so it
   shows up while you develop.
 - **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
   `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
   never an error.
 - **What a command sets lasts until the track's next note**: through the ties
   after its note, and from its step on when it's on a tie. The next note starts
-  from the instrument's own values again, so a looping pattern sounds the same
-  every pass, and a step without a command plays exactly as its instrument says.
+  from the instrument's own values again, so a phrase sounds the same every
+  time it plays, and a step without a command plays exactly as its instrument says.
 
 Each command:
 
@@ -2312,27 +2417,21 @@ Each command:
   arpeggio, sound and bend go on as through a tie. The draw is random on every
   playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
   and a game's music doesn't repeat exactly. There is no seed.
-- **`HOP xx`** — after this step, this track goes to its step xx (0-based)
-  and plays on from there; the other tracks play on where they are. A `HOP`
-  back to an earlier step loops a short phrase inside a longer pattern. A
-  `HOP` past the track's end does nothing, so shortening a track doesn't
-  break the pattern. When a looping pattern starts over, every track starts
-  over at step 0 with it, unless a `HOP` on the pattern's last step sends it
-  elsewhere. In a one-shot pattern a `HOP` may keep a track, and so the
-  pattern, playing for as long as it loops; the pattern ends once every
-  track has run out. `pattern.step` keeps counting the pattern's shared
-  steps, round and round while a `HOP` keeps a one-shot playing; the
-  editor's playhead shows the row each track plays, where a `HOP` sent it.
-- **`TPO xx`** — sets the whole pattern's tempo to xx bpm (hex: `TPO78` is
-  120 bpm, `TPOFF` 255), from the start of its step: the step itself, and
-  every step after it, last as long as the new tempo says. It holds until
-  the next `TPO`, through loops, until `pattern.play` starts the pattern
-  again from its `bpm`; a `TPO` on step 0 makes every pass of a loop the
-  same. When tracks set a tempo on the same step, the rightmost wins: the
-  last in `opts.order`, or by name without one.
-  Instruments the pattern starts from then on sync their LFOs to the new
-  tempo. For a tempo that isn't a whole bpm, or above 255, use the
-  pattern's `bpm`.
+- **`HOP xx`** — after this step, the track goes to step xx (0-based) of its
+  phrase and plays on from there; the other tracks play on where they are. A
+  `HOP` back to an earlier step loops part of a phrase, and the track stays
+  in that phrase for as long as it loops. A `HOP` past the phrase's end does
+  nothing, so shortening a phrase doesn't break it. `song.position` shows
+  the step the track plays, where a `HOP` sent it.
+- **`TPO xx`** — sets the song's tempo to xx bpm (hex: `TPO78` is 120 bpm,
+  `TPOFF` 255), on every track, from the start of its step: a track
+  part-way through a step plays the rest of it at the new tempo, and each
+  track keeps its own `steps_per_beat`, so the tracks still meet on the
+  beat. When two tracks set a tempo on the same tick, the rightmost wins.
+  The tempo holds into the phrases that follow, until the next `TPO` or
+  until `song.play` starts the song fresh from its `bpm`. Instruments the
+  song starts from then on sync their LFOs to the new tempo. For a tempo
+  that isn't a whole bpm, or above 255, use the song's `bpm`.
 - **`PIT xx`** — transposes the note by xx semitones: 00–7F up, 80–FF down,
   counting back from FF (`PIT07` up a fifth, `PITFF` down a semitone,
   `PITF4` down an octave). The ties after the note hold the transposed
@@ -2340,7 +2439,7 @@ Each command:
 - **`PSL xx`** — glides into the note over xx ticks, from the pitch the
   track last played: across rests and ties, and on a loop wrap from the end
   of the previous pass. A playback's first note has nothing to glide from and
-  plays plain, as does a note after the editor seeks. While the track's voice
+  plays plain. While the track's voice
   still sounds (a held or sustaining note, or a tie), the same voice moves to
   the new pitch with no new attack: the legato line of a 303. Once that
   voice has ended (a pluck that has died away, or a rest or `OFF` before the
@@ -3143,9 +3242,9 @@ old methods until you [reset](#reset). So put each class in its own file and
 
 The top level of a file is for locals, functions, `require`s and data reads
 (`neko.read_json`, `neko.read_text`). Those are safe to repeat on every save.
-Actions belong in `_init` or the callbacks: starting a sound or a pattern,
+Actions belong in `_init` or the callbacks: starting a sound or a song,
 setting a shader, spawning things. At the top level they run again on each
-save: a jingle plays again, or a second copy of a pattern starts under the first.
+save: a jingle plays again, or a second copy of a song starts under the first.
 
 ```lua
 local LEVELS = neko.read_json("data/levels.json") -- a read: fine at the top
@@ -3229,7 +3328,7 @@ What a reset clears:
   `_init` run again and put them back.
 - In-flight engine effects (`effect.flash`, `effect.screen_shake`,
   `effect.hitstop`, `effect.slow_mo`) and `neko.debug` rows.
-- Playing patterns and held synth voices.
+- Playing songs and held synth voices.
 - The pause menu, which closes so the fresh run isn't paused behind it.
 
 What a reset leaves alone:
@@ -3256,46 +3355,45 @@ browse and adapt.
 
 ## Tools
 
-![Nekomata tools window on the Patterns tab, editing the band example's chorus: five tracks of notes and ties, with the Step panel on the right](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
-
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the
-instrument, pattern and animation files under `instruments/`, `patterns/` and
+instrument, song and animation files under `instruments/`, `songs/` and
 `animations/`.
 Without a path the tools open with empty state.
 
 Switch tools via the tab buttons or with the number keys, which match the tab
 bar left to right:
 
-| Key | Tab         | Section                                 |
-| --- | ----------- | --------------------------------------- |
-| 1   | Jukebox     | [Jukebox](#jukebox)                     |
-| 2   | Instruments | [Instrument editor](#instrument-editor) |
-| 3   | Patterns    | [Patterns](#patterns)                   |
-| 4   | Palette     | [Palette](#palette)                     |
-| 5   | Tiles       | [Tiles](#tiles)                         |
-| 6   | Anim        | [Animation editor](#animation-editor)   |
-| 7   | Saves       | [Saves](#saves)                         |
-| 8   | Sends       | [Sends](#sends)                         |
+| Key | Tab      | Section                                 |
+| --- | -------- | --------------------------------------- |
+| 1   | Jukebox  | [Jukebox](#jukebox)                     |
+| 2   | Instr    | [Instrument editor](#instrument-editor) |
+| 3   | Song     | [Songs](#songs)                         |
+| 4   | Palette  | [Palette](#palette)                     |
+| 5   | Tiles    | [Tiles](#tiles)                         |
+| 6   | Anim     | [Animation editor](#animation-editor)   |
+| 7   | Saves    | [Saves](#saves)                         |
+| 8   | Sends    | [Sends](#sends)                         |
 
-The number keys don't switch tabs from Instruments or Patterns, where they are
-the piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instruments, Anim or Sends (a file or animation
-name, a knob's exact value or an animation event name); there Escape cancels the
+The number keys don't switch tabs from Instr or Song, where they are the
+piano's sharps: click a tab button to leave those two. They also don't
+switch tabs while text is being typed in Instr, Anim, Sends or Song (a file,
+animation or phrase name, a knob's exact value, an animation event name, or a
+step volume or command); there Escape cancels the
 typing. Escape otherwise
-quits the tools window, except in Patterns, which uses it to switch between
-play and edit mode.
+quits the tools window, except in Song away from the song grid, where it goes
+up a level.
 
-The Jukebox, Instruments and Patterns tabs, which play sound, show a master volume
+The Jukebox, Instr and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, pattern or
+`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, song or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instruments, Patterns, Anim and Sends) save every finished change to its
+The editor tabs (Instr, Song, Anim and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -3321,8 +3419,8 @@ The Instruments tab (ADR 0013). An **instrument file** under
 `<project>/instruments/` holds one instrument: the same fields as
 [`synth.sfx`](#synth) opts. The tab lists the `*.lua` files there and opens
 the first; pick another (click it, or **PgUp** / **PgDn**) to open it. A game
-plays one with `synth.sfx(require("instruments.jump"))`, and pattern files
-link instruments the same way (see [Patterns](#patterns)). Patch files from
+plays one with `synth.sfx(require("instruments.jump"))`, and song files
+link instruments the same way (see [Songs](#songs)). Patch files from
 before instruments are refused: see
 [Migrating from patches](#migrating-from-patches).
 
@@ -3421,13 +3519,13 @@ destination, LFO shape and rate (**HZ** or a beat division).
   the selected knob's field, to keep that field out of the roll.
 - **Ctrl+R** renames the instrument file (**Enter** renames, **Escape**
   cancels). The instrument stays open, and **Ctrl+Z** still undoes what you did
-  before the rename. Every pattern file that links the instrument is rewritten
+  before the rename. Every song file that links the instrument is rewritten
   to the new name; `require("instruments.<old>")` calls in your game code are
   not, and the toast
   reminds you to fix them by hand.
 - **Delete**, left of **Undo**, deletes the instrument file after a second
-  click. While a pattern file links the instrument, it refuses and names those
-  patterns: point their tracks at another instrument first.
+  click. While a song file links the instrument, it refuses and names those
+  songs: point them at another instrument first.
 - **Bounce**, under the file list, bounces the open instrument to
   `sfx/<name>.wav`; **Bounce all** bounces every instrument file. Both play
   each instrument at its base pitch (its `freq`). With **WET** on they bounce
@@ -3441,7 +3539,7 @@ changed outside the tools window (in your text editor, say) is re-read, and
 undo starts over from it. A change that lands while you're turning a knob waits
 until you let go; your version is then saved over it, and a toast says so. If
 the open file is deleted or moved away, the file now at its place in the list
-opens. The same rules hold in the [Patterns](#patterns) and
+opens. The same rules hold in the [Song](#songs) and
 [Anim](#animation-editor) tabs.
 
 #### Bouncing instruments
@@ -3483,180 +3581,176 @@ nekomata bounce --note 48 --wet        # all at C3, with the reverb and delay
 Bouncing only happens when you ask: live reload and `nekomata export` never
 bounce.
 
-### Patterns
+### Songs
 
-The pattern editor (ADR 0013). A **pattern file** under `<project>/patterns/`
-holds one [`pattern`](#pattern): its tracks' steps and its options, with each
-track's instrument linked from `instruments/` (ADR 0014):
+The Song tab edits the song files under `songs/` (see [`song`](#song)) on two
+screens: the **arrangement screen**, where the song grid and its chains are
+laid out, and the **phrase screen**, one phrase of the song at full width.
+`Enter` goes one level down, from a song cell to the chain pane to the phrase
+screen, and `Esc` one level up. `Esc` on the song grid does what it does on
+the other tabs.
 
-```lua
-return {
-  tracks = {
-    bass = "A2, -, A2, &, C3, -, E3, -",
-  },
-  opts = {
-    bpm = 120,
-    steps_per_beat = 4,
-    loop = true,
-    order = { "bass" },
-    instruments = {
-      bass = require("instruments.bass"),
-    },
-  },
-}
-```
+#### Arrangement screen
 
-A game plays it like any other pattern:
+- **Header:** the song file, the song's bpm (an encoder, as on the phrase
+  screen), LOOP (click to turn it on or off) and what is playing; for the
+  song, its play time and the tempo it is playing at.
+  `Ctrl+PageUp` / `Ctrl+PageDown` open the song file before or after, and
+  `Ctrl+Shift+N` saves a new `song_<n>`.
+- **Song grid** (left): the song's rows, one **song cell** per track (8),
+  each naming a chain or empty, and above each track the row it is playing.
+  There is no row limit: the grid scrolls past the last filled row, and the
+  empty rows after it aren't written.
+- **Chain pane** (right): the chain under the cursor, one line per **chain
+  entry** (its phrase and transpose), up to 16, then an empty line for
+  adding one.
+- **Song overview** (bottom): the whole song in time order, one lane per
+  track, so steps that start together sit one above the other whatever row
+  each track is on. Each chain entry's phrase is a block in its chain's
+  colour, as long as its steps last at its own steps per beat, with its notes
+  marked when there is room; the cursor's song cell is outlined. It runs
+  until the last track reaches its first empty row; with LOOP on, a track
+  that gets there sooner starts over from the first row. The ruler gives the
+  play time at each bar, counting every `TPO` the song plays on the way.
+  While the song plays, a line marks the playhead and the overview turns a
+  page to keep it in sight; played from the cursor's row, the overview starts
+  at that row. Click a place to move the song grid's cursor, the chain pane
+  and the phrase screen to the step playing there; the mouse wheel scrolls a
+  song too long to fit.
 
-```lua
-local Theme = require("patterns.theme")
-pattern.play(pattern.compile(Theme.tracks, Theme.opts))
-```
+| Key                         | On the song grid                                                  | On the chain pane                                       |
+| --------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
+| Arrows                      | move the cursor                                                   | move the cursor; Left/Right pick phrase or transpose    |
+| `Enter`                     | open the chain in the chain pane; on an empty song cell, make a new chain holding a new phrase | open the phrase on the phrase screen; on the empty line, add a chain entry with a new phrase |
+| `Esc`                       | drop the selection                                                | drop the selection, else back to the song grid         |
+| `Ctrl+Left/Right`, `Ctrl+Up/Down` | pick the chain by name, by 1 / by 5                          | pick the phrase by 1 / by 5, or move the transpose by 1 / 12 semitones |
+| letters, digits, `_`        | search the chains by name                                         | search the phrases by name (phrase column)              |
+| `Delete`                    | clear the song cells in place; nothing shifts                     | remove the chain entries, closing the gap               |
+| `Insert`                    |                                                                   | copy the chain entry, transpose included, pushing the rest down |
+| `Shift+arrows`              | select a rectangle of song cells                                  | select chain entries (Up/Down)                          |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy, cut (clearing in place), paste (overwriting down and right, cut short at track 8) | copy, cut (closing the gap), paste (overwriting down, cut short at line 16) |
+| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass           | move the chain entries a place, swapping likewise       |
+| `Ctrl+D`                    | clone each distinct chain the song cells name                     | clone the chain entries' phrases                        |
+| `Ctrl+Shift+D`              | deep clone: the chains and each distinct phrase they play         | as `Ctrl+D`                                             |
+| `Ctrl+R`                    | rename the chain everywhere                                       | rename the phrase everywhere                            |
+| `Space` / `Shift+Space`     | play the song from the top / from the cursor's row, and stop      | play the chain alone, and stop                          |
+| `Ctrl+Z` / `Ctrl+Shift+Z`   | undo / redo                                                       | undo / redo                                             |
 
-`examples/band` is a small game built this way: two pattern files (a verse
-and a chorus) linking six instrument files, one of them also played as a sound
-effect. Open it with `nekomata tools examples/band` to try both tabs.
+New chains and phrases take the next free name, `01`, `02`, ..., with no
+prompt. A new phrase is 16 rests long and starts on the instrument the chain's
+last phrase starts on, else the song's first instrument, else the first
+instrument file in `instruments/`; a phrase always starts on an instrument, so
+with no instrument file at all, making one is refused. To put a new chain in a filled song cell,
+`Delete` it, then `Enter`. A chain holds 1 to 16 chain entries, none of them
+empty; removing a chain entry keeps its phrase in the song.
 
-Each track's instrument is always an instrument file: the editor never edits
-an instrument itself, so to change how a track sounds, open its instrument in
-the [Instruments](#instrument-editor) tab. An instrument saved there (or edited
-by hand) reloads into
-the pattern playing in the preview.
+Typing on a song cell, or on a chain entry's phrase, searches by name in the
+cell itself: the typed letters bright, the rest of the first match dim. With
+several matches a list opens below, sorted by name, four at a time; `Up` /
+`Down` choose, `Enter` picks, `Backspace` takes a letter back and `Esc`
+cancels, leaving the cell as it was. Nothing changes until `Enter`, and a
+letter that matches no name is ignored. While the cursor is on a song cell or
+a phrase, the number keys type into the search; they never switch tabs on the
+Song tab.
 
-The tab shows the pattern as a grid: one column per track (notes, step volumes
-and step commands) under a header naming the track and its instrument, and a
-Step panel for the cursor's step. Five tracks fit on screen; the grid scrolls
-across to keep the cursor's track in view. A toolbar along the top holds the
-pattern picker, the PLAY / EDIT mode button, the piano's octave, the pattern's
-`bpm`, steps per beat and LOOP, and two editor settings: the edit step (rows the
-cursor moves down after a note, rest or tie is entered) and the step volume new
-notes get. Only `bpm`, steps per beat and LOOP are saved to the file.
+There is one clipboard for song cells and one for chain entries; `Ctrl+V`
+pastes the one for where the cursor is.
 
-Files:
+A clone is named after the original: its first characters, `_` and the lowest
+free number, 8 characters in all, so `abcdefgh` clones to `abcde_01` (then
+`abcde_02`, ..., `abcd_100`, up to `a_999999`), `lead` to `lead_01`, and a
+clone of `abcde_01` is `abcde_02`. The clone replaces the original only in the
+song cells or chain entries cloned; elsewhere the original plays on. A deep
+clone copies each phrase once, so phrases the chains shared stay shared
+between the copies. A rename (`Ctrl+R`: 1 to 8 of `a-z`, `0-9` and `_`;
+`Enter` renames, `Esc` cancels) changes every song cell or chain entry that
+names the chain or phrase. Chains and phrases nothing names stay in the song
+file.
 
-- The picker lists the pattern files; **PgUp** / **PgDn** also switch.
-- **+** beside the picker (or **Ctrl+N**) saves a new empty pattern as the next
-  free `pattern_<n>` and opens it. **x** deletes the open pattern file after a
-  second click.
-- **Ctrl+R** renames the pattern file (**Enter** renames, **Escape** cancels).
+The editor never leaves a song that `song.compile` refuses. An action it
+refuses changes nothing, shows nothing, and writes one line to the log: a
+clone or rename on an empty song cell, a clone on the phrase screen, removing
+or cutting a chain's last chain entry, a 17th chain entry, a clone with no
+free name left, a rename to a name in use or one outside the rules, and a move
+past either end. The phrase screen's refusals are logged the same way. A
+paste cut short logs how many song cells or chain entries
+it dropped.
 
-Moving and playing:
+`Space` plays the whole song, as `song.play` would, from the top, or with
+`Shift+Space` from the cursor's row: each track with a chain on that row starts
+there, and the others stay silent. Each track's row is lit as it plays, and
+the song grid's cursor follows its track's playhead. Opening a chain or a
+phrase doesn't place it in the song, and `Space` on the chain pane or the
+phrase screen plays just that chain or phrase, looping, so a song can be
+written from the bottom up.
 
-- **Arrows** or a click move the cursor. Each track has four cursor parts, the
-  note, the volume, and the command column's type and value (`C-4  80  KIL 03`):
-  **Left** / **Right** step through them, from a track's command value on to the
-  next track's note, and a click picks the part under the pointer.
-  **Shift+arrows**, Shift-click or a drag select a block of steps;
-  **Shift+Left** / **Shift+Right** move a whole track at a time, keeping the
-  part. **Ctrl+A** selects the cursor's track, then every track.
-- The wheel scrolls the grid, and **Shift+wheel** scrolls it across the
-  tracks; over the toolbar the wheel turns the knobs. The knobs
-  take the same mouse input as the instrument editor's.
-- **Space** plays the pattern from the top, or stops it. **Shift+Space** plays
-  from the cursor row, **Ctrl+Space** loops the selected rows. The preview plays
-  on the music bus, as the game would. Played from a row, or looped from one,
-  it starts at the tempo of the last `TPO` above that row. In a loop, a `HOP`
-  to a row inside it goes there; one to a row outside it does nothing. The
-  playhead marks the row each track plays, its own after a `HOP`.
-- **F1**–**F8** jump to a track; **Shift+F1**–**F8** mute it and
-  **Ctrl+F1**–**F8** solo it. Mute and solo only change the preview, never the
-  file.
-- The piano (the same keys as in [Instruments](#instrument-editor), `[` and `]` for the
-  octave) plays the cursor track's instrument.
-- **Ctrl+C** copies the selection (or the cursor's step).
+#### Phrase screen
 
-Editing: **Escape** or a click on the mode button switches between play mode
-and edit mode (the button shows a red **EDIT** in edit mode). In edit mode:
+- **Header:** the song file, the phrase on screen, encoders for the phrase's
+  steps per beat and length and the song's bpm (they work like the instrument
+  editor's: drag, wheel, double-click to type, right-click to reset), the
+  piano's octave, and the phrase's starting INSTRUMENT: click it for the next
+  instrument, right-click for the one before. `Ctrl+PageUp` / `Ctrl+PageDown`
+  open the song file before or after, and `Ctrl+Shift+N` saves a new
+  `song_<n>`.
+- **Chain** (left): the chain the phrase was opened from, with its track and
+  row, and the chain entry on screen lit. Click a chain entry, or press
+  `PageUp` / `PageDown`, to put its phrase on screen. `F` turns **Follow** on
+  or off: with Follow on, while the song plays, the screen tracks the chain
+  and chain entry its track is playing. `Ctrl+N` makes a new phrase, named
+  `01`, `02`, ... in turn, 16 rests long, on the instrument the phrase on
+  screen starts on, and adds a chain entry playing it after the one on
+  screen, which it lights (a 17th chain entry is refused). `Ctrl+R`
+  renames the phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every
+  chain entry that plays it follows.
+- **Step list** (middle): one row per step, each a step cell (note, step
+  volume, command column), then the instrument the step plays. An
+  instrument the step names itself is bright; one it keeps from a step before,
+  or from the phrase, is dimmed. Beat lines follow the phrase's steps per beat.
+- **Step panel** (bottom): the step under the cursor, its beat, where its
+  instrument comes from, and its command with a line of help.
 
-- On the note part, a piano key writes its note at the cursor. **Backspace**
-  writes a rest (over a selection, fills it with rests), the backtick
-  (`` ` ``) a tie. The cursor then moves down by the edit step.
-- On the volume part, three digits type the step volume of the cursor's note or
-  tie: `0` `8` `0` writes 80 (0.8, 80% of the instrument volume), and above 100 is
-  100. Until the third digit the cell shows what's typed (`08_`); **Enter**
-  writes it (`8` **Enter** is 8), **Backspace** takes a digit back (never past
-  the first, so it can't write a rest) and **Escape** cancels. The cursor then
-  moves down by the edit step. A typed volume sets only the cursor's step, never the
-  selection, and a rest takes none. On the volume part no key plays the piano.
-- On the command type part, letters pick the step's **step command** (see
-  "Step commands") from the types the step allows: each letter narrows the
-  list, and the type left is written at once (`K` is `KIL`, `P` `S` is `PSL`).
-  While several are left the cell shows the letters (`P__`) and the Step panel
-  the types left; **Enter** writes the first, **Backspace** takes a letter
-  back and **Escape** cancels. A letter no allowed type starts with is
-  refused, so a step never takes a command `pattern.compile` would reject
-  (`PSL` on a rest). A new command's value is `00`; a new type keeps the
-  value.
-- On the command value part, two hex digits (`0`–`9`, `A`–`F`) type the value
-  of the cursor step's command, as volumes are typed (`A_`, then **Enter**,
-  **Backspace**, **Escape**); the cursor then moves down by the edit step. A
-  step needs a command type first. On the command parts no key plays the
-  piano.
-- A note, rest or tie typed over a step keeps its command when the new kind
-  of step allows it (as the M8 keeps its FX column); otherwise the command is
-  dropped and a toast says so. **Backspace** over a selection writes plain
-  rests.
-- **Enter** inserts a step at the cursor and **Delete** deletes it. On the
-  command parts **Delete** clears the command of the cursor's step (or of each
-  selected step) instead, and the step stays.
-- **Ctrl+arrows** change what the cursor part holds, in the selection (or at
-  the cursor), as one undo:
+Writing is always on; there is no edit mode. The keys:
 
-  | Part | Ctrl+Left / Ctrl+Right | Ctrl+Up / Ctrl+Down |
-  |---|---|---|
-  | Note | a semitone down / up | an octave up / down |
-  | Volume | step volume −1 / +1 | step volume +10 / −10 |
-  | Command type | — | the next / previous type the step allows |
-  | Command value | value −1 / +1 | value +16 / −16 (`10` in hex) |
+| Key                           | Does                                                              |
+| ----------------------------- | ----------------------------------------------------------------- |
+| Arrows                        | move the cursor; Left/Right step through note, volume, command type, command value and instrument |
+| Piano keys                    | write a note and play it on the step's instrument; the cursor moves down |
+| `[` / `]`                     | piano octave down / up                                            |
+| `Backspace`                   | write a rest                                                      |
+| `` ` ``                       | write a tie                                                       |
+| digits (volume)               | type the step volume, three digits (`050` is 0.5)                 |
+| letters (command type)        | narrow the step commands the step allows; the last one left is written |
+| hex digits (command value)    | type the command's value, two digits                              |
+| `Enter`                       | insert a step (the last wraps to the cursor); writes what's typed |
+| `Delete`                      | delete the step; on the command or instrument, clear that         |
+| `Ctrl+arrows`                 | transpose the note, move the volume, cycle the command type, move its value, or pick the step's instrument |
+| `Ctrl+Z` / `Ctrl+Shift+Z`     | undo / redo                                                       |
+| `Space`                       | play the phrase alone, and stop it                                |
+| `F`                           | Follow on / off                                                   |
+| `Esc`                         | back to the chain pane                                            |
 
-  A step volume stays within 0–100; rests take none. A command value stays
-  within `00`–`FF`. On the command type part a step without a command gets
-  the first (**Ctrl+Up**) or last (**Ctrl+Down**) type it allows, value `00`,
-  and the types wrap round; over a selection only the steps with a command
-  change.
-- **Ctrl+E** sets the end of the cursor's track (or each selected track) at the
-  cursor row. Rows past a track's end are shown dim. Steps a shorter end cut off
-  come back when the track grows again, until another pattern opens.
-- **Ctrl+V** pastes what was copied at the cursor.
-- **Ctrl+I** interpolates the step volumes of the selected notes and ties, from
-  the first note to the last note or tie, into a ramp. A note followed by ties
-  fades: set the last tie's volume, select them, and press **Ctrl+I**.
-  With the cursor on a command part, **Ctrl+I** interpolates step commands
-  instead: in each track whose first and last selected rows hold commands of
-  one type, the steps between get that type with values evenly spaced between
-  the two ends (`CUT00` … `CUT40` fills `CUT10`, `CUT20`, `CUT30`), so a filter
-  sweep takes one key. Steps that don't take the type (a rest or tie for `PSL`)
-  are skipped; with different types, or no command at either end, nothing
-  changes. A signed value (`PIT`, `PBN`) is spaced as a number up or down, so
-  `PBN04` … `PBNFC` passes through `PBN00`, and each digit of an `xy` value
-  (`ARP`, `RET`, `PVB`) is spaced on its own: `ARP0F` … `ARPF0` fills `ARP88`
-  halfway.
+A step's instrument is picked from the instruments the song links, then the
+instrument files in `instruments/` it doesn't link yet; picking one of those
+links it in the song's `instruments` under its file name. A step with no
+instrument keeps the one before it.
 
-In either mode:
+Changing a phrase's steps per beat keeps its steps: the phrase plays them
+faster or slower. Shortening a phrase drops the steps past its new end (undo
+brings them back, and so does lengthening it again in the same drag).
 
-- A step's **step command** (see "Step commands") shows in the column after its
-  volume (`KIL 03`; `--- --` for none), and the Step panel shows the cursor
-  step's command with a line on what its value does (`RET83`: every 3 ticks,
-  volume +1/16 each). Copy, paste and a steps-per-beat change carry commands
-  with their steps. Every command edit undoes as one step, and a playing pattern
-  plays it from its next step.
-- The Step panel's knob sets the step volume of the cursor's note or tie (a tie
-  with a step volume changes the held note's volume). A note at 100 plays at
-  its instrument's volume and is saved without a `volume`; the grid shows it as
-  `100`. A tie at 100 keeps its `volume`, and the grid shows `--` for a tie
-  without one, which follows the note it holds. Over a selection of two or more
-  notes and ties with a step volume (every note has one, 100 when bare) it adds
-  the same change to each; a tie without one follows the note it holds (a
-  selection of bare ties alone moves those ties).
-- **Ctrl+Z** undoes, **Ctrl+Shift+Z** redoes.
-- The track headers: click the name to rename the track, **M** and **S** to mute
-  and solo, the instrument name to link another instrument, **^** to open it in the
-  Instruments tab and **x** to remove the track. **+** right of the last track adds
-  one, from the instruments in `instruments/`. A pattern has at most 8 tracks.
+`Space` plays the phrase on its own, as `song.play` plays it inside a song: at
+the song's bpm, on its instruments, looping. Undo covers every edit, one
+history for the whole song file, both screens. `Ctrl+D` (clone) is refused on
+this screen.
 
-Every change is saved to the file at once, and a pattern file changed outside
-the tools window is re-read, as in [Instruments](#instrument-editor). A track whose instrument doesn't load (missing, or not
-plain data) shows the error in its header.
+The tab saves the whole file on every change, as plain data with the
+header comment `-- Song file written by the nekomata song editor.`: phrases as
+token arrays, a step that names an instrument as
+`{ note = "C4", instrument = "lead" }`. A song file that isn't plain data, or
+that `song.compile` refuses (changed outside the tool), opens read-only: one red
+line, `read-only: <reason>`, with the song still drawn and every edit refused.
+It opens again for editing when the file changes on disk.
 
 ### Palette
 
@@ -3773,7 +3867,7 @@ The tab plays nothing itself: to hear the sends, preview an instrument whose
 ### Bring Your Own Tools
 
 Nekomata's tools window covers synth sound effects and music
-([Instruments](#instrument-editor), [Patterns](#patterns)) and sprite animation
+([Instruments](#instrument-editor), [Songs](#songs)) and sprite animation
 ([Animation editor](#animation-editor)), but it has no sprite editor, `.wav`
 sound effect generator or map editor. You can find assets to use on
 [opengameart.org](https://opengameart.org/) and [itch.io](https://itch.io) or

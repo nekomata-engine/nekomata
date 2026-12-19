@@ -297,6 +297,32 @@ enum Command {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
     },
+    /// Bounce instruments to WAV files: each `instruments/<name>.lua`,
+    /// played at one note, becomes `sfx/<name>.wav`. A one-shot rings out;
+    /// a sustained instrument is held, then released; each file ends once
+    /// the sound dies away (at most 10 s). Dry and mono unless `--wet`.
+    /// A sound in `sfx/` a bounce didn't write is skipped unless
+    /// `--force`.
+    Bounce {
+        /// Path to the project root. Defaults to ".".
+        path: Option<String>,
+        /// The one instrument to bounce, by name or file. Defaults to all.
+        instrument: Option<String>,
+        /// The MIDI note to play every instrument at (60 is middle C).
+        /// Defaults to each instrument's own base pitch.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=127))]
+        note: Option<u8>,
+        /// How long a sustained note is held before its release, in ms.
+        #[arg(long, default_value_t = tools::bounce::DEFAULT_HOLD_MS)]
+        hold: usize,
+        /// Bounce the reverb and delay too, as the project's `sends.lua`
+        /// sets them: stereo files.
+        #[arg(long)]
+        wet: bool,
+        /// Overwrite a sound in `sfx/` that a bounce didn't write.
+        #[arg(long)]
+        force: bool,
+    },
     /// Print a DX7 voice from a `.syx` file (a single voice or a 32-voice
     /// bank) as the `dx7` field of a `synth.SIX_OP` instrument. Without
     /// `--voice`, a bank lists its voices.
@@ -438,6 +464,23 @@ pub fn main() -> ExitCode {
                 refresh::run(path.as_deref().unwrap_or("."), yes, dry_run)
             }
             Some(Command::Migrate { path }) => tools::migrate::run(path.as_deref().unwrap_or(".")),
+            Some(Command::Bounce {
+                path,
+                instrument,
+                note,
+                hold,
+                wet,
+                force,
+            }) => tools::bounce::run(
+                path.as_deref().unwrap_or("."),
+                &tools::bounce::Options {
+                    only: instrument,
+                    note: note.map(f32::from),
+                    hold_ms: hold,
+                    wet,
+                    force,
+                },
+            ),
             Some(Command::Dx7 { syx, voice }) => run_dx7_cmd(&syx, voice),
             Some(Command::Word { wav, out }) => run_word_cmd(&wav, out.as_deref()),
             Some(Command::Font { cmd }) => run_font_cmd(cmd),
@@ -627,6 +670,39 @@ mod tests {
                 fullscreen: true
             })
         ));
+    }
+
+    #[test]
+    fn bounce_takes_a_project_an_instrument_and_its_flags() {
+        let cli = Cli::try_parse_from(["nekomata", "bounce"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Bounce {
+                path: None,
+                instrument: None,
+                note: None,
+                hold: 500,
+                wet: false,
+                force: false,
+            })
+        ));
+        let cli = Cli::try_parse_from([
+            "nekomata", "bounce", "game", "laser", "--note", "60", "--hold", "1200", "--wet",
+            "--force",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Bounce {
+                path: Some(p),
+                instrument: Some(i),
+                note: Some(60),
+                hold: 1200,
+                wet: true,
+                force: true,
+            }) if p == "game" && i == "laser"
+        ));
+        assert!(Cli::try_parse_from(["nekomata", "bounce", "--note", "128"]).is_err());
     }
 
     #[test]

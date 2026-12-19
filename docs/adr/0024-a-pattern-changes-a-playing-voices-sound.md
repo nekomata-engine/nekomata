@@ -4,7 +4,9 @@ Date: 2026-12-17
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0031: a seventh control, the voice's pan
+offset (`-1` to `1`, added to the instrument's pan rather than set),
+moved by a `PAN` step command and by the game's `synth.set_pan`.
 
 ## Context
 

@@ -5822,7 +5822,7 @@ mod tests {
                 "CHA" | "PIT" | "PSL" => [true, false, false],
                 "PBN" | "PVB" | "PVX" => [true, true, false],
                 "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" | "PAN" => [true, true, true],
-                other => panic!("{other} isn't in ADR 0023's or ADR 0030's table"),
+                other => panic!("{other} isn't in ADR 0023's, ADR 0030's or ADR 0031's table"),
             }
         }
 

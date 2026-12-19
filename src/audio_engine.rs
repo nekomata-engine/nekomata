@@ -6388,8 +6388,8 @@ mod tests {
     }
 
     /// The reverb send (ADR 0027): voices feed it post-fader by their
-    /// instrument's `reverb` level, and it returns in stereo over the mono
-    /// dry mix.
+    /// instrument's `reverb` level, and it returns in stereo over the dry
+    /// mix.
     mod reverb_send {
         use super::*;
 
@@ -6702,7 +6702,7 @@ mod tests {
 
     /// The delay send (ADR 0027): voices feed it post-fader by their
     /// instrument's `delay_send` level, and it echoes in stereo over the
-    /// mono dry mix, beside the reverb.
+    /// dry mix, beside the reverb.
     mod delay_send {
         use super::*;
         use crate::plaits::DelaySettings;

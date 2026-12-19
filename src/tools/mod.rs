@@ -6,6 +6,7 @@
 mod anim_doc;
 mod animations;
 mod audition;
+pub(crate) mod bounce;
 mod color_palette;
 mod editor_file;
 mod encoder;

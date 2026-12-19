@@ -4,7 +4,8 @@ Date: 2026-12-17
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0030: a step has three command columns,
+which add `ARC` and `PVX`.
 
 ## Context
 

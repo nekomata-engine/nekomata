@@ -344,6 +344,13 @@ details, no specs.
   `nekomata migrate` turns the patch files of before instruments into
   instrument files.
   _Avoid_: patch file (retired, ADR 0021).
+- **Bounce** — printing an **instrument** played at one note to a WAV
+  file: one file per **instrument file**, for every instrument in the
+  **project** at once or for the one open in the **instrument editor**.
+  Dry by default; the **sends** only when asked for. The file can come
+  back into the game as a file-based **sound effect** or leave the engine.
+  _Avoid_: export (that is a game for a platform), render (that is
+  drawing), bake (that is a font).
 - **Animation editor** — the **tools window** tab for building
   **animations** from cells of the **sprite sheet** and previewing them
   as the game will play them. It reads and writes **animation files**.

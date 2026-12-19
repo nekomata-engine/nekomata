@@ -374,6 +374,11 @@ impl State {
         state
     }
 
+    /// What the tab's encoders ask of the tools window: see [`encoder::Grip`].
+    pub(super) fn grip(&self) -> encoder::Grip {
+        self.knobs.grip()
+    }
+
     /// Whether the tab takes typed text: a phrase name, a step volume, a
     /// command or a knob's value. `Esc` cancels it, and the number keys
     /// type.
@@ -1277,7 +1282,10 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             state.press(Key::Clone);
         }
     }
-    mouse_input(rl, state);
+    // A dragged encoder holds the mouse.
+    if state.knobs.dragging().is_none() {
+        mouse_input(rl, state);
+    }
     cursor_input(rl, state, ctrl);
     let toast = edit_input(rl, state, ctrl);
     if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {

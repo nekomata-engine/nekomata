@@ -3536,6 +3536,12 @@ destination, LFO shape and rate (**HZ** or a beat division).
 - With the mouse, drag a knob vertically or use the wheel over it; **Ctrl**
   gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
   (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
+  Hover a knob to see the field it sets and its value on the screen's top
+  line.
+- While you drag a knob, the cursor hides and stays put, so a drag never runs
+  out of screen, and comes back on the knob when you let go. Nothing else in
+  the window reacts to the mouse until then: letting go over a button doesn't
+  press it. This holds for every knob in the tools window.
 - **Space** plays the instrument, every part, through the same reader as the
   game (an ADSR instrument sustains while Space is held). It plays through
   the reverb and the delay at the instrument's SEND levels, set as the

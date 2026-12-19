@@ -314,6 +314,19 @@ impl State {
         self.renaming.is_some() || self.entry.is_some() || self.picker.is_some()
     }
 
+    /// What the tab's encoders ask of the tools window: see [`encoder::Grip`].
+    pub(super) fn grip(&self) -> encoder::Grip {
+        self.encoders.grip()
+    }
+
+    /// The field the screen's title line names with its value: the one
+    /// being turned, else the encoder the mouse is over. Nothing while a
+    /// picker covers the editor.
+    fn readout(&self) -> Option<Field> {
+        let hovered = self.encoders.hovered().filter(|_| self.picker.is_none());
+        self.shown.map(|(field, _)| field).or(hovered)
+    }
+
     fn doc(&self) -> Option<&Document> {
         self.files.doc()
     }
@@ -881,7 +894,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     let at = doc.at();
     let part = doc.patch().part(at.part).clone();
     let bank = state.banks.bank(&view);
-    let shown = state.shown.map(|(f, _)| f);
+    let shown = state.readout();
     // An open picker takes the mouse: everything under it is locked.
     if state.picker.is_some() {
         d.gui_lock();
@@ -1438,6 +1451,7 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use instrument_banks::Bank;
 
     /// A project with instruments `bass` and `lead`, `bass` open, and
     /// `songs/verse.lua` linking `lead`.
@@ -1461,6 +1475,52 @@ mod tests {
         let mut state = State::new(Some(p), false);
         state.select("bass");
         (dir, state)
+    }
+
+    /// The mouse resting on encoder `slot` (0 to 3, or off them all),
+    /// over the INST bank: freq and volume, slots 2 and 3 empty.
+    fn hover(state: &mut State, slot: Option<usize>) {
+        let fields = Bank::Inst.fields(&View::flat(ModShape::Adsr));
+        let mouse = slot.map_or(Vector2::new(0.0, 0.0), knob_center);
+        let input = encoder::Input {
+            mouse,
+            ..Default::default()
+        };
+        state
+            .encoders
+            .step(&input, &knob_layout(fields), KNOB_RADIUS);
+    }
+
+    #[test]
+    fn hovering_an_encoder_names_its_field_until_the_mouse_leaves() {
+        let (_dir, mut state) = project();
+        hover(&mut state, Some(1));
+        assert_eq!(state.readout(), Some(Field::Volume));
+        hover(&mut state, None);
+        assert_eq!(state.readout(), None);
+    }
+
+    #[test]
+    fn hovering_an_empty_slot_names_nothing() {
+        let (_dir, mut state) = project();
+        hover(&mut state, Some(3));
+        assert_eq!(state.readout(), None);
+    }
+
+    #[test]
+    fn a_turned_field_wins_over_the_hovered_one() {
+        let (_dir, mut state) = project();
+        state.shown = Some((Field::Freq, VALUE_SECS));
+        hover(&mut state, Some(1));
+        assert_eq!(state.readout(), Some(Field::Freq));
+    }
+
+    #[test]
+    fn an_open_picker_hides_the_hover_readout() {
+        let (_dir, mut state) = project();
+        hover(&mut state, Some(1));
+        state.picker = Some(Picker::Source);
+        assert_eq!(state.readout(), None);
     }
 
     fn exists(dir: &tempfile::TempDir, name: &str) -> bool {

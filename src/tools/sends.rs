@@ -149,6 +149,11 @@ impl State {
         }
     }
 
+    /// What the tab's encoders ask of the tools window: see [`encoder::Grip`].
+    pub(super) fn grip(&self) -> encoder::Grip {
+        self.encoders.grip()
+    }
+
     /// Whether a knob's text box or a space's name takes the keys.
     pub(super) fn is_typing(&self) -> bool {
         self.entry.is_some() || self.naming.is_some()
@@ -260,9 +265,13 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     if state.is_typing() {
         return None;
     }
-    // The wheel over the picker scrolls it.
+    // The wheel over the picker scrolls it, unless a dragged encoder
+    // holds the mouse.
     let wheel = rl.get_mouse_wheel_move();
-    if wheel != 0.0 && picker_area().check_collision_point_rec(rl.get_mouse_position()) {
+    if wheel != 0.0
+        && state.encoders.dragging().is_none()
+        && picker_area().check_collision_point_rec(rl.get_mouse_position())
+    {
         state.picker.scroll(if wheel > 0.0 { -1 } else { 1 });
     }
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)

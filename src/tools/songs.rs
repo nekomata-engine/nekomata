@@ -86,6 +86,11 @@
 //! command parts cycle the type and move the value, and the instrument
 //! part picks the step's instrument (an instrument file the song doesn't
 //! link yet is linked under its own name); `Delete` there clears it.
+//! `Ctrl+I` interpolates the column under the cursor: between the nearest
+//! step at or above the cursor holding a value there (a command of one
+//! type in a command column; a note or a tie's step volume on the volume
+//! part) and the next below, the steps between take values ramping from
+//! one to the other, as one undo ([`step_cell::interpolate`]).
 //! `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, over every edit of the song
 //! file. `Ctrl+D` (clone) is refused here. `Space` plays the phrase alone,
 //! as `song.play` would, at the song's bpm, and stops it. As on the
@@ -105,7 +110,7 @@ use super::instrument_doc;
 use super::piano::{self, Piano};
 use super::song_doc::{self, Command, Document, Phrase, Song, SongKind};
 use super::step_cell::{
-    self, CELL_W, CursorPart, DIGIT_KEYS, Letter, NO_COMMAND, draw_step, letter_key, part_at,
+    self, CELL_W, CursorPart, DIGIT_KEYS, Fill, Letter, NO_COMMAND, draw_step, letter_key, part_at,
     part_rect,
 };
 use super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
@@ -284,6 +289,9 @@ enum Key {
     Hex(u8),
     /// `Ctrl+D`: clone, which the phrase screen refuses.
     Clone,
+    /// `Ctrl+I`: interpolates the cursor part's column between the steps
+    /// around the cursor.
+    Interpolate,
 }
 
 /// What a step's (or a phrase's) instrument can be set to.
@@ -680,6 +688,7 @@ impl State {
             Key::Letter(letter) => return self.type_letter(letter),
             Key::Hex(digit) => return self.type_hex(digit),
             Key::Nudge { fine, coarse } => return self.nudge(fine, coarse),
+            Key::Interpolate => return self.interpolate(phrase),
             Key::Insert => return self.run(Command::Insert { phrase, at }),
             Key::Delete => {
                 return match self.part {
@@ -912,6 +921,42 @@ impl State {
                 }
             }
         }
+    }
+
+    /// `Ctrl+I`: fills the steps between the anchors around the cursor
+    /// with values ramping between theirs, in the column under the cursor
+    /// ([`step_cell::interpolate`]), as one undo. With nothing to fill it
+    /// changes nothing, and the toast says why.
+    fn interpolate(&mut self, phrase: String) {
+        let Part::Cell(part) = self.part else {
+            self.toast = Some("Ctrl+I: pick the volume or a command column".into());
+            return;
+        };
+        let steps: Vec<Step> = self
+            .phrase()
+            .map(|p| p.steps.iter().map(|s| s.step).collect())
+            .unwrap_or_default();
+        let fills = match step_cell::interpolate(&steps, self.cursor, part) {
+            Ok(fills) => fills,
+            Err(toast) => {
+                self.toast = Some(toast);
+                return;
+            }
+        };
+        self.run(Command::Begin);
+        for fill in fills {
+            let phrase = phrase.clone();
+            self.run(match fill {
+                Fill::Volume { at, volume } => Command::SetVolume { phrase, at, volume },
+                Fill::Cmd { at, column, cmd } => Command::SetCmd {
+                    phrase,
+                    at,
+                    column,
+                    cmd: Some(cmd),
+                },
+            });
+        }
+        self.run(Command::End);
     }
 
     /// What an instrument can be set to, in order: keep the one before,
@@ -1320,6 +1365,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         }
         if rl.is_key_pressed(KeyboardKey::KEY_D) {
             state.press(Key::Clone);
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_I) {
+            state.press(Key::Interpolate);
         }
     }
     mouse_input(rl, state);
@@ -2276,6 +2324,135 @@ mod tests {
         // The step panel speaks of the column under the cursor.
         state.part = Part::Cell(CursorPart::CommandType(2));
         assert_eq!(detail_lines(&state)[3], "cmd3 TBR80");
+    }
+
+    /// Phrase `a` with commands in its second and third columns and one
+    /// in its first, and phrase `b` fading a note out over ties.
+    const RAMPS: &str = "return { instruments = { bass = require(\"instruments.bass\") }, \
+        phrases = { a = { instrument = \"bass\", steps = { \
+            { note = \"C4\", cmd2 = \"TBR10\", cmd3 = \"PSL00\" }, \"&\", \"-\", \
+            { note = \"D4\", cmd = \"DEL01\" }, \
+            { note = \"E4\", cmd2 = \"TBR40\", cmd3 = \"PSL08\" } } }, \
+          b = { instrument = \"bass\", steps = { \"C4\", \"&\", \"&\", \"-\", \
+            { note = \"&\", volume = 0.4 } } } }, \
+        chains = { c = { \"a\", \"b\" } }, rows = { { \"c\" } } }";
+
+    #[test]
+    fn ctrl_i_ramps_the_command_column_under_the_cursor_as_one_undo() {
+        let (dir, mut state) = opened(RAMPS);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        let texts = |state: &State| -> Vec<[Option<String>; 3]> {
+            steps(state)
+                .iter()
+                .map(|s| s.cmds().0.map(|c| c.map(|c| c.to_string())))
+                .collect()
+        };
+        let before = texts(&state);
+        state.cursor = 2;
+        state.part = Part::Cell(CursorPart::CommandValue(1));
+        state.press(Key::Interpolate);
+        // 0x10 to 0x40 over four steps, the rest included: TBR takes any
+        // step. The first and third columns don't change.
+        let column = |state: &State, c: usize| -> Vec<Option<String>> {
+            texts(state).into_iter().map(|t| t[c].clone()).collect()
+        };
+        let tbr = ["TBR10", "TBR1C", "TBR28", "TBR34", "TBR40"].map(|t| Some(t.to_string()));
+        assert_eq!(column(&state, 1), tbr);
+        assert_eq!(
+            column(&state, 0),
+            before.iter().map(|t| t[0].clone()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            column(&state, 2),
+            before.iter().map(|t| t[2].clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            on_disk(&dir).contains("cmd2 = \"TBR28\""),
+            "{}",
+            on_disk(&dir)
+        );
+        // The cursor on the top anchor, the type part: PSL takes only a
+        // note, so the tie and the rest are skipped.
+        state.cursor = 0;
+        state.part = Part::Cell(CursorPart::CommandType(2));
+        state.press(Key::Interpolate);
+        let psl = [Some("PSL00"), None, None, Some("PSL06"), Some("PSL08")];
+        assert_eq!(column(&state, 2), psl.map(|t| t.map(String::from)));
+        // One undo each.
+        state.press(Key::Undo);
+        assert_eq!(column(&state, 1), tbr);
+        assert_eq!(
+            column(&state, 2),
+            before.iter().map(|t| t[2].clone()).collect::<Vec<_>>()
+        );
+        state.press(Key::Undo);
+        assert_eq!(texts(&state), before);
+    }
+
+    #[test]
+    fn ctrl_i_ramps_the_step_volume_across_ties_as_one_undo() {
+        let (_dir, mut state) = opened(RAMPS);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        state.phrase = Some("b".into());
+        state.cursor = 1;
+        state.part = Part::Cell(CursorPart::Volume);
+        state.press(Key::Interpolate);
+        // From the bare note's 1 to the last tie's 0.4; the rest has none.
+        let volumes: Vec<Option<f32>> = steps(&state).iter().map(Step::volume).collect();
+        assert_eq!(volumes, [None, Some(0.85), Some(0.7), None, Some(0.4)]);
+        state.press(Key::Undo);
+        let volumes: Vec<Option<f32>> = steps(&state).iter().map(Step::volume).collect();
+        assert_eq!(volumes, [None, None, None, None, Some(0.4)]);
+    }
+
+    #[test]
+    fn ctrl_i_without_two_anchors_of_one_type_changes_nothing_and_says_why() {
+        let (dir, mut state) = opened(RAMPS);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        let before = on_disk(&dir);
+        let toast = |state: &mut State, at, part| {
+            state.cursor = at;
+            state.part = Part::Cell(part);
+            state.press(Key::Interpolate);
+            state.toast.take().unwrap()
+        };
+        // The last anchor has none below; the first column has one only.
+        assert_eq!(
+            toast(&mut state, 4, CursorPart::CommandValue(1)),
+            "Ctrl+I needs a command at or above the cursor and one below, in this column"
+        );
+        assert_eq!(
+            toast(&mut state, 1, CursorPart::CommandType(0)),
+            "Ctrl+I needs a command at or above the cursor and one below, in this column"
+        );
+        // Neighbouring notes: nothing between.
+        assert_eq!(
+            toast(&mut state, 3, CursorPart::Volume),
+            "Ctrl+I: no step between takes a value"
+        );
+        assert_eq!(
+            toast(&mut state, 0, CursorPart::Note),
+            "Ctrl+I: pick the volume or a command column"
+        );
+        assert_eq!(on_disk(&dir), before);
+    }
+
+    #[test]
+    fn ctrl_i_between_two_command_types_changes_nothing_and_says_why() {
+        let text = RAMPS.replace("cmd2 = \"TBR40\"", "cmd2 = \"CUT40\"");
+        let (_dir, mut state) = opened(&text);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        state.cursor = 1;
+        state.part = Part::Cell(CursorPart::CommandValue(1));
+        state.press(Key::Interpolate);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("Ctrl+I: TBR above, CUT below: it needs one type")
+        );
     }
 
     #[test]

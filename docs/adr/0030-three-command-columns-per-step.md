@@ -78,4 +78,8 @@ track's next note. `ARC00` is the plain `ARP`.
   ratio to `PVB`.
 - On the phrase screen, the cursor goes note → volume → each column's
   type and value, left to right → instrument. All three columns always
-  show. `Ctrl+I` interpolates the column under the cursor.
+  show. `Ctrl+I` interpolates the column under the cursor. The phrase
+  screen has no selection, so it ramps between the nearest step at or
+  above the cursor holding a value in that column and the next below
+  (two commands of one type; a note or a tie's step volume), skipping
+  steps whose kind doesn't take the command.

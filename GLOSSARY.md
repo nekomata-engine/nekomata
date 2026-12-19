@@ -425,6 +425,11 @@ details, no specs.
   **instrument** that any step can change. The unit of note writing.
   (ADR 0028)
   _Avoid_: pattern (the retired multi-track unit it replaced), clip, sequence.
+- **Unused** (of a **chain** or **phrase**) — not reached from the
+  **song** grid: a chain no **song cell** names, or a phrase no **chain
+  entry** of a chain a song cell names plays. A phrase only an unused
+  chain plays is itself unused.
+  _Avoid_: orphan, unreferenced, dead.
 - **Step** — one slot of a **phrase**: a **pitch** (note name like
   `"C4"`), a **rest** (`"-"`, releases the voice), or a **tie** (`"&"`,
   holds the previous note). Steps fire at BPM-derived intervals. There

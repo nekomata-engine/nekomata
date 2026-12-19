@@ -2307,7 +2307,8 @@ a step table such as `{ note = "A3", volume = 0.2, cmd = "PSL03" }`.
   ties can fade a long note. A tie with no note to hold (the first step, or
   after a rest) does nothing. A `volume` that isn't a number from 0 to 1 is
   an error naming the phrase and step.
-- `cmd` in a step table is the step's **step command**, such as
+- `cmd`, `cmd2` and `cmd3` in a step table are the step's **step
+  commands**, one per **command column**, such as
   `{ note = "C4", cmd = "DEL02" }` or `{ note = "-", cmd = "KIL03" }`: see
   "Step commands" below.
 - Use `shape = synth.ADSR` on an instrument to let tied notes ring out.
@@ -2317,11 +2318,25 @@ for hand-rolled `synth` scheduling.
 
 #### Step commands
 
-A step can carry one **step command**, as on the Dirtywave M8: three
+A step can carry up to three **step commands**, as on the Dirtywave M8: three
 upper-case letters for its type and two upper-case hex digits for its value,
-written `cmd = "ARP37"` in a note, tie or rest table. Step strings can't carry
-one; use a token array. The Song tab's phrase screen shows a step's command
-after its volume.
+written `cmd = "ARP37"` in a note, tie or rest table. A step has three
+**command columns**, `cmd`, `cmd2` and `cmd3`, each holding one command or
+none: `{ note = "C4", cmd = "ARP37", cmd3 = "ARC12" }` leaves the second
+empty. Step strings can't carry one; use a token array. The Song tab's phrase
+screen shows a step's three columns after its volume.
+
+- **Any command goes in any column.** Which kinds of step allow a type (the
+  table below) holds for each column on its own.
+- **Of two commands of the same type in one step, the rightmost plays**; the
+  phrase screen dims the other. `PVB` and `PVX` count as one type here.
+- **Commands of different types all apply.** The step's note plays first,
+  with its `PIT` and `PSL`, and the rest act on it: `ARP` with `PSL` glides
+  into the note and arpeggiates from it.
+- **`CHA` and `DEL` act on the whole step**, in whichever column. When `CHA`
+  skips the step, none of its commands apply. `DEL` delays the whole step,
+  and the other commands count their ticks from the delayed start:
+  `DEL02` with `RET02` plays on tick 2 and again on tick 4.
 
 ```lua
 local beat = song.compile({
@@ -2351,6 +2366,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | Cmd | Value | Meaning | Note | Tie | Rest |
 |---|---|---|---|---|---|
 | `ARP` | `xy` | Arpeggio: the note, +x, +y semitones, one per tick | ✓ | ✓ | ✗ |
+| `ARC` | `xy` | How the `ARP` plays: x the direction and octaves, y the ticks per note | ✓ | ✓ | ✗ |
 | `RET` | `xy` | Retrigger every y ticks; x 0–7 lowers, 8–F raises the volume each time. y = 0: one retrigger after x ticks | ✓ | ✗ | ✗ |
 | `DEL` | `xx` | Delay the step by xx ticks, at most 05 | ✓ | ✓ | ✓ |
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
@@ -2362,6 +2378,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
 | `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
+| `PVX` | `xy` | `PVB` at 4× the speed and 4× the depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
 
@@ -2384,10 +2401,22 @@ Each command:
 - **`ARP xy`** — arpeggio: the note, then x semitones up, then y up, one a
   tick, round and round. A step has six ticks, so every step plays the three
   pitches twice (`ARP37` on a C plays C, E♭, G, C, E♭, G: a minor chord). On
-  a note it goes on through the ties after the note, starting over on each,
-  until the next note or rest; on a tie it arpeggiates the held note from
-  that tie on. `ARP00` on a note plays a plain note, and on a tie it stops an
-  arpeggio and goes back to the note's pitch.
+  a note it goes on through the ties after the note, until the next note or
+  rest; on a tie it arpeggiates the held note from that tie on. `ARP00` on a
+  note plays a plain note, and on a tie it stops an arpeggio and goes back to
+  the note's pitch. An `ARC` in another column shapes it.
+- **`ARC xy`** — how the `ARP` plays. x is the direction and range: `0` up,
+  `1` down, `2` up and down; `3`–`5` the same three over one more octave,
+  `6`–`8` over two, `9`–`B` over three, `C`–`E` over four; `F` up over five.
+  Over more octaves the arpeggio plays its three notes, then the same three
+  an octave higher, up to the top octave, then starts over or turns (`ARP37`
+  with `ARC30` on a C plays C, E♭, G, C', E♭', G'). Up and down doesn't play
+  the top or bottom note twice. y is the ticks each arpeggio note holds (`0`
+  is one, as `ARP`). The arpeggio runs on through the ties after its note
+  without starting over. Without an `ARP`, `ARC` does nothing; like every
+  command it lasts until the track's next note, so an `ARC` on a note shapes
+  an `ARP` on a tie after it, and an `ARC` on a tie reshapes the arpeggio
+  already running, from its first note. `ARC00` is the plain `ARP`.
 - **`RET xy`** — retrigger: plays the note again every y ticks, within its
   step (`RET02` plays it on ticks 0, 2 and 4: a roll). Each time, x moves the
   step volume: 0–7 lower it by x sixteenths (0 keeps it), 8–F raise it by 1
@@ -2462,6 +2491,10 @@ Each command:
   fastest). It lasts through the ties after it, on top of any bend, until the
   next note. On a tie it starts on the held note; a later `PVB` changes the
   speed and depth without restarting the swing. With x or y `0` it does nothing.
+- **`PVX xy`** — `PVB` four times as fast and four times as deep (`PVX84`
+  a cycle every 2 ticks, two semitones either side): a trill or a warble.
+  `PVB` and `PVX` set the same vibrato, so of the two in one step the
+  rightmost plays.
 
   `PBN00` and `PVB00` do nothing: a tie with one leaves the bend or vibrato
   before it running.
@@ -3704,17 +3737,20 @@ written from the bottom up.
   renames the phrase on screen (1 to 8 of `a-z`, `0-9` and `_`), and every
   chain entry that plays it follows.
 - **Step list** (middle): one row per step, each a step cell (note, step
-  volume, command column), then the instrument the step plays. An
+  volume, and the three command columns `CMD`, `CMD2`, `CMD3`), then the
+  instrument the step plays. A command that loses to one of its type to its
+  right is dimmed: it doesn't play. An
   instrument the step names itself is bright; one it keeps from a step before,
   or from the phrase, is dimmed. Beat lines follow the phrase's steps per beat.
 - **Step panel** (bottom): the step under the cursor, its beat, where its
-  instrument comes from, and its command with a line of help.
+  instrument comes from, and the command in the column under the cursor
+  (else the first) with a line of help.
 
 Writing is always on; there is no edit mode. The keys:
 
 | Key                           | Does                                                              |
 | ----------------------------- | ----------------------------------------------------------------- |
-| Arrows                        | move the cursor; Left/Right step through note, volume, command type, command value and instrument |
+| Arrows                        | move the cursor; Left/Right step through note, volume, each command column's type and value, left to right, and instrument |
 | Piano keys                    | write a note and play it on the step's instrument; the cursor moves down |
 | `[` / `]`                     | piano octave down / up                                            |
 | `Backspace`                   | write a rest                                                      |
@@ -3723,7 +3759,7 @@ Writing is always on; there is no edit mode. The keys:
 | letters (command type)        | narrow the step commands the step allows; the last one left is written |
 | hex digits (command value)    | type the command's value, two digits                              |
 | `Enter`                       | insert a step (the last wraps to the cursor); writes what's typed |
-| `Delete`                      | delete the step; on the command or instrument, clear that         |
+| `Delete`                      | delete the step; on a command column or the instrument, clear that |
 | `Ctrl+arrows`                 | transpose the note, move the volume, cycle the command type, move its value, or pick the step's instrument |
 | `Ctrl+Z` / `Ctrl+Shift+Z`     | undo / redo                                                       |
 | `Space`                       | play the phrase alone, and stop it                                |

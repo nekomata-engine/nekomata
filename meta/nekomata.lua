@@ -871,7 +871,9 @@ function music.mutate(volume, pitch, pan) end
 ---@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
 ---@field [1]? string  the note, written first instead of as `note`
 ---@field volume? number  step volume, 0 to 1
----@field cmd? string  step command: type and two hex digits, `"KIL03"`
+---@field cmd? string  step command in the first command column: type and two hex digits, `"KIL03"`
+---@field cmd2? string  step command in the second command column
+---@field cmd3? string  step command in the third command column
 ---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
 ---**Songs** (ADR 0028): synth music arranged as rows by up to 8 **tracks**,
@@ -926,11 +928,14 @@ song = {}
 ---instrument volume × the step volume. On a tie it changes the held
 ---note's volume from that step on, so ties can fade a long note.
 ---
----`cmd` is the step's **step command**: three upper-case letters and two
+---`cmd`, `cmd2` and `cmd3` are the step's **step commands**, one per
+---**command column**, gaps allowed: three upper-case letters and two
 ---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
----table. A step has six **ticks**. The 18 types: `ARP` `RET` `DEL` `KIL`
----`OFF` `CHA` `HOP` `TPO` `PIT` `PSL` `PBN` `PVB` `HAR` `TBR` `MOR` `CUT`
----`RES` `AUX`; the manual's "Step commands" says what each does. A
+---table. Of two of the same type in one step the rightmost plays (`PVB`
+---and `PVX` count as one); different types all apply. A step has six
+---**ticks**. The 20 types: `ARP` `ARC` `RET` `DEL` `KIL` `OFF` `CHA` `HOP`
+---`TPO` `PIT` `PSL` `PBN` `PVB` `PVX` `HAR` `TBR` `MOR` `CUT` `RES` `AUX`;
+---the manual's "Step commands" says what each does. A
 ---**glide** is `PSL` on a note: it glides in from the pitch the track last
 ---played over that many ticks. The step slide (`slide = true`) is retired:
 ---a step with `slide` is an error that says to run `nekomata migrate`.

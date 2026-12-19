@@ -567,7 +567,7 @@ mod tests {
             hz,
             crate::pattern::StepParams {
                 volume: None,
-                cmd: Some(cmd.unwrap()),
+                cmds: crate::step_command::StepCommands::one(Some(cmd.unwrap())),
             },
         )
     }
@@ -634,7 +634,7 @@ mod tests {
     fn a_tie_naming_another_instrument_holds_the_note_and_the_next_note_takes_it() {
         let held = Step::Tie {
             volume: Some(0.5),
-            cmd: None,
+            cmds: crate::step_command::StepCommands::NONE,
         };
         let mut song = switching_steps(vec![note("C4"), held, note("D4")], &[(1, "soft")]);
         let played = song.run(3 * STEP);
@@ -688,7 +688,7 @@ mod tests {
     fn a_tie_opening_a_phrase_scales_the_held_notes_own_instrument() {
         let held = Step::Tie {
             volume: Some(0.5),
-            cmd: None,
+            cmds: crate::step_command::StepCommands::NONE,
         };
         let mut song = after_soft(vec![held]);
         let played = song.run(3 * STEP);
@@ -756,13 +756,7 @@ mod tests {
         /// `step` with step command `text`.
         fn with(step: Step, text: &str) -> Step {
             let cmd = Some(StepCommand::parse(text, step.kind()).unwrap());
-            match step {
-                Step::Pitch(hz, params) => {
-                    Step::Pitch(hz, crate::pattern::StepParams { cmd, ..params })
-                }
-                Step::Tie { volume, .. } => Step::Tie { volume, cmd },
-                Step::Rest { .. } => Step::Rest { cmd },
-            }
+            step.with_cmds(crate::step_command::StepCommands::one(cmd))
         }
 
         /// A one-row song at `bpm`: a track per (steps, steps_per_beat),
@@ -834,6 +828,20 @@ mod tests {
                     STEP + 5 * FAST / 2
                 ]
             );
+        }
+
+        #[test]
+        fn a_tpo_on_a_step_cha_skips_sets_no_tempo() {
+            use crate::step_command::{StepCommands, StepKind};
+            let cmd = |text| Some(StepCommand::parse(text, StepKind::Note).unwrap());
+            for (cha, want) in [("CHA00", 2 * STEP), ("CHAFF", STEP + FAST)] {
+                let mut spec = one_row(60.0, false, &[("C4,E4,G4", 1.0)]);
+                let steps = &mut spec.phrases.get_mut("p0").unwrap().steps;
+                steps[1] = steps[1].with_cmds(StepCommands([cmd(cha), cmd("TPO78"), None]));
+                let song = compile(spec).unwrap();
+                let notes = played(&mut SongPlayer::new(3, &song), &song, 2 * STEP + 1);
+                assert_eq!(starts(&notes, "G4"), [want], "{cha}");
+            }
         }
 
         #[test]

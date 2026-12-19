@@ -1,67 +1,99 @@
 //! A **step cell**, as the phrase screen shows and edits it: the note,
-//! the step volume and the command column (`C-4 │ 80 / KIL03`), the parts
-//! of it the cursor can be on ([`CursorPart`]), how typing in the command
-//! column narrows and writes a step command, and where the beat lines
-//! fall ([`on_beat`]). The tab keeps its own cursor and document; this
-//! module holds what a cell looks like and how its typing reads.
+//! the step volume and the three command columns (`C-4 │ 80 / KIL03
+//! ARP37 ---`, ADR 0030), the parts of it the cursor can be on
+//! ([`CursorPart`]), how typing in a command column narrows and writes a
+//! step command, and where the beat lines fall ([`on_beat`]). The tab
+//! keeps its own cursor and document; this module holds what a cell looks
+//! like and how its typing reads.
 
 use super::step_doc::{self, Step};
-use crate::step_command::CommandType;
+use crate::step_command::{COLUMN_KEYS, COLUMNS, CommandType};
 use crate::tools::theme;
 use sola_raylib::prelude::*;
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 
-/// A cell's width: the note, the volume and the command column side by
-/// side.
-pub(super) const CELL_W: f32 = 176.0;
+/// A cell's width: the note, the volume and the three command columns
+/// side by side.
+pub(super) const CELL_W: f32 = COMMAND_PART_X + COLUMNS as f32 * COLUMN_W;
 
 fn text(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
     d.draw_text_ex(font, s, Vector2::new(x, y), SMALL, 0.0, color);
 }
 
-/// The parts of a grid cell the cursor can be on, left to right: each
-/// track has four, the note, the volume, and the command column's type
-/// and value (`C-4 │ 80 / KIL03`).
+/// The parts of a grid cell the cursor can be on, left to right: the
+/// note, the volume, and each command column's type and value, the
+/// column (0 to 2) in each.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum CursorPart {
     Note,
     Volume,
-    CommandType,
-    CommandValue,
+    CommandType(usize),
+    CommandValue(usize),
 }
 
 impl CursorPart {
-    /// Whether it's one of the command column's parts.
-    pub(super) fn is_command(self) -> bool {
-        matches!(self, CursorPart::CommandType | CursorPart::CommandValue)
+    /// The command column it's a part of, if it's one.
+    pub(super) fn column(self) -> Option<usize> {
+        match self {
+            CursorPart::CommandType(c) | CursorPart::CommandValue(c) => Some(c),
+            CursorPart::Note | CursorPart::Volume => None,
+        }
     }
+
+    /// Every part, left to right: the order Left/Right steps through.
+    pub(super) const ALL: [CursorPart; 2 + 2 * COLUMNS] = [
+        CursorPart::Note,
+        CursorPart::Volume,
+        CursorPart::CommandType(0),
+        CursorPart::CommandValue(0),
+        CursorPart::CommandType(1),
+        CursorPart::CommandValue(1),
+        CursorPart::CommandType(2),
+        CursorPart::CommandValue(2),
+    ];
 }
 
 /// Where a cell's volume part starts, right of the note.
 pub(super) const VOLUME_PART_X: f32 = 56.0;
 /// Where a cell's volume is written, inside its volume part.
 pub(super) const VOLUME_X: f32 = 60.0;
-/// Where the command column's type part starts, right of the volume.
+/// Where the first command column's type part starts, right of the
+/// volume.
 pub(super) const COMMAND_PART_X: f32 = 100.0;
-/// Where a command's type is written.
-pub(super) const COMMAND_X: f32 = COMMAND_PART_X + 4.0;
-/// Where the command value part starts, right of the type.
-pub(super) const COMMAND_VALUE_PART_X: f32 = 142.0;
-/// Where a command's value is written.
+/// Where a command's type is written, inside its type part.
+pub(super) const COMMAND_X: f32 = 4.0;
+/// Where a command column's value part starts, right of its type part.
+pub(super) const COMMAND_VALUE_PART_X: f32 = 42.0;
+/// Where a command's value is written, inside the column.
 pub(super) const COMMAND_VALUE_X: f32 = COMMAND_VALUE_PART_X + 4.0;
+/// A command column's width, type and value.
+pub(super) const COLUMN_W: f32 = 76.0;
+
+/// Where command column `column` starts in a cell.
+pub(super) const fn column_x(column: usize) -> f32 {
+    COMMAND_PART_X + column as f32 * COLUMN_W
+}
 
 /// Where each part of a cell starts, left to right; the last runs to the
 /// cell's right edge.
-pub(super) const PART_XS: [(CursorPart, f32); 4] = [
-    (CursorPart::Note, 0.0),
-    (CursorPart::Volume, VOLUME_PART_X),
-    (CursorPart::CommandType, COMMAND_PART_X),
-    (CursorPart::CommandValue, COMMAND_VALUE_PART_X),
-];
+pub(super) const PART_XS: [(CursorPart, f32); 2 + 2 * COLUMNS] = {
+    let mut xs = [(CursorPart::Note, 0.0); 2 + 2 * COLUMNS];
+    xs[1] = (CursorPart::Volume, VOLUME_PART_X);
+    let mut c = 0;
+    while c < COLUMNS {
+        xs[2 + 2 * c] = (CursorPart::CommandType(c), column_x(c));
+        xs[3 + 2 * c] = (
+            CursorPart::CommandValue(c),
+            column_x(c) + COMMAND_VALUE_PART_X,
+        );
+        c += 1;
+    }
+    xs
+};
 
-/// The part of `cell` at `at`: the note, the volume, then the command's
-/// type and value, side by side.
+/// The part of `cell` at `at`: the note, the volume, then each command
+/// column's type and value, side by side.
 pub(super) fn part_at(cell: Rectangle, at: Vector2) -> CursorPart {
     let x = at.x - cell.x;
     PART_XS
@@ -82,12 +114,18 @@ pub(super) fn part_rect(cell: Rectangle, part: CursorPart) -> Rectangle {
 /// The toast for a command value edit on a step without a command.
 pub(super) const NO_COMMAND: &str = "no command here: pick its type first";
 
-/// What a grid cell shows in its command column ([`grid_command`]).
+/// What a grid cell shows in one command column ([`grid_command`]).
+#[derive(Debug)]
 pub(super) struct GridCommand {
     pub(super) kind: String,
     pub(super) value: String,
     /// The part being typed in, drawn in the accent colour.
     pub(super) typing: Option<CursorPart>,
+    /// The command loses to one of its type to its right and doesn't
+    /// play: drawn dimmed (ADR 0030).
+    pub(super) shadowed: bool,
+    /// The column holds a command.
+    pub(super) holds: bool,
 }
 
 /// A note as the grid shows it: three characters, a natural with a dash
@@ -112,31 +150,39 @@ pub(super) fn grid_volume(step: Step) -> String {
 }
 
 /// One cell: the note, the volume (or the volume being typed there,
-/// `typed`), then the command column, `command`, as its type and value.
+/// `typed`), then the command columns, `commands`, each as its type and
+/// value.
 pub(super) fn draw_step(
     d: &mut RaylibDrawHandle,
     font: &Font,
     step: Step,
     typed: Option<&str>,
-    command: &GridCommand,
+    commands: &[GridCommand; COLUMNS],
     r: Rectangle,
 ) {
     let note_x = r.x + 8.0;
     let mid_y = r.y + r.height / 2.0;
-    let ink = |part| {
-        if command.typing == Some(part) {
-            theme::ACCENT
-        } else if step.cmd().is_some() {
-            theme::TEXT
-        } else {
-            theme::TEXT_MUTED
+    for (column, command) in commands.iter().enumerate() {
+        let ink = |part| {
+            if command.typing == Some(part) {
+                theme::ACCENT
+            } else if command.holds && !command.shadowed {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            }
+        };
+        let x = r.x + column_x(column);
+        for (s, dx, part) in [
+            (&command.kind, COMMAND_X, CursorPart::CommandType(column)),
+            (
+                &command.value,
+                COMMAND_VALUE_X,
+                CursorPart::CommandValue(column),
+            ),
+        ] {
+            text(d, font, s, x + dx, r.y, ink(part));
         }
-    };
-    for (s, x, part) in [
-        (&command.kind, COMMAND_X, CursorPart::CommandType),
-        (&command.value, COMMAND_VALUE_X, CursorPart::CommandValue),
-    ] {
-        text(d, font, s, r.x + x, r.y, ink(part));
     }
     let draw_volume = |d: &mut RaylibDrawHandle| {
         let (volume, color) = match typed {
@@ -206,34 +252,53 @@ pub(super) fn letter_key(letter: u8) -> KeyboardKey {
     LETTERS[usize::from(letter - b'A')]
 }
 
-/// What cell `step` shows in its command column: the command, what's
+/// What cell `step` shows in command column `column`: the command, what's
 /// typed over it on the cursor part (`typed`, the type's letters or the
-/// value's hex digits), or dashes for none.
-pub(super) fn grid_command(step: Step, typed: Option<(CursorPart, &str)>) -> GridCommand {
-    let mut shown = match step.cmd() {
+/// value's hex digits, if the part is in this column), or dashes for
+/// none.
+pub(super) fn grid_command(
+    step: Step,
+    column: usize,
+    typed: Option<(CursorPart, &str)>,
+) -> GridCommand {
+    let cmds = step.cmds();
+    let mut shown = match cmds.column(column) {
         Some(cmd) => GridCommand {
             kind: cmd.kind.info().name.into(),
             value: format!("{:02X}", cmd.value),
             typing: None,
+            shadowed: cmds.shadowed(column),
+            holds: true,
         },
         None => GridCommand {
             kind: "---".into(),
             value: "--".into(),
             typing: None,
+            shadowed: false,
+            holds: false,
         },
     };
     match typed {
-        Some((CursorPart::CommandType, typed)) => {
+        Some((part @ CursorPart::CommandType(c), typed)) if c == column => {
             shown.kind = format!("{typed:_<3}");
-            shown.typing = Some(CursorPart::CommandType);
+            shown.typing = Some(part);
         }
-        Some((CursorPart::CommandValue, typed)) => {
+        Some((part @ CursorPart::CommandValue(c), typed)) if c == column => {
             shown.value = format!("{typed:_<2}");
-            shown.typing = Some(CursorPart::CommandValue);
+            shown.typing = Some(part);
         }
         _ => {}
     }
     shown
+}
+
+/// What cell `step` shows in each of its command columns, `typed` over
+/// the cursor part's.
+pub(super) fn grid_commands(
+    step: Step,
+    typed: Option<(CursorPart, &str)>,
+) -> [GridCommand; COLUMNS] {
+    std::array::from_fn(|column| grid_command(step, column, typed))
 }
 
 /// What a letter typed on the command type part does.
@@ -268,11 +333,17 @@ pub(super) fn typed_types(typed: &str, step: Step) -> Vec<CommandType> {
     CommandType::matching(typed, step.kind()).collect()
 }
 
-/// The step panel's two lines about a step's command: the command, then
-/// its help; while letters are `typed` on its type part, the types they
+/// The step panel's two lines about the command in a step's column
+/// `column`: the command, then its help, or that a command to its right
+/// shadows it; while letters are `typed` on its type part, the types they
 /// leave, then what `Enter` picks. `step` is `None` where there is no
 /// step, which `missing` explains.
-pub(super) fn command_lines(step: Option<Step>, typed: Option<&str>, missing: &str) -> [String; 2] {
+pub(super) fn command_lines(
+    step: Option<Step>,
+    column: usize,
+    typed: Option<&str>,
+    missing: &str,
+) -> [String; 2] {
     if let (Some(step), Some(typed)) = (step, typed) {
         let names: Vec<&str> = typed_types(typed, step)
             .into_iter()
@@ -284,10 +355,20 @@ pub(super) fn command_lines(step: Option<Step>, typed: Option<&str>, missing: &s
             format!("enter: {first}"),
         ];
     }
-    match step.map(|s| s.cmd()) {
-        None => ["cmd --".into(), missing.into()],
-        Some(Some(cmd)) => [format!("cmd {cmd}"), cmd.explain()],
-        Some(None) => ["cmd --".into(), "type a letter, or ctrl+up/down".into()],
+    let key = COLUMN_KEYS[column];
+    match step.map(|s| (s.cmd(column), s.cmds().shadowed(column))) {
+        None => [format!("{key} --"), missing.into()],
+        Some((Some(cmd), true)) => {
+            let plays = step
+                .and_then(|s| s.cmds().get(cmd.kind))
+                .map_or(cmd.kind, |c| c.kind);
+            [
+                format!("{key} {cmd}"),
+                format!("doesn't play: the {} to its right does", plays.info().name),
+            ]
+        }
+        Some((Some(cmd), false)) => [format!("{key} {cmd}"), cmd.explain()],
+        Some((None, _)) => [format!("{key} --"), "type a letter, or ctrl+up/down".into()],
     }
 }
 
@@ -331,16 +412,32 @@ mod tests {
     }
 
     #[test]
-    fn a_cells_note_volume_and_command_fit_side_by_side() {
+    fn a_cells_note_volume_and_commands_fit_side_by_side() {
         assert!(8.0 + text_width("C#4") <= VOLUME_PART_X);
         assert!(VOLUME_X + text_width("100") <= COMMAND_PART_X);
         assert!(COMMAND_X + text_width("ARP") <= COMMAND_VALUE_PART_X);
-        assert!(COMMAND_VALUE_X + text_width("37") <= CELL_W);
+        assert!(COMMAND_VALUE_X + text_width("37") <= COLUMN_W);
+        assert_eq!(column_x(COLUMNS), CELL_W);
+    }
+
+    #[test]
+    fn every_part_has_its_place_left_to_right() {
+        let parts: Vec<CursorPart> = PART_XS.iter().map(|&(p, _)| p).collect();
+        assert_eq!(parts, CursorPart::ALL);
+        assert!(PART_XS.windows(2).all(|w| w[0].1 < w[1].1));
+        let cell = Rectangle::new(0.0, 0.0, CELL_W, 24.0);
+        for part in CursorPart::ALL {
+            let r = part_rect(cell, part);
+            assert_eq!(part_at(cell, Vector2::new(r.x + 1.0, 1.0)), part);
+        }
     }
 
     #[test]
     fn the_volume_column_shows_hundredths_or_dashes() {
-        let tie = |volume| Step::Tie { cmd: None, volume };
+        let tie = |volume| Step::Tie {
+            cmds: crate::step_command::StepCommands::NONE,
+            volume,
+        };
         assert_eq!(grid_volume(Step::note(60, 0.8)), "80");
         assert_eq!(grid_volume(Step::note(60, 0.05)), "5");
         assert_eq!(grid_volume(tie(Some(1.0))), "100");
@@ -367,17 +464,47 @@ mod tests {
     #[test]
     fn a_typed_command_shows_over_the_cells_command() {
         let step = Step::note(60, 1.0)
-            .with_cmd(Some(StepCommand {
-                kind: CommandType::Psl,
-                value: 0x2a,
-            }))
+            .with_cmd(
+                1,
+                Some(StepCommand {
+                    kind: CommandType::Psl,
+                    value: 0x2a,
+                }),
+            )
             .unwrap();
-        let shown = grid_command(step, None);
+        let shown = grid_command(step, 1, None);
         assert_eq!((shown.kind.as_str(), shown.value.as_str()), ("PSL", "2A"));
-        let shown = grid_command(step, Some((CursorPart::CommandValue, "7")));
+        let shown = grid_command(step, 1, Some((CursorPart::CommandValue(1), "7")));
         assert_eq!(shown.value, "7_");
-        assert_eq!(shown.typing, Some(CursorPart::CommandValue));
-        let shown = grid_command(Step::REST, None);
+        assert_eq!(shown.typing, Some(CursorPart::CommandValue(1)));
+        let other = grid_command(step, 2, Some((CursorPart::CommandValue(1), "7")));
+        assert_eq!((other.value.as_str(), other.typing), ("--", None));
+        let shown = grid_command(Step::REST, 0, None);
         assert_eq!((shown.kind.as_str(), shown.value.as_str()), ("---", "--"));
+    }
+
+    #[test]
+    fn a_command_a_duplicate_to_its_right_shadows_is_dimmed() {
+        let cmd =
+            |text| Some(StepCommand::parse(text, crate::step_command::StepKind::Note).unwrap());
+        let step = Step::note(60, 1.0).with_cmds(crate::step_command::StepCommands([
+            cmd("TBR20"),
+            cmd("ARP37"),
+            cmd("TBR80"),
+        ]));
+        let shadowed = grid_commands(step, None).map(|c| c.shadowed);
+        assert_eq!(shadowed, [true, false, false]);
+        let [line, help] = command_lines(Some(step), 0, None, "");
+        assert_eq!(line, "cmd TBR20");
+        assert_eq!(help, "doesn't play: the TBR to its right does");
+        let [line, _] = command_lines(Some(step), 2, None, "");
+        assert_eq!(line, "cmd3 TBR80");
+        let step = Step::note(60, 1.0).with_cmds(crate::step_command::StepCommands([
+            cmd("PVB84"),
+            None,
+            cmd("PVX42"),
+        ]));
+        let [_, help] = command_lines(Some(step), 0, None, "");
+        assert_eq!(help, "doesn't play: the PVX to its right does");
     }
 }

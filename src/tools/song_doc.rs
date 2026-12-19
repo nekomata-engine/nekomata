@@ -755,11 +755,13 @@ pub(crate) enum Command {
         at: usize,
         volume: f32,
     },
-    /// Sets the step command at `at` (`None` clears it). One the step's
-    /// kind doesn't allow changes nothing.
+    /// Sets the step command in command column `column` (0 to 2) of the
+    /// step at `at` (`None` clears it). One the step's kind doesn't allow
+    /// changes nothing.
     SetCmd {
         phrase: String,
         at: usize,
+        column: usize,
         cmd: Option<StepCommand>,
     },
     /// Makes step `at` change to instrument `name` (`None`: keep the one
@@ -1283,9 +1285,15 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 _ => {}
             }
         }
-        Command::SetCmd { phrase, at, cmd } => {
+        Command::SetCmd {
+            phrase,
+            at,
+            column,
+            cmd,
+        } => {
             if let Some(s) = step_mut(song, &phrase, at)
-                && let Some(new) = s.step.with_cmd(cmd)
+                && column < crate::step_command::COLUMNS
+                && let Some(new) = s.step.with_cmd(column, cmd)
             {
                 s.step = new;
             }
@@ -1572,12 +1580,12 @@ pub(crate) fn arrangement_spec(
 fn engine_step(step: Step) -> crate::pattern::Step {
     use crate::pattern::{Step as E, StepParams};
     match step {
-        Step::Note { midi, volume, cmd } => E::Pitch(
+        Step::Note { midi, volume, cmds } => E::Pitch(
             crate::pattern::midi_to_freq(midi),
-            StepParams { volume, cmd },
+            StepParams { volume, cmds },
         ),
-        Step::Rest { cmd } => E::Rest { cmd },
-        Step::Tie { volume, cmd } => E::Tie { volume, cmd },
+        Step::Rest { cmds } => E::Rest { cmds },
+        Step::Tie { volume, cmds } => E::Tie { volume, cmds },
     }
 }
 
@@ -1641,6 +1649,38 @@ return {
     #[test]
     fn a_song_file_loads_and_saves_to_identical_text() {
         assert_eq!(save(&load(SONG).unwrap()), SONG);
+    }
+
+    #[test]
+    fn three_command_columns_with_gaps_load_and_save_to_identical_text() {
+        let text = SONG.replace(
+            "{ note = \"E3\", cmd = \"PSL05\" }",
+            "{ note = \"E3\", cmd = \"PSL05\", cmd3 = \"ARP37\" }, \
+             { note = \"&\", cmd2 = \"ARC12\", cmd3 = \"PVX42\" }",
+        );
+        let song = load(&text).unwrap();
+        let cmds = |i: usize| {
+            song.phrase("01").unwrap().steps[i]
+                .step
+                .cmds()
+                .0
+                .map(|c| c.map(|c| c.to_string()))
+        };
+        assert_eq!(cmds(4), [Some("PSL05".into()), None, Some("ARP37".into())]);
+        assert_eq!(cmds(5), [None, Some("ARC12".into()), Some("PVX42".into())]);
+        assert_eq!(save(&song), text);
+    }
+
+    #[test]
+    fn a_bad_command_in_any_column_is_refused_naming_it() {
+        for key in ["cmd", "cmd2", "cmd3"] {
+            let text = SONG.replace(
+                "{ note = \"E3\", cmd = \"PSL05\" }",
+                &format!("{{ note = \"-\", {key} = \"PSL05\" }}"),
+            );
+            let err = load(&text).unwrap_err();
+            assert!(err.contains(&format!("{key} \"PSL05\"")), "{key}: {err}");
+        }
     }
 
     #[test]
@@ -1837,6 +1877,7 @@ return {
             Command::SetCmd {
                 phrase: p(),
                 at: 0,
+                column: 0,
                 cmd,
             },
         );
@@ -1968,6 +2009,7 @@ return {
             Command::SetCmd {
                 phrase: p(),
                 at: 4,
+                column: 0,
                 cmd: None,
             },
             Command::SetStepInstrument {
@@ -2078,6 +2120,7 @@ return {
             Command::SetCmd {
                 phrase: "01".into(),
                 at: 1,
+                column: 0,
                 cmd: psl,
             },
         );

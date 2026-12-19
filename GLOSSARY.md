@@ -277,8 +277,8 @@ details, no specs.
   save inspector and the **sends** tab. **Desktop-only**.
 - **Song editor** — the **tools window** tab for writing **song files**
   (`songs/<name>.lua`). Its **phrase screen** edits one **phrase** at full
-  width: each step a **step cell** (note, **step volume**, **command
-  column**) and the **instrument** it plays. Every edit of the song file
+  width: each step a **step cell** (note, **step volume**, three
+  **command columns**) and the **instrument** it plays. Every edit of the song file
   shares one undo history. (ADR 0028)
 - **Song overview** — the strip along the bottom of the **song editor**'s
   arrangement screen: the **song** in time order, a lane per **track**,

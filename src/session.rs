@@ -4147,8 +4147,7 @@ mod tests {
             let glides: Vec<u8> = song.phrases[0].pattern.tracks[0]
                 .steps
                 .iter()
-                .filter_map(|s| s.cmd())
-                .filter(|c| c.kind == CommandType::Psl)
+                .filter_map(|s| s.cmds().get(CommandType::Psl))
                 .map(|c| c.value)
                 .collect();
             assert_eq!(glides, want, "line {line}");
@@ -4203,7 +4202,7 @@ mod tests {
                 song.phrases
                     .iter()
                     .flat_map(|p| &p.pattern.tracks[0].steps)
-                    .any(|s| s.cmd().is_some_and(|c| c.kind == CommandType::Psl)),
+                    .any(|s| s.cmds().get(CommandType::Psl).is_some()),
                 "{name} glides with PSL"
             );
             let e = AudioEngine::new_for_test();
@@ -5719,23 +5718,24 @@ mod tests {
                 [
                     Step::Tie {
                         volume: Some(0.5),
-                        cmd: None
+                        cmds: crate::step_command::StepCommands::NONE
                     },
                     Step::TIE,
                     Step::Tie {
                         volume: Some(0.25),
-                        cmd: None
+                        cmds: crate::step_command::StepCommands::NONE
                     },
                 ]
             );
         }
     }
 
-    /// `song.compile`'s per-step `cmd`: a step command (ADR 0023).
+    /// `song.compile`'s per-step `cmd`, `cmd2` and `cmd3`: step commands
+    /// (ADR 0023, ADR 0030).
     mod step_command_compile {
         use crate::api::engine::register_song_api;
         use crate::audio_engine::lock_engine_for_test;
-        use crate::step_command::{COMMANDS, CommandType, StepCommand};
+        use crate::step_command::{COMMANDS, CommandType, StepCommand, StepCommands};
         use mlua::Lua;
 
         fn compile(steps: &str) -> mlua::Result<mlua::Value> {
@@ -5774,41 +5774,48 @@ mod tests {
             crate::api::engine::parse_steps(&tbl, "phrase 'lead'").unwrap()
         }
 
-        /// Whether ADR 0023's table allows `name` on a note, a tie and a
-        /// rest, written out by hand from the ADR.
+        /// Whether ADR 0023's and ADR 0030's tables allow `name` on a note,
+        /// a tie and a rest, written out by hand from the ADRs.
         fn allowed(name: &str) -> [bool; 3] {
             match name {
-                "ARP" => [true, true, false],
+                "ARP" | "ARC" => [true, true, false],
                 "RET" => [true, false, false],
                 "DEL" | "KIL" | "HOP" | "TPO" => [true, true, true],
                 "OFF" => [true, true, false],
                 "CHA" | "PIT" | "PSL" => [true, false, false],
-                "PBN" | "PVB" => [true, true, false],
+                "PBN" | "PVB" | "PVX" => [true, true, false],
                 "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" => [true, true, true],
-                other => panic!("{other} isn't in ADR 0023's table"),
+                other => panic!("{other} isn't in ADR 0023's or ADR 0030's table"),
             }
         }
 
         #[test]
         fn every_command_compiles_on_the_kinds_of_step_that_allow_it() {
-            assert_eq!(COMMANDS.len(), 18, "ADR 0023 lists 18 types");
+            assert_eq!(
+                COMMANDS.len(),
+                20,
+                "ADR 0023 lists 18 types, ADR 0030 two more"
+            );
             for info in COMMANDS {
                 let [note, tie, rest] = allowed(info.name);
                 for (token, ok) in [("E4", note), ("&", tie), ("-", rest)] {
-                    let track = format!(
-                        r#"{{ "C4", {{ note = "{token}", cmd = "{}A0" }} }}"#,
-                        info.name
-                    );
-                    if ok {
-                        compiles(&track);
-                    } else {
-                        let err = error_of(&track);
-                        assert!(
-                            err.contains("phrase 'lead'")
-                                && err.contains("step 2")
-                                && err.contains(info.name),
-                            "{track}: {err}"
+                    for key in ["cmd", "cmd2", "cmd3"] {
+                        let track = format!(
+                            r#"{{ "C4", {{ note = "{token}", {key} = "{}A0" }} }}"#,
+                            info.name
                         );
+                        if ok {
+                            compiles(&track);
+                        } else {
+                            let err = error_of(&track);
+                            assert!(
+                                err.contains("phrase 'lead'")
+                                    && err.contains("step 2")
+                                    && err.contains(&format!("{key} "))
+                                    && err.contains(info.name),
+                                "{track}: {err}"
+                            );
+                        }
                     }
                 }
             }
@@ -5827,13 +5834,17 @@ mod tests {
                 "3",
                 "true",
             ] {
-                let err = error_of(&format!(
-                    r#"{{ "C4", "-", {{ note = "E4", cmd = {bad} }} }}"#
-                ));
-                assert!(
-                    err.contains("phrase 'lead'") && err.contains("step 3") && err.contains("cmd"),
-                    "cmd = {bad}: {err}"
-                );
+                for key in ["cmd", "cmd2", "cmd3"] {
+                    let err = error_of(&format!(
+                        r#"{{ "C4", "-", {{ note = "E4", {key} = {bad} }} }}"#
+                    ));
+                    assert!(
+                        err.contains("phrase 'lead'")
+                            && err.contains("step 3")
+                            && err.contains(&format!("{key} ")),
+                        "{key} = {bad}: {err}"
+                    );
+                }
             }
         }
 
@@ -5855,16 +5866,39 @@ mod tests {
             let steps = steps_of(
                 r#"{ { note = "C4", cmd = "KIL01" }, { note = "&", cmd = "KIL02", volume = 0.5 }, { note = "-", cmd = "KILFF" }, "E4" }"#,
             );
-            assert!(matches!(steps[0], Step::Pitch(_, p) if p.cmd == kil(1)));
+            assert!(matches!(steps[0], Step::Pitch(_, p) if p.cmds == StepCommands::one(kil(1))));
             assert_eq!(
                 steps[1],
                 Step::Tie {
                     volume: Some(0.5),
-                    cmd: kil(2)
+                    cmds: StepCommands::one(kil(2))
                 }
             );
-            assert_eq!(steps[2], Step::Rest { cmd: kil(0xFF) });
-            assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmd.is_none()));
+            assert_eq!(
+                steps[2],
+                Step::Rest {
+                    cmds: StepCommands::one(kil(0xFF))
+                }
+            );
+            assert!(matches!(steps[3], Step::Pitch(_, p) if p.cmds.is_empty()));
+        }
+
+        #[test]
+        fn each_column_keeps_its_command_with_gaps() {
+            let steps = steps_of(
+                r#"{ { note = "C4", cmd3 = "ARC12" }, { note = "&", cmd = "TBR20", cmd2 = "PVX42", cmd3 = "TBR80" } }"#,
+            );
+            let texts = |i: usize| steps[i].cmds().0.map(|c| c.map(|c| c.to_string()));
+            assert_eq!(texts(0), [None, None, Some("ARC12".into())]);
+            assert_eq!(
+                texts(1),
+                [
+                    Some("TBR20".into()),
+                    Some("PVX42".into()),
+                    Some("TBR80".into())
+                ],
+                "a same-type duplicate compiles"
+            );
         }
     }
 }

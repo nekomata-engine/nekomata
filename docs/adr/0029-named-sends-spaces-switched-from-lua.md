@@ -23,7 +23,8 @@ reverb and one delay; a space is a set of their settings.
 
 - **Files.** `sends.lua` at the root is the **default space**; every
   other space is `sends/<name>.lua`, in the same format. All load and are
-  checked at startup, so a switch reads no file.
+  checked at startup, so a switch reads no file. `default` names the
+  default space, so a `sends/default.lua` is skipped with a warning.
 - **`synth.space(name)`** switches to a space; `synth.space()` goes back
   to the default. An unknown name raises an error that names the files
   looked for. Lua can't set raw values.

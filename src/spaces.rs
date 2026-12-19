@@ -17,6 +17,10 @@ use crate::vfs::VirtualFs;
 /// project root.
 pub(crate) const DIR: &str = "sends";
 
+/// The name the default space goes by. A `sends/default.lua` (in any
+/// letter case) would be a second space of that name, so it is skipped.
+const DEFAULT_NAME: &str = "default";
+
 /// The project's spaces, shared by the session and the game's
 /// `synth.space` binding.
 pub(crate) type SharedSpaces = Rc<RefCell<Spaces>>;
@@ -43,7 +47,7 @@ impl Space {
     #[cfg(desktop)]
     pub(crate) fn label(&self) -> &str {
         match self {
-            Space::Default => "default",
+            Space::Default => DEFAULT_NAME,
             Space::Named(name) => name,
         }
     }
@@ -100,6 +104,13 @@ impl Spaces {
         let mut spaces = Self::empty(mixer);
         spaces.default = SpaceFile::read(vfs, FILE);
         for name in vfs.space_names() {
+            if is_reserved(&name) {
+                crate::msg::warn!(
+                    "{} is skipped: `{DEFAULT_NAME}` names the default space, {FILE}",
+                    file_of(&name)
+                );
+                continue;
+            }
             let file = SpaceFile::read(vfs, &file_of(&name));
             spaces.named.insert(name, file);
         }
@@ -162,7 +173,8 @@ impl Spaces {
             changed.push(FILE.to_string());
         }
 
-        let names = vfs.space_names();
+        let mut names = vfs.space_names();
+        names.retain(|name| !is_reserved(name));
         let removed: Vec<String> = self
             .named
             .keys()
@@ -236,6 +248,12 @@ impl Spaces {
         };
         self.mixer.post(Event::SetSends(sends));
     }
+}
+
+/// Whether a space file's stem `name` is the default space's name, which
+/// no space file may take.
+fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case(DEFAULT_NAME)
 }
 
 /// The file of the space `name`, relative to the project root.
@@ -626,5 +644,29 @@ mod tests {
         spaces.select(&named("cave")).unwrap();
         assert!(spaces.reload_if_changed(&vfs).is_empty());
         assert_eq!(heard(mixer), cave());
+    }
+
+    #[test]
+    fn a_space_file_named_default_is_skipped_with_a_warning() {
+        let dir = project(&[
+            (FILE, HALL),
+            ("sends/Default.lua", CAVE),
+            ("sends/cave.lua", CAVE),
+        ]);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        crate::msg::take_warnings();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        assert_eq!(
+            crate::msg::take_warnings(),
+            ["sends/Default.lua is skipped: `default` names the default space, sends.lua"]
+        );
+        assert_eq!(spaces.names().collect::<Vec<_>>(), ["cave"]);
+        assert!(spaces.select(&named("Default")).is_err());
+        assert_eq!(heard(mixer), hall());
+        assert!(
+            spaces.reload_if_changed(&vfs).is_empty(),
+            "a reload doesn't pick it up either"
+        );
     }
 }

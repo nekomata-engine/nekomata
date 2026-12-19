@@ -1541,7 +1541,8 @@ my_game/
 ```
 
 Each space file has the same format as `sends.lua`, with the same defaults and
-warnings. Switch with `synth.space`:
+warnings. `default` names the default space, so a `sends/default.lua` is
+skipped with a warning. Switch with `synth.space`:
 
 ```lua
 synth.space("cave") -- the sends play the settings of sends/cave.lua

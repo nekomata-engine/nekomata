@@ -3355,6 +3355,8 @@ browse and adapt.
 
 ## Tools
 
+![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
+
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the

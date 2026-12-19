@@ -1,0 +1,882 @@
+//! **Bounce**: printing each **instrument file** of a project, played at
+//! one note, to a WAV file in `sfx/`: `instruments/<name>.lua` becomes
+//! `sfx/<name>.wav`, where `sfx.play("<name>")` and the jukebox find it.
+//! `nekomata bounce` and the instrument editor's Bounce and Bounce all
+//! buttons all call [`bounce_project`].
+//!
+//! - Each instrument plays alone on an engine of its own, at its base
+//!   pitch (its frequency) unless a note is given.
+//! - One that [holds a part](holds_a_part) is released after the hold
+//!   time (500 ms unless set); a one-shot is never released, as a game's
+//!   `synth.sfx` plays it, so it rings out whole.
+//! - The file ends once the sound has fallen below -60 dBFS for good, or
+//!   at 10 s for a sound that never dies away.
+//! - Dry by default: the instrument alone, mono. Wet: with the **sends**
+//!   as the project's `sends.lua` sets them, stereo, until their tails
+//!   die too.
+//! - 16-bit PCM at the synth's 48 kHz, taken after the mixer's soft clip
+//!   at full bus volume and never normalized, so a bounced sfx is as loud
+//!   as the synthesized one.
+//! - Each file carries a marker naming the instrument file it came from.
+//!   A bounce overwrites a file with the marker; one without (a
+//!   hand-made sound of the same name) is skipped unless forced.
+//! - An instrument that can't be read, or makes no sound, is skipped with
+//!   the reason; the others are still bounced.
+
+use super::instrument_doc::{self, InstrumentDoc, holds_a_part};
+use crate::audio_engine::{AudioEngine, Bus, Event};
+use crate::synth::SAMPLE_RATE;
+use std::path::{Path, PathBuf};
+
+/// What to bounce and how.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Options {
+    /// The one instrument to bounce, by name (or its file's path); `None`
+    /// bounces them all.
+    pub only: Option<String>,
+    /// The MIDI note every instrument is played at; `None` plays each at
+    /// its own base pitch (its frequency).
+    pub note: Option<f32>,
+    /// How long a note is held before it is released, in ms, for an
+    /// instrument with a part that holds while its note does.
+    pub hold_ms: usize,
+    /// Whether the **sends** are bounced too, as the project's `sends.lua`
+    /// sets them: a stereo file. Otherwise the dry sound alone, mono.
+    pub wet: bool,
+    /// Whether a WAV a bounce didn't write is overwritten.
+    pub force: bool,
+}
+
+/// How long a note is held by default, in ms.
+pub(crate) const DEFAULT_HOLD_MS: usize = 500;
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            only: None,
+            note: None,
+            hold_ms: DEFAULT_HOLD_MS,
+            wet: false,
+            force: false,
+        }
+    }
+}
+
+/// What a bounce did with each instrument file.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Report {
+    /// Each instrument by name, in name order, and what became of it.
+    pub instruments: Vec<(String, Outcome)>,
+    /// The problems a wet bounce found in the project's `sends.lua`.
+    pub sends_warnings: Vec<String>,
+}
+
+/// What became of one instrument.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    /// Bounced to `path`: `channels` (1 dry, 2 wet), lasting `ms`.
+    Written {
+        path: PathBuf,
+        channels: u16,
+        ms: usize,
+    },
+    /// Not bounced, and why.
+    Skipped(Skip),
+}
+
+/// Why an instrument wasn't bounced.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Skip {
+    /// `sfx/<name>.wav` is there and no bounce wrote it.
+    HandMade,
+    /// The instrument file can't be read, or its WAV can't be written,
+    /// and why.
+    Failed(String),
+    /// It made no sound above the bounce's floor (-60 dBFS).
+    Silent,
+}
+
+impl Report {
+    /// The names of the instruments written.
+    fn written(&self) -> Vec<&str> {
+        self.instruments
+            .iter()
+            .filter(|(_, o)| matches!(o, Outcome::Written { .. }))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    /// Whether every instrument was written.
+    pub(crate) fn all_bounced(&self) -> bool {
+        self.written().len() == self.instruments.len()
+    }
+
+    /// What became of instrument `name`, in a line.
+    fn line(name: &str, outcome: &Outcome) -> String {
+        match outcome {
+            Outcome::Written { channels, ms, .. } => {
+                let shape = if *channels == 1 { "mono" } else { "stereo" };
+                format!("instruments/{name}.lua -> sfx/{name}.wav ({shape}, {ms} ms)")
+            }
+            Outcome::Skipped(Skip::HandMade) => {
+                format!("skipped instruments/{name}.lua: sfx/{name}.wav wasn't written by a bounce")
+            }
+            Outcome::Skipped(Skip::Failed(why)) => format!("skipped instruments/{name}.lua: {why}"),
+            Outcome::Skipped(Skip::Silent) => {
+                format!("skipped instruments/{name}.lua: it makes no sound")
+            }
+        }
+    }
+
+    /// One line for a toast: the instruments written, then each skipped
+    /// one and why.
+    pub(crate) fn summary(&self) -> String {
+        let written = self.written();
+        let mut parts = Vec::new();
+        if !written.is_empty() {
+            parts.push(format!("bounced {} to sfx/", written.join(", ")));
+        }
+        parts.extend(
+            self.instruments
+                .iter()
+                .filter(|(_, o)| matches!(o, Outcome::Skipped(_)))
+                .map(|(name, o)| Self::line(name, o)),
+        );
+        parts.join("; ")
+    }
+}
+
+/// The `nekomata bounce` command: bounces the project at `path` and says
+/// what became of each instrument. Fails when one wasn't bounced.
+pub(crate) fn run(path: &str, opts: &Options) -> crate::error::Result<()> {
+    let dir = Path::new(path);
+    let dir = if dir.is_file() {
+        dir.parent().unwrap_or(Path::new("."))
+    } else {
+        dir
+    };
+    let report = bounce_project(dir, opts).map_err(crate::error::Error::Cli)?;
+    for (name, outcome) in &report.instruments {
+        match outcome {
+            Outcome::Written { .. } => println!("{}", Report::line(name, outcome)),
+            Outcome::Skipped(_) => eprintln!("{}", Report::line(name, outcome)),
+        }
+    }
+    for warning in &report.sends_warnings {
+        eprintln!("{warning}");
+    }
+    if report.instruments.is_empty() {
+        println!(
+            "no instrument files in {}",
+            dir.join("instruments").display()
+        );
+    }
+    if report
+        .instruments
+        .iter()
+        .any(|(_, o)| *o == Outcome::Skipped(Skip::HandMade))
+    {
+        eprintln!("--force overwrites a sound in sfx/ that a bounce didn't write");
+    }
+    if report.all_bounced() {
+        Ok(())
+    } else {
+        let skipped = report.instruments.len() - report.written().len();
+        Err(crate::error::Error::Cli(format!(
+            "{skipped} instrument(s) not bounced"
+        )))
+    }
+}
+
+/// `e`, an error on `what`, as a message.
+fn io_error(what: &Path, e: std::io::Error) -> String {
+    format!("{}: {e}", what.display())
+}
+
+/// Bounces the project at `dir` (see the module doc). An error is one
+/// that leaves nothing to bounce: no `instruments/` folder, or no
+/// instrument file of the one name asked for.
+pub(crate) fn bounce_project(dir: &Path, opts: &Options) -> Result<Report, String> {
+    let instruments = dir.join("instruments");
+    let files: Vec<PathBuf> = match &opts.only {
+        Some(name) => {
+            let path = Path::new(name);
+            let name = path
+                .file_stem()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let file = instruments.join(format!("{name}.lua"));
+            if !file.is_file() {
+                return Err(format!("no instruments/{name}.lua in {}", dir.display()));
+            }
+            vec![file]
+        }
+        None => {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&instruments)
+                .map_err(|e| io_error(&instruments, e))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "lua"))
+                .collect();
+            files.sort();
+            files
+        }
+    };
+    let mut report = Report::default();
+    // Read as the game reads them (`sends::read_project`): lossily, the
+    // defaults when there is no file.
+    let sends = opts.wet.then(|| {
+        let Ok(bytes) = std::fs::read(dir.join(crate::sends::FILE)) else {
+            return crate::sends::Sends::default();
+        };
+        let (sends, warnings) = crate::sends::read(&String::from_utf8_lossy(&bytes));
+        report.sends_warnings = warnings;
+        sends
+    });
+    for file in files {
+        let name = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let outcome = bounce_one(dir, &name, opts, sends);
+        report.instruments.push((name, outcome));
+    }
+    Ok(report)
+}
+
+/// Bounces `instruments/<name>.lua` of the project at `dir`.
+fn bounce_one(
+    dir: &Path,
+    name: &str,
+    opts: &Options,
+    sends: Option<crate::sends::Sends>,
+) -> Outcome {
+    let file = dir.join("instruments").join(format!("{name}.lua"));
+    let doc = std::fs::read_to_string(&file)
+        .map_err(|e| io_error(&file, e))
+        .and_then(|text| instrument_doc::load_in(&text, Some(dir)));
+    let mut doc = match doc {
+        Ok(doc) => doc,
+        Err(why) => return Outcome::Skipped(Skip::Failed(why)),
+    };
+    if let Some(note) = opts.note {
+        doc.freq = super::pitch::midi_to_hz(note);
+    }
+    let sfx = dir.join("sfx");
+    let path = sfx.join(format!("{name}.wav"));
+    // A file there that can't be read is no bounce's either.
+    if !opts.force && path.exists() && !std::fs::read(&path).is_ok_and(|b| is_bounce(&b)) {
+        return Outcome::Skipped(Skip::HandMade);
+    }
+    let Some((channels, samples)) = bounce_samples(&doc, opts.hold_ms, sends) else {
+        return Outcome::Skipped(Skip::Silent);
+    };
+    let marker = format!("{MARKER}instruments/{name}.lua");
+    let written = std::fs::create_dir_all(&sfx)
+        .map_err(|e| io_error(&sfx, e))
+        .and_then(|()| {
+            std::fs::write(&path, wav(channels, &samples, &marker)).map_err(|e| io_error(&path, e))
+        });
+    match written {
+        Ok(()) => Outcome::Written {
+            ms: samples.len() / usize::from(channels) * 1000 / SAMPLE_RATE as usize,
+            path,
+            channels,
+        },
+        Err(why) => Outcome::Skipped(Skip::Failed(why)),
+    }
+}
+
+/// The level a bounce ends below: -60 dBFS, linear.
+const FLOOR: f32 = 0.001;
+/// The longest a bounce runs, in ms, so a sound that never dies away
+/// still ends.
+const MAX_MS: usize = 10_000;
+/// How long a bounce renders on past the last audible sample before it
+/// decides the sound has ended, in ms.
+const QUIET_MS: usize = 500;
+/// The same for a wet bounce: longer than the longest gap between a
+/// delay's echoes.
+const WET_QUIET_MS: usize = crate::plaits::DELAY_MAX_TIME_MS as usize + QUIET_MS;
+/// Frames rendered at a time.
+const BLOCK: usize = SAMPLE_RATE as usize / 100;
+
+/// How many frames `ms` milliseconds last.
+fn frames(ms: usize) -> usize {
+    SAMPLE_RATE as usize * ms / 1000
+}
+
+/// The samples of `doc`'s bounce: played alone at its frequency, released
+/// after `hold_ms` when it [holds a part](holds_a_part) (one without is a
+/// one-shot, never released, as a game's `synth.sfx` plays it), until it falls below [`FLOOR`] (or
+/// [`MAX_MS`]). Dry without `sends`: one channel, the dry mix. With
+/// them: two, interleaved, the dry mix and the sends' returns. `None`
+/// when it never rises above [`FLOOR`].
+fn bounce_samples(
+    doc: &InstrumentDoc,
+    hold_ms: usize,
+    sends: Option<crate::sends::Sends>,
+) -> Option<(u16, Vec<f32>)> {
+    let instrument = doc.to_opts().resolve(1, Bus::Sfx);
+    let id = instrument.id;
+    let wet = sends.is_some();
+    let mut engine = AudioEngine::offline(sends);
+    engine.post(Event::NoteOn(instrument));
+    let mut release = holds_a_part(doc).then(|| frames(hold_ms));
+    let max = frames(MAX_MS);
+    let quiet = frames(if wet { WET_QUIET_MS } else { QUIET_MS });
+    let mut stereo = Vec::new();
+    // Frames up to and including the last audible one.
+    let mut audible = 0;
+    while stereo.len() / 2 < max {
+        let at = stereo.len() / 2;
+        if release.is_some_and(|r| at >= r) {
+            engine.post(Event::NoteOff { id });
+            release = None;
+        }
+        let until = release.unwrap_or(max).min(max);
+        let block = engine.render_offline(BLOCK.min(until - at));
+        if let Some(i) = block.iter().rposition(|s| s.abs() > FLOOR) {
+            audible = at + i / 2 + 1;
+        }
+        stereo.extend(block);
+        if release.is_none() && audible > 0 && stereo.len() / 2 - audible >= quiet {
+            break;
+        }
+    }
+    if audible == 0 {
+        return None;
+    }
+    stereo.truncate(audible * 2);
+    Some(if wet {
+        (2, stereo)
+    } else {
+        // No sends: both channels carry the same dry mix.
+        (1, stereo.into_iter().step_by(2).collect())
+    })
+}
+
+/// How a bounced WAV's marker starts: the software tag (`ISFT`) of its
+/// `LIST`/`INFO` chunk, which WAV readers skip. The source instrument
+/// file's path follows.
+const MARKER: &str = "nekomata bounce of ";
+
+/// Whether the WAV file `bytes` carries a bounce's [`MARKER`].
+fn is_bounce(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+    let u32_at = |i: usize| -> Option<usize> {
+        let b = bytes.get(i..i + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    let mut pos = 12;
+    while let Some(len) = u32_at(pos + 4) {
+        let body = bytes
+            .get(pos + 8..(pos + 8).saturating_add(len))
+            .unwrap_or(&[]);
+        if &bytes[pos..pos + 4] == b"LIST" && body.starts_with(b"INFOISFT") {
+            return body
+                .get(12..)
+                .is_some_and(|tag| tag.starts_with(MARKER.as_bytes()));
+        }
+        pos += 8 + len + len % 2;
+    }
+    false
+}
+
+/// A 16-bit PCM WAV file at the synth's rate holding `samples`,
+/// interleaved over `channels`, its `LIST`/`INFO` chunk tagging it with
+/// `software`.
+fn wav(channels: u16, samples: &[f32], software: &str) -> Vec<u8> {
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())
+        .collect();
+    // A null-terminated string, padded to an even length.
+    let mut tag = software.as_bytes().to_vec();
+    tag.push(0);
+    let tag_len = tag.len() as u32;
+    if tag.len() % 2 == 1 {
+        tag.push(0);
+    }
+    let list_len = 4 + 8 + tag.len() as u32;
+    let block = channels * 2;
+    let riff_len = 4 + (8 + 16) + (8 + list_len) + (8 + data.len() as u32);
+    let mut out = Vec::with_capacity(8 + riff_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_len.to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&(SAMPLE_RATE * u32::from(block)).to_le_bytes());
+    out.extend_from_slice(&block.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"LIST");
+    out.extend_from_slice(&list_len.to_le_bytes());
+    out.extend_from_slice(b"INFOISFT");
+    out.extend_from_slice(&tag_len.to_le_bytes());
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A project folder holding `files` (path, text).
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    /// A WAV file read back: its format and each channel's samples.
+    struct Wav {
+        channels: u16,
+        rate: u32,
+        bits: u16,
+        samples: Vec<Vec<f32>>,
+    }
+
+    /// Reads the 16-bit PCM WAV at `path`.
+    fn read_wav(path: &Path) -> Wav {
+        let data = std::fs::read(path).unwrap();
+        assert_eq!(&data[..4], b"RIFF");
+        assert_eq!(&data[8..12], b"WAVE");
+        let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+        let u32_at =
+            |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+        assert_eq!(u32_at(4) as usize, data.len() - 8, "the RIFF size");
+        let (mut format, mut samples) = (None, None);
+        let mut pos = 12;
+        while pos + 8 <= data.len() {
+            let len = u32_at(pos + 4) as usize;
+            let body = pos + 8;
+            match &data[pos..pos + 4] {
+                b"fmt " => {
+                    format = Some((
+                        u16_at(body),
+                        u16_at(body + 2),
+                        u32_at(body + 4),
+                        u16_at(body + 14),
+                    ))
+                }
+                b"data" => samples = Some(&data[body..body + len]),
+                _ => {}
+            }
+            pos = body + len + len % 2;
+        }
+        let (tag, channels, rate, bits) = format.expect("a fmt chunk");
+        assert_eq!(tag, 1, "PCM");
+        let frames: Vec<i16> = samples
+            .expect("a data chunk")
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
+            .collect();
+        let samples = (0..channels as usize)
+            .map(|c| {
+                frames
+                    .iter()
+                    .skip(c)
+                    .step_by(channels as usize)
+                    .map(|&s| f32::from(s) / 32768.0)
+                    .collect()
+            })
+            .collect();
+        Wav {
+            channels,
+            rate,
+            bits,
+            samples,
+        }
+    }
+
+    fn all() -> Options {
+        Options::default()
+    }
+
+    const PLUCK: &str =
+        "return { model = synth.STRING, harmonics = 0.2, timbre = 0.5, morph = 0.4 }\n";
+    const PAD: &str = "return { model = synth.VA, shape = synth.ADSR, attack = 0.01, \
+                       decay = 0.1, sustain = 0.8, release = 0.1 }\n";
+
+    #[test]
+    fn bouncing_a_project_writes_each_instrument_to_sfx_as_16_bit_48_khz_mono() {
+        let dir = project(&[
+            ("instruments/pluck.lua", PLUCK),
+            ("instruments/pad.lua", PAD),
+        ]);
+        let report = bounce_project(dir.path(), &all()).unwrap();
+        let names: Vec<&str> = report.instruments.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["pad", "pluck"]);
+        for name in names {
+            let wav = read_wav(&dir.path().join(format!("sfx/{name}.wav")));
+            assert_eq!(
+                (wav.channels, wav.rate, wav.bits),
+                (1, 48_000, 16),
+                "{name}"
+            );
+            let peak = wav.samples[0].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.05, "{name} sounds: peak {peak}");
+        }
+    }
+
+    /// The number of frames until `mono` last rises above -60 dBFS.
+    fn audible_frames(mono: &[f32]) -> usize {
+        mono.iter()
+            .rposition(|s| s.abs() > 0.001)
+            .map_or(0, |i| i + 1)
+    }
+
+    /// `text`'s instrument played alone, never released, for `ms`, as the
+    /// engine's own test render plays it: the left channel.
+    fn heard(text: &str, ms: usize) -> Vec<f32> {
+        let doc = instrument_doc::load(text).unwrap();
+        AudioEngine::render_alone_for_test(doc.to_opts().resolve(1, Bus::Sfx), frames(ms))
+    }
+
+    const MS: usize = SAMPLE_RATE as usize / 1000;
+
+    #[test]
+    fn a_one_shot_rings_out_unreleased_and_ends_where_it_falls_below_minus_60_db() {
+        // A long string: rings for seconds, longer than any fixed window.
+        let string =
+            "return { model = synth.STRING, harmonics = 0.2, timbre = 0.8, morph = 0.4 }\n";
+        let dir = project(&[("instruments/string.lua", string)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let got = read_wav(&dir.path().join("sfx/string.wav"))
+            .samples
+            .remove(0);
+        let want = audible_frames(&heard(string, 6000));
+        assert!(want > 1500 * MS, "the string rings {} ms", want / MS);
+        assert!(
+            got.len().abs_diff(want) <= 10 * MS,
+            "bounced {} ms, heard {} ms",
+            got.len() / MS,
+            want / MS
+        );
+    }
+
+    /// `text`'s instrument played alone, released after `held_ms`, for
+    /// `ms`, as the engine's own test render plays it: the left channel.
+    fn heard_released(text: &str, held_ms: usize, ms: usize) -> Vec<f32> {
+        let doc = instrument_doc::load(text).unwrap();
+        AudioEngine::render_released_for_test(
+            doc.to_opts().resolve(1, Bus::Sfx),
+            held_ms * MS,
+            ms * MS,
+        )
+    }
+
+    #[test]
+    fn a_sustained_instrument_is_released_after_the_hold_and_its_release_tail_kept() {
+        let dir = project(&[("instruments/pad.lua", PAD)]);
+        let mut lengths = Vec::new();
+        for hold_ms in [DEFAULT_HOLD_MS, 1500] {
+            let opts = Options { hold_ms, ..all() };
+            bounce_project(dir.path(), &opts).unwrap();
+            let got = read_wav(&dir.path().join("sfx/pad.wav")).samples.remove(0);
+            let want = audible_frames(&heard_released(PAD, hold_ms, hold_ms + 2000));
+            assert!(want > hold_ms * MS, "the pad sounds past its release");
+            assert!(
+                got.len().abs_diff(want) <= 10 * MS,
+                "held {hold_ms} ms: bounced {} ms, heard {} ms",
+                got.len() / MS,
+                want / MS
+            );
+            lengths.push(got.len());
+        }
+        let longer = lengths[1] - lengths[0];
+        assert!(
+            longer.abs_diff(1000 * MS) <= 10 * MS,
+            "a second more of hold: {} ms longer",
+            longer / MS
+        );
+    }
+
+    /// The pitch of the steady stretch of a bounced sound, in Hz.
+    fn pitch_of(mono: &[f32]) -> f32 {
+        super::super::measure::pitch_hz(&mono[100 * MS..400 * MS]).expect("a pitch")
+    }
+
+    #[test]
+    fn each_instrument_plays_at_its_own_base_pitch_unless_a_note_is_given() {
+        let low = "return { model = synth.VA, freq = 220, shape = synth.ADSR, \
+                   attack = 0.01, decay = 0.1, sustain = 0.8, release = 0.1 }\n";
+        let dir = project(&[("instruments/low.lua", low)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let got = pitch_of(&read_wav(&dir.path().join("sfx/low.wav")).samples[0]);
+        assert!(
+            super::super::measure::cents(got, 220.0).abs() < 5.0,
+            "base pitch: {got} Hz"
+        );
+        let a4 = Options {
+            note: Some(69.0),
+            ..all()
+        };
+        bounce_project(dir.path(), &a4).unwrap();
+        let got = pitch_of(&read_wav(&dir.path().join("sfx/low.wav")).samples[0]);
+        assert!(
+            super::super::measure::cents(got, 440.0).abs() < 5.0,
+            "A4: {got} Hz"
+        );
+    }
+
+    #[test]
+    fn a_wet_bounce_is_stereo_with_the_projects_sends_and_runs_until_their_tails_die() {
+        let wet_pluck = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.5, \
+                         morph = 0.2, reverb = 0.6 }\n";
+        let dir = project(&[("instruments/pluck.lua", wet_pluck)]);
+        let path = dir.path().join("sfx/pluck.wav");
+        bounce_project(dir.path(), &all()).unwrap();
+        let dry = read_wav(&path);
+        assert_eq!(dry.channels, 1, "dry is mono");
+        let wet = Options { wet: true, ..all() };
+        bounce_project(dir.path(), &wet).unwrap();
+        let default_sends = read_wav(&path);
+        assert_eq!(default_sends.channels, 2, "wet is stereo");
+        let [l, r] = &default_sends.samples[..] else {
+            unreachable!()
+        };
+        assert!(
+            l.iter().zip(r).any(|(l, r)| (l - r).abs() > 0.01),
+            "the reverb is stereo"
+        );
+        assert!(
+            l.len() > dry.samples[0].len() + 200 * MS,
+            "the reverb tail runs past the dry sound: {} ms wet, {} ms dry",
+            l.len() / MS,
+            dry.samples[0].len() / MS
+        );
+        // A longer reverb in the project's sends.lua: a longer tail.
+        std::fs::write(
+            dir.path().join("sends.lua"),
+            "return { reverb = { decay = 0.95 } }\n",
+        )
+        .unwrap();
+        bounce_project(dir.path(), &wet).unwrap();
+        let long = read_wav(&path);
+        assert!(
+            long.samples[0].len() > l.len() + 200 * MS,
+            "sends.lua's long reverb: {} ms, the default's: {} ms",
+            long.samples[0].len() / MS,
+            l.len() / MS
+        );
+    }
+
+    #[test]
+    fn a_bounce_is_as_loud_as_the_synth_plays_it() {
+        let quiet = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.5, \
+                     morph = 0.4, volume = 0.3 }\n";
+        let dir = project(&[("instruments/quiet.lua", quiet)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let got = read_wav(&dir.path().join("sfx/quiet.wav"))
+            .samples
+            .remove(0);
+        let want = heard(quiet, 3000);
+        let peak = |w: &[f32]| w.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(
+            (peak(&got) - peak(&want)).abs() < 2.0 / 32768.0,
+            "bounced peak {}, the synth's {}",
+            peak(&got),
+            peak(&want)
+        );
+        let n = 200 * MS;
+        let off = got[..n].iter().zip(&want[..n]).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 2.0 / 32768.0, "sample for sample");
+    }
+
+    #[test]
+    fn a_bounce_overwrites_its_own_earlier_bounce_but_not_a_hand_made_file() {
+        let dir = project(&[
+            ("instruments/pluck.lua", PLUCK),
+            ("instruments/pad.lua", PAD),
+            ("sfx/pad.wav", "a recording"),
+        ]);
+        let report = bounce_project(dir.path(), &all()).unwrap();
+        assert_eq!(
+            report.instruments[0],
+            ("pad".to_string(), Outcome::Skipped(Skip::HandMade)),
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("sfx/pad.wav")).unwrap(),
+            b"a recording",
+            "the hand-made file is left as it was"
+        );
+        let pluck = dir.path().join("sfx/pluck.wav");
+        let first = std::fs::read(&pluck).unwrap();
+        // Bounced again at another pitch: the earlier bounce is replaced.
+        let c4 = Options {
+            note: Some(60.0),
+            ..all()
+        };
+        let report = bounce_project(dir.path(), &c4).unwrap();
+        assert!(matches!(report.instruments[1].1, Outcome::Written { .. }));
+        assert_ne!(std::fs::read(&pluck).unwrap(), first, "re-bounced");
+    }
+
+    #[test]
+    fn a_truncated_hand_made_wav_is_skipped_not_a_crash() {
+        // A LIST chunk cut off right after its INFOISFT header.
+        let mut cut = b"RIFF\0\0\0\0WAVELIST\x0a\0\0\0INFOISFT".to_vec();
+        cut.extend_from_slice(&[1, 0]);
+        let dir = project(&[("instruments/pad.lua", PAD)]);
+        std::fs::create_dir_all(dir.path().join("sfx")).unwrap();
+        std::fs::write(dir.path().join("sfx/pad.wav"), &cut).unwrap();
+        let report = bounce_project(dir.path(), &all()).unwrap();
+        assert_eq!(report.instruments[0].1, Outcome::Skipped(Skip::HandMade));
+    }
+
+    #[test]
+    fn force_overwrites_a_hand_made_file() {
+        let dir = project(&[("instruments/pad.lua", PAD), ("sfx/pad.wav", "a recording")]);
+        let force = Options {
+            force: true,
+            ..all()
+        };
+        let report = bounce_project(dir.path(), &force).unwrap();
+        assert!(matches!(report.instruments[0].1, Outcome::Written { .. }));
+        assert_eq!(read_wav(&dir.path().join("sfx/pad.wav")).channels, 1);
+    }
+
+    #[test]
+    fn a_bounced_file_names_the_instrument_file_it_came_from() {
+        let dir = project(&[("instruments/pad.lua", PAD)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let bytes = std::fs::read(dir.path().join("sfx/pad.wav")).unwrap();
+        let needle = b"nekomata bounce of instruments/pad.lua";
+        assert!(bytes.windows(needle.len()).any(|w| w == needle));
+    }
+
+    #[test]
+    fn an_instrument_that_fails_is_skipped_with_its_reason_and_the_rest_bounced() {
+        let speech = "return { model = synth.SPEECH, words = { require(\"words.hello\") } }\n";
+        let dir = project(&[
+            ("instruments/broken.lua", "return 42\n"),
+            ("instruments/hello.lua", speech),
+            ("instruments/pluck.lua", PLUCK),
+        ]);
+        let report = bounce_project(dir.path(), &all()).unwrap();
+        let [(broken, b), (hello, h), (pluck, p)] = &report.instruments[..] else {
+            panic!("{report:?}")
+        };
+        assert_eq!(
+            (broken.as_str(), hello.as_str(), pluck.as_str()),
+            ("broken", "hello", "pluck")
+        );
+        assert!(
+            matches!(b, Outcome::Skipped(Skip::Failed(why)) if why.contains("table")),
+            "{b:?}"
+        );
+        assert!(
+            matches!(h, Outcome::Skipped(Skip::Failed(why)) if why.contains("hello")),
+            "{h:?}"
+        );
+        assert!(matches!(p, Outcome::Written { .. }));
+        assert!(!dir.path().join("sfx/broken.wav").exists());
+        assert!(!dir.path().join("sfx/hello.wav").exists());
+        assert!(dir.path().join("sfx/pluck.wav").exists());
+    }
+
+    #[test]
+    fn a_silent_instrument_writes_no_file() {
+        let silent = "return { model = synth.VA, volume = 0 }\n";
+        let dir = project(&[("instruments/silent.lua", silent)]);
+        let report = bounce_project(dir.path(), &all()).unwrap();
+        assert_eq!(
+            report.instruments,
+            [("silent".to_string(), Outcome::Skipped(Skip::Silent))]
+        );
+        assert!(!dir.path().join("sfx/silent.wav").exists());
+    }
+
+    #[test]
+    fn naming_one_instrument_bounces_only_that_one() {
+        let dir = project(&[
+            ("instruments/pluck.lua", PLUCK),
+            ("instruments/pad.lua", PAD),
+        ]);
+        let pad = Options {
+            only: Some("pad".into()),
+            ..all()
+        };
+        let report = bounce_project(dir.path(), &pad).unwrap();
+        assert_eq!(report.instruments.len(), 1);
+        assert!(dir.path().join("sfx/pad.wav").exists());
+        assert!(!dir.path().join("sfx/pluck.wav").exists());
+        let missing = Options {
+            only: Some("drum".into()),
+            ..all()
+        };
+        let err = bounce_project(dir.path(), &missing).unwrap_err();
+        assert!(err.contains("instruments/drum.lua"), "{err}");
+    }
+
+    #[test]
+    fn a_sound_that_never_dies_away_stops_at_10_seconds() {
+        // A string this long-lived sustains without end.
+        let drone = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.8, morph = 0.9 }\n";
+        let dir = project(&[("instruments/drone.lua", drone)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let got = read_wav(&dir.path().join("sfx/drone.wav"))
+            .samples
+            .remove(0);
+        assert_eq!(got.len(), 10_000 * MS);
+    }
+
+    #[test]
+    fn the_engines_wav_decoder_reads_a_bounce_whole() {
+        let dir = project(&[("instruments/pad.lua", PAD)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let bytes = std::fs::read(dir.path().join("sfx/pad.wav")).unwrap();
+        let frames = read_wav(&dir.path().join("sfx/pad.wav")).samples[0].len();
+        // Decoding needs no audio device: what `sfx.play` loads it with.
+        let wave = unsafe {
+            sola_raylib::ffi::LoadWaveFromMemory(
+                c".wav".as_ptr(),
+                bytes.as_ptr(),
+                bytes.len() as i32,
+            )
+        };
+        let got = (
+            wave.frameCount as usize,
+            wave.sampleRate,
+            wave.sampleSize,
+            wave.channels,
+        );
+        unsafe { sola_raylib::ffi::UnloadWave(wave) };
+        assert_eq!(got, (frames, 48_000, 16, 1));
+    }
+
+    #[test]
+    fn a_held_part_under_a_struck_part_is_released_after_the_hold() {
+        // A pad that would hold forever under a pluck that rings out.
+        let layered = "return { parts = {\n  \
+                       { model = synth.STRING, harmonics = 0.2, timbre = 0.5, morph = 0.4 },\n  \
+                       { model = synth.VA, shape = synth.ADSR, attack = 0.01, decay = 0.1, \
+                       sustain = 0.8, release = 0.1 },\n} }\n";
+        let dir = project(&[("instruments/layered.lua", layered)]);
+        bounce_project(dir.path(), &all()).unwrap();
+        let got = read_wav(&dir.path().join("sfx/layered.wav"))
+            .samples
+            .remove(0);
+        let want = audible_frames(&heard_released(layered, DEFAULT_HOLD_MS, 6000));
+        assert!(
+            got.len().abs_diff(want) <= 10 * MS,
+            "bounced {} ms, heard {} ms",
+            got.len() / MS,
+            want / MS
+        );
+    }
+}

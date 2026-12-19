@@ -23,8 +23,8 @@
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
 //! peak of 1 or more is a sound that would clip.
 
-use super::instrument_doc::{InstrumentDoc, holds_while_gated};
-use crate::audio_engine::{AudioEngine, Bus, Part};
+use super::instrument_doc::{InstrumentDoc, holds_a_part, rings_out};
+use crate::audio_engine::{AudioEngine, Bus};
 use crate::synth::SAMPLE_RATE;
 
 /// When a sustained note is released, in ms.
@@ -80,23 +80,6 @@ fn frames(ms: usize) -> usize {
 pub(crate) fn is_one_shot(doc: &InstrumentDoc) -> bool {
     let resolved = doc.to_opts().resolve(1, Bus::Sfx);
     !doc.sustains() || resolved.parts.iter().flatten().any(rings_out)
-}
-
-/// Whether a resolved part rings out by itself: its model shapes its own
-/// decay, or a low-pass gate closes on it.
-fn rings_out(part: &Part) -> bool {
-    part.model.shapes_own_decay() || part.tone.low_pass_gate.is_some()
-}
-
-/// Whether some part of `doc` holds while its note does and doesn't ring
-/// out by itself: the part a note-off ends.
-fn holds_a_part(doc: &InstrumentDoc) -> bool {
-    let resolved = doc.to_opts().resolve(1, Bus::Sfx);
-    resolved
-        .parts
-        .iter()
-        .flatten()
-        .any(|p| !rings_out(p) && holds_while_gated(p))
 }
 
 /// `doc` played at `hz` alone, released as the module doc says: the mono

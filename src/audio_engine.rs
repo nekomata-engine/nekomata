@@ -1645,6 +1645,42 @@ impl AudioEngine {
         }
     }
 
+    /// An engine of its own for rendering offline (a **bounce**), never
+    /// attached to an audio device: its voices given their part renderers,
+    /// and, with `sends`, the reverb and delay set to them. Without
+    /// `sends` the engine has none, so it renders the dry mix alone.
+    #[cfg(desktop)]
+    pub(crate) fn offline(sends: Option<crate::sends::Sends>) -> Box<Self> {
+        let mut e = Box::new(AudioEngine::new());
+        *e.parts.get_mut() = Some(
+            (0..MAX_VOICES * MAX_PARTS)
+                .map(|_| PartRenderer::new())
+                .collect(),
+        );
+        if let Some(sends) = sends {
+            *e.reverb.get_mut() = Some(Box::new(Reverb::new()));
+            *e.delay.get_mut() = Some(Box::new(Delay::new()));
+            e.post(Event::SetSends(sends));
+        }
+        e
+    }
+
+    /// Renders the next `frames` frames of an [`offline`](Self::offline)
+    /// engine, applying the events posted since the last call: the
+    /// interleaved stereo mix, after the soft clip.
+    #[cfg(desktop)]
+    pub(crate) fn render_offline(&mut self, frames: usize) -> Vec<f32> {
+        debug_assert!(
+            !self.attached.load(Ordering::Relaxed),
+            "render_offline on an attached engine"
+        );
+        let mut buf = vec![0.0f32; frames * 2];
+        // SAFETY: `&mut self` makes this the only access to the engine,
+        // and an offline engine has no audio thread.
+        unsafe { self.render(&mut buf, frames) };
+        buf
+    }
+
     /// Pauses/resumes synth output; while paused, voice state is frozen.
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);

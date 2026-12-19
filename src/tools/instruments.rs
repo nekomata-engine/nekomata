@@ -43,6 +43,7 @@ mod layout;
 mod screen;
 
 use super::audition;
+use super::bounce;
 use super::editor_file::{self, ConfirmDelete, EditorFiles, Event};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::factory_presets::{self, FactoryPreset};
@@ -97,6 +98,15 @@ enum Pick {
     FactoryPreset(usize),
     /// A category's label: picks nothing.
     Heading,
+}
+
+/// What the bounce row's buttons bounce.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BounceWhat {
+    /// The open instrument (Bounce).
+    Open,
+    /// Every instrument file of the project (Bounce all).
+    All,
 }
 
 pub(super) struct State {
@@ -155,6 +165,10 @@ pub(super) struct State {
     /// Mixed into each Randomize / Mutate seed so two clicks in the same
     /// clock tick still differ.
     rolls: u32,
+    /// Whether a bounce bounces the sends too (WET).
+    wet: bool,
+    /// The bounce Bounce or Bounce all asked for this frame.
+    bounce: Option<BounceWhat>,
 }
 
 impl State {
@@ -194,6 +208,8 @@ impl State {
             delete_clicked: false,
             delete: ConfirmDelete::default(),
             rolls: 0,
+            wet: false,
+            bounce: None,
         }
     }
 
@@ -259,6 +275,36 @@ impl State {
             }
             Err(reason) => self.toast = Some(reason),
         }
+    }
+
+    /// **Bounces** the open instrument or every instrument file of the
+    /// project, at its base pitch: the toast says what became of them.
+    /// Renders on an engine of its own, so it needs no audio device.
+    fn press_bounce(&mut self, what: BounceWhat) {
+        let Some(project) = self.files.kind_mut().project.clone() else {
+            self.toast = Some("bouncing needs a project".into());
+            return;
+        };
+        let only = match what {
+            BounceWhat::All => None,
+            BounceWhat::Open => match self.files.open_name() {
+                Some(name) => Some(name.to_string()),
+                None => {
+                    self.toast = Some("select an instrument first".into());
+                    return;
+                }
+            },
+        };
+        let opts = bounce::Options {
+            only,
+            wet: self.wet,
+            ..bounce::Options::default()
+        };
+        self.toast = Some(match bounce::bounce_project(&project, &opts) {
+            Ok(report) if report.instruments.is_empty() => "no instruments to bounce".into(),
+            Ok(report) => report.summary(),
+            Err(reason) => reason,
+        });
     }
 
     /// True while a rename or an encoder value is being typed, or a
@@ -729,6 +775,9 @@ pub(super) fn after_draw(state: &mut State) {
     if std::mem::take(&mut state.delete_clicked) {
         state.press_delete();
     }
+    if let Some(what) = state.bounce.take() {
+        state.press_bounce(what);
+    }
     state.sync(0.0);
 }
 
@@ -750,10 +799,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     };
     text(d, &dir_line, 30.0, info_y, theme::TEXT_DIM);
 
-    let list_x = 30.0;
-    let list_y = ROW_Y;
-    let list_w = 360.0;
-    let list_h = HINT_Y - list_y - 20.0;
+    let (list_x, list_y, list_w, list_h) = (LIST_X, ROW_Y, LIST_W, LIST_H);
     let mut active = state.files.picked().map_or(-1, |i| i as i32);
     d.gui_list_view_ex(
         Rectangle::new(list_x, list_y, list_w, list_h),
@@ -804,6 +850,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 
     draw_new_instrument(d, state);
+    draw_bounce(d, state);
 
     let hint = if state.renaming.is_some() {
         "type the new name   enter: rename   esc: cancel"
@@ -1332,6 +1379,27 @@ fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
     if d.gui_button(delete_button(), label) {
         state.delete_clicked = true;
     }
+    d.gui_unlock();
+}
+
+/// The bounce row under the file list: Bounce (the open instrument),
+/// Bounce all and WET.
+fn draw_bounce(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.picker.is_some() || state.renaming.is_some() {
+        d.gui_lock();
+    }
+    let has_project = state.files.dir().is_some();
+    enabled(d, has_project && state.files.open_name().is_some(), |d| {
+        if d.gui_button(bounce_button(), "Bounce") {
+            state.bounce = Some(BounceWhat::Open);
+        }
+    });
+    enabled(d, has_project && !state.files.names().is_empty(), |d| {
+        if d.gui_button(bounce_all_button(), "Bounce all") {
+            state.bounce = Some(BounceWhat::All);
+        }
+    });
+    d.gui_toggle(wet_toggle(), "WET", &mut state.wet);
     d.gui_unlock();
 }
 

@@ -873,6 +873,23 @@ pub(crate) fn holds_while_gated(part: &Part) -> bool {
     })
 }
 
+/// Whether a resolved part rings out by itself: its model shapes its own
+/// decay, or a low-pass gate closes on it.
+pub(crate) fn rings_out(part: &Part) -> bool {
+    part.model.shapes_own_decay() || part.tone.low_pass_gate.is_some()
+}
+
+/// Whether some part of `doc` holds while its note does and doesn't ring
+/// out by itself: the part a note-off ends.
+pub(crate) fn holds_a_part(doc: &InstrumentDoc) -> bool {
+    let resolved = doc.to_opts().resolve(1, Bus::Sfx);
+    resolved
+        .parts
+        .iter()
+        .flatten()
+        .any(|p| !rings_out(p) && holds_while_gated(p))
+}
+
 /// A modulator field's value on `m`, if it has that field: an amount
 /// always, a rate on an LFO in Hz, times on an envelope.
 fn mod_value(m: &ModSpec, field: Field) -> Option<f32> {

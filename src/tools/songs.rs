@@ -6,11 +6,15 @@
 //! phrase screen, and `Esc` one level up; `Esc` on the song grid is the
 //! tools window's.
 //!
+//! Both screens' headers end with SPACE: the [space](crate::spaces) open in
+//! the Sends tab, which the song is heard through, since songs carry no
+//! sends. A click on it opens the Sends tab.
+//!
 //! # Arrangement screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
 //!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
-//!   it), and what plays (for the song, its play time and tempo).
+//!   it), what plays (for the song, its play time and tempo), and SPACE.
 //! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
 //!   name or empty, and each track's playing row. It scrolls past the last
 //!   filled row. `Enter` on a song cell opens its chain in the chain pane;
@@ -55,8 +59,8 @@
 //!   another, `Ctrl+Shift+N` saves a new `song_<n>`), the phrase on
 //!   screen, the phrase's steps per beat and length and the song's bpm as
 //!   encoders, the phrase's starting instrument (a click picks the next
-//!   instrument, a right-click the one before), and PLAY while the phrase
-//!   plays.
+//!   instrument, a right-click the one before), PLAY while the phrase
+//!   plays, and SPACE.
 //! - **Chain** (left): the chain the phrase was opened from, its chain
 //!   entry lit. A click, or `PageUp` / `PageDown`, puts another of its
 //!   chain entries on screen. `F` turns Follow on or off: with it, while
@@ -106,6 +110,7 @@ use super::step_cell::{
 };
 use super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use crate::song::{MAX_NAME_LEN, SongHandle};
+use crate::spaces::Space;
 use crate::step_command::{CommandType, StepCommand};
 use crate::tools::step_doc::Step;
 use crate::tools::theme;
@@ -1158,17 +1163,42 @@ const SONG_X: f32 = PANEL_X + 10.0;
 const SONG_CHARS: usize = 17;
 const PHRASE_X: f32 = SONG_X + (SONG_CHARS + 1) as f32 * CHAR_W;
 const KNOB_X: f32 = PHRASE_X + 10.0 * CHAR_W + KNOB_RADIUS;
-const KNOB_GAP: f32 = 165.0;
-const INSTRUMENT_FIELD_X: f32 = KNOB_X + 4.0 * KNOB_GAP;
+/// Each encoder's distance from the first, in [`Knob::ALL`] order, then the
+/// INSTRUMENT field's: `steps/beat` needs the widest gap, the shorter
+/// labels after it less, which leaves room for SPACE.
+const KNOB_DX: [f32; 5] = [0.0, 165.0, 290.0, 415.0, 540.0];
+const INSTRUMENT_FIELD_X: f32 = KNOB_X + KNOB_DX[4];
 
-/// The centre of header knob `i`, in [`Knob::ALL`] order.
+/// The centre of header knob `i`, in [`Knob::ALL`] order; `i` one past
+/// the last is where the INSTRUMENT field would put its encoder.
 fn knob_center(i: usize) -> Vector2 {
-    Vector2::new(KNOB_X + i as f32 * KNOB_GAP, KNOB_Y)
+    Vector2::new(KNOB_X + KNOB_DX[i], KNOB_Y)
 }
 
 /// The INSTRUMENT field, which a click steps through the instruments.
 fn instrument_field() -> Rectangle {
     Rectangle::new(INSTRUMENT_FIELD_X, HEADER_Y, 16.0 * CHAR_W, 56.0)
+}
+
+/// The SPACE field at the header's right end, on both screens: the space
+/// the song is heard through, since songs carry no sends. A click opens
+/// the Sends tab.
+const SPACE_X: f32 = INSTRUMENT_FIELD_X + 16.0 * CHAR_W + 4.0;
+/// How much of the space's name the field shows.
+const SPACE_CHARS: usize = 10;
+
+fn space_field() -> Rectangle {
+    Rectangle::new(SPACE_X, HEADER_Y, SPACE_CHARS as f32 * CHAR_W, 56.0)
+}
+
+/// Whether this frame's click lands on the SPACE field, to open the Sends
+/// tab. Never while a name or a knob's value is being typed.
+pub(super) fn clicks_space(rl: &RaylibHandle, state: &State) -> bool {
+    state.files.dir().is_some()
+        && !state.files.names().is_empty()
+        && !state.is_typing()
+        && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
+        && space_field().check_collision_point_rec(rl.get_mouse_position())
 }
 
 /// The phrase list's line `i`.
@@ -1466,7 +1496,7 @@ fn clip(s: &str, max: usize) -> String {
 const HINT: &str = "ctrl+arrows: change  space: play  pgup/pgdn: chain entry  f: follow  \
                     ctrl+r: rename  esc: chain";
 
-pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
+pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, space: &Space) {
     d.gui_panel(
         Rectangle::new(PANEL_X, PANEL_Y, PANEL_W, super::PANEL_H),
         "",
@@ -1487,6 +1517,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         text(d, font, &line, LIST_X, LIST_Y, theme::TEXT_MUTED);
         return;
     }
+    draw_space(d, font, space);
     if state.screen != Screen::Phrase {
         return arrangement::draw(d, font, state);
     }
@@ -1500,6 +1531,20 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     draw_steps(d, font, state);
     draw_detail(d, font, state);
     text(d, font, HINT, PANEL_X + 10.0, HINT_Y, theme::TEXT_MUTED);
+}
+
+/// The header's SPACE field, the same on both screens.
+fn draw_space(d: &mut RaylibDrawHandle, font: &Font, space: &Space) {
+    let field = space_field();
+    let hovered = field.check_collision_point_rec(d.get_mouse_position());
+    let label = if hovered {
+        theme::ACCENT
+    } else {
+        theme::TEXT_MUTED
+    };
+    text(d, font, "SPACE", field.x, HEADER_Y, label);
+    let name = clip(space.label(), SPACE_CHARS);
+    text(d, font, &name, field.x, HEADER_Y + 24.0, theme::TEXT);
 }
 
 /// The header: song, phrase, encoders, instrument and PLAY.
@@ -2180,6 +2225,13 @@ mod tests {
             knob_center(Knob::ALL.len()).x - KNOB_RADIUS,
             INSTRUMENT_FIELD_X - KNOB_RADIUS
         );
+        let instrument = instrument_field().x + width(&"m".repeat(15));
+        assert!(
+            instrument < space_field().x,
+            "the instrument ends before SPACE"
+        );
+        let space = space_field().x + width(&"m".repeat(SPACE_CHARS));
+        assert!(space <= PANEL_X + PANEL_W - 10.0, "SPACE ends at {space}");
     }
 
     /// Renders `song` from its start on a mixer of its own.

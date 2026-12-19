@@ -164,6 +164,11 @@ impl State {
         }
     }
 
+    /// The open space, which every tab plays through.
+    pub(super) fn space(&self) -> &Space {
+        self.editor.space()
+    }
+
     fn run(&mut self, command: Command) -> Option<String> {
         self.editor.run(command).err()
     }

@@ -348,8 +348,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
             }
             Tool::Songs => {
+                // The header's SPACE field opens the Sends tab.
+                let opens_sends = songs::clicks_space(&rl, &state.songs);
                 if let Some(msg) = songs::handle_input(&mut rl, &mut state.songs, dt) {
                     state.toast = Some(Toast::new(msg));
+                }
+                if opens_sends {
+                    state.active = Tool::Sends;
                 }
             }
         }
@@ -429,7 +434,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                             state.toast = Some(Toast::new(msg));
                         }
                     }
-                    Tool::Songs => songs::draw(&mut d_rt, &font, &mut state.songs),
+                    Tool::Songs => {
+                        songs::draw(&mut d_rt, &font, &mut state.songs, state.sends.space())
+                    }
                 }
 
                 if let Some(toast) = &state.toast {

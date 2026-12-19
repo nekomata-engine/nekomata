@@ -3631,6 +3631,11 @@ laid out, and the **phrase screen**, one phrase of the song at full width.
 screen, and `Esc` one level up. `Esc` on the song grid does what it does on
 the other tabs.
 
+Both screens' headers end with **SPACE**: the [space](#spaces) open in the
+[Sends tab](#sends), which the song is heard through here. A song carries no
+sends of its own: in the game it plays through whichever space the game has
+switched to. Click SPACE to open the Sends tab.
+
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase

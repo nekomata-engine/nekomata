@@ -407,17 +407,28 @@ finished stages skip themselves.
    touch controls, sound, the pause menu, and that a save survives closing
    the app. Note the phone model and Android version in the release notes.
    (The release workflow only smoke-tests the x86_64 emulator.)
-8. Bump `version` in `Cargo.toml` and run `cargo update -p nekomata` to refresh
+8. Check that the five pictures in `docs/images/` that the README and the
+   manual show match the current build, and re-record and commit any stale
+   one on `main`:
+   - `demo.gif`: `just example demoscene`, the rotating cube
+   - `menu.png`: any example's pause menu (Esc)
+   - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
+   - `instruments.png`: `nekomata tools examples/band`, the Instruments tab with `bass` open
+   - `anim.png`: `nekomata tools examples/animation`, the Anim tab with `cat`
+
+   Look at the local copies: one committed on local `main` isn't on GitHub
+   until the release branch is pushed
+9. Bump `version` in `Cargo.toml` and run `cargo update -p nekomata` to refresh
    `Cargo.lock` before tagging. The tag should match the manifest version
-9. Run `just licenses` to regenerate `THIRD_PARTY_LICENSES.md` from the current
-   `Cargo.lock`. Review the diff and commit it. (See
-   [Third-party licenses](#third-party-licenses) for setup.)
-10. Update the current version in NEKOMATA_MANUAL.md
-11. Run `just changelog --tag vX.Y.Z` to generate the new version's section,
+10. Run `just licenses` to regenerate `THIRD_PARTY_LICENSES.md` from the current
+    `Cargo.lock`. Review the diff and commit it. (See
+    [Third-party licenses](#third-party-licenses) for setup.)
+11. Update the current version in NEKOMATA_MANUAL.md
+12. Run `just changelog --tag vX.Y.Z` to generate the new version's section,
     commit it as `chore(release): vX.Y.Z`, and tag that commit before pushing
     (the drift check only matches once the tag exists; the release commit
     itself is excluded so the section stays stable after tagging)
-12. On top of the release commit, bump `Cargo.toml` to the next version with a
+13. On top of the release commit, bump `Cargo.toml` to the next version with a
     `-dev` suffix (`v1.1.0` → `1.2.0-dev`), run `cargo update -p nekomata`, and
     commit it as `chore: start 1.2.0-dev`. It goes out in the release PR, so
     `main` never claims to be the published version
@@ -533,7 +544,7 @@ Share the release:
 Push a new version of notetris to itch.io: `./examples/notetris/push.rb`
 
 The next `-dev` version needs no step of its own: it's the commit on top of
-the release commit in the release PR (Release Prep step 12).
+the release commit in the release PR (Release Prep step 13).
 
 ## Build Environment Notes
 

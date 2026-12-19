@@ -406,8 +406,9 @@ impl SendsEditor {
     }
 
     /// Delete: the first press asks for a second, which within
-    /// [`ConfirmDelete::SECS`] opens the default space and deletes the
-    /// open space's file. There is no undo. Refused for the default space.
+    /// [`ConfirmDelete::SECS`] deletes the open space's file and opens the
+    /// default space. There is no undo. Refused for the default space; when
+    /// the file can't be deleted, the space stays open and playing.
     pub(crate) fn press_delete(&mut self) -> Result<Deleting, String> {
         let (Space::Named(name), Some(project)) = (self.space().clone(), &self.project) else {
             self.delete.disarm();
@@ -417,9 +418,11 @@ impl SendsEditor {
         if !self.delete.press() {
             return Ok(Deleting::Asked(file));
         }
-        let path = project.root.join(&file);
+        std::fs::remove_file(project.root.join(&file))
+            .map_err(|e| format!("couldn't delete {file}: {e}"))?;
+        // Switched away before the reload, which would warn that the
+        // playing space's file was removed.
         self.open_space(&Space::Default)?;
-        std::fs::remove_file(path).map_err(|e| format!("couldn't delete {file}: {e}"))?;
         self.poll();
         Ok(Deleting::Deleted(file))
     }
@@ -977,6 +980,35 @@ mod tests {
             assert!(!editor.delete_armed());
             assert!(editor.press_delete().is_err());
             assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_delete_that_fails_keeps_the_space_open_and_playing() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
+            let mixer = test_mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(&named("cave")).unwrap();
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+
+            // A folder its files can't be removed from.
+            let folder = dir.path().join(crate::spaces::DIR);
+            let set_mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+            set_mode(0o555).unwrap();
+            editor.press_delete().unwrap();
+            let refused = editor.press_delete();
+            set_mode(0o755).unwrap();
+
+            let refused = refused.unwrap_err();
+            assert!(
+                refused.starts_with("couldn't delete sends/cave.lua: "),
+                "{refused}"
+            );
+            assert!(text(&dir, "sends/cave.lua").is_some());
+            assert_eq!(*editor.space(), named("cave"));
+            assert_eq!(heard(mixer).delay.time_ms, 900.0);
+            assert!(editor.doc().can_undo(), "its edits are still open");
         }
     }
 

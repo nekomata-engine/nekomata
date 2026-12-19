@@ -1278,14 +1278,14 @@ impl Session {
             }
         }
 
-        if self
+        for file in self
             .game
             .link()
             .spaces
             .borrow_mut()
             .reload_if_changed(self.vfs.as_ref())
         {
-            crate::msg::info!("reloaded {}", crate::sends::FILE);
+            crate::msg::info!("reloaded {file}");
         }
 
         if let Some(a) = self.audio

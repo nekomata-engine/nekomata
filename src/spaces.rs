@@ -29,7 +29,11 @@ pub(crate) struct Spaces {
     default_mtime: Option<SystemTime>,
     /// Every space but the default, by name.
     named: BTreeMap<String, Sends>,
-    /// The playing space's name; `None` for the default.
+    /// Each named space's file mtime when it was last read, for **live
+    /// reload**.
+    named_mtimes: BTreeMap<String, Option<SystemTime>>,
+    /// The playing space's name; `None` for the default. A named space
+    /// whose file was removed while it plays stays playing, out of `named`.
     playing: Option<String>,
 }
 
@@ -38,21 +42,17 @@ impl Spaces {
     /// file's problems as a warning, and hands the default's settings to
     /// `mixer`.
     pub(crate) fn load(vfs: &dyn VirtualFs, mixer: &'static AudioEngine) -> Self {
-        let named = vfs
-            .space_names()
-            .into_iter()
-            .map(|name| {
-                let sends = read_space(vfs, &file_of(&name));
-                (name, sends)
-            })
-            .collect();
-        let spaces = Self {
+        let mut spaces = Self {
             mixer,
             default: read_space(vfs, FILE),
             default_mtime: vfs.file_mtime(FILE),
-            named,
+            named: BTreeMap::new(),
+            named_mtimes: BTreeMap::new(),
             playing: None,
         };
+        for name in vfs.space_names() {
+            spaces.read_named(vfs, name);
+        }
         spaces.hand_over();
         spaces
     }
@@ -72,6 +72,7 @@ impl Spaces {
             default: Sends::default(),
             default_mtime: None,
             named: BTreeMap::new(),
+            named_mtimes: BTreeMap::new(),
             playing: None,
         }))
     }
@@ -100,27 +101,73 @@ impl Spaces {
         self.hand_over();
     }
 
-    /// **Live reload**: when `sends.lua` changed since it was read, reads
-    /// it again, and hands the new settings to the mixer if the default
-    /// is playing. Returns whether it read the file. A VFS without mtimes
-    /// (a **bundle**) never changes.
-    pub(crate) fn reload_if_changed(&mut self, vfs: &dyn VirtualFs) -> bool {
+    /// **Live reload**: reads again every space file saved since it was
+    /// read, picks up space files added, and drops those removed, so they
+    /// can't be selected. Only the playing space reaches the mixer; when
+    /// its file is removed it keeps playing with a warning. Returns the
+    /// files that changed. A VFS without mtimes (a **bundle**) never
+    /// changes.
+    pub(crate) fn reload_if_changed(&mut self, vfs: &dyn VirtualFs) -> Vec<String> {
+        let mut changed = Vec::new();
+        let mut replay = false;
         let mtime = vfs.file_mtime(FILE);
-        if mtime == self.default_mtime {
-            return false;
+        if mtime != self.default_mtime {
+            self.default_mtime = mtime;
+            self.default = read_space(vfs, FILE);
+            replay |= self.playing.is_none();
+            changed.push(FILE.to_string());
         }
-        self.default_mtime = mtime;
-        self.default = read_space(vfs, FILE);
-        if self.playing.is_none() {
+
+        let names = vfs.space_names();
+        let removed: Vec<String> = self
+            .named_mtimes
+            .keys()
+            .filter(|n| !names.contains(n))
+            .cloned()
+            .collect();
+        for name in removed {
+            self.named.remove(&name);
+            self.named_mtimes.remove(&name);
+            if self.playing.as_ref() == Some(&name) {
+                crate::msg::warn!(
+                    "{} was removed while its space plays; keeping its settings",
+                    file_of(&name)
+                );
+            }
+            changed.push(file_of(&name));
+        }
+        for name in names {
+            let read = self.named_mtimes.get(&name);
+            if read.is_some_and(|&m| m == vfs.file_mtime(&file_of(&name))) {
+                continue;
+            }
+            replay |= self.playing.as_ref() == Some(&name);
+            changed.push(file_of(&name));
+            self.read_named(vfs, name);
+        }
+
+        if replay {
             self.hand_over();
         }
-        true
+        changed
     }
 
-    /// Hands the playing space's settings to the mixer.
+    /// Reads the named space `name`, and remembers its file's mtime.
+    fn read_named(&mut self, vfs: &dyn VirtualFs, name: String) {
+        let file = file_of(&name);
+        self.named_mtimes
+            .insert(name.clone(), vfs.file_mtime(&file));
+        self.named.insert(name, read_space(vfs, &file));
+    }
+
+    /// Hands the playing space's settings to the mixer. A playing space
+    /// whose file was removed hands nothing: the mixer keeps its settings.
     fn hand_over(&self) {
         let sends = match &self.playing {
-            Some(name) => self.named[name],
+            Some(name) => match self.named.get(name) {
+                Some(sends) => *sends,
+                None => return,
+            },
             None => self.default,
         };
         self.mixer.post(Event::SetSends(sends));
@@ -355,17 +402,17 @@ mod tests {
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
         assert_eq!(heard(mixer), Sends::default());
-        assert!(!spaces.reload_if_changed(&vfs), "nothing changed");
+        assert!(spaces.reload_if_changed(&vfs).is_empty(), "nothing changed");
 
         ring_a_tail(mixer);
         save(&dir, FILE, HALL, 2);
-        assert!(spaces.reload_if_changed(&vfs), "a save reloads");
+        assert_eq!(spaces.reload_if_changed(&vfs), [FILE], "a save reloads");
         assert!(rings(mixer), "the tail rings on");
         assert_eq!(mixer.sends_for_test(), hall());
 
         // Removing the file brings the engine's defaults back.
         fs::remove_file(dir.path().join(FILE)).unwrap();
-        assert!(spaces.reload_if_changed(&vfs));
+        assert_eq!(spaces.reload_if_changed(&vfs), [FILE]);
         assert_eq!(heard(mixer), Sends::default());
     }
 
@@ -378,7 +425,7 @@ mod tests {
         let mut spaces = Spaces::load(&vfs, mixer);
         spaces.select("cave").unwrap();
         save(&dir, FILE, HALL, 2);
-        assert!(spaces.reload_if_changed(&vfs));
+        assert_eq!(spaces.reload_if_changed(&vfs), [FILE]);
         assert_eq!(heard(mixer), cave());
         spaces.select_default();
         assert_eq!(heard(mixer), hall(), "the save applies once it plays");
@@ -397,5 +444,108 @@ mod tests {
                 .all(|f| !f.chunk_name.contains("cave")),
             "a script reload doesn't compile it either"
         );
+    }
+
+    #[test]
+    fn saving_the_playing_space_reaches_the_mixer_and_a_ringing_tail_rings_on() {
+        let dir = project(&[("sends/cave.lua", "return {}")]);
+        save(&dir, "sends/cave.lua", "return {}", 1);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        spaces.select("cave").unwrap();
+        assert!(spaces.reload_if_changed(&vfs).is_empty(), "nothing changed");
+
+        ring_a_tail(mixer);
+        save(&dir, "sends/cave.lua", CAVE, 2);
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        assert!(rings(mixer), "the tail rings on");
+        assert_eq!(mixer.sends_for_test(), cave());
+    }
+
+    #[test]
+    fn saving_a_space_that_isnt_playing_changes_nothing_heard() {
+        let dir = project(&[(FILE, HALL), ("sends/cave.lua", "return {}")]);
+        save(&dir, "sends/cave.lua", "return {}", 1);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        save(&dir, "sends/cave.lua", CAVE, 2);
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        assert_eq!(heard(mixer), hall());
+        spaces.select("cave").unwrap();
+        assert_eq!(heard(mixer), cave(), "the save applies once it plays");
+    }
+
+    #[test]
+    fn a_space_added_while_running_can_be_selected() {
+        let dir = project(&[]);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        assert!(spaces.select("cave").is_err());
+
+        fs::create_dir(dir.path().join(DIR)).unwrap();
+        save(&dir, "sends/cave.lua", CAVE, 1);
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        spaces.select("cave").unwrap();
+        assert_eq!(heard(mixer), cave());
+    }
+
+    #[test]
+    fn a_removed_space_cant_be_selected() {
+        let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        assert_eq!(
+            spaces.select("cave"),
+            Err("no space `cave`: there is no sends/cave.lua \
+                 (the spaces are sends.lua, sends/hall.lua)"
+                .into())
+        );
+        assert_eq!(heard(mixer), Sends::default());
+    }
+
+    #[test]
+    fn removing_the_playing_space_keeps_its_settings_and_warns() {
+        let dir = project(&[("sends/cave.lua", CAVE)]);
+        let vfs = fs_vfs(&dir);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        spaces.select("cave").unwrap();
+        crate::msg::take_warnings();
+
+        fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        assert_eq!(heard(mixer), cave(), "the sound doesn't jump");
+        assert_eq!(
+            crate::msg::take_warnings(),
+            ["sends/cave.lua was removed while its space plays; keeping its settings"]
+        );
+        assert!(
+            spaces.select("cave").is_err(),
+            "it can't be switched back to"
+        );
+        assert_eq!(heard(mixer), cave(), "a failed switch changes nothing");
+
+        // Written again while it still plays, it applies.
+        save(&dir, "sends/cave.lua", HALL, 1);
+        assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
+        assert_eq!(heard(mixer), hall());
+    }
+
+    #[test]
+    fn a_bundle_never_reloads() {
+        let dir = project(&[(FILE, HALL), ("sends/cave.lua", CAVE)]);
+        let bundle = Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+        let vfs = BundleBacked::new(bundle);
+        let mixer = test_mixer();
+        let mut spaces = Spaces::load(&vfs, mixer);
+        spaces.select("cave").unwrap();
+        assert!(spaces.reload_if_changed(&vfs).is_empty());
+        assert_eq!(heard(mixer), cave());
     }
 }

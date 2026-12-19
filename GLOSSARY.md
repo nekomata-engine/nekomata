@@ -275,6 +275,12 @@ details, no specs.
   running **session**. Its tabs: jukebox, **instrument editor**,
   **song editor**, color palette, tilepicker, **animation editor**,
   save inspector and the **sends** tab. **Desktop-only**.
+- **Encoder** — a round dial in a **tools window** editor that sets one
+  value: dragged up or down, wheeled, or turned by the arrows; a
+  double-click types an exact value, a right-click resets it. While one
+  is dragged it holds the mouse: no other control in the window
+  responds until the button is released.
+  _Avoid_: knob.
 - **Song editor** — the **tools window** tab for writing **song files**
   (`songs/<name>.lua`). Its **phrase screen** edits one **phrase** at full
   width: each step a **step cell** (note, **step volume**, **command

@@ -428,6 +428,9 @@ if [[ "$branch" != "main" ]]; then warn "you're on '$branch'; switch to main fir
 # Stages 2-8 only check and regenerate: once a run has reached stage 9 (its
 # edits are here, or the release commit is made), a re-run goes straight there.
 RESUME_AT_COMMIT=""
+# Set once stage 2's 'just ok' passes on this run; a run that skips stages 2-8
+# never sets it, so its push keeps the pre-push hook.
+GATE_PASSED=""
 if leftover_release_edits; then
   warn "a previous run stopped in stage 9 before the release commit; its edits are here:"
   git status --short
@@ -496,6 +499,8 @@ say "Changelog drift, fmt, clippy and the test suite (DEVELOPING.md step 1)."
 note "macOS, Windows and Linux arm64 are tested by the release workflow itself,"
 note "before it drafts the release."
 run just ok
+# Stage 10's push skips the pre-push hook's second 'just ok' on this run.
+GATE_PASSED=1
 pause
 
 # ── 3 ─────────────────────────────────────────────────────────────────────
@@ -553,19 +558,28 @@ pause "Android build OK on the phone? Press Enter"
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Manual screenshots"
-say "The manual embeds docs/images/demo.gif, menu.png and tools.png from main."
-say "They must match the current build (for v1.2.0 this is issue #19)."
-open_url "https://github.com/$REPO/tree/main/docs/images"
-if ! confirm "Are all the images current?"; then
-  warn "Re-record them (just example demoscene, the pause menu, just tools), commit,"
+say "Step 8: the README and the manual show five pictures from docs/images."
+say "Each must match the current build. Local copies, with their last commit:"
+for shot in "demo.gif|just example demoscene, the rotating cube" \
+            "menu.png|any example's pause menu (Esc)" \
+            "tools.png|nekomata tools examples/band, the Song tab on chorus" \
+            "instruments.png|nekomata tools examples/band, the Instruments tab with bass open" \
+            "anim.png|nekomata tools examples/animation, the Anim tab with cat"; do
+  file=${shot%%|*}
+  step "docs/images/$file ($(git log -1 --format=%cs -- "docs/images/$file")): ${shot#*|}"
+done
+note "Open them from the local docs/images/, not GitHub: a picture re-recorded"
+note "on local main isn't on origin until stage 10 pushes the release branch."
+if ! confirm "Are all five images current?"; then
+  warn "Re-record the stale ones as listed above, commit them on main,"
   warn "and re-run the wizard. Or carry on and fix them after the release."
   confirm_or_stop "Carry on without new screenshots?" "the screenshots need re-recording first"
-  SKIPPED+=("re-record docs/images/demo.gif, menu.png and tools.png")
+  SKIPPED+=("re-record docs/images/demo.gif, menu.png, tools.png, instruments.png and anim.png")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────
 stage "Third-party licence notices"
-say "Step 9: regenerate THIRD_PARTY_LICENSES.md from Cargo.lock (issue #15)."
+say "Step 10: regenerate THIRD_PARTY_LICENSES.md from Cargo.lock (issue #15)."
 run just licenses
 if git diff --quiet -- THIRD_PARTY_LICENSES.md; then
   note "THIRD_PARTY_LICENSES.md is unchanged: nothing to commit."
@@ -593,7 +607,7 @@ stage "Release commit, $TAG and the next -dev version"
 if [[ -n "$(release_commit)" ]]; then
   note "The release commit is already made: skipping."
 else
-  say "Steps 8, 10 and 11: bump Cargo.toml, the manual's \"Latest release\" line"
+  say "Steps 9, 11 and 12: bump Cargo.toml, the manual's \"Latest release\" line"
   say "and generate the $TAG section of CHANGELOG.md."
   [[ "$(cargo_version)" == "$VERSION" ]] || set_cargo_version "$VERSION"
   run perl -pi -e "s/^Latest release: \\*\\*v[^*]*\\*\\*/Latest release: **$TAG**/" NEKOMATA_MANUAL.md
@@ -660,9 +674,14 @@ if tag_exists_remote; then
   note "$TAG is already on origin."
 else
   git --no-pager log --oneline origin/main.."$release_tip"
-  note "The pre-push hook runs 'just ok'."
+  if [[ -n "$GATE_PASSED" ]]; then
+    note "Stage 2's 'just ok' passed on this run, so the push skips the pre-push hook"
+    note "(--no-verify); CI checks the release PR and the tag."
+  else
+    note "This run skipped stage 2, so the pre-push hook runs 'just ok'."
+  fi
   confirm_or_stop "Push $RELEASE_BRANCH and $TAG to origin?" "nothing was pushed"
-  run git push --atomic origin "$release_tip:refs/heads/$RELEASE_BRANCH" "$TAG"
+  run git push ${GATE_PASSED:+--no-verify} --atomic origin "$release_tip:refs/heads/$RELEASE_BRANCH" "$TAG"
 fi
 release_pr=$(pr_state "$RELEASE_BRANCH")
 if [[ "$release_pr" == "MERGED" ]]; then

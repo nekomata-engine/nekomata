@@ -23,7 +23,7 @@ use std::time::SystemTime;
 /// tools window show up.
 const RESCAN_SECS: f32 = 1.0;
 
-/// An editor file kind: patch, pattern or animation. The adapter between
+/// An editor file kind: instrument, song or animation. The adapter between
 /// [`EditorFiles`] and one kind's document model.
 pub(super) trait Kind {
     /// The file's contents, as saved: what is compared with the on-disk
@@ -35,7 +35,7 @@ pub(super) trait Kind {
     /// What a rename reports, for the tab's toast.
     type Moved;
 
-    /// Names a file of this kind in messages ("pattern").
+    /// Names a file of this kind in messages ("song").
     fn noun(&self) -> &'static str;
     /// The file's text as data, or why it opens read-only.
     fn load(&self, text: &str) -> Result<Self::Data, String>;
@@ -372,7 +372,7 @@ impl<K: Kind> EditorFiles<K> {
         self.open.as_ref()?.state.as_ref().ok()
     }
 
-    /// The kind's noun after "a" or "an": "a pattern", "an animation file".
+    /// The kind's noun after "a" or "an": "a song", "an animation file".
     fn a_noun(&self) -> String {
         let noun = self.kind.noun();
         let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
@@ -638,39 +638,12 @@ impl<K: Kind> EditorFiles<K> {
         self.rescan();
         Ok(name)
     }
-
-    /// File `name` was rewritten on disk by `command`, which this module
-    /// knows how to apply (a patch rename rewriting a pattern's links).
-    /// When it's the open file, applies `command` to its document (and so
-    /// its undo history) and to the on-disk copy, and takes the file's new
-    /// fingerprint without reading it again. A read-only file, or a
-    /// document that refuses `command`, is left to be read again.
-    pub fn rewritten_on_disk(&mut self, name: &str, command: K::Command)
-    where
-        K::Command: Clone,
-    {
-        let Some(path) = self.path(name) else { return };
-        let Some(open) = self.open.as_mut().filter(|o| o.name == name) else {
-            return;
-        };
-        let Ok(editing) = &mut open.state else { return };
-        let mut doc = editing.doc.clone();
-        let mut on_disk = self.kind.open(editing.on_disk.clone());
-        if self.kind.apply(&mut doc, command.clone()).is_err()
-            || self.kind.apply(&mut on_disk, command).is_err()
-        {
-            return;
-        }
-        editing.doc = doc;
-        editing.on_disk = self.kind.data(&on_disk).clone();
-        open.fingerprint = Fingerprint::of(&path);
-    }
 }
 
 /// The file stems of every `*.lua` file in `dir`, sorted. A missing folder
 /// has none.
 fn file_names(dir: &Path) -> Vec<String> {
-    super::patch_rename::lua_files(dir)
+    super::instrument_rename::lua_files(dir)
         .into_iter()
         .map(|(stem, _)| stem)
         .collect()
@@ -679,16 +652,16 @@ fn file_names(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::pattern_doc::{self, Command, PatternKind};
+    use crate::tools::song_doc::{self, Command, SongKind};
     use std::time::{Duration, SystemTime};
 
-    /// A folder of pattern files, opened with `song` picked.
-    fn patterns(files: &[(&str, &str)]) -> (tempfile::TempDir, EditorFiles<PatternKind>) {
+    /// A folder of song files, opened with `song` picked.
+    fn songs(files: &[(&str, &str)]) -> (tempfile::TempDir, EditorFiles<SongKind>) {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
             std::fs::write(dir.path().join(format!("{name}.lua")), text).unwrap();
         }
-        let mut files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        let mut files = EditorFiles::new(SongKind, Some(dir.path().to_path_buf()));
         if files.pick_name("song") {
             assert_eq!(files.poll(0.0), Event::Opened);
         }
@@ -696,14 +669,14 @@ mod tests {
     }
 
     fn empty() -> String {
-        pattern_doc::save(&pattern_doc::new_pattern())
+        song_doc::save(&song_doc::new_song())
     }
 
-    /// The pattern file text at `bpm`.
+    /// The song file text at `bpm`.
     fn at_bpm(bpm: f32) -> String {
-        pattern_doc::save(&pattern_doc::Pattern {
+        song_doc::save(&song_doc::Song {
             bpm,
-            ..pattern_doc::new_pattern()
+            ..song_doc::new_song()
         })
     }
 
@@ -711,8 +684,8 @@ mod tests {
         std::fs::read_to_string(dir.path().join(format!("{name}.lua"))).ok()
     }
 
-    fn bpm(files: &EditorFiles<PatternKind>) -> f32 {
-        files.doc().unwrap().pattern().bpm
+    fn bpm(files: &EditorFiles<SongKind>) -> f32 {
+        files.doc().unwrap().song().bpm
     }
 
     /// Sets the file's modification time, as a write in another tick would.
@@ -732,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_gesture_is_saved_once_when_it_ends() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         assert_eq!(files.run(Command::Begin), Outcome::Unchanged);
         assert_eq!(files.run(Command::SetBpm(100.0)), Outcome::Changed);
         assert_eq!(files.run(Command::SetBpm(90.0)), Outcome::Changed);
@@ -745,7 +718,7 @@ mod tests {
 
     #[test]
     fn an_unchanged_document_is_never_written() {
-        let (dir, mut files) = patterns(&[("song", &at_bpm(90.0))]);
+        let (dir, mut files) = songs(&[("song", &at_bpm(90.0))]);
         touch(&dir, "song", 1_000);
         assert_eq!(files.poll(0.0), Event::Reread);
         assert_eq!(files.run(Command::SetBpm(90.0)), Outcome::Unchanged);
@@ -761,8 +734,8 @@ mod tests {
 
     #[test]
     fn a_read_only_file_refuses_every_command_and_is_never_written() {
-        let text = "return { tracks = {}, opts = { bpm = 2 * 60 } }";
-        let (dir, mut files) = patterns(&[("song", text)]);
+        let text = "return { bpm = 2 * 60 }";
+        let (dir, mut files) = songs(&[("song", text)]);
         let read_only = files.read_only().unwrap().clone();
         assert_eq!(read_only.text, text, "kept for the editor to show");
         assert_eq!(
@@ -775,7 +748,7 @@ mod tests {
 
     #[test]
     fn a_write_that_fails_says_why_and_the_document_stays_unsaved() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         let path = dir.path().join("song.lua");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
@@ -796,7 +769,7 @@ mod tests {
 
     #[test]
     fn an_outside_change_is_read_again_with_a_fresh_undo_history() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
         // Same length as the editor's own save, so only the clock tells the
@@ -811,7 +784,7 @@ mod tests {
 
     #[test]
     fn a_write_in_the_same_tick_with_another_length_is_noticed() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         let before = mtime(&dir, "song");
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.5)).unwrap();
         crate::vfs::touch(&dir.path().join("song.lua"), before);
@@ -821,7 +794,7 @@ mod tests {
 
     #[test]
     fn an_outside_change_during_a_gesture_waits_and_is_saved_over() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         files.run(Command::Begin);
         files.run(Command::SetBpm(90.0));
         std::fs::write(dir.path().join("song.lua"), at_bpm(75.0)).unwrap();
@@ -842,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_vanished_file_gives_way_to_the_one_at_its_position() {
-        let (dir, mut files) = patterns(&[("a", &empty()), ("song", &empty()), ("c", &empty())]);
+        let (dir, mut files) = songs(&[("a", &empty()), ("song", &empty()), ("c", &empty())]);
         std::fs::remove_file(dir.path().join("song.lua")).unwrap();
         assert_eq!(files.poll(0.0), Event::Opened);
         assert_eq!(files.open_name(), Some("c"));
@@ -857,7 +830,7 @@ mod tests {
     #[test]
     fn nothing_is_picked_only_when_the_folder_is_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let mut files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        let mut files = EditorFiles::new(SongKind, Some(dir.path().to_path_buf()));
         assert_eq!(files.poll(0.0), Event::Nothing);
         assert_eq!(files.picked(), None);
         std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
@@ -873,7 +846,7 @@ mod tests {
 
     #[test]
     fn a_file_added_outside_shows_up_at_the_next_rescan() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         std::fs::write(dir.path().join("verse.lua"), empty()).unwrap();
         files.poll(0.5);
         assert_eq!(files.names(), ["song"]);
@@ -884,7 +857,7 @@ mod tests {
 
     #[test]
     fn deleting_the_open_file_picks_the_one_at_its_position() {
-        let (dir, mut files) = patterns(&[("a", &empty()), ("song", &empty()), ("z", &empty())]);
+        let (dir, mut files) = songs(&[("a", &empty()), ("song", &empty()), ("z", &empty())]);
         assert_eq!(files.delete().as_deref(), Ok("song"));
         assert_eq!(read(&dir, "song"), None);
         assert_eq!(files.poll(0.0), Event::Opened);
@@ -899,17 +872,17 @@ mod tests {
 
     #[test]
     fn a_new_file_takes_the_next_free_name_in_any_case() {
-        let (dir, mut files) = patterns(&[("Pattern_1", &empty()), ("pattern_3", &empty())]);
-        assert_eq!(files.create().as_deref(), Ok("pattern_2"));
-        assert_eq!(read(&dir, "pattern_2"), Some(empty()));
-        assert_eq!(files.picked_name(), Some("pattern_2"));
+        let (dir, mut files) = songs(&[("Song_1", &empty()), ("song_3", &empty())]);
+        assert_eq!(files.create().as_deref(), Ok("song_2"));
+        assert_eq!(read(&dir, "song_2"), Some(empty()));
+        assert_eq!(files.picked_name(), Some("song_2"));
         assert_eq!(files.poll(0.0), Event::Opened);
-        assert_eq!(files.create().as_deref(), Ok("pattern_4"));
+        assert_eq!(files.create().as_deref(), Ok("song_4"));
     }
 
     #[test]
     fn a_rename_keeps_the_document_and_its_undo() {
-        let (dir, mut files) = patterns(&[("song", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
         assert_eq!(files.rename("verse"), Ok(()));
         assert_eq!(read(&dir, "song"), None);
@@ -921,41 +894,18 @@ mod tests {
 
     #[test]
     fn a_rename_refuses_a_bad_name_or_one_taken_in_any_case() {
-        let (dir, mut files) = patterns(&[("song", &empty()), ("intro", &empty())]);
+        let (dir, mut files) = songs(&[("song", &empty()), ("intro", &empty())]);
         assert_eq!(
             files.rename("Intro"),
-            Err("a pattern named Intro already exists".into())
+            Err("a song named Intro already exists".into())
         );
         assert_eq!(
             files.rename("my song"),
-            Err("\"my song\" isn't a pattern name: use letters, digits, _ and -".into())
+            Err("\"my song\" isn't a song name: use letters, digits, _ and -".into())
         );
         assert_eq!(read(&dir, "song"), Some(empty()));
         assert_eq!(files.rename("Song"), Ok(()), "only the case changes");
         assert_eq!(files.open_name(), Some("Song"));
-    }
-
-    #[test]
-    fn a_rewrite_already_on_disk_reaches_the_document_its_undo_and_the_on_disk_copy() {
-        let linked = r#"return { tracks = { lead = "C4" }, opts = { instruments = { lead = require("instruments.lead") } } }"#;
-        let (dir, mut files) = patterns(&[("song", linked)]);
-        files.run(Command::SetBpm(90.0));
-        let path = dir.path().join("song.lua");
-        let rewritten = std::fs::read_to_string(&path)
-            .unwrap()
-            .replace("instruments.lead", "instruments.melody");
-        std::fs::write(&path, &rewritten).unwrap();
-        let rewrite = Command::RewriteInstrumentLink {
-            old: "lead".into(),
-            new: "melody".into(),
-        };
-        files.rewritten_on_disk("song", rewrite);
-        assert_eq!(files.poll(0.0), Event::Nothing, "not read again");
-        assert!(!files.is_unsaved());
-        assert_eq!(bpm(&files), 90.0);
-        files.run(Command::Undo);
-        let undone = read(&dir, "song").unwrap();
-        assert!(undone.contains("instruments.melody") && !undone.contains("instruments.lead"));
     }
 
     #[test]
@@ -965,28 +915,28 @@ mod tests {
         for file in ["jump.lua", "coin.lua", "notes.txt"] {
             std::fs::write(dir.path().join(file), "return {}").unwrap();
         }
-        let files = EditorFiles::new(PatternKind, Some(dir.path().to_path_buf()));
+        let files = EditorFiles::new(SongKind, Some(dir.path().to_path_buf()));
         assert_eq!(files.names(), ["coin", "jump"]);
-        let missing = EditorFiles::new(PatternKind, Some(dir.path().join("gone")));
+        let missing = EditorFiles::new(SongKind, Some(dir.path().join("gone")));
         assert!(missing.names().is_empty());
     }
 
     use crate::tools::factory_presets;
     use crate::tools::instrument_doc::{self, InstrumentKind};
 
-    /// A project with `instruments/bass.lua` open and `patterns/verse.lua`
+    /// A project with `instruments/bass.lua` open and `songs/verse.lua`
     /// linking it.
     fn bass_project() -> (tempfile::TempDir, EditorFiles<InstrumentKind>) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("instruments")).unwrap();
-        std::fs::create_dir_all(dir.path().join("patterns")).unwrap();
+        std::fs::create_dir_all(dir.path().join("songs")).unwrap();
         std::fs::write(
             dir.path().join("instruments/bass.lua"),
             "return { volume = 0.5 }",
         )
         .unwrap();
         std::fs::write(
-            dir.path().join("patterns/verse.lua"),
+            dir.path().join("songs/verse.lua"),
             "return { instruments = { b = require(\"instruments.bass\") } }\n",
         )
         .unwrap();
@@ -1005,17 +955,17 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_rename_rewrites_the_linking_patterns_and_keeps_undo() {
+    fn an_instrument_rename_rewrites_the_linking_songs_and_keeps_undo() {
         let (dir, mut files) = bass_project();
         files.run(instrument_doc::Command::Set(
             instrument_doc::Field::Volume,
             0.25,
         ));
         let renamed = files.rename("sub").unwrap();
-        assert_eq!(renamed.patterns, ["verse"]);
+        assert_eq!(renamed.songs, ["verse"]);
         assert_eq!(project_file(&dir, "instruments/bass.lua"), None);
         assert!(
-            project_file(&dir, "patterns/verse.lua")
+            project_file(&dir, "songs/verse.lua")
                 .unwrap()
                 .contains("require(\"instruments.sub\")")
         );
@@ -1027,17 +977,14 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_rename_stops_before_anything_moves_when_a_pattern_cant_be_read() {
+    fn an_instrument_rename_stops_before_anything_moves_when_a_song_cant_be_read() {
         let (dir, mut files) = bass_project();
-        std::fs::write(dir.path().join("patterns/broken.lua"), [0xff, 0xfe]).unwrap();
+        std::fs::write(dir.path().join("songs/broken.lua"), [0xff, 0xfe]).unwrap();
         let refused = files.rename("sub").unwrap_err();
-        assert!(
-            refused.starts_with("can't read pattern broken"),
-            "{refused}"
-        );
+        assert!(refused.starts_with("can't read song broken"), "{refused}");
         assert!(project_file(&dir, "instruments/bass.lua").is_some());
         assert!(
-            project_file(&dir, "patterns/verse.lua")
+            project_file(&dir, "songs/verse.lua")
                 .unwrap()
                 .contains("instruments.bass")
         );
@@ -1045,17 +992,17 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_a_pattern_links_isnt_deleted_and_the_refusal_names_it() {
+    fn an_instrument_a_song_links_isnt_deleted_and_the_refusal_names_it() {
         let (dir, mut files) = bass_project();
         std::fs::write(
-            dir.path().join("patterns/intro.lua"),
+            dir.path().join("songs/intro.lua"),
             "return { instruments = { b = require 'instruments.bass' } }\n",
         )
         .unwrap();
         let refused = files.delete().unwrap_err();
         assert_eq!(
             refused,
-            "can't delete instruments/bass.lua: linked by patterns intro, verse"
+            "can't delete instruments/bass.lua: linked by songs intro, verse"
         );
         assert_eq!(files.deletable(), Err(refused));
         assert!(project_file(&dir, "instruments/bass.lua").is_some());
@@ -1066,7 +1013,7 @@ mod tests {
     fn an_instrument_only_similar_names_link_is_deleted() {
         let (dir, mut files) = bass_project();
         std::fs::write(
-            dir.path().join("patterns/verse.lua"),
+            dir.path().join("songs/verse.lua"),
             "return { instruments = { a = require(\"instruments.bass2\"), \
              b = require(\"instruments.bassline\") } }\n",
         )
@@ -1076,13 +1023,13 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_delete_stops_when_a_pattern_cant_be_read() {
+    fn an_instrument_delete_stops_when_a_song_cant_be_read() {
         let (dir, mut files) = bass_project();
-        std::fs::write(dir.path().join("patterns/verse.lua"), "return {}").unwrap();
-        std::fs::write(dir.path().join("patterns/broken.lua"), [0xff, 0xfe]).unwrap();
+        std::fs::write(dir.path().join("songs/verse.lua"), "return {}").unwrap();
+        std::fs::write(dir.path().join("songs/broken.lua"), [0xff, 0xfe]).unwrap();
         let refused = files.delete().unwrap_err();
         assert!(
-            refused.starts_with("can't delete instruments/bass.lua: can't read pattern broken"),
+            refused.starts_with("can't delete instruments/bass.lua: can't read song broken"),
             "{refused}"
         );
         assert!(project_file(&dir, "instruments/bass.lua").is_some());

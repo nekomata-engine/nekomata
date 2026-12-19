@@ -1,4 +1,5 @@
-//! One playing pattern, on the audio side: its [`PatternClock`] and what
+//! One playing pattern (a song's phrase on one track: see `song_player`),
+//! on the audio side: its [`PatternClock`] and what
 //! each track remembers between steps. The mixer ticks it once per output
 //! sample, so a step's notes start on the exact sample the step does (ADR
 //! 0017), and a step command's tick-timed actions on the exact sample of
@@ -15,9 +16,11 @@
 //! command must remember past its step goes in [`TrackPlayback`], a field
 //! (or a small struct of them) per command.
 
-use crate::audio_engine::{PitchMotion, SoundControl};
+use crate::audio_engine::{InstrumentOpts, PitchMotion, SoundControl};
 use crate::effect::Xorshift32;
-use crate::pattern::{NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP};
+use crate::pattern::{
+    InstrumentIndex, NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP, voice_volume,
+};
 use crate::step_command::{CommandType, StepCommand};
 
 /// What a step asks of the voices.
@@ -88,6 +91,11 @@ struct TrackPlayback {
     chance: Chance,
     /// The step is a `CHA` the dice skipped: the track holds through it.
     skipping: bool,
+    /// The instrument the track's last note started its voice on, itself
+    /// rather than an index into the phrase's instruments, so it still
+    /// holds when a song moves on to the next phrase: a tie's step volume
+    /// scales its volume, and a `PSL` glides legato only within it.
+    instrument: Option<InstrumentOpts>,
 }
 
 /// An `ARPxy` playing on a held voice: its pitch, then +x, then +y
@@ -186,13 +194,6 @@ fn fresh_seed(id: u64) -> u32 {
 /// the next step, not this one.
 #[derive(Debug, Default, Clone, Copy)]
 struct TrackStep {
-    #[cfg_attr(
-        not(any(desktop, test)),
-        expect(
-            dead_code,
-            reason = "only the desktop pattern editor shows each track's row"
-        )
-    )]
     row: Option<usize>,
     step: Option<Step>,
 }
@@ -205,13 +206,15 @@ pub struct PatternPlayer {
     clock: PatternClock,
     /// One per track of the pattern it was built for.
     tracks: Vec<TrackPlayback>,
-    paused: bool,
     /// The shared step last started: wrapped in loop mode and in a one-shot
     /// a `HOP` keeps playing, the track length once a one-shot has run out.
     /// Each track's own row is in its [`TrackStep`]. A step starts on its first tick, even when
     /// a `DEL` holds back what it plays.
     current_step: usize,
     finished: bool,
+    /// A song's phrase: the song reads every track's `TPO` and sets the
+    /// tempo (ADR 0028), so the player doesn't read its own.
+    song_tempo: bool,
 }
 
 /// Where a track's steps sound: the owner its voices carry, the tempo
@@ -249,9 +252,9 @@ impl PatternPlayer {
             id,
             clock,
             tracks: vec![TrackPlayback::default(); pattern.tracks.len()],
-            paused: false,
             current_step: from,
             finished: false,
+            song_tempo: false,
         };
         // `CHA` is random on every playback (ADR 0023).
         player.seed_tracks(fresh_seed(id));
@@ -268,8 +271,47 @@ impl PatternPlayer {
         }
     }
 
-    pub fn id(&self) -> u64 {
-        self.id
+    /// A player for a song's phrase, about to start its step 0. The song
+    /// sets its tempo ([`PatternPlayer::tempo_due`], [`PatternPlayer::retime`]):
+    /// its own `TPO`s don't. Allocates: build it on the main thread.
+    pub fn for_phrase(id: u64, phrase: &Pattern) -> Self {
+        Self {
+            song_tempo: true,
+            ..Self::new(id, phrase, 0)
+        }
+    }
+
+    /// The tempo a `TPO` on the step starting on the next sample sets, the
+    /// rightmost track's, and the exact sample that step starts on. Reads
+    /// the step as [`PatternPlayer::tick`] will play it. Doesn't allocate.
+    pub fn tempo_due(&self, pattern: &Pattern) -> Option<(f32, f64)> {
+        if self.finished {
+            return None;
+        }
+        let at = self.clock.peek().filter(|at| at.tick == 0)?;
+        let len = pattern.max_track_len();
+        if len == 0 {
+            return None;
+        }
+        let step = at.step as usize;
+        let step = if pattern.looping { step % len } else { step };
+        let bpm = self
+            .tracks
+            .iter()
+            .enumerate()
+            .take(pattern.tracks.len())
+            .rev()
+            .find_map(|(track, state)| {
+                let mut hop = state.hop;
+                step_tempo(hop.step_at(pattern, track, step).step)
+            })?;
+        Some((bpm, self.clock.next_tick_at()))
+    }
+
+    /// Sets the tempo from exact sample `at`, part-way through a step or
+    /// at its start: see [`PatternClock::retime`]. Doesn't allocate.
+    pub fn retime(&mut self, bpm: f32, at: f64) {
+        self.clock.retime(bpm, at);
     }
 
     pub fn current_step(&self) -> usize {
@@ -278,13 +320,6 @@ impl PatternPlayer {
 
     /// The row `track` plays, its own after a `HOP`: `None` once a one-shot
     /// track has run out, and for a track the pattern doesn't have.
-    #[cfg_attr(
-        not(any(desktop, test)),
-        expect(
-            dead_code,
-            reason = "only the desktop pattern editor shows each track's row"
-        )
-    )]
     pub fn track_row(&self, track: usize) -> Option<usize> {
         self.tracks.get(track)?.now.row
     }
@@ -294,21 +329,36 @@ impl PatternPlayer {
         self.finished
     }
 
-    /// A paused player's clock stands still.
-    pub fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
+    /// The next sample starts a step past the end of one-shot `pattern` on
+    /// every track: it has run out there. A track a `HOP` keeps going
+    /// hasn't.
+    pub fn runs_out_next(&self, pattern: &Pattern) -> bool {
+        if self.finished || pattern.looping {
+            return false;
+        }
+        let Some(at) = self.clock.peek().filter(|at| at.tick == 0) else {
+            return false;
+        };
+        self.tracks
+            .iter()
+            .enumerate()
+            .take(pattern.tracks.len())
+            .all(|(track, state)| {
+                let mut hop = state.hop;
+                hop.step_at(pattern, track, at.step as usize).step.is_none()
+            })
     }
 
-    /// Moves to the start of `step`: the next tick plays it. The seek
-    /// breaks any phrase: no glide from before it, no legato continuation.
-    /// Held voices stay, so the step releases them.
-    #[cfg(any(desktop, test))]
-    pub fn seek(&mut self, step: usize) {
-        self.clock.seek(step as u64);
-        self.current_step = step;
+    /// Plays on into `pattern` from the step about to start, which is its
+    /// step 0: at the clock's tempo and `pattern`'s step rate, without a
+    /// sample's drift (see [`PatternClock::restart`]). Unlike a fresh player, held
+    /// voices, the last pitch, the held voice's instrument and an arpeggio
+    /// go on, so a tie or a `PSL` on step 0 continues from before. `pattern` has as many tracks as
+    /// the one before. Doesn't allocate.
+    pub fn continue_into(&mut self, pattern: &Pattern) {
+        self.clock.restart(pattern.steps_per_beat);
+        self.current_step = 0;
         for track in &mut self.tracks {
-            track.prev_pitch = None;
-            track.arp = None;
             track.hop = Hop::default();
         }
     }
@@ -323,7 +373,7 @@ impl PatternPlayer {
         next_voice: &mut impl FnMut() -> u32,
         emit: &mut impl FnMut(Action),
     ) -> bool {
-        if self.paused || self.finished {
+        if self.finished {
             return false;
         }
         let Some(at) = self.clock.tick() else {
@@ -374,10 +424,12 @@ impl PatternPlayer {
         }
         // A `TPO` sets the tempo before any track plays, so the step's
         // notes all take it; the rightmost wins.
+        // A song's phrase leaves it to the song, which has set it already.
         if let Some(bpm) = self.tracks[..pattern.tracks.len().min(self.tracks.len())]
             .iter()
             .rev()
             .find_map(|state| step_tempo(state.now.step))
+            .filter(|_| !self.song_tempo)
         {
             self.clock.set_bpm(bpm);
             out.tempo_bpm = bpm;
@@ -699,7 +751,15 @@ fn glide_into_note(
     else {
         return play_step(pattern, track, step, state, out);
     };
-    let mut note = pattern.note_on(track, freq, params, out.owner);
+    let instrument = instrument_now(pattern, track, state);
+    let patch = *pattern.tracks[track].instrument(instrument);
+    // A legato glide keeps the held voice's sound: into another instrument
+    // the glide starts a fresh voice from the old pitch instead.
+    if state.instrument != Some(patch) {
+        out.release(state);
+    }
+    state.instrument = Some(patch);
+    let mut note = pattern.note_on(track, instrument, freq, params, out.owner);
     note.tempo_bpm = out.tempo_bpm;
     note.glide = Some(PitchGlide {
         from_semitones: 12.0 * (prev / freq).log2(),
@@ -733,6 +793,13 @@ fn glide_into_note(
     state.prev_pitch = Some(freq);
 }
 
+/// The instrument `track` plays at the row it is in (ADR 0028).
+fn instrument_now(pattern: &Pattern, track: usize, state: &TrackPlayback) -> InstrumentIndex {
+    state.now.row.map_or_else(InstrumentIndex::default, |row| {
+        pattern.tracks[track].instrument_at(row)
+    })
+}
+
 /// Plays one track's step: what it sounds, holds or releases, given what
 /// the track did before.
 fn play_step(
@@ -745,7 +812,9 @@ fn play_step(
     match step {
         Some(Step::Pitch(freq, params)) => {
             out.release(state);
-            let mut note = pattern.note_on(track, freq, params, out.owner);
+            let instrument = instrument_now(pattern, track, state);
+            state.instrument = Some(*pattern.tracks[track].instrument(instrument));
+            let mut note = pattern.note_on(track, instrument, freq, params, out.owner);
             note.tempo_bpm = out.tempo_bpm;
             let voice = (out.next_voice)();
             state.voice = Some(voice);
@@ -753,8 +822,10 @@ fn play_step(
             state.prev_pitch = Some(freq);
         }
         Some(Step::Tie { volume, .. }) => {
-            if let (Some(voice), Some(step_volume)) = (state.voice, volume) {
-                let volume = pattern.tracks[track].voice_volume(step_volume);
+            if let (Some(voice), Some(instrument), Some(step_volume)) =
+                (state.voice, state.instrument, volume)
+            {
+                let volume = voice_volume(&instrument, step_volume);
                 (out.emit)(Action::SetVolume { voice, volume });
             }
         }
@@ -915,18 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_player_stands_still() {
-        let p = compile_pattern("A4, C4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
-        let mut playing = Playing::new(p);
-        let _ = playing.run(STEP / 2);
-        playing.player.set_paused(true);
-        assert!(playing.run(3 * STEP).is_empty());
-        playing.player.set_paused(false);
-        assert!(playing.run(STEP / 2).is_empty(), "half a step was left");
-        assert_eq!(freqs(&playing.run(1)), vec![hz("C4")]);
-    }
-
-    #[test]
     fn a_player_built_from_a_step_starts_there() {
         let p =
             compile_pattern("A4, C4, E4", 60.0, 1.0, default_patch(), true, Bus::Music).unwrap();
@@ -934,24 +993,6 @@ mod tests {
         playing.player = PatternPlayer::new(7, &p, 2);
         assert_eq!(playing.player.current_step(), 2);
         assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
-    }
-
-    #[test]
-    fn a_seek_plays_that_step_on_the_next_sample() {
-        let p = compile_pattern(
-            "A4, C4, E4, G4",
-            60.0,
-            1.0,
-            default_patch(),
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-        let mut playing = Playing::new(p);
-        let _ = playing.run(10);
-        playing.player.seek(2);
-        assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
-        assert_eq!(freqs(&playing.run(STEP)), vec![hz("G4")]);
     }
 
     #[test]
@@ -1272,20 +1313,6 @@ mod tests {
                 // A new playback has nothing to glide from.
                 p.player = PatternPlayer::new(8, &p.pattern, 0);
                 assert_eq!(note_ons(&p.run(1))[0].glide, None);
-            }
-
-            #[test]
-            fn after_a_seek_the_note_plays_plain() {
-                let mut p = one_track(
-                    vec![note("C4"), note("G4"), note_with("E4", "PSL02")],
-                    sustaining(),
-                    false,
-                );
-                let _ = p.run(STEP + 1);
-                p.player.seek(2);
-                let seeked = p.run(1);
-                assert_eq!(seeked[0], Action::NoteOff { voice: 2 });
-                assert_eq!(note_ons(&seeked)[0].glide, None);
             }
 
             #[test]
@@ -2318,25 +2345,6 @@ mod tests {
         }
 
         #[test]
-        fn the_rightmost_tpo_follows_opts_order_not_track_names() {
-            // `a` sorts first but `opts.order` puts it rightmost, so its
-            // 120 bpm beats `b`'s 30.
-            let mut playing = tracks(
-                vec![
-                    vec![note("C4"), with(note("E4"), "TPO78"), note("G4")],
-                    vec![Step::REST, with(Step::REST, "TPO1E"), Step::REST],
-                ],
-                false,
-            );
-            playing
-                .pattern
-                .put_in_order(&["b".to_string(), "a".to_string()])
-                .unwrap();
-            let notes = playing.note_ons_timed(STEP + FAST + 1);
-            assert_eq!(starts(&notes), vec![0, STEP, STEP + FAST]);
-        }
-
-        #[test]
         fn tpo00_does_nothing() {
             let mut playing = tracks(
                 vec![vec![note("C4"), with(note("E4"), "TPO00"), note("G4")]],
@@ -2733,17 +2741,6 @@ mod tests {
                 ]
             );
             assert!(!playing.player.is_finished());
-        }
-
-        #[test]
-        fn a_seek_drops_a_pending_hop() {
-            let mut playing = tracks(
-                vec![vec![note("C4"), with(note("D4"), "HOP00"), note("E4")]],
-                true,
-            );
-            let _ = playing.run(STEP + 1);
-            playing.player.seek(2);
-            assert_eq!(freqs(&playing.run(1)), vec![hz("E4")]);
         }
     }
 }

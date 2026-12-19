@@ -1,6 +1,6 @@
 //! `nekomata migrate`: brings a project's files up to date. It moves a
 //! project from patch files to instrument files (ADR 0021), then from the
-//! step slide to `PSL` (ADR 0025). Each `patches/<name>.lua` becomes
+//! step slide to `PSL` (ADR 0025), then from patterns to songs (ADR 0028). Each `patches/<name>.lua` becomes
 //! `instruments/<name>.lua`, every `require("patches.<name>")` in the
 //! project's Lua files links `instruments.<name>` instead, and pattern
 //! files name their tracks' sounds `instruments` instead of `patches`.
@@ -36,6 +36,12 @@
 //! instrument files the `slide_ms` beside `parts` goes, and nothing else
 //! changes; a flat instrument's `slide_ms` is its part's bend window, and
 //! stays.
+//!
+//! Last, songs replace patterns (ADR 0028): each pattern file gets a
+//! one-row song file that plays it sample for sample ([`song_text`]). The
+//! pattern files stay (migrate deletes nothing of the project's), and the
+//! Lua files still calling `pattern.*`, which fails now, are listed for
+//! the user to move to `song`.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
@@ -45,6 +51,8 @@ use crate::pattern::TICKS_PER_STEP;
 use crate::plaits::Model;
 use crate::step_command::StepKind;
 use std::path::{Path, PathBuf};
+
+mod pattern_file;
 
 /// Where a waveform's sound lands: a model, its controls and output, a
 /// pin (noise), and how much louder the instrument plays to match.
@@ -198,6 +206,202 @@ pub(crate) fn instrument_text(patch_text: &str) -> Result<Option<String>, String
     Ok(Some(instrument_doc::save(&InstrumentDoc::from_opts(opts))))
 }
 
+/// Each track's name cut to fit a song's phrase and chain names
+/// ([`crate::song::is_valid_name`]), in the order given: uppercase
+/// lowercased, any other character not a-z, 0-9 or `_` replaced with `_`,
+/// then cut to 8. Where a cut name clashes with an earlier one it takes
+/// the clone-name form, the first characters, `_` and the lowest number no
+/// other name has (`abcdefgh` -> `abcde_01`).
+fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    use crate::song::MAX_NAME_LEN;
+    let cut: Vec<String> = names
+        .into_iter()
+        .map(|name| {
+            let fitted: String = name
+                .chars()
+                .map(|c| match c.to_ascii_lowercase() {
+                    c @ ('a'..='z' | '0'..='9' | '_') => c,
+                    _ => '_',
+                })
+                .take(MAX_NAME_LEN)
+                .collect();
+            if fitted.is_empty() {
+                "_".into()
+            } else {
+                fitted
+            }
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::with_capacity(cut.len());
+    for name in &cut {
+        if !out.contains(name) {
+            out.push(name.clone());
+            continue;
+        }
+        let stem: String = name.chars().take(MAX_NAME_LEN - 3).collect();
+        let clone = (1..100)
+            .map(|n| format!("{stem}_{n:02}"))
+            .find(|c| !out.contains(c) && !cut.contains(c))
+            .expect("a song has at most 8 tracks");
+        out.push(clone);
+    }
+    out
+}
+
+/// A pattern file's text as a song file's (ADR 0028), or why it can't be
+/// read: one row, and per track a phrase of the track's name (cut to fit
+/// by [`fitted_names`]), playing its
+/// steps at the pattern's `steps_per_beat` and starting on its instrument,
+/// in a chain of the same name holding just that phrase. The song takes
+/// the pattern's `bpm` and `loop`, and its columns keep the pattern's
+/// track order. Each instrument the pattern links is linked once, under
+/// its file's name.
+pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
+    use super::step_doc::{TOKENS_PER_LINE, file_token, key, lua_string};
+    let mut pattern = pattern_file::load(pattern_text)?;
+    if pattern.looping {
+        let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
+        for track in &mut pattern.tracks {
+            match passes_until_back(&track.steps, passes.unwrap_or(0)) {
+                Passes::WrittenOut(steps) => track.steps = steps,
+                Passes::OwnSteps => {}
+                Passes::NeverBack => {
+                    return Err(format!(
+                        "track `{}` HOPs from its last step into steps no phrase can loop; \
+                         write its song by hand",
+                        track.name
+                    ));
+                }
+            }
+        }
+    }
+    let number = super::instrument_doc::format_number;
+    let mut out =
+        String::from("-- Song file written by nekomata migrate from a pattern file.\nreturn {\n");
+    out.push_str(&format!("  bpm = {},\n", number(pattern.bpm)));
+    out.push_str(&format!("  loop = {},\n", pattern.looping));
+    out.push_str("  instruments = {\n");
+    let mut linked: Vec<&str> = Vec::new();
+    for track in &pattern.tracks {
+        if !linked.contains(&track.patch.as_str()) {
+            linked.push(&track.patch);
+            out.push_str(&format!(
+                "    {} = require(\"instruments.{}\"),\n",
+                key(&track.patch),
+                track.patch
+            ));
+        }
+    }
+    let names = fitted_names(pattern.tracks.iter().map(|t| t.name.as_str()));
+    out.push_str("  },\n  phrases = {\n");
+    for (track, name) in pattern.tracks.iter().zip(&names) {
+        out.push_str(&format!("    {} = {{\n", key(name)));
+        out.push_str(&format!(
+            "      steps_per_beat = {},\n",
+            number(pattern.steps_per_beat)
+        ));
+        out.push_str(&format!(
+            "      instrument = {},\n",
+            lua_string(&track.patch)
+        ));
+        out.push_str("      steps = {\n");
+        for line in track.steps.chunks(TOKENS_PER_LINE) {
+            let entries: Vec<String> = line.iter().map(|s| file_token(*s)).collect();
+            out.push_str(&format!("        {},\n", entries.join(", ")));
+        }
+        out.push_str("      },\n    },\n");
+    }
+    out.push_str("  },\n  chains = {\n");
+    for name in &names {
+        out.push_str(&format!(
+            "    {} = {{ {} }},\n",
+            key(name),
+            lua_string(name)
+        ));
+    }
+    let cells: Vec<String> = names.iter().map(|name| lua_string(name)).collect();
+    let row = if cells.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{ {} }}", cells.join(", "))
+    };
+    out.push_str(&format!("  }},\n  rows = {{\n    {row},\n  }},\n}}\n"));
+    Ok(out)
+}
+
+/// How a looping pattern's track is written out as a phrase: see
+/// [`passes_until_back`].
+#[derive(Debug)]
+enum Passes {
+    /// Its own steps already are the phrase.
+    OwnSteps,
+    /// Every pass it plays, in turn, until it is back where it started.
+    WrittenOut(Vec<super::step_doc::Step>),
+    /// A `HOP` leads into a cycle that never comes back to the first
+    /// pass: no phrase plays it.
+    NeverBack,
+}
+
+/// The steps a looping pattern's track plays, written out as a phrase. A
+/// looping pattern starts every track over each `pass` steps (its longest
+/// track's length), which a phrase, wrapping on its own length, doesn't;
+/// and a `HOP` holds there only until the pattern starts over, but in a
+/// phrase for good. So the phrase plays out each pass in turn until the
+/// track is back where it started, its `HOP` steps losing their command.
+/// A track with no `HOP` that fits `pass` a whole number of times keeps
+/// its own steps.
+fn passes_until_back(steps: &[super::step_doc::Step], pass: usize) -> Passes {
+    use crate::step_command::CommandType;
+    let len = steps.len();
+    let hop_to = |row: usize| {
+        steps[row]
+            .cmd()
+            .filter(|c| c.kind == CommandType::Hop)
+            .map(|c| usize::from(c.value))
+            .filter(|to| *to < len)
+    };
+    let hops = (0..len).any(|row| hop_to(row).is_some());
+    if len == 0 || (!hops && pass.is_multiple_of(len)) {
+        return Passes::OwnSteps;
+    }
+    // As `pattern_player`'s `Hop::step_at` plays them: a pass starts on
+    // the track's first step unless a `HOP` on the last step of the pass
+    // before sends it elsewhere.
+    let mut rows = Vec::new();
+    let mut starts = vec![None];
+    let mut to = None;
+    loop {
+        let mut own: Option<usize> = None;
+        for step in 0..pass {
+            own = match to.take() {
+                Some(to) => Some(to),
+                None if step == 0 => None,
+                None => own.map(|at| (at + 1) % len),
+            };
+            let row = own.unwrap_or(step % len);
+            rows.push(row);
+            to = hop_to(row);
+        }
+        if to.is_none() {
+            break;
+        }
+        if starts.contains(&to) {
+            return Passes::NeverBack;
+        }
+        starts.push(to);
+    }
+    Passes::WrittenOut(
+        rows.into_iter()
+            .map(|row| match hop_to(row) {
+                Some(_) => steps[row]
+                    .with_cmd(None)
+                    .expect("any step can lose its command"),
+                None => steps[row],
+            })
+            .collect(),
+    )
+}
+
 /// `data` as a Lua value in `lua`.
 fn to_lua(lua: &mlua::Lua, data: &Data) -> Result<mlua::Value, String> {
     let lua_err = |e: mlua::Error| e.to_string();
@@ -222,7 +426,7 @@ fn to_lua(lua: &mlua::Lua, data: &Data) -> Result<mlua::Value, String> {
 }
 
 /// What [`migrate_project`] did.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Report {
     /// Instrument files rewritten as instrument files, by name.
     pub migrated: Vec<String>,
@@ -240,6 +444,13 @@ pub(crate) struct Report {
     /// Pattern and instrument files the step-slide move left alone, or
     /// rewrote dropping a glide, and why.
     pub slide_problems: Vec<(PathBuf, String)>,
+    /// Pattern files written as song files (ADR 0028), by name.
+    pub songs: Vec<String>,
+    /// Pattern files left without a song, and why.
+    pub song_problems: Vec<(PathBuf, String)>,
+    /// Lua files still calling `pattern.*`, relative to the project, with
+    /// the lines that do.
+    pub pattern_callers: Vec<(PathBuf, Vec<usize>)>,
 }
 
 /// Migrates the project at `dir` (see the module doc).
@@ -308,7 +519,68 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
         }
     }
     move_step_slides(dir, &mut report)?;
+    write_songs(dir, &mut report)?;
     Ok(report)
+}
+
+/// The move from patterns to songs (ADR 0028): each pattern file gets a
+/// song file of the same name ([`song_text`]), unless it has one. Pattern
+/// files stay, since the game code migrate can't rewrite still loads them;
+/// the Lua files calling `pattern.*` are listed instead.
+fn write_songs(dir: &Path, report: &mut Report) -> Result<(), String> {
+    let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+    let mut patterns = Vec::new();
+    collect_lua_files(&dir.join("patterns"), &mut patterns);
+    patterns.sort();
+    let songs = dir.join("songs");
+    for path in patterns {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        let name = rel
+            .strip_prefix("patterns")
+            .unwrap_or(&rel)
+            .with_extension("")
+            .to_string_lossy()
+            .into_owned();
+        let to = songs.join(format!("{name}.lua"));
+        if to.exists() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match song_text(&text) {
+            Ok(song) => {
+                let folder = to.parent().unwrap_or(&songs);
+                std::fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
+                std::fs::write(&to, song).map_err(|e| io(&to, e))?;
+                report.songs.push(name);
+            }
+            Err(why) => report.song_problems.push((rel, why)),
+        }
+    }
+    let mut lua_files = Vec::new();
+    collect_lua_files(dir, &mut lua_files);
+    lua_files.sort();
+    for path in lua_files {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        if rel == Path::new("meta").join("nekomata.lua") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let lines = pattern_call_lines(&text);
+        if !lines.is_empty() {
+            report.pattern_callers.push((rel, lines));
+        }
+    }
+    Ok(())
+}
+
+/// The lines of Lua source `text` (from 1) that use the `pattern`
+/// namespace (`pattern.<name>`), outside strings and comments.
+fn pattern_call_lines(text: &str) -> Vec<usize> {
+    crate::preprocess::namespace_lines(text.as_bytes(), "pattern")
 }
 
 /// The step slide's move to `PSL` (ADR 0025): each pattern file's slides
@@ -437,8 +709,8 @@ fn pattern_without_slides(
     if !found {
         return Ok(None);
     }
-    let pattern = super::pattern_doc::load_data(data)?;
-    Ok(Some((super::pattern_doc::save(&pattern), dropped)))
+    let pattern = pattern_file::load_data(data)?;
+    Ok(Some((pattern_file::save(&pattern), dropped)))
 }
 
 /// What [`pattern_without_slides`] needs of a pattern file's `opts`.
@@ -455,8 +727,8 @@ impl PatternOpts {
     /// editor's defaults for what it leaves out.
     fn read(entries: &[(Data, Data)]) -> Self {
         let mut opts = Self {
-            bpm: super::pattern_doc::DEFAULT_BPM,
-            steps_per_beat: super::pattern_doc::DEFAULT_STEPS_PER_BEAT,
+            bpm: pattern_file::DEFAULT_BPM,
+            steps_per_beat: pattern_file::DEFAULT_STEPS_PER_BEAT,
             looping: true,
             links: Vec::new(),
         };
@@ -783,27 +1055,52 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for path in &report.glided {
         println!("step slide -> PSL: {}", path.display());
     }
+    for name in &report.songs {
+        println!("patterns/{name}.lua -> songs/{name}.lua");
+    }
     for (name, reason) in &report.skipped {
         eprintln!("skipped patches/{name}.lua: {reason}");
     }
-    for (path, reason) in &report.slide_problems {
+    for (path, reason) in report.slide_problems.iter().chain(&report.song_problems) {
         eprintln!("{}: {reason}", path.display());
     }
-    if report == Report::default() {
+    for (path, lines) in &report.pattern_callers {
+        let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
+        let noun = if lines.len() == 1 { "line" } else { "lines" };
+        eprintln!(
+            "{}: still calls pattern.* ({noun} {})",
+            path.display(),
+            lines.join(", ")
+        );
+    }
+    if !report.pattern_callers.is_empty() {
+        eprintln!(
+            "Play the songs instead: `song.play(song.compile(require(\"songs.<name>\")))`, \
+             and `song.position(s, track)` for `pattern.step` (see NEKOMATA_MANUAL.md, \
+             \"Migrating from patterns\"). The pattern files stay until your game plays \
+             songs; delete patterns/ then."
+        );
+    }
+    let changed = Report {
+        pattern_callers: Vec::new(),
+        ..report.clone()
+    };
+    if changed == Report::default() {
         println!("nothing to migrate in {}", dir.display());
     }
     println!(
         "Sounds and patterns written in game code (synth.sfx and pattern.compile tables) \
-         aren't migrated: give each part a `model`, name a pattern's sounds `instruments`, \
-         and glide with a `PSL` step command instead of `slide` (see NEKOMATA_MANUAL.md, \
-         \"Migrating from patches\" and \"Migrating from the step slide\")."
+         aren't migrated: give each part a `model`, glide with a `PSL` step command \
+         instead of `slide`, and write each pattern as a song (see NEKOMATA_MANUAL.md, \
+         \"Migrating from patches\", \"Migrating from the step slide\" and \
+         \"Migrating from patterns\")."
     );
-    if report.skipped.is_empty() && report.slide_problems.is_empty() {
+    let problems = report.skipped.len() + report.slide_problems.len() + report.song_problems.len();
+    if problems == 0 {
         Ok(())
     } else {
         Err(crate::error::Error::Cli(format!(
-            "{} file(s) not fully migrated",
-            report.skipped.len() + report.slide_problems.len()
+            "{problems} file(s) not fully migrated"
         )))
     }
 }
@@ -1364,7 +1661,7 @@ return {
             bass,
             "a flat instrument's slide_ms is its part's bend window"
         );
-        assert!(crate::tools::pattern_doc::load(&read(&dir, "patterns/song.lua").unwrap()).is_ok());
+        assert!(pattern_file::load(&read(&dir, "patterns/song.lua").unwrap()).is_ok());
         assert!(instrument_doc::load(&read(&dir, "instruments/acid.lua").unwrap()).is_ok());
 
         let again = migrate_project(dir.path()).unwrap();
@@ -1414,6 +1711,312 @@ return {
         assert_eq!(path, &PathBuf::from("patterns/song.lua"));
         assert!(why.contains("instruments/lead.lua"), "{why}");
         assert_eq!(read(&dir, "patterns/song.lua").unwrap(), pattern);
+    }
+
+    /// A pattern file as the editor writes it: `lead` and `bass` both on
+    /// the `keys` instrument, one-shot at 112 bpm, three steps a beat.
+    const DUET: &str = r#"-- Pattern file written by the nekomata pattern editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  tracks = {
+    lead = {
+      "C4", { note = "E4", volume = 0.5, cmd = "PSL03" }, "&", "-",
+      "G4",
+    },
+    bass = {
+      "C2", "-",
+    },
+  },
+  opts = {
+    bpm = 112,
+    steps_per_beat = 3,
+    loop = false,
+    order = { "lead", "bass" },
+    instruments = {
+      lead = require("instruments.keys"),
+      bass = require("instruments.keys"),
+    },
+  },
+}
+"#;
+
+    #[test]
+    fn a_pattern_file_becomes_a_one_row_song_of_a_phrase_and_chain_per_track() {
+        assert_eq!(
+            song_text(DUET).unwrap(),
+            r#"-- Song file written by nekomata migrate from a pattern file.
+return {
+  bpm = 112,
+  loop = false,
+  instruments = {
+    keys = require("instruments.keys"),
+  },
+  phrases = {
+    lead = {
+      steps_per_beat = 3,
+      instrument = "keys",
+      steps = {
+        "C4", { note = "E4", volume = 0.5, cmd = "PSL03" }, "&", "-",
+        "G4",
+      },
+    },
+    bass = {
+      steps_per_beat = 3,
+      instrument = "keys",
+      steps = {
+        "C2", "-",
+      },
+    },
+  },
+  chains = {
+    lead = { "lead" },
+    bass = { "bass" },
+  },
+  rows = {
+    { "lead", "bass" },
+  },
+}
+"#
+        );
+    }
+
+    #[test]
+    fn long_track_names_are_cut_to_fit_and_a_clash_takes_the_clone_name_form() {
+        let pattern = r#"return {
+  tracks = {
+    Strings_High = { "C4" },
+    strings_low = { "C3" },
+    ["drum-kit"] = { "C2" },
+    strin_01 = { "C5" },
+  },
+  opts = {
+    order = { "Strings_High", "strings_low", "drum-kit", "strin_01" },
+    instruments = {
+      Strings_High = require("instruments.keys"),
+      strings_low = require("instruments.keys"),
+      ["drum-kit"] = require("instruments.keys"),
+      strin_01 = require("instruments.keys"),
+    },
+  },
+}"#;
+        let song = song_text(pattern).unwrap();
+        assert!(
+            song.contains(
+                "  chains = {\n    strings_ = { \"strings_\" },\n    \
+                 strin_02 = { \"strin_02\" },\n    drum_kit = { \"drum_kit\" },\n    \
+                 strin_01 = { \"strin_01\" },\n  },\n  rows = {\n    \
+                 { \"strings_\", \"strin_02\", \"drum_kit\", \"strin_01\" },\n"
+            ),
+            "{song}"
+        );
+        assert!(
+            song.contains("    strin_02 = {\n      steps_per_beat"),
+            "{song}"
+        );
+    }
+
+    /// A looping pattern file on the band example's instruments whose
+    /// tracks differ in length, so each wraps on its own: ties across the
+    /// wrap, step volumes and step commands, `TPO` among them.
+    const QUARTET: &str = r#"return {
+  tracks = {
+    bass = {
+      "A2", "-", "A2", { note = "&", volume = 0.5 },
+      "G2", "-", { note = "F2", cmd = "PSL04" }, "&",
+    },
+    lead = {
+      "&", { note = "E5", volume = 0.5, cmd = "ARP37" }, { note = "&", cmd = "TPO8C" }, { note = "C5", cmd = "RET03" },
+      { note = "A4", volume = 0.8 },
+    },
+    kick = { "C2", { note = "-", cmd = "TPO64" }, { note = "C2", cmd = "DEL02" } },
+    hat = {
+      "-", "C6", { note = "C6", volume = 0.4 }, "-",
+      "C6", { note = "C6", cmd = "HOP02" }, "C6",
+    },
+  },
+  opts = {
+    bpm = 112,
+    steps_per_beat = 4,
+    loop = true,
+    order = { "bass", "lead", "kick", "hat" },
+    instruments = {
+      bass = require("instruments.bass"),
+      lead = require("instruments.lead"),
+      kick = require("instruments.kick"),
+      hat = require("instruments.hat"),
+    },
+  },
+}
+"#;
+
+    /// `frames` stereo frames of the pattern file `pattern` and of the
+    /// song migrate makes of it, on the band example's instruments, each
+    /// played from the start on a mixer of its own: the pattern as the
+    /// pattern engine played it (its tracks in column order on the
+    /// instruments they link), the song as the game's own `song.compile`
+    /// compiles it.
+    fn pattern_and_song(pattern: &str, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        use crate::audio_engine::{AudioEngine, Bus, Event, InstrumentOpts};
+        use crate::game::{EngineLink, Game};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("main.lua", Vec::new());
+        bundle.insert("songs/tune.lua", song_text(pattern).unwrap().into_bytes());
+        for name in ["bass", "lead", "kick", "hat"] {
+            let path = format!("instruments/{name}.lua");
+            bundle.insert(
+                &path,
+                std::fs::read(format!("examples/band/{path}")).unwrap(),
+            );
+        }
+        let vfs: std::rc::Rc<dyn crate::vfs::VirtualFs> =
+            std::rc::Rc::new(crate::vfs::BundleBacked::new(bundle));
+        let mut game = Game::build(&vfs, false, crate::config::declared_lua_vm(&vfs), |_| {
+            Ok(EngineLink::headless(crate::game_id::GameId::resolve(
+                Some("com.nekomata.test"),
+                None,
+                None,
+            )))
+        })
+        .unwrap();
+        assert_eq!(game.last_error(), None, "the main script runs");
+        let lua = &game.frame().lua;
+        let s: u64 = lua
+            .load("return song.compile(require('songs.tune'))")
+            .eval()
+            .unwrap();
+        let compiled_song =
+            crate::song_registry::compiled(crate::song::SongHandle::new(s)).unwrap();
+        crate::song_registry::stop_all();
+        let file = pattern_file::load(pattern).unwrap();
+        let tracks = file
+            .tracks
+            .iter()
+            .map(|t| {
+                let table: mlua::Table = lua
+                    .load(format!("return require('instruments.{}')", t.patch))
+                    .eval()
+                    .unwrap();
+                crate::pattern::Track {
+                    name: t.name.clone(),
+                    steps: t.engine_steps(),
+                    patch: InstrumentOpts::from_lua_table(&table).unwrap(),
+                    instrument_changes: Vec::new(),
+                }
+            })
+            .collect();
+        let compiled_pattern = crate::pattern::Pattern {
+            tracks,
+            bpm: file.bpm,
+            steps_per_beat: file.steps_per_beat,
+            looping: file.looping,
+            bus: Bus::Music,
+        };
+
+        let from_pattern =
+            AudioEngine::new_for_test().render_pattern_for_test(&compiled_pattern, frames);
+        // The test leaks what it hands the mixer: the registry frees it.
+        let e = AudioEngine::new_for_test();
+        let song = Box::into_raw(Box::new(compiled_song));
+        let player = Box::new(crate::song_player::SongPlayer::new(1, unsafe { &*song }));
+        e.post(Event::SongStart {
+            slot: 0,
+            player: Box::into_raw(player),
+            song,
+        });
+        (from_pattern, e.render_for_test(frames))
+    }
+
+    /// Where two renders first differ, if they do.
+    fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
+        a.iter()
+            .zip(b)
+            .position(|(x, y)| x.to_bits() != y.to_bits())
+    }
+
+    #[test]
+    fn a_migrated_looping_pattern_plays_sample_for_sample_as_the_pattern_did() {
+        // Four seconds: every track wraps several times.
+        let (pattern, song) = pattern_and_song(QUARTET, 4 * SAMPLE_RATE as usize);
+        assert!(pattern.iter().any(|s| s.abs() > 0.01), "the pattern sounds");
+        assert_eq!(pattern.len(), song.len());
+        assert_eq!(first_difference(&pattern, &song), None);
+    }
+
+    #[test]
+    fn a_migrated_one_shot_pattern_plays_sample_for_sample_as_the_pattern_did() {
+        let one_shot = QUARTET.replace("loop = true", "loop = false");
+        // Past the longest track's end, and the release after it.
+        let (pattern, song) = pattern_and_song(&one_shot, 3 * SAMPLE_RATE as usize);
+        assert!(pattern.iter().any(|s| s.abs() > 0.01), "the pattern sounds");
+        let tail = &pattern[pattern.len() - 1000..];
+        assert!(tail.iter().all(|s| *s == 0.0), "and ends");
+        assert_eq!(first_difference(&pattern, &song), None);
+    }
+
+    #[test]
+    fn migrating_writes_a_song_for_each_pattern_file_once_and_keeps_the_pattern() {
+        let main = "-- pattern.play(Song) once played it\n\
+                    local p = require(\"patterns.duet\")\n\
+                    Song = pattern.compile(p.tracks, p.opts)\n\
+                    function _update()\n  if not Song then pattern.play(Song) end\nend\n\
+                    local s = \"pattern.stop\"\nlocal opts = { pattern = 1 }\nlocal x = opts.pattern.y\n";
+        let dir = project(&[
+            ("patterns/duet.lua", DUET),
+            ("patterns/odd.lua", "return { tracks = 3 }\n"),
+            ("instruments/keys.lua", "return { model = synth.VA }\n"),
+            ("main.lua", main),
+            ("scenes/title.lua", "song.play(Title)\n"),
+            (
+                "meta/nekomata.lua",
+                "pattern = {}\nfunction pattern.play(p) end\n",
+            ),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(report.songs, ["duet"]);
+        let [(path, why)] = &report.song_problems[..] else {
+            panic!("one problem: {:?}", report.song_problems);
+        };
+        assert_eq!(path, &PathBuf::from("patterns/odd.lua"));
+        assert!(why.contains("tracks"), "{why}");
+        assert_eq!(read(&dir, "songs/duet.lua"), Some(song_text(DUET).unwrap()));
+        assert_eq!(read(&dir, "songs/odd.lua"), None);
+        assert_eq!(
+            read(&dir, "patterns/duet.lua").as_deref(),
+            Some(DUET),
+            "kept"
+        );
+        assert_eq!(
+            report.pattern_callers,
+            [(PathBuf::from("main.lua"), vec![3, 5])],
+            "game code still calling `pattern.*`, by line"
+        );
+
+        let again = migrate_project(dir.path()).unwrap();
+        assert!(again.songs.is_empty(), "a song once written stays");
+        assert_eq!(read(&dir, "songs/duet.lua"), Some(song_text(DUET).unwrap()));
+        assert_eq!(again.pattern_callers, report.pattern_callers);
+    }
+
+    #[test]
+    fn pattern_calls_inside_long_strings_and_long_comments_are_not_listed() {
+        let text = "local help = [[\n  pattern.play(Song)\n]]\n\
+                    --[==[\n  pattern.stop(Song)\n]] still a comment\n]==]\n\
+                    local s = [=[ pattern.x ]=] pattern.play(Song)\n\
+                    local t = { pattern = 1 } local u = t.pattern.v\n\
+                    pattern.stop(Song)\n";
+        assert_eq!(pattern_call_lines(text), [8, 10]);
+    }
+
+    #[test]
+    fn a_pattern_whose_hops_never_come_back_to_its_start_is_left_with_the_reason() {
+        let text = r#"return {
+  tracks = { lead = { "C4", { note = "D4", cmd = "HOP01" } } },
+  opts = { loop = true, instruments = { lead = require("instruments.keys") } },
+}"#;
+        let why = song_text(text).unwrap_err();
+        assert!(why.contains("track `lead`"), "{why}");
+        assert!(song_text(&text.replace("loop = true", "loop = false")).is_ok());
     }
 
     #[test]

@@ -6,12 +6,13 @@ return {
   timbre = 1,
   morph = 0.5,
   freq = 4000,
-  volume = 0.29,
+  volume = 0.7,
+  delay_send = 0.25,
   pin = 14340,
   amp = 1,
   aux = 0,
   mods = {
-    { shape = synth.DRUM, dest = synth.LEVEL, amount = 1, attack = 1, hold = 0, decay = 35 },
+    { shape = synth.DRUM, dest = synth.LEVEL, amount = 1, attack = 1, hold = 0, decay = 60 },
   },
   slide_ms = 35,
 }

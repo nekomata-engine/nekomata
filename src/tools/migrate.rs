@@ -1862,12 +1862,20 @@ return {
         let mut bundle = crate::bundle::Bundle::new();
         bundle.insert("main.lua", Vec::new());
         bundle.insert("songs/tune.lua", song_text(pattern).unwrap().into_bytes());
+        // Dry: the band sends some instruments to the reverb and the delay,
+        // whose tails would ring past a one-shot pattern's end.
         for name in ["bass", "lead", "kick", "hat"] {
             let path = format!("instruments/{name}.lua");
-            bundle.insert(
-                &path,
-                std::fs::read(format!("examples/band/{path}")).unwrap(),
-            );
+            let text = std::fs::read_to_string(format!("examples/band/{path}")).unwrap();
+            let dry: String = text
+                .lines()
+                .filter(|l| {
+                    !l.trim_start().starts_with("reverb =")
+                        && !l.trim_start().starts_with("delay_send =")
+                })
+                .map(|l| format!("{l}\n"))
+                .collect();
+            bundle.insert(&path, dry.into_bytes());
         }
         let vfs: std::rc::Rc<dyn crate::vfs::VirtualFs> =
             std::rc::Rc::new(crate::vfs::BundleBacked::new(bundle));

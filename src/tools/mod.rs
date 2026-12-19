@@ -178,11 +178,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     if let Some(a) = audio {
         audition::attach_mixer(a);
     }
-    // The preview plays through the project's sends, as the game does.
-    let mut sends = vfs
-        .as_ref()
-        .map(|v| crate::sends::SendsFile::load(v, crate::audio_engine::engine()));
-
     let mut sfx = match (&audio, &vfs) {
         (Some(a), Some(v)) => SfxLibrary::load(a, v),
         _ => SfxLibrary::empty(),
@@ -286,11 +281,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 crate::msg::info!("tools reloaded palette.png");
             }
         }
-        if let (Some(v), Some(sends)) = (vfs.as_ref(), sends.as_mut())
-            && sends.reload_if_changed(v, crate::audio_engine::engine())
-        {
-            crate::msg::info!("tools reloaded {}", crate::sends::FILE);
-        }
+        // Every tab plays through the space open in the Sends tab, which
+        // also re-reads the project's changed space files.
         state.sends.poll();
 
         // While a tab takes typed text, its keys are its own: no tab
@@ -356,8 +348,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
             }
             Tool::Songs => {
+                // The header's SPACE field opens the Sends tab.
+                let opens_sends = songs::clicks_space(&rl, &state.songs);
                 if let Some(msg) = songs::handle_input(&mut rl, &mut state.songs, dt) {
                     state.toast = Some(Toast::new(msg));
+                }
+                if opens_sends {
+                    state.active = Tool::Sends;
                 }
             }
         }
@@ -437,7 +434,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                             state.toast = Some(Toast::new(msg));
                         }
                     }
-                    Tool::Songs => songs::draw(&mut d_rt, &font, &mut state.songs),
+                    Tool::Songs => {
+                        songs::draw(&mut d_rt, &font, &mut state.songs, state.sends.space())
+                    }
                 }
 
                 if let Some(toast) = &state.toast {

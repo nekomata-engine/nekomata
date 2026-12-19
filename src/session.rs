@@ -381,9 +381,6 @@ struct Session {
     /// detection. None when the project has no palette.png (or the
     /// backend has no mtimes, e.g. bundled games).
     palette_mtime: Option<SystemTime>,
-    /// The project's `sends.lua` as the synth mixer last got it, for
-    /// live reload.
-    sends: crate::sends::SendsFile,
     /// Whether the **debug overlay** is showing (toggled with backtick).
     show_debug: bool,
     /// One-shot guard for the display/scaling diagnostic, logged on an
@@ -511,10 +508,6 @@ impl Session {
         // callback: the window is sized from `_config`, and `_init` needs
         // them (input snapshot, `neko.measure_text` font, loaded music).
         let mut boot: Option<Boot> = None;
-        // The project's sends go to the mixer ahead of any note `_init`
-        // plays: the mixer applies events in the order they are posted,
-        // and keeps them until it is attached (in the link callback).
-        let sends = crate::sends::SendsFile::load(vfs.as_ref(), crate::audio_engine::engine());
         let game = Game::build(&vfs, dev, crate::config::declared_lua_vm(&vfs), |config| {
             let (opened, link) = Boot::open(&vfs, config, force_fullscreen)?;
             boot = Some(opened);
@@ -547,7 +540,6 @@ impl Session {
             screen_px_used: std::cell::Cell::new(false),
             audio,
             palette_mtime,
-            sends,
             show_debug: false,
             display_logged: false,
             // Android always has a touch screen, so its overlay shows from
@@ -894,6 +886,8 @@ impl Boot {
             fullscreen: Rc::new(std::cell::Cell::new(settings.fullscreen)),
             quit_requested: Rc::new(std::cell::Cell::new(false)),
             images: Rc::default(),
+            // The mixer keeps what the spaces post until it is attached.
+            spaces: crate::spaces::Spaces::shared(vfs.as_ref(), crate::audio_engine::engine()),
         };
         Ok((
             Self {
@@ -1284,11 +1278,14 @@ impl Session {
             }
         }
 
-        if self
-            .sends
-            .reload_if_changed(self.vfs.as_ref(), crate::audio_engine::engine())
+        for file in self
+            .game
+            .link()
+            .spaces
+            .borrow_mut()
+            .reload_if_changed(self.vfs.as_ref())
         {
-            crate::msg::info!("reloaded {}", crate::sends::FILE);
+            crate::msg::info!("reloaded {file}");
         }
 
         if let Some(a) = self.audio
@@ -4024,6 +4021,45 @@ mod tests {
             .eval()
             .unwrap();
         assert!(verse && chorus);
+        crate::song_registry::stop_all();
+    }
+
+    /// The band example's three spaces read without a warning, and each
+    /// BTN3 press switches to the next: cave, hall, then the default again.
+    #[test]
+    fn the_band_example_steps_through_its_spaces() {
+        use crate::spaces::test_support::{heard, test_mixer};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/band/main.lua"),
+        ));
+        let mixer = test_mixer();
+        crate::msg::take_warnings();
+        let link = EngineLink {
+            spaces: crate::spaces::Spaces::shared(vfs.as_ref(), mixer),
+            ..headless_link(&Config::default()).unwrap()
+        };
+        let mut game = build_game_for(&vfs, true, move |_| Ok(link)).unwrap();
+        assert!(game.last_error().is_none(), "{:?}", game.last_error());
+        assert_eq!(crate::msg::take_warnings(), Vec::<String>::new());
+        let file = |name: &str| {
+            let text = std::fs::read_to_string(format!("examples/band/{name}")).unwrap();
+            crate::sends::read(&text).0
+        };
+        let default = file("sends.lua");
+        assert_eq!(
+            heard(mixer),
+            default,
+            "the game starts in the default space"
+        );
+        let lua = &game.frame().lua;
+        lua.load("input.pressed = function(b) return b == input.BTN3 end")
+            .exec()
+            .unwrap();
+        for expected in [file("sends/cave.lua"), file("sends/hall.lua"), default] {
+            lua.load("_update()").exec().unwrap();
+            assert_eq!(heard(mixer), expected);
+        }
         crate::song_registry::stop_all();
     }
 

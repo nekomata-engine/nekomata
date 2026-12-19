@@ -86,6 +86,7 @@ mod shader;
 mod song;
 mod song_player;
 mod song_registry;
+mod spaces;
 mod sprite_batch;
 mod step_command;
 mod synth;

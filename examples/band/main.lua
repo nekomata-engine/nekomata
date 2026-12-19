@@ -3,18 +3,33 @@
 --   instruments/  one sound per file: bass, lead, pad, kick, hat, coin
 --   songs/        verse and chorus, each one row of a phrase per track,
 --                 linking the tracks' instruments
+--   sends.lua     the default space: the reverb's and delay's settings
+--   sends/        two more spaces, cave and hall
 --
 -- Open the instruments with `nekomata tools examples/band` and edit while
 -- this game runs: a saved instrument plays here at the next live reload.
 --
 --   BTN1 (J / A) : switch between the verse and the chorus
 --   BTN2 (K / B) : play the coin instrument as a sound effect
+--   BTN3 (L / Y) : switch the space: default, cave, hall
+--
+-- The lead, pad, hat and coin send some of their sound to the reverb and
+-- the delay, so a space switch is heard at once; the tails already ringing
+-- ring on under the new settings.
 
 local PARTS = {
   { name = "verse", song = require("songs.verse") },
   { name = "chorus", song = require("songs.chorus") },
 }
 local Coin = require("instruments.coin")
+
+-- The spaces BTN3 steps through. With no file, `synth.space()` goes back
+-- to the default space, sends.lua.
+local SPACES = {
+  { name = "default" },
+  { name = "cave", file = "cave" },
+  { name = "hall", file = "hall" },
+}
 
 -- Tracks in the order they're drawn. A part leaves out the ones it lacks.
 local TRACK_ORDER = { "bass", "lead", "pad", "kick", "hat" }
@@ -41,12 +56,12 @@ end
 function _config()
   return {
     name = "Band -- instrument and song files",
-    touch_buttons = { input.BTN1, input.BTN2 },
+    touch_buttons = { input.BTN1, input.BTN2, input.BTN3 },
   }
 end
 
 function _init()
-  State = { part = 1 }
+  State = { part = 1, space = 1 }
   SongStale = true
 end
 
@@ -56,6 +71,10 @@ function _update()
     SongStale = true
   end
   if input.pressed(input.BTN2) then synth.sfx(Coin) end
+  if input.pressed(input.BTN3) then
+    State.space = State.space % #SPACES + 1
+    synth.space(SPACES[State.space].file)
+  end
   if SongStale then start_song() end
 end
 
@@ -71,6 +90,8 @@ function _draw()
   gfx.clear(gfx.COLOR_DARK_BLUE)
   local part = PARTS[State.part]
   gfx.text(part.name, 8, 8, gfx.COLOR_WHITE)
+  local space = "space: " .. SPACES[State.space].name
+  gfx.text(space, neko.GAME_W - 8 - neko.measure_text(space), 8, gfx.COLOR_LIGHT_GRAY)
 
   -- Each track is a cell of the song's one row, playing a phrase of its
   -- own name; its playhead is that cell's position.
@@ -98,5 +119,5 @@ function _draw()
     end
   end
 
-  gfx.text("BTN1: verse / chorus   BTN2: coin", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
+  gfx.text("BTN1: verse / chorus   BTN2: coin   BTN3: space", 8, neko.GAME_H - 14, gfx.COLOR_DARK_GRAY)
 end

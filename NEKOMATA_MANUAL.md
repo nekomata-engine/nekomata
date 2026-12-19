@@ -137,6 +137,8 @@ my_game/
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
   sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
+  sends/
+    cave.lua         -- optional: another space for them, synth.space("cave") (see Spaces)
   enemies.lua        -- optional: require "enemies"
   data/
     level.json       -- optional: JSON data, loadable with `neko.read_json("level.json")
@@ -313,6 +315,8 @@ synth.stop(id)
 synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
+synth.space(name) -- switch the sends to the space sends/<name>.lua
+synth.space()     -- back to the default space, sends.lua
 
 -- opts: freq, volume, reverb, delay_send, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
@@ -1392,6 +1396,8 @@ of which bus it plays on):
 - `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
   (`0..1`), on top of its bus volume. The change ramps in over about 5 ms, so
   it doesn't click.
+- `synth.space(name)` switches the reverb and the delay to another
+  [space](#spaces); `synth.space()` goes back to the default.
 
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
@@ -1517,13 +1523,48 @@ setting keeps its default; a value out of its range or no number, and a key
 the file doesn't know, each get a warning too, and the default stands for that
 value.
 
-A game can't change the sends: there is no Lua call for them, so a game has
-one space for its whole run. `sends.lua` ships in an export like any other
-project file. In `nekomata dev`, saving it applies the new settings at once
+`sends.lua` ships in an export like any other project file. In `nekomata dev`, saving it applies the new settings at once
 without re-running your script or stopping songs, and tails already ringing
 carry on; a delay time change glides the echoes to the new time, bending
 their pitch on the way, rather than clicking. The tools window reads the same
-file, so the instrument editor's preview sounds as the game does.
+file, so the instrument editor's preview sounds as the game does (it plays
+through the [space](#spaces) open in the [Sends tab](#sends)).
+
+#### Spaces
+
+A game can switch the sends between **spaces**: a cave level that echoes, a
+hall, a dry title screen. A space is a set of the sends settings; there is
+still one reverb and one delay. `sends.lua` is the **default space**, and every
+file in a `sends/` folder at the project root is another, named by its file:
+
+```
+my_game/
+  sends.lua      -- the default space
+  sends/
+    cave.lua     -- the space "cave"
+    hall.lua     -- the space "hall"
+```
+
+Each space file has the same format as `sends.lua`, with the same defaults and
+warnings. `default` names the default space, so a `sends/default.lua` is
+skipped with a warning. Switch with `synth.space`:
+
+```lua
+synth.space("cave") -- the sends play the settings of sends/cave.lua
+synth.space()       -- back to the default space
+```
+
+A switch applies at once, and tails already ringing ring on under the new
+settings. Every space is read and checked when the game starts, so a broken
+space file warns before a scene needs it, and a switch reads no file. A name
+with no file raises an error naming the file looked for and the spaces there
+are. Lua can't set the values themselves: they live in the files.
+
+A game starts in the default space, and a reset (F5) goes back to it and
+silences the tails. A song never changes the space. A project with no
+`sends/` folder has only the default space and sounds as it does without one.
+The `sends/` files ship in an export with the rest of the project, and live
+reload never re-runs your script for them.
 
 #### Migrating from patches
 
@@ -3592,6 +3633,11 @@ laid out, and the **phrase screen**, one phrase of the song at full width.
 screen, and `Esc` one level up. `Esc` on the song grid does what it does on
 the other tabs.
 
+Both screens' headers end with **SPACE**: the [space](#spaces) open in the
+[Sends tab](#sends), which the song is heard through here. A song carries no
+sends of its own: in the game it plays through whichever space the game has
+switched to. Click SPACE to open the Sends tab.
+
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
@@ -3850,12 +3896,21 @@ editor.
 
 ### Sends
 
-Edits the project's [`sends.lua`](#sends-settings): one knob for each setting
-of the reverb (**decay**, **tone**, **level**) and of the delay (**time**,
-**feedback**, **tone**, **width**, **level**), each showing its value. The tab
-opens with the project's settings, or the defaults when it has no `sends.lua`;
-the file is written on the first change. A problem the reader finds in the
-file (a value out of range, an unknown key) is listed under the knobs.
+Edits the project's [spaces](#spaces): one knob for each setting of the
+reverb (**decay**, **tone**, **level**) and of the delay (**time**,
+**feedback**, **tone**, **width**, **level**) of the open space, each showing
+its value. The tab opens the default space, [`sends.lua`](#sends-settings),
+with the project's settings, or the defaults when it has no `sends.lua`; a
+file is written on the first change. A problem the reader finds in the file (a
+value out of range, an unknown key) is listed under the knobs.
+
+The picker above the knobs lists the default space and every space file;
+click one to open it. The whole tools window plays through the open space. When
+the spaces fill more than three rows, scroll the picker with the wheel or its
+**^** and **v** arrows. **New** saves a copy of the open space under a name you
+type, **Rename** (or **Ctrl+R**) renames its file, and **Delete**, pressed twice,
+deletes it; the default space can't be renamed or deleted, and neither changes
+your `synth.space` calls.
 
 The knobs work as the instrument editor's: drag or scroll to turn, Ctrl for
 fine steps, Shift to snap, double-click to type an exact value, right-click to

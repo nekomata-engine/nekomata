@@ -1,11 +1,8 @@
 //! A project's **sends** settings (ADR 0027): the reverb's and the delay's,
-//! read from the optional `sends.lua` at the project root.
+//! read from the optional `sends.lua` at the project root, or from a
+//! **space**'s file ([`crate::spaces`]), in the same format.
 
-use std::time::SystemTime;
-
-use crate::audio_engine::{AudioEngine, Event};
 use crate::plaits::{DelaySettings, ReverbSettings};
-use crate::vfs::VirtualFs;
 
 /// The sends' settings file, relative to the project root.
 pub(crate) const FILE: &str = "sends.lua";
@@ -16,51 +13,6 @@ pub(crate) const FILE: &str = "sends.lua";
 pub(crate) struct Sends {
     pub(crate) reverb: ReverbSettings,
     pub(crate) delay: DelaySettings,
-}
-
-/// The project's `sends.lua` as the mixer last got it: the file's mtime
-/// then, so a save, a new file or a removed one gives the mixer the new
-/// settings.
-pub(crate) struct SendsFile {
-    mtime: Option<SystemTime>,
-}
-
-impl SendsFile {
-    /// Reads the project's sends ([`read_project`]) and gives them to
-    /// `mixer`.
-    pub(crate) fn load(vfs: &dyn VirtualFs, mixer: &AudioEngine) -> Self {
-        let mtime = vfs.file_mtime(FILE);
-        mixer.post(Event::SetSends(read_project(vfs)));
-        Self { mtime }
-    }
-
-    /// **Live reload**: when `sends.lua` changed since the last load,
-    /// reads it again and gives `mixer` the new settings, under which
-    /// tails already ringing carry on. Returns whether it did. A VFS
-    /// without mtimes (a **bundle**) never changes.
-    pub(crate) fn reload_if_changed(&mut self, vfs: &dyn VirtualFs, mixer: &AudioEngine) -> bool {
-        let mtime = vfs.file_mtime(FILE);
-        if mtime == self.mtime {
-            return false;
-        }
-        self.mtime = mtime;
-        mixer.post(Event::SetSends(read_project(vfs)));
-        true
-    }
-}
-
-/// The sends' settings of the project behind `vfs`: its `sends.lua`
-/// read ([`read`]), each problem logged as a warning, or the defaults
-/// when it has none.
-pub(crate) fn read_project(vfs: &dyn VirtualFs) -> Sends {
-    let Some(bytes) = vfs.read_file(FILE) else {
-        return Sends::default();
-    };
-    let (sends, warnings) = read(&String::from_utf8_lossy(&bytes));
-    for warning in warnings {
-        crate::msg::warn!("{warning}");
-    }
-    sends
 }
 
 /// A section of the file: the settings of one send.
@@ -140,8 +92,15 @@ const fn unit(section: Section, key: &'static str, field: fn(&mut Sends) -> &mut
 const HOOK_STEP: u32 = 10_000;
 const MAX_HOOK_STEPS: u32 = 100;
 
-/// Reads a `sends.lua`'s `text`: the settings it sets, and a warning for
-/// each problem found.
+/// [`read_named`], for `sends.lua`.
+#[cfg(any(desktop, test))]
+pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
+    read_named(FILE, text)
+}
+
+/// Reads the text of a space's file `file` (relative to the project root,
+/// `sends.lua` or `sends/<name>.lua`): the settings it sets, and a warning
+/// naming `file` for each problem found.
 ///
 /// The file runs in an empty Lua state (no standard library, a bound on
 /// its work) and must return a table. A file that fails to run or returns
@@ -149,11 +108,11 @@ const MAX_HOOK_STEPS: u32 = 100;
 /// it gives as a number in range applies; a missing one keeps its default,
 /// and one out of range or no number keeps its default with a warning, as
 /// does an unknown key.
-pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
+pub(crate) fn read_named(file: &str, text: &str) -> (Sends, Vec<String>) {
     let mut sends = Sends::default();
     let mut warnings = Vec::new();
-    if let Err(e) = read_into(text, &mut sends, &mut warnings) {
-        warnings.push(format!("{FILE}: {e}; using the default sends"));
+    if let Err(e) = read_into(file, text, &mut sends, &mut warnings) {
+        warnings.push(format!("{file}: {e}; using the default sends"));
         return (Sends::default(), warnings);
     }
     (sends, warnings)
@@ -162,7 +121,12 @@ pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
 /// Runs `text` and reads the table it returns into `sends`, pushing a
 /// warning for each setting that doesn't apply. An error means the file
 /// as a whole doesn't read.
-fn read_into(text: &str, sends: &mut Sends, warnings: &mut Vec<String>) -> Result<(), String> {
+fn read_into(
+    file: &str,
+    text: &str,
+    sends: &mut Sends,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::new())
         .map_err(|e| e.to_string())?;
     let steps = std::cell::Cell::new(0u32);
@@ -180,7 +144,7 @@ fn read_into(text: &str, sends: &mut Sends, warnings: &mut Vec<String>) -> Resul
     .map_err(|e| e.to_string())?;
     let value: mlua::Value = lua
         .load(text)
-        .set_name(format!("={FILE}"))
+        .set_name(format!("={file}"))
         .eval()
         .map_err(|e| e.to_string())?;
     let mlua::Value::Table(root) = value else {
@@ -190,22 +154,23 @@ fn read_into(text: &str, sends: &mut Sends, warnings: &mut Vec<String>) -> Resul
         let (key, value) = pair.map_err(|e| e.to_string())?;
         let name = key_name(&key);
         let Some(&section) = Section::ALL.iter().find(|s| s.key() == name) else {
-            warnings.push(format!("{FILE}: unknown key `{name}`, ignored"));
+            warnings.push(format!("{file}: unknown key `{name}`, ignored"));
             continue;
         };
         let mlua::Value::Table(table) = value else {
             warnings.push(format!(
-                "{FILE}: `{name}` isn't a table; using its defaults"
+                "{file}: `{name}` isn't a table; using its defaults"
             ));
             continue;
         };
-        read_section(section, &table, sends, warnings)?;
+        read_section(file, section, &table, sends, warnings)?;
     }
     Ok(())
 }
 
 /// Reads one section's `table` into `sends`.
 fn read_section(
+    file: &str,
     section: Section,
     table: &mlua::Table,
     sends: &mut Sends,
@@ -220,7 +185,7 @@ fn read_section(
             .find(|s| s.section == section && s.key == name);
         let Some(setting) = setting else {
             warnings.push(format!(
-                "{FILE}: unknown key `{section_key}.{name}`, ignored"
+                "{file}: unknown key `{section_key}.{name}`, ignored"
             ));
             continue;
         };
@@ -234,10 +199,10 @@ fn read_section(
         match number {
             Some(v) if (min..=max).contains(&v) => setting.set(sends, v),
             Some(v) => warnings.push(format!(
-                "{FILE}: `{section_key}.{name}` is {v}, outside {min}-{max}; using {kept}"
+                "{file}: `{section_key}.{name}` is {v}, outside {min}-{max}; using {kept}"
             )),
             None => warnings.push(format!(
-                "{FILE}: `{section_key}.{name}` is no number; using {kept}"
+                "{file}: `{section_key}.{name}` is no number; using {kept}"
             )),
         }
     }
@@ -255,9 +220,9 @@ fn key_name(key: &mlua::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
     use crate::bundle::Bundle;
-    use crate::vfs::{BundleBacked, FsBacked};
+    use crate::spaces::read_space;
+    use crate::vfs::{BundleBacked, FsBacked, VirtualFs};
     use std::fs;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
@@ -301,18 +266,18 @@ mod tests {
     fn a_project_without_the_file_gets_the_defaults_quietly() {
         let dir = project(None);
         crate::msg::take_warnings();
-        assert_eq!(read_project(&fs_vfs(&dir)), Sends::default());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), Sends::default());
         assert_eq!(crate::msg::take_warnings(), Vec::<String>::new());
     }
 
     #[test]
     fn a_project_file_is_read_and_its_problems_logged() {
         let dir = project(Some(SLOW_ECHO));
-        assert_eq!(read_project(&fs_vfs(&dir)), slow_echo());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), slow_echo());
 
         let dir = project(Some("return { delay = { time = -1 } }"));
         crate::msg::take_warnings();
-        assert_eq!(read_project(&fs_vfs(&dir)), Sends::default());
+        assert_eq!(read_space(&fs_vfs(&dir), FILE), Sends::default());
         assert_eq!(
             crate::msg::take_warnings(),
             ["sends.lua: `delay.time` is -1, outside 1-2000; using 300"]
@@ -328,50 +293,7 @@ mod tests {
         let mut bytes = Vec::new();
         bundle.serialize(&mut bytes).unwrap();
         let shipped = Bundle::deserialize(&mut std::io::Cursor::new(bytes)).unwrap();
-        assert_eq!(read_project(&BundleBacked::new(shipped)), slow_echo());
-    }
-
-    #[test]
-    fn saving_the_file_reaches_the_mixer_and_a_ringing_tail_rings_on() {
-        let dir = project(None);
-        save(&dir, "return {}", 1);
-        let vfs = fs_vfs(&dir);
-        let mixer = AudioEngine::new_for_test();
-        let mut file = SendsFile::load(&vfs, &mixer);
-        mixer.render_for_test(1);
-        assert_eq!(mixer.sends_for_test(), Sends::default());
-        assert!(!file.reload_if_changed(&vfs, &mixer), "nothing changed");
-
-        // A note rings in the reverb, and ends.
-        let note = InstrumentOpts {
-            reverb: Some(1.0),
-            ..InstrumentOpts::from(PartOpts::default())
-        };
-        mixer.post(Event::NoteOn(note.resolve(1, Bus::Sfx)));
-        mixer.render_for_test(2400);
-        mixer.post(Event::NoteOff { id: 1 });
-        mixer.render_for_test(2400);
-
-        // A save that changes the reverb it rings in.
-        save(&dir, "return { reverb = { decay = 0.9, tone = 0.2 } }", 2);
-        assert!(file.reload_if_changed(&vfs, &mixer), "a save reloads");
-        let tail = mixer.render_for_test(2400);
-        let longer_room = Sends {
-            reverb: ReverbSettings {
-                decay: 0.9,
-                tone: 0.2,
-                ..ReverbSettings::default()
-            },
-            ..Sends::default()
-        };
-        assert_eq!(mixer.sends_for_test(), longer_room);
-        assert!(tail.iter().any(|s| *s != 0.0), "the tail rings on");
-
-        // Removing the file brings the defaults back.
-        fs::remove_file(dir.path().join(FILE)).unwrap();
-        assert!(file.reload_if_changed(&vfs, &mixer));
-        mixer.render_for_test(1);
-        assert_eq!(mixer.sends_for_test(), Sends::default());
+        assert_eq!(read_space(&BundleBacked::new(shipped), FILE), slow_echo());
     }
 
     #[test]

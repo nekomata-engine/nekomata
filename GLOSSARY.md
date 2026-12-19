@@ -286,15 +286,16 @@ details, no specs.
   on. It follows the playhead; a click moves the song grid's cursor
   there. (ADR 0028)
 - **Step cell** — one step as the **phrase screen** shows it: note,
-  **step volume** and **command column**
+  **step volume** and three **command columns**
   side by side, each a **cursor part**.
 - **Cursor part** — on the **phrase screen**, the part of a **step
-  cell** the cursor is on: the note, its **step volume**, or its **step
-  command**'s type or value. Left/Right step through them; digits typed on
+  cell** the cursor is on: the note, its **step volume**, or a **step
+  command**'s type or value in one of the **command columns**. Left/Right step through them; digits typed on
   the volume part write the step volume.
-- **Command column** — on the **phrase screen**, the part of each
-  **step cell**, after the **step volume**, that shows the step's **step
-  command**.
+- **Command column** — one of a **step**'s three slots for a **step
+  command**, shown left to right after the **step volume** in each
+  **step cell**. Any command goes in any column. Of two commands of the
+  same type in one step, the rightmost one plays. (ADR 0030)
 - **Song file** — a **module** under the **project**'s `songs/` folder
   holding one **song**'s data, named after the file. Owned by the **song
   editor**: plain data only, rewritten whole on save. A game requires it
@@ -437,7 +438,8 @@ details, no specs.
   _Avoid_: parameter lock, p-lock, override, velocity.
 - **Step command** — a **step**'s instruction for how it plays, beyond
   its pitch and **step volume**: a three-letter type and a two-digit hex
-  value (`ARP37`, `TBR80`). At most one per step. Some move notes in time
+  value (`ARP37`, `TBR80`). Up to three per step, one in each **command
+  column**. Some move notes in time
   or pitch; some set the playing **voice**'s **model** controls or filter,
   over the **instrument**'s own values.
   _Avoid_: effect, FX, step FX (an **effect** is hitstop, shake, flash or

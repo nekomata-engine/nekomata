@@ -7,6 +7,7 @@ Date: 2026-12-17
 Accepted. Follows up ADR 0021 (send effects out of V1) and ADR 0022
 (factory presets ship dry). Decided in the design Q&A on #275.
 Amended by ADR 0029: Lua switches between named spaces.
+Amended by ADR 0031: instruments pan, so the dry mix is stereo.
 
 ## Context
 

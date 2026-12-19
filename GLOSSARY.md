@@ -578,11 +578,18 @@ details, no specs.
   variant of its main sound. A **part** crossfades between the two (`aux`).
 - **Send** — one of the synth's two shared processors, **reverb** or
   **delay**, that every synth voice feeds by its own level. There is one of
-  each for the whole synth, and both return in stereo over the mono dry
-  mix. Only synth voices reach them: sampled sound effects and streamed
-  music don't.
+  each for the whole synth, and both return in stereo over the dry mix.
+  They hear each voice before its **pan**, so a panned voice's tail comes
+  back from both sides. Only synth voices reach them: sampled sound
+  effects and streamed music don't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
+- **Pan** — where a synth **voice** sits between left and right, from −1
+  to 1 with 0 in the centre. An **instrument** carries one pan, shared by
+  its **parts**; a game can offset a **voice** from it, to place a sound
+  where it happens on screen. A sound effect played from a file has its
+  own pan, outside the synth.
+  _Avoid_: balance, stereo position, width (a send's spread).
 - **Space** (ADR 0029) — one named set of the **sends**' settings: the
   reverb's and the delay's. A game hears one space at a time and switches
   between them from Lua; the tools window plays through the space open in

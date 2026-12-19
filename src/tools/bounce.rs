@@ -11,9 +11,10 @@
 //!   `synth.sfx` plays it, so it rings out whole.
 //! - The file ends once the sound has fallen below -60 dBFS for good, or
 //!   at 10 s for a sound that never dies away.
-//! - Dry by default: the instrument alone, mono. Wet: with the **sends**
-//!   as the project's `sends.lua` sets them, stereo, until their tails
-//!   die too.
+//! - Dry by default: the instrument alone, mono and centred, whatever
+//!   its **pan** (the game pans the sound effect as it plays it). Wet: with
+//!   the **sends** as the project's `sends.lua` sets them, stereo and
+//!   panned, until their tails die too.
 //! - 16-bit PCM at the synth's 48 kHz, taken after the mixer's soft clip
 //!   at full bus volume and never normalized, so a bounced sfx is as loud
 //!   as the synthesized one.
@@ -316,9 +317,14 @@ fn bounce_samples(
     hold_ms: usize,
     sends: Option<crate::sends::Sends>,
 ) -> Option<(u16, Vec<f32>)> {
-    let instrument = doc.to_opts().resolve(1, Bus::Sfx);
-    let id = instrument.id;
     let wet = sends.is_some();
+    let mut instrument = doc.to_opts().resolve(1, Bus::Sfx);
+    // A dry bounce is one channel: the game places it with the pan it
+    // plays it at, so the instrument's own pan stays out (ADR 0031).
+    if !wet {
+        instrument.pan = 0.0;
+    }
+    let id = instrument.id;
     let mut engine = AudioEngine::offline(sends);
     engine.post(Event::NoteOn(instrument));
     let mut release = holds_a_part(doc).then(|| frames(hold_ms));
@@ -672,6 +678,39 @@ mod tests {
             "sends.lua's long reverb: {} ms, the default's: {} ms",
             long.samples[0].len() / MS,
             l.len() / MS
+        );
+    }
+
+    #[test]
+    fn a_dry_bounce_ignores_pan_and_a_wet_one_keeps_it() {
+        let pluck = |pan: &str| {
+            format!(
+                "return {{ model = synth.STRING, harmonics = 0.2, timbre = 0.5, morph = 0.2, \
+                 pan = {pan} }}\n"
+            )
+        };
+        let bounced = |text: &str, options: &Options| {
+            let dir = project(&[("instruments/pluck.lua", text)]);
+            bounce_project(dir.path(), options).unwrap();
+            read_wav(&dir.path().join("sfx/pluck.wav"))
+        };
+        let centred = bounced(&pluck("0"), &all());
+        let left = bounced(&pluck("-1"), &all());
+        assert_eq!(left.channels, 1, "dry is mono");
+        assert_eq!(left.samples, centred.samples, "a dry bounce plays centred");
+
+        let wet = Options { wet: true, ..all() };
+        let left = bounced(&pluck("-1"), &wet);
+        let [l, r] = &left.samples[..] else {
+            unreachable!()
+        };
+        assert!(
+            l.iter().any(|s| s.abs() > 0.01),
+            "hard left sounds on the left"
+        );
+        assert!(
+            r.iter().all(|s| *s == 0.0),
+            "and not on the right, with no send"
         );
     }
 

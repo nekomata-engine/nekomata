@@ -33,6 +33,7 @@ pub enum CommandType {
     Cut,
     Res,
     Aux,
+    Pan,
 }
 
 /// One step command: its type and its value, `0x00..=0xFF`. A step holds
@@ -75,7 +76,7 @@ const NOTE: &[StepKind] = &[StepKind::Note];
 
 /// Every step command type, in [`CommandType`]'s order (ADR 0023's): the
 /// order the editor cycles through them.
-pub const COMMANDS: [CommandInfo; 20] = {
+pub const COMMANDS: [CommandInfo; 21] = {
     use CommandType::*;
     [
         info(Arp, "ARP", NOTE_TIE),
@@ -98,6 +99,7 @@ pub const COMMANDS: [CommandInfo; 20] = {
         info(Cut, "CUT", ALL),
         info(Res, "RES", ALL),
         info(Aux, "AUX", ALL),
+        info(Pan, "PAN", ALL),
     ]
 };
 
@@ -133,6 +135,7 @@ impl CommandType {
             Cut => SoundControl::Cutoff,
             Res => SoundControl::Resonance,
             Aux => SoundControl::Aux,
+            Pan => SoundControl::Pan,
             Arp | Arc | Ret | Del | Kil | Off | Cha | Hop | Tpo | Pit | Psl | Pbn | Pvb | Pvx => {
                 return None;
             }
@@ -399,6 +402,11 @@ impl StepCommand {
             Cut => level("the filter cutoff"),
             Res => level("the filter resonance"),
             Aux => level("the aux mix"),
+            Pan => match SoundControl::Pan.value_of_byte(v) {
+                0.0 => "pan to the centre".into(),
+                p if p < 0.0 => format!("pan {}% left", (-p * 100.0).round()),
+                p => format!("pan {}% right", (p * 100.0).round()),
+            },
         }
     }
 }
@@ -530,10 +538,11 @@ mod tests {
         use CommandType::*;
         let rest = |from, by| CommandType::cycle(from, StepKind::Rest, by);
         assert_eq!(rest(None, 1), Some(Del));
-        assert_eq!(rest(None, -1), Some(Aux));
+        assert_eq!(rest(None, -1), Some(Pan));
         assert_eq!(rest(Some(Kil), 1), Some(Hop), "OFF isn't on a rest");
-        assert_eq!(rest(Some(Aux), 1), Some(Del));
-        assert_eq!(rest(Some(Del), -2), Some(Res));
+        assert_eq!(rest(Some(Aux), 1), Some(Pan));
+        assert_eq!(rest(Some(Pan), 1), Some(Del));
+        assert_eq!(rest(Some(Del), -2), Some(Aux));
         assert_eq!(rest(None, 0), None);
         assert_eq!(CommandType::cycle(None, StepKind::Note, 1), Some(Arp));
     }
@@ -621,6 +630,11 @@ mod tests {
         assert_eq!(explained("HAR80"), "set the model's harmonics to 50%");
         assert_eq!(explained("CUTFF"), "set the filter cutoff to 100%");
         assert_eq!(explained("AUX00"), "set the aux mix to 0%");
+        assert_eq!(explained("PAN80"), "pan to the centre");
+        assert_eq!(explained("PAN00"), "pan 100% left");
+        assert_eq!(explained("PAN40"), "pan 50% left");
+        assert_eq!(explained("PANC0"), "pan 50% right");
+        assert_eq!(explained("PANFF"), "pan 100% right");
     }
 
     fn commands(texts: [Option<&str>; COLUMNS]) -> StepCommands {

@@ -1478,7 +1478,7 @@ mod tests {
     }
 
     /// The mouse resting on encoder `slot` (0 to 3, or off them all),
-    /// over the INST bank: freq and volume, slots 2 and 3 empty.
+    /// over the INST bank: freq, volume and pan, slot 3 empty.
     fn hover(state: &mut State, slot: Option<usize>) {
         let fields = Bank::Inst.fields(&View::flat(ModShape::Adsr));
         let mouse = slot.map_or(Vector2::new(0.0, 0.0), knob_center);

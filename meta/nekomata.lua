@@ -734,6 +734,7 @@ synth.NOTCH = 3
 ---@field volume? number  `0..1` over every part (default 1)
 ---@field reverb? number  `0..1`: how much of the voice feeds the synth's shared reverb, after its volume and bus slider (default 0, dry)
 ---@field delay_send? number  `0..1`: how much of the voice feeds the synth's shared delay, after its volume and bus slider (default 0, dry). Not a part's `delay`, its start offset
+---@field pan? number  `-1..1`: where the instrument sits, `-1` hard left, `1` hard right (default 0, the centre); shared by its parts. `synth.set_pan` moves a voice from it
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
@@ -822,6 +823,16 @@ function synth.set_freq(id, freq) end
 ---@param id     integer  an id returned by `synth.sfx` or `synth.music`
 ---@param volume number   `0..1`
 function synth.set_volume(id, volume) end
+
+---Moves a voice left or right of its instrument's `pan`: the two add, and
+---the sum is clamped to `-1..1`. Call it every frame to make a sound follow
+---something across the screen. The change glides over about 5 ms so it
+---doesn't click; called before the voice has sounded (right after
+---`synth.sfx`), it lands at once. The reverb and delay hear the voice
+---before its pan. A no-op if the voice has ended.
+---@param id  integer  an id returned by `synth.sfx` or `synth.music`
+---@param pan number   `-1..1`: `-1` hard left, `0` the instrument's own place, `1` hard right
+function synth.set_pan(id, pan) end
 
 ---Switches the reverb and the delay to the space `name`, the settings in
 ---`sends/<name>.lua`; with no name, back to the default space, `sends.lua`.

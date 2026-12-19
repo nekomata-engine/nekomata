@@ -315,10 +315,11 @@ synth.stop(id)
 synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
+synth.set_pan(id, pan) -- move a voice left (-1) or right (1) of its instrument's pan
 synth.space(name) -- switch the sends to the space sends/<name>.lua
 synth.space()     -- back to the default space, sends.lua
 
--- opts: freq, volume, reverb, delay_send, and one part's fields or parts = { part, part }
+-- opts: freq, volume, reverb, delay_send, pan, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
@@ -1396,6 +1397,11 @@ of which bus it plays on):
 - `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
   (`0..1`), on top of its bus volume. The change ramps in over about 5 ms, so
   it doesn't click.
+- `synth.set_pan(id, pan)` moves a voice left or right of its instrument's
+  [pan](#pan) (`-1` hard left, `1` hard right, `0` the instrument's own place).
+  The two add, clamped to `-1..1`; the change glides over about 5 ms, and
+  lands at once on a voice that hasn't sounded yet (right after `synth.sfx`).
+  Call it every frame to make a sound follow something across the screen.
 - `synth.space(name)` switches the reverb and the delay to another
   [space](#spaces); `synth.space()` goes back to the default.
 
@@ -1492,6 +1498,25 @@ the note ends, is silenced by a reset (F5), and only hears synth voices. The
 two are side by side: the echoes don't go through the room. The echo time,
 feedback, tone, width and level are the project's
 [sends settings](#sends-settings).
+
+#### Pan
+
+An instrument's `pan` (number, `-1..1`, default `0`) is where it sits between
+left and right: `-1` hard left, `1` hard right. Both its parts share it, and
+it is set where `reverb` is:
+
+```lua
+synth.sfx({ model = synth.BASS_DRUM, pan = -0.5 })
+synth.music({ pan = 0.3, parts = { { model = synth.VA }, { model = synth.FM2 } } })
+```
+
+A centred voice plays exactly as loud as before; a voice keeps the same
+loudness as it moves, so a hard-panned one is a little louder on its side
+(√2, about +3 dB). The reverb and the delay hear every voice before its pan,
+so a panned voice's tail still comes back from both sides. A game moves a
+playing voice with `synth.set_pan`, and a song with the `PAN` step command.
+A dry bounce stays centred (the game pans the sound effect when it plays it);
+a wet one keeps the pan. Sampled sound effects pan with `sfx.play_ex`.
 
 #### Sends settings
 
@@ -2422,6 +2447,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `PVX` | `xy` | `PVB` at 4× the speed and 4× the depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
+| `PAN` | `xx` | Move the voice from its instrument's pan: 00 hard left, 80 none, FF hard right | ✓ | ✓ | ✓ |
 
 The rules for every command:
 
@@ -2517,7 +2543,7 @@ Each command:
   glide too. The glide can run past its step: `PSL0C` takes two steps, at
   the tempo a `TPO` last set. The note's own `volume` still applies, and a
   legato note starts from the instrument's sound again, undoing a sound
-  command (`HAR` … `AUX`) earlier on that voice, and stops a `PBN` bend or
+  command (`HAR` … `PAN`) earlier on that voice, and stops a `PBN` bend or
   `PVB` vibrato, gliding from the bent pitch.
 - **`PBN xx`** — bend. The pitch moves steadily from the step on: `00`–`7F`
   up, `80`–`FF` down, by xx sixteenths of a semitone a tick (`PBN10` rises a
@@ -2548,8 +2574,13 @@ Each command:
   aux mix the same way. A part without a filter has no cutoff or resonance
   to move.
 
-  The six sound commands *set* the control, they don't add to it, and the
-  part's modulators still move it from the new value. On a note the value
+- **`PAN xx`** — move the voice left or right of its instrument's
+  [pan](#pan): `00` hard left, `80` no move, `FF` hard right, as on the M8.
+  Unlike the others it *adds* to the instrument's value (clamped), so an
+  instrument set a little right stays a little right of where `PAN` puts it.
+
+  The six part sound commands *set* the control, they don't add to it, and
+  the part's modulators still move it from the new value. On a note the value
   holds for the note and the ties after it; on a tie it changes the held
   note from that step on, gliding there over about 5 ms so it doesn't
   click; on a rest it shapes the release tail of the note the rest

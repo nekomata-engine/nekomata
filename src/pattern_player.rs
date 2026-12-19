@@ -599,7 +599,7 @@ fn act_on_voice(
                 (out.emit)(Action::SetSound {
                     voice,
                     control,
-                    value: Some(f32::from(cmd.value) / 255.0),
+                    value: Some(control.value_of_byte(cmd.value)),
                 });
                 state.sound_moved = Some(voice);
             }

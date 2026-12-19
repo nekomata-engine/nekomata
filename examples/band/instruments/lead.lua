@@ -7,6 +7,8 @@ return {
   morph = 0,
   freq = 440,
   volume = 1,
+  reverb = 0.3,
+  delay_send = 0.35,
   amp = 1,
   aux = 1,
   mods = {

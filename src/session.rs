@@ -4024,6 +4024,45 @@ mod tests {
         crate::song_registry::stop_all();
     }
 
+    /// The band example's three spaces read without a warning, and each
+    /// BTN3 press switches to the next: cave, hall, then the default again.
+    #[test]
+    fn the_band_example_steps_through_its_spaces() {
+        use crate::spaces::test_support::{heard, test_mixer};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            std::path::Path::new("examples/band/main.lua"),
+        ));
+        let mixer = test_mixer();
+        crate::msg::take_warnings();
+        let link = EngineLink {
+            spaces: crate::spaces::Spaces::shared(vfs.as_ref(), mixer),
+            ..headless_link(&Config::default()).unwrap()
+        };
+        let mut game = build_game_for(&vfs, true, move |_| Ok(link)).unwrap();
+        assert!(game.last_error().is_none(), "{:?}", game.last_error());
+        assert_eq!(crate::msg::take_warnings(), Vec::<String>::new());
+        let file = |name: &str| {
+            let text = std::fs::read_to_string(format!("examples/band/{name}")).unwrap();
+            crate::sends::read(&text).0
+        };
+        let default = file("sends.lua");
+        assert_eq!(
+            heard(mixer),
+            default,
+            "the game starts in the default space"
+        );
+        let lua = &game.frame().lua;
+        lua.load("input.pressed = function(b) return b == input.BTN3 end")
+            .exec()
+            .unwrap();
+        for expected in [file("sends/cave.lua"), file("sends/hall.lua"), default] {
+            lua.load("_update()").exec().unwrap();
+            assert_eq!(heard(mixer), expected);
+        }
+        crate::song_registry::stop_all();
+    }
+
     /// The presets example lists every factory preset by its file name, in
     /// the library's order, plays each, and stops everything on one button.
     #[cfg(desktop)]

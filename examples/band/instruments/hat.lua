@@ -7,6 +7,7 @@ return {
   morph = 0.5,
   freq = 4000,
   volume = 0.29,
+  delay_send = 0.25,
   pin = 14340,
   amp = 1,
   aux = 0,

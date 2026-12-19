@@ -23,7 +23,7 @@ use crate::spaces::Spaces;
 use crate::vfs::FsBacked;
 use std::path::{Path, PathBuf};
 
-/// The first lines of every `sends.lua` the tab writes.
+/// The first lines of every space file the tab writes.
 const HEADER: &str = "\
 -- Sends settings written by the nekomata tools window.
 -- Hand edits that aren't plain data are lost when the tools save.
@@ -537,7 +537,7 @@ impl SendsEditor {
     }
 }
 
-/// The text of a `sends.lua` setting `sends`: every setting, by section.
+/// The text of a space file setting `sends`: every setting, by section.
 pub(crate) fn write(sends: &Sends) -> String {
     let mut text = format!("{HEADER}return {{\n");
     for section in Section::ALL {

@@ -74,7 +74,9 @@ impl State {
         self.entry.is_some() || self.naming.is_some()
     }
 
-    /// **Live reload**: picks up an outside change to `sends.lua`.
+    /// **Live reload**: the spaces re-read the files saved, added or
+    /// removed outside the tab, and an outside change to the open space's
+    /// file reopens it, showing its warnings.
     pub(super) fn poll(&mut self) {
         if let Some(warnings) = self.editor.poll() {
             self.warnings = warnings;

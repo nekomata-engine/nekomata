@@ -6,7 +6,7 @@ Date: 2026-12-19
 
 Accepted. Amends ADR 0027 (sends set per project, "Lua can't change
 them") and settles the per-song sends ADR 0028 left out of scope.
-Decided in the design Q&A on #328; not built yet.
+Decided in the design Q&A on #328; built in #337-#340.
 
 ## Context
 

@@ -10,11 +10,10 @@
 
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc::Field;
-use super::sends_doc::{
-    Command, Deleting, Knob, SendsEditor, parse_value, space_file, space_label,
-};
+use super::sends_doc::{Command, Deleting, Knob, SendsEditor, parse_value};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
 use crate::sends::Section;
+use crate::spaces::Space;
 use sola_raylib::prelude::*;
 use std::path::Path;
 
@@ -99,8 +98,8 @@ impl State {
         let typed = match naming {
             Naming::New => String::new(),
             Naming::Rename => match self.editor.space() {
-                Some(name) => name.to_string(),
-                None => return Some("the default space is always sends.lua".into()),
+                Space::Named(name) => name.clone(),
+                Space::Default => return Some("the default space is always sends.lua".into()),
             },
         };
         self.entry = None;
@@ -250,7 +249,7 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         return None;
     }
     let (naming, name) = (*naming, typed.clone());
-    if naming == Naming::Rename && state.editor.space() == Some(name.as_str()) {
+    if naming == Naming::Rename && matches!(state.editor.space(), Space::Named(n) if *n == name) {
         state.naming = None;
         return None;
     }
@@ -262,7 +261,7 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         Naming::Rename => state.editor.rename_space(&name).map(|()| {
             format!(
                 "renamed to {}; synth.space calls aren't changed",
-                space_file(Some(&name))
+                crate::spaces::file_of(&name)
             )
         }),
     };
@@ -281,22 +280,17 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     let centred = |s: &str, x: f32| x - font.measure_text(s, SMALL, 0.0).x / 2.0;
 
     let mut toast = None;
-    let labels: Vec<(Option<String>, String)> = state
-        .editor
-        .spaces()
-        .into_iter()
-        .map(|s| (s.map(str::to_string), space_label(s).to_string()))
-        .collect();
-    let widths = labels
+    let spaces = state.editor.spaces();
+    let widths = spaces
         .iter()
-        .map(|(_, l)| font.measure_text(l, SMALL, 0.0).x);
-    let open = state.editor.space().map(str::to_string);
+        .map(|s| font.measure_text(s.label(), SMALL, 0.0).x);
+    let open = state.editor.space().clone();
     let mut picked = None;
     if state.naming.is_some() {
         d.gui_lock();
     }
-    for ((space, label), rect) in labels.iter().zip(picker_rects(widths)) {
-        if super::tab_button(d, rect, label, *space == open) && *space != open {
+    for (space, rect) in spaces.iter().zip(picker_rects(widths)) {
+        if super::tab_button(d, rect, space.label(), *space == open) && *space != open {
             picked = Some(space.clone());
         }
     }
@@ -313,7 +307,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     ];
     d.gui_unlock();
     if let Some(space) = picked {
-        match state.editor.open_space(space.as_deref()) {
+        match state.editor.open_space(&space) {
             Ok(warnings) => state.opened(warnings),
             Err(e) => toast = Some(e),
         }
@@ -326,7 +320,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     }
 
     let doc = state.editor.doc();
-    let file = space_file(state.editor.space());
+    let file = state.editor.space().file();
     let (intro, intro_color) = match (&state.naming, doc.read_only()) {
         (Some((Naming::New, typed)), _) => (
             format!("new space, a copy of {file}: {typed}_"),

@@ -21,37 +21,87 @@ pub(crate) const DIR: &str = "sends";
 /// `synth.space` binding.
 pub(crate) type SharedSpaces = Rc<RefCell<Spaces>>;
 
+/// A space of the project: the default, or one named by its file's stem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Space {
+    Default,
+    Named(String),
+}
+
+impl Space {
+    /// The space's file, relative to the project root: `sends.lua` for the
+    /// default, else `sends/<name>.lua`.
+    #[cfg(desktop)]
+    pub(crate) fn file(&self) -> String {
+        match self {
+            Space::Default => FILE.to_string(),
+            Space::Named(name) => file_of(name),
+        }
+    }
+
+    /// The name the tools window shows: the file stem, or `default`.
+    #[cfg(desktop)]
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Space::Default => "default",
+            Space::Named(name) => name,
+        }
+    }
+}
+
+/// A space's settings as last read, and its file's mtime then, for **live
+/// reload**.
+struct SpaceFile {
+    sends: Sends,
+    mtime: Option<SystemTime>,
+}
+
+impl SpaceFile {
+    /// Reads `file` ([`read_space`]).
+    fn read(vfs: &dyn VirtualFs, file: &str) -> Self {
+        SpaceFile {
+            sends: read_space(vfs, file),
+            mtime: vfs.file_mtime(file),
+        }
+    }
+}
+
 /// The project's spaces, and which one the mixer plays through.
 pub(crate) struct Spaces {
     mixer: &'static AudioEngine,
-    default: Sends,
-    /// `sends.lua`'s mtime when it was last read, for **live reload**.
-    default_mtime: Option<SystemTime>,
+    /// `sends.lua`.
+    default: SpaceFile,
     /// Every space but the default, by name.
-    named: BTreeMap<String, Sends>,
-    /// Each named space's file mtime when it was last read, for **live
-    /// reload**.
-    named_mtimes: BTreeMap<String, Option<SystemTime>>,
-    /// The playing space's name; `None` for the default. A named space
-    /// whose file was removed while it plays stays playing, out of `named`.
-    playing: Option<String>,
+    named: BTreeMap<String, SpaceFile>,
+    /// The playing space. A named space whose file was removed while it
+    /// plays stays playing, out of `named`.
+    playing: Space,
 }
 
 impl Spaces {
+    /// Only the default, at the engine's defaults, on `mixer`; nothing is
+    /// handed over yet.
+    fn empty(mixer: &'static AudioEngine) -> Self {
+        Spaces {
+            mixer,
+            default: SpaceFile {
+                sends: Sends::default(),
+                mtime: None,
+            },
+            named: BTreeMap::new(),
+            playing: Space::Default,
+        }
+    }
+
     /// Reads every space of the project behind `vfs`, logging each
     /// file's problems as a warning, and hands the default's settings to
     /// `mixer`.
     pub(crate) fn load(vfs: &dyn VirtualFs, mixer: &'static AudioEngine) -> Self {
-        let mut spaces = Self {
-            mixer,
-            default: read_space(vfs, FILE),
-            default_mtime: vfs.file_mtime(FILE),
-            named: BTreeMap::new(),
-            named_mtimes: BTreeMap::new(),
-            playing: None,
-        };
+        let mut spaces = Self::empty(mixer);
+        spaces.default = SpaceFile::read(vfs, FILE);
         for name in vfs.space_names() {
-            spaces.read_named(vfs, name);
+            let file = SpaceFile::read(vfs, &file_of(&name));
+            spaces.named.insert(name, file);
         }
         spaces.hand_over();
         spaces
@@ -67,21 +117,17 @@ impl Spaces {
     /// device behind it.
     #[cfg(test)]
     pub(crate) fn headless() -> SharedSpaces {
-        Rc::new(RefCell::new(Self {
-            mixer: Box::leak(Box::new(AudioEngine::new())),
-            default: Sends::default(),
-            default_mtime: None,
-            named: BTreeMap::new(),
-            named_mtimes: BTreeMap::new(),
-            playing: None,
-        }))
+        let mixer = Box::leak(Box::new(AudioEngine::new()));
+        Rc::new(RefCell::new(Self::empty(mixer)))
     }
 
-    /// Switches to the space `name`: the mixer gets its settings at once,
-    /// and tails already ringing ring on under them. An unknown name is
-    /// an error naming the file looked for and the spaces there are.
-    pub(crate) fn select(&mut self, name: &str) -> Result<(), String> {
-        if !self.named.contains_key(name) {
+    /// Switches to `space`: the mixer gets its settings at once, and tails
+    /// already ringing ring on under them. An unknown name is an error
+    /// naming the file looked for and the spaces there are.
+    pub(crate) fn select(&mut self, space: &Space) -> Result<(), String> {
+        if let Space::Named(name) = space
+            && !self.named.contains_key(name)
+        {
             let mut files = vec![FILE.to_string()];
             files.extend(self.named.keys().map(|n| file_of(n)));
             return Err(format!(
@@ -90,14 +136,14 @@ impl Spaces {
                 files.join(", ")
             ));
         }
-        self.playing = Some(name.to_string());
+        self.playing = space.clone();
         self.hand_over();
         Ok(())
     }
 
     /// Switches back to the default space, as [`Spaces::select`] does.
     pub(crate) fn select_default(&mut self) {
-        self.playing = None;
+        self.playing = Space::Default;
         self.hand_over();
     }
 
@@ -110,25 +156,22 @@ impl Spaces {
     pub(crate) fn reload_if_changed(&mut self, vfs: &dyn VirtualFs) -> Vec<String> {
         let mut changed = Vec::new();
         let mut replay = false;
-        let mtime = vfs.file_mtime(FILE);
-        if mtime != self.default_mtime {
-            self.default_mtime = mtime;
-            self.default = read_space(vfs, FILE);
-            replay |= self.playing.is_none();
+        if vfs.file_mtime(FILE) != self.default.mtime {
+            self.default = SpaceFile::read(vfs, FILE);
+            replay |= self.playing == Space::Default;
             changed.push(FILE.to_string());
         }
 
         let names = vfs.space_names();
         let removed: Vec<String> = self
-            .named_mtimes
+            .named
             .keys()
             .filter(|n| !names.contains(n))
             .cloned()
             .collect();
         for name in removed {
             self.named.remove(&name);
-            self.named_mtimes.remove(&name);
-            if self.playing.as_ref() == Some(&name) {
+            if self.is_playing(&name) {
                 crate::msg::warn!(
                     "{} was removed while its space plays; keeping its settings",
                     file_of(&name)
@@ -137,13 +180,14 @@ impl Spaces {
             changed.push(file_of(&name));
         }
         for name in names {
-            let read = self.named_mtimes.get(&name);
-            if read.is_some_and(|&m| m == vfs.file_mtime(&file_of(&name))) {
+            let file = file_of(&name);
+            let read = self.named.get(&name);
+            if read.is_some_and(|read| read.mtime == vfs.file_mtime(&file)) {
                 continue;
             }
-            replay |= self.playing.as_ref() == Some(&name);
-            changed.push(file_of(&name));
-            self.read_named(vfs, name);
+            replay |= self.is_playing(&name);
+            self.named.insert(name, SpaceFile::read(vfs, &file));
+            changed.push(file);
         }
 
         if replay {
@@ -157,8 +201,8 @@ impl Spaces {
     /// `new` plays on in its place, with no warning about the removed file.
     #[cfg(desktop)]
     pub(crate) fn renamed(&mut self, vfs: &dyn VirtualFs, old: &str, new: &str) -> Vec<String> {
-        if self.playing.as_deref() == Some(old) {
-            self.playing = Some(new.to_string());
+        if self.is_playing(old) {
+            self.playing = Space::Named(new.to_string());
         }
         self.reload_if_changed(vfs)
     }
@@ -169,29 +213,26 @@ impl Spaces {
         self.named.keys().map(String::as_str)
     }
 
-    /// The playing space's name; `None` for the default.
+    /// The playing space.
     #[cfg(desktop)]
-    pub(crate) fn playing(&self) -> Option<&str> {
-        self.playing.as_deref()
+    pub(crate) fn playing(&self) -> &Space {
+        &self.playing
     }
 
-    /// Reads the named space `name`, and remembers its file's mtime.
-    fn read_named(&mut self, vfs: &dyn VirtualFs, name: String) {
-        let file = file_of(&name);
-        self.named_mtimes
-            .insert(name.clone(), vfs.file_mtime(&file));
-        self.named.insert(name, read_space(vfs, &file));
+    /// Whether the named space `name` plays.
+    fn is_playing(&self, name: &str) -> bool {
+        matches!(&self.playing, Space::Named(n) if n == name)
     }
 
     /// Hands the playing space's settings to the mixer. A playing space
     /// whose file was removed hands nothing: the mixer keeps its settings.
     fn hand_over(&self) {
         let sends = match &self.playing {
-            Some(name) => match self.named.get(name) {
-                Some(sends) => *sends,
+            Space::Default => self.default.sends,
+            Space::Named(name) => match self.named.get(name) {
+                Some(file) => file.sends,
                 None => return,
             },
-            None => self.default,
         };
         self.mixer.post(Event::SetSends(sends));
     }
@@ -204,7 +245,7 @@ pub(crate) fn file_of(name: &str) -> String {
 
 /// The settings of the space in `file`: read ([`crate::sends::read_named`]),
 /// each problem logged as a warning, or the defaults when it is missing.
-fn read_space(vfs: &dyn VirtualFs, file: &str) -> Sends {
+pub(crate) fn read_space(vfs: &dyn VirtualFs, file: &str) -> Sends {
     let Some(bytes) = vfs.read_file(file) else {
         return Sends::default();
     };
@@ -223,35 +264,31 @@ pub(crate) fn register_api(lua: &mlua::Lua, spaces: &SharedSpaces) -> mlua::Resu
     let synth: mlua::Table = lua.globals().get("synth")?;
     let spaces = spaces.clone();
     let space = lua.create_function(move |_, name: Option<String>| {
-        let mut spaces = spaces.borrow_mut();
-        caught(match name {
-            Some(name) => spaces
-                .select(&name)
+        let space = name.map_or(Space::Default, Space::Named);
+        caught(
+            spaces
+                .borrow_mut()
+                .select(&space)
                 .map_err(|e| mlua::Error::runtime(format!("synth.space: {e}"))),
-            None => {
-                spaces.select_default();
-                Ok(())
-            }
-        })
+        )
     })?;
     let space = fallible_at_caller(lua, space)?;
     synth.set("space", wrap(lua, space, "synth.space", &["string?"])?)?;
     Ok(())
 }
 
+/// What the tests of the spaces and of the tools' Sends tab share.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
-    use crate::bundle::Bundle;
+pub(crate) mod test_support {
+    use super::Space;
+    use crate::audio_engine::AudioEngine;
     use crate::plaits::{DelaySettings, ReverbSettings};
-    use crate::vfs::{BundleBacked, FsBacked};
+    use crate::sends::Sends;
     use std::fs;
-    use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
 
     /// A project folder holding `main.lua` and each of `files`, by path.
-    fn project(files: &[(&str, &str)]) -> TempDir {
+    pub(crate) fn project(files: &[(&str, &str)]) -> TempDir {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("main.lua"), "function _init() end").unwrap();
         for (path, text) in files {
@@ -262,33 +299,28 @@ mod tests {
         dir
     }
 
-    fn fs_vfs(dir: &TempDir) -> FsBacked {
-        FsBacked::from_script_path(&dir.path().join("main.lua"))
-    }
-
     /// A mixer of the test's own, its sends read back after a render.
-    fn test_mixer() -> &'static AudioEngine {
+    pub(crate) fn test_mixer() -> &'static AudioEngine {
         Box::leak(AudioEngine::new_for_test())
     }
 
     /// What `mixer` plays through, once it has applied what it was sent.
-    fn heard(mixer: &AudioEngine) -> Sends {
+    pub(crate) fn heard(mixer: &AudioEngine) -> Sends {
         mixer.render_for_test(1);
         mixer.sends_for_test()
     }
 
-    /// Writes `text` to the project's `path`, stamped `secs` seconds past
-    /// the epoch so a save always reads as new.
-    fn save(dir: &TempDir, path: &str, text: &str, secs: u64) {
-        let path = dir.path().join(path);
-        fs::write(&path, text).unwrap();
-        crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+    /// The named space `name`.
+    pub(crate) fn named(name: &str) -> Space {
+        Space::Named(name.to_string())
     }
 
-    const HALL: &str = "return { reverb = { decay = 0.9, tone = 0.2 } }";
-    const CAVE: &str = "return { delay = { time = 900 } }";
+    /// A space file, and the settings it reads as ([`hall`]).
+    pub(crate) const HALL: &str = "return { reverb = { decay = 0.9, tone = 0.2 } }";
+    /// A space file, and the settings it reads as ([`cave`]).
+    pub(crate) const CAVE: &str = "return { delay = { time = 900 } }";
 
-    fn hall() -> Sends {
+    pub(crate) fn hall() -> Sends {
         Sends {
             reverb: ReverbSettings {
                 decay: 0.9,
@@ -299,7 +331,7 @@ mod tests {
         }
     }
 
-    fn cave() -> Sends {
+    pub(crate) fn cave() -> Sends {
         Sends {
             delay: DelaySettings {
                 time_ms: 900.0,
@@ -307,6 +339,30 @@ mod tests {
             },
             ..Sends::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::audio_engine::{Bus, InstrumentOpts, PartOpts};
+    use crate::bundle::Bundle;
+    use crate::vfs::{BundleBacked, FsBacked};
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+    use tempfile::TempDir;
+
+    fn fs_vfs(dir: &TempDir) -> FsBacked {
+        FsBacked::from_script_path(&dir.path().join("main.lua"))
+    }
+
+    /// Writes `text` to the project's `path`, stamped `secs` seconds past
+    /// the epoch so a save always reads as new.
+    fn save(dir: &TempDir, path: &str, text: &str, secs: u64) {
+        let path = dir.path().join(path);
+        fs::write(&path, text).unwrap();
+        crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
     }
 
     /// Plays a note into the reverb and ends it, so its tail rings.
@@ -341,7 +397,7 @@ mod tests {
         let mut spaces = Spaces::load(&fs_vfs(&dir), mixer);
         assert_eq!(heard(mixer), Sends::default());
         assert_eq!(crate::msg::take_warnings(), Vec::<String>::new());
-        assert!(spaces.select("cave").is_err());
+        assert!(spaces.select(&named("cave")).is_err());
         assert_eq!(heard(mixer), Sends::default());
     }
 
@@ -350,7 +406,7 @@ mod tests {
         let dir = project(&[(FILE, HALL), ("sends/cave.lua", CAVE)]);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&fs_vfs(&dir), mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(heard(mixer), cave());
         spaces.select_default();
         assert_eq!(heard(mixer), hall());
@@ -362,7 +418,7 @@ mod tests {
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&fs_vfs(&dir), mixer);
         ring_a_tail(mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert!(rings(mixer), "the tail rings on");
         assert_eq!(mixer.sends_for_test(), cave());
     }
@@ -372,9 +428,9 @@ mod tests {
         let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&fs_vfs(&dir), mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(
-            spaces.select("cvae"),
+            spaces.select(&named("cvae")),
             Err("no space `cvae`: there is no sends/cvae.lua \
                  (the spaces are sends.lua, sends/cave.lua, sends/hall.lua)"
                 .into())
@@ -392,7 +448,7 @@ mod tests {
             crate::msg::take_warnings(),
             ["sends/cave.lua: `delay.time` is -1, outside 1-2000; using 300"]
         );
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(heard(mixer), Sends::default());
         assert_eq!(
             crate::msg::take_warnings(),
@@ -413,7 +469,7 @@ mod tests {
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&BundleBacked::new(shipped), mixer);
         assert_eq!(heard(mixer), hall());
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(heard(mixer), cave());
     }
 
@@ -446,7 +502,7 @@ mod tests {
         let vfs = fs_vfs(&dir);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         save(&dir, FILE, HALL, 2);
         assert_eq!(spaces.reload_if_changed(&vfs), [FILE]);
         assert_eq!(heard(mixer), cave());
@@ -476,7 +532,7 @@ mod tests {
         let vfs = fs_vfs(&dir);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert!(spaces.reload_if_changed(&vfs).is_empty(), "nothing changed");
 
         ring_a_tail(mixer);
@@ -496,7 +552,7 @@ mod tests {
         save(&dir, "sends/cave.lua", CAVE, 2);
         assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
         assert_eq!(heard(mixer), hall());
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(heard(mixer), cave(), "the save applies once it plays");
     }
 
@@ -506,12 +562,12 @@ mod tests {
         let vfs = fs_vfs(&dir);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
-        assert!(spaces.select("cave").is_err());
+        assert!(spaces.select(&named("cave")).is_err());
 
         fs::create_dir(dir.path().join(DIR)).unwrap();
         save(&dir, "sends/cave.lua", CAVE, 1);
         assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert_eq!(heard(mixer), cave());
     }
 
@@ -524,7 +580,7 @@ mod tests {
         fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
         assert_eq!(spaces.reload_if_changed(&vfs), ["sends/cave.lua"]);
         assert_eq!(
-            spaces.select("cave"),
+            spaces.select(&named("cave")),
             Err("no space `cave`: there is no sends/cave.lua \
                  (the spaces are sends.lua, sends/hall.lua)"
                 .into())
@@ -538,7 +594,7 @@ mod tests {
         let vfs = fs_vfs(&dir);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         crate::msg::take_warnings();
 
         fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
@@ -549,7 +605,7 @@ mod tests {
             ["sends/cave.lua was removed while its space plays; keeping its settings"]
         );
         assert!(
-            spaces.select("cave").is_err(),
+            spaces.select(&named("cave")).is_err(),
             "it can't be switched back to"
         );
         assert_eq!(heard(mixer), cave(), "a failed switch changes nothing");
@@ -567,7 +623,7 @@ mod tests {
         let vfs = BundleBacked::new(bundle);
         let mixer = test_mixer();
         let mut spaces = Spaces::load(&vfs, mixer);
-        spaces.select("cave").unwrap();
+        spaces.select(&named("cave")).unwrap();
         assert!(spaces.reload_if_changed(&vfs).is_empty());
         assert_eq!(heard(mixer), cave());
     }

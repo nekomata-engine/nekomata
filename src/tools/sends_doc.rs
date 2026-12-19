@@ -19,7 +19,7 @@ use super::instrument_doc::format_number;
 use crate::audio_engine::AudioEngine;
 use crate::plaits::DELAY_MAX_TIME_MS;
 use crate::sends::{SETTINGS, Section, Sends, Setting};
-use crate::spaces::Spaces;
+use crate::spaces::{Space, Spaces};
 use crate::vfs::FsBacked;
 use std::path::{Path, PathBuf};
 
@@ -274,18 +274,6 @@ impl SendsDoc {
     }
 }
 
-/// The name the tab shows for a space: its file stem, or `default` for
-/// the **default space** (`None`).
-pub(crate) fn space_label(space: Option<&str>) -> &str {
-    space.unwrap_or("default")
-}
-
-/// The file of a space, relative to the project root: `sends.lua` for the
-/// default (`None`), else `sends/<name>.lua`.
-pub(crate) fn space_file(space: Option<&str>) -> String {
-    space.map_or_else(|| crate::sends::FILE.to_string(), crate::spaces::file_of)
-}
-
 /// The project behind the tab: its folder, and its spaces, which play
 /// through the tools window's mixer.
 struct Project {
@@ -343,30 +331,31 @@ impl SendsEditor {
         (editor, warnings)
     }
 
-    /// Every space the picker lists: the default (`None`) first, then the
-    /// others by name.
-    pub(crate) fn spaces(&self) -> Vec<Option<&str>> {
+    /// Every space the picker lists: the default first, then the others
+    /// by name.
+    pub(crate) fn spaces(&self) -> Vec<Space> {
         let named = self.project.iter().flat_map(|p| p.spaces.names());
-        std::iter::once(None).chain(named.map(Some)).collect()
+        std::iter::once(Space::Default)
+            .chain(named.map(|name| Space::Named(name.to_string())))
+            .collect()
     }
 
-    /// The open space, which the tools window plays through; `None` for
-    /// the default.
-    pub(crate) fn space(&self) -> Option<&str> {
-        self.project.as_ref()?.spaces.playing()
+    /// The open space, which the tools window plays through; the default
+    /// with no project open.
+    pub(crate) fn space(&self) -> &Space {
+        self.project
+            .as_ref()
+            .map_or(&Space::Default, |p| p.spaces.playing())
     }
 
-    /// Opens `space` (`None` for the default): the tools window's mixer
-    /// gets its settings, and the tab edits its file, dropping the undo
-    /// history. Returns the reader's warnings; the error is the toast.
-    pub(crate) fn open_space(&mut self, space: Option<&str>) -> Result<Vec<String>, String> {
+    /// Opens `space`: the tools window's mixer gets its settings, and the
+    /// tab edits its file, dropping the undo history. Returns the reader's
+    /// warnings; the error is the toast.
+    pub(crate) fn open_space(&mut self, space: &Space) -> Result<Vec<String>, String> {
         let Some(project) = &mut self.project else {
             return Err("no project is open".into());
         };
-        match space {
-            Some(name) => project.spaces.select(name)?,
-            None => project.spaces.select_default(),
-        }
+        project.spaces.select(space)?;
         Ok(self.reopen())
     }
 
@@ -389,7 +378,7 @@ impl SendsEditor {
             })
             .map_err(|e| format!("couldn't save {file}: {e}"))?;
         self.poll();
-        self.open_space(Some(name))
+        self.open_space(&Space::Named(name.to_string()))
     }
 
     /// Rename: moves the open space's file to the space `new`'s, keeping
@@ -398,7 +387,7 @@ impl SendsEditor {
     /// default space, and for a name [`new_space`](Self::new_space)
     /// refuses; changing only the letter case is fine.
     pub(crate) fn rename_space(&mut self, new: &str) -> Result<(), String> {
-        let Some(old) = self.space().map(str::to_string) else {
+        let Space::Named(old) = self.space().clone() else {
             return Err("the default space is always sends.lua".into());
         };
         if new == old {
@@ -420,7 +409,7 @@ impl SendsEditor {
     /// [`ConfirmDelete::SECS`] opens the default space and deletes the
     /// open space's file. There is no undo. Refused for the default space.
     pub(crate) fn press_delete(&mut self) -> Result<Deleting, String> {
-        let (Some(name), Some(project)) = (self.space().map(str::to_string), &self.project) else {
+        let (Space::Named(name), Some(project)) = (self.space().clone(), &self.project) else {
             self.delete.disarm();
             return Err("the default space can't be deleted".into());
         };
@@ -429,7 +418,7 @@ impl SendsEditor {
             return Ok(Deleting::Asked(file));
         }
         let path = project.root.join(&file);
-        self.open_space(None)?;
+        self.open_space(&Space::Default)?;
         std::fs::remove_file(path).map_err(|e| format!("couldn't delete {file}: {e}"))?;
         self.poll();
         Ok(Deleting::Deleted(file))
@@ -460,7 +449,7 @@ impl SendsEditor {
         }
         // Names on disk now, not as last polled.
         project.spaces.reload_if_changed(&project.vfs);
-        let taken = name.eq_ignore_ascii_case(space_label(None))
+        let taken = name.eq_ignore_ascii_case(Space::Default.label())
             || project
                 .spaces
                 .names()
@@ -477,7 +466,7 @@ impl SendsEditor {
         let Some(project) = &self.project else {
             return Vec::new();
         };
-        let path = project.root.join(space_file(project.spaces.playing()));
+        let path = project.root.join(project.spaces.playing().file());
         let seen = Fingerprint::of(&path);
         let text = std::fs::read_to_string(&path).ok();
         let (doc, warnings) = SendsDoc::open(text.as_deref());
@@ -507,7 +496,7 @@ impl SendsEditor {
         }
         let written = std::fs::write(&*path, write(self.doc.sends()));
         *seen = Fingerprint::of(path);
-        written.map_err(|e| format!("couldn't save {}: {e}", space_file(self.space())))
+        written.map_err(|e| format!("couldn't save {}: {e}", self.space().file()))
     }
 
     /// **Live reload**: the spaces re-read their changed files (the open
@@ -526,11 +515,11 @@ impl SendsEditor {
             return None;
         }
         // A removed space keeps playing, so its settings stay open.
-        if let Some(name) = project.spaces.playing()
+        if let Space::Named(_) = project.spaces.playing()
             && now.is_missing()
         {
             *seen = now;
-            let file = crate::spaces::file_of(name);
+            let file = project.spaces.playing().file();
             return Some(vec![format!("{file} was removed; an edit saves it again")]);
         }
         Some(self.reopen())
@@ -557,6 +546,7 @@ pub(crate) fn write(sends: &Sends) -> String {
 mod tests {
     use super::*;
     use crate::sends;
+    use crate::spaces::test_support::test_mixer;
 
     #[test]
     fn written_defaults_read_back_the_same_with_no_warnings() {
@@ -597,11 +587,6 @@ mod tests {
         let (doc, warnings) = SendsDoc::open(Some(&write(&Sends::default())));
         assert_eq!(doc.read_only(), None);
         assert!(warnings.is_empty());
-    }
-
-    /// A mixer of the test's own, its sends read back after a render.
-    fn mixer() -> &'static AudioEngine {
-        Box::leak(AudioEngine::new_for_test())
     }
 
     fn turn(knob: Knob, travel: f32) -> Command {
@@ -694,55 +679,46 @@ mod tests {
 
     mod spaces {
         use super::*;
+        use crate::spaces::test_support::{CAVE, HALL, heard, named, project};
         use std::fs;
         use std::time::{Duration, SystemTime};
         use tempfile::TempDir;
 
-        /// A project folder holding `main.lua` and each of `files`, by path.
-        fn project(files: &[(&str, &str)]) -> TempDir {
-            let dir = TempDir::new().unwrap();
-            fs::write(dir.path().join("main.lua"), "function _init() end").unwrap();
-            for (path, text) in files {
-                let path = dir.path().join(path);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, text).unwrap();
-            }
-            dir
+        /// The labels of the spaces the picker lists, in its order.
+        fn listed(editor: &SendsEditor) -> Vec<String> {
+            editor
+                .spaces()
+                .iter()
+                .map(|s| s.label().to_string())
+                .collect()
         }
-
-        /// What `mixer` plays through, once it has applied what it was sent.
-        fn heard(mixer: &AudioEngine) -> Sends {
-            mixer.render_for_test(1);
-            mixer.sends_for_test()
-        }
-
-        const CAVE: &str = "return { delay = { time = 900 } }";
-        const HALL: &str = "return { reverb = { decay = 0.9 } }";
 
         #[test]
         fn the_picker_lists_the_default_then_the_spaces_by_name() {
             let dir = project(&[("sends/hall.lua", HALL), ("sends/cave.lua", CAVE)]);
-            let (editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            assert_eq!(editor.spaces(), [None, Some("cave"), Some("hall")]);
-            assert_eq!(editor.space(), None, "the default space opens first");
-            assert_eq!(space_label(editor.space()), "default");
-            assert_eq!(space_label(Some("cave")), "cave");
+            let (editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            assert_eq!(listed(&editor), ["default", "cave", "hall"]);
+            assert_eq!(
+                *editor.space(),
+                Space::Default,
+                "the default space opens first"
+            );
         }
 
         #[test]
         fn opening_a_space_hands_its_settings_to_the_mixer_and_edits_them() {
             let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
             assert_eq!(heard(mixer).reverb.decay, 0.9, "the default plays first");
 
-            assert_eq!(editor.open_space(Some("cave")), Ok(Vec::new()));
-            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(editor.open_space(&named("cave")), Ok(Vec::new()));
+            assert_eq!(*editor.space(), named("cave"));
             assert_eq!(heard(mixer).delay.time_ms, 900.0);
             assert_eq!(heard(mixer).reverb, Sends::default().reverb);
             assert_eq!(editor.doc().sends().delay.time_ms, 900.0);
 
-            editor.open_space(None).unwrap();
+            editor.open_space(&Space::Default).unwrap();
             assert_eq!(heard(mixer).reverb.decay, 0.9);
             assert_eq!(editor.doc().sends().reverb.decay, 0.9);
         }
@@ -750,28 +726,28 @@ mod tests {
         #[test]
         fn opening_a_space_drops_the_last_ones_undo_history() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             assert!(!editor.doc().can_undo());
         }
 
         #[test]
         fn an_unknown_space_is_refused_and_changes_nothing() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
-            assert!(editor.open_space(Some("cvae")).is_err());
-            assert_eq!(editor.space(), Some("cave"));
+            editor.open_space(&named("cave")).unwrap();
+            assert!(editor.open_space(&named("cvae")).is_err());
+            assert_eq!(*editor.space(), named("cave"));
             assert_eq!(heard(mixer).delay.time_ms, 900.0);
         }
 
         #[test]
         fn with_no_project_only_the_default_is_listed() {
-            let (mut editor, _) = SendsEditor::open(None, mixer());
-            assert_eq!(editor.spaces(), [None]);
-            assert!(editor.open_space(None).is_err());
+            let (mut editor, _) = SendsEditor::open(None, test_mixer());
+            assert_eq!(listed(&editor), ["default"]);
+            assert!(editor.open_space(&Space::Default).is_err());
         }
 
         fn text(dir: &TempDir, path: &str) -> Option<String> {
@@ -781,8 +757,8 @@ mod tests {
         #[test]
         fn edits_save_to_the_open_spaces_own_file() {
             let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            editor.open_space(Some("cave")).unwrap();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            editor.open_space(&named("cave")).unwrap();
             editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
 
             assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
@@ -796,9 +772,9 @@ mod tests {
         fn a_space_that_isnt_plain_data_opens_read_only_and_is_never_overwritten() {
             let odd = "local t = 120\nreturn { delay = { time = t } }\n";
             let dir = project(&[("sends/cave.lua", odd)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             assert!(editor.doc().read_only().is_some());
             assert_eq!(heard(mixer).delay.time_ms, 120.0, "it still plays");
             assert!(editor.run(Command::Reset(Knob::DelayTime)).is_err());
@@ -808,8 +784,8 @@ mod tests {
         #[test]
         fn a_space_changed_outside_the_tab_is_reread() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            editor.open_space(Some("cave")).unwrap();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            editor.open_space(&named("cave")).unwrap();
             editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
             assert_eq!(editor.poll(), None, "its own save isn't an outside change");
 
@@ -818,7 +794,7 @@ mod tests {
             crate::vfs::touch(&path, SystemTime::UNIX_EPOCH + Duration::from_secs(1));
             let warnings = editor.poll().expect("reopened");
             assert_eq!(warnings.len(), 1, "{warnings:?}");
-            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(*editor.space(), named("cave"));
             assert_eq!(editor.doc().sends().delay.time_ms, 40.0);
             assert!(!editor.doc().can_undo());
         }
@@ -826,9 +802,9 @@ mod tests {
         #[test]
         fn an_edit_reaches_the_mixer_once_the_spaces_reload() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
             // A save within the same mtime tick reads as unchanged.
             let path = dir.path().join("sends/cave.lua");
@@ -840,16 +816,16 @@ mod tests {
         #[test]
         fn removing_the_open_spaces_file_keeps_its_settings_open_and_warns() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             fs::remove_file(dir.path().join("sends/cave.lua")).unwrap();
             let warnings = editor.poll().expect("noticed");
             assert_eq!(
                 warnings,
                 ["sends/cave.lua was removed; an edit saves it again"]
             );
-            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(*editor.space(), named("cave"));
             assert_eq!(editor.doc().sends().delay.time_ms, 900.0);
             assert_eq!(heard(mixer).delay.time_ms, 900.0);
             assert_eq!(editor.poll(), None);
@@ -861,14 +837,14 @@ mod tests {
         #[test]
         fn new_copies_the_open_space_under_its_name_and_opens_it() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
 
             assert_eq!(editor.new_space("deep_cave"), Ok(Vec::new()));
-            assert_eq!(editor.space(), Some("deep_cave"));
-            assert_eq!(editor.spaces(), [None, Some("cave"), Some("deep_cave")]);
+            assert_eq!(*editor.space(), named("deep_cave"));
+            assert_eq!(listed(&editor), ["default", "cave", "deep_cave"]);
             let (copy, warnings) = sends::read(&text(&dir, "sends/deep_cave.lua").unwrap());
             assert!(warnings.is_empty(), "{warnings:?}");
             assert_eq!(copy.delay.time_ms, 900.0);
@@ -885,8 +861,8 @@ mod tests {
         #[test]
         fn new_and_rename_refuse_a_taken_or_bad_name_and_change_nothing() {
             let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            editor.open_space(Some("cave")).unwrap();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            editor.open_space(&named("cave")).unwrap();
             for name in ["hall", "HALL", "default", "", "deep cave", "a/b", "x.y"] {
                 assert!(editor.new_space(name).is_err(), "new {name:?}");
                 assert!(editor.rename_space(name).is_err(), "rename {name:?}");
@@ -895,30 +871,30 @@ mod tests {
                 editor.new_space("Hall"),
                 Err("a space named Hall already exists".into())
             );
-            assert_eq!(editor.spaces(), [None, Some("cave"), Some("hall")]);
-            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(listed(&editor), ["default", "cave", "hall"]);
+            assert_eq!(*editor.space(), named("cave"));
             assert_eq!(text(&dir, "sends/cave.lua").as_deref(), Some(CAVE));
             assert_eq!(text(&dir, "sends/hall.lua").as_deref(), Some(HALL));
         }
 
         #[test]
         fn new_needs_a_project() {
-            let (mut editor, _) = SendsEditor::open(None, mixer());
+            let (mut editor, _) = SendsEditor::open(None, test_mixer());
             assert!(editor.new_space("cave").is_err());
         }
 
         #[test]
         fn rename_moves_the_file_and_keeps_it_open_with_its_undo() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
             editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
             let saved = text(&dir, "sends/cave.lua");
 
             assert_eq!(editor.rename_space("grotto"), Ok(()));
-            assert_eq!(editor.space(), Some("grotto"));
-            assert_eq!(editor.spaces(), [None, Some("grotto")]);
+            assert_eq!(*editor.space(), named("grotto"));
+            assert_eq!(listed(&editor), ["default", "grotto"]);
             assert_eq!(text(&dir, "sends/cave.lua"), None);
             assert_eq!(text(&dir, "sends/grotto.lua"), saved);
             assert!(editor.doc().can_undo());
@@ -934,28 +910,28 @@ mod tests {
         #[test]
         fn rename_can_change_only_the_letter_case() {
             let dir = project(&[("sends/cave.lua", CAVE)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            editor.open_space(Some("cave")).unwrap();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            editor.open_space(&named("cave")).unwrap();
             assert_eq!(editor.rename_space("Cave"), Ok(()));
-            assert_eq!(editor.spaces(), [None, Some("Cave")]);
+            assert_eq!(listed(&editor), ["default", "Cave"]);
             assert_eq!(text(&dir, "sends/Cave.lua").as_deref(), Some(CAVE));
         }
 
         #[test]
         fn the_default_space_cant_be_renamed() {
             let dir = project(&[(sends::FILE, HALL)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             assert!(editor.rename_space("hall").is_err());
-            assert_eq!(editor.spaces(), [None]);
+            assert_eq!(listed(&editor), ["default"]);
             assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
         }
 
         #[test]
         fn delete_asks_once_then_removes_the_file_and_opens_the_default() {
             let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
-            let mixer = mixer();
+            let mixer = test_mixer();
             let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
-            editor.open_space(Some("cave")).unwrap();
+            editor.open_space(&named("cave")).unwrap();
 
             assert_eq!(
                 editor.press_delete(),
@@ -969,8 +945,8 @@ mod tests {
             );
             assert!(!editor.delete_armed());
             assert_eq!(text(&dir, "sends/cave.lua"), None);
-            assert_eq!(editor.spaces(), [None]);
-            assert_eq!(editor.space(), None);
+            assert_eq!(listed(&editor), ["default"]);
+            assert_eq!(*editor.space(), Space::Default);
             assert_eq!(editor.doc().sends().reverb.decay, 0.9);
             assert_eq!(heard(mixer).reverb.decay, 0.9);
             assert_eq!(heard(mixer).delay, Sends::default().delay);
@@ -980,13 +956,13 @@ mod tests {
         #[test]
         fn an_unconfirmed_delete_lapses_or_is_forgotten_on_opening_another_space() {
             let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
-            editor.open_space(Some("cave")).unwrap();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+            editor.open_space(&named("cave")).unwrap();
             editor.press_delete().unwrap();
             editor.tick(ConfirmDelete::SECS + 0.1);
             assert!(matches!(editor.press_delete(), Ok(Deleting::Asked(_))));
 
-            editor.open_space(Some("hall")).unwrap();
+            editor.open_space(&named("hall")).unwrap();
             assert!(!editor.delete_armed());
             assert!(matches!(editor.press_delete(), Ok(Deleting::Asked(_))));
             assert!(text(&dir, "sends/cave.lua").is_some());
@@ -996,7 +972,7 @@ mod tests {
         #[test]
         fn delete_is_refused_for_the_default_space() {
             let dir = project(&[(sends::FILE, HALL)]);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             assert!(editor.press_delete().is_err());
             assert!(!editor.delete_armed());
             assert!(editor.press_delete().is_err());
@@ -1063,20 +1039,20 @@ mod tests {
         #[test]
         fn it_opens_the_projects_file_and_writes_nothing_until_a_change() {
             let dir = project(None);
-            let (editor, warnings) = SendsEditor::open(Some(dir.path()), mixer());
+            let (editor, warnings) = SendsEditor::open(Some(dir.path()), test_mixer());
             assert_eq!(*editor.doc().sends(), Sends::default());
             assert!(warnings.is_empty());
             assert_eq!(file_text(&dir), None);
 
             let dir = project(Some("return { delay = { time = 120 } }"));
-            let (editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             assert_eq!(editor.doc().sends().delay.time_ms, 120.0);
         }
 
         #[test]
         fn a_finished_change_saves_a_file_the_game_reads_the_same() {
             let dir = project(None);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             editor.run(Command::Begin).unwrap();
             editor.run(turn(Knob::DelayFeedback, 0.3)).unwrap();
             assert_eq!(file_text(&dir), None, "no save mid-drag");
@@ -1084,7 +1060,10 @@ mod tests {
             editor.run(Command::Set(Knob::DelayTime, 480.0)).unwrap();
 
             let vfs = FsBacked::from_project_dir(dir.path().to_path_buf());
-            assert_eq!(sends::read_project(&vfs), *editor.doc().sends());
+            assert_eq!(
+                crate::spaces::read_space(&vfs, sends::FILE),
+                *editor.doc().sends()
+            );
             let (_, warnings) = sends::read(&file_text(&dir).unwrap());
             assert!(warnings.is_empty(), "{warnings:?}");
         }
@@ -1093,14 +1072,14 @@ mod tests {
         fn a_read_only_file_is_never_overwritten() {
             let text = "local t = { reverb = { level = 1 } }\nreturn t\n";
             let dir = project(Some(text));
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             assert!(editor.run(Command::Reset(Knob::ReverbLevel)).is_err());
             assert_eq!(file_text(&dir).as_deref(), Some(text));
         }
 
         #[test]
         fn with_no_project_every_edit_is_refused() {
-            let (mut editor, _) = SendsEditor::open(None, mixer());
+            let (mut editor, _) = SendsEditor::open(None, test_mixer());
             assert_eq!(*editor.doc().sends(), Sends::default());
             assert!(editor.run(Command::Reset(Knob::ReverbLevel)).is_err());
         }
@@ -1108,7 +1087,7 @@ mod tests {
         #[test]
         fn an_outside_change_reopens_the_file_and_its_own_save_does_not() {
             let dir = project(None);
-            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
             editor.run(Command::Set(Knob::ReverbDecay, 0.2)).unwrap();
             assert_eq!(editor.poll(), None);
             assert!(editor.doc().can_undo());

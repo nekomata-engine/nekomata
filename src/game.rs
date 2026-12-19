@@ -76,6 +76,9 @@ pub(crate) struct EngineLink {
     /// `Game::build` rescans it from the project; [`Game::rescan_images`]
     /// rescans it when images change.
     pub(crate) images: Rc<std::cell::RefCell<ImageIndex>>,
+    /// The project's **spaces**, behind `synth.space`. [`Game::build`]
+    /// starts the game in the default space.
+    pub(crate) spaces: crate::spaces::SharedSpaces,
 }
 
 impl EngineLink {
@@ -96,6 +99,7 @@ impl EngineLink {
             fullscreen: Rc::new(std::cell::Cell::new(false)),
             quit_requested: Rc::new(std::cell::Cell::new(false)),
             images: Rc::default(),
+            spaces: crate::spaces::Spaces::headless(),
         }
     }
 }
@@ -223,6 +227,10 @@ impl Game {
         // now names until the game restarts (reported just above).
         let config = Config { lua_vm, ..parsed };
         let link = link(&config)?;
+        // A game starts, and a reset starts again, in the default space,
+        // ahead of any note `_init` plays: the mixer applies events in
+        // the order they are posted.
+        link.spaces.borrow_mut().select_default();
         link.images.borrow_mut().rescan(vfs);
         link.menu_items
             .borrow_mut()
@@ -294,7 +302,8 @@ impl Game {
     /// tails, clears **menu items**,
     /// running **effects** and **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
-    /// or upvalue from the previous run survives, and runs `_init` again.
+    /// or upvalue from the previous run survives, and runs `_init` again
+    /// in the **default space**.
     /// Everything behind the link (input, save id, audio, shader) carries
     /// over, and so do the settings the game started with: the window and
     /// render target were sized from them.
@@ -647,6 +656,7 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     register_fullscreen_api(lua, &link.fullscreen).map_err(ctx("neko.toggle_fullscreen"))?;
     register_quit_api(lua, &link.quit_requested).map_err(ctx("neko.quit"))?;
     register_image_api(lua, &link.images).map_err(ctx("gfx.img* API"))?;
+    crate::spaces::register_api(lua, &link.spaces).map_err(ctx("synth.space"))?;
     register_sprite_batch_api(lua).map_err(ctx("gfx.spr_batch*"))?;
 
     let neko: LuaTable = lua.globals().get("neko")?;
@@ -1020,6 +1030,9 @@ mod tests {
         fn read_script(&self) -> Option<Vec<u8>> {
             self.bundle.read_script()
         }
+        fn space_names(&self) -> Vec<String> {
+            self.bundle.space_names()
+        }
         fn read_sprites(&self) -> Option<Vec<u8>> {
             self.bundle.read_sprites()
         }
@@ -1273,6 +1286,104 @@ mod tests {
 
             let after = engine().render_for_test(48_000);
             assert!(after.iter().all(|s| *s == 0.0), "an echo survives a reset");
+        }
+
+        #[test]
+        fn an_exported_game_switches_spaces_from_lua() {
+            use crate::spaces::test_support::{CAVE, cave, heard, project, test_mixer};
+            let _guard = lock_engine_for_test();
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let bundle = crate::bundle::Bundle::from_project(&dir.path().join("main.lua")).unwrap();
+            let mut bytes = Vec::new();
+            bundle.serialize(&mut bytes).unwrap();
+            let shipped =
+                crate::bundle::Bundle::deserialize(&mut std::io::Cursor::new(bytes)).unwrap();
+            let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::BundleBacked::new(shipped));
+
+            let mixer = test_mixer();
+            let link = EngineLink {
+                spaces: crate::spaces::Spaces::shared(vfs.as_ref(), mixer),
+                ..EngineLink::headless(crate::game_id::GameId::resolve(
+                    Some("com.nekomata.test"),
+                    None,
+                    None,
+                ))
+            };
+            let lua_vm = crate::config::declared_lua_vm(&vfs);
+            let mut game = Game::build(&vfs, true, lua_vm, move |_| Ok(link)).unwrap();
+            game.frame()
+                .lua
+                .load(r#"synth.space("cave")"#)
+                .exec()
+                .unwrap();
+            assert_eq!(heard(mixer), cave());
+        }
+
+        #[test]
+        fn synth_space_switches_the_projects_spaces_and_a_reset_goes_back_to_the_default() {
+            use crate::sends::Sends;
+            let _guard = lock_engine_for_test();
+            let vfs = project(&[
+                ("main.lua", "function _init() end"),
+                ("sends/cave.lua", "return { delay = { time = 900 } }"),
+            ]);
+            let mixer: &'static crate::audio_engine::AudioEngine =
+                Box::leak(crate::audio_engine::AudioEngine::new_for_test());
+            let heard = || {
+                mixer.render_for_test(1);
+                mixer.sends_for_test()
+            };
+            let spaces = crate::spaces::Spaces::shared(vfs.as_ref(), mixer);
+            let link = EngineLink {
+                spaces,
+                ..EngineLink::headless(crate::game_id::GameId::resolve(
+                    Some("com.nekomata.test"),
+                    None,
+                    None,
+                ))
+            };
+            let mut game = Game::build(
+                &vfs,
+                true,
+                crate::config::declared_lua_vm(&vfs),
+                move |_| Ok(link),
+            )
+            .unwrap();
+            let run = |game: &mut Game, code: &str| game.frame().lua.load(code).exec();
+
+            run(&mut game, r#"synth.space("cave")"#).unwrap();
+            assert_eq!(heard().delay.time_ms, 900.0);
+
+            let err = run(&mut game, r#"synth.space("nope")"#).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("synth.space: no space `nope`: there is no sends/nope.lua"),
+                "{err}"
+            );
+            assert!(
+                run(&mut game, "synth.space(3)").is_err(),
+                "a space is named, not given as values"
+            );
+            assert!(
+                run(&mut game, "synth.space({ delay = { time = 5 } })").is_err(),
+                "Lua can't set raw values"
+            );
+            assert_eq!(
+                heard().delay.time_ms,
+                900.0,
+                "a failed switch changes nothing"
+            );
+
+            run(&mut game, "synth.space()").unwrap();
+            assert_eq!(heard(), Sends::default());
+
+            run(&mut game, r#"synth.space("cave")"#).unwrap();
+            assert!(game.reset());
+            assert_eq!(
+                heard(),
+                Sends::default(),
+                "a reset goes back to the default"
+            );
         }
 
         /// A reset whose fresh build fails (here, the saved script now

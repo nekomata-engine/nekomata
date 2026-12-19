@@ -222,8 +222,8 @@ pub(crate) fn bounce_project(dir: &Path, opts: &Options) -> Result<Report, Strin
         }
     };
     let mut report = Report::default();
-    // Read as the game reads them (`sends::read_project`): lossily, the
-    // defaults when there is no file.
+    // Read as the game reads the default space (`spaces::read_space`):
+    // lossily, the defaults when there is no file.
     let sends = opts.wet.then(|| {
         let Ok(bytes) = std::fs::read(dir.join(crate::sends::FILE)) else {
             return crate::sends::Sends::default();

@@ -571,3 +571,12 @@ details, no specs.
   music don't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
+- **Space** (ADR 0029) — one named set of the **sends**' settings: the
+  reverb's and the delay's. A game hears one space at a time and switches
+  between them from Lua; the tools window plays through the space open in
+  its Sends tab. Songs carry none.
+  _Avoid_: room (reverb only), sends preset (presets are instruments'),
+  scene.
+- **Default space** (ADR 0029) — the **space** a game starts in and goes
+  back to on reset: the project's own sends settings, or the engine's
+  defaults when it has none.

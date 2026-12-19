@@ -1615,7 +1615,7 @@ pub struct AudioEngine {
 unsafe impl Sync for AudioEngine {}
 
 impl AudioEngine {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             ring: EventRing::new(),
             voices: UnsafeCell::new([const { Voice::silent() }; MAX_VOICES]),

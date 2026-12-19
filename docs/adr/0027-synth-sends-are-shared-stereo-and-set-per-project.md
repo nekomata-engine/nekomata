@@ -6,6 +6,7 @@ Date: 2026-12-17
 
 Accepted. Follows up ADR 0021 (send effects out of V1) and ADR 0022
 (factory presets ship dry). Decided in the design Q&A on #275.
+Amended by ADR 0029: Lua switches between named spaces.
 
 ## Context
 
@@ -39,8 +40,9 @@ every synth voice, as the M8's are.
   in one `sends.lua` at the project root, edited in a Sends tab: reverb
   `decay`, `tone`, `level`; delay `time` (ms), `feedback`, `tone`, `width`,
   `level`. Engine defaults apply without the file. Lua can't change them,
-  so a game has one space for its whole run. Saving the file applies live
-  and lets tails ring; F5 clears them.
+  so a game has one space for its whole run (amended by ADR 0029: Lua
+  switches between named spaces). Saving the file applies live and lets
+  tails ring; F5 clears them.
 - **Delay time in milliseconds.** Each pattern keeps its own clock and a
   sound effect has none, so there is no one tempo to lock to.
 - **Algorithms.** The reverb is Mutable Instruments' (Rings/Elements),

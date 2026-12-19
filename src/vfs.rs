@@ -61,6 +61,11 @@ pub trait VirtualFs {
     /// without mtimes (bundles), so they never reload.
     fn image_manifest(&self) -> HashMap<String, SystemTime>;
 
+    /// Names of every **space** but the default: the stems of the
+    /// `.lua` files directly in the project's `sends/` dir, so
+    /// `sends/cave.lua` is `"cave"`. Read with [`VirtualFs::read_file`].
+    fn space_names(&self) -> Vec<String>;
+
     /// Resolves a Lua module name (e.g. `"enemies"` or `"world.tiles"`) to
     /// `(bytes, chunk_name)`. Tries `name.lua` first, then `name/init.lua`,
     /// matching stock Lua's `?.lua;?/init.lua` convention. The chunk name is
@@ -230,6 +235,13 @@ fn png_stem(p: &Path) -> Option<&str> {
     p.file_stem().and_then(|s| s.to_str())
 }
 
+/// The space a file directly in `sends/` named `file` holds: its stem,
+/// for a `.lua` file that isn't hidden.
+fn space_stem(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".lua")?;
+    (!stem.is_empty() && !stem.starts_with('.') && !stem.contains('/')).then(|| stem.to_string())
+}
+
 /// Translates a dotted Lua module name into the relative paths that should
 /// be checked, in order. Returns None for names that contain path
 /// separators, leading/trailing dots, empty segments, or `..`/`.` segments
@@ -358,12 +370,15 @@ pub(crate) fn for_each_data_file<F: FnMut(&std::fs::DirEntry, &str)>(dir: &Path,
 /// Whether `rel` (relative to the project root) is a `.lua` file the game
 /// never runs, which a script's **live reload** ignores: the
 /// `meta/nekomata.lua` LSP stub `nekomata init` ships (never executable
-/// per `is_meta_chunk`), and the `sends.lua` settings, which reload on
-/// their own without re-running the script or stopping patterns.
-/// Name-specific, not directory-wide.
+/// per `is_meta_chunk`), and the **spaces'** files (`sends.lua` and
+/// `sends/*.lua`), which reload on their own without re-running the
+/// script or stopping patterns. Name-specific: only the files directly
+/// in `sends/`.
 #[cfg(not(android))]
 fn is_not_a_script(rel: &Path) -> bool {
-    rel == Path::new("meta").join("nekomata.lua") || rel == Path::new(crate::sends::FILE)
+    rel == Path::new("meta").join("nekomata.lua")
+        || rel == Path::new(crate::sends::FILE)
+        || rel.parent() == Some(Path::new(crate::spaces::DIR))
 }
 
 /// Newest mtime across reload-relevant `.lua` files under `root`,
@@ -604,6 +619,16 @@ impl VirtualFs for FsBacked {
 
     fn image_names(&self) -> Vec<String> {
         self.image_entries().map(|(name, _)| name).collect()
+    }
+
+    fn space_names(&self) -> Vec<String> {
+        std::fs::read_dir(self.root.join(crate::spaces::DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| space_stem(&e.file_name().to_string_lossy()))
+            .collect()
     }
 
     fn read_image(&self, name: &str) -> Option<Vec<u8>> {
@@ -872,6 +897,16 @@ impl VirtualFs for BundleBacked {
 
     fn music_manifest(&self) -> HashMap<String, SystemTime> {
         HashMap::new()
+    }
+
+    fn space_names(&self) -> Vec<String> {
+        self.bundle
+            .names()
+            .filter_map(|name| {
+                let file = name.strip_prefix(crate::spaces::DIR)?.strip_prefix('/')?;
+                space_stem(file)
+            })
+            .collect()
     }
 
     fn image_names(&self) -> Vec<String> {

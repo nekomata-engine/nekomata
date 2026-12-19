@@ -84,6 +84,7 @@ mod save;
 mod sends;
 mod session;
 mod shader;
+mod spaces;
 mod sprite_batch;
 mod step_command;
 mod synth;

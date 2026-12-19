@@ -14,7 +14,11 @@
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
 //!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
-//!   it), what plays (for the song, its play time and tempo), and SPACE.
+//!   it), what plays (for the song, its play time and tempo), CLEAR UNUSED
+//!   and SPACE. CLEAR UNUSED counts the song's **unused** chains and
+//!   phrases (`2 ch 5 ph`, or a dimmed `none`); a click removes them all
+//!   as one edit, toasts the counts and logs their names. A phrase screen
+//!   left without its phrase shows the song's first.
 //! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
 //!   name or empty, and each track's playing row. It scrolls past the last
 //!   filled row. `Enter` on a song cell opens its chain in the chain pane;
@@ -1909,6 +1913,51 @@ mod tests {
         phrases = { a = { instrument = \"bass\", steps = \"C4\" }, \
                     b = { instrument = \"bass\", steps = \"D4, E4\" } }, \
         chains = { c = { \"a\", \"b\" } }, rows = { { \"c\" } } }";
+
+    /// [`CHAINED`] with chain `d` playing phrase `x`, placed nowhere.
+    fn with_draft() -> String {
+        CHAINED
+            .replace(
+                "steps = \"D4, E4\" } }",
+                "steps = \"D4, E4\" }, \
+                x = { instrument = \"bass\", steps = \"G4\" } }",
+            )
+            .replace(
+                "c = { \"a\", \"b\" } }",
+                "c = { \"a\", \"b\" }, d = { \"x\" } }",
+            )
+    }
+
+    #[test]
+    fn clearing_unused_saves_without_them_and_says_what_went() {
+        let (dir, mut state) = opened(&with_draft());
+        assert_eq!(state.song().unwrap().chains.len(), 2);
+        state.clear_unused();
+        let song = song_doc::load(&on_disk(&dir)).unwrap();
+        assert!(song.chain("d").is_none());
+        assert!(song.phrase("x").is_none());
+        assert_eq!(chain_phrases(&state, "c"), ["a", "b"]);
+        assert_eq!(state.toast.as_deref(), Some("removed 1 chain, 1 phrase"));
+    }
+
+    #[test]
+    fn clearing_the_unused_phrase_on_screen_shows_the_first_phrase_and_stops_it() {
+        let (_dir, mut state) = opened(&with_draft());
+        state.show_phrase("x");
+        state.plays = Some(Plays::Phrase);
+        state.clear_unused();
+        assert_eq!(state.phrase.as_deref(), Some("a"));
+        assert_eq!(state.plays, None);
+    }
+
+    #[test]
+    fn clearing_unused_with_nothing_unused_changes_nothing_and_logs_nothing() {
+        let (dir, mut state) = opened(CHAINED);
+        let warnings = logged(|| state.clear_unused());
+        assert!(warnings.is_empty());
+        assert_eq!(on_disk(&dir), CHAINED, "not rewritten");
+        assert_eq!(state.toast, None);
+    }
 
     #[test]
     fn a_new_phrase_goes_in_the_open_chain_after_the_phrase_on_screen() {

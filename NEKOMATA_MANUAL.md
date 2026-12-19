@@ -3641,8 +3641,12 @@ switched to. Click SPACE to open the Sends tab.
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
-  screen), LOOP (click to turn it on or off) and what is playing; for the
-  song, its play time and the tempo it is playing at.
+  screen), LOOP (click to turn it on or off), what is playing (for the
+  song, its play time and the tempo it is playing at) and CLEAR UNUSED.
+  CLEAR UNUSED counts the chains no song cell names and the phrases no
+  placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
+  them all; one `Ctrl+Z` puts them back. The song plays the same after.
+  If the phrase on screen goes, the phrase screen shows the song's first.
   `Ctrl+PageUp` / `Ctrl+PageDown` open the song file before or after, and
   `Ctrl+Shift+N` saves a new `song_<n>`.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),

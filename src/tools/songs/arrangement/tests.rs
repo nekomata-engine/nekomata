@@ -696,3 +696,41 @@ fn the_overview_follows_the_playhead_from_the_row_the_song_plays_from() {
     assert_eq!(state.overview().unwrap().tracks[0][0].row, 0);
     crate::song_registry::stop_all();
 }
+
+#[test]
+fn the_clear_unused_field_and_toast_count_what_goes() {
+    let unused = |chains: usize, phrases: usize| song_doc::Unused {
+        chains: vec!["c".into(); chains],
+        phrases: vec!["p".into(); phrases],
+    };
+    assert_eq!(unused_counts(&unused(2, 5)).as_deref(), Some("2 ch 5 ph"));
+    assert_eq!(unused_counts(&unused(0, 3)).as_deref(), Some("3 ph"));
+    assert_eq!(unused_counts(&unused(0, 0)), None);
+    assert_eq!(removed_toast(&unused(2, 5)), "removed 2 chains, 5 phrases");
+    assert_eq!(removed_toast(&unused(0, 1)), "removed 1 phrase");
+}
+
+#[test]
+fn clear_unused_sits_between_the_play_readout_and_space() {
+    // The longest PLAY readout: `chain <8 characters> 99:59 999.9bpm`.
+    let play_end = PLAY_X + "chain abcdefgh 99:59 999.9bpm".len() as f32 * CHAR_W;
+    let field = clear_unused_field();
+    assert!(
+        play_end < field.x,
+        "PLAY ends at {play_end}, the field starts at {}",
+        field.x
+    );
+    let counts = unused_counts(&song_doc::Unused {
+        chains: vec!["c".into(); 99],
+        phrases: vec!["p".into(); 99],
+    })
+    .unwrap();
+    assert!(
+        counts.len() <= CLEAR_UNUSED.len(),
+        "{counts} fits under the label"
+    );
+    assert!(
+        field.x + field.width < SPACE_X,
+        "the field ends before SPACE"
+    );
+}

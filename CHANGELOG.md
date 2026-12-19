@@ -5,6 +5,264 @@ Release history for nekomata, generated from Conventional Commits by
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [3.0.0] - 2026-12-19
+
+### Added
+
+- **gfx:** scroll the world with gfx.camera(x, y)
+- **util:** follow a player with util.camera_follow
+- **examples:** add a persistent Pico-8 camera() to the pico8 shim and scroll its example
+- **util:** lay out rects with util.grid, util.vstack and util.hstack
+- **util:** count down with util.timer and util.cooldown
+- **synth:** play Mutable Instruments Plaits' virtual-analog model with synth.sfx({ model = synth.VA })
+- **synth:** play a DX7 voice with synth.sfx({ model = synth.SIX_OP, dx7 = ... })
+- **synth:** play Plaits' 2023 models: virtual analog with filter, phase distortion, wave terrain, string machine and chiptune
+- **synth:** aim up to four envelopes at a voice's level, pitch, harmonics, timbre or morph with synth.sfx({ mods = ... })
+- **synth:** play instruments of up to two parts from one synth.sfx call
+- **pattern:** a pattern track plays a two-part instrument, gliding over the instrument's slide_ms
+- **synth:** play seven more Plaits models with synth.sfx: WAVESHAPING, FM2, FORMANT, ADDITIVE, WAVETABLE, CHORDS and SPEECH
+- **synth:** shape a model's sound with a filter, amp level, aux crossfade and low-pass gate
+- **synth:** aim modulators at a model's filter cutoff, resonance and aux crossfade
+- **synth:** LFO modulators, at a rate in Hz or synced to the pattern's tempo
+- **synth:** play Plaits' noise and percussion models: swarm, filtered noise, particle, string, modal, bass drum, snare, hi-hat
+- **synth:** let drums, string, modal and 6-op FM ring out their own decay when given no envelope
+- **synth:** let the low-pass gate alone shape a plucked part, and skip it for drums, string, modal and 6-op FM
+- **tools:** patch and pattern files can use every synth constant a game can
+- **tools:** patch files hold two-part instruments: models, placement, tone, low-pass gate, modulators and a DX7 voice
+- **synth:** a speech part speaks the author's own LPC-10 words, harmonics picking which
+- **cli:** nekomata word encodes a WAV recording into an LPC-10 word file
+- **tools:** instrument files keep a speech part's words as require links to word files, and the pattern editor plays them
+- **tools:** the instrument document edits both parts, their models, tone and modulators
+- **tools:** the patch editor edits instruments: both parts, any model, tone, gate and modulators
+- instrument files live in instruments/, and `nekomata migrate` moves a project's patch files there
+- **Breaking:** waveforms become models; run `nekomata migrate` in your project to move patch files to instruments/
+- **tools:** the instrument editor shows a speech part's words and adds or removes them from the project's word files
+- **tools:** the instrument and pattern editors reload an instrument when a word file it links changes
+- **tools:** step harmonics through chords and words and name the pick in the instrument editor
+- **tools:** open a knob's typed-value box with its value selected, so typing replaces it
+- **instruments:** picking a model in the instrument editor loads its model init
+- just measure-instrument prints an instrument file's peak, loudness and pitch
+- **tools:** the instrument editor starts from factory presets, instrument files grouped by category, and New copies one into your project
+- **presets:** ambient factory presets (pads, drones, bells, textures) and an ambient demo pattern
+- **instruments:** factory presets for a rock band: kit, bass guitar, driven guitars, organs and electric piano
+- **examples:** the presets example plays a rock demo made of factory presets
+- **synth:** symphonic and voice factory presets (strings, brass, woodwinds, timpani, harp, choir)
+- **examples:** the presets example plays a symphonic demo made of factory presets
+- **instruments:** electro factory presets: analog-style kits, acid and sub basses, supersaws, plucks, an arp, explosion and power-up
+- **examples:** the presets example plays an electro demo made of factory presets
+- **examples:** in the presets example, BTN2 stops every sound and the demo
+- **examples:** the presets example shows which demo plays and how far through it is
+- **tools:** the instrument editor's Presets button opens the factory presets, which list their categories in capitals with the picked one marked
+- **tools:** delete instrument files, and rename and delete animation files, from their editors; an instrument a pattern links isn't deleted
+- **pattern:** a pattern step can carry a step command (cmd = "KIL03"); DEL, KIL and OFF play on their exact tick
+- **tools:** the pattern editor keeps a step's step command, saves it after the volume and shows it under the volume in the grid
+- **patterns:** Ctrl+arrows change the step volume on the volume part
+- **pattern:** HAR, TBR, MOR, CUT, RES and AUX step commands set a note's harmonics, timbre, morph, cutoff, resonance and aux mix
+- **patterns:** the TPO step command sets the pattern's tempo from its step on
+- **pattern:** PSL glides a note in from the track's last pitch, legato while its voice still sounds
+- **tools:** the pattern editor's command column — type, change and clear a step's step command from the keyboard
+- **pattern:** ARP arpeggiates a note, RET retriggers it with a volume ramp, and PIT transposes it
+- **pattern:** **Breaking:** the step slide retires for PSL, and `nekomata migrate` rewrites slides as PSL
+- **pattern:** PBN bends a note and PVB adds vibrato, until the track's next note
+- **pattern:** CHA gives a note a chance to play and HOP sends a track to another step
+- **patterns:** Ctrl+I on a command part interpolates step command values
+- **synth:** an instrument's `reverb` level (0-1) plays it in a shared hall, Mutable Instruments' reverb from Rings, returning wide stereo tails over the dry mix; F5 silences the tail
+- **synth:** an instrument's `delay_send` level (0-1) echoes it through a shared stereo delay, each repeat darker and bouncing left and right; F5 silences the echoes
+- **instruments:** the instrument editor's SEND bank turns an instrument's reverb and delay_send levels
+- **synth:** a project's `sends.lua` sets the reverb's decay, tone and level and the delay's time, feedback, tone, width and level
+- **tools:** a Sends tab (key 8) turns the reverb's and the delay's settings and saves them to sends.lua
+- **patterns:** the playhead follows each track after a HOP, and previews start at the tempo above them
+- **patterns:** the Step panel explains what a command's value does, like "RET83: every 3 ticks, volume +1/16 each"
+- **patterns:** the step command gets its own column after the volume, and the grid scrolls across to the cursor's track
+- **pattern:** pattern files keep their column order in `opts.order`, so the rightmost track's TPO wins
+- **song:** a song of one-phrase chains plays from Lua through the new `song` namespace
+- **song:** tracks run free through their chains and down their rows, and a chain entry's `transpose` shifts its phrase
+- **song:** a phrase's step can name the instrument it plays, and the steps after it keep it
+- **song:** a `TPO` in any phrase sets the song's tempo on every track, from its step on, the rightmost track winning a tie
+- **migrate:** `nekomata migrate` writes a song file for each pattern file, which plays as the pattern did, and lists the game files still calling `pattern.*`
+- **song:** song.compile refuses what the song editor can't make: fractional transposes, chains of more than 16 entries, and chain or phrase names not 1 to 8 of a-z, 0-9 and _
+- **migrate:** migrate cuts track names to fit a song's names, and a clash takes the clone-name form (abcdefgh -> abcde_01)
+- **tools:** the Song tab's phrase screen opens a song file and edits its phrases: steps, step instruments, step commands, steps per beat and length, with undo, and plays a phrase alone as song.play would
+- **tools:** the song document arranges songs: song cells, chain entries, clones and renames, and a song file that doesn't compile opens read-only
+- **song:** a song can start from any row, each track with a chain there starting on it
+- **tools:** the Song tab's arrangement screen: a song grid of chains and the chain pane beside it
+- **song:** **Breaking:** songs replace patterns: `pattern.*` calls fail naming `song` and `nekomata migrate`, and the Patterns tab is gone
+- **tools:** the Song tab's song overview: the song in time order, a lane per track, following the playhead
+- **tools:** `nekomata bounce` and the instrument editor's Bounce buttons print instruments to WAV files in sfx/
+
+### Fixed
+
+- **util:** report camera_follow config errors at the game's line and reject negative half_life, dt and empty screen sizes
+- **examples:** stop the player flickering in the scrolling example
+- **examples:** stop rows shimmering while the scrolling example scrolls vertically
+- **tools:** the pattern editor keeps a drag through an outside change
+- **tools:** renaming a patch keeps its undo history
+- **tools:** the animation editor says when a drag saved over an outside change
+- **tools:** the patch and animation editors open the first file
+- **tools:** keep a track's cut steps when the pattern editor renames it
+- **pause:** resume music, synth and patterns after F5 with the pause menu open
+- **synth:** play synth pitch and pattern tempo right whatever rate the audio hardware runs at
+- a list ending in require(...) no longer gains the module's file name, so words = { require("words.a") } speaks one word
+- **tools:** keep the plain-text instrument loader to tests
+- **audio:** keep synth pitch and pattern tempo right on 48 kHz audio devices
+- reading a retired synth waveform constant raises its migration error from Lua, so it can't abort the game on Windows
+- a self-shaped part with no envelope releases its note after a second, so a sustaining SIX_OP sound effect and a part too quiet to hear both end
+- `nekomata migrate` keeps a loud patch as loud as it was: a part's `amp` can now go up to 8 to make up a quiet model's level
+- an instrument whose `freq` isn't a finite number is an error, and the mixer ignores a non-finite pitch change instead of going silent
+- a long editing session no longer runs out of room for DX7 voices and word lists: each registry holds 65 536
+- a slide turned into a modulator holds forever instead of snapping back after a minute: instrument files write `hold = synth.FOREVER`
+- a pattern note that ends before an instrument's delayed part starts no longer drops that part; only synth.stop cancels it
+- an unknown flat `shape` is an error, as it is in a `mods` entry, instead of quietly playing AHD
+- a Plaits model that didn't fit its work buffer would play silence instead of aborting the game from the audio thread
+- Lua bindings raise option and I/O errors from Lua, not Rust
+- a reset names every _config field you changed, and says it applies on restart
+- **presets:** rebuild the clap, crash, FM kick, hats, grain hat and snares the listening pass flagged
+- **presets:** slow the contrabass bow, brighten the violin, tame the bell and terrain pad, drop the finger bass
+- **presets:** FM timpani, a clean reverse crash, a lower blip, a noisier explosion and an "aah" vowel
+- **web:** the web page warns players when the browser runs the game without its optimizer
+- **patterns:** undoing a track rename or removal keeps its cut steps
+- **patterns:** cut steps survive the open pattern being read again after an outside change
+- **pattern:** a sliding tie after a TPO glides over a step of the new tempo
+- **pattern:** a PSL glide takes the tempo a TPO set, and a legato PSL note starts from the instrument's sound
+- **pattern:** a step CHA skips holds the track's arpeggio as a tie would; a HOP's landing note still ends it
+- the Android build no longer warns of dead code in the instrument slide window and animation pass time
+- **synth:** a project's sends.lua settings reach the mixer before `_init` plays a note
+- **synth:** a reverb at a low or zero level rings as long as at full level, and a setting that is no number counts as 0
+- **pattern:** a DEL of a whole step or more plays on the last tick, as DEL05, instead of dropping the note
+- **migrate:** a sliding tie's PSL06 wins over the next note's own slide, as the tie's one-step glide is what played
+- **patterns:** Ctrl+I spaces PIT and PBN as signed values and each digit of ARP, RET and PVB on its own
+- the Android and web builds no longer warn of dead code in the pattern player's per-track rows
+- **pattern:** the editor's tempo_before finds the rightmost column's TPO without walking every track
+- **song:** a tie or glide opening a phrase follows the held note's own instrument
+- **song:** song.position reports a track silent from the sample it falls silent
+- **migrate:** the pattern.* callers list skips calls inside long strings and long comments
+- **song:** a song track that falls silent no longer frees memory on the audio thread
+- **songs:** every phrase starts on an instrument, the phrase screen logs its refusals, and Ctrl+N adds the new phrase to the open chain
+
+### Changed
+
+- **pattern:** **Breaking:** a step volume scales its patch volume instead of replacing it
+- one envelope-defaults reader, one Lua-constant lookup, one reader-error mapping, and word lists kept by part index
+- rename patch types and modules to instrument, as the glossary has it (InstrumentOpts, Instrument, InstrumentDoc, the Instruments tab)
+- move the Lua engine bindings out of the session into the API module
+- the session runs one Game that owns the game's Lua state and engine link
+- live reload runs through the Game, which keeps its own reload timestamps
+- the Game resets itself and fires menu items, so both are tested without a window
+- the session reloads assets when the game says live reload is on
+- the frame loop borrows the game's Lua state, callbacks and error slot as one
+- **examples:** examples/presets replaces examples/synth.lua as the place to hear every model
+- **examples:** the presets example follows the Lua style
+- **instrument-editor:** name factory presets and instruments as the glossary does
+- **instrument-editor:** each model init row names its envelope times and sets its low-pass gate
+- **plaits:** iterate envelope and formant arrays directly to satisfy clippy
+- **synth:** one send-level clamp applied once, the send events handled with the rest, and shared test helpers
+- **plaits:** the reverb and the diffuser share one port of stmlib's fx_engine
+- **tools:** the Sends tab turns the settings through the reader's own table and the instrument editor's send colours
+- **pattern:** clearer names in the pattern player, sound ramps built from SoundControl's one order, and shared setup for the allocation tests
+- share the pattern editor's selection walks and the editors' number reading
+- **audio:** the pause of every pattern's and song's clock is named for music sequencing
+- **audio:** the pattern and song registries share one hand-off of events and memory to the mixer
+- **song:** song handles are a SongHandle, which documents why song ids start past every pattern's
+- **migrate:** writing out a looping track's passes says what it found, and the pattern editor's track limit is the song's
+- **tools:** the pattern grid's step cell (note, volume, command column) is a module of its own, for the phrase screen to share
+- **songs:** glossary names in the song editor, and CLAUDE.md describes the tools after patterns
+
+### Documentation
+
+- **agents:** move review rules to CODING_STANDARDS.md and trim CLAUDE.md
+- **agents:** make filed tickets carry every settled answer and only checked claims
+- record the Camera's per-frame reset and the Camera follow term
+- **tools:** place the Anim tab's "+ Add" under the last row in its module doc
+- fix doc comments rustdoc reads as broken links or HTML tags
+- **examples:** add a scrolling example with a Camera, a HUD and mouse picking
+- record that a step volume scales its patch volume (ADR 0020)
+- **examples:** centre a difficulty menu in mouse_ui with align and justify
+- **examples:** fade between scenes in scene_switching
+- **examples:** count down to the enemy's lunge in the util demo
+- **adr:** propose instruments of two Plaits-model parts
+- **adr:** settle sample rate, low-pass gate, aux and 6-op FM data
+- **adr:** handle denormals in the synth port and keep 16 two-part voices
+- **adr:** merge the 6-op FM models and give harmonics to velocity
+- draft the instrument tickets for spec #239
+- remove the filed instrument tickets
+- **adr:** instruments of two Plaits-model parts (ADR 0021)
+- document word files, the words field and nekomata word
+- the patch editor opens and saves whole instrument files
+- **agents:** claim a flaky test before fixing it
+- **examples:** jumper's coin starts its second blip with a part delay instead of a long attack
+- **adr:** ADRs 0005, 0013 and 0014 say what instruments (ADR 0021) changed
+- CLAUDE.md names the instrument editor and the Plaits port
+- tests that change a polled file set its modification time
+- name the game a session runs, and say which sounds reset and live reload stop
+- say what the session does now that the game owns its Lua state
+- name model inits and factory presets, and record where factory presets live
+- name step commands, the command column and ticks for the pattern editor
+- a PSL step command makes a glide, replacing the step slide
+- record the step command decisions in ADRs 0023-0026
+- the manual gives each model's useful ranges, loudness and model init, and how to write a DX7 voice
+- research a synthesis recipe for every factory preset target sound
+- **presets:** ADR 0022 lists what the factory preset tuning check skips
+- record the synth sends design (reverb and delay) in ADR 0027
+- decide how games open WebSocket connections (ADR 0019)
+- list the Sends tab and its document model among the tools window's tabs
+- M8 manual facts on song tempo, grooves and per-track song positions
+- **glossary:** name the song, chain and phrase that songs (#303) will add
+- record the songs design (phrases in chains on free-running tracks) in ADR 0028
+- **manual:** RET 8–F can't raise a note already at full volume, as a note without a volume is
+- the pattern player's header names where TPO and PSL act, the LSP meta lists every step command and takes a step's note first, and long lines rewrap
+- song docs name what the songs branch builds, and test and helper docs sit on what they describe
+- the manual describes the Song tab's arrangement screen
+- the manual, glossary and API mirror describe songs only, with step commands under `song`
+- the manual describes the Song tab's song overview
+- **glossary:** a bounce prints an instrument at one note to a WAV file
+- **manual:** show the Song tab in the tools screenshot
+- **manual:** show the Instruments tab in its screenshot, now instruments.png
+- **manual:** re-record the Anim tab screenshot with the current tabs and file buttons
+
+### Tests
+
+- **synth:** record reference audio from Mutable Instruments Plaits' own code
+- **tools:** an outside write in the editor-file test lands in its own tick
+- **tools:** editor outside-change tests no longer depend on the clock ticking
+- **synth:** check the voice budget, 16 voices of two parts, on desktop, web and Android
+- **synth:** the voice budget's busiest instrument moves its morph with an LFO
+- name the loud migration cases' tuple type
+- **synth:** every model mixes without touching the heap
+- **synth:** the every-model mix also runs LFOs and every DX7 voice
+- the reset-after-reloads test takes the audio lock once, through Dev
+- one helper takes the audio test lock
+- one helper dates a file the engine polls for changes
+- a bundled game never reloads, even when its files read as changed
+- a reset that fails to build leaves no menu items behind
+- reset and menu item tests that drive only the game live with the game
+- **presets:** the library test leaves chord and noise presets out of the tuning check
+- **presets:** the library test checks every model plays in two factory presets
+- **presets:** measure struck instruments over the whole decay a game hears
+- **presets:** check the tuning of every pitched sound effect
+- **tools:** the two-part reload test rewrites its instrument to a new length, so it passes on Windows
+- **pattern:** a PSL note stops a running arpeggio, legato or not
+- **pattern:** a bend or vibrato goes on on top of an arpeggio; PBN and PVB's help gives their units
+- **pattern:** a legato PSL note plays at its own step volume, not the tie's before it
+- **pattern:** every step command plays allocation-free, and the PSL examples sound through the mixer
+- **audio:** step commands keep a voice feeding the reverb and delay, and a KIL leaves their tails ringing
+- **song:** the next phrase of a chain starts on its own instrument, however the one before it ended
+- **migrate:** jumper's and glide's hand-ported songs play sample for sample as their patterns did
+- the game's song tests share one helper each for song.play and song.position
+
+### Chores
+
+- start 2.2.0-dev
+- **changelog:** stop git-cliff warning about merge commits on every run
+- **release:** run the macOS, Windows and Linux arm64 checks in the release workflow
+- **release:** make a release one wizard run and one PR
+- fail the web smoke Playwright install after 8 minutes, not 20
+- lint Lua with lua-language-server and reject raw target_os gates
+- fail on broken doc comments with just doc-check
+- **examples:** name the camera helpers for what they do and share the example-loading test setup
+- **deps:** take sola-raylib's audio_48khz from the fork's fix/web-touch-bounds branch
+- call stop_all the same way everywhere in the game and session
+- **deps:** regenerate third-party licence notices
+
 ## [2.1.0] - 2026-12-14
 
 ### Added

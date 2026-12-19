@@ -133,41 +133,6 @@ impl<K: Copy + PartialEq> Encoders<K> {
     }
 }
 
-/// An endless encoder: a plain ring with no sweep or fill, its pointer
-/// spun round by `turned` (a full turn per 0.5), for a knob that shows a
-/// change rather than a value.
-pub(crate) fn draw_endless(
-    d: &mut impl RaylibDraw,
-    center: Vector2,
-    radius: f32,
-    turned: f32,
-    color: Color,
-    enabled: bool,
-    selected: bool,
-) {
-    let color = if enabled { color } else { theme::BORDER };
-    let (inner, outer) = (radius - 6.0, radius);
-    if selected {
-        d.draw_ring(
-            center,
-            outer + 2.0,
-            outer + 4.0,
-            0.0,
-            360.0,
-            48,
-            theme::SELECTION,
-        );
-    }
-    d.draw_ring(center, inner, outer, 0.0, 360.0, 48, theme::SURFACE_HIGH);
-    d.draw_circle_v(center, inner - 4.0, theme::SURFACE_HIGH);
-    let a = (-90.0 + turned / 0.5 * 360.0f32).to_radians();
-    let tip = Vector2::new(
-        center.x + (inner - 6.0) * a.cos(),
-        center.y + (inner - 6.0) * a.sin(),
-    );
-    d.draw_line_ex(center, tip, 3.0, color);
-}
-
 /// Draws one encoder at sweep position `n` in its field's `color`: a track
 /// arc, the filled part of the sweep, a cap and a pointer. A disabled
 /// encoder is drawn without colour; a selected one gets a ring.

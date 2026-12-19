@@ -5,11 +5,12 @@
 //! The game thread only posts events (note-on/off, set-param, stop-all) through
 //! a lock-free SPSC ring; the callback drains the ring per buffer, then renders.
 //!
-//! The mixer also plays patterns: it owns each playing pattern's clock and
-//! ticks it once per output sample, so a step's notes start on the exact
-//! sample the step does, and patterns keep time while the game's frames
-//! stall (ADR 0017). The pattern registry drives them with pattern events and
-//! reads back each one's step and end from atomics published here.
+//! The mixer also plays songs: it owns each playing song's clocks and
+//! ticks them once per output sample, so a step's notes start on the exact
+//! sample the step does, and songs keep time while the game's frames
+//! stall (ADR 0017, ADR 0028). The song registry drives them with song
+//! events and reads back each track's position and the song's end from
+//! atomics published here.
 //!
 //! Threading: one producer (game thread, `engine().post`), one consumer (audio
 //! thread, [`mix`]). The voice array is touched only by the consumer, so it
@@ -35,12 +36,14 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, DEFAULT_TEMPO_BPM, EnvSpec, Envelope, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModShape, ModSlots, ModSpec, Modulators, lfo_sync_beats,
 };
-use crate::pattern::{NoteOn, Pattern};
-use crate::pattern_player::{Action, PatternPlayer};
+use crate::pattern::NoteOn;
+use crate::pattern_player::Action;
 use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
+use crate::song::{MAX_TRACKS, Song};
+use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
 
 /// Bus tag for routing voices to different volume sliders.
@@ -55,9 +58,9 @@ pub enum Bus {
 /// per-frame voice sweep costly.
 pub const MAX_VOICES: usize = 16;
 
-/// Patterns the mixer can play at once, each in its own slot. Playing
-/// another fails rather than stopping one (ADR 0017).
-pub const MAX_PATTERNS: usize = 8;
+/// Songs the mixer can play at once, each in its own slot. Playing
+/// another fails rather than stopping one (ADR 0028).
+pub const MAX_SONGS: usize = 8;
 
 /// Game -> audio event ring capacity. Power of two for the wrap mask; 256
 /// absorbs bursts (e.g. a chord) with margin.
@@ -193,7 +196,7 @@ impl From<PartOpts> for InstrumentOpts {
 
 impl InstrumentOpts {
     /// Reads a `synth.*` options table into a `InstrumentOpts`. The one reader for
-    /// `synth.sfx`, `synth.music`, `pattern.compile` patches and the tools
+    /// `synth.sfx`, `synth.music`, `song.compile` instruments and the tools
     /// window, so an instrument means the same thing everywhere. `freq`,
     /// `volume`, `reverb` and `delay_send` are the instrument's, wherever
     /// they sit; a `parts` list holds one or two part tables, and without
@@ -642,7 +645,7 @@ fn finite_or_zero(v: Option<f32>) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub struct Instrument {
     pub id: u32,
-    /// Owning pattern id, so the sequencer can stop only its own voices.
+    /// Owning song id, so a song can stop only its own voices.
     pub owner: u64,
     /// Base frequency in Hz: the note. Every unpinned part plays at its
     /// offset from it; set-param retargets it.
@@ -656,7 +659,7 @@ pub struct Instrument {
     pub glide_from_semitones: f32,
     /// Glide window in ms.
     pub glide_ms: f32,
-    /// The tempo synced LFOs keep: the pattern's, or
+    /// The tempo synced LFOs keep: the song's, or
     /// [`DEFAULT_TEMPO_BPM`] for a sound effect.
     pub tempo_bpm: f32,
     /// The parts, in order; `None` slots are unused.
@@ -707,7 +710,7 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
-/// One of a part's continuous sound controls a pattern can move on a
+/// One of a part's continuous sound controls a song can move on a
 /// playing voice (ADR 0024): the model's three, then the tone's three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundControl {
@@ -759,7 +762,7 @@ const _: () = {
     }
 };
 
-/// How a pattern's pitch command keeps moving a playing voice's pitch
+/// How a song's pitch command keeps moving a playing voice's pitch
 /// until its next note (ADR 0023), around the note and any glide.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PitchMotion {
@@ -786,7 +789,7 @@ pub const MAX_BEND_SEMITONES: f32 = 48.0;
 pub enum Event {
     /// Start (or retrigger) the voice identified by `Instrument::id`.
     NoteOn(Instrument),
-    /// The note ends (a pattern step's note-off): drop the gate on this
+    /// The note ends (a song step's note-off): drop the gate on this
     /// voice (-> release). A part still waiting out its delay starts on
     /// time and plays the note as long as it was held, then releases. A
     /// no-op if no live voice matches.
@@ -794,7 +797,7 @@ pub enum Event {
     /// Stop this voice (`synth.stop`): drop its gate and cancel any part
     /// still waiting out its delay. A no-op if no live voice matches.
     Stop { id: u32 },
-    /// Stop this voice dead (a pattern's `KIL` step command): it fades out
+    /// Stop this voice dead (a song's `KIL` step command): it fades out
     /// over [`VOLUME_RAMP_MS`], so it doesn't click, instead of playing its
     /// release, then frees its slot. A no-op if no live voice matches.
     Kill { id: u32 },
@@ -837,7 +840,7 @@ pub enum Event {
         control: SoundControl,
         value: Option<f32>,
     },
-    /// Glide into `note` from voice `from` (a pattern's `PSL`, ADR 0025).
+    /// Glide into `note` from voice `from` (a song's `PSL`, ADR 0025).
     /// While `from` still sounds, held and not killed, it moves legato:
     /// it glides from its pitch now to the note's over the note's
     /// `glide_ms`, takes its volume, and becomes `note.id`, with no new
@@ -856,29 +859,16 @@ pub enum Event {
     /// Give the sends new settings (a project's `sends.lua`, loaded or
     /// saved). Tails already ringing keep going under them.
     SetSends(crate::sends::Sends),
-    /// Start playing a pattern in mixer slot `slot`. The mixer uses both
-    /// pointers until a stop or the pattern's end lets go of them; the
-    /// pattern registry owns them and frees them once the mixer has.
-    PatternStart {
+    /// Start playing a song in song slot `slot`. The mixer uses both
+    /// pointers until a stop or the song's end lets go of them; the song
+    /// registry owns them and frees them once the mixer has.
+    SongStart {
         slot: usize,
-        player: *mut PatternPlayer,
-        pattern: *const Pattern,
+        player: *mut SongPlayer,
+        song: *const Song,
     },
-    /// Stop pattern `id` in `slot` and release its voices.
-    PatternStop { slot: usize, id: u64 },
-    /// Pause or resume pattern `id` in `slot`.
-    PatternPause { slot: usize, id: u64, paused: bool },
-    /// Move pattern `id` in `slot` to the start of `step`.
-    #[cfg(desktop)]
-    PatternSeek { slot: usize, id: u64, step: usize },
-    /// Swap the steps and patches pattern `id` in `slot` plays for
-    /// `pattern`, keeping its clock and voices: the next step plays it.
-    #[cfg(desktop)]
-    PatternSwap {
-        slot: usize,
-        id: u64,
-        pattern: *const Pattern,
-    },
+    /// Stop song `id` in `slot` and release its voices.
+    SongStop { slot: usize, id: u64 },
 }
 
 /// One audio-thread-owned voice: a sounding instrument. Inactive voices are
@@ -966,12 +956,12 @@ struct PartVoice {
     /// `None` follows the note.
     gate_left: Option<u32>,
     /// The base of each sound control, in [`SoundControl::ALL`]'s order,
-    /// which a pattern can move after note-on (ADR 0024).
+    /// which a song can move after note-on (ADR 0024).
     sound: [SoundRamp; SoundControl::ALL.len()],
 }
 
 /// The base of one of a part's sound controls: its note-on value, or
-/// where a pattern's sound command moved it, ramping there.
+/// where a song's sound command moved it, ramping there.
 #[derive(Debug, Clone, Copy)]
 struct SoundRamp {
     /// The value the note-on gave it.
@@ -1025,7 +1015,7 @@ impl SoundRamp {
     }
 }
 
-/// A voice's bend and vibrato from pattern pitch commands (`PBN`, `PVB`):
+/// A voice's bend and vibrato from song pitch commands (`PBN`, `PVB`):
 /// semitones added to its pitch each sample.
 #[derive(Debug, Clone, Copy)]
 struct PitchMover {
@@ -1505,42 +1495,37 @@ impl EventRing {
     }
 }
 
-/// A mixer slot for one playing pattern. Both pointers are null when free.
+/// A mixer slot for one playing song. Both pointers are null when free.
 #[derive(Clone, Copy)]
-struct PatternSlot {
-    player: *mut PatternPlayer,
-    pattern: *const Pattern,
+struct SongSlot {
+    player: *mut SongPlayer,
+    song: *const Song,
 }
 
-impl PatternSlot {
+impl SongSlot {
     const FREE: Self = Self {
         player: std::ptr::null_mut(),
-        pattern: std::ptr::null(),
+        song: std::ptr::null(),
     };
-
-    /// The player in this slot, if it plays pattern `id`.
-    ///
-    /// # Safety
-    /// Audio thread only; the pointers are live while the slot holds them.
-    unsafe fn player(&mut self, id: u64) -> Option<&mut PatternPlayer> {
-        // SAFETY: a non-null player stays valid until this slot lets go.
-        let player = unsafe { self.player.as_mut()? };
-        (player.id() == id).then_some(player)
-    }
 }
 
-/// The packed row of a track that has run out: the largest [`pack_step`]
-/// keeps.
-#[cfg(desktop)]
-const NO_ROW: usize = 0xFF_FFFF;
+/// A silent track's packed position: every position bit set.
+const SILENT: u64 = (1 << 48) - 1;
 
-/// Packs a pattern's id and step into one atomic word, so a reader never
-/// pairs one pattern's id with another's step.
-fn pack_step(id: u64, step: usize) -> u64 {
-    (id << 24) | (step.min(0xFF_FFFF) as u64)
+/// Packs a song's id and one track's position into one atomic word, so a
+/// reader never pairs one song's id with another's position: the id's low
+/// 16 bits, then the row and the entry (12 bits each, at most 0xFFE) and
+/// the step (24 bits); [`SILENT`] for a silent track.
+fn pack_position(id: u64, at: Option<TrackPosition>) -> u64 {
+    let position = at.map_or(SILENT, |at| {
+        ((at.row.min(0xFFE) as u64) << 36)
+            | ((at.entry.min(0xFFE) as u64) << 24)
+            | at.step.min(0xFF_FFFF) as u64
+    });
+    ((id & 0xFFFF) << 48) | position
 }
 
-/// The engine: event ring, voice array and pattern slots. A single
+/// The engine: event ring, voice array and song slots. A single
 /// `'static` instance ([`engine`]) backs the master processor, since the
 /// callback gets no user pointer.
 pub struct AudioEngine {
@@ -1565,22 +1550,18 @@ pub struct AudioEngine {
     delay: UnsafeCell<Option<Box<Delay>>>,
     /// Voice claim order (audio-thread-only).
     seq: UnsafeCell<u64>,
-    /// The playing patterns (audio-thread-only).
-    patterns: UnsafeCell<[PatternSlot; MAX_PATTERNS]>,
-    /// Per slot, the playing pattern's id and current step, packed by
-    /// [`pack_step`]. Written audio, read game.
-    pattern_steps: [AtomicU64; MAX_PATTERNS],
-    /// Per slot, the row each of the pattern editor's tracks plays, packed
-    /// like [`pack_step`] ([`NO_ROW`] for a track that has run out); 0
-    /// until a step starts. Written audio, read game.
-    #[cfg(desktop)]
-    pattern_rows: [[AtomicU64; crate::tools::MAX_TRACKS]; MAX_PATTERNS],
-    /// Per slot, the id of a one-shot pattern that finished there, until
-    /// the game thread takes it; 0 for none. Written audio, read game.
-    pattern_ended: [AtomicU64; MAX_PATTERNS],
-    /// While true, every pattern's clock stands still (the pause menu, the
-    /// app in the background). Written by any thread, read audio.
-    patterns_paused: AtomicBool,
+    /// The playing songs (audio-thread-only).
+    songs: UnsafeCell<[SongSlot; MAX_SONGS]>,
+    /// Per slot, each track's position in the playing song, packed by
+    /// [`pack_position`]. Written audio, read game.
+    song_positions: [[AtomicU64; MAX_TRACKS]; MAX_SONGS],
+    /// Per slot, the id of a one-shot song that ended there, until the game
+    /// thread takes it; 0 for none. Written audio, read game.
+    song_ended: [AtomicU64; MAX_SONGS],
+    /// While true, music sequencing pauses: every song's clock
+    /// stands still (the pause menu, the app in the background).
+    /// Written by any thread, read audio.
+    sequencing_paused: AtomicBool,
     /// How many ring events the mixer has applied, counted like the ring's
     /// cursors. Once it passes an event's sequence number the mixer is done
     /// with whatever that event let go of. Written audio, read game.
@@ -1608,8 +1589,8 @@ pub struct AudioEngine {
 }
 
 // SAFETY: the ring is a correct SPSC structure; `voices`, `seq` and
-// `patterns` are touched only by the audio thread. The pattern pointers an
-// event carries are owned by the game thread, which frees them only after
+// `songs` are touched only by the audio thread. The song
+// pointers an event carries are owned by the game thread, which frees them only after
 // [`AudioEngine::has_applied`] says the mixer let go. See the module-level
 // threading model.
 unsafe impl Sync for AudioEngine {}
@@ -1623,13 +1604,10 @@ impl AudioEngine {
             reverb: UnsafeCell::new(None),
             delay: UnsafeCell::new(None),
             seq: UnsafeCell::new(0),
-            patterns: UnsafeCell::new([PatternSlot::FREE; MAX_PATTERNS]),
-            pattern_steps: [const { AtomicU64::new(0) }; MAX_PATTERNS],
-            #[cfg(desktop)]
-            pattern_rows: [const { [const { AtomicU64::new(0) }; crate::tools::MAX_TRACKS] };
-                MAX_PATTERNS],
-            pattern_ended: [const { AtomicU64::new(0) }; MAX_PATTERNS],
-            patterns_paused: AtomicBool::new(false),
+            songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
+            song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
+            song_ended: [const { AtomicU64::new(0) }; MAX_SONGS],
+            sequencing_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
             sfx_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             music_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
@@ -1708,9 +1686,11 @@ impl AudioEngine {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    /// Stops or restarts every pattern's clock. Safe from any thread.
-    pub fn set_patterns_paused(&self, paused: bool) {
-        self.patterns_paused.store(paused, Ordering::Relaxed);
+    /// Pauses or resumes music sequencing: every song's clock (the
+    /// pause menu, the app in the background). Lock-free, so safe from
+    /// any thread.
+    pub fn set_sequencing_paused(&self, paused: bool) {
+        self.sequencing_paused.store(paused, Ordering::Relaxed);
     }
 
     /// Posts an event from the game thread. Returns `false` if the ring was
@@ -1732,45 +1712,45 @@ impl AudioEngine {
         (applied.wrapping_sub(seq) as isize) > 0
     }
 
-    /// The step pattern `id` in `slot` last started, once the mixer has it.
-    pub fn pattern_step(&self, slot: usize, id: u64) -> Option<usize> {
-        let packed = self.pattern_steps.get(slot)?.load(Ordering::Acquire);
-        (packed >> 24 == id).then_some((packed & 0xFF_FFFF) as usize)
-    }
-
-    /// The row track `track` of pattern `id` in `slot` plays, its own after
-    /// a `HOP`, once the mixer has started a step of it: `Some(None)` once
-    /// a one-shot track has run out. `None` until then, and for a track
-    /// past the pattern editor's.
-    #[cfg(desktop)]
-    pub fn pattern_row(&self, slot: usize, id: u64, track: usize) -> Option<Option<usize>> {
+    /// Where track `track` of song `id` in `slot` is, once the mixer has
+    /// the song: `Some(None)` for a silent track. `None` until then.
+    pub fn song_position(
+        &self,
+        slot: usize,
+        id: u64,
+        track: usize,
+    ) -> Option<Option<TrackPosition>> {
         let packed = self
-            .pattern_rows
+            .song_positions
             .get(slot)?
             .get(track)?
             .load(Ordering::Acquire);
-        (packed >> 24 == id).then_some(match (packed & 0xFF_FFFF) as usize {
-            NO_ROW => None,
-            row => Some(row),
-        })
+        if packed >> 48 != id & 0xFFFF {
+            return None;
+        }
+        let position = packed & SILENT;
+        Some((position != SILENT).then_some(TrackPosition {
+            row: (position >> 36) as usize & 0xFFF,
+            entry: (position >> 24) as usize & 0xFFF,
+            step: position as usize & 0xFF_FFFF,
+        }))
     }
 
-    /// Reports the rows `player`, playing in `slot`, has its tracks in; with
-    /// no player, that none has started a step yet. Audio-thread only.
-    #[cfg(desktop)]
-    fn report_rows(&self, slot: usize, player: Option<&PatternPlayer>) {
-        for (track, row) in self.pattern_rows[slot].iter().enumerate() {
-            let packed = player.map_or(0, |p| {
-                pack_step(p.id(), p.track_row(track).unwrap_or(NO_ROW))
-            });
-            row.store(packed, Ordering::Release);
+    /// Publishes where each track of `player`, playing in song slot `slot`,
+    /// is. Audio-thread only.
+    fn report_positions(&self, slot: usize, player: &SongPlayer) {
+        for (track, at) in self.song_positions[slot].iter().enumerate() {
+            at.store(
+                pack_position(player.id(), player.position(track)),
+                Ordering::Release,
+            );
         }
     }
 
-    /// Takes the id of a one-shot pattern that finished in `slot`. The
-    /// mixer has let go of it.
-    pub fn take_pattern_ended(&self, slot: usize) -> Option<u64> {
-        let id = self.pattern_ended.get(slot)?.swap(0, Ordering::AcqRel);
+    /// Takes the id of a one-shot song that ended in `slot`. The mixer has
+    /// let go of it.
+    pub fn take_song_ended(&self, slot: usize) -> Option<u64> {
+        let id = self.song_ended.get(slot)?.swap(0, Ordering::AcqRel);
         (id != 0).then_some(id)
     }
 
@@ -1805,10 +1785,10 @@ impl AudioEngine {
         let mut reverb = unsafe { (*self.reverb.get()).as_deref_mut() };
         let mut delay = unsafe { (*self.delay.get()).as_deref_mut() };
         let seq = unsafe { &mut *self.seq.get() };
-        let slots = unsafe { &mut *self.patterns.get() };
+        let songs = unsafe { &mut *self.songs.get() };
         while let Some(ev) = unsafe { self.ring.pop() } {
             let sends = (reverb.as_deref_mut(), delay.as_deref_mut());
-            unsafe { self.apply(voices, seq, slots, sends, ev) };
+            unsafe { self.apply(voices, seq, songs, sends, ev) };
             // Published after the event is applied: whatever it let go of
             // is no longer touched.
             let applied = self.applied.load(Ordering::Relaxed);
@@ -1823,16 +1803,16 @@ impl AudioEngine {
 
         let sfx_vol = f32::from_bits(self.sfx_vol_bits.load(Ordering::Relaxed));
         let music_vol = f32::from_bits(self.music_vol_bits.load(Ordering::Relaxed));
-        let patterns_run = !self.patterns_paused.load(Ordering::Relaxed)
-            && slots.iter().any(|s| !s.player.is_null());
+        let clocks_run = !self.sequencing_paused.load(Ordering::Relaxed);
+        let songs_run = clocks_run && songs.iter().any(|s| !s.player.is_null());
         // Defensive: never index past the buffer. By contract `buf` is
         // `frames * 2` stereo samples, but clamping keeps a mismatched
         // host buffer from panicking the audio thread (RT-safety).
         let frames = frames.min(buf.len() / 2);
         for frame in 0..frames {
             // Steps that start on this sample sound on it.
-            if patterns_run {
-                unsafe { self.tick_patterns(voices, seq, slots) };
+            if songs_run {
+                unsafe { self.tick_songs(voices, seq, songs) };
             }
             let mut acc = 0.0f32;
             // What the voices feed the reverb send, post-fader.
@@ -1875,44 +1855,40 @@ impl AudioEngine {
         }
     }
 
-    /// Advances every playing pattern one sample, sounding the steps that
-    /// start on it. A one-shot that finishes releases its voices and leaves
-    /// its slot. Audio-thread only.
+    /// Advances every playing song one sample, sounding the steps that start
+    /// on it. A one-shot song that ends releases its voices and leaves its
+    /// slot. Audio-thread only.
     ///
     /// # Safety
     /// Must be called from the single consumer (audio) thread only.
-    unsafe fn tick_patterns(
+    unsafe fn tick_songs(
         &self,
         voices: &mut [Voice; MAX_VOICES],
         seq: &mut u64,
-        slots: &mut [PatternSlot; MAX_PATTERNS],
+        slots: &mut [SongSlot; MAX_SONGS],
     ) {
         for (i, slot) in slots.iter_mut().enumerate() {
             // SAFETY: a slot's pointers stay valid while it holds them.
             let Some(player) = (unsafe { slot.player.as_mut() }) else {
                 continue;
             };
-            let pattern = unsafe { &*slot.pattern };
+            let song = unsafe { &*slot.song };
             let id = player.id();
-            let started = player.tick(pattern, &mut || self.next_id(), &mut |action| {
+            let moved = player.tick(song, &mut || self.next_id(), &mut |action| {
                 apply_voice_event(voices, seq, action_event(action));
             });
-            if started {
-                self.pattern_steps[i]
-                    .store(pack_step(id, player.current_step()), Ordering::Release);
-                #[cfg(desktop)]
-                self.report_rows(i, Some(player));
+            if moved {
+                self.report_positions(i, player);
             }
             if player.is_finished() {
                 apply_voice_event(voices, seq, Event::StopOwner { owner: id });
-                *slot = PatternSlot::FREE;
-                self.pattern_ended[i].store(id, Ordering::Release);
+                *slot = SongSlot::FREE;
+                self.song_ended[i].store(id, Ordering::Release);
             }
         }
     }
 
-    /// Applies one drained event to the voices, the pattern `slots` or the
-    /// sends (`reverb`, `delay`; absent until
+    /// Applies one drained event to the voices, the song slots `songs` or the sends (`reverb`, `delay`; absent until
     /// [`install_part_renderers`](Self::install_part_renderers)).
     /// Audio-thread only.
     ///
@@ -1922,11 +1898,28 @@ impl AudioEngine {
         &self,
         voices: &mut [Voice; MAX_VOICES],
         seq: &mut u64,
-        slots: &mut [PatternSlot; MAX_PATTERNS],
+        songs: &mut [SongSlot; MAX_SONGS],
         (reverb, delay): (Option<&mut Reverb>, Option<&mut Delay>),
         ev: Event,
     ) {
         match ev {
+            Event::SongStart { slot, player, song } => {
+                if let Some(s) = songs.get_mut(slot) {
+                    *s = SongSlot { player, song };
+                    // SAFETY: the registry hands over a live player.
+                    self.report_positions(slot, unsafe { &*player });
+                }
+            }
+            Event::SongStop { slot, id } => {
+                // SAFETY: a non-null player stays valid until its slot
+                // lets go.
+                if let Some(s) = songs.get_mut(slot)
+                    && unsafe { s.player.as_ref() }.is_some_and(|p| p.id() == id)
+                {
+                    *s = SongSlot::FREE;
+                    apply_voice_event(voices, seq, Event::StopOwner { owner: id });
+                }
+            }
             Event::ClearSends => {
                 if let Some(r) = reverb {
                     r.clear();
@@ -1943,56 +1936,12 @@ impl AudioEngine {
                     d.set_settings(sends.delay);
                 }
             }
-            Event::PatternStart {
-                slot,
-                player,
-                pattern,
-            } => {
-                if let Some(s) = slots.get_mut(slot) {
-                    *s = PatternSlot { player, pattern };
-                    // SAFETY: the registry hands over a live player.
-                    let p = unsafe { &*player };
-                    self.pattern_steps[slot]
-                        .store(pack_step(p.id(), p.current_step()), Ordering::Release);
-                    #[cfg(desktop)]
-                    self.report_rows(slot, None);
-                }
-            }
-            Event::PatternStop { slot, id } => {
-                if let Some(s) = slots.get_mut(slot)
-                    && unsafe { s.player(id) }.is_some()
-                {
-                    *s = PatternSlot::FREE;
-                    apply_voice_event(voices, seq, Event::StopOwner { owner: id });
-                }
-            }
-            Event::PatternPause { slot, id, paused } => {
-                if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
-                    p.set_paused(paused);
-                }
-            }
-            #[cfg(desktop)]
-            Event::PatternSeek { slot, id, step } => {
-                if let Some(p) = slots.get_mut(slot).and_then(|s| unsafe { s.player(id) }) {
-                    p.seek(step);
-                    self.pattern_steps[slot].store(pack_step(id, step), Ordering::Release);
-                    self.report_rows(slot, None);
-                }
-            }
-            #[cfg(desktop)]
-            Event::PatternSwap { slot, id, pattern } => {
-                if let Some(s) = slots.get_mut(slot)
-                    && unsafe { s.player(id) }.is_some()
-                {
-                    s.pattern = pattern;
-                }
-            }
             ev => apply_voice_event(voices, seq, ev),
         }
     }
 }
 
-/// The voice event a pattern's [`Action`] stands for.
+/// The voice event a song's [`Action`] stands for.
 fn action_event(action: Action) -> Event {
     match action {
         Action::NoteOn { note, voice } => Event::NoteOn(resolve_note(note, voice)),
@@ -2029,10 +1978,10 @@ fn action_event(action: Action) -> Event {
     }
 }
 
-/// The instrument a pattern's note plays on `voice`.
+/// The instrument a song's note plays on `voice`.
 fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
     let mut patch = note.patch.resolve(voice, note.bus);
-    // Tag the voice with its pattern so a stop or the pattern's end
+    // Tag the voice with its song so a stop or the song's end
     // releases it; resolve() leaves owner at 0.
     patch.owner = note.owner;
     patch.tempo_bpm = note.tempo_bpm;
@@ -2043,7 +1992,7 @@ fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
     patch
 }
 
-/// Applies a voice event (anything but a pattern event) to the voice array.
+/// Applies a voice event (anything but a song event) to the voice array.
 /// Audio-thread only.
 fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event) {
     match ev {
@@ -2139,7 +2088,7 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
             }
             apply_voice_event(voices, seq, Event::NoteOn(note));
         }
-        // Pattern and send events are the engine's, handled in `apply`.
+        // Song and send events are the engine's, handled in `apply`.
         _ => {}
     }
 }
@@ -2180,8 +2129,8 @@ pub fn engine() -> &'static AudioEngine {
 static ENGINE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Takes [`ENGINE_TEST_LOCK`], for a test that drives the global synth or
-/// pattern registry, or runs code that stops them (a **reset** stops
-/// both; a **live reload** stops every pattern). A test that panicked
+/// song registry, or runs code that stops them (a **reset** stops
+/// both; a **live reload** stops every song). A test that panicked
 /// while holding the lock doesn't poison it for the rest.
 #[cfg(test)]
 pub(crate) fn lock_engine_for_test() -> std::sync::MutexGuard<'static, ()> {
@@ -2192,7 +2141,7 @@ pub(crate) fn lock_engine_for_test() -> std::sync::MutexGuard<'static, ()> {
 impl AudioEngine {
     /// Test-only: drains pending events (via a short render) and returns the
     /// `owner` of every currently-active voice. Lets a test assert that a
-    /// dispatched voice carries its owning pattern id, so `StopOwner` can
+    /// dispatched voice carries its owning song id, so `StopOwner` can
     /// later release it.
     pub(crate) fn active_owners(&self) -> Vec<u64> {
         let mut buf = [0.0f32; 64];
@@ -2237,6 +2186,34 @@ impl AudioEngine {
     pub(crate) fn render_for_test(&self, frames: usize) -> Vec<f32> {
         let mut buf = vec![0.0f32; frames * 2];
         unsafe { self.render(&mut buf, frames) };
+        buf
+    }
+
+    /// Test-only: the first `frames` frames of `pattern` played from its
+    /// start as the mixer played a pattern before songs replaced them (ADR
+    /// 0028): its player ticked once a sample, before the voices render.
+    /// The reference `nekomata migrate`'s songs are checked against.
+    pub(crate) fn render_pattern_for_test(
+        &self,
+        pattern: &crate::pattern::Pattern,
+        frames: usize,
+    ) -> Vec<f32> {
+        let mut player = crate::pattern_player::PatternPlayer::new(1, pattern, 0);
+        let mut buf = vec![0.0f32; frames * 2];
+        for frame in buf.chunks_mut(2) {
+            if !player.is_finished() {
+                // SAFETY: the test thread is this engine's only user.
+                let voices = unsafe { &mut *self.voices.get() };
+                let seq = unsafe { &mut *self.seq.get() };
+                player.tick(pattern, &mut || self.next_id(), &mut |action| {
+                    apply_voice_event(voices, seq, action_event(action));
+                });
+                if player.is_finished() {
+                    apply_voice_event(voices, seq, Event::StopOwner { owner: 1 });
+                }
+            }
+            unsafe { self.render(frame, 1) };
+        }
         buf
     }
 
@@ -2482,9 +2459,8 @@ mod tests {
     }
 
     #[test]
-    fn mixing_with_patterns_playing_neither_allocates_nor_frees() {
+    fn mixing_with_songs_playing_neither_allocates_nor_frees() {
         use crate::pattern::{Step, StepParams, parse_note_token};
-        use std::collections::BTreeMap;
 
         // Every kind of step: notes, a note with a step volume, a tie, a rest.
         let note = |n| parse_note_token(n).unwrap();
@@ -2508,9 +2484,6 @@ mod tests {
             note("G4"),
             Step::REST,
         ];
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
         let mut held = InstrumentOpts {
             volume: Some(0.5),
             ..PartOpts {
@@ -2533,96 +2506,86 @@ mod tests {
             delay_ms: Some(30.0),
             ..held.parts[0].unwrap()
         });
-        patches.insert("lead".to_string(), held);
         // 480 bpm, 4 steps a beat: a step is about 1378 samples.
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            480.0,
-            4.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
-        let one_shot = Pattern {
-            looping: false,
-            ..pattern.clone()
-        };
-
+        let song = |looping| one_row_song(vec![(steps.clone(), held)], 480.0, 4.0, looping);
         let e = fresh();
         let mut buf = vec![0.0f32; 4096 * 2];
-        let start = |slot: usize, id: u64, pattern: &Pattern| {
-            let pattern = Box::into_raw(Box::new(pattern.clone()));
-            let player = Box::into_raw(Box::new(PatternPlayer::new(id, unsafe { &*pattern }, 0)));
-            e.post(Event::PatternStart {
-                slot,
-                player,
-                pattern,
-            });
-        };
-        start(0, 1, &pattern);
-        start(1, 2, &one_shot);
+        start_song(&e, 0, 1, song(true));
+        start_song(&e, 1, 2, song(false));
 
         let before = alloc_counter::heap_calls();
-        // About twelve steps: loop wraps, the one-shot ends, then a pause,
-        // a seek and a stop.
+        // About twelve steps: the loop wraps, the one-shot ends, then the
+        // clocks pause and resume, and a stop.
         for _ in 0..4 {
             unsafe { e.render(&mut buf, 4096) };
         }
-        e.post(Event::PatternPause {
-            slot: 0,
-            id: 1,
-            paused: true,
-        });
+        e.set_sequencing_paused(true);
         unsafe { e.render(&mut buf, 256) };
-        e.post(Event::PatternPause {
-            slot: 0,
-            id: 1,
-            paused: false,
-        });
-        e.post(Event::PatternSeek {
-            slot: 0,
-            id: 1,
-            step: 2,
-        });
+        e.set_sequencing_paused(false);
         unsafe { e.render(&mut buf, 4096) };
-        e.post(Event::PatternStop { slot: 0, id: 1 });
+        e.post(Event::SongStop { slot: 0, id: 1 });
         unsafe { e.render(&mut buf, 256) };
         assert_eq!(
             alloc_counter::heap_calls(),
             before,
             "the mixer touched the heap"
         );
-        assert_eq!(e.take_pattern_ended(1), Some(2), "the one-shot ran out");
-        // The test leaks both patterns: the registry is what frees them.
+        assert_eq!(e.take_song_ended(1), Some(2), "the one-shot ran out");
     }
 
-    /// A looping one-track pattern of `steps` at 60 bpm, one step a beat,
-    /// playing on its own engine: the engine and the pattern (leaked: the
-    /// registry is what frees patterns).
+    /// `tracks`, each a phrase of its steps at `steps_per_beat` on its
+    /// instrument, as a compiled one-row song at `bpm`.
+    fn one_row_song(
+        tracks: Vec<(Vec<crate::pattern::Step>, InstrumentOpts)>,
+        bpm: f32,
+        steps_per_beat: f32,
+        looping: bool,
+    ) -> crate::song::Song {
+        use crate::song::{PhraseSpec, SongSpec};
+        let mut spec = SongSpec {
+            bpm,
+            looping,
+            instruments: Default::default(),
+            phrases: Default::default(),
+            chains: Default::default(),
+            rows: vec![vec![]],
+        };
+        for (t, (steps, instrument)) in tracks.into_iter().enumerate() {
+            spec.instruments.insert(format!("i{t}"), instrument);
+            spec.phrases.insert(
+                format!("p{t}"),
+                PhraseSpec {
+                    steps,
+                    steps_per_beat,
+                    instrument: Some(format!("i{t}")),
+                    step_instruments: Vec::new(),
+                },
+            );
+            spec.chains
+                .insert(format!("c{t}"), vec![format!("p{t}").as_str().into()]);
+            spec.rows[0].push(Some(format!("c{t}")));
+        }
+        crate::song::compile(spec).unwrap()
+    }
+
+    /// Starts `song` as song `id` in song slot `slot` of `e`. Leaks the
+    /// song and its player: the song registry is what frees them.
+    fn start_song(e: &AudioEngine, slot: usize, id: u64, song: crate::song::Song) {
+        let song = Box::into_raw(Box::new(song));
+        let player = Box::into_raw(Box::new(SongPlayer::new(id, unsafe { &*song })));
+        e.post(Event::SongStart { slot, player, song });
+    }
+
+    /// A looping one-track song of `steps` at 60 bpm, one step a beat,
+    /// playing on its own engine as song 1.
     fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
-        use std::collections::BTreeMap;
-        let mut tracks = BTreeMap::new();
-        tracks.insert("lead".to_string(), steps);
-        let mut patches = BTreeMap::new();
-        patches.insert("lead".to_string(), patch);
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            60.0,
-            1.0,
-            &patches,
-            true,
-            Bus::Music,
-        )
-        .unwrap();
         let e = fresh();
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
+        start_song(
+            &e,
+            0,
+            1,
+            one_row_song(vec![(steps, patch)], 60.0, 1.0, true),
+        );
         e
     }
 
@@ -2746,9 +2709,8 @@ mod tests {
         }
     }
 
-    /// `tracks` playing on a fresh engine at `bpm`, `steps_per_beat`, each
-    /// on a held instrument. Leaks the pattern: the registry is what frees
-    /// patterns.
+    /// `tracks` playing as a one-row song on a fresh engine at `bpm`,
+    /// `steps_per_beat`, each on a held instrument, in name order.
     fn playing_tracks(
         tracks: std::collections::BTreeMap<String, Vec<crate::pattern::Step>>,
         bpm: f32,
@@ -2768,24 +2730,14 @@ mod tests {
             }
             .into()
         };
-        let patches = tracks.keys().map(|n| (n.clone(), patch)).collect();
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            bpm,
-            steps_per_beat,
-            &patches,
-            looping,
-            Bus::Music,
-        )
-        .unwrap();
+        // A song has 8 tracks at most: more play as more songs, from slot
+        // 0 and song 1 on.
+        let tracks: Vec<_> = tracks.into_values().map(|steps| (steps, patch)).collect();
         let e = fresh();
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
+        for (i, chunk) in tracks.chunks(crate::song::MAX_TRACKS).enumerate() {
+            let song = one_row_song(chunk.to_vec(), bpm, steps_per_beat, looping);
+            start_song(&e, i, i as u64 + 1, song);
+        }
         e
     }
 
@@ -2943,26 +2895,22 @@ mod tests {
 
         let before = alloc_counter::heap_calls();
         // A step at 240 bpm is about 2756 samples: three passes or more,
-        // with the loop wrapping, then a seek and a stop.
+        // with the loop wrapping, then a stop.
         let mut loudest = 0.0f32;
         for _ in 0..12 {
             unsafe { e.render(&mut buf, 4096) };
             loudest = buf.iter().fold(loudest, |m, s| m.max(s.abs()));
         }
-        e.post(Event::PatternSeek {
-            slot: 0,
-            id: 1,
-            step: 2,
-        });
-        unsafe { e.render(&mut buf, 4096) };
-        e.post(Event::PatternStop { slot: 0, id: 1 });
+        for (slot, id) in [(0, 1), (1, 2), (2, 3)] {
+            e.post(Event::SongStop { slot, id });
+        }
         unsafe { e.render(&mut buf, 256) };
         assert_eq!(
             alloc_counter::heap_calls(),
             before,
             "the mixer touched the heap"
         );
-        assert!(loudest > 0.01, "the pattern played: peak {loudest}");
+        assert!(loudest > 0.01, "the songs played: peak {loudest}");
     }
 
     #[test]
@@ -5859,7 +5807,7 @@ mod tests {
     }
 
     #[test]
-    fn a_synced_lfo_in_a_pattern_completes_its_cycle_in_its_steps_at_the_pattern_tempo() {
+    fn a_synced_lfo_in_a_song_completes_its_cycle_in_its_steps_at_the_song_tempo() {
         use crate::pattern::{Step, StepParams};
         // 150 bpm, 4 steps a beat: a step is 100 ms. A one-beat LFO cycles
         // in 4 steps: up for steps 0-1, down for 2-3, up again for 4-5.
@@ -5870,32 +5818,15 @@ mod tests {
                 cmd: None,
             }; 7],
         );
-        let tracks = std::collections::BTreeMap::from([("lead".to_string(), steps)]);
-        let patches = std::collections::BTreeMap::from([("lead".to_string(), synced_wobble(1.0))]);
-        let pattern = crate::pattern::compile_multi_track_pattern_with_steps(
-            &tracks,
-            150.0,
-            4.0,
-            &patches,
-            false,
-            Bus::Music,
-        )
-        .unwrap();
         let e = fresh();
-        let pattern = Box::into_raw(Box::new(pattern));
-        let player = Box::into_raw(Box::new(PatternPlayer::new(1, unsafe { &*pattern }, 0)));
-        e.post(Event::PatternStart {
-            slot: 0,
-            player,
-            pattern,
-        });
+        let song = one_row_song(vec![(steps, synced_wobble(1.0))], 150.0, 4.0, false);
+        start_song(&e, 0, 1, song);
         let mono = render_ms(&e, 800);
         let step = |a: usize, b: usize| &mono[frames(a * 100 + 10)..frames(b * 100 - 10)];
         assert_near(pitch_hz(step(0, 2)), 440.0, "steps 0-1");
         assert_near(pitch_hz(step(2, 4)), 110.0, "steps 2-3");
         assert_near(pitch_hz(step(4, 6)), 440.0, "steps 4-5");
         assert_near(pitch_hz(step(6, 8)), 110.0, "steps 6-7");
-        // The test leaks the pattern: the registry is what frees it.
     }
 
     #[test]

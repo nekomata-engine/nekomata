@@ -6,7 +6,12 @@ Date: 2026-12-17
 
 Accepted. Amends ADR 0013 (pikutracker's model), ADR 0014 (pattern
 files) and ADR 0026 (what `TPO` sets). Decided in the design Q&A on
-#303; not built yet.
+#303. Built: `song.*` plays songs whose tracks run free through their
+chains and rows, a step can change its phrase's instrument, `TPO` sets
+the song's tempo, `nekomata migrate` turns pattern files into songs
+(#319, #320, #321, #322, #326), and patterns are gone: `pattern.*`
+calls fail naming `song` and `nekomata migrate`, and the Patterns tab
+is removed (#327).
 
 ## Context
 
@@ -112,6 +117,18 @@ away.
 - 8 tracks are 8 voices of the 16 the synth shares with sound effects
   (`MAX_VOICES`), so two full songs at once steal voices. A larger pool
   would be its own decision.
+- The phrase screen (#323) writes a song file whole, as plain data, as
+  the pattern editor wrote a pattern file. Changing a phrase's steps per
+  beat keeps its steps, so the phrase plays them at the new rate; a step's
+  instrument is picked from the song's links, and an instrument file the
+  song doesn't link yet is linked under its file name.
+- The arrangement screen (#324) never leaves a song `song.compile`
+  refuses: every edit is checked, and a song file changed outside the
+  tool that doesn't compile opens read-only. It lets a song be unfinished
+  in one way only: no rows (it writes one empty row). A new phrase always
+  starts on an instrument, so with none to start on it is refused. It plays a song from any row: each track
+  with a chain on that row starts there, the others stay silent. Lua has
+  no such seek.
 - Out of scope, each its own ticket: per-song sends (ADR 0027 keeps one
   set per project), three command columns per phrase step with `PVX` and
   `ARC`, and a tools window that uses the whole monitor.

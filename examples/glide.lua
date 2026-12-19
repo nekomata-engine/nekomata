@@ -1,4 +1,4 @@
--- Glides in patterns: a note's `PSL xx` step command glides into it from
+-- Glides in songs: a note's `PSL xx` step command glides into it from
 -- the pitch the track last played, over xx ticks (six ticks a step).
 --
 --   While the track's note still sounds it is legato: the same voice
@@ -46,20 +46,22 @@ local function label(step)
   return step.note .. (step.cmd and (" " .. step.cmd) or "")
 end
 
--- Live reload stops every pattern, which leaves the old handle dead; this
+-- Live reload stops every song, which leaves the old handle dead; this
 -- flag asks `_update` to start the line again. The handle lives outside
 -- `State` because it only lasts until the next reload.
 SongStale = true
 
 local function start_song()
-  if Song then pattern.stop(Song) end
+  if Song then song.stop(Song) end
   local line = LINES[State.line]
-  Song = pattern.compile({ lead = line.steps }, {
+  Song = song.compile({
     bpm = 100,
-    steps_per_beat = 2,
     instruments = { lead = line.instrument },
+    phrases = { lead = { steps = line.steps, steps_per_beat = 2, instrument = "lead" } },
+    chains = { lead = { "lead" } },
+    rows = { { "lead" } },
   })
-  pattern.play(Song)
+  song.play(Song)
   SongStale = false
 end
 
@@ -85,7 +87,7 @@ function _draw()
   local line = LINES[State.line]
   gfx.text(line.name, 8, 8, gfx.COLOR_WHITE)
 
-  local current = Song and pattern.step(Song) or 0
+  local current = Song and select(3, song.position(Song, 0)) or 0
   for i, step in ipairs(line.steps) do
     local y = 28 + (i - 1) * 14
     local color = (i - 1 == current) and gfx.COLOR_YELLOW or gfx.COLOR_LIGHT_GRAY

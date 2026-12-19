@@ -1,5 +1,5 @@
 //! The Lua engine bindings: the `input`, `sfx`, `music`, `synth`,
-//! `pattern`, `effect`, save, image and other APIs whose closures share
+//! `song`, `effect`, save, image and other APIs whose closures share
 //! engine handles (input snapshot, audio libraries, effects, image
 //! index). They are registered once per game Lua state, outside any
 //! frame, so `_init` and every callback can call them. The `_draw`-time
@@ -620,19 +620,11 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     Ok(())
 }
 
-/// Installs the `pattern` namespace API for pattern-based sequencing.
-///
-/// - `pattern.compile(pattern, opts) -> handle` parses a single step string or
-///   a table of named track step strings and returns a handle for playback.
-///   Raises on invalid input.
-/// - `pattern.play(handle)` starts playback of a compiled pattern.
-/// - `pattern.stop(handle)` stops one pattern and releases its voices.
-/// - `pattern.stop_all()` stops every pattern and releases their voices.
-/// - `pattern.step(handle) -> n` returns the current shared step index for a
-///   playing pattern, safe to poll every frame.
-pub(crate) fn parse_token_table(
+/// Parses a phrase's token array of steps, each error starting with
+/// `place`, such as `song.compile: phrase 'a'`.
+pub(crate) fn parse_steps(
     token_tbl: &LuaTable,
-    track_name: &str,
+    place: &str,
 ) -> LuaResult<Vec<crate::pattern::Step>> {
     use crate::pattern::{Step, StepParams, parse_note_token};
     use crate::step_command::StepCommand;
@@ -640,33 +632,24 @@ pub(crate) fn parse_token_table(
     let mut steps = Vec::new();
     for pair in token_tbl.pairs::<LuaValue, LuaValue>() {
         let (_idx, val) = pair?;
+        let step_no = steps.len() + 1;
         let step = match val {
             LuaValue::String(s) => {
                 let token = s.to_string_lossy();
-                parse_note_token(&token).map_err(|e| {
-                    LuaError::RuntimeError(format!(
-                        "pattern.compile: track '{}': {}",
-                        track_name, e
-                    ))
-                })?
+                parse_note_token(&token)
+                    .map_err(|e| LuaError::RuntimeError(format!("{place}: step {step_no}: {e}")))?
             }
             LuaValue::Table(override_tbl) => {
                 let note_token: String = override_tbl.get("note").map_err(|e| {
                     LuaError::RuntimeError(format!(
-                        "pattern.compile: track '{}': token-override table missing 'note' field: {}",
-                        track_name, e
+                        "{place}: token-override table missing 'note' field: {e}"
                     ))
                 })?;
-                let base_step = parse_note_token(&note_token).map_err(|e| {
-                    LuaError::RuntimeError(format!(
-                        "pattern.compile: track '{}': {}",
-                        track_name, e
-                    ))
-                })?;
+                let base_step = parse_note_token(&note_token)
+                    .map_err(|e| LuaError::RuntimeError(format!("{place}: step {step_no}: {e}")))?;
 
                 // A step volume scales the patch volume, so only 0..=1 is
                 // meaningful (ADR 0020).
-                let step_no = steps.len() + 1;
                 let volume = match override_tbl.get::<LuaValue>("volume")? {
                     LuaValue::Nil => None,
                     LuaValue::Integer(n) if (0..=1).contains(&n) => Some(n as f32),
@@ -678,17 +661,14 @@ pub(crate) fn parse_token_table(
                             _ => format!("a {}", other.type_name()),
                         };
                         return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': step {}: volume must be a number from 0 to 1, got {}",
-                            track_name, step_no, got
+                            "{place}: step {step_no}: volume must be a number from 0 to 1, got {got}"
                         )));
                     }
                 };
                 // The step slide is retired (ADR 0025): `PSL` glides now.
                 if !matches!(override_tbl.get::<LuaValue>("slide")?, LuaValue::Nil) {
                     return Err(LuaError::RuntimeError(format!(
-                        "pattern.compile: track '{}': step {}: {}",
-                        track_name,
-                        step_no,
+                        "{place}: step {step_no}: {}",
                         crate::pattern::SLIDE_RETIRED
                     )));
                 }
@@ -699,19 +679,12 @@ pub(crate) fn parse_token_table(
                     LuaValue::Nil => None,
                     LuaValue::String(text) => Some(
                         StepCommand::parse(&text.to_string_lossy(), base_step.kind()).map_err(
-                            |e| {
-                                LuaError::RuntimeError(format!(
-                                    "pattern.compile: track '{}': step {}: {}",
-                                    track_name, step_no, e
-                                ))
-                            },
+                            |e| LuaError::RuntimeError(format!("{place}: step {step_no}: {e}")),
                         )?,
                     ),
                     other => {
                         return Err(LuaError::RuntimeError(format!(
-                            "pattern.compile: track '{}': step {}: {}",
-                            track_name,
-                            step_no,
+                            "{place}: step {step_no}: {}",
                             crate::step_command::non_string_error(match other {
                                 LuaValue::Integer(_) | LuaValue::Number(_) => "number",
                                 _ => other.type_name(),
@@ -728,8 +701,7 @@ pub(crate) fn parse_token_table(
             }
             _ => {
                 return Err(LuaError::RuntimeError(format!(
-                    "pattern.compile: track '{}': token must be a string or override table",
-                    track_name
+                    "{place}: token must be a string or override table"
                 )));
             }
         };
@@ -738,235 +710,240 @@ pub(crate) fn parse_token_table(
 
     if steps.is_empty() {
         return Err(LuaError::RuntimeError(format!(
-            "pattern.compile: track '{}' token table is empty",
-            track_name
+            "{place} token table is empty"
         )));
     }
 
     Ok(steps)
 }
 
-/// The error for an `opts.order` that isn't a list of track names.
-fn order_not_names() -> LuaError {
-    LuaError::RuntimeError(format!(
-        "pattern.compile: {}",
-        crate::pattern::ORDER_NOT_NAMES
-    ))
-}
-
-pub(crate) fn register_pattern_api(lua: &Lua) -> LuaResult<()> {
+/// Reads `song.compile`'s data table into a [`crate::song::SongSpec`]:
+/// steps and instruments parse here, names resolve in
+/// [`crate::song::compile`]. Each error names its place.
+fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
+    use crate::song::{PhraseSpec, SongSpec};
     use std::collections::BTreeMap;
 
-    use crate::audio_engine::Bus;
-    use crate::pattern::{
-        compile_multi_track_pattern, compile_multi_track_pattern_with_steps, compile_pattern,
-    };
-
-    let pattern_tbl: LuaTable = lua.globals().get("pattern")?;
-
-    fn compile_pattern_call(pattern: LuaValue, opts: LuaTable) -> LuaResult<u64> {
-        let bpm: f32 = opts.get::<Option<f32>>("bpm")?.unwrap_or(120.0);
-        let steps_per_beat: f32 = opts.get::<Option<f32>>("steps_per_beat")?.unwrap_or(4.0);
-        let looping: bool = opts.get::<Option<bool>>("loop")?.unwrap_or(true);
-
-        // Sequences always ride the music bus. For sfx-style event sounds, use
-        // direct synth.sfx() calls instead of sequences.
-        let bus = Bus::Music;
-
-        let parse_patch =
-            |patch_tbl_opt: Option<LuaTable>| -> LuaResult<crate::audio_engine::InstrumentOpts> {
-                match patch_tbl_opt {
-                    Some(t) => crate::audio_engine::InstrumentOpts::from_lua_table(&t),
-                    None => Ok(crate::audio_engine::InstrumentOpts {
-                        volume: Some(0.5),
-                        // A sine: two-operator FM without modulation.
-                        ..crate::audio_engine::PartOpts {
-                            model: Some(crate::plaits::Model::Fm2 as i32),
-                            timbre: Some(0.0),
-                            attack_ms: Some(4.0),
-                            hold_ms: Some(0.0),
-                            decay_ms: Some(100.0),
-                            sustain: Some(0.0),
-                            release_ms: Some(10.0),
-                            ..Default::default()
-                        }
-                        .into()
-                    }),
-                }
-            };
-
-        let compiled = match pattern {
-            LuaValue::String(s) => {
-                let pattern_string = s.to_string_lossy();
-                if opts.contains_key("patch")? {
-                    return Err(LuaError::RuntimeError(format!(
-                        "pattern.compile: `opts.patch` is now `opts.instrument`; {}",
-                        crate::audio_engine::MIGRATE_HINT
-                    )));
-                }
-                let patch_tbl_opt: Option<LuaTable> = opts.get("instrument")?;
-                let patch = parse_patch(patch_tbl_opt)?;
-                compile_pattern(&pattern_string, bpm, steps_per_beat, patch, looping, bus)
+    fn fail(message: String) -> LuaError {
+        LuaError::RuntimeError(format!("song.compile: {message}"))
+    }
+    /// The named entries of `data[field]`, a table keyed by name.
+    fn named(data: &LuaTable, field: &str, what: &str) -> LuaResult<Vec<(String, LuaValue)>> {
+        let tbl = match data.get::<LuaValue>(field)? {
+            LuaValue::Nil => return Ok(Vec::new()),
+            LuaValue::Table(t) => t,
+            other => {
+                return Err(fail(format!(
+                    "`{field}` must be a table, got a {}",
+                    other.type_name()
+                )));
             }
-            LuaValue::Table(track_tbl) => {
-                let mut string_tracks = BTreeMap::new();
-                let mut step_tracks = BTreeMap::new();
-                for pair in track_tbl.pairs::<LuaValue, LuaValue>() {
-                    let (k, v) = pair?;
-                    let key = match k {
-                        LuaValue::String(s) => s.to_string_lossy().to_string(),
-                        _ => {
-                            return Err(LuaError::RuntimeError(
-                                "pattern.compile: track names must be strings".to_string(),
-                            ));
-                        }
-                    };
-                    match v {
-                        LuaValue::String(s) => {
-                            string_tracks.insert(key, s.to_string_lossy().to_string());
-                        }
-                        LuaValue::Table(token_tbl) => {
-                            let steps = parse_token_table(&token_tbl, &key)?;
-                            step_tracks.insert(key, steps);
-                        }
-                        _ => {
-                            return Err(LuaError::RuntimeError(format!(
-                                "pattern.compile: track '{}' must be a step string or token table",
-                                key
-                            )));
-                        }
-                    }
-                }
-
-                if opts.contains_key("patches")? {
-                    return Err(LuaError::RuntimeError(format!(
-                        "pattern.compile: `opts.patches` is now `opts.instruments`; {}",
-                        crate::audio_engine::MIGRATE_HINT
-                    )));
-                }
-                let patches_tbl: Option<LuaTable> = opts.get("instruments")?;
-                let patches_tbl = patches_tbl.ok_or_else(|| {
-                    LuaError::RuntimeError(
-                        "pattern.compile: multi-track patterns require opts.instruments"
-                            .to_string(),
-                    )
-                })?;
-
-                let mut patches = BTreeMap::new();
-                for pair in patches_tbl.pairs::<LuaValue, LuaValue>() {
-                    let (k, v) = pair?;
-                    let key = match k {
-                        LuaValue::String(s) => s.to_string_lossy().to_string(),
-                        _ => {
-                            return Err(LuaError::RuntimeError(
-                                "pattern.compile: instrument names must be strings".to_string(),
-                            ));
-                        }
-                    };
-                    let patch_tbl = match v {
-                        LuaValue::Table(t) => t,
-                        _ => {
-                            return Err(LuaError::RuntimeError(format!(
-                                "pattern.compile: instrument '{}' must be a table",
-                                key
-                            )));
-                        }
-                    };
-                    patches.insert(key, parse_patch(Some(patch_tbl))?);
-                }
-
-                let order = match opts.get::<LuaValue>("order")? {
-                    LuaValue::Nil => None,
-                    LuaValue::Table(list) => Some(
-                        list.sequence_values::<LuaValue>()
-                            .map(|name| match name? {
-                                LuaValue::String(s) => Ok(s.to_string_lossy().to_string()),
-                                _ => Err(order_not_names()),
-                            })
-                            .collect::<LuaResult<Vec<String>>>()?,
-                    ),
-                    _ => return Err(order_not_names()),
-                };
-
-                let compiled = if step_tracks.is_empty() {
-                    compile_multi_track_pattern(
-                        &string_tracks,
-                        bpm,
-                        steps_per_beat,
-                        &patches,
-                        looping,
-                        bus,
-                    )
-                } else if string_tracks.is_empty() {
-                    compile_multi_track_pattern_with_steps(
-                        &step_tracks,
-                        bpm,
-                        steps_per_beat,
-                        &patches,
-                        looping,
-                        bus,
-                    )
-                } else {
-                    return Err(LuaError::RuntimeError(
-                        "pattern.compile: cannot mix step strings and token tables in a single pattern"
-                            .to_string(),
-                    ));
-                };
-                compiled.and_then(|mut pattern| {
-                    if let Some(order) = &order {
-                        pattern.put_in_order(order)?;
-                    }
-                    Ok(pattern)
-                })
-            }
-            _ => Err(crate::pattern::ParseError {
-                message: "pattern.compile: pattern must be a string or table".to_string(),
-            }),
         };
-
-        match compiled {
-            Ok(pattern) => {
-                let handle = crate::pattern_registry::compile_and_add(pattern);
-                Ok(handle.id())
-            }
-            Err(e) => Err(LuaError::RuntimeError(e.to_string())),
+        tbl.pairs::<LuaValue, LuaValue>()
+            .map(|pair| {
+                let (k, v) = pair?;
+                match k {
+                    LuaValue::String(name) => Ok((name.to_string_lossy().to_string(), v)),
+                    _ => Err(fail(format!("{what} names must be strings"))),
+                }
+            })
+            .collect()
+    }
+    /// A step string or a token array of steps.
+    fn steps(value: LuaValue, place: &str) -> LuaResult<Vec<crate::pattern::Step>> {
+        match value {
+            LuaValue::String(s) => crate::pattern::parse_step_string(&s.to_string_lossy())
+                .map_err(|e| LuaError::RuntimeError(format!("{place}: {e}"))),
+            LuaValue::Table(t) => parse_steps(&t, place),
+            other => Err(LuaError::RuntimeError(format!(
+                "{place}: `steps` must be a step string or token array, got a {}",
+                other.type_name()
+            ))),
         }
     }
-    let compile = lua.create_function(|_, (pattern, opts): (LuaValue, LuaTable)| {
-        caught(compile_pattern_call(pattern, opts))
+    /// A Lua string, or `None` for nil, false and "".
+    fn name_or_empty(value: LuaValue) -> Result<Option<String>, &'static str> {
+        match value {
+            LuaValue::Nil | LuaValue::Boolean(false) => Ok(None),
+            LuaValue::String(s) if s.as_bytes().is_empty() => Ok(None),
+            LuaValue::String(s) => Ok(Some(s.to_string_lossy().to_string())),
+            LuaValue::Integer(_) | LuaValue::Number(_) => Err("number"),
+            other => Err(other.type_name()),
+        }
+    }
+
+    let mut instruments = BTreeMap::new();
+    for (name, value) in named(data, "instruments", "instrument")? {
+        let LuaValue::Table(t) = value else {
+            return Err(fail(format!("instrument '{name}' must be a table")));
+        };
+        let opts = crate::audio_engine::InstrumentOpts::from_lua_table(&t)
+            .map_err(|e| fail(format!("instrument '{name}': {e}")))?;
+        instruments.insert(name, opts);
+    }
+
+    let mut phrases = BTreeMap::new();
+    for (name, value) in named(data, "phrases", "phrase")? {
+        let LuaValue::Table(t) = value else {
+            return Err(fail(format!("phrase '{name}' must be a table")));
+        };
+        let place = format!("song.compile: phrase '{name}'");
+        let instrument = name_or_empty(t.get("instrument")?).map_err(|got| {
+            fail(format!(
+                "phrase '{name}': `instrument` must be an instrument's name, got a {got}"
+            ))
+        })?;
+        let steps_value: LuaValue = t.get("steps")?;
+        // The steps written as tables can name an instrument (ADR 0028).
+        let mut step_instruments = Vec::new();
+        if let LuaValue::Table(steps_tbl) = &steps_value {
+            for (i, pair) in steps_tbl.pairs::<LuaValue, LuaValue>().enumerate() {
+                let LuaValue::Table(step) = pair?.1 else {
+                    continue;
+                };
+                let named = name_or_empty(step.get("instrument")?).map_err(|got| {
+                    fail(format!(
+                        "phrase '{name}': step {}: `instrument` must be an instrument's name, got a {got}",
+                        i + 1
+                    ))
+                })?;
+                if let Some(instrument) = named {
+                    step_instruments.push((i, instrument));
+                }
+            }
+        }
+        let spec = PhraseSpec {
+            steps: steps(steps_value, &place)?,
+            steps_per_beat: t.get::<Option<f32>>("steps_per_beat")?.unwrap_or(4.0),
+            instrument,
+            step_instruments,
+        };
+        phrases.insert(name, spec);
+    }
+
+    let mut chains = BTreeMap::new();
+    for (name, value) in named(data, "chains", "chain")? {
+        let LuaValue::Table(t) = value else {
+            return Err(fail(format!("chain '{name}' must be a list of phrases")));
+        };
+        let mut entries = Vec::new();
+        for (i, entry) in t.sequence_values::<LuaValue>().enumerate() {
+            let place = || format!("chain '{name}': entry {}", i + 1);
+            let (phrase, transpose) = match entry? {
+                LuaValue::String(s) => (Some(s.to_string_lossy().to_string()), None),
+                LuaValue::Table(e) => (
+                    e.get::<Option<String>>("phrase")?,
+                    e.get::<Option<f32>>("transpose")
+                        .map_err(|_| fail(format!("{}: `transpose` must be a number", place())))?,
+                ),
+                _ => (None, None),
+            };
+            let Some(phrase) = phrase else {
+                return Err(fail(format!(
+                    "{}: an entry is a phrase's name or {{ phrase = name, transpose = n }}",
+                    place()
+                )));
+            };
+            entries.push(crate::song::EntrySpec {
+                phrase,
+                transpose: transpose.unwrap_or(0.0),
+            });
+        }
+        chains.insert(name, entries);
+    }
+
+    let mut rows = Vec::new();
+    if let Some(rows_tbl) = data.get::<Option<LuaTable>>("rows")? {
+        for (r, row) in rows_tbl.sequence_values::<LuaValue>().enumerate() {
+            let not_a_list = || fail(format!("row {} must be a list of chain names", r + 1));
+            let LuaValue::Table(row) = row? else {
+                return Err(not_a_list());
+            };
+            // A cell can be nil, so count to the last one written.
+            let mut width = 0;
+            for pair in row.pairs::<LuaValue, LuaValue>() {
+                match pair?.0 {
+                    LuaValue::Integer(i) if i >= 1 => width = width.max(i as usize),
+                    _ => return Err(not_a_list()),
+                }
+            }
+            let mut cells = Vec::with_capacity(width);
+            for t in 1..=width {
+                cells.push(name_or_empty(row.get(t)?).map_err(|got| {
+                    fail(format!(
+                        "row {}, track {t}: a cell is a chain's name or empty, got a {got}",
+                        r + 1
+                    ))
+                })?);
+            }
+            rows.push(cells);
+        }
+    }
+
+    Ok(SongSpec {
+        bpm: data.get::<Option<f32>>("bpm")?.unwrap_or(120.0),
+        looping: data.get::<Option<bool>>("loop")?.unwrap_or(true),
+        instruments,
+        phrases,
+        chains,
+        rows,
+    })
+}
+
+/// Installs the `song` namespace (ADR 0028):
+///
+/// - `song.compile(data) -> handle` checks a song's data and returns a
+///   handle for playback. Raises on anything that can't play, naming it.
+/// - `song.play(handle)` starts a compiled song.
+/// - `song.stop(handle)` stops one song and releases its voices.
+/// - `song.stop_all()` stops every song and releases their voices.
+/// - `song.position(handle, track) -> row, entry, step` where one track
+///   is, safe to poll every frame; nothing for a silent track.
+pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
+    let song_tbl: LuaTable = lua.globals().get("song")?;
+
+    let compile = lua.create_function(|_, data: LuaTable| {
+        caught(read_song(&data).and_then(|spec| {
+            crate::song::compile(spec)
+                .map(|song| crate::song_registry::add(song).id())
+                .map_err(|e| LuaError::RuntimeError(format!("song.compile: {e}")))
+        }))
     })?;
     let compile = fallible_at_caller(lua, compile)?;
-    pattern_tbl.set(
-        "compile",
-        wrap(lua, compile, "pattern.compile", &["any", "table"])?,
-    )?;
+    song_tbl.set("compile", wrap(lua, compile, "song.compile", &["table"])?)?;
 
     let play = lua.create_function(|_, id: u64| {
-        let handle = crate::pattern::PatternHandle::new(id);
-        crate::pattern_registry::play(handle);
+        crate::song_registry::play(crate::song::SongHandle::new(id));
         Ok(())
     })?;
-    pattern_tbl.set("play", wrap(lua, play, "pattern.play", &["u64"])?)?;
+    song_tbl.set("play", wrap(lua, play, "song.play", &["u64"])?)?;
 
     let stop = lua.create_function(|_, id: u64| {
-        let handle = crate::pattern::PatternHandle::new(id);
-        // The mixer releases its voices (ADR 0017).
-        let _ = crate::pattern_registry::stop(handle);
+        // The mixer releases its voices.
+        crate::song_registry::stop(crate::song::SongHandle::new(id));
         Ok(())
     })?;
-    pattern_tbl.set("stop", wrap(lua, stop, "pattern.stop", &["u64"])?)?;
+    song_tbl.set("stop", wrap(lua, stop, "song.stop", &["u64"])?)?;
 
     let stop_all = lua.create_function(|_, ()| {
-        let _ = crate::pattern_registry::stop_all();
+        crate::song_registry::stop_all();
         Ok(())
     })?;
-    pattern_tbl.set("stop_all", wrap(lua, stop_all, "pattern.stop_all", &[])?)?;
+    song_tbl.set("stop_all", wrap(lua, stop_all, "song.stop_all", &[])?)?;
 
-    let step = lua.create_function(|_, id: u64| {
-        let handle = crate::pattern::PatternHandle::new(id);
-        Ok(crate::pattern_registry::current_step(handle) as u64)
+    // Nothing at all for a silent track, so `if song.position(s, t)` reads.
+    let position = lua.create_function(|lua, (id, track): (u64, u64)| {
+        Ok(
+            match crate::song_registry::position(crate::song::SongHandle::new(id), track as usize) {
+                Some(at) => (at.row, at.entry, at.step).into_lua_multi(lua)?,
+                None => LuaMultiValue::new(),
+            },
+        )
     })?;
-    pattern_tbl.set("step", wrap(lua, step, "pattern.step", &["u64"])?)?;
+    song_tbl.set(
+        "position",
+        wrap(lua, position, "song.position", &["u64", "u64"])?,
+    )?;
 
     Ok(())
 }

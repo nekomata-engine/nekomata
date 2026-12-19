@@ -23,9 +23,9 @@
 //! The files are handled by [`editor_file`]. A file that isn't plain
 //! instrument data opens read-only with its reason, and an edit says so.
 //! Ctrl+R renames the open file, keeping its undo history, and rewrites
-//! the pattern files that link it ([`patch_rename`](super::patch_rename)).
+//! the song files that link it ([`instrument_rename`](super::instrument_rename)).
 //! Delete, left of Undo, deletes it after a second click, unless a
-//! pattern file links it: then it says which, and nothing is deleted.
+//! song file links it: then it says which, and nothing is deleted.
 //! The two-octave [`piano`] plays the instrument at any note without
 //! changing its `freq`; an ADSR note sustains while its key is held.
 //!
@@ -165,9 +165,6 @@ pub(super) struct State {
     /// Mixed into each Randomize / Mutate seed so two clicks in the same
     /// clock tick still differ.
     rolls: u32,
-    /// The last rename (old, new, the pattern files rewritten), for the
-    /// tools window to pass on to the open pattern.
-    renamed: Option<(String, String, Vec<String>)>,
     /// Whether a bounce bounces the sends too (WET).
     wet: bool,
     /// The bounce Bounce or Bounce all asked for this frame.
@@ -211,19 +208,13 @@ impl State {
             delete_clicked: false,
             delete: ConfirmDelete::default(),
             rolls: 0,
-            renamed: None,
             wet: false,
             bounce: None,
         }
     }
 
-    /// The patch rename that just happened, as (old, new, the pattern
-    /// files rewritten), once.
-    pub(super) fn take_renamed(&mut self) -> Option<(String, String, Vec<String>)> {
-        self.renamed.take()
-    }
-
-    /// Opens patch `name` ("open in Instrument editor" from the Patterns tab).
+    /// Opens instrument `name`.
+    #[cfg(test)]
     pub(super) fn select(&mut self, name: &str) {
         self.files.rescan();
         self.files.pick_name(name);
@@ -257,7 +248,7 @@ impl State {
         }
     }
 
-    /// Delete: refused at once, saying why, while a pattern file links the
+    /// Delete: refused at once, saying why, while a song file links the
     /// open instrument; otherwise the first press asks for a second, which
     /// deletes the file within [`ConfirmDelete::SECS`] and opens the next
     /// one. There is no undo.
@@ -276,7 +267,7 @@ impl State {
             ));
             return;
         }
-        // Checked again: a pattern may have linked it since the first press.
+        // Checked again: a song may have linked it since the first press.
         match self.files.delete() {
             Ok(_) => {
                 self.sync(0.0);
@@ -469,7 +460,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
 }
 
 /// Edits the new name: Enter renames, Escape cancels. The open patch
-/// keeps its undo history under the new name, and the pattern files that
+/// keeps its undo history under the new name, and the song files that
 /// link it are rewritten.
 fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     let typed = state.renaming.as_mut()?;
@@ -502,7 +493,6 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     match state.files.rename(&new) {
         Ok(renamed) => {
             state.renaming = None;
-            state.renamed = Some((old.clone(), new.clone(), renamed.patterns.clone()));
             Some(renamed.toast(&old, &new))
         }
         // Stay in the rename so the name can be fixed.
@@ -1450,12 +1440,12 @@ mod tests {
     use super::*;
 
     /// A project with instruments `bass` and `lead`, `bass` open, and
-    /// `patterns/verse.lua` linking `lead`.
+    /// `songs/verse.lua` linking `lead`.
     fn project() -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         std::fs::create_dir_all(p.join("instruments")).unwrap();
-        std::fs::create_dir_all(p.join("patterns")).unwrap();
+        std::fs::create_dir_all(p.join("songs")).unwrap();
         for name in ["bass", "lead"] {
             std::fs::write(
                 p.join(format!("instruments/{name}.lua")),
@@ -1464,7 +1454,7 @@ mod tests {
             .unwrap();
         }
         std::fs::write(
-            p.join("patterns/verse.lua"),
+            p.join("songs/verse.lua"),
             "return { instruments = { l = require(\"instruments.lead\") } }\n",
         )
         .unwrap();
@@ -1494,13 +1484,13 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_a_pattern_links_is_refused_at_the_first_click() {
+    fn an_instrument_a_song_links_is_refused_at_the_first_click() {
         let (dir, mut state) = project();
         state.select("lead");
         state.press_delete();
         assert_eq!(
             state.toast.take().as_deref(),
-            Some("can't delete instruments/lead.lua: linked by pattern verse")
+            Some("can't delete instruments/lead.lua: linked by song verse")
         );
         assert!(!state.delete.is_armed(), "nothing to confirm");
         state.press_delete();
@@ -1510,7 +1500,7 @@ mod tests {
     #[test]
     fn opening_another_instrument_disarms_delete() {
         let (dir, mut state) = project();
-        std::fs::write(dir.path().join("patterns/verse.lua"), "return {}").unwrap();
+        std::fs::write(dir.path().join("songs/verse.lua"), "return {}").unwrap();
         state.press_delete();
         state.select("lead");
         state.press_delete();

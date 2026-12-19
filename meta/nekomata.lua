@@ -480,8 +480,8 @@ function sfx.is_playing(name) end
 ---- LFO_SQUARE:    up for half the cycle, down for the other half
 ---
 ---Beat divisions, for an LFO's `sync`: how long its cycle lasts, as a note
----value in 4/4 at the tempo it plays at (a pattern's `bpm`, or 120 bpm for
----`synth.sfx` and `synth.music`, which have no pattern clock). `SYNC_1_4`
+---value in 4/4 at the tempo it plays at (a song's `bpm`, or 120 bpm for
+---`synth.sfx` and `synth.music`, which have no song clock). `SYNC_1_4`
 ---is one beat; a `T` is a triplet:
 ---
 ---- SYNC_4_1, SYNC_2_1, SYNC_1_1: four bars, two bars, one bar
@@ -778,7 +778,7 @@ synth.NOTCH = 3
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat
----  division locked to the pattern's tempo (120 bpm outside a pattern). They replace the envelope and slide
+---  division locked to the song's tempo (120 bpm outside a song). They replace the envelope and slide
 ---  the flat fields describe, so don't mix the two. ADSR modulators, and
 ---  any aimed at the level, release on `synth.stop`; an AHD or DRUM one
 ---  aimed elsewhere runs its course. A `hold` of `synth.FOREVER` holds forever.
@@ -872,101 +872,112 @@ function music.play_ex(name, volume, pitch, pan, looping) end
 ---@param pan    number  stereo pan; `-1` left, `0` center, `1` right
 function music.mutate(volume, pitch, pan) end
 
----Synth **sequences**: synth patterns played on a shared clock, notes
----fired as synth voices over time (see GLOSSARY.md). Its own trigger
----namespace, distinct from one-shot `sfx` and streamed `music`. Always
----rides the music bus (pause-menu Music slider). Two-phase: `compile` a
----pattern once, then `play` the returned handle. `examples/jumper.lua`
----is the worked example.
----@class Nekomata.Pattern
-pattern = {}
-
----One step of a pattern track's token array, as a table. The note goes
+---One step of a phrase's token array, as a table. The note goes
 ---in `note` or first (`{ "A3", volume = 0.8 }`).
 ---@class Nekomata.Step
 ---@field note? string  a note (`"A3"`), `"-"` (rest) or `"&"` (tie)
 ---@field [1]? string  the note, written first instead of as `note`
 ---@field volume? number  step volume, 0 to 1
 ---@field cmd? string  step command: type and two hex digits, `"KIL03"`
+---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
----Compiles a multi-track pattern into a playable **sequence handle**.
----Tracks share one step clock; differing-length tracks each wrap on
----their own length (loop mode) or fall silent past their end (one-shot).
+---**Songs** (ADR 0028): synth music arranged as rows by up to 8 **tracks**,
+---each cell a **chain**, each chain a list of **phrases**. Each track plays
+---its chain's phrases in turn, then moves down to its own next row, without
+---waiting for the others; at its first empty row it goes back to its first
+---row (or falls silent without `loop`). A phrase plays at its own
+---`steps_per_beat` against the song's `bpm`, and every track starts on the
+---same sample, so the tracks meet on every beat. Songs ride the music bus (the
+---pause-menu Music slider), keep time with the audio rather than the frame
+---rate, and pause with the pause menu. Two-phase: `compile` a song once,
+---then `play` the returned handle.
+---@class Nekomata.Song
+song = {}
+
+---A phrase: one track's steps, with its own step rate and the instrument
+---it starts on. A step table can name another (`instrument = "bass"`),
+---which plays from that step until a step names another.
+---@class Nekomata.Phrase
+---@field steps string|(string|Nekomata.Step)[]  a step string or token array (see `song.compile`)
+---@field steps_per_beat? number  steps per beat of the song's tempo (default 4)
+---@field instrument? string  the name of one of the song's `instruments`; optional when the first step names one
+
+---A chain entry: a phrase's name, or a table naming it and the whole
+---semitones that shift every note of it (`transpose`, default 0).
+---@alias Nekomata.ChainEntry string|{ phrase: string, transpose?: number }
+
+---A song's data, the shape a song file holds.
+---@class Nekomata.SongData
+---@field bpm? number  beats per minute (default 120)
+---@field loop? boolean  each track goes back to its first row at its first empty row (default true); without it the track falls silent there
+---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
+---@field phrases table<string, Nekomata.Phrase>  phrases by name (1 to 8 of `a-z`, `0-9`, `_`, as chain names)
+---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the 1 to 16 chain entries each plays
+---@field rows (string|false)[][]  rows of up to 8 cells, left to right: a chain's name, or `false` (or `""`) for an empty cell
+
+---Compiles a song into a playable handle, checking everything first: an
+---unknown phrase, chain or instrument name, a bad step, a row of more
+---than 8 tracks, a chain of more than 16 entries, a fractional transpose,
+---or a chain or phrase name not 1 to 8 of `a-z`, `0-9` and `_` raises an
+---error naming what is wrong and where (the phrase and step, the chain and
+---entry, the row and track).
 ---
----Each track value is a **step string** — comma-separated tokens, one
+---A phrase's `steps` is a **step string**, comma-separated tokens, one
 ---per step: a scientific-pitch note (`"A3"`, `"C#4"`, `"Db4"`), a rest
----`"-"` (release the voice), or a tie `"&"` (hold the previous note).
----A track may instead be a token array (`{ "A3", "&", ... }`), whose
----elements may be per-step override tables (`{ note = "A3", volume =
----0.2, cmd = "KIL03" }`, a `Nekomata.Step`).
+---`"-"` (release the voice), or a tie `"&"` (hold the previous note). Or
+---it is a token array (`{ "A3", "&", ... }`) whose elements may be step
+---tables (`{ note = "A3", volume = 0.2, cmd = "KIL03" }`, a
+---`Nekomata.Step`).
 ---
----A **glide** is the `PSL` step command on a note (`{ note = "E4", cmd =
----"PSL06" }`): the note glides in from the pitch the track last played
----over that many ticks, legato while the track's note still sounds, else
----retriggered. The step slide (`slide = true`) is retired: a step with
----`slide` is an error that says to run `nekomata migrate`.
----
----`volume` is the step's volume, from 0 to 1 (anything else is an
----error): the step plays at its instrument volume × the step volume, so `1`
----or no `volume` plays at the instrument's level. On a note it holds for that
----note; on a tie (`{ note = "&", volume = 0.2 }`) it changes the held
----note's volume from that step on (ramped over ~5 ms, pitch untouched),
----so ties can fade a long note. A tie with nothing to hold does nothing.
+---`volume` is the step's volume, from 0 to 1: the step plays at its
+---instrument volume × the step volume. On a tie it changes the held
+---note's volume from that step on, so ties can fade a long note.
 ---
 ---`cmd` is the step's **step command**: three upper-case letters and two
 ---upper-case hex digits (`"ARP37"`, `"DEL02"`), on a note, tie or rest
----table (`{ note = "-", cmd = "KIL03" }`). A step has six **ticks**. The
----18 types: `ARP` `RET` `DEL` `KIL` `OFF` `CHA` `HOP` `TPO` `PIT` `PSL`
----`PBN` `PVB` `HAR` `TBR` `MOR` `CUT` `RES` `AUX`; the manual's "Step
----commands" says what each does. An unknown type, anything but two hex digits, or a type the kind of
----step doesn't allow is an error naming the track and step. Step strings
----can't carry one.
+---table. A step has six **ticks**. The 18 types: `ARP` `RET` `DEL` `KIL`
+---`OFF` `CHA` `HOP` `TPO` `PIT` `PSL` `PBN` `PVB` `HAR` `TBR` `MOR` `CUT`
+---`RES` `AUX`; the manual's "Step commands" says what each does. A
+---**glide** is `PSL` on a note: it glides in from the pitch the track last
+---played over that many ticks. The step slide (`slide = true`) is retired:
+---a step with `slide` is an error that says to run `nekomata migrate`.
 ---
----Every track needs a matching entry in `opts.instruments`: the
----**instrument** the track plays (the same fields as `synth.sfx` opts,
----`parts` included, with a `shape` field: `synth.AHD` / `synth.ADSR` /
----`synth.DRUM`, default AHD). Step volume and glides act on the whole
----instrument: a glide moves every unpinned part and keeps its
----`transpose` and `detune`. A `slide_ms` beside `parts` (the retired step
----slide's time) is an error.
----Set `shape = synth.ADSR` to sustain an instrument across rest steps so
----ties ring out. Sequences always ride the music bus (the pause-menu Music
----slider). The `patches` key of before instruments is an error that says
----how to migrate.
----@param tracks table<string, string|(string|Nekomata.Step)[]>  track name -> step string or token array
----@param opts { bpm: number, steps_per_beat?: number, loop?: boolean, order?: string[], instruments: table<string, Nekomata.SynthOpts> }
----  `bpm` beats per minute; `steps_per_beat` steps per beat (default 4);
----  `loop` repeat forever (default true); `order` the track names left to
----  right, each once (default: name order; where two tracks set a `TPO` on
----  one step, the last wins); `instruments` an instrument per
----  track name (`synth.sfx` opts fields), each often
----  `require("instruments.<name>")` of an instrument file.
----@return integer handle  pass to `pattern.play` / `pattern.stop` / `pattern.step`
-function pattern.compile(tracks, opts) end
+---Each instrument has the same fields as `synth.sfx` opts, `parts`
+---included, with a `shape` field (`synth.AHD` / `synth.ADSR` /
+---`synth.DRUM`, default AHD); `synth.ADSR` sustains across rests so ties
+---ring out.
+---@param data Nekomata.SongData
+---@return integer handle  pass to `song.play` / `song.stop` / `song.position`
+function song.compile(data) end
 
----Starts (or resumes) playback of a compiled sequence from its current
----step. No-op on an unknown handle. At most 8 sequences play at once:
+---Starts a compiled song from the start of every track; a playing song
+---plays on. No-op on an unknown handle. At most 8 songs play at once:
 ---playing another while 8 play does nothing and logs a warning.
----@param handle integer  a handle from `pattern.compile`
-function pattern.play(handle) end
+---@param handle integer  a handle from `song.compile`
+function song.play(handle) end
 
----Stops one sequence and releases its voices. No-op on an unknown
----handle.
----@param handle integer  a handle from `pattern.compile`
-function pattern.stop(handle) end
+---Stops one song, releases its voices and forgets its handle. No-op on an
+---unknown handle.
+---@param handle integer  a handle from `song.compile`
+function song.stop(handle) end
 
----Stops every sequence and releases all their voices. Live reload and
----reset already call it, and every handle is invalid afterwards.
-function pattern.stop_all() end
+---Stops every song and releases their voices. Live reload and reset
+---already call it, and every handle is invalid afterwards. A one-shot song
+---(`loop = false`) also forgets its handle once every track is silent.
+function song.stop_all() end
 
----Returns the current shared step index of a playing sequence (0-based,
----wraps with the longest track in loop mode, and in a one-shot a `HOP`
----keeps playing). Safe to poll every frame
----for syncing visuals to the beat. Returns 0 for an unknown or stopped
----handle.
----@param handle integer  a handle from `pattern.compile`
----@return integer step  current 0-based step index
-function pattern.step(handle) end
+---Where one track of a song is: its row, the entry of that row's chain,
+---and the step of that entry's phrase, all 0-based.
+---Tracks move on at their own pace, so each can be on a different row.
+---Returns nothing for an unknown handle, a track with an empty cell, and a
+---one-shot track that has fallen silent. Safe to poll every frame for
+---syncing visuals to the music.
+---@param handle integer  a handle from `song.compile`
+---@param track integer  the track, 0 to 7: a row's cells from the left
+---@return integer? row
+---@return integer? entry
+---@return integer? step
+function song.position(handle, track) end
 
 ---Abstract input actions. Each is a union over a keyboard key, gamepad
 ---buttons, and analog-stick directions. Each key and each gamepad button
@@ -1922,7 +1933,7 @@ function util.hstack(bounds, sizes, opts) end
 
 ---MIDI note number to frequency in Hz, 12-tone equal temperament with
 ---A4 (MIDI 69) = 440. `nil` defaults to MIDI 69; negative MIDI clamps
----to 0. The pitch math behind `pattern` step strings, exposed for hand-
+---to 0. The pitch math behind step strings, exposed for hand-
 ---rolled scheduling.
 ---@param midi? number  MIDI note number (default 69)
 ---@return number freq  frequency in Hz
@@ -1932,7 +1943,7 @@ function util.midi_to_freq(midi) end
 ---Accepts a letter `A`-`G` (any case), optional accidental `#`/`b`, and
 ---an octave digit (`"A3"`, `"C#4"`, `"Db4"`). The rest token `"-"` or
 ---`nil` returns 0. Errors on a bad letter, missing octave, or double
----accidental — same token grammar `pattern.compile` parses.
+---accidental — same token grammar `song.compile` parses.
 ---@param name string  a note name like `"A3"`, or `"-"` for a rest
 ---@return number freq  frequency in Hz, or 0 for a rest
 function util.note(name) end

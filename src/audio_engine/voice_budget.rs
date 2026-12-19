@@ -43,7 +43,7 @@ const BUSY_SECONDS: usize = 5;
 const DECAY_MAX_SECONDS: usize = 30;
 
 /// A new note steals a voice every this many buffers in the busiest
-/// scenario (60 ms), as a busy pattern would.
+/// scenario (60 ms), as a busy song would.
 const RETRIGGER_BUFFERS: usize = 6;
 
 /// The models that shape their own decay and ring out to silence.

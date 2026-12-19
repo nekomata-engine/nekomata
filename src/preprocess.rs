@@ -125,6 +125,40 @@ pub fn names_in_code(src: &[u8], name: &str) -> bool {
     .is_some()
 }
 
+/// The lines (from 1) of Lua file `src` that use the global table
+/// `namespace` in code, as `namespace.<name>`: not a field of the same
+/// name (`t.namespace.x`, `t:namespace`). Comments and strings, long ones
+/// included, don't count.
+#[cfg(desktop)]
+pub fn namespace_lines(src: &[u8], namespace: &str) -> Vec<usize> {
+    let s = strip_file_prefix(src);
+    let mut lines: Vec<usize> = Vec::new();
+    scan_code(s, |token, line| {
+        if let Token::Name(name) = token
+            && name == namespace.as_bytes()
+            && lines.last() != Some(&line)
+        {
+            // A name token is a slice of `s`: where it sits there.
+            let at = name.as_ptr() as usize - s.as_ptr() as usize;
+            let after = &s[at + name.len()..];
+            let a_field = match at.checked_sub(1).map(|i| s[i]) {
+                Some(b':') => true,
+                // `..namespace.x` concatenates it; `t.namespace` is a field.
+                Some(b'.') => at < 2 || s[at - 2] != b'.',
+                _ => false,
+            };
+            if !a_field
+                && after.first() == Some(&b'.')
+                && after.get(1).is_some_and(|&c| is_ident_start(c))
+            {
+                lines.push(line);
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    lines
+}
+
 /// A piece of Lua code found by [`scan_code`].
 enum Token<'a> {
     Name(&'a [u8]),

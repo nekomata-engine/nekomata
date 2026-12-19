@@ -372,7 +372,7 @@ pub(crate) fn for_each_data_file<F: FnMut(&std::fs::DirEntry, &str)>(dir: &Path,
 /// `meta/nekomata.lua` LSP stub `nekomata init` ships (never executable
 /// per `is_meta_chunk`), and the **spaces'** files (`sends.lua` and
 /// `sends/*.lua`), which reload on their own without re-running the
-/// script or stopping patterns. Name-specific: only the files directly
+/// script or stopping songs. Name-specific: only the files directly
 /// in `sends/`.
 #[cfg(not(android))]
 fn is_not_a_script(rel: &Path) -> bool {

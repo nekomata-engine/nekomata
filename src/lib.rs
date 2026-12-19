@@ -71,7 +71,6 @@ mod msg;
 mod palette;
 mod pattern;
 mod pattern_player;
-mod pattern_registry;
 mod pause;
 mod pixels;
 mod plaits;
@@ -84,6 +83,9 @@ mod save;
 mod sends;
 mod session;
 mod shader;
+mod song;
+mod song_player;
+mod song_registry;
 mod spaces;
 mod sprite_batch;
 mod step_command;
@@ -122,6 +124,7 @@ mod pad_map;
 // Storage + Lua bindings + clear/reset lifecycle live here; the
 // pause module renders the labels.
 mod menu_items;
+mod mixer_handoff;
 
 // game_id is universal: same id namespaces save data on every target,
 // including web localStorage, the macOS CFBundleIdentifier, and any future
@@ -292,8 +295,10 @@ enum Command {
     /// its waveform mapped to the nearest model, and every
     /// `require("patches.<name>")` links the instrument file. Step slides
     /// become `PSL` step commands in pattern files, and instrument files
-    /// lose the step slide's `slide_ms` beside `parts`. Running it again
-    /// changes nothing.
+    /// lose the step slide's `slide_ms` beside `parts`. Songs replaced
+    /// patterns: each `patterns/<name>.lua` gets a song file,
+    /// `songs/<name>.lua`, and the Lua files still calling `pattern.*` are
+    /// listed to move to `song`. Running it again changes nothing.
     Migrate {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

@@ -93,7 +93,7 @@ const HOOK_STEP: u32 = 10_000;
 const MAX_HOOK_STEPS: u32 = 100;
 
 /// [`read_named`], for `sends.lua`.
-#[cfg(test)]
+#[cfg(any(desktop, test))]
 pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
     read_named(FILE, text)
 }

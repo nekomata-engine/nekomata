@@ -137,6 +137,8 @@ my_game/
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
   sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
+  sends/
+    cave.lua         -- optional: another space for them, synth.space("cave") (see Spaces)
   enemies.lua        -- optional: require "enemies"
   data/
     level.json       -- optional: JSON data, loadable with `neko.read_json("level.json")
@@ -308,6 +310,8 @@ synth.stop(id)
 synth.stop_all()
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
+synth.space(name) -- switch the sends to the space sends/<name>.lua
+synth.space()     -- back to the default space, sends.lua
 
 -- opts: freq, volume, reverb, delay_send, and one part's fields or parts = { part, part }
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
@@ -1387,6 +1391,8 @@ of which bus it plays on):
 - `synth.set_volume(id, vol)` swells or fades a sounding voice's volume
   (`0..1`), on top of its bus volume. The change ramps in over about 5 ms, so
   it doesn't click.
+- `synth.space(name)` switches the reverb and the delay to another
+  [space](#spaces); `synth.space()` goes back to the default.
 
 Up to 16 voices play at once across both buses; a 17th note-on steals the
 quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
@@ -1513,13 +1519,46 @@ setting keeps its default; a value out of its range or no number, and a key
 the file doesn't know, each get a warning too, and the default stands for that
 value.
 
-A game can't change the sends: there is no Lua call for them, so a game has
-one space for its whole run. `sends.lua` ships in an export like any other
-project file. In `nekomata dev`, saving it applies the new settings at once
+`sends.lua` ships in an export like any other project file. In `nekomata dev`, saving it applies the new settings at once
 without re-running your script or stopping patterns, and tails already ringing
 carry on; a delay time change glides the echoes to the new time, bending
 their pitch on the way, rather than clicking. The tools window reads the same
 file, so the instrument editor's preview sounds as the game does.
+
+#### Spaces
+
+A game can switch the sends between **spaces**: a cave level that echoes, a
+hall, a dry title screen. A space is a set of the sends settings; there is
+still one reverb and one delay. `sends.lua` is the **default space**, and every
+file in a `sends/` folder at the project root is another, named by its file:
+
+```
+my_game/
+  sends.lua      -- the default space
+  sends/
+    cave.lua     -- the space "cave"
+    hall.lua     -- the space "hall"
+```
+
+Each space file has the same format as `sends.lua`, with the same defaults and
+warnings. Switch with `synth.space`:
+
+```lua
+synth.space("cave") -- the sends play the settings of sends/cave.lua
+synth.space()       -- back to the default space
+```
+
+A switch applies at once, and tails already ringing ring on under the new
+settings. Every space is read and checked when the game starts, so a broken
+space file warns before a scene needs it, and a switch reads no file. A name
+with no file raises an error naming the file looked for and the spaces there
+are. Lua can't set the values themselves: they live in the files.
+
+A game starts in the default space, and a reset (F5) goes back to it and
+silences the tails. A song never changes the space. A project with no
+`sends/` folder has only the default space and sounds as it does without one.
+The `sends/` files ship in an export with the rest of the project, and live
+reload never re-runs your script for them.
 
 #### Migrating from patches
 

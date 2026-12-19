@@ -823,6 +823,13 @@ function synth.set_freq(id, freq) end
 ---@param volume number   `0..1`
 function synth.set_volume(id, volume) end
 
+---Switches the reverb and the delay to the space `name`, the settings in
+---`sends/<name>.lua`; with no name, back to the default space, `sends.lua`.
+---The switch applies at once and tails already ringing ring on. Raises an
+---error naming the file looked for when there is no such space.
+---@param name? string  a space's file name, without `sends/` and `.lua`
+function synth.space(name) end
+
 ---@class Nekomata.Music
 music = {}
 

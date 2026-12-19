@@ -178,7 +178,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     // The preview plays through the project's sends, as the game does.
     let mut sends = vfs
         .as_ref()
-        .map(|v| crate::sends::SendsFile::load(v, crate::audio_engine::engine()));
+        .map(|v| crate::spaces::Spaces::load(v, crate::audio_engine::engine()));
 
     let mut sfx = match (&audio, &vfs) {
         (Some(a), Some(v)) => SfxLibrary::load(a, v),
@@ -284,7 +284,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
         if let (Some(v), Some(sends)) = (vfs.as_ref(), sends.as_mut())
-            && sends.reload_if_changed(v, crate::audio_engine::engine())
+            && sends.reload_if_changed(v)
         {
             crate::msg::info!("tools reloaded {}", crate::sends::FILE);
         }

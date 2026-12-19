@@ -1523,7 +1523,8 @@ value.
 without re-running your script or stopping patterns, and tails already ringing
 carry on; a delay time change glides the echoes to the new time, bending
 their pitch on the way, rather than clicking. The tools window reads the same
-file, so the instrument editor's preview sounds as the game does.
+file, so the instrument editor's preview sounds as the game does (it plays
+through the [space](#spaces) open in the [Sends tab](#sends)).
 
 #### Spaces
 
@@ -3747,12 +3748,21 @@ editor.
 
 ### Sends
 
-Edits the project's [`sends.lua`](#sends-settings): one knob for each setting
-of the reverb (**decay**, **tone**, **level**) and of the delay (**time**,
-**feedback**, **tone**, **width**, **level**), each showing its value. The tab
-opens with the project's settings, or the defaults when it has no `sends.lua`;
-the file is written on the first change. A problem the reader finds in the
-file (a value out of range, an unknown key) is listed under the knobs.
+Edits the project's [spaces](#spaces): one knob for each setting of the
+reverb (**decay**, **tone**, **level**) and of the delay (**time**,
+**feedback**, **tone**, **width**, **level**) of the open space, each showing
+its value. The tab opens the default space, [`sends.lua`](#sends-settings),
+with the project's settings, or the defaults when it has no `sends.lua`; a
+file is written on the first change. A problem the reader finds in the file (a
+value out of range, an unknown key) is listed under the knobs.
+
+The picker above the knobs lists the default space and every space file;
+click one to open it. The whole tools window plays through the open space. When
+the spaces fill more than three rows, scroll the picker with the wheel or its
+**^** and **v** arrows. **New** saves a copy of the open space under a name you
+type, **Rename** (or **Ctrl+R**) renames its file, and **Delete**, pressed twice,
+deletes it; the default space can't be renamed or deleted, and neither changes
+your `synth.space` calls.
 
 The knobs work as the instrument editor's: drag or scroll to turn, Ctrl for
 fine steps, Shift to snap, double-click to type an exact value, right-click to

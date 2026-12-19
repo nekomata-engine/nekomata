@@ -29,10 +29,13 @@ const PICKER_Y: f32 = PANEL_Y + 70.0;
 const PICKER_H: f32 = 36.0;
 const PICKER_PADDING: f32 = 24.0;
 const PICKER_GAP: f32 = 6.0;
-/// The picker's rows, wrapping, and the room they take.
+/// The picker's rows shown, wrapping, and the room they take; more
+/// scroll, by the wheel or the arrows right of them.
 const PICKER_ROWS: usize = 3;
 const PICKER_LEFT: f32 = PANEL_X + 10.0;
-const PICKER_RIGHT: f32 = FILE_BUTTONS_X - 20.0;
+const PICKER_RIGHT: f32 = SCROLL_X - PICKER_GAP;
+const SCROLL_W: f32 = 36.0;
+const SCROLL_X: f32 = FILE_BUTTONS_X - 20.0 - SCROLL_W;
 /// New, Rename and Delete, right of the picker's first row.
 const FILE_BUTTON_W: f32 = 110.0;
 const FILE_BUTTONS_X: f32 = PANEL_X + PANEL_W - 10.0 - 3.0 * FILE_BUTTON_W - 2.0 * PICKER_GAP;
@@ -54,6 +57,83 @@ pub(super) struct State {
     entry: Option<TextEntry<Knob>>,
     /// The name being typed for New or Rename.
     naming: Option<(Naming, String)>,
+    picker: Picker,
+}
+
+/// The space picker's scroll: the first of its rows shown. It does no
+/// drawing, so it is tested without a window.
+#[derive(Debug, Default)]
+struct Picker {
+    top: usize,
+    /// The rows the buttons filled when last laid out.
+    rows: usize,
+    /// The open space's button when last laid out.
+    open: Option<usize>,
+}
+
+impl Picker {
+    /// Lays out a button for each space, labels `widths` wide, the open
+    /// one the `open`th, in wrapping rows: each shown button's index and
+    /// place. When the open space changes, its row scrolls into view.
+    fn layout(
+        &mut self,
+        widths: impl IntoIterator<Item = f32>,
+        open: usize,
+    ) -> Vec<(usize, Rectangle)> {
+        let (mut x, mut row) = (PICKER_LEFT, 0);
+        let mut all = Vec::new();
+        for w in widths {
+            let w = (w + PICKER_PADDING).min(PICKER_RIGHT - PICKER_LEFT);
+            if x + w > PICKER_RIGHT && x > PICKER_LEFT {
+                x = PICKER_LEFT;
+                row += 1;
+            }
+            all.push((row, x, w));
+            x += w + PICKER_GAP;
+        }
+        self.rows = row + 1;
+        if self.open != Some(open) {
+            self.open = Some(open);
+            if let Some(&(row, ..)) = all.get(open) {
+                self.reveal(row);
+            }
+        }
+        self.scroll(0);
+        let shown = self.top..self.top + PICKER_ROWS;
+        all.into_iter()
+            .enumerate()
+            .filter(|(_, (row, ..))| shown.contains(row))
+            .map(|(i, (row, x, w))| {
+                let y = PICKER_Y + (row - self.top) as f32 * (PICKER_H + PICKER_GAP);
+                (i, Rectangle::new(x, y, w, PICKER_H))
+            })
+            .collect()
+    }
+
+    /// Whether the picker can scroll by `rows` (up when negative): there
+    /// are rows that way out of view.
+    fn can_scroll(&self, rows: isize) -> bool {
+        self.clamped(rows) != self.top
+    }
+
+    /// Scrolls by `rows` (up when negative), as far as there are rows.
+    fn scroll(&mut self, rows: isize) {
+        self.top = self.clamped(rows);
+    }
+
+    fn clamped(&self, rows: isize) -> usize {
+        let most = self.rows.saturating_sub(PICKER_ROWS);
+        self.top.saturating_add_signed(rows).min(most)
+    }
+
+    /// Scrolls as little as shows `row`.
+    fn reveal(&mut self, row: usize) {
+        if row < self.top {
+            self.top = row;
+        } else if row >= self.top + PICKER_ROWS {
+            self.top = row + 1 - PICKER_ROWS;
+        }
+    }
 }
 
 impl State {
@@ -65,6 +145,7 @@ impl State {
             encoders: Encoders::new(),
             entry: None,
             naming: None,
+            picker: Picker::default(),
         }
     }
 
@@ -134,26 +215,17 @@ fn knob_layout() -> [(Knob, Vector2); 8] {
     })
 }
 
-/// Where each of the space picker's buttons sits, for labels `widths`
-/// wide: in rows under the intro, the default first, wrapping before the
-/// file buttons. Those past [`PICKER_ROWS`] rows don't show.
-fn picker_rects(widths: impl IntoIterator<Item = f32>) -> Vec<Rectangle> {
-    let (mut x, mut y) = (PICKER_LEFT, PICKER_Y);
-    let last_y = PICKER_Y + (PICKER_ROWS - 1) as f32 * (PICKER_H + PICKER_GAP);
-    let mut rects = Vec::new();
-    for w in widths {
-        let w = (w + PICKER_PADDING).min(PICKER_RIGHT - PICKER_LEFT);
-        if x + w > PICKER_RIGHT && x > PICKER_LEFT {
-            x = PICKER_LEFT;
-            y += PICKER_H + PICKER_GAP;
-        }
-        if y > last_y {
-            break;
-        }
-        rects.push(Rectangle::new(x, y, w, PICKER_H));
-        x += w + PICKER_GAP;
-    }
-    rects
+/// The picker's scroll arrows, up then down, beside its first and last
+/// rows.
+fn scroll_buttons() -> [Rectangle; 2] {
+    let last = (PICKER_ROWS - 1) as f32 * (PICKER_H + PICKER_GAP);
+    [0.0, last].map(|dy| Rectangle::new(SCROLL_X, PICKER_Y + dy, SCROLL_W, PICKER_H))
+}
+
+/// The room the picker's rows and arrows take.
+fn picker_area() -> Rectangle {
+    let h = PICKER_ROWS as f32 * (PICKER_H + PICKER_GAP) - PICKER_GAP;
+    Rectangle::new(PICKER_LEFT, PICKER_Y, SCROLL_X + SCROLL_W - PICKER_LEFT, h)
 }
 
 /// New, Rename and Delete, in that order.
@@ -182,6 +254,11 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     }
     if state.is_typing() {
         return None;
+    }
+    // The wheel over the picker scrolls it.
+    let wheel = rl.get_mouse_wheel_move();
+    if wheel != 0.0 && picker_area().check_collision_point_rec(rl.get_mouse_position()) {
+        state.picker.scroll(if wheel > 0.0 { -1 } else { 1 });
     }
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
@@ -285,14 +362,23 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         .iter()
         .map(|s| font.measure_text(s.label(), SMALL, 0.0).x);
     let open = state.editor.space().clone();
+    let open_at = spaces.iter().position(|s| *s == open).unwrap_or(0);
     let mut picked = None;
     if state.naming.is_some() {
         d.gui_lock();
     }
-    for (space, rect) in spaces.iter().zip(picker_rects(widths)) {
+    for (i, rect) in state.picker.layout(widths, open_at) {
+        let space = &spaces[i];
         if super::tab_button(d, rect, space.label(), *space == open) && *space != open {
             picked = Some(space.clone());
         }
+    }
+    let [up, down] = scroll_buttons();
+    if state.picker.can_scroll(-1) && d.gui_button(up, "^") {
+        state.picker.scroll(-1);
+    }
+    if state.picker.can_scroll(1) && d.gui_button(down, "v") {
+        state.picker.scroll(1);
     }
     let [new, rename, delete] = file_buttons();
     let delete_label = if state.editor.delete_armed() {
@@ -435,17 +521,78 @@ mod tests {
         assert!(layout[0].1.x - KNOB_RADIUS > PANEL_X);
     }
 
+    /// Whether `rect` sits in the picker: left of its scroll arrows and the
+    /// file buttons, and above the knobs.
+    fn in_the_picker(rect: &Rectangle) -> bool {
+        let titles_y = KNOB_Y - KNOB_RADIUS - 50.0;
+        rect.x >= PICKER_LEFT
+            && rect.x + rect.width < scroll_buttons()[0].x
+            && rect.y >= PICKER_Y
+            && rect.y + rect.height < titles_y
+    }
+
     #[test]
     fn many_spaces_wrap_into_rows_left_of_the_file_buttons_and_above_the_knobs() {
-        let rects = picker_rects([80.0; 14]);
-        assert_eq!(rects.len(), 14);
-        assert!(rects.iter().any(|r| r.y > PICKER_Y), "it wraps");
-        let titles_y = KNOB_Y - KNOB_RADIUS - 50.0;
-        for r in &rects {
-            assert!(r.x >= PICKER_LEFT && r.x + r.width < file_buttons()[0].x);
-            assert!(r.y + r.height < titles_y);
+        let shown = Picker::default().layout([80.0; 14], 0);
+        assert!(shown.len() > 3, "{shown:?}");
+        assert!(shown.iter().any(|(_, r)| r.y > PICKER_Y), "it wraps");
+        assert!(shown.iter().all(|(_, r)| in_the_picker(r)));
+        for arrow in scroll_buttons() {
+            assert!(arrow.x + arrow.width < file_buttons()[0].x);
         }
         let last = file_buttons()[2];
         assert!(last.x + last.width < PANEL_X + PANEL_W);
+    }
+
+    #[test]
+    fn a_space_past_the_pickers_rows_scrolls_into_view_and_opens() {
+        use crate::spaces::test_support::{CAVE, named, project, test_mixer};
+        let paths: Vec<String> = (0..30).map(|i| format!("sends/s{i:02}.lua")).collect();
+        let files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), CAVE)).collect();
+        let dir = project(&files);
+        let (mut editor, _) = SendsEditor::open(Some(dir.path()), test_mixer());
+        let spaces = editor.spaces();
+        let last = spaces.len() - 1;
+        let widths = || spaces.iter().map(|_| 80.0);
+
+        let mut picker = Picker::default();
+        let shown = picker.layout(widths(), 0);
+        assert!(
+            shown.iter().all(|(i, _)| *i != last),
+            "out of view at first"
+        );
+        assert!(picker.can_scroll(1) && !picker.can_scroll(-1));
+
+        while picker.can_scroll(1) {
+            picker.scroll(1);
+        }
+        let shown = picker.layout(widths(), 0);
+        let (_, rect) = shown.iter().find(|(i, _)| *i == last).expect("in view");
+        assert!(in_the_picker(rect));
+        picker.scroll(1);
+        assert_eq!(picker.layout(widths(), 0), shown, "it stops at the end");
+
+        editor.open_space(&spaces[last]).unwrap();
+        assert_eq!(*editor.space(), named("s29"));
+    }
+
+    #[test]
+    fn the_open_space_comes_into_view_when_it_changes() {
+        let widths = [80.0; 40];
+        let mut picker = Picker::default();
+        picker.layout(widths, 0);
+        let shown = picker.layout(widths, 39);
+        assert!(
+            shown.iter().any(|(i, _)| *i == 39),
+            "a space opened far down"
+        );
+
+        // Scrolled away, it stays scrolled while the same space is open.
+        while picker.can_scroll(-1) {
+            picker.scroll(-1);
+        }
+        let shown = picker.layout(widths, 39);
+        assert!(shown.iter().any(|(i, _)| *i == 0));
+        assert!(shown.iter().all(|(i, _)| *i != 39));
     }
 }

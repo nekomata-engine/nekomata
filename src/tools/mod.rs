@@ -224,6 +224,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     let mut palette_mtime = vfs.as_ref().and_then(|v| v.palette_mtime());
 
     let mut cursor = MouseCursor::MOUSE_CURSOR_DEFAULT;
+    // Where the cursor goes back to when a drag's cursor lock ends: the
+    // window point of the press that began the hold.
+    let mut held_at: Option<Vector2> = None;
+    let mut cursor_locked = false;
     while !rl.window_should_close() {
         let dt = rl.get_frame_time();
 
@@ -234,6 +238,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         let dst = letterbox_rect(rl.get_screen_width(), rl.get_screen_height());
         rl.set_mouse_offset(Vector2::new(-dst.x, -dst.y));
         rl.set_mouse_scale(CANVAS_W / dst.width, CANVAS_H / dst.height);
+        let mouse = rl.get_mouse_position();
+        // A drag that ends this frame still holds the mouse for its draw:
+        // raygui fires a button on the release over it.
+        let held_before = grip(&state).holds;
         if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
             let widths = TABS.map(|(_, label)| tab_label_width(&font, label));
             state.pressed_tab = tab_at(rl.get_mouse_position(), tab_rects(widths));
@@ -311,6 +319,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if state.active.plays_audio() {
             state.master_volume.update(&rl, audio);
         }
+        // The header's encoder holds the mouse: the tab hears none of it.
+        if master_grip(&state).holds {
+            rl.set_mouse_offset(POINTER_NOWHERE);
+        }
 
         let tex = sprites.texture();
         match state.active {
@@ -368,6 +380,35 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             cursor = want;
         }
         songs::tick(&mut state.songs);
+
+        let grip = grip(&state);
+        if grip.holds && !held_before {
+            held_at = Some(window_point(mouse, dst));
+        }
+        if grip.locks_cursor && !cursor_locked {
+            // raylib's DisableCursor moves the cursor to the window's
+            // middle; putting it back keeps the drag's next frame from
+            // reading that jump as a turn.
+            rl.disable_cursor();
+            rl.set_mouse_position(window_point(mouse, dst));
+            cursor_locked = true;
+        } else if !grip.locks_cursor && cursor_locked {
+            // EnableCursor moves it to the middle too: back to the press.
+            rl.enable_cursor();
+            if let Some(at) = held_at {
+                rl.set_mouse_position(at);
+            }
+            cursor_locked = false;
+        }
+        if !grip.holds {
+            held_at = None;
+        }
+        // While a drag holds the mouse, through the frame it ends on, the
+        // draw sees the pointer nowhere: no control looks hovered or
+        // pressed, and none fires on the release.
+        if grip.holds || held_before {
+            rl.set_mouse_offset(POINTER_NOWHERE);
+        }
 
         {
             let mut d = rl.begin_drawing(&thread);
@@ -644,6 +685,44 @@ const TABS: [(Tool, &str); 8] = [
     (Tool::SaveInspector, "Saves[7]"),
     (Tool::Sends, "Sends[8]"),
 ];
+
+/// A mouse offset that puts the pointer far off the canvas, where no
+/// control is.
+const POINTER_NOWHERE: Vector2 = Vector2 {
+    x: -1.0e6,
+    y: -1.0e6,
+};
+
+/// What the open tab's encoders and the header's ask of the window.
+fn grip(state: &State) -> encoder::Grip {
+    let tab = match state.active {
+        Tool::Instruments => state.instruments.grip(),
+        Tool::Songs => state.songs.grip(),
+        Tool::Sends => state.sends.grip(),
+        _ => encoder::Grip::default(),
+    };
+    tab.or(master_grip(state))
+}
+
+/// What the header's master volume encoder asks: nothing on a tab that
+/// doesn't show it, where it isn't read, so a drag left on it when the
+/// tab changed holds nothing.
+fn master_grip(state: &State) -> encoder::Grip {
+    if state.active.plays_audio() {
+        state.master_volume.grip()
+    } else {
+        encoder::Grip::default()
+    }
+}
+
+/// The window point (what raylib's `SetMousePosition` takes) of canvas
+/// point `p`, with the canvas letterboxed into `dst`.
+fn window_point(p: Vector2, dst: Rectangle) -> Vector2 {
+    Vector2::new(
+        dst.x + p.x * dst.width / CANVAS_W,
+        dst.y + p.y * dst.height / CANVAS_H,
+    )
+}
 
 /// The number keys that open the tabs, in [`TABS`] order.
 const TAB_KEYS: [KeyboardKey; 8] = [

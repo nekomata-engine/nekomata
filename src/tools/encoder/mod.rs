@@ -1,14 +1,18 @@
-//! The encoder widget shared by the tools-window editors: a colour-coded
-//! knob drawn with raylib, with one input mapping everywhere. Vertical
-//! drag or the mouse wheel turns it, Ctrl gives fine steps, Shift snaps,
-//! double-click opens a text box for an exact value, and right-click
+//! The **encoder** widget shared by the tools-window editors: a
+//! colour-coded dial drawn with raylib, with one input mapping everywhere.
+//! Vertical drag or the mouse wheel turns it, Ctrl gives fine steps, Shift
+//! snaps, double-click opens a text box for an exact value, and right-click
 //! resets it. The mapping's numbers live in [`geometry`] as pure,
 //! tested functions.
 //!
-//! The widget knows nothing about patches: an editor lays out knobs keyed
-//! by its own type (`K`), turns the [`Action`]s [`Encoders::update`]
-//! reports into its own document commands, and draws each knob with
-//! [`draw`] and an open text box with [`TextEntry::draw`].
+//! The widget knows nothing about patches: an editor lays out encoders
+//! keyed by its own type (`K`), turns the [`Action`]s [`Encoders::update`]
+//! reports into its own document commands, and draws each encoder with
+//! [`draw`] and an open text box with [`TextEntry::draw`]. It reports the
+//! encoder under the mouse ([`Encoders::hovered`]) and what a drag asks
+//! of the tools window ([`Encoders::grip`]): to hold the mouse, and to
+//! hide and lock the cursor. [`Encoders::step`] does it all on one frame's
+//! [`Input`], so it is tested without a window.
 
 pub(crate) mod geometry;
 
@@ -37,12 +41,79 @@ pub(crate) enum Action {
     Type,
 }
 
+/// One frame of the input an encoder reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Input {
+    pub(crate) mouse: Vector2,
+    pub(crate) left_down: bool,
+    pub(crate) left_pressed: bool,
+    pub(crate) right_pressed: bool,
+    /// Wheel ticks this frame, up positive.
+    pub(crate) wheel: f32,
+    /// Ctrl: fine steps.
+    pub(crate) fine: bool,
+    /// Shift: snap.
+    pub(crate) snap: bool,
+    /// Seconds since the window opened.
+    pub(crate) now: f64,
+}
+
+impl Input {
+    fn read(rl: &RaylibHandle) -> Self {
+        let down = |a, b| rl.is_key_down(a) || rl.is_key_down(b);
+        Input {
+            mouse: rl.get_mouse_position(),
+            left_down: rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT),
+            left_pressed: rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT),
+            right_pressed: rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT),
+            wheel: rl.get_mouse_wheel_move(),
+            fine: down(
+                KeyboardKey::KEY_LEFT_CONTROL,
+                KeyboardKey::KEY_RIGHT_CONTROL,
+            ),
+            snap: down(KeyboardKey::KEY_LEFT_SHIFT, KeyboardKey::KEY_RIGHT_SHIFT),
+            now: rl.get_time(),
+        }
+    }
+}
+
+/// What a set of encoders asks of the tools window this frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Grip {
+    /// A drag holds the mouse: no other control may hear it.
+    pub(crate) holds: bool,
+    /// The cursor should be hidden and locked.
+    pub(crate) locks_cursor: bool,
+}
+
+impl Grip {
+    /// Either grip's asks.
+    pub(crate) fn or(self, other: Grip) -> Grip {
+        Grip {
+            holds: self.holds || other.holds,
+            locks_cursor: self.locks_cursor || other.locks_cursor,
+        }
+    }
+}
+
+/// A drag on one encoder.
+#[derive(Debug, Clone, Copy)]
+struct Drag<K> {
+    key: K,
+    /// The mouse y it was last at.
+    last_y: f32,
+    /// Whether the mouse has moved since the press.
+    moved: bool,
+}
+
 /// Input state for a set of encoders keyed by `K`.
 pub(crate) struct Encoders<K> {
-    /// The encoder being dragged and the mouse y it was last at.
-    dragging: Option<(K, f32)>,
+    /// The drag under way, if any.
+    dragging: Option<Drag<K>>,
     /// The last left press: which encoder, and when.
     last_press: Option<(K, f64)>,
+    /// The encoder the mouse was over last frame, none while dragging.
+    hovered: Option<K>,
 }
 
 impl<K: Copy + PartialEq> Encoders<K> {
@@ -50,12 +121,34 @@ impl<K: Copy + PartialEq> Encoders<K> {
         Encoders {
             dragging: None,
             last_press: None,
+            hovered: None,
         }
+    }
+
+    /// The encoder the mouse is over, if any; none during a drag, which
+    /// takes no other encoder.
+    pub(crate) fn hovered(&self) -> Option<K> {
+        self.hovered
     }
 
     /// The encoder being dragged, if any.
     pub(crate) fn dragging(&self) -> Option<K> {
-        self.dragging.map(|(k, _)| k)
+        self.dragging.map(|d| d.key)
+    }
+
+    /// What these encoders ask of the window: see [`Grip`].
+    pub(crate) fn grip(&self) -> Grip {
+        Grip {
+            holds: self.dragging.is_some(),
+            locks_cursor: self.wants_cursor_locked(),
+        }
+    }
+
+    /// Whether the cursor should be hidden and locked: from a drag's
+    /// first movement until its release. A click that doesn't move, a
+    /// wheel turn or a reset never asks.
+    fn wants_cursor_locked(&self) -> bool {
+        self.dragging.is_some_and(|d| d.moved)
     }
 
     /// Reads the mouse against `knobs` (key and centre, all `radius`
@@ -66,23 +159,37 @@ impl<K: Copy + PartialEq> Encoders<K> {
         knobs: &[(K, Vector2)],
         radius: f32,
     ) -> Vec<(K, Action)> {
+        self.step(&Input::read(rl), knobs, radius)
+    }
+
+    /// [`Encoders::update`] on one frame's `input`.
+    pub(crate) fn step(
+        &mut self,
+        input: &Input,
+        knobs: &[(K, Vector2)],
+        radius: f32,
+    ) -> Vec<(K, Action)> {
         let mut out = Vec::new();
-        let mouse = rl.get_mouse_position();
-        let fine = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
-            || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
-        let snap = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
-            || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+        let Input {
+            mouse, fine, snap, ..
+        } = *input;
         let hovered = knobs
             .iter()
             .find(|(_, c)| geometry::hit((c.x, c.y), radius, (mouse.x, mouse.y)))
             .map(|(k, _)| *k);
+        self.hovered = if self.dragging.is_some() {
+            None
+        } else {
+            hovered
+        };
 
-        if let Some((key, last_y)) = &mut self.dragging {
-            let dy_up = *last_y - mouse.y;
-            *last_y = mouse.y;
+        if let Some(drag) = &mut self.dragging {
+            let dy_up = drag.last_y - mouse.y;
+            drag.last_y = mouse.y;
             if dy_up != 0.0 {
+                drag.moved = true;
                 out.push((
-                    *key,
+                    drag.key,
                     Action::Turn {
                         travel: geometry::drag_travel(dy_up),
                         fine,
@@ -91,8 +198,8 @@ impl<K: Copy + PartialEq> Encoders<K> {
                     },
                 ));
             }
-            if !rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT) {
-                out.push((*key, Action::End));
+            if !input.left_down {
+                out.push((drag.key, Action::End));
                 self.dragging = None;
             }
             return out;
@@ -101,8 +208,8 @@ impl<K: Copy + PartialEq> Encoders<K> {
         let Some(key) = hovered else {
             return out;
         };
-        if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
-            let now = rl.get_time();
+        if input.left_pressed {
+            let now = input.now;
             let double = matches!(self.last_press, Some((k, t))
                 if k == key && now - t <= geometry::DOUBLE_CLICK_SECS);
             if double {
@@ -110,13 +217,17 @@ impl<K: Copy + PartialEq> Encoders<K> {
                 out.push((key, Action::Type));
             } else {
                 self.last_press = Some((key, now));
-                self.dragging = Some((key, mouse.y));
+                self.dragging = Some(Drag {
+                    key,
+                    last_y: mouse.y,
+                    moved: false,
+                });
                 out.push((key, Action::Begin));
             }
-        } else if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT) {
+        } else if input.right_pressed {
             out.push((key, Action::Reset));
         } else {
-            let ticks = rl.get_mouse_wheel_move();
+            let ticks = input.wheel;
             if ticks != 0.0 {
                 out.push((
                     key,
@@ -316,6 +427,159 @@ fn draw_selection(d: &mut RaylibDrawHandle, bounds: Rectangle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const RADIUS: f32 = 20.0;
+    const A: (char, Vector2) = ('a', Vector2 { x: 100.0, y: 100.0 });
+    const B: (char, Vector2) = ('b', Vector2 { x: 200.0, y: 100.0 });
+
+    /// The mouse resting at `(x, y)`, no button down.
+    fn at(x: f32, y: f32) -> Input {
+        Input {
+            mouse: Vector2::new(x, y),
+            ..Input::default()
+        }
+    }
+
+    /// The left button going down at `(x, y)`.
+    fn press(x: f32, y: f32) -> Input {
+        Input {
+            left_down: true,
+            left_pressed: true,
+            ..at(x, y)
+        }
+    }
+
+    /// The left button held at `(x, y)`.
+    fn held(x: f32, y: f32) -> Input {
+        Input {
+            left_down: true,
+            ..at(x, y)
+        }
+    }
+
+    fn step(encoders: &mut Encoders<char>, input: Input) -> Vec<(char, Action)> {
+        encoders.step(&input, &[A, B], RADIUS)
+    }
+
+    fn turn(travel: f32) -> Action {
+        Action::Turn {
+            travel,
+            fine: false,
+            snap: false,
+            tick: false,
+        }
+    }
+
+    #[test]
+    fn a_drag_begins_turns_and_ends() {
+        let mut e = Encoders::new();
+        assert_eq!(step(&mut e, press(100.0, 100.0)), [('a', Action::Begin)]);
+        assert_eq!(
+            step(&mut e, held(100.0, 90.0)),
+            [('a', turn(geometry::drag_travel(10.0)))]
+        );
+        assert_eq!(step(&mut e, at(100.0, 90.0)), [('a', Action::End)]);
+        assert_eq!(e.dragging(), None);
+    }
+
+    #[test]
+    fn hover_names_the_encoder_under_the_mouse() {
+        let mut e = Encoders::new();
+        step(&mut e, at(205.0, 95.0));
+        assert_eq!(e.hovered(), Some('b'));
+        step(&mut e, at(150.0, 100.0));
+        assert_eq!(e.hovered(), None);
+    }
+
+    #[test]
+    fn a_drag_hovers_nothing_but_the_dragged_encoder_takes_no_other() {
+        let mut e = Encoders::new();
+        step(&mut e, press(100.0, 100.0));
+        // Over B with the button held: B hears nothing, a press or not.
+        assert!(step(&mut e, held(200.0, 100.0)).is_empty());
+        assert_eq!(e.hovered(), None);
+        let right = Input {
+            right_pressed: true,
+            wheel: 1.0,
+            ..held(200.0, 100.0)
+        };
+        assert!(step(&mut e, right).is_empty());
+        assert_eq!(e.dragging(), Some('a'));
+    }
+
+    #[test]
+    fn a_drag_holds_the_mouse_from_its_press_until_its_release() {
+        let mut e = Encoders::new();
+        step(&mut e, at(100.0, 100.0));
+        assert!(!e.grip().holds);
+        step(&mut e, press(100.0, 100.0));
+        assert!(e.grip().holds);
+        step(&mut e, held(300.0, 40.0));
+        assert!(e.grip().holds);
+        // The release ends it; the tools window keeps the hold for the
+        // release frame's draw.
+        step(&mut e, at(300.0, 40.0));
+        assert!(!e.grip().holds);
+    }
+
+    #[test]
+    fn wheel_turns_and_resets_never_hold_the_mouse() {
+        let mut e = Encoders::new();
+        let wheel = Input {
+            wheel: 1.0,
+            ..at(100.0, 100.0)
+        };
+        assert!(!step(&mut e, wheel).is_empty());
+        assert!(!e.grip().holds);
+        let right = Input {
+            right_pressed: true,
+            ..at(100.0, 100.0)
+        };
+        assert_eq!(step(&mut e, right), [('a', Action::Reset)]);
+        assert!(!e.grip().holds);
+    }
+
+    #[test]
+    fn the_cursor_locks_from_a_drag_s_first_move_until_the_release() {
+        let mut e = Encoders::new();
+        step(&mut e, press(100.0, 100.0));
+        assert!(!e.grip().locks_cursor);
+        step(&mut e, held(100.0, 100.0));
+        assert!(!e.grip().locks_cursor);
+        step(&mut e, held(100.0, 97.0));
+        assert!(e.grip().locks_cursor);
+        // Back where it started, it stays locked until the release.
+        step(&mut e, held(100.0, 100.0));
+        assert!(e.grip().locks_cursor);
+        step(&mut e, at(100.0, 100.0));
+        assert!(!e.grip().locks_cursor);
+    }
+
+    #[test]
+    fn clicks_wheel_turns_and_resets_leave_the_cursor_alone() {
+        let mut e = Encoders::new();
+        let frames = [
+            press(100.0, 100.0),
+            at(100.0, 100.0),
+            Input {
+                now: 0.1,
+                ..press(100.0, 100.0)
+            },
+            at(100.0, 100.0),
+            Input {
+                wheel: 2.0,
+                ..at(100.0, 100.0)
+            },
+            Input {
+                right_pressed: true,
+                ..at(100.0, 100.0)
+            },
+        ];
+        for input in frames {
+            step(&mut e, input);
+            assert!(!e.grip().locks_cursor, "{input:?}");
+        }
+    }
 
     #[test]
     fn typing_or_deleting_replaces_selected_text() {

@@ -46,6 +46,11 @@ impl MasterVolume {
         }
     }
 
+    /// What the encoder asks of the tools window: see [`encoder::Grip`].
+    pub(super) fn grip(&self) -> encoder::Grip {
+        self.encoders.grip()
+    }
+
     /// The encoder and a `vol` label, with the level while it turns.
     pub(super) fn draw(&self, d: &mut RaylibDrawHandle, font: &Font) {
         let label = if self.encoders.dragging().is_some() {

@@ -1195,7 +1195,10 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     {
         state.knob(knob, action);
     }
-    mouse_input(rl, state);
+    // A dragged encoder holds the mouse.
+    if state.knobs.dragging().is_none() {
+        mouse_input(rl, state);
+    }
     let mut keys = Vec::new();
     let typing = state.arr.search.is_some() || state.arr.renaming.is_some();
     while let Some(c) = rl.get_char_pressed() {

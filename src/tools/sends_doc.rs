@@ -4,7 +4,8 @@
 //! file text, and [`SendsEditor`] holds the project's spaces, opens one
 //! (which the tools window then plays through) and ties a document to its
 //! file, saving every finished change and reopening the file when
-//! something else writes it.
+//! something else writes it. It also creates, renames and deletes the
+//! spaces other than the default.
 //!
 //! A file is opened with the game's own reader ([`crate::sends::read`]),
 //! so the tab and the game can't disagree about the settings. One that
@@ -12,7 +13,7 @@
 //! opens read-only and is never overwritten. The tab writes every setting,
 //! as plain data under a header comment.
 
-use super::editor_file::Fingerprint;
+use super::editor_file::{ConfirmDelete, Fingerprint};
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::instrument_doc::format_number;
 use crate::audio_engine::AudioEngine;
@@ -304,6 +305,18 @@ pub(crate) struct SendsEditor {
     /// `None` with no project open.
     file: Option<(PathBuf, Fingerprint)>,
     doc: SendsDoc,
+    /// Armed by a first Delete press, for the space open then.
+    delete: ConfirmDelete,
+}
+
+/// What a press of Delete did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Deleting {
+    /// The first press: a second within [`ConfirmDelete::SECS`] deletes
+    /// this file.
+    Asked(String),
+    /// The second: this file is gone, and the default space is open.
+    Deleted(String),
 }
 
 impl SendsEditor {
@@ -324,6 +337,7 @@ impl SendsEditor {
             project,
             file: None,
             doc: SendsDoc::new(Sends::default(), Some("no project is open".into())),
+            delete: ConfirmDelete::default(),
         };
         let warnings = editor.reopen();
         (editor, warnings)
@@ -356,6 +370,107 @@ impl SendsEditor {
         Ok(self.reopen())
     }
 
+    /// New: saves the open space's settings as the space `name` and opens
+    /// it. Refuses a name that isn't a file stem or that a space has.
+    /// Returns the reader's warnings; the error is the toast.
+    pub(crate) fn new_space(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let file = self.check_free(name, None)?;
+        let root = &self.project.as_ref().expect("checked").root;
+        let path = root.join(&file);
+        let text = write(self.doc.sends());
+        std::fs::create_dir_all(root.join(crate::spaces::DIR))
+            .and_then(|()| {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?
+                    .write_all(text.as_bytes())
+            })
+            .map_err(|e| format!("couldn't save {file}: {e}"))?;
+        self.poll();
+        self.open_space(Some(name))
+    }
+
+    /// Rename: moves the open space's file to the space `new`'s, keeping
+    /// it open with its undo history. Game code isn't touched, so a
+    /// `synth.space` call with the old name now fails. Refused for the
+    /// default space, and for a name [`new_space`](Self::new_space)
+    /// refuses; changing only the letter case is fine.
+    pub(crate) fn rename_space(&mut self, new: &str) -> Result<(), String> {
+        let Some(old) = self.space().map(str::to_string) else {
+            return Err("the default space is always sends.lua".into());
+        };
+        if new == old {
+            return Err(format!("the space is already named {old}"));
+        }
+        let file = self.check_free(new, Some(&old))?;
+        let project = self.project.as_mut().expect("checked");
+        let path = project.root.join(&file);
+        std::fs::rename(project.root.join(crate::spaces::file_of(&old)), &path)
+            .map_err(|e| format!("couldn't rename {old}: {e}"))?;
+        project.spaces.renamed(&project.vfs, &old, new);
+        let seen = Fingerprint::of(&path);
+        self.file = Some((path, seen));
+        self.delete.disarm();
+        Ok(())
+    }
+
+    /// Delete: the first press asks for a second, which within
+    /// [`ConfirmDelete::SECS`] opens the default space and deletes the
+    /// open space's file. There is no undo. Refused for the default space.
+    pub(crate) fn press_delete(&mut self) -> Result<Deleting, String> {
+        let (Some(name), Some(project)) = (self.space().map(str::to_string), &self.project) else {
+            self.delete.disarm();
+            return Err("the default space can't be deleted".into());
+        };
+        let file = crate::spaces::file_of(&name);
+        if !self.delete.press() {
+            return Ok(Deleting::Asked(file));
+        }
+        let path = project.root.join(&file);
+        self.open_space(None)?;
+        std::fs::remove_file(path).map_err(|e| format!("couldn't delete {file}: {e}"))?;
+        self.poll();
+        Ok(Deleting::Deleted(file))
+    }
+
+    /// Whether a first Delete press waits for its second.
+    pub(crate) fn delete_armed(&self) -> bool {
+        self.delete.is_armed()
+    }
+
+    /// Counts down an unconfirmed Delete press by `dt` seconds.
+    pub(crate) fn tick(&mut self, dt: f32) {
+        self.delete.tick(dt);
+    }
+
+    /// The file of a new space `name`, or why the name can't be had: it
+    /// isn't a file stem, or a space other than `renaming` has it in any
+    /// letter case (as macOS and Windows file systems compare them).
+    /// The default space's label, `default`, is taken too.
+    fn check_free(&mut self, name: &str, renaming: Option<&str>) -> Result<String, String> {
+        let Some(project) = &mut self.project else {
+            return Err("no project is open".into());
+        };
+        if !super::editor_file::is_file_name(name) {
+            return Err(format!(
+                "\"{name}\" isn't a space name: use letters, digits, _ and -"
+            ));
+        }
+        // Names on disk now, not as last polled.
+        project.spaces.reload_if_changed(&project.vfs);
+        let taken = name.eq_ignore_ascii_case(space_label(None))
+            || project
+                .spaces
+                .names()
+                .any(|n| Some(n) != renaming && n.eq_ignore_ascii_case(name));
+        if taken {
+            return Err(format!("a space named {name} already exists"));
+        }
+        Ok(crate::spaces::file_of(name))
+    }
+
     /// Reads the open space's file into a fresh document; the reader's
     /// warnings.
     fn reopen(&mut self) -> Vec<String> {
@@ -368,6 +483,8 @@ impl SendsEditor {
         let (doc, warnings) = SendsDoc::open(text.as_deref());
         self.file = Some((path, seen));
         self.doc = doc;
+        // An armed delete was for the space that was open.
+        self.delete.disarm();
         warnings
     }
 
@@ -739,6 +856,151 @@ mod tests {
 
             editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
             assert!(text(&dir, "sends/cave.lua").is_some());
+        }
+
+        #[test]
+        fn new_copies_the_open_space_under_its_name_and_opens_it() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+
+            assert_eq!(editor.new_space("deep_cave"), Ok(Vec::new()));
+            assert_eq!(editor.space(), Some("deep_cave"));
+            assert_eq!(editor.spaces(), [None, Some("cave"), Some("deep_cave")]);
+            let (copy, warnings) = sends::read(&text(&dir, "sends/deep_cave.lua").unwrap());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(copy.delay.time_ms, 900.0);
+            assert_eq!(copy.delay.level, 0.1);
+            assert_eq!(heard(mixer).delay.level, 0.1);
+            assert!(!editor.doc().can_undo());
+
+            // Edits now go to the copy, not the space it came from.
+            editor.run(Command::Set(Knob::DelayTime, 50.0)).unwrap();
+            let (cave, _) = sends::read(&text(&dir, "sends/cave.lua").unwrap());
+            assert_eq!(cave.delay.time_ms, 900.0);
+        }
+
+        #[test]
+        fn new_and_rename_refuse_a_taken_or_bad_name_and_change_nothing() {
+            let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.open_space(Some("cave")).unwrap();
+            for name in ["hall", "HALL", "default", "", "deep cave", "a/b", "x.y"] {
+                assert!(editor.new_space(name).is_err(), "new {name:?}");
+                assert!(editor.rename_space(name).is_err(), "rename {name:?}");
+            }
+            assert_eq!(
+                editor.new_space("Hall"),
+                Err("a space named Hall already exists".into())
+            );
+            assert_eq!(editor.spaces(), [None, Some("cave"), Some("hall")]);
+            assert_eq!(editor.space(), Some("cave"));
+            assert_eq!(text(&dir, "sends/cave.lua").as_deref(), Some(CAVE));
+            assert_eq!(text(&dir, "sends/hall.lua").as_deref(), Some(HALL));
+        }
+
+        #[test]
+        fn new_needs_a_project() {
+            let (mut editor, _) = SendsEditor::open(None, mixer());
+            assert!(editor.new_space("cave").is_err());
+        }
+
+        #[test]
+        fn rename_moves_the_file_and_keeps_it_open_with_its_undo() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+            editor.run(Command::Set(Knob::DelayLevel, 0.1)).unwrap();
+            let saved = text(&dir, "sends/cave.lua");
+
+            assert_eq!(editor.rename_space("grotto"), Ok(()));
+            assert_eq!(editor.space(), Some("grotto"));
+            assert_eq!(editor.spaces(), [None, Some("grotto")]);
+            assert_eq!(text(&dir, "sends/cave.lua"), None);
+            assert_eq!(text(&dir, "sends/grotto.lua"), saved);
+            assert!(editor.doc().can_undo());
+            assert_eq!(editor.poll(), None, "the move isn't an outside change");
+            assert_eq!(heard(mixer).delay.level, 0.1);
+
+            editor.run(Command::Undo).unwrap();
+            let (grotto, _) = sends::read(&text(&dir, "sends/grotto.lua").unwrap());
+            assert_eq!(grotto.delay.level, 0.5);
+            assert_eq!(text(&dir, "sends/cave.lua"), None);
+        }
+
+        #[test]
+        fn rename_can_change_only_the_letter_case() {
+            let dir = project(&[("sends/cave.lua", CAVE)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.open_space(Some("cave")).unwrap();
+            assert_eq!(editor.rename_space("Cave"), Ok(()));
+            assert_eq!(editor.spaces(), [None, Some("Cave")]);
+            assert_eq!(text(&dir, "sends/Cave.lua").as_deref(), Some(CAVE));
+        }
+
+        #[test]
+        fn the_default_space_cant_be_renamed() {
+            let dir = project(&[(sends::FILE, HALL)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            assert!(editor.rename_space("hall").is_err());
+            assert_eq!(editor.spaces(), [None]);
+            assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
+        }
+
+        #[test]
+        fn delete_asks_once_then_removes_the_file_and_opens_the_default() {
+            let dir = project(&[(sends::FILE, HALL), ("sends/cave.lua", CAVE)]);
+            let mixer = mixer();
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer);
+            editor.open_space(Some("cave")).unwrap();
+
+            assert_eq!(
+                editor.press_delete(),
+                Ok(Deleting::Asked("sends/cave.lua".into()))
+            );
+            assert!(editor.delete_armed());
+            assert!(text(&dir, "sends/cave.lua").is_some(), "not yet");
+            assert_eq!(
+                editor.press_delete(),
+                Ok(Deleting::Deleted("sends/cave.lua".into()))
+            );
+            assert!(!editor.delete_armed());
+            assert_eq!(text(&dir, "sends/cave.lua"), None);
+            assert_eq!(editor.spaces(), [None]);
+            assert_eq!(editor.space(), None);
+            assert_eq!(editor.doc().sends().reverb.decay, 0.9);
+            assert_eq!(heard(mixer).reverb.decay, 0.9);
+            assert_eq!(heard(mixer).delay, Sends::default().delay);
+            assert_eq!(editor.poll(), None);
+        }
+
+        #[test]
+        fn an_unconfirmed_delete_lapses_or_is_forgotten_on_opening_another_space() {
+            let dir = project(&[("sends/cave.lua", CAVE), ("sends/hall.lua", HALL)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            editor.open_space(Some("cave")).unwrap();
+            editor.press_delete().unwrap();
+            editor.tick(ConfirmDelete::SECS + 0.1);
+            assert!(matches!(editor.press_delete(), Ok(Deleting::Asked(_))));
+
+            editor.open_space(Some("hall")).unwrap();
+            assert!(!editor.delete_armed());
+            assert!(matches!(editor.press_delete(), Ok(Deleting::Asked(_))));
+            assert!(text(&dir, "sends/cave.lua").is_some());
+            assert!(text(&dir, "sends/hall.lua").is_some());
+        }
+
+        #[test]
+        fn delete_is_refused_for_the_default_space() {
+            let dir = project(&[(sends::FILE, HALL)]);
+            let (mut editor, _) = SendsEditor::open(Some(dir.path()), mixer());
+            assert!(editor.press_delete().is_err());
+            assert!(!editor.delete_armed());
+            assert!(editor.press_delete().is_err());
+            assert_eq!(text(&dir, sends::FILE).as_deref(), Some(HALL));
         }
     }
 

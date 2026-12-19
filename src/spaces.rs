@@ -152,6 +152,17 @@ impl Spaces {
         changed
     }
 
+    /// The space `old`'s file was moved to `new`'s: reloads as
+    /// [`Spaces::reload_if_changed`] does, and when `old` was playing,
+    /// `new` plays on in its place, with no warning about the removed file.
+    #[cfg(desktop)]
+    pub(crate) fn renamed(&mut self, vfs: &dyn VirtualFs, old: &str, new: &str) -> Vec<String> {
+        if self.playing.as_deref() == Some(old) {
+            self.playing = Some(new.to_string());
+        }
+        self.reload_if_changed(vfs)
+    }
+
     /// The names of every space but the default, in name order.
     #[cfg(desktop)]
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {

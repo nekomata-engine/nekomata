@@ -283,10 +283,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 crate::msg::info!("tools reloaded palette.png");
             }
         }
-        if let (Some(v), Some(sends)) = (vfs.as_ref(), sends.as_mut())
-            && sends.reload_if_changed(v)
-        {
-            crate::msg::info!("tools reloaded {}", crate::sends::FILE);
+        if let (Some(v), Some(sends)) = (vfs.as_ref(), sends.as_mut()) {
+            for file in sends.reload_if_changed(v) {
+                crate::msg::info!("tools reloaded {file}");
+            }
         }
         state.sends.poll();
 

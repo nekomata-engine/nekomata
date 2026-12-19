@@ -1,10 +1,10 @@
 //! The Songs tab's arrangement screen (ADR 0028, layout A of #318): the
 //! **song grid** (rows by 8 tracks, each **song cell** naming a chain or
 //! empty) with the **chain pane** beside it (the chain under the cursor,
-//! one line per **chain entry**), the song's `bpm` and `loop` above, and
-//! the **song overview** along the bottom: the song in time order, a lane
-//! per track, laid out by [`TimeLayout`]. The keys are in the tab's module
-//! docs ([`super`]).
+//! one line per **chain entry**), the song's `bpm`, `loop` and CLEAR
+//! UNUSED above, and the **song overview** along the bottom: the song in
+//! time order, a lane per track, laid out by [`TimeLayout`]. The keys are
+//! in the tab's module docs ([`super`]).
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
@@ -19,7 +19,7 @@ use super::super::theme;
 use super::super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use super::{
     CHAR_W, Choice, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob, PHRASE_X, Plays,
-    ROW_H, SONG_CHARS, SONG_X, Screen, State, clip, text,
+    ROW_H, SONG_CHARS, SONG_X, SPACE_X, Screen, State, clip, text,
 };
 use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, is_valid_name};
 use crate::song_player::TrackPosition;
@@ -147,6 +147,15 @@ pub(super) enum Arrange {
     Play {
         from_cursor: bool,
     },
+}
+
+/// What a CLEAR UNUSED click removed, the kinds it removed none of left
+/// out: `removed 2 chains, 1 phrase`.
+fn removed_toast(unused: &song_doc::Unused) -> String {
+    let parts = counted(unused, |n, kind| {
+        format!("{n} {kind}{}", if n == 1 { "" } else { "s" })
+    });
+    format!("removed {}", parts.join(", "))
 }
 
 /// Writes refusal `reason` to the log: one line, nothing on screen.
@@ -653,6 +662,50 @@ impl State {
         self.show_phrase(phrase);
     }
 
+    /// The open song's **unused** chains and phrases; none for a song
+    /// that opened read-only.
+    pub(super) fn unused(&self) -> song_doc::Unused {
+        self.song().map(song_doc::unused).unwrap_or_default()
+    }
+
+    /// The CLEAR UNUSED field: removes the song's unused chains and
+    /// phrases as one edit, toasts the counts and logs the names. With
+    /// nothing unused it does nothing. A phrase screen left without its
+    /// phrase or the chain it was opened from shows the song's first
+    /// phrase, and a removed phrase playing alone stops.
+    pub(super) fn clear_unused(&mut self) {
+        let unused = self.unused();
+        // What's on screen before the edit, which keeps a phrase on screen.
+        let phrase = self.phrase.clone();
+        let opened = self.arr.opened.as_ref().map(|o| o.chain.clone());
+        if unused.is_empty() || !self.went_through(Command::ClearUnused) {
+            return;
+        }
+        let gone = |name: &Option<String>, names: &[String]| {
+            name.as_ref().is_some_and(|n| names.contains(n))
+        };
+        let phrase_gone = gone(&phrase, &unused.phrases);
+        if phrase_gone || gone(&opened, &unused.chains) {
+            if phrase_gone && self.plays == Some(Plays::Phrase) {
+                self.stop();
+            }
+            self.arr.opened = None;
+            self.phrase = None;
+            self.typing = None;
+            self.first_step = 0;
+            self.clamp_cursor();
+        }
+        crate::msg::info!(
+            "songs: removed unused chains [{}] and phrases [{}]",
+            unused.chains.join(", "),
+            unused.phrases.join(", ")
+        );
+        // A toast from the save (a failed write) says more than the counts.
+        if self.toast.is_none() {
+            self.toast = Some(removed_toast(&unused));
+        }
+    }
+
     // -------------------------------------------------------- searching
 
     /// Opens a search of `kind` names with `c`, if a name starts with it.
@@ -1037,6 +1090,34 @@ fn loop_field() -> Rectangle {
 
 const PLAY_X: f32 = PHRASE_X + 165.0 + 10.0 * CHAR_W;
 
+/// The CLEAR UNUSED field a click runs, left of SPACE.
+fn clear_unused_field() -> Rectangle {
+    let w = CLEAR_UNUSED.len() as f32 * CHAR_W;
+    Rectangle::new(SPACE_X - w - 2.0 * CHAR_W, HEADER_Y, w, 56.0)
+}
+
+const CLEAR_UNUSED: &str = "CLEAR UNUSED";
+
+/// What the CLEAR UNUSED field shows under its label: what a click
+/// removes (`2 ch 5 ph`), or `none`.
+fn unused_counts(unused: &song_doc::Unused) -> Option<String> {
+    let parts = counted(unused, |n, kind| format!("{n} {}", &kind[..2]));
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// `unused`'s non-zero counts, as `say` (a count and `chain` or
+/// `phrase`) writes each.
+fn counted(unused: &song_doc::Unused, say: impl Fn(usize, &str) -> String) -> Vec<String> {
+    [
+        (unused.chains.len(), "chain"),
+        (unused.phrases.len(), "phrase"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, kind)| say(n, kind))
+    .collect()
+}
+
 /// The song grid: a row-number gutter, then 8 tracks of 9 characters.
 const GRID_X: f32 = PANEL_X + 10.0;
 const GRID_Y: f32 = PANEL_Y + 66.0;
@@ -1221,6 +1302,10 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     if state.arr.search.is_some() || state.arr.renaming.is_some() {
         return;
     }
+    if clear_unused_field().check_collision_point_rec(mouse) {
+        state.clear_unused();
+        return;
+    }
     if overview_lanes().check_collision_point_rec(mouse) {
         if let Some(layout) = state.overview() {
             let (beat_w, _) = overview_scale(&layout);
@@ -1338,6 +1423,12 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     text(d, font, "LOOP", field.x, label_y, theme::TEXT_MUTED);
     let on = if looping { "on" } else { "off" };
     text(d, font, on, field.x, value_y, theme::TEXT);
+    let field = clear_unused_field();
+    text(d, font, CLEAR_UNUSED, field.x, label_y, theme::TEXT_MUTED);
+    match unused_counts(&state.unused()) {
+        Some(counts) => text(d, font, &counts, field.x, value_y, theme::TEXT),
+        None => text(d, font, "none", field.x, value_y, theme::TEXT_MUTED),
+    }
     let playing = match &state.plays {
         _ if state.playing.is_none() => None,
         Some(Plays::Song) => Some("song".to_string()),

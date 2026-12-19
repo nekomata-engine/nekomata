@@ -12,8 +12,9 @@
 //! The arrangement screen edits the **song grid** (rows of **song cells**,
 //! each naming a chain or empty) and the **chain entries** of a chain:
 //! placing, clearing, pasting and moving song cells, adding, copying,
-//! removing, pasting and moving chain entries, and cloning and renaming
-//! chains and phrases ([`clone_name`]).
+//! removing, pasting and moving chain entries, cloning and renaming
+//! chains and phrases ([`clone_name`]), and clearing the chains and
+//! phrases the song grid doesn't reach ([`unused`]).
 //!
 //! The phrase screen edits one **phrase** at a time, by name. Its steps
 //! are [`Step`]s, each with the instrument it may change to; the step
@@ -384,6 +385,52 @@ pub(crate) fn compile_problem(song: &Song) -> Option<String> {
         rows,
     };
     crate::song::compile(spec).err().map(|e| e.message)
+}
+
+/// A song's **unused** chains and phrases, by name, in the song's order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Unused {
+    pub chains: Vec<String>,
+    pub phrases: Vec<String>,
+}
+
+impl Unused {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.chains.is_empty() && self.phrases.is_empty()
+    }
+}
+
+/// What the song grid doesn't reach: the chains no song cell names, and
+/// the phrases no chain entry of a chain a song cell names plays.
+pub(crate) fn unused(song: &Song) -> Unused {
+    let placed: std::collections::BTreeSet<&str> = song
+        .rows
+        .iter()
+        .flatten()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let played: std::collections::BTreeSet<&str> = song
+        .chains
+        .iter()
+        .filter(|c| placed.contains(c.name.as_str()))
+        .flat_map(|c| &c.entries)
+        .map(|e| e.phrase.as_str())
+        .collect();
+    Unused {
+        chains: song
+            .chains
+            .iter()
+            .filter(|c| !placed.contains(c.name.as_str()))
+            .map(|c| c.name.clone())
+            .collect(),
+        phrases: song
+            .phrases
+            .iter()
+            .filter(|p| !played.contains(p.name.as_str()))
+            .map(|p| p.name.clone())
+            .collect(),
+    }
 }
 
 /// A phrase as `song.compile` reads it.
@@ -874,6 +921,9 @@ pub(crate) enum Command {
         chain: String,
         entries: std::ops::Range<usize>,
     },
+    /// Removes the song's [`unused`] chains and phrases. What the
+    /// song grid reaches stays as it is, so the song plays the same.
+    ClearUnused,
 }
 
 /// A rectangle of song cells: its rows and tracks (from 0, ends
@@ -994,6 +1044,11 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             }
         }
         Command::Link { file } => link(song, file)?,
+        Command::ClearUnused => {
+            let Unused { chains, phrases } = unused(song);
+            song.chains.retain(|c| !chains.contains(&c.name));
+            song.phrases.retain(|p| !phrases.contains(&p.name));
+        }
         Command::SetLoop(looping) => song.looping = looping,
         Command::NewChainAt {
             row,
@@ -2738,5 +2793,83 @@ return {
             edit(&mut doc, Command::Undo);
             assert_eq!(doc.song(), before);
         }
+    }
+
+    /// [`SONG`] with a chain no song cell names, `draft`, playing `lone`
+    /// (which nothing else plays) and `hook` (which `tail` plays too).
+    fn with_draft() -> Song {
+        let mut song = load(SONG).unwrap();
+        let mut lone = song.phrase("hook").unwrap().clone();
+        lone.name = "lone".into();
+        song.phrases.push(lone);
+        song.chains.push(Chain {
+            name: "draft".into(),
+            entries: vec![entry("lone", 0), entry("hook", 3)],
+        });
+        song
+    }
+
+    #[test]
+    fn unused_is_what_the_song_grid_does_not_reach() {
+        let found = unused(&with_draft());
+        assert_eq!(found.chains, ["draft"]);
+        assert_eq!(found.phrases, ["lone"]);
+        assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn a_song_whose_grid_reaches_everything_has_nothing_unused() {
+        let found = unused(&load(SONG).unwrap());
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_phrase_no_chain_plays_is_unused() {
+        let mut song = load(SONG).unwrap();
+        let mut spare = song.phrase("hook").unwrap().clone();
+        spare.name = "spare".into();
+        song.phrases.push(spare);
+        let found = unused(&song);
+        assert!(found.chains.is_empty());
+        assert_eq!(found.phrases, ["spare"]);
+    }
+
+    #[test]
+    fn clearing_unused_removes_them_and_the_song_plays_the_same() {
+        let before = with_draft();
+        let mut doc = Document::new(before.clone());
+        edit(&mut doc, Command::ClearUnused);
+        let after = doc.song();
+        assert!(after.chain("draft").is_none());
+        assert!(after.phrase("lone").is_none());
+        assert_eq!(after.chains, before.chains[..2]);
+        assert_eq!(after.phrases, before.phrases[..2]);
+        assert_eq!(after.rows, before.rows);
+        assert!(unused(after).is_empty());
+        assert_eq!(compile_problem(after), None);
+        assert_eq!(load(&save(after)).unwrap(), *after);
+        let layout = |s: &Song| super::super::song_time::TimeLayout::new(s, 0);
+        assert_eq!(layout(after), layout(&before));
+    }
+
+    #[test]
+    fn one_undo_puts_back_what_clearing_unused_removed() {
+        let before = with_draft();
+        let mut doc = Document::new(before.clone());
+        edit(&mut doc, Command::ClearUnused);
+        let cleared = doc.song().clone();
+        edit(&mut doc, Command::Undo);
+        assert_eq!(*doc.song(), before);
+        edit(&mut doc, Command::Redo);
+        assert_eq!(*doc.song(), cleared);
+    }
+
+    #[test]
+    fn clearing_unused_with_nothing_unused_adds_no_undo_step() {
+        let mut doc = doc(SONG);
+        edit(&mut doc, Command::SetBpm(90.0));
+        edit(&mut doc, Command::ClearUnused);
+        edit(&mut doc, Command::Undo);
+        assert_eq!(*doc.song(), load(SONG).unwrap());
     }
 }

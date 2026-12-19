@@ -3415,7 +3415,7 @@ can just arrow through the list to hear each one.
 
 ### Instrument editor
 
-![The Instruments tab with the band example's bass open: its source, envelope and knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/patches.png)
+![The Instruments tab with the band example's bass open: its one VA part, the amplitude envelope its first modulator draws, and the part's knobs](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/instruments.png)
 
 The Instruments tab (ADR 0013). An **instrument file** under
 `<project>/instruments/` holds one instrument: the same fields as

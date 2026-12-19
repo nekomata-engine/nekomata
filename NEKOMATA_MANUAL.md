@@ -181,6 +181,9 @@ Run with:
   and turns its patterns' step slides into `PSL` glides. See
   [Migrating from patches](#migrating-from-patches) and
   [Migrating from the step slide](#migrating-from-the-step-slide).
+- `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
+  `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
+  [Bouncing instruments](#bouncing-instruments).
 - `nekomata export path/to/my_game` packages a game for distribution: zips for
   Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
   **Export** section below.
@@ -3425,6 +3428,11 @@ destination, LFO shape and rate (**HZ** or a beat division).
 - **Delete**, left of **Undo**, deletes the instrument file after a second
   click. While a pattern file links the instrument, it refuses and names those
   patterns: point their tracks at another instrument first.
+- **Bounce**, under the file list, bounces the open instrument to
+  `sfx/<name>.wav`; **Bounce all** bounces every instrument file. Both play
+  each instrument at its base pitch (its `freq`). With **WET** on they bounce
+  the reverb and delay too. The toast says what was written and what was
+  skipped. See [Bouncing instruments](#bouncing-instruments).
 
 Every change is saved to the file as soon as it's finished. Edits are silent,
 except that Randomize and Mutate play what they rolled. A file that isn't plain
@@ -3435,6 +3443,45 @@ until you let go; your version is then saved over it, and a toast says so. If
 the open file is deleted or moved away, the file now at its place in the list
 opens. The same rules hold in the [Patterns](#patterns) and
 [Anim](#animation-editor) tabs.
+
+#### Bouncing instruments
+
+A **bounce** prints an instrument, played at one note, to a WAV file:
+`instruments/<name>.lua` becomes `sfx/<name>.wav`. From there it's an ordinary
+file-based sound effect: `sfx.play("<name>")` plays it and the jukebox lists
+it. Bounce a sound to freeze it (later edits to the instrument don't change the
+file), to play it as a sample instead of synthesizing it, or to take it into
+another program.
+
+```sh
+nekomata bounce                        # every instrument of the project in .
+nekomata bounce path/to/game laser     # just instruments/laser.lua
+nekomata bounce --note 48 --wet        # all at C3, with the reverb and delay
+```
+
+- Each instrument plays at its base pitch (its `freq`), or at `--note` (a MIDI
+  note number, 60 is middle C).
+- A one-shot (a struck model, a low-pass gate, an envelope that ends by
+  itself) rings out unreleased, as `synth.sfx` plays it. An instrument with a
+  part that holds while its note does is held for `--hold` ms (500 unless
+  set), then released.
+- The file ends once the sound has died away below -60 dBFS, or at 10 seconds
+  for one that never does.
+- A bounce is dry and mono: the instrument alone, so the bounced sound picks
+  up the game's reverb like any other. `--wet` bounces the
+  [sends](#sends) too, as the project's `sends.lua` sets them: a stereo file
+  that runs until their tails die.
+- Files are 16-bit PCM at 48 kHz, as loud as the synth plays the instrument
+  (never normalized).
+- Each bounced file is marked as a bounce of its instrument file, so bouncing
+  again overwrites it. A sound in `sfx/` of the same name that a bounce didn't
+  write is skipped and left as it is; `--force` overwrites it.
+- An instrument file that can't be read, or that makes no sound, is skipped
+  with the reason, and the others are still bounced. `nekomata bounce` exits
+  with an error when any instrument was skipped.
+
+Bouncing only happens when you ask: live reload and `nekomata export` never
+bounce.
 
 ### Patterns
 

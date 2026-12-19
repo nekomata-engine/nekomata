@@ -13,6 +13,8 @@
 //!   modulator slots, add and remove, and the selected modulator's kind;
 //! - the detail row: the part's filter, low-pass gate and pin toggles,
 //!   then the selected modulator's destination, LFO shape and sync.
+//!
+//! Under the file list, the bounce row: Bounce, Bounce all and WET.
 
 use super::super::{HINT_Y, PANEL_Y};
 use sola_raylib::prelude::{Rectangle, Vector2};
@@ -43,6 +45,28 @@ pub(crate) const LEVEL_Y: f32 = STRIP_Y + ROW_H + 8.0;
 pub(crate) const DETAIL_Y: f32 = LEVEL_Y + ROW_H + 8.0;
 /// The piano hint's line, under the detail row.
 pub(crate) const PIANO_HINT_Y: f32 = HINT_Y - 30.0;
+
+/// The file list, left of the editing area, down to the bounce row.
+pub(crate) const LIST_X: f32 = 30.0;
+pub(crate) const LIST_W: f32 = 360.0;
+/// The bounce row, under the file list.
+pub(crate) const BOUNCE_Y: f32 = HINT_Y - 20.0 - ROW_H;
+pub(crate) const LIST_H: f32 = BOUNCE_Y - GAP - ROW_Y;
+
+/// Bounces the open instrument, Bounces all of them, and WET, a toggle
+/// that bounces the sends too.
+pub(crate) fn bounce_button() -> Rectangle {
+    rect(LIST_X, BOUNCE_Y, 120.0)
+}
+
+pub(crate) fn bounce_all_button() -> Rectangle {
+    after(bounce_button(), 140.0)
+}
+
+pub(crate) fn wet_toggle() -> Rectangle {
+    let x = bounce_all_button().x + bounce_all_button().width + GAP;
+    rect(x, BOUNCE_Y, LIST_X + LIST_W - x)
+}
 
 /// The starting-point controls either side of the encoders.
 const SIDE_W: f32 = 120.0;
@@ -313,6 +337,22 @@ mod tests {
             }
         }
         assert!(inside(picker(), SCREEN));
+    }
+
+    #[test]
+    fn the_bounce_row_fits_under_the_file_list() {
+        let list = Rectangle::new(LIST_X, ROW_Y, LIST_W, LIST_H);
+        let column = Rectangle::new(LIST_X, ROW_Y, LIST_W, HINT_Y - 20.0 - ROW_Y);
+        let row = [bounce_button(), bounce_all_button(), wet_toggle()];
+        for (i, r) in row.iter().enumerate() {
+            assert!(inside(*r, column), "{r:?} is outside the list's column");
+            assert!(!overlap(*r, list), "{r:?} is on the list");
+            assert!(r.x + r.width <= EDIT_X, "{r:?} is in the editing area");
+            for other in &row[i + 1..] {
+                assert!(!overlap(*r, *other), "{r:?} overlaps {other:?}");
+            }
+        }
+        assert!(wet_toggle().width >= 60.0, "WET fits its label");
     }
 
     #[test]

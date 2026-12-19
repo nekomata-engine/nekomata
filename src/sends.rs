@@ -116,6 +116,7 @@ const MAX_HOOK_STEPS: u32 = 100;
 /// it gives as a number in range applies; a missing one keeps its default,
 /// and one out of range or no number keeps its default with a warning, as
 /// does an unknown key.
+#[cfg(any(desktop, test))]
 pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
     read_named(FILE, text)
 }

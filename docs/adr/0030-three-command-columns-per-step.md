@@ -34,7 +34,8 @@ step, so existing song files stay valid.
 - **`CHA` and `DEL` act on the whole step**, whatever column they are in.
   When `CHA` skips the step, none of its commands apply. `DEL` delays the
   whole step, and the other commands count their ticks from the delayed
-  start: `DEL02` with `RET02` retriggers on ticks 4 and 6.
+  start: `DEL02` with `RET02` plays on tick 2 and retriggers on tick 4
+  (its next, tick 6, is the next step's, where a step's ticks stop).
 
 Two commands are added:
 

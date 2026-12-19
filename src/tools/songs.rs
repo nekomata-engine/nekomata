@@ -160,14 +160,26 @@ enum Part {
 }
 
 impl Part {
-    /// Every part, in the order Left/Right steps through them.
-    const ALL: [Part; 5] = [
-        Part::Cell(CursorPart::Note),
-        Part::Cell(CursorPart::Volume),
-        Part::Cell(CursorPart::CommandType),
-        Part::Cell(CursorPart::CommandValue),
-        Part::Instrument,
-    ];
+    /// Every part, in the order Left/Right steps through them: the step
+    /// cell's (note, volume, each command column's type and value), then
+    /// the instrument.
+    const ALL: [Part; CursorPart::ALL.len() + 1] = {
+        let mut all = [Part::Instrument; CursorPart::ALL.len() + 1];
+        let mut i = 0;
+        while i < CursorPart::ALL.len() {
+            all[i] = Part::Cell(CursorPart::ALL[i]);
+            i += 1;
+        }
+        all
+    };
+
+    /// The command column it's a part of, if it's one.
+    fn column(self) -> Option<usize> {
+        match self {
+            Part::Cell(part) => part.column(),
+            Part::Instrument => None,
+        }
+    }
 }
 
 /// An encoder of the phrase screen.
@@ -672,11 +684,14 @@ impl State {
             Key::Delete => {
                 return match self.part {
                     Part::Instrument => self.set_step_instrument(Choice::Keep),
-                    Part::Cell(part) if part.is_command() => self.run(Command::SetCmd {
-                        phrase,
-                        at,
-                        cmd: None,
-                    }),
+                    Part::Cell(part) if let Some(column) = part.column() => {
+                        self.run(Command::SetCmd {
+                            phrase,
+                            at,
+                            column,
+                            cmd: None,
+                        })
+                    }
                     Part::Cell(_) => self.run(Command::Delete { phrase, at }),
                 };
             }
@@ -687,16 +702,26 @@ impl State {
         let Some(old) = self.cursor_step() else {
             return;
         };
-        // The step keeps its command, unless the
-        // new kind doesn't allow it.
-        let step = match old.cmd() {
-            Some(cmd) => step.with_cmd(Some(cmd)).unwrap_or_else(|| {
-                let (kind, name) = (step.kind(), cmd.kind.info().name);
-                self.toast = Some(format!("{cmd} dropped: a {kind} doesn't take {name}"));
-                step
-            }),
-            None => step,
-        };
+        // The step keeps its commands, each in its column, but those the
+        // new kind doesn't allow.
+        let mut kept = step;
+        let mut dropped = Vec::new();
+        for (column, cmd) in old.cmds().0.into_iter().enumerate() {
+            let Some(cmd) = cmd else { continue };
+            match kept.with_cmd(column, Some(cmd)) {
+                Some(with) => kept = with,
+                None => dropped.push(cmd),
+            }
+        }
+        if let Some(first) = dropped.first() {
+            let names: Vec<String> = dropped.iter().map(|c| c.to_string()).collect();
+            let (kind, name) = (step.kind(), first.kind.info().name);
+            self.toast = Some(match dropped.len() {
+                1 => format!("{} dropped: a {kind} doesn't take {name}", names[0]),
+                _ => format!("{} dropped: a {kind} doesn't take them", names.join(" ")),
+            });
+        }
+        let step = kept;
         self.run(Command::Set { phrase, at, step });
         self.move_down();
     }
@@ -734,7 +759,7 @@ impl State {
         let Some(step) = self.cursor_step() else {
             return;
         };
-        if self.part != Part::Cell(CursorPart::CommandType) {
+        if !matches!(self.part, Part::Cell(CursorPart::CommandType(_))) {
             return;
         }
         match step_cell::type_letter(self.typing.as_deref(), step, letter) {
@@ -750,12 +775,12 @@ impl State {
     /// A hex digit typed on the command value part: the second writes the
     /// value. The step needs a command type first.
     fn type_hex(&mut self, digit: u8) {
-        if self.part != Part::Cell(CursorPart::CommandValue) {
+        let Part::Cell(CursorPart::CommandValue(column)) = self.part else {
             return;
-        }
+        };
         match self.cursor_step() {
             None => {}
-            Some(step) if step.cmd().is_none() => self.toast = Some(NO_COMMAND.into()),
+            Some(step) if step.cmd(column).is_none() => self.toast = Some(NO_COMMAND.into()),
             Some(_) => {
                 let typed = self.typing.get_or_insert_default();
                 typed.push_str(&format!("{digit:X}"));
@@ -784,33 +809,46 @@ impl State {
                 self.run(Command::SetVolume { phrase, at, volume });
                 self.move_down();
             }
-            Part::Cell(CursorPart::CommandType) => {
+            Part::Cell(CursorPart::CommandType(_)) => {
                 if let Some(&kind) = step_cell::typed_types(&typed, step).first() {
                     self.write_command_type(kind);
                 }
             }
-            Part::Cell(CursorPart::CommandValue) => {
-                let (Ok(value), Some(cmd)) = (u8::from_str_radix(&typed, 16), step.cmd()) else {
+            Part::Cell(CursorPart::CommandValue(column)) => {
+                let (Ok(value), Some(cmd)) = (u8::from_str_radix(&typed, 16), step.cmd(column))
+                else {
                     return;
                 };
                 let cmd = Some(StepCommand { value, ..cmd });
-                self.run(Command::SetCmd { phrase, at, cmd });
+                self.run(Command::SetCmd {
+                    phrase,
+                    at,
+                    column,
+                    cmd,
+                });
                 self.move_down();
             }
             Part::Cell(CursorPart::Note) | Part::Instrument => {}
         }
     }
 
-    /// Gives the cursor's step a command of type `kind`, keeping the value
-    /// it had (`00` for a new command).
+    /// Gives the cursor's command column a command of type `kind`, keeping
+    /// the value it had (`00` for a new command).
     fn write_command_type(&mut self, kind: CommandType) {
-        let (Some(phrase), Some(step)) = (self.phrase_name(), self.cursor_step()) else {
+        let (Some(phrase), Some(step), Some(column)) =
+            (self.phrase_name(), self.cursor_step(), self.part.column())
+        else {
             return;
         };
-        let value = step.cmd().map_or(0, |c| c.value);
+        let value = step.cmd(column).map_or(0, |c| c.value);
         let at = self.cursor;
         let cmd = Some(StepCommand { kind, value });
-        self.run(Command::SetCmd { phrase, at, cmd });
+        self.run(Command::SetCmd {
+            phrase,
+            at,
+            column,
+            cmd,
+        });
     }
 
     /// `Ctrl+arrows`: changes what the cursor part holds by `fine` small
@@ -836,22 +874,32 @@ impl State {
                     self.run(Command::SetVolume { phrase, at, volume });
                 }
             },
-            Part::Cell(CursorPart::CommandType) => {
+            Part::Cell(CursorPart::CommandType(column)) => {
                 if coarse == 0 {
                     return;
                 }
-                let cmd = step.cmd();
+                let cmd = step.cmd(column);
                 if let Some(kind) = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), coarse) {
                     let value = cmd.map_or(0, |c| c.value);
                     let cmd = Some(StepCommand { kind, value });
-                    self.run(Command::SetCmd { phrase, at, cmd });
+                    self.run(Command::SetCmd {
+                        phrase,
+                        at,
+                        column,
+                        cmd,
+                    });
                 }
             }
-            Part::Cell(CursorPart::CommandValue) => match step.cmd() {
+            Part::Cell(CursorPart::CommandValue(column)) => match step.cmd(column) {
                 None => self.toast = Some(NO_COMMAND.into()),
                 Some(cmd) => {
                     let cmd = Some(cmd.nudged(fine + coarse * 16));
-                    self.run(Command::SetCmd { phrase, at, cmd });
+                    self.run(Command::SetCmd {
+                        phrase,
+                        at,
+                        column,
+                        cmd,
+                    });
                 }
             },
             Part::Instrument => {
@@ -1240,10 +1288,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         return state.toast.take();
     }
     // F toggles Follow, except where letters type a command.
-    if !ctrl
-        && rl.is_key_pressed(KeyboardKey::KEY_F)
-        && !matches!(state.part, Part::Cell(part) if part.is_command())
-    {
+    if !ctrl && rl.is_key_pressed(KeyboardKey::KEY_F) && state.part.column().is_none() {
         state.arr.follow = !state.arr.follow;
     }
     let pressed = |key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
@@ -1417,7 +1462,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
             }
             return None;
         }
-        Part::Cell(CursorPart::CommandType) => {
+        Part::Cell(CursorPart::CommandType(_)) => {
             for letter in b'A'..=b'Z' {
                 if rl.is_key_pressed(letter_key(letter)) {
                     state.press(Key::Letter(letter));
@@ -1425,7 +1470,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
             }
             return None;
         }
-        Part::Cell(CursorPart::CommandValue) => {
+        Part::Cell(CursorPart::CommandValue(_)) => {
             for (key, digit) in DIGIT_KEYS {
                 if rl.is_key_pressed(key) {
                     state.press(Key::Hex(digit));
@@ -1709,11 +1754,14 @@ fn draw_steps(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     let titles = [
         ("NOTE", CELL_X + 8.0),
         ("VO", CELL_X + step_cell::VOLUME_X),
-        ("CMD", CELL_X + step_cell::COMMAND_X),
         ("INSTRUMENT", INSTRUMENT_X + 8.0),
     ];
     for (title, x) in titles {
         text(d, font, title, x, GRID_Y, theme::TEXT_MUTED);
+    }
+    for (column, key) in crate::step_command::COLUMN_KEYS.iter().enumerate() {
+        let x = CELL_X + step_cell::column_x(column) + step_cell::COMMAND_X;
+        text(d, font, &key.to_uppercase(), x, GRID_Y, theme::TEXT_MUTED);
     }
     let Some(phrase) = state.phrase() else {
         text(d, font, NO_PHRASE, CELL_X, ROWS_Y, theme::TEXT_MUTED);
@@ -1750,11 +1798,11 @@ fn draw_steps(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
             .filter(|_| state.part == Part::Cell(CursorPart::Volume))
             .map(|t| format!("{t:_<3}"));
         let command_typed = match (typed, state.part) {
-            (Some(t), Part::Cell(part)) if part.is_command() => Some((part, t)),
+            (Some(t), Part::Cell(part)) if part.column().is_some() => Some((part, t)),
             _ => None,
         };
-        let command = step_cell::grid_command(step.step, command_typed);
-        draw_step(d, font, step.step, volume.as_deref(), &command, r);
+        let commands = step_cell::grid_commands(step.step, command_typed);
+        draw_step(d, font, step.step, volume.as_deref(), &commands, r);
         // The instrument it plays: named here, else dimmed.
         let (name, color) = match (&step.instrument, phrase.instrument_at(at)) {
             (Some(name), _) => (name.clone(), theme::TEXT),
@@ -1822,8 +1870,10 @@ fn detail_lines(state: &State) -> Vec<String> {
     let typed = state
         .typing
         .as_deref()
-        .filter(|_| state.part == Part::Cell(CursorPart::CommandType));
-    let [cmd, help] = step_cell::command_lines(Some(step.step), typed, "");
+        .filter(|_| matches!(state.part, Part::Cell(CursorPart::CommandType(_))));
+    // The command column under the cursor, else the first.
+    let column = state.part.column().unwrap_or(0);
+    let [cmd, help] = step_cell::command_lines(Some(step.step), column, typed, "");
     vec![
         format!("step {at:02}  beat {beat} of {beats}"),
         format!("note {note}  volume {}", step_cell::grid_volume(step.step)),
@@ -1973,10 +2023,10 @@ mod tests {
             state.press(Key::Digit(digit));
         }
         state.cursor = 0;
-        state.part = Part::Cell(CursorPart::CommandType);
+        state.part = Part::Cell(CursorPart::CommandType(0));
         state.press(Key::Letter(b'P'));
         state.press(Key::Letter(b'S'));
-        state.part = Part::Cell(CursorPart::CommandValue);
+        state.part = Part::Cell(CursorPart::CommandValue(0));
         state.press(Key::Hex(0));
         state.press(Key::Hex(5));
         // Step 0 plays `lead` (linked now), step 2 changes to `bass`.
@@ -1993,10 +2043,10 @@ mod tests {
             Step::Note {
                 midi: 60,
                 volume: Some(0.5),
-                cmd: Some(StepCommand {
+                cmds: crate::step_command::StepCommands::one(Some(StepCommand {
                     kind: CommandType::Psl,
                     value: 5
-                }),
+                })),
             }
         );
         assert_eq!(p.steps[1].step, Step::TIE);
@@ -2153,6 +2203,100 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_walks_every_command_column_left_to_right() {
+        let (_dir, mut state) = opened(CHAINED);
+        state.part = Part::Cell(CursorPart::Note);
+        let mut walked = vec![state.part];
+        for _ in 0..9 {
+            state.step_cursor(1, 0);
+            walked.push(state.part);
+        }
+        use CursorPart::*;
+        assert_eq!(
+            walked,
+            [
+                Part::Cell(Note),
+                Part::Cell(Volume),
+                Part::Cell(CommandType(0)),
+                Part::Cell(CommandValue(0)),
+                Part::Cell(CommandType(1)),
+                Part::Cell(CommandValue(1)),
+                Part::Cell(CommandType(2)),
+                Part::Cell(CommandValue(2)),
+                Part::Instrument,
+                Part::Instrument,
+            ]
+        );
+    }
+
+    #[test]
+    fn edits_land_in_the_command_column_under_the_cursor() {
+        let text = CHAINED.replace(
+            "steps = \"C4\"",
+            "steps = { { note = \"C4\", cmd = \"TBR20\" } }",
+        );
+        let (dir, mut state) = opened(&text);
+        let texts = |state: &State| steps(state)[0].cmds().0.map(|c| c.map(|c| c.to_string()));
+        // Typed: the type, then the value, in the third column.
+        state.part = Part::Cell(CursorPart::CommandType(2));
+        state.press(Key::Letter(b'T'));
+        state.press(Key::Letter(b'B'));
+        state.part = Part::Cell(CursorPart::CommandValue(2));
+        state.cursor = 0;
+        state.press(Key::Hex(8));
+        state.press(Key::Hex(0));
+        assert_eq!(
+            texts(&state),
+            [Some("TBR20".into()), None, Some("TBR80".into())]
+        );
+        // The first column's TBR loses to the third's, and shows it.
+        let shadowed = step_cell::grid_commands(steps(&state)[0], None).map(|c| c.shadowed);
+        assert_eq!(shadowed, [true, false, false]);
+        // Cycled, in the second column.
+        state.cursor = 0;
+        state.part = Part::Cell(CursorPart::CommandType(1));
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        assert_eq!(texts(&state)[1].as_deref(), Some("ARP00"));
+        // Nudged, the value in the second column.
+        state.part = Part::Cell(CursorPart::CommandValue(1));
+        state.press(Key::Nudge { fine: 0, coarse: 3 });
+        assert_eq!(texts(&state)[1].as_deref(), Some("ARP30"));
+        // Cleared, the first column only.
+        state.part = Part::Cell(CursorPart::CommandValue(0));
+        state.press(Key::Delete);
+        assert_eq!(
+            texts(&state),
+            [None, Some("ARP30".into()), Some("TBR80".into())]
+        );
+        assert!(
+            on_disk(&dir).contains("{ note = \"C4\", cmd2 = \"ARP30\", cmd3 = \"TBR80\" }"),
+            "{}",
+            on_disk(&dir)
+        );
+        // The step panel speaks of the column under the cursor.
+        state.part = Part::Cell(CursorPart::CommandType(2));
+        assert_eq!(detail_lines(&state)[3], "cmd3 TBR80");
+    }
+
+    #[test]
+    fn a_new_kind_keeps_each_column_it_allows() {
+        let text = CHAINED.replace(
+            "steps = \"C4\"",
+            "steps = { { note = \"C4\", cmd = \"PSL05\", cmd3 = \"KIL02\" } }",
+        );
+        let (_dir, mut state) = opened(&text);
+        state.press(Key::Rest);
+        assert_eq!(
+            steps(&state)[0].cmds().0.map(|c| c.map(|c| c.to_string())),
+            [None, None, Some("KIL02".into())]
+        );
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("PSL05 dropped: a rest doesn't take PSL")
+        );
+    }
+
+    #[test]
     fn a_note_keeps_the_command_its_step_had() {
         let text = CHAINED.replace(
             "steps = \"C4\"",
@@ -2161,7 +2305,7 @@ mod tests {
         let (_dir, mut state) = opened(&text);
         state.press(Key::Piano(64));
         assert_eq!(
-            steps(&state)[0].cmd(),
+            steps(&state)[0].cmd(0),
             Some(StepCommand {
                 kind: CommandType::Psl,
                 value: 5

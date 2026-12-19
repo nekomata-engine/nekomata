@@ -673,30 +673,43 @@ pub(crate) fn parse_steps(
                     )));
                 }
 
-                // A step command, checked against the kind of step it's on
-                // (ADR 0023).
-                let cmd = match override_tbl.get::<LuaValue>("cmd")? {
-                    LuaValue::Nil => None,
-                    LuaValue::String(text) => Some(
-                        StepCommand::parse(&text.to_string_lossy(), base_step.kind()).map_err(
-                            |e| LuaError::RuntimeError(format!("{place}: step {step_no}: {e}")),
-                        )?,
-                    ),
-                    other => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "{place}: step {step_no}: {}",
-                            crate::step_command::non_string_error(match other {
-                                LuaValue::Integer(_) | LuaValue::Number(_) => "number",
-                                _ => other.type_name(),
-                            })
-                        )));
-                    }
-                };
+                // Up to three step commands, one per command column, each
+                // checked against the kind of step it's on (ADR 0023, ADR
+                // 0030).
+                let mut cmds = crate::step_command::StepCommands::NONE;
+                for (column, key) in crate::step_command::COLUMN_KEYS.iter().enumerate() {
+                    let cmd = match override_tbl.get::<LuaValue>(*key)? {
+                        LuaValue::Nil => None,
+                        LuaValue::String(text) => Some(
+                            StepCommand::parse_in(
+                                &text.to_string_lossy(),
+                                base_step.kind(),
+                                column,
+                            )
+                            .map_err(|e| {
+                                LuaError::RuntimeError(format!("{place}: step {step_no}: {e}"))
+                            })?,
+                        ),
+                        other => {
+                            return Err(LuaError::RuntimeError(format!(
+                                "{place}: step {step_no}: {}",
+                                crate::step_command::non_string_error(
+                                    key,
+                                    match other {
+                                        LuaValue::Integer(_) | LuaValue::Number(_) => "number",
+                                        _ => other.type_name(),
+                                    }
+                                )
+                            )));
+                        }
+                    };
+                    cmds = cmds.with_column(column, cmd);
+                }
 
                 match base_step {
-                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, cmd }),
-                    Step::Rest { .. } => Step::Rest { cmd },
-                    Step::Tie { .. } => Step::Tie { volume, cmd },
+                    Step::Pitch(freq, _) => Step::Pitch(freq, StepParams { volume, cmds }),
+                    Step::Rest { .. } => Step::Rest { cmds },
+                    Step::Tie { .. } => Step::Tie { volume, cmds },
                 }
             }
             _ => {

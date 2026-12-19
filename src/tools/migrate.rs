@@ -355,8 +355,8 @@ fn passes_until_back(steps: &[super::step_doc::Step], pass: usize) -> Passes {
     let len = steps.len();
     let hop_to = |row: usize| {
         steps[row]
-            .cmd()
-            .filter(|c| c.kind == CommandType::Hop)
+            .cmds()
+            .get(CommandType::Hop)
             .map(|c| usize::from(c.value))
             .filter(|to| *to < len)
     };
@@ -393,9 +393,13 @@ fn passes_until_back(steps: &[super::step_doc::Step], pass: usize) -> Passes {
     Passes::WrittenOut(
         rows.into_iter()
             .map(|row| match hop_to(row) {
-                Some(_) => steps[row]
-                    .with_cmd(None)
-                    .expect("any step can lose its command"),
+                Some(_) => {
+                    let cmds = steps[row]
+                        .cmds()
+                        .0
+                        .map(|c| c.filter(|c| c.kind != CommandType::Hop));
+                    steps[row].with_cmds(crate::step_command::StepCommands(cmds))
+                }
                 None => steps[row],
             })
             .collect(),

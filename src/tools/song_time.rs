@@ -68,8 +68,7 @@ fn tempo_map(song: &Song, tracks: &[Vec<Span>; MAX_TRACKS]) -> Vec<(f64, f32)> {
                 continue;
             };
             for (i, step) in phrase.steps.iter().enumerate() {
-                if let Some(cmd) = step.step.cmd()
-                    && cmd.kind == CommandType::Tpo
+                if let Some(cmd) = step.step.cmds().get(CommandType::Tpo)
                     && cmd.value > 0
                 {
                     changes.push((span.step_start(i), track, f32::from(cmd.value)));

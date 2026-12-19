@@ -7,7 +7,7 @@
 //! songs replaced patterns (ADR 0028): no Lua API or project file holds a
 //! pattern any more.
 
-use crate::step_command::{StepCommand, StepKind};
+use crate::step_command::{StepCommands, StepKind};
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,43 +21,56 @@ pub const SLIDE_RETIRED: &str = "`slide` is retired: a `PSL` step command glides
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StepParams {
     pub volume: Option<f32>,
-    /// The note's step command (ADR 0023).
-    pub cmd: Option<StepCommand>,
+    /// The note's step commands, one per command column (ADR 0023, ADR
+    /// 0030).
+    pub cmds: StepCommands,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
     Pitch(f32, StepParams),
-    /// Releases the track's voice. Its step command can still act: a
+    /// Releases the track's voice. Its step commands can still act: a
     /// delayed release, a cut tail (ADR 0023).
     Rest {
-        cmd: Option<StepCommand>,
+        cmds: StepCommands,
     },
     /// Holds the previous note. A step volume sets the held voice to its
     /// patch volume × the step volume from this step on (ADR 0018, ADR
     /// 0020).
     Tie {
         volume: Option<f32>,
-        cmd: Option<StepCommand>,
+        cmds: StepCommands,
     },
 }
 
 impl Step {
     /// A rest without a step command.
-    pub const REST: Step = Step::Rest { cmd: None };
+    pub const REST: Step = Step::Rest {
+        cmds: StepCommands::NONE,
+    };
 
     /// A tie without a step volume or a step command.
     pub const TIE: Step = Step::Tie {
         volume: None,
-        cmd: None,
+        cmds: StepCommands::NONE,
     };
 
-    /// The step's command, if it has one.
-    pub fn cmd(&self) -> Option<StepCommand> {
+    /// The step's commands.
+    pub fn cmds(&self) -> StepCommands {
         match *self {
-            Step::Pitch(_, StepParams { cmd, .. }) | Step::Rest { cmd } | Step::Tie { cmd, .. } => {
-                cmd
-            }
+            Step::Pitch(_, StepParams { cmds, .. })
+            | Step::Rest { cmds }
+            | Step::Tie { cmds, .. } => cmds,
+        }
+    }
+
+    /// The step with commands `cmds`.
+    #[cfg(test)]
+    pub fn with_cmds(self, cmds: StepCommands) -> Step {
+        match self {
+            Step::Pitch(hz, params) => Step::Pitch(hz, StepParams { cmds, ..params }),
+            Step::Rest { .. } => Step::Rest { cmds },
+            Step::Tie { volume, .. } => Step::Tie { volume, cmds },
         }
     }
 
@@ -743,7 +756,7 @@ mod tests {
             parse_note_token("&"),
             Ok(Step::Tie {
                 volume: None,
-                cmd: None
+                cmds: StepCommands::NONE
             })
         );
     }
@@ -774,14 +787,14 @@ mod tests {
             steps[1],
             Step::Tie {
                 volume: None,
-                cmd: None
+                cmds: StepCommands::NONE
             }
         );
         assert_eq!(
             steps[2],
             Step::Tie {
                 volume: None,
-                cmd: None
+                cmds: StepCommands::NONE
             }
         );
         assert_eq!(steps[3], Step::REST);
@@ -790,7 +803,7 @@ mod tests {
             steps[5],
             Step::Tie {
                 volume: None,
-                cmd: None
+                cmds: StepCommands::NONE
             }
         );
     }
@@ -1195,7 +1208,7 @@ mod tests {
     fn step_pitch_with_overrides() {
         let params = StepParams {
             volume: Some(0.8),
-            cmd: None,
+            cmds: StepCommands::NONE,
         };
         let step = Step::Pitch(440.0, params);
         match step {
@@ -1217,7 +1230,7 @@ mod tests {
                     note_to_freq('A', 0, 2),
                     StepParams {
                         volume: Some(0.2),
-                        cmd: None,
+                        cmds: StepCommands::NONE,
                     },
                 ),
                 Step::Pitch(note_to_freq('C', 0, 3), StepParams::default()),
@@ -1231,7 +1244,7 @@ mod tests {
                     note_to_freq('G', 0, 4),
                     StepParams {
                         volume: Some(0.9),
-                        cmd: None,
+                        cmds: StepCommands::NONE,
                     },
                 ),
             ],

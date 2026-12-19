@@ -2469,7 +2469,7 @@ mod tests {
                 f,
                 StepParams {
                     volume: Some(0.7),
-                    cmd: None,
+                    cmds: crate::step_command::StepCommands::NONE,
                 },
             ),
             _ => unreachable!(),
@@ -2479,7 +2479,7 @@ mod tests {
             quiet("E4"),
             Step::Tie {
                 volume: None,
-                cmd: None,
+                cmds: crate::step_command::StepCommands::NONE,
             },
             note("G4"),
             Step::REST,
@@ -2597,7 +2597,9 @@ mod tests {
             Step::Pitch(f, _) => Step::Pitch(
                 f,
                 StepParams {
-                    cmd: Some(StepCommand::parse(text, StepKind::Note).unwrap()),
+                    cmds: crate::step_command::StepCommands::one(Some(
+                        StepCommand::parse(text, StepKind::Note).unwrap(),
+                    )),
                     ..StepParams::default()
                 },
             ),
@@ -2700,13 +2702,8 @@ mod tests {
 
     /// `step` with the step command `text`.
     fn with_cmd(step: crate::pattern::Step, text: &str) -> crate::pattern::Step {
-        use crate::pattern::{Step, StepParams};
         let cmd = Some(crate::step_command::StepCommand::parse(text, step.kind()).unwrap());
-        match step {
-            Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
-            Step::Tie { volume, .. } => Step::Tie { volume, cmd },
-            Step::Rest { .. } => Step::Rest { cmd },
-        }
+        step.with_cmds(crate::step_command::StepCommands::one(cmd))
     }
 
     /// `tracks` playing as a one-row song on a fresh engine at `bpm`,
@@ -2835,7 +2832,7 @@ mod tests {
     }
     #[test]
     fn playing_every_step_command_neither_allocates_nor_frees() {
-        use crate::pattern::{Step, StepParams, parse_note_token};
+        use crate::pattern::{Step, parse_note_token};
         use crate::step_command::{COMMANDS, CommandType, StepCommand};
         use std::collections::BTreeMap;
 
@@ -2862,13 +2859,13 @@ mod tests {
                 kind,
                 value: value(kind),
             });
+            let cmds = crate::step_command::StepCommands::one(cmd);
             match step {
-                Step::Pitch(f, params) => Step::Pitch(f, StepParams { cmd, ..params }),
                 Step::Tie { .. } => Step::Tie {
                     volume: Some(0.7),
-                    cmd,
+                    cmds,
                 },
-                Step::Rest { .. } => Step::Rest { cmd },
+                step => step.with_cmds(cmds),
             }
         };
         let note = |n| parse_note_token(n).unwrap();
@@ -5815,7 +5812,7 @@ mod tests {
         steps.extend(
             [Step::Tie {
                 volume: None,
-                cmd: None,
+                cmds: crate::step_command::StepCommands::NONE,
             }; 7],
         );
         let e = fresh();

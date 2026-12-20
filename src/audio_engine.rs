@@ -130,6 +130,10 @@ pub struct InstrumentOpts {
     /// parts: the `delay_send` key, beside `parts` or in a flat table.
     /// (A part's `delay` is its start offset.)
     pub delay_send: Option<f32>,
+    /// Where the instrument sits between left (`-1`) and right (`1`),
+    /// shared by its parts (ADR 0031): the `pan` key, beside `parts` or in
+    /// a flat table.
+    pub pan: Option<f32>,
     /// Up to [`MAX_PARTS`] parts, in order. With none, the instrument plays
     /// one part of defaults.
     pub parts: [Option<PartOpts>; MAX_PARTS],
@@ -244,6 +248,7 @@ impl InstrumentOpts {
             volume: opts.get::<Option<f32>>("volume")?,
             reverb: opts.get::<Option<f32>>("reverb")?,
             delay_send: opts.get::<Option<f32>>("delay_send")?,
+            pan: opts.get::<Option<f32>>("pan")?,
             parts,
         })
     }
@@ -274,8 +279,41 @@ impl InstrumentOpts {
             // send.
             reverb: crate::plaits::unit(self.reverb.unwrap_or(0.0)),
             delay_send: crate::plaits::unit(self.delay_send.unwrap_or(0.0)),
+            // A pan that is no number plays centred.
+            pan: clamp_pan(self.pan.unwrap_or(0.0)),
         }
     }
+}
+
+/// `pan` clamped to `-1.0..=1.0`, a NaN centred.
+fn clamp_pan(pan: f32) -> f32 {
+    if pan.is_nan() {
+        0.0
+    } else {
+        pan.clamp(-1.0, 1.0)
+    }
+}
+
+/// The left and right gains of a voice at `pan` (ADR 0031): equal power,
+/// at unity in the centre, so a centred voice plays exactly as the mono
+/// mix did and a hard-panned one is `√2` on its side.
+fn pan_gains(pan: f32) -> (f32, f32) {
+    // The centre and the ends exactly: `cos(π/2)` in f32 isn't 0.
+    if pan == 0.0 {
+        return (1.0, 1.0);
+    }
+    if pan <= -1.0 {
+        return (std::f32::consts::SQRT_2, 0.0);
+    }
+    if pan >= 1.0 {
+        return (0.0, std::f32::consts::SQRT_2);
+    }
+    let theta = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+    let (sin, cos) = theta.sin_cos();
+    (
+        std::f32::consts::SQRT_2 * cos,
+        std::f32::consts::SQRT_2 * sin,
+    )
 }
 
 impl PartOpts {
@@ -671,6 +709,9 @@ pub struct Instrument {
     pub reverb: f32,
     /// How much of the voice feeds the delay **send**, likewise.
     pub delay_send: f32,
+    /// Where the voice sits between left (`-1`) and right (`1`), shared
+    /// by its parts (ADR 0031). The sends hear it before pan.
+    pub pan: f32,
 }
 
 /// One resolved part of a note-on: what it plays, its modulators, and
@@ -710,8 +751,9 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
-/// One of a part's continuous sound controls a song can move on a
-/// playing voice (ADR 0024): the model's three, then the tone's three.
+/// One of a playing voice's continuous sound controls a song or a game
+/// can move (ADR 0024): a part's six (the model's three, then the tone's
+/// three), set on every part, then the voice's own pan offset (ADR 0031).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundControl {
     Harmonics,
@@ -720,12 +762,25 @@ pub enum SoundControl {
     Cutoff,
     Resonance,
     Aux,
+    /// How far the voice sits from its instrument's pan, `-1.0..=1.0`.
+    Pan,
 }
 
 impl SoundControl {
-    /// Every control, in declaration order: [`PartVoice::sound`]'s, which
-    /// [`index`](Self::index) reads.
-    pub const ALL: [Self; 6] = [
+    /// Every control, in declaration order.
+    pub const ALL: [Self; 7] = [
+        Self::Harmonics,
+        Self::Timbre,
+        Self::Morph,
+        Self::Cutoff,
+        Self::Resonance,
+        Self::Aux,
+        Self::Pan,
+    ];
+
+    /// The controls each part holds, in declaration order:
+    /// [`PartVoice::sound`]'s, which [`index`](Self::index) reads.
+    const PART: [Self; 6] = [
         Self::Harmonics,
         Self::Timbre,
         Self::Morph,
@@ -734,10 +789,21 @@ impl SoundControl {
         Self::Aux,
     ];
 
-    /// The control's place in [`ALL`](Self::ALL), and so in a part's
-    /// sound ramps.
+    /// The control's place in [`ALL`](Self::ALL), and for a part's
+    /// controls in its sound ramps.
     const fn index(self) -> usize {
         self as usize
+    }
+
+    /// The value a step command's byte sets: `0x00..=0xFF` over
+    /// `0.0..=1.0` for a part's controls; for pan `0x80` is the centre,
+    /// `0x00` hard left and `0xFF` hard right, as on the M8.
+    pub fn value_of_byte(self, value: u8) -> f32 {
+        match self {
+            Self::Pan if value >= 0x80 => f32::from(value - 0x80) / 127.0,
+            Self::Pan => f32::from(value) / 128.0 - 1.0,
+            _ => f32::from(value) / 255.0,
+        }
     }
 
     /// The note-on value `part` gives this control.
@@ -749,15 +815,21 @@ impl SoundControl {
             Self::Cutoff => part.tone.cutoff,
             Self::Resonance => part.tone.resonance,
             Self::Aux => part.tone.aux,
+            // The voice's own, not a part's: it starts on the instrument's
+            // pan.
+            Self::Pan => 0.0,
         }
     }
 }
 
-// `index` counts on `ALL` keeping declaration order.
+// `index` counts on `ALL` and `PART` keeping declaration order.
 const _: () = {
     let mut i = 0;
     while i < SoundControl::ALL.len() {
         assert!(SoundControl::ALL[i].index() == i);
+        if i < SoundControl::PART.len() {
+            assert!(SoundControl::PART[i].index() == i);
+        }
         i += 1;
     }
 };
@@ -899,6 +971,14 @@ struct Voice {
     reverb: f32,
     /// How much of the voice, post-fader, feeds the delay send.
     delay_send: f32,
+    /// The instrument's pan, `-1.0..=1.0`.
+    pan: f32,
+    /// Where a song's `PAN` or `synth.set_pan` moved the voice from
+    /// `pan`, ramping there.
+    pan_offset: SoundRamp,
+    /// The left and right gains of `pan` plus `pan_offset`, kept so the
+    /// mixer needn't recompute them each sample.
+    pan_gains: (f32, f32),
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
     /// Killed: fading out over the volume ramp, then done.
@@ -955,9 +1035,10 @@ struct PartVoice {
     /// Samples left before the part's own gate closes ([`Part::gate_ms`]);
     /// `None` follows the note.
     gate_left: Option<u32>,
-    /// The base of each sound control, in [`SoundControl::ALL`]'s order,
-    /// which a song can move after note-on (ADR 0024).
-    sound: [SoundRamp; SoundControl::ALL.len()],
+    /// The base of each of a part's sound controls, in
+    /// [`SoundControl::PART`]'s order, which a song can move after note-on
+    /// (ADR 0024).
+    sound: [SoundRamp; SoundControl::PART.len()],
 }
 
 /// The base of one of a part's sound controls: its note-on value, or
@@ -987,9 +1068,15 @@ impl SoundRamp {
         }
     }
 
-    /// Heads for `target` (`None`: home) over `samples`; `0` lands now.
+    /// Heads for `target` (`None`: home), clamped to `0.0..=1.0`, over
+    /// `samples`; `0` lands now.
     fn set(&mut self, target: Option<f32>, samples: u32) {
-        self.target = target.map_or(self.home, |v| v.clamp(0.0, 1.0));
+        self.set_within(target, samples, 0.0, 1.0);
+    }
+
+    /// [`set`](Self::set), clamping to `lo..=hi`.
+    fn set_within(&mut self, target: Option<f32>, samples: u32, lo: f32, hi: f32) {
+        self.target = target.map_or(self.home, |v| v.clamp(lo, hi));
         self.left = samples;
         if samples == 0 {
             self.value = self.target;
@@ -1098,7 +1185,7 @@ impl PartVoice {
             sounded: false,
             silent_samples: 0,
             gate_left: None,
-            sound: [const { SoundRamp::at(0.0) }; SoundControl::ALL.len()],
+            sound: [const { SoundRamp::at(0.0) }; SoundControl::PART.len()],
         }
     }
 
@@ -1123,7 +1210,7 @@ impl PartVoice {
             gate_left: p
                 .gate_ms
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
-            sound: SoundControl::ALL.map(|control| SoundRamp::at(control.home(p))),
+            sound: SoundControl::PART.map(|control| SoundRamp::at(control.home(p))),
         }
     }
 
@@ -1251,6 +1338,9 @@ impl Voice {
             bus: Bus::Sfx,
             reverb: 0.0,
             delay_send: 0.0,
+            pan: 0.0,
+            pan_offset: SoundRamp::at(0.0),
+            pan_gains: (1.0, 1.0),
             gate: false,
             killed: false,
             fresh: false,
@@ -1281,6 +1371,9 @@ impl Voice {
             bus: p.bus,
             reverb: p.reverb,
             delay_send: p.delay_send,
+            pan: clamp_pan(p.pan),
+            pan_offset: SoundRamp::at(0.0),
+            pan_gains: pan_gains(clamp_pan(p.pan)),
             gate: true,
             killed: false,
             fresh: true,
@@ -1311,6 +1404,10 @@ impl Voice {
         }
         let s = raw * self.volume;
         self.fresh = false;
+        if self.pan_offset.left > 0 {
+            self.pan_offset.advance();
+            self.place();
+        }
         if self.volume_ramp_left > 0 {
             self.volume_ramp_left -= 1;
             self.volume = if self.volume_ramp_left == 0 {
@@ -1352,9 +1449,20 @@ impl Voice {
             return;
         }
         let samples = if self.fresh { 0 } else { VOLUME_RAMP_SAMPLES };
+        if control == SoundControl::Pan {
+            self.pan_offset.set_within(value, samples, -1.0, 1.0);
+            self.place();
+            return;
+        }
         for part in &mut self.parts {
             part.sound[control.index()].set(value, samples);
         }
+    }
+
+    /// Recomputes the pan gains from the instrument's pan and the offset
+    /// now.
+    fn place(&mut self) {
+        self.pan_gains = pan_gains(clamp_pan(self.pan + self.pan_offset.value));
     }
 
     /// Starts a legato glide from wherever the pitch is now (mid-glide
@@ -1814,8 +1922,9 @@ impl AudioEngine {
             if songs_run {
                 unsafe { self.tick_songs(voices, seq, songs) };
             }
-            let mut acc = 0.0f32;
-            // What the voices feed the reverb send, post-fader.
+            let (mut acc_l, mut acc_r) = (0.0f32, 0.0f32);
+            // What the voices feed the reverb send, post-fader and before
+            // pan (ADR 0031).
             let mut reverb_send = 0.0f32;
             let mut delay_send = 0.0f32;
             for (i, v) in voices.iter_mut().enumerate() {
@@ -1830,13 +1939,15 @@ impl AudioEngine {
                         .as_deref_mut()
                         .and_then(|p| p.get_mut(i * MAX_PARTS..(i + 1) * MAX_PARTS));
                     let s = v.next_sample(renderers) * bus_vol;
-                    acc += s;
+                    let (gain_l, gain_r) = v.pan_gains;
+                    acc_l += s * gain_l;
+                    acc_r += s * gain_r;
                     reverb_send += s * v.reverb;
                     delay_send += s * v.delay_send;
                 }
             }
-            // The sends return in stereo over the mono dry mix, side by
-            // side: neither feeds the other.
+            // The sends return in stereo over the dry mix, side by side:
+            // neither feeds the other.
             let (reverb_l, reverb_r) = reverb
                 .as_deref_mut()
                 .map_or((0.0, 0.0), |r| r.next(reverb_send));
@@ -1850,8 +1961,8 @@ impl AudioEngine {
             // rail and asymptotes to +/-1 (still a hard bound). A plain
             // clamp instead flat-topped peaks, and with detuned voices the
             // clip engaged periodically -> an audible cycling buzz.
-            buf[frame * 2] += (acc + wet_l).tanh();
-            buf[frame * 2 + 1] += (acc + wet_r).tanh();
+            buf[frame * 2] += (acc_l + wet_l).tanh();
+            buf[frame * 2 + 1] += (acc_r + wet_r).tanh();
         }
     }
 
@@ -2328,6 +2439,7 @@ mod tests {
             bus: Bus::Sfx,
             reverb: 0.0,
             delay_send: 0.0,
+            pan: 0.0,
         }
     }
 
@@ -6276,8 +6388,8 @@ mod tests {
     }
 
     /// The reverb send (ADR 0027): voices feed it post-fader by their
-    /// instrument's `reverb` level, and it returns in stereo over the mono
-    /// dry mix.
+    /// instrument's `reverb` level, and it returns in stereo over the dry
+    /// mix.
     mod reverb_send {
         use super::*;
 
@@ -6590,7 +6702,7 @@ mod tests {
 
     /// The delay send (ADR 0027): voices feed it post-fader by their
     /// instrument's `delay_send` level, and it echoes in stereo over the
-    /// mono dry mix, beside the reverb.
+    /// dry mix, beside the reverb.
     mod delay_send {
         use super::*;
         use crate::plaits::DelaySettings;
@@ -6913,6 +7025,257 @@ mod tests {
                 (1.9..2.1).contains(&ratio),
                 "twice the level, twice as loud: {ratio}"
             );
+        }
+    }
+
+    /// Pan (ADR 0031): an instrument's place between left and right, and
+    /// a voice's offset from it.
+    mod pan {
+        use super::*;
+
+        /// A held square, quiet enough that the soft clip stays out of the
+        /// way, played for `ms`: the stereo buffer.
+        fn played(e: &AudioEngine, instrument: Instrument, ms: usize) -> Vec<f32> {
+            e.post(Event::NoteOn(instrument));
+            e.render_for_test(frames(ms))
+        }
+
+        fn channel(buf: &[f32], channel: usize) -> Vec<f32> {
+            buf.chunks(2).map(|f| f[channel]).collect()
+        }
+
+        #[test]
+        fn a_hard_left_instrument_is_silent_on_the_right() {
+            let out = played(&fresh(), instrument(1, "{ model = 0, pan = -1 }"), 50);
+            assert!(rms(&channel(&out, 0)) > 1e-3, "the left sounds");
+            assert!(
+                channel(&out, 1).iter().all(|s| *s == 0.0),
+                "the right is silent"
+            );
+
+            let out = played(&fresh(), instrument(1, "{ model = 0, pan = 1 }"), 50);
+            assert!(
+                channel(&out, 0).iter().all(|s| *s == 0.0),
+                "hard right: the left is silent"
+            );
+            assert!(rms(&channel(&out, 1)) > 1e-3, "the right sounds");
+        }
+
+        #[test]
+        fn an_instrument_reads_its_pan_beside_its_parts_or_in_its_one_part() {
+            assert_eq!(instrument(1, "{ model = 0, pan = -0.25 }").pan, -0.25);
+            let listed = instrument(1, "{ pan = 0.5, parts = { { model = 0 }, { model = 2 } } }");
+            assert_eq!(listed.pan, 0.5);
+            assert_eq!(
+                instrument(1, "{ model = 0 }").pan,
+                0.0,
+                "centred by default"
+            );
+            assert_eq!(instrument(1, "{ pan = 3 }").pan, 1.0, "clamped");
+            assert_eq!(instrument(1, "{ pan = -3 }").pan, -1.0, "clamped");
+            assert_eq!(
+                instrument(1, "{ pan = 0/0 }").pan,
+                0.0,
+                "a NaN plays centred"
+            );
+            assert!(read("{ pan = 'left' }").is_err(), "a pan is a number");
+        }
+
+        #[test]
+        fn a_centred_voice_is_as_loud_as_before_and_a_hard_panned_one_root_two_on_its_side() {
+            let quiet =
+                |pan: &str| instrument(1, &format!("{{ model = 0, volume = 0.05, pan = {pan} }}"));
+            let centre = played(&fresh(), quiet("0"), 50);
+            let left = played(&fresh(), quiet("-1"), 50);
+            for (i, f) in centre.chunks(2).enumerate() {
+                assert_eq!(
+                    f[0], f[1],
+                    "frame {i}: a centred voice is the same on both sides"
+                );
+            }
+            // The same samples before the soft clip, so √2 louder on the
+            // left, to within the clip's bend at this level.
+            let ratio = rms(&channel(&left, 0)) / rms(&channel(&centre, 0));
+            assert!(
+                (ratio - std::f32::consts::SQRT_2).abs() < 1e-3,
+                "hard left is √2 the centre: {ratio}"
+            );
+        }
+
+        #[test]
+        fn a_voice_keeps_its_power_as_it_moves_across() {
+            let quiet =
+                |pan: f32| instrument(1, &format!("{{ model = 0, volume = 0.05, pan = {pan} }}"));
+            let power = |pan: f32| {
+                let out = played(&fresh(), quiet(pan), 50);
+                let (l, r) = (rms(&channel(&out, 0)), rms(&channel(&out, 1)));
+                l * l + r * r
+            };
+            let centre = power(0.0);
+            for pan in [-1.0, -0.6, -0.3, 0.2, 0.5, 0.9, 1.0] {
+                let p = power(pan);
+                assert!(
+                    (p / centre - 1.0).abs() < 2e-3,
+                    "pan {pan}: power {p} against {centre} in the centre"
+                );
+            }
+        }
+
+        #[test]
+        fn the_sends_hear_a_panned_voice_as_a_centred_one() {
+            let wet = |pan: f32| Instrument {
+                pan,
+                reverb: 1.0,
+                delay_send: 1.0,
+                volume: 0.05,
+                ..instrument(1, "{ model = 0 }")
+            };
+            let dry = |pan: f32| Instrument {
+                reverb: 0.0,
+                delay_send: 0.0,
+                ..wet(pan)
+            };
+            let send_return = |pan: f32| {
+                let (w, d) = (
+                    played(&fresh(), wet(pan), 200),
+                    played(&fresh(), dry(pan), 200),
+                );
+                (returned(&w, &d, 0), returned(&w, &d, 1))
+            };
+            let (centre_l, centre_r) = send_return(0.0);
+            let (left_l, left_r) = send_return(-1.0);
+            assert!(rms(&centre_l) > 1e-4, "the sends sound");
+            // What the sends return is the same whatever the pan, to within
+            // the soft clip's bend.
+            let diff = |a: &[f32], b: &[f32]| {
+                rms(&a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>())
+            };
+            assert!(diff(&centre_l, &left_l) < 1e-5, "left return unchanged");
+            assert!(diff(&centre_r, &left_r) < 1e-5, "right return unchanged");
+        }
+
+        fn set_pan(e: &AudioEngine, id: u32, pan: Option<f32>) {
+            e.post(Event::SetSound {
+                id,
+                control: SoundControl::Pan,
+                value: pan,
+            });
+        }
+
+        /// Whether every frame of `buf` is the same on both sides.
+        fn centred(buf: &[f32]) -> bool {
+            buf.chunks(2).all(|f| f[0] == f[1])
+        }
+
+        #[test]
+        fn a_voices_pan_adds_to_its_instruments_and_is_clamped() {
+            let e = fresh();
+            // Set before the voice sounds, it lands at once.
+            e.post(Event::NoteOn(instrument(1, "{ model = 0, pan = 0.5 }")));
+            set_pan(&e, 1, Some(-0.5));
+            let out = e.render_for_test(frames(30));
+            assert!(centred(&out), "0.5 - 0.5 sits in the centre");
+            assert!(rms(&out) > 1e-3, "and sounds");
+
+            let e = fresh();
+            e.post(Event::NoteOn(instrument(1, "{ model = 0, pan = 0.5 }")));
+            set_pan(&e, 1, Some(1.0));
+            let out = e.render_for_test(frames(30));
+            assert!(
+                channel(&out, 0).iter().all(|s| *s == 0.0),
+                "0.5 + 1 is clamped hard right"
+            );
+        }
+
+        #[test]
+        fn a_sounding_voices_pan_glides_to_its_new_place() {
+            let e = fresh();
+            e.post(Event::NoteOn(instrument(1, "{ model = 0, volume = 0.05 }")));
+            let before = e.render_for_test(frames(30));
+            set_pan(&e, 1, Some(-1.0));
+            let out = e.render_for_test(frames(30));
+            let right = channel(&out, 1);
+            let ramp = VOLUME_RAMP_SAMPLES as usize;
+            assert!(
+                rms(&right[..ramp / 2]) > rms(&channel(&before, 1)) * 0.25,
+                "the right fades out rather than dropping"
+            );
+            assert!(
+                right[ramp + 1..].iter().all(|s| *s == 0.0),
+                "and is silent once the glide is done"
+            );
+
+            // Back to the instrument's pan.
+            set_pan(&e, 1, None);
+            let back = e.render_for_test(frames(30));
+            assert!(
+                centred(&back[ramp * 2 + 2..]),
+                "None goes back to the centre"
+            );
+        }
+
+        #[test]
+        fn panning_a_voice_that_has_ended_changes_nothing() {
+            let e = fresh();
+            set_pan(&e, 7, Some(1.0));
+            e.post(Event::NoteOn(instrument(1, "{ model = 0 }")));
+            assert!(
+                centred(&e.render_for_test(frames(20))),
+                "another voice stays put"
+            );
+        }
+
+        #[test]
+        fn a_pan_step_command_places_its_note_and_the_next_note_plays_centred() {
+            let a4 = || crate::pattern::parse_note_token("A4").unwrap();
+            // One step a second: the first note carries the command, the
+            // second, a fresh note, doesn't.
+            let song = |cmd: &str| playing_psl(vec![psl_note("A4", cmd), a4()], psl_patch(true));
+            let first_step = |e: &AudioEngine| {
+                let _ = e.render_for_test(frames(100));
+                e.render_for_test(frames(500))
+            };
+
+            let e = song("PAN00");
+            let out = first_step(&e);
+            assert!(
+                channel(&out, 1).iter().all(|s| *s == 0.0),
+                "PAN00: hard left"
+            );
+            assert!(rms(&channel(&out, 0)) > 1e-3, "and sounds");
+            // Into the second step, past the first note's release.
+            let _ = e.render_for_test(frames(450));
+            let next = e.render_for_test(frames(300));
+            assert!(
+                centred(&next),
+                "the next note plays at the instrument's pan"
+            );
+            assert!(rms(&next) > 1e-3, "and sounds");
+
+            let out = first_step(&song("PANFF"));
+            assert!(
+                channel(&out, 0).iter().all(|s| *s == 0.0),
+                "PANFF: hard right"
+            );
+            let out = first_step(&song("PAN80"));
+            assert!(centred(&out), "PAN80: the centre");
+        }
+
+        #[test]
+        fn panning_voices_neither_allocates_nor_frees() {
+            let e = fresh();
+            for id in 1..=4 {
+                e.post(Event::NoteOn(Instrument {
+                    pan: -1.0 + 0.5 * id as f32,
+                    ..instrument(id, "{ model = 0 }")
+                }));
+                set_pan(&e, id, Some(-0.3));
+            }
+            renders_without_the_heap(&e, 1);
+            for id in 1..=4 {
+                set_pan(&e, id, Some(0.8));
+            }
+            renders_without_the_heap(&e, 2);
         }
     }
 }

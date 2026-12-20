@@ -520,7 +520,8 @@ details, no specs.
   its id, posted as an event like note-on/off. Frequency
   (`synth.set_freq`, a click-free jump, not a **glide**) and volume
   (`synth.set_volume`, ramped over ~5 ms so it doesn't click, ADR 0018)
-  only; the **models** and **modulators** stay baked from note-on.
+  and **pan** (`synth.set_pan`, likewise ramped) only; the **models** and
+  **modulators** stay baked from note-on.
 - **Modulator** — one of a **part**'s four slots (ADR 0021), evaluated
   per sample in the callback: an **envelope**
   or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph) with an

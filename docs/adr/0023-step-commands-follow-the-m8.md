@@ -6,6 +6,7 @@ Date: 2026-12-17
 
 Accepted. Amended by ADR 0030: a step has three command columns,
 which add `ARC` and `PVX`.
+Amended by ADR 0031: a `PAN` sound command.
 
 ## Context
 
@@ -41,6 +42,7 @@ The commands are:
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph (ADR 0024) | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix (ADR 0024) | ✓ | ✓ | ✓ |
+| `PAN` | `xx` | Move the voice from its instrument's pan, 80 none (ADR 0031) | ✓ | ✓ | ✓ |
 
 On a rest, a sound command shapes the release tail of the voice the rest
 released.

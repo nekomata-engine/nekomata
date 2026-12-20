@@ -8,8 +8,8 @@
 //! { ... }`, plain data with constants written by `synth.*` name, and no
 //! bus (the game picks it). It is the table `synth.sfx` reads. An
 //! instrument of one part is written flat: the part's fields, with the
-//! instrument's `freq`, `volume` and (when not zero) `reverb` and
-//! `delay_send` right after the part's source. An instrument of two parts
+//! instrument's `freq`, `volume` and (when not zero) `reverb`,
+//! `delay_send` and `pan` right after the part's source. An instrument of two parts
 //! writes those first, then `parts`, a list of the two part tables.
 //!
 //! A part's fields, in this order, each only when it applies:
@@ -66,6 +66,8 @@ pub(crate) enum Field {
     Reverb,
     /// How much of the instrument feeds the delay send, `0.0..=1.0`.
     DelaySend,
+    /// Where the instrument sits, `-1.0` (left) to `1.0` (right).
+    Pan,
     Attack,
     Hold,
     Decay,
@@ -136,11 +138,12 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 31] = [
+    pub(crate) const ALL: [Field; 32] = [
         Field::Freq,
         Field::Volume,
         Field::Reverb,
         Field::DelaySend,
+        Field::Pan,
         Field::Attack,
         Field::Hold,
         Field::Decay,
@@ -178,6 +181,7 @@ impl Field {
             Field::Volume => "volume",
             Field::Reverb => "reverb",
             Field::DelaySend => "delay_send",
+            Field::Pan => "pan",
             Field::Attack => "attack",
             Field::Hold => "hold",
             Field::Decay => "decay",
@@ -245,6 +249,15 @@ impl Field {
             | Field::ModHold
             | Field::ModDecay
             | Field::ModRelease => MS,
+            // Hard left to hard right.
+            Field::Pan => Scale {
+                curve: Curve::Linear {
+                    min: -1.0,
+                    max: 1.0,
+                },
+                snap: Snap::Step(0.05),
+                per_unit: 1000.0,
+            },
             // Full either way; see `InstrumentDoc::scale_at` for other ranges.
             Field::ModAmount => Scale {
                 curve: Curve::Linear {
@@ -308,6 +321,7 @@ impl Field {
             | Field::GateColor
             | Field::ModSustain => (0.0, 1.0),
             Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
+            Field::Pan => (-1.0, 1.0),
             Field::Attack
             | Field::Hold
             | Field::Decay
@@ -379,6 +393,12 @@ impl Field {
             Field::Slide | Field::Transpose => format!("{v:+.1}st"),
             Field::Detune => format!("{v:+.0}c"),
             Field::ModAmount => format!("{v:+.2}"),
+            // `L25`, `C`, `R50`: how far left or right, in percent.
+            Field::Pan => match (v * 100.0).round() {
+                p if p < 0.0 => format!("L{}", -p),
+                p if p > 0.0 => format!("R{p}"),
+                _ => "C".to_string(),
+            },
             Field::ModRate => format!("{v:.2}Hz"),
             Field::Volume
             | Field::Reverb
@@ -406,6 +426,7 @@ impl Field {
             Field::Volume => rgb(0xf5, 0xf5, 0xf5),
             Field::Reverb => rgb(0x8f, 0xa8, 0xd8),
             Field::DelaySend => rgb(0xa8, 0xd8, 0x8f),
+            Field::Pan => rgb(0xd8, 0xa8, 0x8f),
             Field::Attack => rgb(0x4a, 0x8c, 0xff),
             Field::Hold => rgb(0xb3, 0x8c, 0xff),
             Field::Decay => rgb(0x3e, 0xcf, 0x6e),
@@ -460,6 +481,9 @@ pub(crate) struct InstrumentDoc {
     /// How much of the instrument feeds the delay send, `0.0..=1.0`;
     /// saved only when not zero.
     pub delay_send: f32,
+    /// Where the instrument sits, `-1.0..=1.0` (ADR 0031); saved only
+    /// when not the centre.
+    pub pan: f32,
     pub first: PartDoc,
     pub second: Option<PartDoc>,
 }
@@ -535,6 +559,7 @@ impl InstrumentDoc {
             Field::Volume => self.volume,
             Field::Reverb => self.reverb,
             Field::DelaySend => self.delay_send,
+            Field::Pan => self.pan,
             Field::Attack => p.attack,
             Field::Hold => p.hold,
             Field::Decay => p.decay,
@@ -627,6 +652,7 @@ impl InstrumentDoc {
             Field::Volume => Some(&mut self.volume),
             Field::Reverb => Some(&mut self.reverb),
             Field::DelaySend => Some(&mut self.delay_send),
+            Field::Pan => Some(&mut self.pan),
             _ => None,
         };
         if let Some(own) = own {
@@ -672,7 +698,12 @@ impl InstrumentDoc {
             Field::Aux => &mut p.aux,
             Field::GateDecay => &mut p.gate_decay,
             Field::GateColor => &mut p.gate_color,
-            Field::Freq | Field::Volume | Field::Reverb | Field::DelaySend | Field::Pin => {
+            Field::Freq
+            | Field::Volume
+            | Field::Reverb
+            | Field::DelaySend
+            | Field::Pan
+            | Field::Pin => {
                 unreachable!("set above")
             }
             // Set above, if the selected slot holds a modulator.
@@ -752,6 +783,7 @@ impl InstrumentDoc {
             volume: resolved.volume,
             reverb: resolved.reverb,
             delay_send: resolved.delay_send,
+            pan: resolved.pan,
             first,
             second: part(1),
         }
@@ -769,6 +801,10 @@ impl InstrumentDoc {
         }
         if self.delay_send != 0.0 {
             head.push(("delay_send", Value::Num(self.delay_send)));
+        }
+        // A centred instrument writes no pan.
+        if self.pan != 0.0 {
+            head.push(("pan", Value::Num(self.pan)));
         }
         if self.second.is_none() {
             let mut entries = self.first.source();
@@ -1440,7 +1476,7 @@ fn part_key(key: &str) -> Option<Kind> {
 /// The kind of a key beside `parts`.
 fn instrument_key(key: &str) -> Option<Kind> {
     match key {
-        "freq" | "volume" | "reverb" | "delay_send" => Some(Kind::Number),
+        "freq" | "volume" | "reverb" | "delay_send" | "pan" => Some(Kind::Number),
         "parts" => Some(Kind::Parts),
         _ => None,
     }
@@ -1499,7 +1535,7 @@ pub(crate) fn load_in(text: &str, project: Option<&Path>) -> Result<InstrumentDo
                 entries,
                 "",
                 &|key| match key {
-                    "freq" | "volume" | "reverb" | "delay_send" => Some(Kind::Number),
+                    "freq" | "volume" | "reverb" | "delay_send" | "pan" => Some(Kind::Number),
                     _ => part_key(key),
                 },
                 &|key| format!("`{key}` isn't an instrument field"),
@@ -4231,6 +4267,96 @@ return {
                 assert_eq!(doc.patch().reverb, 0.3);
                 assert_eq!(doc.patch().delay_send, 0.25);
             }
+        }
+    }
+    /// The instrument's pan (ADR 0031): one place between left and right
+    /// for both parts, saved after the sends when it isn't the centre.
+    mod pan {
+        use super::*;
+
+        /// [`AHD_FILE`] panned to `pan`.
+        fn panned_ahd(pan: &str) -> String {
+            AHD_FILE.replace(
+                "  volume = 0.8,\n",
+                &format!("  volume = 0.8,\n  pan = {pan},\n"),
+            )
+        }
+
+        #[test]
+        fn a_flat_panned_file_opens_and_saves_unchanged() {
+            let text = panned_ahd("-0.5");
+            let doc = load(&text).unwrap();
+            assert_eq!(doc.get(Field::Pan), -0.5);
+            assert_eq!(save(&doc), text);
+        }
+
+        #[test]
+        fn a_two_part_panned_file_opens_and_saves_unchanged() {
+            let text = TWO_PART_FILE.replace(
+                "  volume = 0.8,\n",
+                "  volume = 0.8,\n  reverb = 1,\n  pan = 0.25,\n",
+            );
+            let doc = load(&text).unwrap();
+            assert_eq!(doc.get(Field::Pan), 0.25);
+            assert_eq!(save(&doc), text);
+        }
+
+        #[test]
+        fn a_pan_in_a_part_beside_parts_is_refused() {
+            let text = TWO_PART_FILE.replace("      transpose = 7,\n", "      pan = 0.5,\n");
+            assert!(load(&text).is_err());
+        }
+
+        #[test]
+        fn a_centred_instrument_saves_no_pan() {
+            assert_eq!(load(AHD_FILE).unwrap().get(Field::Pan), 0.0);
+            assert!(!save(&InstrumentDoc::default()).contains("pan"));
+        }
+
+        #[test]
+        fn turning_the_knob_saves_the_pan_and_resetting_it_centres() {
+            let saved = edit(AHD_FILE, &[Command::Set(Field::Pan, -0.5)]);
+            assert_eq!(saved, panned_ahd("-0.5"));
+            let reset = edit(&panned_ahd("-0.5"), &[Command::Reset(Field::Pan)]);
+            assert_eq!(reset, AHD_FILE);
+        }
+
+        #[test]
+        fn a_pan_stays_between_hard_left_and_hard_right() {
+            assert_eq!(
+                edit(AHD_FILE, &[Command::Set(Field::Pan, 3.0)]),
+                panned_ahd("1")
+            );
+            assert_eq!(
+                edit(AHD_FILE, &[Command::Set(Field::Pan, -3.0)]),
+                panned_ahd("-1")
+            );
+        }
+
+        #[test]
+        fn the_preview_plays_the_knobs_pan() {
+            let doc = apply(
+                Document::new(load(AHD_FILE).unwrap()),
+                Command::Set(Field::Pan, 0.75),
+            );
+            assert_eq!(doc.patch().to_opts().resolve(1, Bus::Sfx).pan, 0.75);
+        }
+
+        #[test]
+        fn randomize_and_mutate_leave_the_pan() {
+            for command in [Command::Randomize(7), Command::Mutate(7)] {
+                let doc = apply(Document::new(load(&panned_ahd("0.5")).unwrap()), command);
+                assert_eq!(doc.patch().get(Field::Pan), 0.5);
+            }
+        }
+
+        #[test]
+        fn the_knob_reads_left_centre_or_right() {
+            assert_eq!(Field::Pan.format(0.0), "C");
+            assert_eq!(Field::Pan.format(-1.0), "L100");
+            assert_eq!(Field::Pan.format(-0.25), "L25");
+            assert_eq!(Field::Pan.format(0.5), "R50");
+            assert_eq!(Field::Pan.format(0.004), "C", "rounds to the centre");
         }
     }
 }

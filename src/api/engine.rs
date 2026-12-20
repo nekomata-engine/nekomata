@@ -548,7 +548,7 @@ pub(crate) fn register_music_api(
 /// (rides the Music slider); both take the same options and return a voice id
 /// (AHD/DRUM one-shot, ADSR sustains until stop). The id-based controls are
 /// bus-agnostic: `synth.stop(id)`, `synth.stop_all()`, `synth.set_freq`,
-/// `synth.set_volume`.
+/// `synth.set_volume`, `synth.set_pan`.
 pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     use crate::audio_engine::{Bus, Event, engine};
 
@@ -615,6 +615,20 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     synth_tbl.set(
         "set_volume",
         wrap(lua, set_volume, "synth.set_volume", &["u32", "number"])?,
+    )?;
+
+    // Offset a voice from its instrument's pan (ADR 0031); it glides.
+    let set_pan = lua.create_function(|_, (id, pan): (u32, f32)| {
+        engine().post(Event::SetSound {
+            id,
+            control: crate::audio_engine::SoundControl::Pan,
+            value: Some(pan),
+        });
+        Ok(())
+    })?;
+    synth_tbl.set(
+        "set_pan",
+        wrap(lua, set_pan, "synth.set_pan", &["u32", "number"])?,
     )?;
 
     Ok(())

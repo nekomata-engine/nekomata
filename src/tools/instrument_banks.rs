@@ -94,7 +94,7 @@ impl Bank {
     pub(crate) fn fields(self, view: &View) -> &'static [Field] {
         use Field::*;
         match self {
-            Bank::Inst => &[Freq, Volume],
+            Bank::Inst => &[Freq, Volume, Pan],
             Bank::Send => &[Reverb, DelaySend],
             Bank::Osc => &[Harmonics, Timbre, Morph],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
@@ -435,7 +435,7 @@ mod tests {
             ]
         );
         assert_eq!(Mod2.fields(&v), [Field::ModHold, Field::ModRelease]);
-        assert_eq!(Inst.fields(&v), [Field::Freq, Field::Volume]);
+        assert_eq!(Inst.fields(&v), [Field::Freq, Field::Volume, Field::Pan]);
     }
 
     #[test]

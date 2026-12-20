@@ -11,7 +11,8 @@ so any `.lua` file in the workspace gets the Nekomata API in scope automatically
 
 ## When to edit this file
 
-Any time you change the Lua-facing API in the Lua bindings (`src/api.rs`, `src/api/engine.rs`, `src/session.rs`), mirror the change here.
+Any time you change the Lua-facing API (the bindings CLAUDE.md's `api.rs`
+entry places), mirror the change here.
 Common cases:
 
 | Rust change                                        | Meta change                                        |
@@ -50,7 +51,8 @@ for coordinates/times.
 
 ## Example: adding a new gfx function
 
-Say you add `gfx.circle(x, y, r, color)` in `src/api.rs`. The meta entry:
+Say you add `gfx.circle(x, y, r, color)` among the drawing closures in
+`src/session.rs`. The meta entry:
 
 ```lua
 ---Draws a filled circle centered at (x, y) with radius r.

@@ -3,12 +3,12 @@ name: writing-examples
 description: Writing or changing a game in `examples/`, or Lua shipped in `runtime/`.
 ---
 
-An example is a small game that shows one part of the engine off, and it is what users copy. It follows DEVELOPING.md → "Lua style" (`snake_case` locals, `Capitalized` module tables and cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in `_init` so it survives live reload).
+An example is a small game that shows one part of the engine off, and it is what users copy. Its Lua follows DEVELOPING.md → "Lua style".
 
 ## Looking up the API
 
 - **Signatures**: `meta/nekomata.lua`, the typed index of every engine table. Search it by name.
-- **Behaviour**: `NEKOMATA_MANUAL.md` → `## Lua API`, one `###` section per table. Read the one section you need, never the whole manual.
+- **Behaviour**: `NEKOMATA_MANUAL.md` → `## Lua API`, one `###` section per table. Read the one section you need.
 - **Callbacks** (`_config`, `_init`, `_update`, `_draw`): the manual's `### Callbacks`; live reload's rules: `### Writing Reload-Friendly Scripts`.
 - An existing example often already does the thing: `ls examples/`.
 
@@ -21,5 +21,5 @@ An example is a small game that shows one part of the engine off, and it is what
 ## Done
 
 - The behaviour test in `session.rs` passes and goes red when the example breaks; `every_example_script_parses` alone doesn't count.
-- `just ok` green, which lints the Lua against `meta/nekomata.lua`.
+- `just ok` green, with its `lint-lua` run (it checks the Lua against `meta/nekomata.lua`) or its skip reported: it is skipped without lua-language-server.
 - Run it with `just example <name>` when a display is available; otherwise say it was tested headless only.

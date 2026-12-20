@@ -21,6 +21,12 @@ const MANUAL_MD: &str = include_str!("../NEKOMATA_MANUAL.md");
 const NEKOMATA_AGENTS_MD: &str = include_str!("../templates/init/nekomata_agents.md");
 const AGENTS_MD: &str = include_str!("../templates/init/agents.md");
 const CLAUDE_MD: &str = include_str!("../templates/init/claude.md");
+// Where they land in a project, and the import that makes CLAUDE.md read
+// AGENTS.md.
+const GUIDANCE: &str = "NEKOMATA_AGENTS.md";
+const AGENTS: &str = "AGENTS.md";
+const CLAUDE: &str = "CLAUDE.md";
+const CLAUDE_IMPORT: &str = "@AGENTS.md";
 
 /// Who owns a template file once `init` has written it, which decides what
 /// `nekomata refresh` does with it.
@@ -77,17 +83,17 @@ pub(crate) fn template_files() -> Vec<TemplateFile> {
             ownership: Ownership::Engine,
         },
         TemplateFile {
-            rel: "NEKOMATA_AGENTS.md",
+            rel: GUIDANCE,
             contents: stamp_markdown(NEKOMATA_AGENTS_MD),
             ownership: Ownership::Engine,
         },
         TemplateFile {
-            rel: "AGENTS.md",
+            rel: AGENTS,
             contents: AGENTS_MD.to_string(),
             ownership: Ownership::Seeded,
         },
         TemplateFile {
-            rel: "CLAUDE.md",
+            rel: CLAUDE,
             contents: CLAUDE_MD.to_string(),
             ownership: Ownership::Seeded,
         },
@@ -151,27 +157,24 @@ pub fn run(path: &str) -> Result<()> {
 /// One hint per existing `AGENTS.md` / `CLAUDE.md` that never leads an agent
 /// to `NEKOMATA_AGENTS.md`: a project that had its own before `init` or
 /// `refresh` seeded them. The files are the developer's, so the hint says
-/// what to add and nothing edits them. A `CLAUDE.md` that imports
-/// `@AGENTS.md` leads there through `AGENTS.md`.
+/// what to add and nothing edits them. A `CLAUDE.md` that mentions
+/// `@AGENTS.md` (Claude Code's import) leads there through `AGENTS.md`.
 pub(crate) fn unlinked_guidance(dir: &Path) -> Vec<String> {
-    let leads_there = |rel: &str, also: Option<&str>| {
-        let Ok(text) = fs::read_to_string(dir.join(rel)) else {
-            return true;
-        };
-        text.contains("NEKOMATA_AGENTS.md")
-            || also.is_some_and(|line| text.lines().any(|l| l.trim() == line))
+    // A missing file needs no hint: `init` and `refresh` create it.
+    let mentions_any = |rel: &str, markers: &[&str]| {
+        fs::read_to_string(dir.join(rel))
+            .map_or(true, |text| markers.iter().any(|m| text.contains(m)))
     };
     let mut hints = Vec::new();
-    if !leads_there("AGENTS.md", None) {
-        hints.push(
-            "AGENTS.md doesn't mention NEKOMATA_AGENTS.md; add a line telling agents to read it"
-                .to_string(),
-        );
+    if !mentions_any(AGENTS, &[GUIDANCE]) {
+        hints.push(format!(
+            "{AGENTS} doesn't mention {GUIDANCE}; add a line such as `Read {GUIDANCE} first.`"
+        ));
     }
-    if !leads_there("CLAUDE.md", Some("@AGENTS.md")) {
-        hints.push(
-            "CLAUDE.md doesn't lead to NEKOMATA_AGENTS.md; add an `@AGENTS.md` line".to_string(),
-        );
+    if !mentions_any(CLAUDE, &[GUIDANCE, CLAUDE_IMPORT]) {
+        hints.push(format!(
+            "{CLAUDE} doesn't lead to {GUIDANCE}; add a `{CLAUDE_IMPORT}` line"
+        ));
     }
     hints
 }
@@ -302,6 +305,8 @@ mod tests {
         assert!(unlinked_guidance(dir.path()).is_empty());
         fs::write(dir.path().join("CLAUDE.md"), "Read NEKOMATA_AGENTS.md.\n").unwrap();
         assert!(unlinked_guidance(dir.path()).is_empty());
+        fs::write(dir.path().join("CLAUDE.md"), "Notes are in @AGENTS.md.\n").unwrap();
+        assert!(unlinked_guidance(dir.path()).is_empty());
     }
 
     #[test]
@@ -316,8 +321,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let main = dir.path().join("main.lua");
         fs::write(&main, b"-- user content").unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        fs::write(&agents, b"Our notes. See NEKOMATA_AGENTS.md.\n").unwrap();
         run(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(fs::read(&main).unwrap(), b"-- user content");
+        assert_eq!(
+            fs::read(&agents).unwrap(),
+            b"Our notes. See NEKOMATA_AGENTS.md.\n"
+        );
     }
 
     #[test]

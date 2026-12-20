@@ -9,10 +9,10 @@ game's own notes live in `AGENTS.md`.
 - **Signatures**: `meta/nekomata.lua` is the typed index of every engine table
   (`gfx`, `input`, `sfx`, `synth`, `song`, `music`, `effect`, `neko`, `util`,
   `anim`). Search it by name.
-- **Behaviour**: `NEKOMATA_MANUAL.md`, read one section at a time. It runs to
-  thousands of lines, so list its headings with `grep -n '^#' NEKOMATA_MANUAL.md`
-  and read only the line range of the section you need. The engine API is under
-  `## Lua API`, one `###` section per table.
+- **Behaviour**: `NEKOMATA_MANUAL.md`, read one section at a time, never whole:
+  it runs to thousands of lines. List its headings with
+  `grep -n '^#' NEKOMATA_MANUAL.md` and read only the line range of the section
+  you need. The engine API is under `## Lua API`, one `###` section per table.
 
 ## Callbacks and live reload
 
@@ -37,9 +37,10 @@ The full rules: the manual's `### Writing Reload-Friendly Scripts`.
 
 Two-space indent, `snake_case` for locals, functions and fields,
 `SCREAMING_SNAKE_CASE` for file-scope constants, `Capitalized` for cross-frame
-globals (`State`, `Player = require("player")`). Everything else is `local`: the
-shipped `.luarc.json` turns on the `lowercase-global` lint, which flags a
-lowercase global as a missing `local`.
+globals (`State`, `Player = require("player")`) and for module and class tables,
+local or global (`local Enemy = {}` … `return Enemy`). Everything else is
+`local`: lua-language-server's `lowercase-global` lint flags a lowercase global
+as a missing `local`.
 
 ## Engine constraints
 
@@ -57,10 +58,14 @@ lowercase global as a missing `local`.
 
 ## Project files
 
-Layout and asset folders: the manual's `## Project Layout`; commands:
-`nekomata --help`. Files the tools window writes (`instruments/`, `songs/`,
-`animations/`, `sends.lua`) are plain Lua, editable by hand: read their section
-under `## Tools` first, and edit them while the tools window is closed, since it
+Layout and asset folders: the manual's `## Project Layout`. Commands
+(`nekomata --help` has them all): `dev` runs with live reload, `run` without,
+`refresh` updates the engine's files after an engine update, `migrate` brings
+older project files up to date, `export` packages the game.
+
+Files the tools window writes (`instruments/`, `songs/`, `animations/`,
+`sends.lua`) are plain Lua, editable by hand: read their section under
+`## Tools` first, and edit them while the tools window is closed, since it
 saves its own copy. `nekomata bounce` renders an instrument to `sfx/<name>.wav`
 to check it.
 
@@ -69,6 +74,7 @@ to check it.
 - Run `nekomata dev` in the background and read its terminal output: reloads,
   `print` lines and Lua errors all land there. A save that doesn't compile is
   skipped and its error printed, so a clean reload line is the signal the edit
-  took. `neko.dump(t)` prints a table.
-- With `lua-language-server` installed, `lua-language-server --check=.` lints
-  the project against `meta/nekomata.lua`.
+  took. `print(neko.dump(t))` prints a table.
+- With `lua-language-server` installed,
+  `lua-language-server --check=. --checklevel=Information` lints the project
+  against `meta/nekomata.lua` (`lowercase-global` reports at Information).

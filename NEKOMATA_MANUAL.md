@@ -93,7 +93,7 @@ stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md
 `NEKOMATA_AGENTS.md`). It creates `AGENTS.md` and `CLAUDE.md` when they're
 missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
 When an `AGENTS.md` or `CLAUDE.md` of your own doesn't lead to
-`NEKOMATA_AGENTS.md`, it says which line to add.
+`NEKOMATA_AGENTS.md`, it (and `nekomata init`) says which line to add.
 
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`

@@ -7,7 +7,7 @@ An example is a small game that shows one part of the engine off, and it is what
 
 ## Looking up the API
 
-- **Game-side rules**: `templates/init/nekomata_agents.md`, the guidance `nekomata init` ships into every game: API lookup through `meta/nekomata.lua` and one manual section at a time, the callbacks and live reload's rules, engine constraints. Its paths hold in this repo too.
+- **Game-side rules**: `templates/init/nekomata_agents.md`, the guidance `nekomata init` ships into every game: API lookup through `meta/nekomata.lua` and one manual section at a time, the callbacks and live reload's rules, engine constraints. Its lookup paths (`meta/nekomata.lua`, `NEKOMATA_MANUAL.md`) hold in this repo too; run and lint examples with `just example` and `just lint-lua`.
 - An existing example often already does the thing: `ls examples/`.
 
 ## New example

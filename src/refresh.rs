@@ -77,7 +77,7 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
             }
             Action::Differs(_) if tf.ownership == Ownership::Seeded => {
                 msg::info!("{}: kept (yours to edit)", tf.rel);
-                tally.unchanged += 1;
+                tally.kept += 1;
             }
             Action::Differs(_) => {
                 if dry_run {
@@ -114,16 +114,18 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
     }
     if dry_run {
         msg::info!(
-            "dry-run: {} would change, {} unchanged",
+            "dry-run: {} would change, {} unchanged, {} kept",
             tally.pending,
-            tally.unchanged
+            tally.unchanged,
+            tally.kept
         );
     } else {
         msg::info!(
-            "{} updated, {} created, {} unchanged, {} skipped",
+            "{} updated, {} created, {} unchanged, {} kept, {} skipped",
             tally.written,
             tally.created,
             tally.unchanged,
+            tally.kept,
             tally.skipped
         );
     }
@@ -135,6 +137,8 @@ struct Tally {
     written: usize,
     created: usize,
     unchanged: usize,
+    /// Seeded files that exist: the developer's, left as they are.
+    kept: usize,
     skipped: usize,
     pending: usize,
 }

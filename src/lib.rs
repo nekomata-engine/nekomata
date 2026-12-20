@@ -208,7 +208,8 @@ enum Command {
         fullscreen: bool,
     },
     /// Bootstrap a new project (main.lua, .luarc.json, .gitignore, LSP
-    /// stubs, embedded docs). Defaults to the current directory.
+    /// stubs, embedded docs, agent guidance). Defaults to the current
+    /// directory. Never overwrites a file that already exists.
     Init {
         /// Directory to initialize. Defaults to ".". Created if missing.
         path: Option<String>,
@@ -278,8 +279,10 @@ enum Command {
     /// Update the nekomata binary in place to the latest GitHub release.
     Update,
     /// Re-sync engine-managed files (NEKOMATA_MANUAL.md, meta/nekomata.lua,
-    /// .luarc.json) from the running engine version. Interactive by
-    /// default; never touches main.lua or .gitignore.
+    /// .luarc.json, NEKOMATA_AGENTS.md) from the running engine version, and
+    /// create AGENTS.md / CLAUDE.md when missing. Interactive by default;
+    /// never overwrites AGENTS.md or CLAUDE.md, never touches main.lua or
+    /// .gitignore.
     Refresh {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,

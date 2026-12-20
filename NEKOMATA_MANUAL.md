@@ -89,8 +89,11 @@ end
 
 Replace the `nekomata` binary with a newer release, or run `nekomata update` to fetch
 the latest. Then run `nekomata refresh` inside a project to refresh the LSP type
-stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md`). It won't
-touch `main.lua`.
+stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md`,
+`NEKOMATA_AGENTS.md`). It creates `AGENTS.md` and `CLAUDE.md` when they're
+missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
+When an `AGENTS.md` or `CLAUDE.md` of your own doesn't lead to
+`NEKOMATA_AGENTS.md`, it says which line to add.
 
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
@@ -166,8 +169,12 @@ multi-file projects ship as a single binary or `.neko` with no extra config.
 Run with:
 
 - `nekomata init path/to/new_game` bootstraps a project (main.lua stub,
-  `.luarc.json`, `.gitignore`, LSP stubs, `NEKOMATA_MANUAL.md` docs, and empty
-  `sfx/`, `music/`, `data/`, `images/` folders).
+  `.luarc.json`, `.gitignore`, LSP stubs, `NEKOMATA_MANUAL.md` docs, guidance
+  for coding agents, and empty `sfx/`, `music/`, `data/`, `images/` folders).
+  The agent guidance is `NEKOMATA_AGENTS.md`, reached from `AGENTS.md` (and
+  `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game.
+  Run it again in an existing project to add the files it lacks; it never
+  overwrites one.
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
   images and sfx reload on save; [Reset](#reset) re-runs `_init`).
 - `nekomata run path/to/my_game` to run without live-reload.

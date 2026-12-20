@@ -369,13 +369,20 @@ details, no specs.
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
 - **Editor file** — an **instrument file**, **song file**, **animation
-  file** or a **space**'s file (`sends.lua`, `sends/<name>.lua`): a **module** a **tools window** editor owns, holding plain data
-  that the editor rewrites whole. Its name is letters, digits, `_` and
-  `-`, so `require` links it.
-- **Document model** — a **tools window** editor's plain-data side: the
-  **editor file** being edited and its undo history. It draws nothing;
-  the editor's screen is drawn from it.
+  file** or a **space**'s file (`sends.lua`, `sends/<name>.lua`): a
+  **module** a **tools window** editor owns, holding plain data that the
+  editor rewrites whole. Its name is letters, digits, `_` and `-`, so a
+  game can name it: `require` links the first three, and a space is
+  switched to by its name.
+- **Document model** — the plain data a **tools window** editor edits:
+  the **editor file**'s contents and their undo history, apart from
+  anything the editor draws.
   _Avoid_: doc state, editor state.
+- **Gesture** — one finished action in a **tools window** editor: a drag
+  from press to release, a typed value, a key press. One undo takes back
+  one gesture, and the **editor file** is saved when one ends.
+  _Avoid_: edit (any change, a gesture's or a frame's), step (a
+  **song**'s).
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.

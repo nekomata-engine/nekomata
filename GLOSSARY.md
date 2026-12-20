@@ -368,8 +368,8 @@ details, no specs.
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
-- **Editor file** — an **instrument file**, **song file** or **animation
-  file**: a **module** a **tools window** editor owns, holding plain data
+- **Editor file** — an **instrument file**, **song file**, **animation
+  file** or a **space**'s file (`sends.lua`, `sends/<name>.lua`): a **module** a **tools window** editor owns, holding plain data
   that the editor rewrites whole. Its name is letters, digits, `_` and
   `-`, so `require` links it.
 - **Document model** — a **tools window** editor's plain-data side: the

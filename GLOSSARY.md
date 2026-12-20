@@ -372,6 +372,10 @@ details, no specs.
   file**: a **module** a **tools window** editor owns, holding plain data
   that the editor rewrites whole. Its name is letters, digits, `_` and
   `-`, so `require` links it.
+- **Document model** — a **tools window** editor's plain-data side: the
+  **editor file** being edited and its undo history. It draws nothing;
+  the editor's screen is drawn from it.
+  _Avoid_: doc state, editor state.
 - **Debug overlay** — a toggleable layer drawn over a running game,
   showing the frame rate and, in **dev mode** only, the named values the
   game has set for inspection, in the order they were first set.

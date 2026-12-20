@@ -27,10 +27,13 @@ happens on screen, though `sfx.play_ex` already pans WAV files.
   √2·sin θ. A centred voice sounds exactly as it did through the mono
   mix, and a voice moving across the screen keeps the same loudness.
 - **A voice can be offset from its instrument's pan.** Games set it with
-  a `pan` option on `synth.sfx`/`synth.music` and with
   `synth.set_pan(id, pan)`. The offset is added to the instrument's pan
   and the sum is clamped to −1…1, so an instrument authored a little
-  right stays a little right of wherever the game puts it.
+  right stays a little right of wherever the game puts it. The table
+  `synth.sfx`/`synth.music` take is the instrument itself, so a `pan`
+  key there is the instrument's pan, not an offset; a game placing one
+  sound calls `synth.set_pan` right after starting it, which lands at
+  once because the voice hasn't sounded yet.
 - **A `PAN` step command** sets the same offset: 00–FF with 80 as
   centre, as on the M8. It is a sound command like `HAR`…`AUX` (ADR
   0024): it glides over about 5 ms and goes back to the instrument's

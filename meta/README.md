@@ -1,6 +1,6 @@
 # Nekomata Lua API Meta Stubs
 
-`neko.lua` in this directory is a **type-declaration file** for
+`nekomata.lua` in this directory is a **type-declaration file** for
 [lua-language-server][lls]. It describes every global, table, constant, and
 callback that the Nekomata runtime exposes to game scripts so the LSP can give
 editors completion, hover docs, and type-checking — **the file is never
@@ -11,7 +11,8 @@ so any `.lua` file in the workspace gets the Nekomata API in scope automatically
 
 ## When to edit this file
 
-Any time you change the Lua-facing API in `src/main.rs`, mirror the change here.
+Any time you change the Lua-facing API (the bindings CLAUDE.md's `api.rs`
+entry places), mirror the change here.
 Common cases:
 
 | Rust change                                        | Meta change                                        |
@@ -28,7 +29,7 @@ hover.
 
 ## EmmyLua cheatsheet
 
-Only the annotations actually used in `neko.lua`. Full reference:
+Only the annotations actually used in `nekomata.lua`. Full reference:
 [LuaLS annotations docs][ann].
 
 ```lua
@@ -50,7 +51,8 @@ for coordinates/times.
 
 ## Example: adding a new gfx function
 
-Say you add `gfx.circle(x, y, r, color)` in `src/main.rs`. The meta entry:
+Say you add `gfx.circle(x, y, r, color)` among the drawing closures in
+`src/session.rs`. The meta entry:
 
 ```lua
 ---Draws a filled circle centered at (x, y) with radius r.
@@ -61,7 +63,7 @@ Say you add `gfx.circle(x, y, r, color)` in `src/main.rs`. The meta entry:
 function gfx.circle(x, y, r, color) end
 ```
 
-Drop it inside the `gfx` section of `neko.lua`.
+Drop it inside the `gfx` section of `nekomata.lua`.
 
 [lls]: https://luals.github.io/
 [ann]: https://luals.github.io/wiki/annotations/

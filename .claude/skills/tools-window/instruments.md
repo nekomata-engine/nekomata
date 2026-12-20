@@ -1,0 +1,10 @@
+# Instrument editor
+
+The Instruments tab (ADR 0021, ADR 0022). `instruments.rs`'s module header lists the controls and keys; `instrument_doc.rs`'s gives the file format, field by field.
+
+- **Files**: the tab is `instruments.rs`, its control placement `instruments/layout.rs`, the display `instruments/screen.rs`, the encoders' banks of fields `instrument_banks.rs`.
+- **The editor and the game read a file the same way**: the restricted loader, then the game's own reader (`InstrumentOpts::from_lua_table`). A new field is added to that reader and to `save` in field order.
+- **Picking a model applies its model init** (`model_init.rs`); a file that leaves a field out plays the engine's plain default, not the init.
+- **Renaming rewrites the song files that link the instrument** (`instrument_rename.rs`); deleting is refused while a song file links it.
+- **Starting points** are the factory presets (`factory_presets.rs`).
+- A change to how an instrument sounds also takes the `sound-design-by-numbers` skill.

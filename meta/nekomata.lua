@@ -895,10 +895,10 @@ function music.mutate(volume, pitch, pan) end
 ---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
 ---**Songs** (ADR 0028, ADR 0036): synth music arranged as rows by up to 8
----**tracks**, each cell a **chain**, each chain a list of **phrases**. Every
+---**tracks**, each **song cell** a **chain** or empty, each chain a list of **phrases**. Every
 ---track plays the same row at the same time. A row lasts as long as its
 ---longest chain, in beats; a shorter chain repeats to fill it and is cut off
----at its end, and an empty cell is silence for its row. Play goes down the
+---at its end, and an empty song cell is silence for its row. Play goes down the
 ---rows as their **row markers** say, and stops after the last. A phrase plays at its own
 ---`steps_per_beat` against the song's `bpm`, and every track starts on the
 ---same sample, so the tracks meet on every beat. Songs ride the music bus (the
@@ -920,11 +920,11 @@ song = {}
 ---semitones that shift every note of it (`transpose`, default 0).
 ---@alias Nekomata.ChainEntry string|{ phrase: string, transpose?: number }
 
----A row of a song: up to 8 cells, left to right, each a chain's name or
----`false` (or `""`) for an empty cell, and the row's **row markers**, each
+---A row of a song: up to 8 song cells, left to right, each a chain's name
+---or `false` (or `""`) for an empty one, and the row's **row markers**, each
 ---acting at the row's end.
 ---@class Nekomata.SongRow
----@field [integer] string|false  a chain's name, or `false` for an empty cell
+---@field [integer] string|false  a chain's name, or `false` for an empty song cell
 ---@field loop_start? boolean  where a loop back returns to
 ---@field loop_back? boolean  play goes to the nearest loop start at or above this row, or to row 0
 ---@field stop? boolean  the song ends
@@ -1019,7 +1019,7 @@ function song.stop_all() end
 ---yet played, or one that has ended returns nothing. Safe to poll every frame for syncing visuals to
 ---the music.
 ---@param handle integer  a handle from `song.compile`
----@param track integer  the track, 0 to 7: a row's cells from the left
+---@param track integer  the track, 0 to 7: a row's song cells from the left
 ---@return integer? row
 ---@return integer? entry
 ---@return integer? step

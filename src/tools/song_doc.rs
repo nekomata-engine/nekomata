@@ -10,8 +10,11 @@
 //! ([`compile_problem`]).
 //!
 //! The arrangement screen edits the **song grid** (rows of **song cells**,
-//! each naming a chain or empty) and the **chain entries** of a chain:
-//! placing, clearing, pasting and moving song cells, adding, copying,
+//! each naming a chain or empty, and each row's **row markers**, ADR
+//! 0036) and the **chain entries** of a chain: placing, clearing, pasting
+//! and moving song cells, toggling a row's loop start, loop back and stop
+//! ([`Command::ToggleMarker`]), inserting and deleting rows
+//! ([`Command::InsertRow`], [`Command::DeleteRows`]), adding, copying,
 //! removing, pasting and moving chain entries, cloning and renaming
 //! chains and phrases ([`clone_name`]), and clearing the chains and
 //! phrases the song grid doesn't reach ([`unused`]).

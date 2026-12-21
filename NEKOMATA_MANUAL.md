@@ -1707,7 +1707,10 @@ it as the pattern did, sample for sample:
   same name holding just that phrase; the row's cells keep the pattern's
   track order, so the rightmost track's `TPO` still wins a tie;
 - each instrument file the pattern links is linked once, under its file's
-  name.
+  name;
+- in a one-shot pattern, the shorter tracks' phrases get rests up to the
+  longest track's length, so they fall silent where the pattern's track ran
+  out instead of repeating to fill the row.
 
 A looping pattern starts every track over each time its longest track does,
 where a phrase wraps on its own length; and a pattern's `HOP` sent its track
@@ -2339,11 +2342,11 @@ Rows line up in time (ADR 0036): every track plays the same row at the
 same time. A track plays its chain's entries in turn, each phrase
 transposed by its entry's `transpose`. A row lasts as long as its longest
 chain, in beats; a shorter chain starts again to fill the row and is cut
-off where the row ends. An empty cell is silence for its row, so a track
-can come in late or drop out for a few rows, and a row of empty cells
-takes no time.
+off where the row ends. An empty song cell is silence for its row, so a
+track can come in late or drop out for a few rows, and a row of empty song
+cells takes no time.
 
-Each row can carry **row markers**, keys on its table beside its cells,
+Each row can carry **row markers**, keys on its table beside its song cells,
 acting at the row's end: `loop_start = true` marks where a loop goes back
 to, `loop_back = true` sends play to the nearest loop start at or above
 it (or to row 0 without one), and `stop = true` ends the song. Without a
@@ -2427,10 +2430,10 @@ end
   - `chains` maps a name to a list of entries, each a phrase's name or
     `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
     shifts every note of the phrase, up or down.
-  - `rows` is a list of rows, each a list of up to 8 cells, left to right
+  - `rows` is a list of rows, each a list of up to 8 song cells, left to right
     (`song.play`, `song.jump`, `song.row` and `song.position` count them
     from 0):
-    a chain's name, or `false` (or `""`) for an empty cell, and the row
+    a chain's name, or `false` (or `""`) for an empty one, and the row
     markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
     Another key on a row, a marker that isn't a boolean, or a loop whose
     rows hold no chain is an error naming the row.
@@ -2454,7 +2457,7 @@ end
   every track: nothing before it plays and once it has ended. Poll it to
   sync to a section.
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
-  cells from the left) is: the song's row, the entry of that row's chain,
+  song cells from the left) is: the song's row, the entry of that row's chain,
   and the step of that entry's phrase, all 0-based: the step that last
   started, even when a `DEL` holds back what it plays or a `HOP` started
   the phrase part-way in. Every track reports the same row. A track silent

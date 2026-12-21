@@ -270,7 +270,9 @@ fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 /// in a chain of the same name holding just that phrase. The song takes
 /// the pattern's `bpm`, a looping pattern's row a loop back (ADR 0036),
 /// and its columns keep the pattern's
-/// track order. Each instrument the pattern links is linked once, under
+/// track order. A one-shot pattern's shorter tracks are padded with rests
+/// to its longest track's length: a song's shorter chain repeats to fill
+/// its row, where the pattern's track fell silent. Each instrument the pattern links is linked once, under
 /// its file's name.
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     use super::step_doc::{TOKENS_PER_LINE, file_token, key, lua_string};

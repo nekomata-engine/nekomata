@@ -1798,6 +1798,31 @@ those phrases, and changes nothing in them. Listen to each one. To repeat
 part of a phrase, split it at the `HOP`'s target into phrases of its own
 and repeat the part in the chain, or let a looping song repeat it.
 
+#### Migrating from file sound effects
+
+A `.wav` file under `sfx/` is a [sample](#samples), played by an instrument
+with a sample part (ADR 0033). `nekomata migrate` writes
+`instruments/<name>.lua` for each `sfx/<name>.wav` that has none: one sample
+part played once, with `freq = 261.63` (C4) so `synth.sfx` plays it at its
+recorded speed. Then, in every `.lua` file:
+
+- `sfx.play("jump")` becomes `synth.sfx(require("instruments.jump"))`.
+- `sfx.play_ex("jump", volume, pitch, pan)` becomes the same call with the
+  volume, pan and pitch laid over the instrument. The pitch ratio becomes a
+  `transpose` in semitones (`12 * math.log(pitch, 2)`, worked out when the
+  pitch is a number), and the defaults (1, 1, 0) are dropped:
+
+  ```lua
+  synth.sfx(setmetatable({ volume = 0.5, transpose = 12 },
+    { __index = require("instruments.jump") }))
+  ```
+
+It lists the calls it leaves, with their file and line: `sfx.stop`,
+`sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed, and
+one naming a sound with no instrument file. Move those by hand: keep the id
+`synth.sfx` returns, and pass it to `synth.stop(id)` or
+`synth.is_playing(id)`. Running migrate again changes nothing.
+
 #### Modulators
 
 Each part has four **modulator** slots. Each aims an envelope at one parameter

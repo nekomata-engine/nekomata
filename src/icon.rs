@@ -1,7 +1,7 @@
 //! Embedded window icon. Applied to the game window and the
 //! `nekomata tools` window so the OS task switcher / dock / taskbar
 //! shows Nekomata's logo by default. Games can override at runtime via
-//! `_config().icon = N` (1-based tile index into `sprites.png`,
+//! `_config().icon = N` (1-based index of a sprite sheet cell, its cell edits applied,
 //! same convention as `gfx.spr`); the same value is consumed at
 //! `nekomata export --target macos` time to generate the `.app`'s
 //! `AppIcon.icns`.
@@ -28,30 +28,24 @@ pub fn apply(rl: &mut RaylibHandle) {
     }
 }
 
-/// Slices tile `index` (1-based) out of `sprites_bytes` (using
-/// `sprite_size`-pixel cells, matching `gfx.spr` semantics) and
-/// applies it as the window icon. Falls back silently to the
-/// embedded default if the index is out of range, the sprite sheet
-/// can't be decoded, or the sheet isn't a multiple of `sprite_size`
-/// wide. No-op on emscripten.
-pub fn apply_from_sprites(
-    rl: &mut RaylibHandle,
-    sprites_bytes: &[u8],
-    index: u32,
-    sprite_size: i32,
-) {
+/// Slices cell `index` (1-based) out of the composed sprite sheet
+/// `sheet` (using `sprite_size`-pixel cells, matching `gfx.spr`
+/// semantics) and applies it as the window icon. Falls back silently to
+/// the embedded default if the index is out of range or the sheet holds
+/// no whole cell. No-op on emscripten.
+pub fn apply_from_sheet(rl: &mut RaylibHandle, sheet: &Image, index: u32, sprite_size: i32) {
     #[cfg(not(desktop))]
     {
-        let _ = (rl, sprites_bytes, index, sprite_size);
+        let _ = (rl, sheet, index, sprite_size);
         return;
     }
     #[cfg(desktop)]
     {
-        let Some(tile) = slice_sprite_tile(sprites_bytes, index, sprite_size) else {
+        let Some(cell) = slice_sheet_cell(sheet, index, sprite_size) else {
             apply(rl);
             return;
         };
-        apply_multires(rl, &tile);
+        apply_multires(rl, &cell);
     }
 }
 
@@ -105,16 +99,15 @@ fn apply_multires(rl: &mut RaylibHandle, src: &Image) {
     }
 }
 
-/// Loads `sprites_bytes` and extracts the `sprite_size`-pixel-square
-/// region at the 1-based `index` (matches `gfx.spr` semantics: `1` =
+/// Extracts the `sprite_size`-pixel-square region of the sheet `full`
+/// at the 1-based `index` (matches `gfx.spr` semantics: `1` =
 /// top-left cell, then row-major). Returns `None` on any failure so
 /// the caller can fall back to the default icon.
 #[cfg(desktop)]
-fn slice_sprite_tile(sprites_bytes: &[u8], index: u32, sprite_size: i32) -> Option<Image> {
+fn slice_sheet_cell(full: &Image, index: u32, sprite_size: i32) -> Option<Image> {
     if index < 1 || sprite_size < 1 {
         return None;
     }
-    let full = Image::load_image_from_mem(".png", sprites_bytes).ok()?;
     let cols = full.width() / sprite_size;
     let rows = full.height() / sprite_size;
     if cols <= 0 || rows <= 0 {
@@ -136,12 +129,12 @@ fn slice_sprite_tile(sprites_bytes: &[u8], index: u32, sprite_size: i32) -> Opti
 }
 
 /// Resolves the icon source for `nekomata export --target macos` and
-/// packs it into an ICNS byte buffer. Uses the configured tile
-/// from the project's `sprites.png` when `config.icon` is set and
-/// the tile resolves cleanly; otherwise falls back to the embedded
-/// default. Takes a pre-read `Config` so the export path doesn't
-/// spin up its own throwaway Lua VM. `script_path` is still needed
-/// for the vfs that reads `sprites.png`.
+/// packs it into an ICNS byte buffer. Uses the configured cell of the
+/// project's sprite sheet (its cell edits applied) when `config.icon`
+/// is set and the cell resolves cleanly; otherwise falls back to the
+/// embedded default. Takes a pre-read `Config` so the export path
+/// doesn't spin up its own throwaway Lua VM. `script_path` is still
+/// needed for the vfs that reads the sheet's files.
 #[cfg(desktop)]
 pub fn resolve_icns_for_export(
     config: &crate::config::Config,
@@ -160,7 +153,7 @@ const LAUNCHER_ICON_PX: i32 = 512;
 
 /// Resolves the Android launcher icon for `nekomata export --target
 /// android`, from the same source as the macOS icon (the configured
-/// sprite tile, else the engine icon), scaled up nearest-neighbour to a
+/// sprite sheet cell, else the engine icon), scaled up nearest-neighbour to a
 /// 512 px PNG so the pixel art stays crisp.
 #[cfg(desktop)]
 pub fn launcher_png_for_export(
@@ -176,8 +169,8 @@ pub fn launcher_png_for_export(
         .map_err(|e| std::io::Error::other(format!("encoding launcher icon: {e}")))
 }
 
-/// Tries to load the project's `config.icon` tile from
-/// `sprites.png`. Returns `None` (no error) when any step doesn't
+/// Tries to load the project's `config.icon` cell from the sprite
+/// sheet, its cell edits applied. Returns `None` (no error) when any step doesn't
 /// resolve, so the caller can fall through to the default.
 #[cfg(desktop)]
 fn sprite_icon_source(
@@ -186,8 +179,8 @@ fn sprite_icon_source(
 ) -> Option<Image> {
     let index = config.icon.filter(|&i| i >= 1)?;
     let vfs = crate::vfs::FsBacked::from_script_path(script_path);
-    let sprites_bytes = crate::vfs::VirtualFs::read_sprites(&vfs)?;
-    slice_sprite_tile(&sprites_bytes, index, config.sprite_size)
+    let (sheet, _) = crate::assets::SheetImages::read(&vfs, config.sprite_size)?;
+    slice_sheet_cell(&sheet.composed, index, config.sprite_size)
 }
 
 /// Encodes a raylib `Image` as a multi-resolution `.icns` container

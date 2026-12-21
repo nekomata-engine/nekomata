@@ -47,6 +47,7 @@ mod assets;
 mod audio_engine;
 mod bundle;
 mod camera;
+mod cell_edits;
 #[cfg(not(android))]
 mod cli;
 mod config;
@@ -228,7 +229,7 @@ enum Command {
         /// Directory to initialize. Defaults to ".". Created if missing.
         path: Option<String>,
     },
-    /// Open the Nekomata tools window (jukebox, tile picker). Defaults to
+    /// Open the Nekomata tools window (jukebox, sheet editor). Defaults to
     /// the current directory.
     Tools {
         /// Path to the game project (dir or .lua file). Defaults to ".".

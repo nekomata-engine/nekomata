@@ -140,6 +140,17 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// The lowest 1-based slot whose RGB is exactly `(r, g, b)`, or
+    /// `None` when no slot has that color.
+    pub fn slot_of(&self, r: u8, g: u8, b: u8) -> Option<i32> {
+        self.colors
+            .iter()
+            .position(|c| c.r == r && c.g == g && c.b == b)
+            .map(|i| (i + 1) as i32)
+    }
+}
+
 impl Default for Palette {
     fn default() -> Self {
         Self::pico8()
@@ -191,13 +202,7 @@ pub fn engine_color(c: impl Into<i32>) -> Color {
 /// opaque, but sprite samples carry alpha that the caller already
 /// handles separately.
 pub fn index_of(r: u8, g: u8, b: u8) -> Option<i32> {
-    ACTIVE.with(|p| {
-        p.borrow()
-            .colors
-            .iter()
-            .position(|c| c.r == r && c.g == g && c.b == b)
-            .map(|i| (i + 1) as i32)
-    })
+    ACTIVE.with(|p| p.borrow().slot_of(r, g, b))
 }
 
 #[cfg(test)]

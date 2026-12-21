@@ -24,6 +24,7 @@ data, rewritten whole when a gesture ends, with one undo history:
 return {
   -- keyed by cell position "col,row", 0-based, not by sprite index
   ["3,0"] = { flip_x = true, turns = 1, remap = { [9] = 3 } },
+  ["0,1"] = { flip_y = true, transparent = { 1 } },
   ["5,2"] = { empty = true },
 }
 ```
@@ -34,16 +35,22 @@ return {
   art. If the source image is widened, the edit stays on its art, and
   its sprite index changes the same way `spr(n)` in game code does.
 - **A cell edit only changes its own cell.** It holds: flip H and V,
-  quarter turns (cells are square), **palette slot** remaps (pixels
-  that are slot A become slot B, or transparent), or `empty`. Pixels
+  quarter turns (cells are square), **palette slot** remaps (`remap`:
+  pixels that are slot A become slot B) and transparent slots
+  (`transparent`), or `empty`. The order is fixed: recolor, then flip,
+  then turn clockwise. Pixels
   that match no palette color are left alone. There is no color math
   (invert, hue): it leaves the palette.
 - **Applied once, at load.** `assets.rs` composes the **sprite sheet**
   texture from the source image and the cell edits, on every platform,
-  through the VFS. `spr`, `spr_batch`, `sspr`, the window icon, the
-  animation editor and the sheet editor all read the composed sheet,
-  and none of them knows that cell edits exist. A change to either file
-  re-composes the sheet on live reload.
+  through the VFS. `spr`, `spr_batch`, `sspr`, `gfx.get_spr_px`, the
+  window and exported icons, the animation editor and the sheet editor
+  all read the composed sheet, and only the sheet editor knows that
+  cell edits exist (it can also show the source image, to compare). A
+  change to `sprites.png`, the edits file or `palette.png` re-composes
+  the sheet on live reload.
+- **The sheet editor never drops what it can't read.** A file that
+  isn't plain data, or has an entry the reader skips, opens read-only.
 - **A cell edit outside the source image draws nothing** and gives one
   warning per load. Shrinking the art never fails a load.
 - **Clear and reset are different.** Clear stores `empty`. Reset

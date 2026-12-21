@@ -137,6 +137,8 @@ what a folder structure could look like for a multi-file project:
 my_game/
   main.lua           -- required: your game's entry point
   sprites.png        -- optional: 16×16 sprite sheet (PNG with alpha)
+  sprites/
+    edits.lua        -- optional: the sheet editor's cell edits (see Sheet editor)
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
   sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
@@ -196,7 +198,7 @@ Run with:
   saved preference for that run only; the saved setting is left unchanged.
   Useful for launchers.
 - `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
-  and song editors, palette, tile picker, animation editor, save inspector).
+  and song editors, palette, sheet editor, animation editor, save inspector).
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
@@ -541,7 +543,7 @@ Supported fields:
   `nekomata export --target macos`) the `.app` icon. Optional, defaults to the
   built-in Nekomata icon.
 - `sprite_size` (default `16`): side length, in pixels, of one cell in
-  `sprites.png`. Drives `gfx.spr` indexing, the tilepicker tool's grid, and the
+  `sprites.png`. Drives `gfx.spr` indexing, the sheet editor's grid, and the
   window-icon slicer. Your `sprites.png` must use a multiple of this value on
   both axes; the window icon falls back to the default when the layout doesn't
   fit. The value also flows into `neko.SPRITE_SIZE` so Lua code can read the
@@ -1132,7 +1134,7 @@ cover most games:
 
 ```lua
 -- Scaled draw of a source rect on the sheet. Doesn't go through `spr`
--- indexing — pick the source rect yourself with the TilePicker.
+-- indexing — pick the source rect yourself with the sheet editor.
 function sspr_scaled(sx, sy, sw, sh, dx, dy, scale)
   gfx.sspr_ex(
     sx, sy, sw, sh,
@@ -3513,7 +3515,7 @@ Switch tools by clicking the tab buttons, left to right:
 | Instr   | [Instrument editor](#instrument-editor) |
 | Song    | [Songs](#songs)                         |
 | Palette | [Palette](#palette)                     |
-| Tiles   | [Tiles](#tiles)                         |
+| Sheet   | [Sheet editor](#sheet-editor)           |
 | Anim    | [Animation editor](#animation-editor)   |
 | Saves   | [Saves](#saves)                         |
 | Sends   | [Sends](#sends)                         |
@@ -3530,10 +3532,10 @@ knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png` or `sends.lua`, or add, edit or remove an instrument, song or
+`sprites.png`, `palette.png`, `sends.lua` or `sprites/edits.lua`, or add, edit or remove an instrument, song or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instr, Song, Anim and Sends) save every finished change to its
+The editor tabs (Instr, Song, Anim, Sheet and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
@@ -3931,26 +3933,60 @@ It opens again for editing when the file changes on disk.
 Shows swatches for each of the 16 default colors or your custom `palette.png`
 with the ability to click to copy the Lua value to your clipboard.
 
-### Tiles
+### Sheet editor
 
-The tile picker. Shows `<project>/sprites.png` with a 1-based grid overlay
-matching `gfx.spr`. Click a tile to copy its index, or right-drag to grab a
-rectangle for `sspr`. The current selection is shown in the header and
+The **Sheet** tab (ADR 0033). Shows your sprite sheet with a 1-based grid
+overlay matching `gfx.spr`. Click a cell to copy its index, or right-drag to
+grab a rectangle for `sspr`. The current selection is shown in the header and
 highlighted on the sheet.
+
+It also edits single cells without touching `sprites.png`: a flip, a turn, a
+recolor or a clear is a **cell edit**, saved to `sprites/edits.lua`. The engine
+applies the cell edits whenever it loads the sheet, on every platform, so
+`gfx.spr`, `gfx.sspr`, `gfx.get_spr_px`, the window icon, the exported icons
+and the Anim tab all see the edited cells. `sprites.png` stays your paint
+program's file: reset a cell and its original pixels are back.
 
 - **WASD**, hold **middle mouse** and drag, or hold **space** and drag with the
   left mouse to pan. **Q** / **E** or the **scroll wheel** to zoom out / in
   (0.5×–20×). Wheel zoom is anchored on the cursor, so the pixel under the mouse
   stays put. **0** resets the view.
 - **R** toggles the grid and index overlay.
-- **B** cycles the viewport background color (gray / black / white) so tiles
+- **B** cycles the viewport background color (gray / black / white) so cells
   stay visible regardless of palette.
-- **Left click** a tile to copy its 1-based `spr` index.
-- **Right click + drag** to select a tile-aligned rectangle and copy
+- **Left click** a cell to copy its 1-based `spr` index. That cell is the one
+  the edits below act on.
+- **Right click + drag** to select a cell-aligned rectangle and copy
   `sx,sy,sw,sh` ready to paste into `gfx.sspr(...)`. Drag direction doesn't
   matter; the rect is normalized and clamped to the sheet.
-- The header shows the current selection and the sheet pixel coords under the
-  cursor as you move it over the image.
+- **F** flips the picked cell left to right, **Shift+F** top to bottom. **T**
+  turns it a quarter turn clockwise, **Shift+T** counter-clockwise. Flips and
+  turns act on the cell as it shows, so any mix reaches all eight orientations.
+- The **palette strip** below the sheet recolors the picked cell: click a slot,
+  then the slot it should draw as, or the checkered swatch to make it
+  transparent. Click a slot, then the same slot, to undo its recolor. Pixels
+  that match no palette color are left alone.
+- **Delete** or **Backspace** clears the picked cell, so it draws nothing.
+  **Shift** with either resets it: its cell edit goes and its source pixels
+  are back.
+- **Ctrl+Z** undoes the last edit.
+- **G** switches the view between the sheet and `sprites.png` as painted.
+- Edited cells are outlined. The header shows the sheet pixel coords under the
+  cursor and the picked cell's edit.
+
+Cell edits are keyed by cell position, `"col,row"` counted from 0, so
+widening `sprites.png` keeps each edit on its art. An edit for a cell that is no
+longer on the sheet is skipped with a warning. A file with an entry the engine
+can't read opens read-only, so a save never drops that entry: fix it by hand.
+
+```lua
+-- sprites/edits.lua, as the sheet editor writes it
+return {
+  ["3,0"] = { flip_x = true, turns = 1, remap = { [9] = 3 } },
+  ["0,1"] = { flip_y = true, transparent = { 1 } },
+  ["5,2"] = { empty = true },
+}
+```
 
 ### Animation editor
 
@@ -3992,7 +4028,7 @@ the game does.
 - Click a sheet cell to add it as an animation frame to the selected row,
   after the selected block (or at the end). Drag across cells to add the run in
   drag order. A new block takes the duration of the row's last one (100 ms in
-  an empty row). The sheet pans and zooms as in [Tiles](#tiles).
+  an empty row). The sheet pans and zooms as in the [Sheet editor](#sheet-editor).
 - Drag a block's right edge to retime it (in 10 ms steps; hold **Shift** for
   1 ms). Drag a block onto another to move it. **Delete** or **Backspace**
   removes the selected block.

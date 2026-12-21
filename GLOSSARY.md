@@ -597,8 +597,9 @@ details, no specs.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
 - **Pan** — where a synth **voice** sits between left and right, from −1
-  to 1 with 0 in the centre. An **instrument** carries one pan, shared by
-  its **parts**; a game can offset a **voice** from it, to place a sound
+  to 1 with 0 in the centre. An **instrument** carries one pan for the
+  whole sound; each **part** can sit to one side of it, to spread the
+  sound wide, and a game can offset a **voice** from it, to place a sound
   where it happens on screen. A sound effect played from a file has its
   own pan, outside the synth.
   _Avoid_: balance, stereo position, width (a send's spread).

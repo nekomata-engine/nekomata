@@ -20,6 +20,12 @@
 //!   as a song's note would end it, rather than held for the whole
 //!   render.
 //!
+//! The sends are left out: an instrument is measured dry, whatever its
+//! `reverb` and `delay_send` levels. The sends belong to the project it
+//! plays in (ADR 0027), so they are no part of its level or pitch, and a
+//! reverb tail would stretch a one-shot's decay. `nekomata bounce --wet`
+//! renders them.
+//!
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
 //! peak of 1 or more is a sound that would clip.
 
@@ -83,10 +89,12 @@ pub(crate) fn is_one_shot(doc: &InstrumentDoc) -> bool {
 }
 
 /// `doc` played at `hz` alone, released as the module doc says: the mono
-/// samples as the mixer outputs them.
+/// samples as the mixer outputs them, dry (see the module doc).
 pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
     let played = InstrumentDoc {
         freq: hz,
+        reverb: 0.0,
+        delay_send: 0.0,
         ..doc.clone()
     };
     let instrument = played.to_opts().resolve(1, Bus::Sfx);
@@ -233,6 +241,22 @@ mod tests {
             "measured over {:.0} ms, a game hears {heard_ms:.0} ms",
             m.span_ms
         );
+    }
+
+    #[test]
+    fn an_instruments_send_levels_leave_its_measurement_alone() {
+        // A one-shot: a reverb tail would stretch the decay it is read over.
+        let text = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.8, morph = 0.9 }";
+        let doc = super::super::instrument_doc::load(text).unwrap();
+        let sent = InstrumentDoc {
+            reverb: 1.0,
+            delay_send: 1.0,
+            ..doc.clone()
+        };
+        let (dry, wet) = (measure(&doc, C4_HZ), measure(&sent, C4_HZ));
+        assert_eq!(wet.rms, dry.rms);
+        assert_eq!(wet.peak, dry.peak);
+        assert_eq!(wet.span_ms, dry.span_ms);
     }
 
     #[test]

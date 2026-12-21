@@ -4109,6 +4109,18 @@ running game recolors as you work.
   `11` … `ff`, double-click to type a value, right-click to take the channel
   back to the source color's.
 - **Reset to source color** shows the slot's source color again.
+- **Add** puts a new slot at the end of the palette, **Insert** puts one right
+  after the selected slot. A new slot has no source pixels and starts in the
+  color of the slot before it. The palette holds at most 256 slots.
+- **Delete** removes the selected slot. Its pixels in the art become
+  off-palette: they keep drawing as painted, but no recolor reaches them.
+- Drag a swatch onto another to move the slot there, or move the selected slot
+  one place with **Alt+←/→**. The art looks the same after a move or a delete:
+  each pixel follows its color to its new slot number, and so do the cell
+  edits' `remap` and `transparent` slots in `sprites/edits.lua` (an entry
+  naming a deleted slot goes). Slot numbers in your Lua code (`cls(9)`) can't
+  follow, so a toast warns that they now name different colors. While
+  `sprites/edits.lua` is read-only, slots don't move.
 - The cell preview shows one cell of the sprite sheet twice, side by side:
   **before** in the source palette and **after** with your palette changes,
   both with the cell's [cell edits](#sheet-editor). After follows every change
@@ -4119,8 +4131,9 @@ running game recolors as you work.
   either image to select the slot it draws in now; an off-palette pixel
   selects nothing. Without a `sprites.png` that draws something, the preview
   says so.
-- Each drag, typed value or button press is one undo step (**Ctrl+Z**) and
-  saves the file whole when it ends. Without the file the tab opens on the
+- Each drag, typed value, button press or move is one undo step (**Ctrl+Z**)
+  and saves the file whole when it ends, with `sprites/edits.lua` when slots
+  moved; one undo restores both. Without the file the tab opens on the
   source palette, and the first change creates it.
 - A file that isn't plain data, or has an entry the editor can't read, opens
   read-only and is never overwritten. A change made outside the tab, to it or

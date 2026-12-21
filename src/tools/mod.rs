@@ -298,12 +298,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // selection the new sheet lacks is dropped.
         // An edit the Sheet tab saved shows at once, even within one
         // mtime tick.
+        // The two share the cell edits file (a slot move renumbers it), so
+        // each reopens the other's save without a toast.
         if state.sheet_editor.take_changed() {
             sprites.reload_now();
+            let _ = state.palette_editor.poll();
         }
         // A palette the palette editor saved recolors the sheet at once.
         if state.palette_editor.take_changed() {
             sprites.reload_now();
+            let _ = state.sheet_editor.poll();
             state
                 .sheet_editor
                 .palette_reloaded(state.palette_editor.palette());

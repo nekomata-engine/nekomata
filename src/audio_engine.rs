@@ -45,8 +45,8 @@ use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
-use crate::sample::voice::SampleVoice;
-use crate::sample::{SampleId, SampleName, SampleSettings, SampleSlots};
+use crate::sample::voice::{SampleVoice, StretchOffsets};
+use crate::sample::{SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots};
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
@@ -163,6 +163,9 @@ pub struct PartOpts {
     /// the stem of a file under `sfx/`). The reader refuses it beside a
     /// `model`.
     pub(crate) sample: Option<SampleName>,
+    /// A sample part's play mode and stretch (`play_mode`, `start`,
+    /// `loop_start`, `length`).
+    pub(crate) sample_controls: SampleControlOpts,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -388,6 +391,7 @@ impl PartOpts {
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             sample,
+            sample_controls: SampleControlOpts::from_lua_table(opts)?,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -429,7 +433,7 @@ impl PartOpts {
             mods,
             slide_ms,
             model: self.model_settings(self.model()),
-            sample: self.sample.map(|name| SampleSettings { name }),
+            sample: self.sample.map(|name| self.sample_controls.settings(name)),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -1317,7 +1321,12 @@ impl PartVoice {
         let (left, right) = if self.sample.is_playing() {
             let note = hz_to_note(base_hz) + semis;
             let stereo = self.sample.is_stereo();
-            match self.sample.next_frame(note) {
+            let stretch = StretchOffsets {
+                start: mods.offset(ModDest::Start),
+                loop_start: mods.offset(ModDest::LoopStart),
+                length: mods.offset(ModDest::Length),
+            };
+            match self.sample.next_frame(note, stretch) {
                 // AUX does nothing on a sample part: it has no aux output.
                 Some((l, r)) if stereo => self.tone.next_frame(
                     l,

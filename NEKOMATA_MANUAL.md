@@ -1521,9 +1521,40 @@ synth.sfx({ freq = 261.63, parts = {
   part's `transpose`, `detune` and `pin`, play it faster or slower, which
   moves its pitch with its length. `synth.sfx`'s `freq` defaults to 440 Hz
   (A4), nine semitones up, so a sound effect names its `freq`.
-- It plays once, from start to end, and the part ends when it runs out, even
-  while its envelope holds. Without an envelope of its own the part plays at
-  full level while the note is held and fades over a second after a note-off.
+- It plays a stretch of the sample in its **play mode**. `start` is where the
+  stretch starts and `length` how long it is, each a fraction `0..1` of the
+  whole sample (defaults 0 and 1); a stretch running past the sample's end
+  stops there. `play_mode` is one of:
+  - `synth.FORWARD` (the default): from the start to the end, once.
+  - `synth.REVERSE`: from the end back to the start, once.
+  - `synth.FORWARD_LOOP`: from the start to the end, then from `loop_start`
+    to the end over and over.
+  - `synth.REVERSE_LOOP`: from the end back to `loop_start`, over and over.
+  - `synth.PING_PONG`: from the start to the end, then back and forth
+    between the end and `loop_start`.
+  - `synth.REVERSE_PING_PONG`: from the end back to `loop_start`, then back
+    and forth.
+
+  `loop_start` is a fraction of the whole sample too (default 0); one before
+  `start` loops from `start`. A `start`, `loop_start` or `length` outside
+  `0..1`, or an unknown `play_mode`, is an error where the instrument plays or
+  compiles.
+- A mode that plays once ends the part at the stretch's end, even while its
+  envelope holds. A looping mode loops until the level modulator releases the
+  part: hold it with an ADSR and `synth.stop` the voice, or let an AHD run
+  out. Without an envelope of its own the part plays at full level while the
+  note is held and fades over a second after a note-off.
+- Modulators can aim at `synth.START`, `synth.LOOP_START` and
+  `synth.LENGTH`, moving each by up to the whole sample (`amount` `-1..1`);
+  the sum stays within `0..1`. An LFO on `LOOP_START` sweeps the loop
+  through the sample while it plays.
+
+```lua
+-- A held pad from a vocal: one pass, then the last third looping.
+local id = synth.music({ sample = "aah", freq = 261.63, shape = synth.ADSR,
+  release = 300, play_mode = synth.FORWARD_LOOP, loop_start = 0.66 })
+```
+
   The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
   model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
   nothing.
@@ -1824,12 +1855,14 @@ Each entry's fields are optional:
 - `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
   `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
-  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`.
+  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
+  [sample](#samples) part's `synth.START`, `synth.LOOP_START`,
+  `synth.LENGTH`.
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
-  semitones (`+` up, `-` down). For the model and tone controls, `-1..1`,
-  added to the control and kept within `0..1`. The filter follows its
+  semitones (`+` up, `-` down). For the model, tone and sample controls,
+  `-1..1`, added to the control and kept within `0..1`. The filter follows its
   modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
   every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with

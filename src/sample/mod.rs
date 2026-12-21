@@ -26,7 +26,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::plaits::registry::{CAPACITY, Registry};
 
 pub(crate) mod bank;
+mod controls;
 pub(crate) mod voice;
+
+pub(crate) use controls::{PlayMode, SampleControlOpts};
 pub(crate) mod wav;
 
 #[cfg(test)]
@@ -192,6 +195,33 @@ pub(crate) fn file_of(stem: &str) -> String {
 pub(crate) struct SampleSettings {
     /// The sample the part plays.
     pub(crate) name: SampleName,
+    /// How it runs through the stretch it plays.
+    pub(crate) play_mode: PlayMode,
+    /// Where the stretch starts.
+    pub(crate) start: Fraction,
+    /// Where a looping mode's loop starts; one before `start` loops from
+    /// `start`.
+    pub(crate) loop_start: Fraction,
+    /// How long the stretch is from `start`; it stops at the sample's end.
+    pub(crate) length: Fraction,
+}
+
+/// A fraction `0..=1` of a sample, in 65535ths: two bytes, so the note-on
+/// carrying it stays within the event ring's slot size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fraction(u16);
+
+impl Fraction {
+    /// The nearest fraction to `v`, clamped to `0..=1`; a NaN is `0`.
+    pub(crate) fn new(v: f32) -> Self {
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        Self((v * f32::from(u16::MAX)).round() as u16)
+    }
+
+    /// The fraction as `0.0..=1.0`.
+    pub(crate) fn get(self) -> f32 {
+        f32::from(self.0) / f32::from(u16::MAX)
+    }
 }
 
 /// Which sample each [`SampleName`] plays now, in one mixer: written by

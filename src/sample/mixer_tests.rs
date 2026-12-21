@@ -313,3 +313,99 @@ fn a_song_phrase_plays_a_sample_part_on_its_step() {
         "and ends with it"
     );
 }
+
+/// The frames of a [`ramp`] the mixer played, read back as frame numbers.
+fn frame_numbers(out: &[(f32, f32)]) -> Vec<i32> {
+    out.iter()
+        .map(|&(l, _)| (l * 32768.0 / 8.0).round() as i32)
+        .collect()
+}
+
+#[test]
+fn an_instrument_names_its_play_mode_and_stretch() {
+    let mixer = mixer_with("ramp", ramp(48_000, 100));
+    mixer.post(Event::NoteOn(instrument(
+        &format!(
+            "return {{ sample = 'ramp', freq = {C4_HZ}, play_mode = 3,
+                start = 0.1, loop_start = 0.3, length = 0.4 }}"
+        ),
+        1,
+    )));
+    let got = frame_numbers(&render(&mixer, 25));
+    let want: Vec<i32> = (30..50).rev().chain((45..50).rev()).collect();
+    assert_eq!(
+        got, want,
+        "reverse loop: back from the end at 50% to the loop at 30%"
+    );
+}
+
+#[test]
+fn a_looping_mode_loops_until_the_level_modulator_releases_it() {
+    let mixer = mixer_with("short", ramp(48_000, 300));
+    mixer.post(Event::NoteOn(instrument(
+        &format!(
+            "return {{ sample = 'short', freq = {C4_HZ}, play_mode = 2,
+                shape = 1, sustain = 1, release = 10 }}"
+        ),
+        1,
+    )));
+    render(&mixer, 48_000);
+    assert_eq!(mixer.sounding_for_test(), 1, "a second on, still looping");
+    mixer.post(Event::Stop { id: 1 });
+    let n = frames_until_done(&mixer, 48_000);
+    assert!(n < 1000, "and ends with its release: {n}");
+}
+
+#[test]
+fn a_modulator_aimed_at_the_loop_start_moves_the_loop() {
+    // A forward loop (2) whose loop start (dest 9) an envelope moves, up
+    // to `amount` 1 ms in, long before the first pass ends.
+    let loops_from = |amount: f32| {
+        let mixer = mixer_with("ramp", ramp(48_000, 100));
+        mixer.post(Event::NoteOn(instrument(
+            &format!(
+                "return {{ sample = 'ramp', freq = {C4_HZ}, play_mode = 2,
+                    mods = {{
+                      {{ shape = 1, dest = 0, attack = 0, sustain = 1 }},
+                      {{ shape = 1, dest = 9, amount = {amount}, attack = 1, sustain = 1 }},
+                    }} }}"
+            ),
+            1,
+        )));
+        frame_numbers(&render(&mixer, 101))[100]
+    };
+    assert_eq!(loops_from(0.0), 0, "unmoved, the loop starts at 0");
+    assert_eq!(loops_from(0.5), 50, "moved by half, at 50%");
+}
+
+#[test]
+fn a_play_mode_or_position_out_of_range_fails_the_instrument() {
+    let lua = mlua::Lua::new();
+    let error = |src: &str| {
+        let table: mlua::Table = lua.load(src).eval().unwrap();
+        InstrumentOpts::from_lua_table(&table)
+            .unwrap_err()
+            .to_string()
+    };
+    let mode = error("return { sample = 'x', play_mode = 6 }");
+    assert!(mode.contains("unknown play mode 6"), "{mode}");
+    for key in ["start", "loop_start", "length"] {
+        for bad in ["1.5", "-0.1", "0/0"] {
+            let e = error(&format!("return {{ sample = 'x', {key} = {bad} }}"));
+            assert!(
+                e.contains(&format!(
+                    "{key} must be a fraction of the sample from 0 to 1"
+                )),
+                "{key} = {bad}: {e}"
+            );
+        }
+    }
+    let ends: mlua::Table = lua
+        .load("return { sample = 'x', play_mode = 5, start = 0, loop_start = 1, length = 1 }")
+        .eval()
+        .unwrap();
+    assert!(
+        InstrumentOpts::from_lua_table(&ends).is_ok(),
+        "0 and 1 are in range"
+    );
+}

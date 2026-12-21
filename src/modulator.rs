@@ -396,6 +396,13 @@ pub enum ModDest {
     Resonance,
     /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
     Aux,
+    /// A sample part's start, as a fraction of its sample: offset by
+    /// `amount * contour` (amount `-1..=1`), the sum clamped to `0..=1`.
+    Start,
+    /// A sample part's loop start, as [`ModDest::Start`].
+    LoopStart,
+    /// A sample part's length, as [`ModDest::Start`].
+    Length,
 }
 
 impl ModDest {
@@ -409,6 +416,9 @@ impl ModDest {
         ("CUTOFF", 5, ModDest::Cutoff),
         ("RESONANCE", 6, ModDest::Resonance),
         ("AUX", 7, ModDest::Aux),
+        ("START", 8, ModDest::Start),
+        ("LOOP_START", 9, ModDest::LoopStart),
+        ("LENGTH", 10, ModDest::Length),
     ];
 
     /// How many destinations there are.
@@ -434,7 +444,10 @@ impl ModDest {
             | ModDest::Morph
             | ModDest::Cutoff
             | ModDest::Resonance
-            | ModDest::Aux => (-1.0, 1.0),
+            | ModDest::Aux
+            | ModDest::Start
+            | ModDest::LoopStart
+            | ModDest::Length => (-1.0, 1.0),
         }
     }
 }

@@ -465,22 +465,10 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     // `gfx.spr_ex` / `gfx.sspr_ex` because Pico-8's `COLOR_WHITE`
     // (255,241,232) shifts sprite colors slightly.
     gfx.set("COLOR_TRUE_WHITE", 0)?;
-    gfx.set("COLOR_BLACK", 1)?;
-    gfx.set("COLOR_DARK_BLUE", 2)?;
-    gfx.set("COLOR_DARK_PURPLE", 3)?;
-    gfx.set("COLOR_DARK_GREEN", 4)?;
-    gfx.set("COLOR_BROWN", 5)?;
-    gfx.set("COLOR_DARK_GRAY", 6)?;
-    gfx.set("COLOR_LIGHT_GRAY", 7)?;
-    gfx.set("COLOR_WHITE", 8)?;
-    gfx.set("COLOR_RED", 9)?;
-    gfx.set("COLOR_ORANGE", 10)?;
-    gfx.set("COLOR_YELLOW", 11)?;
-    gfx.set("COLOR_GREEN", 12)?;
-    gfx.set("COLOR_BLUE", 13)?;
-    gfx.set("COLOR_INDIGO", 14)?;
-    gfx.set("COLOR_PINK", 15)?;
-    gfx.set("COLOR_PEACH", 16)?;
+    // `COLOR_NAMES[i]` names slot `i + 1`.
+    for (slot, name) in (1i32..).zip(crate::palette::COLOR_NAMES) {
+        gfx.set(name, slot)?;
+    }
     lua.globals().set("gfx", gfx)?;
 
     let input = lua.create_table()?;

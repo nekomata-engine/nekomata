@@ -1,9 +1,11 @@
 //! The **sprite sheet**'s **cell edits** (ADR 0033): read from the
 //! optional `sprites/edits.lua` and applied to the **source image**
-//! (`sprites.png`) once, when the sheet loads, on every platform.
-//! [`compose`] is the whole of it for the engine; the sheet editor opens
-//! the file with the same [`read`], so the two can't disagree.
+//! (`sprites.png`) once, when the sheet loads, on every platform, after
+//! the **palette edits** ([`crate::art::compose`] runs both). [`apply`]
+//! is the whole of it for the engine; the sheet editor opens the file
+//! with the same [`read`], so the two can't disagree.
 
+use crate::data_file::{integer, key_name};
 use crate::palette::Palette;
 use sola_raylib::prelude::Color;
 
@@ -46,79 +48,96 @@ impl CellEdit {
 /// Every cell edit of the sheet, by cell.
 pub(crate) type CellEdits = std::collections::BTreeMap<CellPos, CellEdit>;
 
-/// Lua instructions the file may run before it counts as stuck, in
-/// steps of [`HOOK_STEP`].
-const HOOK_STEP: u32 = 10_000;
-const MAX_HOOK_STEPS: u32 = 100;
+/// The sheet with its cell edits applied, as [`apply`] returns it.
+pub(crate) struct Applied {
+    pub(crate) pixels: Vec<Color>,
+    /// Each pixel's palette slot after the remaps and flips, `None` for a
+    /// transparent or off-palette pixel.
+    pub(crate) slots: Vec<Option<i32>>,
+    /// A warning for each problem the file has.
+    pub(crate) warnings: Vec<String>,
+}
 
-/// The sprite sheet: the source image's `source` pixels (row-major,
-/// `width` wide, cut into `sprite_size` cells) with the cell edits in
-/// `text` (the file's text, `None` with no file) applied, slots resolved
-/// through `palette`. Returns the composed pixels and a warning for each
-/// problem the file has; a problem never fails the compose.
-pub(crate) fn compose(
-    source: &[Color],
+/// The sprite sheet: the source image's `pixels` (row-major, `width`
+/// wide, cut into `sprite_size` cells) with the cell edits in `text` (the
+/// file's text) applied. `slots` holds each pixel's **palette slot**, or
+/// `None` for a transparent or **off-palette pixel**, which no remap or
+/// transparent slot catches; remaps draw in `palette`'s colors. A
+/// problem never fails the compose. [`crate::art::compose`] is its one
+/// caller.
+pub(crate) fn apply(
+    pixels: &[Color],
+    slots: &[Option<i32>],
     width: i32,
     sprite_size: i32,
-    text: Option<&str>,
+    text: &str,
     palette: &Palette,
-) -> (Vec<Color>, Vec<String>) {
-    let mut pixels = source.to_vec();
-    let Some(text) = text else {
-        return (pixels, Vec::new());
+) -> Applied {
+    let mut out = Applied {
+        pixels: pixels.to_vec(),
+        slots: slots.to_vec(),
+        warnings: Vec::new(),
     };
-    let (edits, mut warnings) = read(text);
+    let (edits, warnings) = read(text);
+    out.warnings = warnings;
     if width <= 0 || sprite_size <= 0 {
-        return (pixels, warnings);
+        return out;
     }
     let sz = sprite_size as usize;
-    let width = width as usize;
-    let (cols, rows) = (width / sz, source.len() / width / sz);
+    let (cols, rows) = (width as usize / sz, pixels.len() / width as usize / sz);
     for (pos, edit) in &edits {
         if pos.col as usize >= cols || pos.row as usize >= rows {
-            warnings.push(format!(
+            out.warnings.push(format!(
                 "{FILE}: `{},{}` is past the {cols}x{rows} cells of sprites.png; skipped",
                 pos.col, pos.row
             ));
             continue;
         }
-        let (x0, y0) = (pos.col as usize * sz, pos.row as usize * sz);
-        let recolor = recoloring(*pos, edit, palette, &mut warnings);
-        let cell: Vec<Color> = (0..sz * sz)
-            .map(|i| recolor(source[(y0 + i / sz) * width + x0 + i % sz]))
-            .collect();
-        for y in 0..sz {
-            for x in 0..sz {
-                // Undo the turns, then the flips: where the pixel came from.
-                let (mut sx, mut sy) = (x, y);
-                for _ in 0..edit.turns {
-                    (sx, sy) = (sy, sz - 1 - sx);
-                }
-                if edit.flip_x {
-                    sx = sz - 1 - sx;
-                }
-                if edit.flip_y {
-                    sy = sz - 1 - sy;
-                }
-                pixels[(y0 + y) * width + x0 + x] = cell[sy * sz + sx];
+        let recolor = recoloring(*pos, edit, palette, &mut out.warnings);
+        let at: Vec<usize> = cell_pixels(*pos, sprite_size, width).collect();
+        let cell: Vec<(Color, Option<i32>)> =
+            at.iter().map(|&p| recolor(pixels[p], slots[p])).collect();
+        for (i, &to) in at.iter().enumerate() {
+            // Undo the turns, then the flips: where the pixel came from.
+            let (x, y) = (i % sz, i / sz);
+            let (mut sx, mut sy) = (x, y);
+            for _ in 0..edit.turns {
+                (sx, sy) = (sy, sz - 1 - sx);
             }
+            if edit.flip_x {
+                sx = sz - 1 - sx;
+            }
+            if edit.flip_y {
+                sy = sz - 1 - sy;
+            }
+            (out.pixels[to], out.slots[to]) = cell[sy * sz + sx];
         }
     }
-    (pixels, warnings)
+    out
+}
+
+/// The sheet indices of the pixels of the cell at `pos`, `size` pixels
+/// square, on a sheet `width` pixels wide (row-major): the cell's pixels
+/// in reading order.
+pub(crate) fn cell_pixels(pos: CellPos, size: i32, width: i32) -> impl Iterator<Item = usize> {
+    let (size, width) = (size.max(0) as usize, width.max(0) as usize);
+    let (x0, y0) = (pos.col as usize * size, pos.row as usize * size);
+    (0..size * size).map(move |i| (y0 + i / size) * width + x0 + i % size)
 }
 
 /// The pixel transparent cells and slots draw.
 const CLEAR: Color = Color::new(0, 0, 0, 0);
 
-/// How `edit` recolors one source pixel of the cell at `pos`: its remaps
-/// and transparent slots, or everything clear for an empty cell. A remap
-/// to a slot `palette` lacks is dropped with a warning.
+/// How `edit` recolors one pixel of the cell at `pos`, given its slot:
+/// its remaps and transparent slots, or everything clear for an empty
+/// cell; the pixel and its slot after. A remap to a slot `palette` lacks
+/// is dropped with a warning.
 fn recoloring<'a>(
     pos: CellPos,
     edit: &'a CellEdit,
     palette: &'a Palette,
     warnings: &mut Vec<String>,
-) -> impl Fn(Color) -> Color + 'a {
+) -> impl Fn(Color, Option<i32>) -> (Color, Option<i32>) + 'a {
     let slots = palette.len() as i32;
     for (from, to) in &edit.remap {
         if *to > slots {
@@ -128,25 +147,22 @@ fn recoloring<'a>(
             ));
         }
     }
-    move |c: Color| {
+    move |c: Color, slot: Option<i32>| {
         if edit.empty {
-            return CLEAR;
+            return (CLEAR, None);
         }
-        if c.a == 0 {
-            return c;
-        }
-        let Some(slot) = palette.slot_of(c.r, c.g, c.b) else {
-            return c;
+        let Some(slot) = slot else {
+            return (c, None);
         };
         if edit.transparent.contains(&slot) {
-            return CLEAR;
+            return (CLEAR, None);
         }
         match edit.remap.get(&slot) {
             Some(&to) if to <= slots => {
                 let t = palette.lookup(to);
-                Color::new(t.r, t.g, t.b, c.a)
+                (Color::new(t.r, t.g, t.b, c.a), Some(to))
             }
-            _ => c,
+            _ => (c, Some(slot)),
         }
     }
 }
@@ -171,43 +187,22 @@ pub(crate) fn read(text: &str) -> (CellEdits, Vec<String>) {
 /// Runs `text` and reads the table it returns into `edits`. An error
 /// means the file as a whole doesn't read.
 fn read_into(text: &str, edits: &mut CellEdits, warnings: &mut Vec<String>) -> Result<(), String> {
-    let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::new())
-        .map_err(|e| e.to_string())?;
-    let steps = std::cell::Cell::new(0u32);
-    lua.set_hook(
-        mlua::HookTriggers::new().every_nth_instruction(HOOK_STEP),
-        move |_, _| {
-            steps.set(steps.get() + 1);
-            if steps.get() > MAX_HOOK_STEPS {
-                Err(mlua::Error::runtime("it runs too long"))
-            } else {
-                Ok(mlua::VmState::Continue)
+    crate::data_file::read_table(FILE, text, |root| {
+        for pair in root.pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = pair.map_err(|e| e.to_string())?;
+            let name = key_name(&key);
+            let entry = cell_pos(&key)
+                .ok_or_else(|| "isn't a cell (\"col,row\")".to_owned())
+                .and_then(|pos| read_edit(&value).map(|edit| (pos, edit)));
+            match entry {
+                Ok((pos, edit)) => {
+                    edits.insert(pos, edit);
+                }
+                Err(why) => warnings.push(format!("{FILE}: `{name}` {why}; skipped")),
             }
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    let value: mlua::Value = lua
-        .load(text)
-        .set_name(format!("={FILE}"))
-        .eval()
-        .map_err(|e| e.to_string())?;
-    let mlua::Value::Table(root) = value else {
-        return Err("it doesn't return a table".into());
-    };
-    for pair in root.pairs::<mlua::Value, mlua::Value>() {
-        let (key, value) = pair.map_err(|e| e.to_string())?;
-        let name = key_name(&key);
-        let entry = cell_pos(&key)
-            .ok_or_else(|| "isn't a cell (\"col,row\")".to_owned())
-            .and_then(|pos| read_edit(&value).map(|edit| (pos, edit)));
-        match entry {
-            Ok((pos, edit)) => {
-                edits.insert(pos, edit);
-            }
-            Err(why) => warnings.push(format!("{FILE}: `{name}` {why}; skipped")),
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The cell a key names: the string `"col,row"`, both 0-based, in plain
@@ -301,53 +296,19 @@ fn boolean(name: &str, value: &mlua::Value) -> Result<bool, String> {
     }
 }
 
-fn integer(value: &mlua::Value) -> Option<i64> {
-    match value {
-        mlua::Value::Integer(i) => Some(*i),
-        mlua::Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
-        _ => None,
-    }
-}
-
-/// A table key as the warnings name it.
-fn key_name(key: &mlua::Value) -> String {
-    match key {
-        mlua::Value::String(s) => s.to_string_lossy(),
-        mlua::Value::Integer(i) => format!("[{i}]"),
-        other => format!("[{}]", other.type_name()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A sheet drawn as text, one char per pixel: `.` transparent, `k`
-    /// black (slot 1), `r` red (slot 9), `g` green (slot 12), `b` blue
-    /// (slot 13), `x` a color in no palette slot. Returns the pixels and
-    /// the width.
-    fn sheet(rows: &[&str]) -> (Vec<Color>, i32) {
-        let pixels = rows
-            .iter()
-            .flat_map(|row| row.chars())
-            .map(|c| match c {
-                '.' => Color::new(0, 0, 0, 0),
-                'k' => Color::new(0, 0, 0, 255),
-                'r' => Color::new(255, 0, 77, 255),
-                'g' => Color::new(0, 228, 54, 255),
-                'b' => Color::new(41, 173, 255, 255),
-                'x' => Color::new(1, 2, 3, 255),
-                other => panic!("no color for {other:?}"),
-            })
-            .collect();
-        (pixels, rows[0].len() as i32)
-    }
+    use crate::art::tests::art as sheet;
 
-    /// Composes the sheet `rows` (2-pixel cells, Pico-8 palette) with
-    /// the file `text`.
+    /// Composes the sheet `rows` (2-pixel cells, Pico-8 palette, no
+    /// palette edits) with the cell edits file `text`: the pixels and the
+    /// file's warnings.
     fn composed(rows: &[&str], text: Option<&str>) -> (Vec<Color>, Vec<String>) {
-        let (pixels, width) = sheet(rows);
-        compose(&pixels, width, 2, text, &Palette::pico8())
+        let out = crate::art::tests::composed(rows, None, text);
+        let warnings = out.warnings.into_iter().filter(|w| w.starts_with(FILE));
+        (out.pixels, warnings.collect())
     }
 
     #[test]

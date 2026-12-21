@@ -370,14 +370,16 @@ pub(crate) fn for_each_data_file<F: FnMut(&std::fs::DirEntry, &str)>(dir: &Path,
 /// Whether `rel` (relative to the project root) is a `.lua` file the game
 /// never runs, which a script's **live reload** ignores: the
 /// `meta/nekomata.lua` LSP stub `nekomata init` ships (never executable
-/// per `is_meta_chunk`), and the **spaces'** files (`sends.lua` and
+/// per `is_meta_chunk`), the **spaces'** files (`sends.lua` and
 /// `sends/*.lua`), which reload on their own without re-running the
-/// script or stopping songs. Name-specific: only the files directly
-/// in `sends/`.
+/// script or stopping songs, and the **palette edits**
+/// (`palette/edits.lua`), which recompose the art instead.
+/// Name-specific: only the files directly in `sends/`.
 #[cfg(not(android))]
 fn is_not_a_script(rel: &Path) -> bool {
     rel == Path::new("meta").join("nekomata.lua")
         || rel == Path::new(crate::sends::FILE)
+        || rel == Path::new(crate::palette_edits::FILE)
         || rel.parent() == Some(Path::new(crate::spaces::DIR))
 }
 
@@ -1423,6 +1425,19 @@ mod tests {
             vfs.freshest_lua_mtime().is_some(),
             "user-authored files in meta/ are still tracked"
         );
+    }
+
+    #[test]
+    fn freshest_lua_mtime_ignores_the_palette_edits_file() {
+        // The palette edits recompose the art and the palette; the
+        // script never runs them, so saving them doesn't reload it.
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("palette")).unwrap();
+        fs::write(root.join(crate::palette_edits::FILE), b"return {}").unwrap();
+        let vfs = FsBacked::from_project_dir(root.to_path_buf());
+        assert!(vfs.freshest_lua_mtime().is_none());
+        assert!(vfs.lua_files_changed_since(None).is_empty());
     }
 
     #[test]

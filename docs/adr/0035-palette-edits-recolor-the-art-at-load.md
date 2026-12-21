@@ -49,7 +49,8 @@ return {
   tinted when drawn, so it is left alone.
 - **Off-palette pixels draw as painted.** A pixel that matches no source
   slot, or matches a deleted one, keeps its RGB and follows no recolor.
-  It gives one warning per load, and the palette editor marks it.
+  It gives one warning per load, with palette edits or without them,
+  and the palette editor marks it.
 - **Moving slots rewrites the cell edits, not Lua.** Reordering or
   deleting slots renumbers the `remap` and `transparent` slots in
   `sprites/edits.lua` so they follow their colors. Slot numbers in game
@@ -64,9 +65,11 @@ return {
   editor shows each slot's source color next to its current color. Art
   tools load `palette.png` as their palette directly (or use their
   built-in Pico-8 one when there's no file).
-- **At most 256 slots.** Two slots may share a color. A duplicate in
-  the source palette warns at load, and its pixels belong to the lower
-  source slot.
+- **At most 256 slots.** A `palette.png` of more colors gives its first
+  256 as the source palette, with a warning; the rest are in no slot.
+  Two slots may share a color. A duplicate in the source palette warns
+  at load, with palette edits or without them, and its pixels belong to
+  the lower source slot.
 
 ## Considered options
 

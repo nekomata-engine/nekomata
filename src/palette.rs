@@ -52,6 +52,36 @@ impl From<Pal> for i32 {
     }
 }
 
+/// The `gfx.COLOR_*` names of Pico-8's 16 slots, without the `gfx.`
+/// prefix: `COLOR_NAMES[0]` names slot 1.
+pub(crate) const COLOR_NAMES: [&str; 16] = [
+    "COLOR_BLACK",
+    "COLOR_DARK_BLUE",
+    "COLOR_DARK_PURPLE",
+    "COLOR_DARK_GREEN",
+    "COLOR_BROWN",
+    "COLOR_DARK_GRAY",
+    "COLOR_LIGHT_GRAY",
+    "COLOR_WHITE",
+    "COLOR_RED",
+    "COLOR_ORANGE",
+    "COLOR_YELLOW",
+    "COLOR_GREEN",
+    "COLOR_BLUE",
+    "COLOR_INDIGO",
+    "COLOR_PINK",
+    "COLOR_PEACH",
+];
+
+/// A color written as exactly six hex digits, `rrggbb`, in either case.
+pub(crate) fn hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some((channel(0)?, channel(2)?, channel(4)?))
+}
+
 const MAGENTA_SENTINEL: Color = Color::new(255, 0, 255, 255);
 
 const PICO8_COLORS: [(u8, u8, u8); 16] = [
@@ -116,6 +146,16 @@ impl Palette {
             return Err("palette.png decoded to zero pixels".to_owned());
         }
         Ok(Self { colors })
+    }
+
+    /// A palette of `colors`, slot 1 first.
+    pub(crate) fn from_colors(colors: Vec<Color>) -> Self {
+        Self { colors }
+    }
+
+    /// Every slot's color, slot 1 first.
+    pub(crate) fn colors(&self) -> &[Color] {
+        &self.colors
     }
 
     pub fn len(&self) -> usize {

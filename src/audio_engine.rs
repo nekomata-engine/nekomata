@@ -6729,6 +6729,61 @@ mod tests {
                 "the mixer touched the heap"
             );
         }
+
+        #[test]
+        fn mixing_through_both_sends_neither_allocates_nor_frees() {
+            use crate::plaits::{DelaySettings, ReverbSettings};
+            let e = fresh();
+            let mut buf = vec![0.0f32; 4096 * 2];
+            // Built before counting: reading a space isn't the mixer's work.
+            let cave = crate::sends::Sends {
+                reverb: ReverbSettings {
+                    decay: 0.9,
+                    tone: 0.2,
+                    level: 0.8,
+                },
+                delay: DelaySettings {
+                    time_ms: 120.0,
+                    feedback: 0.3,
+                    tone: 0.4,
+                    width: 1.0,
+                    level: 0.6,
+                },
+            };
+            let before = alloc_counter::heap_calls();
+            for id in 1..=4 {
+                e.post(Event::NoteOn(sent(id)));
+            }
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            unsafe { e.render(&mut buf, 4096) };
+            // A switch of space mid-ring: both tails ring on, the delay
+            // gliding to its new time.
+            e.post(Event::SetSends(cave));
+            for _ in 0..4 {
+                unsafe { e.render(&mut buf, 4096) };
+            }
+            // Cleared mid-ring, fed again, then left to die out.
+            e.post(Event::ClearSends);
+            e.post(Event::NoteOn(sent(5)));
+            unsafe { e.render(&mut buf, 4096) };
+            e.post(Event::StopAll);
+            for _ in 0..frames(20_000) / 4096 {
+                unsafe { e.render(&mut buf, 4096) };
+            }
+            assert_eq!(
+                alloc_counter::heap_calls(),
+                before,
+                "the mixer touched the heap"
+            );
+            assert!(!reverb_ringing(&e), "the reverb's tail died out");
+            assert!(
+                unsafe { &*e.delay.get() }
+                    .as_ref()
+                    .is_some_and(|d| !d.is_ringing()),
+                "and so did the delay's"
+            );
+        }
     }
 
     /// The delay send (ADR 0027): voices feed it post-fader by their

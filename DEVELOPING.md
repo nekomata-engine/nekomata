@@ -290,14 +290,19 @@ Two headless benchmarks guard the synth's cost (ADR 0021), with no window
 and no audio device:
 
 - `just bench-plaits`: what one part of each Plaits model costs per second
-  of audio, sounding and decaying to silence.
+  of audio, sounding and decaying to silence, and what each send (reverb,
+  delay) costs fed and ringing out.
 - `just bench-voices`: the voice budget check. It renders the mixer one
   480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
   with 16 voices of two parts of each model in turn (filtered, three
   envelopes and an LFO each, a new note stealing a voice every 60 ms), then
-  16 voices of string, modal and drums struck once and fading to silence. It
-  fails when a scenario's mean render time per buffer reaches half the
-  buffer's duration (2x headroom).
+  16 voices of string, modal and drums struck once and fading to silence.
+  Every voice sends half its sound to the reverb and half to the delay: the
+  busy voices play in the default space, the decaying ones in the space with
+  the longest tails (the reverb's longest decay, the delay's longest time
+  and feedback), which still ring when the voices end. It fails when a
+  scenario's mean render time per buffer reaches half the buffer's duration
+  (2x headroom).
 
 Render cost is the proxy for dropout-free playback: nothing here plays a
 sound. The same two run on the other targets through `nekomata-synth-bench`,

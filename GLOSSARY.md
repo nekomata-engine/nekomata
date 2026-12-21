@@ -117,8 +117,8 @@ details, no specs.
   **source slot**. It draws as painted and follows no recolor.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
   always true white.
-- **Sprite sheet** — the **project**'s **source image** with its **cell
-  edits** applied, cut into a grid of equal square cells, each addressed
+- **Sprite sheet** — the **project**'s **source image** with its
+  **palette edits** and then its **cell edits** applied, cut into a grid of equal square cells, each addressed
   by a 1-based **sprite index**. There is only ever one.
   _Avoid_: "multiple sprite sheets" (those are **images**), tile (for
   a cell), tileset.
@@ -432,9 +432,12 @@ details, no specs.
   editor**: plain data only, rewritten whole on save.
 - **Editor file** — an **instrument file**, **song file**, **animation
   file**, a **space**'s file (`sends.lua`, `sends/<name>.lua`) or the
-  **sprite sheet**'s **cell edits** (`sprites/edits.lua`): a
+  **sprite sheet**'s **cell edits** (`sprites/edits.lua`) or the
+  **palette edits** (`palette/edits.lua`): a
   **module** a **tools window** editor owns, holding plain data that the
-  editor rewrites whole. Its name is letters, digits, `_` and `-`, so a
+  editor rewrites whole. The cell edits have two writers: the **sheet
+  editor** owns them, and the **palette editor** rewrites them when
+  slots move, so their slot numbers follow. Its name is letters, digits, `_` and `-`, so a
   game can name it: `require` links the first three, and a space is
   switched to by its name.
 - **Document model** — the plain data a **tools window** editor edits:

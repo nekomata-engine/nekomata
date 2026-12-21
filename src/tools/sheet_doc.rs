@@ -335,7 +335,7 @@ impl SheetEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell_edits::compose;
+    use crate::art::{CellEditsText, Source, compose};
     use crate::palette::Palette;
     use sola_raylib::prelude::Color;
 
@@ -370,22 +370,38 @@ mod tests {
         .collect()
     }
 
+    /// The sheet the game composes from the cell edits file `text`.
+    fn composed(text: &str) -> crate::art::Composed {
+        let source = source();
+        let source = Source {
+            name: "sprites.png",
+            pixels: &source,
+            width: 4,
+        };
+        let cells = CellEditsText {
+            text,
+            sprite_size: 2,
+        };
+        let palettes = crate::art::Palettes::new(Palette::pico8(), None);
+        compose(source, &palettes, Some(cells))
+    }
+
     /// The sheet the game composes from the document's saved text.
     fn game_sheet(doc: &SheetDoc) -> Vec<Color> {
-        let (pixels, warnings) = compose(
-            &source(),
-            4,
-            2,
-            Some(&write(doc.edits())),
-            &Palette::pico8(),
-        );
-        assert!(warnings.is_empty(), "{warnings:?}");
-        pixels
+        let out = composed(&write(doc.edits()));
+        // The `x` pixel's off-palette warning is the source's, not the file's.
+        let file: Vec<_> = out
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with(crate::cell_edits::FILE))
+            .collect();
+        assert!(file.is_empty(), "{file:?}");
+        out.pixels
     }
 
     /// The sheet composed from a hand-written file `text`.
     fn sheet_of(text: &str) -> Vec<Color> {
-        compose(&source(), 4, 2, Some(text), &Palette::pico8()).0
+        composed(text).pixels
     }
 
     #[test]

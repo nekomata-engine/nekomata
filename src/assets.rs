@@ -344,9 +344,9 @@ fn sprite_sheet_size_warning(width: i32, height: i32) -> Option<String> {
 }
 
 /// The **sprite sheet** as images: the sheet composed from the **source
-/// image** (`sprites.png`) and the **cell edits** (`sprites/edits.lua`,
-/// ADR 0033), slots resolved through the project's palette, and on
-/// desktop (for the sheet editor) the source image as decoded.
+/// image** (`sprites.png`) with the **palette edits** and the **cell
+/// edits** (`sprites/edits.lua`, ADR 0033, ADR 0035), and on desktop (for
+/// the sheet editor) the source image as decoded.
 pub(crate) struct SheetImages {
     pub composed: Image,
     #[cfg(desktop)]
@@ -355,39 +355,25 @@ pub(crate) struct SheetImages {
 
 impl SheetImages {
     /// Reads and composes the project's sheet, cut into `sprite_size`
-    /// cells, with a warning for each problem the sheet or its edits file
-    /// has; the caller logs them, or not. `None` when there's no
+    /// cells, with a warning for each problem the sheet or its cell edits
+    /// have (not the palette's own, which the active palette's load
+    /// logs); the caller logs them, or not. `None` when there's no
     /// `sprites.png` or it doesn't decode.
     pub fn read(vfs: &dyn VirtualFs, sprite_size: i32) -> Option<(Self, Vec<String>)> {
-        let bytes = vfs.read_sprites()?;
-        let mut source = Image::load_image_from_mem(".png", &bytes)
-            .map_err(|e| crate::msg::err!("failed to decode sprites.png: {e}"))
-            .ok()?;
-        source.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        let SheetFiles { source, cell_edits } = SheetFiles::read(vfs)?;
         let mut warnings: Vec<String> = sprite_sheet_size_warning(source.width, source.height)
             .into_iter()
             .collect();
-        let edits = vfs
-            .read_file(crate::cell_edits::FILE)
-            .map(|b| String::from_utf8_lossy(&b).into_owned());
         let mut composed = source.clone();
-        if let Some(text) = edits {
-            let pixels = source.get_image_data();
-            let (sheet, edit_warnings) = crate::cell_edits::compose(
-                &pixels,
-                source.width,
-                sprite_size,
-                Some(&text),
-                &project_palette(vfs),
-            );
-            warnings.extend(edit_warnings);
-            let width = source.width.max(1) as usize;
-            for (i, (was, now)) in pixels.iter().zip(&sheet).enumerate() {
-                if was != now {
-                    composed.draw_pixel((i % width) as i32, (i / width) as i32, *now);
-                }
-            }
-        }
+        let cells = cell_edits
+            .as_deref()
+            .map(|text| crate::art::CellEditsText { text, sprite_size });
+        warnings.extend(compose_image(
+            &read_palettes(vfs),
+            "sprites.png",
+            &mut composed,
+            cells,
+        ));
         let sheet = Self {
             composed,
             #[cfg(desktop)]
@@ -397,22 +383,143 @@ impl SheetImages {
     }
 }
 
-/// The project's palette: `palette.png`, or Pico-8's without one (or
-/// when it doesn't decode).
+/// The sprite sheet's own files: the **source image** (`sprites.png`)
+/// decoded to RGBA, and the cell edits file's text (`None` with no
+/// file).
+pub(crate) struct SheetFiles {
+    pub source: Image,
+    pub cell_edits: Option<String>,
+}
+
+impl SheetFiles {
+    /// Reads both; `None` when there's no `sprites.png` or it doesn't
+    /// decode (logged).
+    pub fn read(vfs: &dyn VirtualFs) -> Option<Self> {
+        let bytes = vfs.read_sprites()?;
+        let mut source = Image::load_image_from_mem(".png", &bytes)
+            .map_err(|e| crate::msg::err!("failed to decode sprites.png: {e}"))
+            .ok()?;
+        source.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        let cell_edits = vfs
+            .read_file(crate::cell_edits::FILE)
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        Some(Self { source, cell_edits })
+    }
+}
+
+/// The project's **source palette**: `palette.png`, or Pico-8's without
+/// one (or when it doesn't decode), kept to its first
+/// [`MAX_SLOTS`](crate::palette_edits::MAX_SLOTS) colors; with a warning
+/// when the file doesn't decode or holds more.
+pub(crate) fn read_source_palette(
+    vfs: &dyn VirtualFs,
+) -> (crate::palette::Palette, Option<String>) {
+    use crate::palette::Palette;
+    use crate::palette_edits::MAX_SLOTS;
+    match vfs
+        .read_palette()
+        .map(|bytes| Palette::from_image_bytes(&bytes))
+    {
+        None => (Palette::pico8(), None),
+        Some(Ok(palette)) if palette.len() > MAX_SLOTS => {
+            let warning = format!(
+                "palette.png has {} colors; a palette holds at most {MAX_SLOTS} slots, so the \
+                 colors past slot {MAX_SLOTS} are in none and their pixels are off-palette",
+                palette.len()
+            );
+            let colors = palette.colors()[..MAX_SLOTS].to_vec();
+            (Palette::from_colors(colors), Some(warning))
+        }
+        Some(Ok(palette)) => (palette, None),
+        Some(Err(e)) => (
+            Palette::pico8(),
+            Some(format!("palette.png: {e}; using default Pico-8 palette")),
+        ),
+    }
+}
+
+/// The project's palettes, read once for every piece of art a load
+/// composes: the **source palette** with the **palette edits**, and the
+/// warnings about both files.
+pub(crate) fn read_palettes(vfs: &dyn VirtualFs) -> crate::art::Palettes {
+    let (source, warning) = read_source_palette(vfs);
+    let edits = vfs
+        .read_file(crate::palette_edits::FILE)
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    let mut palettes = crate::art::Palettes::new(source, edits.as_deref());
+    palettes.warnings.splice(0..0, warning);
+    palettes
+}
+
+/// Composes the art in `image` (decoded from the file `name`) with the
+/// `palettes` and the optional cell edits, in place: only the pixels the
+/// compose changes are rewritten, so with neither edits the image is
+/// left as decoded. Returns the art's warnings.
+pub(crate) fn compose_image(
+    palettes: &crate::art::Palettes,
+    name: &str,
+    image: &mut Image,
+    cell_edits: Option<crate::art::CellEditsText<'_>>,
+) -> Vec<String> {
+    image.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    let pixels = image.get_image_data();
+    let art = crate::art::compose(
+        crate::art::Source {
+            name,
+            pixels: &pixels,
+            width: image.width,
+        },
+        palettes,
+        cell_edits,
+    );
+    let width = image.width.max(1) as usize;
+    for (i, (was, now)) in pixels.iter().zip(&art.pixels).enumerate() {
+        if was != now {
+            image.draw_pixel((i % width) as i32, (i / width) as i32, *now);
+        }
+    }
+    art.warnings
+}
+
+/// The project's **palette**: the source palette with the palette edits
+/// applied.
+#[cfg(desktop)]
 pub(crate) fn project_palette(vfs: &dyn VirtualFs) -> crate::palette::Palette {
-    vfs.read_palette()
-        .and_then(|bytes| crate::palette::Palette::from_image_bytes(&bytes).ok())
-        .unwrap_or_default()
+    read_palettes(vfs).into_palette()
+}
+
+/// What a change to either palette file moves: `palette.png`'s and the
+/// palette edits file's mtimes.
+pub(crate) fn palette_stamp(vfs: &dyn VirtualFs) -> PaletteStamp {
+    PaletteStamp {
+        source: vfs.palette_mtime(),
+        palette_edits: vfs.file_mtime(crate::palette_edits::FILE),
+    }
+}
+
+/// The mtimes [`palette_stamp`] compares. Both `None` on a bundle, and
+/// with neither file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaletteStamp {
+    source: Option<SystemTime>,
+    palette_edits: Option<SystemTime>,
+}
+
+impl PaletteStamp {
+    /// Whether the project has a `palette.png` or palette edits.
+    pub(crate) fn custom(&self) -> bool {
+        self.source.is_some() || self.palette_edits.is_some()
+    }
 }
 
 /// What a change to any of the sheet's files moves: `sprites.png`'s,
-/// the cell edits file's and `palette.png`'s mtimes. `None` when there's
-/// no `sprites.png`.
+/// the cell edits file's and both palette files' mtimes. `None` when
+/// there's no `sprites.png`.
 pub(crate) fn sheet_stamp(vfs: &dyn VirtualFs) -> Option<SheetStamp> {
     Some(SheetStamp {
         sprites: vfs.sprites_mtime()?,
-        edits: vfs.file_mtime(crate::cell_edits::FILE),
-        palette: vfs.palette_mtime(),
+        cell_edits: vfs.file_mtime(crate::cell_edits::FILE),
+        palette: palette_stamp(vfs),
     })
 }
 
@@ -420,8 +527,8 @@ pub(crate) fn sheet_stamp(vfs: &dyn VirtualFs) -> Option<SheetStamp> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SheetStamp {
     sprites: SystemTime,
-    edits: Option<SystemTime>,
-    palette: Option<SystemTime>,
+    cell_edits: Option<SystemTime>,
+    palette: PaletteStamp,
 }
 
 /// Uploads a sheet `image` as a GPU texture.
@@ -442,7 +549,7 @@ pub(crate) fn sheet_texture(
 /// Owns the composed sprite sheet's texture, its CPU-side mirror used by
 /// `gfx.get_spr_px`, and the [`SheetStamp`] it was read at.
 /// `reload_if_changed` re-reads it from the vfs when `sprites.png`, the
-/// cell edits file or `palette.png` changed (and always no-ops on a
+/// cell edits file or a palette file changed (and always no-ops on a
 /// bundle-backed vfs, whose mtimes are None).
 pub struct SpriteSheet {
     pub texture: Option<Texture2D>,
@@ -1245,6 +1352,100 @@ mod tests {
     fn empty_pool_picks_nothing() {
         let voices = fakes(0);
         assert!(pick_voice(as_voices(&voices), &Cell::new(0)).is_none());
+    }
+
+    /// A `w`-pixel-wide PNG of `pixels` (RGBA).
+    fn png(w: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, pixels.len() as u32 / w);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(pixels.as_flattened()).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn a_palette_png_past_256_colors_gives_256_slots_and_one_warning() {
+        let colors: Vec<[u8; 4]> = (0..300u32)
+            .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
+            .collect();
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("palette.png", png(300, &colors));
+        let palettes = read_palettes(&crate::vfs::BundleBacked::new(bundle));
+        assert_eq!(palettes.palette().len(), crate::palette_edits::MAX_SLOTS);
+        assert_eq!(palettes.warnings.len(), 1, "{:?}", palettes.warnings);
+        assert!(
+            palettes.warnings[0].contains("300 colors"),
+            "{:?}",
+            palettes.warnings
+        );
+    }
+
+    #[test]
+    fn a_sheet_with_no_palette_edits_warns_of_its_off_palette_pixels_and_draws_them_as_painted() {
+        let pixels = [[1, 2, 3, 255], [0, 0, 0, 255]];
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("sprites.png", png(2, &pixels));
+        let vfs = crate::vfs::BundleBacked::new(bundle);
+        let (sheet, warnings) = SheetImages::read(&vfs, 1).expect("the sheet reads");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("1 off-palette pixel"), "{warnings:?}");
+        let drawn: Vec<_> = sheet
+            .composed
+            .get_image_data()
+            .iter()
+            .map(|c| [c.r, c.g, c.b, c.a])
+            .collect();
+        assert_eq!(drawn, pixels);
+    }
+
+    #[test]
+    fn a_bundled_sheet_and_palette_follow_the_palette_edits() {
+        // Red (Pico-8 slot 9) recolored and moved to slot 1; black (slot 1)
+        // is slot 2. Every other source slot is deleted.
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert(
+            "sprites.png",
+            png(
+                2,
+                &[
+                    [255, 0, 77, 255],
+                    [0, 0, 0, 255],
+                    [255, 0, 77, 255],
+                    [0, 0, 0, 0],
+                ],
+            ),
+        );
+        bundle.insert(
+            crate::palette_edits::FILE,
+            br#"return { { from = 9, color = "112233" }, { from = 1 } }"#.to_vec(),
+        );
+        let vfs = crate::vfs::BundleBacked::new(bundle);
+        let (sheet, warnings) = SheetImages::read(&vfs, 2).expect("the sheet reads");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let pixels: Vec<_> = sheet
+            .composed
+            .get_image_data()
+            .iter()
+            .map(|c| (c.r, c.g, c.b, c.a))
+            .collect();
+        assert_eq!(
+            pixels,
+            [
+                (0x11, 0x22, 0x33, 255),
+                (0, 0, 0, 255),
+                (0x11, 0x22, 0x33, 255),
+                (0, 0, 0, 0)
+            ]
+        );
+        let palettes = read_palettes(&vfs);
+        assert!(palettes.warnings.is_empty(), "{:?}", palettes.warnings);
+        let palette = palettes.palette();
+        assert_eq!(palette.len(), 2);
+        let first = palette.lookup(1);
+        assert_eq!((first.r, first.g, first.b), (0x11, 0x22, 0x33));
     }
 
     #[test]

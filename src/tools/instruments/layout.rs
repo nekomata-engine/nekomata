@@ -133,40 +133,47 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
     Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
 }
 
+/// The name row's buttons: their widths, and the gap between two of
+/// them.
+const REVERT_W: f32 = 210.0;
+const NAME_BUTTON_W: f32 = 110.0;
+const DUP_W: f32 = 70.0;
+const NAME_GAP: f32 = 10.0;
+
+/// The rectangle `w` wide right before `r` in its row, a name-row gap
+/// from it: the mirror of [`after`].
+fn left_of(r: Rectangle, w: f32) -> Rectangle {
+    Rectangle {
+        x: r.x - NAME_GAP - w,
+        width: w,
+        ..r
+    }
+}
+
 /// Revert to saved, at the name row's right end.
 pub(crate) fn revert_button() -> Rectangle {
-    Rectangle::new(EDIT_X + EDIT_W - 210.0, ROW_Y - 6.0, 210.0, SIDE_H)
+    Rectangle::new(EDIT_X + EDIT_W - REVERT_W, ROW_Y - 6.0, REVERT_W, SIDE_H)
 }
 
 /// Undo, on the name row left of Revert.
 pub(crate) fn undo_button() -> Rectangle {
-    Rectangle::new(EDIT_X + EDIT_W - 330.0, ROW_Y - 6.0, 110.0, SIDE_H)
+    left_of(revert_button(), NAME_BUTTON_W)
 }
 
 /// Delete, on the name row left of Undo.
 pub(crate) fn delete_button() -> Rectangle {
-    Rectangle::new(EDIT_X + EDIT_W - 450.0, ROW_Y - 6.0, 110.0, SIDE_H)
+    left_of(undo_button(), NAME_BUTTON_W)
 }
 
 /// Dup, on the name row left of Delete: the file actions sit together.
 pub(crate) fn dup_button() -> Rectangle {
-    let delete = delete_button();
-    Rectangle {
-        x: delete.x - 10.0 - 70.0,
-        width: 70.0,
-        ..delete
-    }
+    left_of(delete_button(), DUP_W)
 }
 
 /// Play, on the name row left of Dup, as far from it as Delete is from
 /// Undo.
 pub(crate) fn play_button() -> Rectangle {
-    let dup = dup_button();
-    Rectangle {
-        x: dup.x - 10.0 - 110.0,
-        width: 110.0,
-        ..dup
-    }
+    left_of(dup_button(), NAME_BUTTON_W)
 }
 
 /// The factory preset button, which opens the factory preset picker,

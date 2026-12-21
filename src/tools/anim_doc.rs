@@ -793,6 +793,16 @@ return {
         save(document(text, commands).file())
     }
 
+    /// The animation names of the file `text`, in file order.
+    fn names(text: &str) -> Vec<String> {
+        load(text)
+            .unwrap()
+            .animations
+            .into_iter()
+            .map(|n| n.name)
+            .collect()
+    }
+
     const ATTACK_ONCE_AND_LOOPING: [Command; 2] = [
         Command::SetMode {
             animation: 0,
@@ -1167,22 +1177,16 @@ return {
         );
         // `walk_copy` is taken, so the next copy is `walk_copy_2`.
         let twice = edit(PLAYER_FILE, &[dup(0), dup(0)]);
-        let names: Vec<String> = load(&twice)
-            .unwrap()
-            .animations
-            .into_iter()
-            .map(|n| n.name)
-            .collect();
-        assert_eq!(names, ["walk", "walk_copy_2", "walk_copy", "attack"]);
+        assert_eq!(
+            names(&twice),
+            ["walk", "walk_copy_2", "walk_copy", "attack"]
+        );
         // A copy of `walk_copy` counts up instead of stacking `_copy`.
         let of_a_copy = edit(PLAYER_FILE, &[dup(0), dup(1)]);
-        let names: Vec<String> = load(&of_a_copy)
-            .unwrap()
-            .animations
-            .into_iter()
-            .map(|n| n.name)
-            .collect();
-        assert_eq!(names, ["walk", "walk_copy", "walk_copy_2", "attack"]);
+        assert_eq!(
+            names(&of_a_copy),
+            ["walk", "walk_copy", "walk_copy_2", "attack"]
+        );
         assert_eq!(edit(PLAYER_FILE, &[dup(9)]), PLAYER_FILE);
     }
 

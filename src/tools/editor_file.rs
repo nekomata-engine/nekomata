@@ -576,39 +576,45 @@ impl<K: Kind> EditorFiles<K> {
 
     /// The folder new files are saved in, or why there is none: no
     /// project.
-    pub fn save_dir(&self) -> Result<&Path, String> {
+    pub fn save_dir(&self) -> Result<PathBuf, String> {
         self.dir
-            .as_deref()
+            .clone()
             .ok_or_else(|| format!("no project: nowhere to save {}", self.a_noun()))
     }
 
     /// Saves a new file under the next free `<stem>_<n>` name and picks
     /// it. Returns its name.
     pub fn create(&mut self) -> Result<String, String> {
-        self.save_dir()?;
+        let dir = self.save_dir()?;
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
         let text = self.kind.new_text();
-        self.save_new(&name, &text)?;
+        self.save_new(&dir, &name, &text)?;
         Ok(name)
     }
 
-    /// Saves `data` as a new file `name` and picks it: a duplicate, which
-    /// shares nothing with the file it was copied from. Never overwrites:
-    /// a file already named `name` is refused. The caller picks a free
-    /// name ([`copy_name`]).
-    pub fn duplicate(&mut self, name: &str, data: &K::Data) -> Result<(), String> {
-        self.save_dir()?;
+    /// Saves `data` as a new file named for a copy of `from`
+    /// ([`copy_name`]: `kick_copy`, then `kick_copy_2`; a name another
+    /// file has in any letter case counts as taken, as for a rename) and
+    /// picks it: a duplicate, which shares nothing with the file it was
+    /// copied from. Never overwrites a file. Returns its name.
+    pub fn duplicate(&mut self, from: &str, data: &K::Data) -> Result<String, String> {
+        let dir = self.save_dir()?;
+        self.rescan();
+        let names = &self.names;
+        let name = copy_name(from, |candidate| {
+            names.iter().any(|n| n.eq_ignore_ascii_case(candidate))
+        });
         let text = self.kind.save(data);
-        self.save_new(name, &text)
+        self.save_new(&dir, &name, &text)?;
+        Ok(name)
     }
 
-    /// Writes `text` to a new file `name` (create-new: never over one),
-    /// rescans and picks it.
-    fn save_new(&mut self, name: &str, text: &str) -> Result<(), String> {
-        let dir = self.save_dir()?.to_path_buf();
+    /// Writes `text` to a new file `name` in `dir` (create-new: never
+    /// over one), rescans and picks it.
+    fn save_new(&mut self, dir: &Path, name: &str, text: &str) -> Result<(), String> {
         let path = dir.join(format!("{name}.lua"));
-        std::fs::create_dir_all(&dir)
+        std::fs::create_dir_all(dir)
             .and_then(|()| {
                 use std::io::Write;
                 std::fs::OpenOptions::new()
@@ -925,17 +931,13 @@ mod tests {
     }
 
     #[test]
-    fn a_duplicate_never_overwrites_a_file_and_picks_the_new_one() {
-        let (dir, mut files) = songs(&[("song", &at_bpm(90.0)), ("taken", &empty())]);
+    fn a_duplicate_takes_a_name_no_file_has_in_any_case_and_picks_it() {
+        let (dir, mut files) = songs(&[("song", &at_bpm(90.0)), ("Song_Copy", &empty())]);
         let data = song_doc::load(&at_bpm(90.0)).unwrap();
-        let refused = files.duplicate("taken", &data).unwrap_err();
-        assert!(refused.starts_with("can't save taken: "), "{refused}");
-        assert_eq!(read(&dir, "taken"), Some(empty()));
-        assert_eq!(files.picked_name(), Some("song"));
-
-        assert_eq!(files.duplicate("song_copy", &data), Ok(()));
-        assert_eq!(read(&dir, "song_copy"), Some(at_bpm(90.0)));
-        assert_eq!(files.picked_name(), Some("song_copy"));
+        assert_eq!(files.duplicate("song", &data).as_deref(), Ok("song_copy_2"));
+        assert_eq!(read(&dir, "song_copy_2"), Some(at_bpm(90.0)));
+        assert_eq!(read(&dir, "Song_Copy"), Some(empty()), "not overwritten");
+        assert_eq!(files.picked_name(), Some("song_copy_2"));
     }
 
     #[test]
@@ -1130,9 +1132,13 @@ mod tests {
         );
     }
 
+    /// A `taken` test for [`copy_name`]: the names in `names`, exactly.
+    fn taken(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |n| names.contains(&n)
+    }
+
     #[test]
     fn a_copy_is_named_copy_then_counts_up_from_2() {
-        let taken = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
         assert_eq!(copy_name("kick", taken(&[])), "kick_copy");
         assert_eq!(copy_name("kick", taken(&["kick_copy"])), "kick_copy_2");
         assert_eq!(
@@ -1148,7 +1154,6 @@ mod tests {
 
     #[test]
     fn a_copy_of_a_copy_counts_up_instead_of_stacking() {
-        let taken = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
         assert_eq!(copy_name("kick_copy", taken(&["kick_copy"])), "kick_copy_2");
         assert_eq!(
             copy_name("kick_copy_2", taken(&["kick_copy", "kick_copy_2"])),

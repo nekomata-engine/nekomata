@@ -164,7 +164,7 @@ pub(super) struct State {
     /// [`factory_presets::library`].
     factory_preset: usize,
     /// Whether New was clicked this frame.
-    new_instrument: bool,
+    new_clicked: bool,
     /// Whether Dup was clicked this frame.
     dup_clicked: bool,
     /// Whether Delete was clicked this frame.
@@ -214,7 +214,7 @@ impl State {
             piano: Piano::new(),
             piano_voices: Vec::new(),
             factory_preset: 0,
-            new_instrument: false,
+            new_clicked: false,
             dup_clicked: false,
             delete_clicked: false,
             delete: ConfirmDelete::default(),
@@ -254,7 +254,7 @@ impl State {
         self.files.kind_mut().factory_preset = self.picked_factory_preset();
         match self.files.create() {
             Ok(name) => {
-                self.opened_new(&name);
+                self.open_and_rename(&name);
                 format!("new instrument {name}")
             }
             Err(reason) => reason,
@@ -262,10 +262,9 @@ impl State {
     }
 
     /// Dup (the button, or Ctrl+D): copies the open instrument, as the
-    /// editor holds it, into a new file named by
-    /// [`copy_name`](editor_file::copy_name) (`kick_copy`, then
-    /// `kick_copy_2`; a name taken in any letter case counts), opens it
-    /// and starts renaming it. A gesture in progress ends first, so the
+    /// editor holds it, into a new file
+    /// ([`EditorFiles::duplicate`](editor_file::EditorFiles::duplicate):
+    /// `kick_copy`, then `kick_copy_2`), opens it and starts renaming it. A gesture in progress ends first, so the
     /// original's file and the copy both hold what was playing. There is
     /// no undo: delete the copy instead.
     fn press_dup(&mut self) {
@@ -277,29 +276,27 @@ impl State {
     }
 
     fn duplicate(&mut self) -> Result<String, String> {
-        self.files.save_dir()?;
         let (name, patch) = match (self.files.open_name(), self.files.opened()) {
             (Some(name), Some(Ok(doc))) => (name.to_string(), doc.patch().clone()),
             (_, Some(Err(_))) => {
                 return Err("read-only instrument: it doesn't load, so Dup can't copy it".into());
             }
-            _ => return Err("select an instrument first".into()),
+            // Nothing is open outside a project either: say that first.
+            _ => {
+                self.files.save_dir()?;
+                return Err("select an instrument first".into());
+            }
         };
         self.run(Command::End);
-        self.files.rescan();
-        let names = self.files.names();
-        let copy = editor_file::copy_name(&name, |candidate| {
-            names.iter().any(|n| n.eq_ignore_ascii_case(candidate))
-        });
-        self.files.duplicate(&copy, &patch)?;
-        self.opened_new(&copy);
+        let copy = self.files.duplicate(&name, &patch)?;
+        self.open_and_rename(&copy);
         Ok(copy)
     }
 
     /// Opens the instrument New or Dup just saved as `name` and starts
     /// renaming it, holding its whole name: Enter on it unchanged, or
     /// Escape, keeps the name.
-    fn opened_new(&mut self, name: &str) {
+    fn open_and_rename(&mut self, name: &str) {
         self.sync(0.0);
         self.renaming = Some(name.to_string());
     }
@@ -898,7 +895,7 @@ pub(super) fn after_draw(state: &mut State) {
             }
         }
     }
-    if std::mem::take(&mut state.new_instrument) {
+    if std::mem::take(&mut state.new_clicked) {
         state.toast = Some(state.create_instrument());
     }
     if std::mem::take(&mut state.dup_clicked) {
@@ -1573,7 +1570,7 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
         state.picker_scroll = 0;
     }
     if d.gui_button(new_button(), "New") {
-        state.new_instrument = true;
+        state.new_clicked = true;
     }
     d.gui_unlock();
     if state.picker == Some(Picker::FactoryPresets) {

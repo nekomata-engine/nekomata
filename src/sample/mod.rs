@@ -31,6 +31,8 @@ pub(crate) mod wav;
 
 #[cfg(test)]
 mod mixer_tests;
+#[cfg(test)]
+mod slice_tests;
 
 /// Most different sample names (file stems) a run can intern: the size of
 /// every mixer's [`SampleSlots`].
@@ -192,7 +194,19 @@ pub(crate) fn file_of(stem: &str) -> String {
 pub(crate) struct SampleSettings {
     /// The sample the part plays.
     pub(crate) name: SampleName,
+    /// How many equal slices it cuts the sample into, `1..=MAX_SLICES`:
+    /// above 1 the note picks one, from [`SLICE_BASE_NOTE`] up, and no
+    /// longer sets the pitch.
+    pub(crate) slices: u8,
 }
+
+/// The most slices a sample part cuts its sample into.
+pub(crate) const MAX_SLICES: u8 = 128;
+
+/// The note that picks a sliced sample's first slice, as a MIDI number:
+/// C0, the lowest note the song editor writes. Each note up picks the
+/// next slice.
+pub(crate) const SLICE_BASE_NOTE: i32 = 12;
 
 /// Which sample each [`SampleName`] plays now, in one mixer: written by
 /// the game thread, read by the audio thread as a voice starts,

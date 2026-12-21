@@ -6,10 +6,10 @@ use super::{SampleName, register, wav};
 use crate::audio_engine::{AudioEngine, Bus, Event, InstrumentOpts};
 
 /// C4, which plays a sample at its recorded speed.
-const C4_HZ: f32 = 261.625_58;
+pub(super) const C4_HZ: f32 = 261.625_58;
 
 /// A mixer of the test's own whose sample `stem` is the WAV file `file`.
-fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
+pub(super) fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
     let mixer = AudioEngine::new_for_test();
     let id = register(wav::read(file).unwrap()).unwrap();
     mixer.set_sample(SampleName::intern(stem).unwrap(), Some(id));
@@ -17,7 +17,7 @@ fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
 }
 
 /// The instrument the Lua table `src` reads as, on voice `id`.
-fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
+pub(super) fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
     let lua = mlua::Lua::new();
     let table: mlua::Table = lua.load(src).eval().unwrap();
     InstrumentOpts::from_lua_table(&table)
@@ -27,7 +27,7 @@ fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
 
 /// `mixer`'s next `frames` frames, left and right, undoing the mixer's
 /// soft clip so they read as the voices summed.
-fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
+pub(super) fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
     mixer
         .render_for_test(frames)
         .chunks(2)
@@ -36,13 +36,13 @@ fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
 }
 
 /// A mono ramp of `frames` frames: frame `i` is `i * 8 / 32768`.
-fn ramp(rate: u32, frames: usize) -> Vec<u8> {
+pub(super) fn ramp(rate: u32, frames: usize) -> Vec<u8> {
     let values: Vec<i16> = (0..frames).map(|i| (i * 8) as i16).collect();
     wav16(rate, 1, &values)
 }
 
 /// How many frames the voice plays before it ends, at most `limit`.
-fn frames_until_done(mixer: &AudioEngine, limit: usize) -> usize {
+pub(super) fn frames_until_done(mixer: &AudioEngine, limit: usize) -> usize {
     for n in 0..limit {
         mixer.render_for_test(1);
         if mixer.sounding_for_test() == 0 {

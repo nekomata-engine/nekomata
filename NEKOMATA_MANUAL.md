@@ -4121,6 +4121,16 @@ running game recolors as you work.
   naming a deleted slot goes). Slot numbers in your Lua code (`cls(9)`) can't
   follow, so a toast warns that they now name different colors. While
   `sprites/edits.lua` is read-only, slots don't move.
+- Drop a palette file from another program onto the window to import it, as
+  loading a palette does in Pico-8: its color *i* becomes slot *i*'s color,
+  and the art recolors slot by slot. A longer palette adds slots; a shorter
+  one deletes the slots past its end (their cell edits entries go, as with
+  **Delete**). The tab reads `.hex` (one `rrggbb` per line, as Lospec
+  exports), GIMP `.gpl`, JASC `.pal`, Paint.NET `.txt` and `.png` (its
+  distinct opaque colors, in reading order). A file it can't read, or one of
+  more than 256 colors, is refused and nothing changes; so is a drop that
+  would delete slots while `sprites/edits.lua` is read-only. The whole import
+  is one undo step.
 - The cell preview shows one cell of the sprite sheet twice, side by side:
   **before** in the source palette and **after** with your palette changes,
   both with the cell's [cell edits](#sheet-editor). After follows every change

@@ -1255,30 +1255,11 @@ impl PartDoc {
     /// aux, a model part the other way round, and whatever one of its
     /// modulators already aims at.
     pub(crate) fn mod_dests(&self) -> Vec<ModDest> {
-        let sample_only = |d: ModDest| {
-            matches!(
-                d,
-                ModDest::Degrade | ModDest::Start | ModDest::LoopStart | ModDest::Length
-            )
-        };
-        let model_only = |d: ModDest| {
-            matches!(
-                d,
-                ModDest::Harmonics | ModDest::Timbre | ModDest::Morph | ModDest::Aux
-            )
-        };
         let aimed = |d: ModDest| self.mods.is_some_and(|m| m.iter().any(|m| m.dest == d));
         ModDest::LUA_CONSTS
             .iter()
             .map(|(_, _, d)| *d)
-            .filter(|&d| {
-                let fits = if self.sample.is_some() {
-                    !model_only(d)
-                } else {
-                    !sample_only(d)
-                };
-                fits || aimed(d)
-            })
+            .filter(|&d| d.moves(self.sample.is_some()) || aimed(d))
             .collect()
     }
 

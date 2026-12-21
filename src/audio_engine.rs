@@ -1363,12 +1363,14 @@ impl PartVoice {
         }
         let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
         semis += mods.offset(ModDest::Pitch);
-        let ramp = |control: SoundControl| self.sound[control.index()];
-        let moved = |control, dest| mods.offset(dest) + ramp(control).moved_by();
+        // A sound command moves the base the modulators add to.
+        let moved = |control: SoundControl, dest| {
+            mods.offset(dest) + self.sound[control.index()].moved_by()
+        };
         let offsets = ToneOffsets {
-            cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
-            resonance: mods.offset(ModDest::Resonance) + ramp(SoundControl::Resonance).moved_by(),
-            aux: mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by(),
+            cutoff: moved(SoundControl::Cutoff, ModDest::Cutoff),
+            resonance: moved(SoundControl::Resonance, ModDest::Resonance),
+            aux: moved(SoundControl::Aux, ModDest::Aux),
         };
         let mut ran_out = false;
         let (left, right) = if self.sample.is_playing() {
@@ -1380,7 +1382,6 @@ impl PartVoice {
             };
             let note = base + semis;
             let stereo = self.sample.is_stereo();
-            // A sample command moves the base the modulators add to.
             let stretch = StretchOffsets {
                 start: moved(SoundControl::Start, ModDest::Start),
                 loop_start: moved(SoundControl::LoopStart, ModDest::LoopStart),

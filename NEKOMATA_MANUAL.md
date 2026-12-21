@@ -338,6 +338,7 @@ synth.sfx(opts)   -- start a voice on the SFX bus, returns id
 synth.music(opts) -- start a voice on the Music bus, returns id
 synth.stop(id)
 synth.stop_all()
+synth.is_playing(id) -- true while the voice still sounds
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 synth.set_pan(id, pan) -- move a voice left (-1) or right (1) of its instrument's pan
@@ -1424,6 +1425,11 @@ of which bus it plays on):
 - `synth.stop(id)` releases the voice with this `id` into its envelope release.
   A no-op if no live voice matches; self-terminating one-shots do not need it.
 - `synth.stop_all()` releases every active synth voice (both buses).
+- `synth.is_playing(id)` is `true` while the voice with this `id` still
+  sounds: from the `synth.sfx` or `synth.music` call that started it until it
+  runs out, is stolen by a newer note, or a `synth.stop` has released it to
+  silence (its release tail still counts). `false` for an unknown id. There is
+  no check by instrument: keep the ids you need.
 - `synth.set_freq(id, hz)` moves a sounding voice to a new pitch at once,
   click-free (continuous oscillator phase). Call it every frame for portamento,
   vibrato, or sirens.

@@ -1709,6 +1709,10 @@ pub struct AudioEngine {
     /// tear. Applied on top of each music-bus voice's own volume in
     /// [`render`](AudioEngine::render).
     music_vol_bits: AtomicU32,
+    /// Per voice slot, the id of the voice sounding there, 0 when the slot
+    /// is free: what [`is_sounding`](AudioEngine::is_sounding) reads.
+    /// Written audio, read game.
+    voice_ids: [AtomicU32; MAX_VOICES],
     /// Source of unique voice ids handed to the game thread by
     /// [`next_id`](AudioEngine::next_id), so a one-shot can still be stopped
     /// early and two concurrent voices never collide.
@@ -1744,6 +1748,7 @@ impl AudioEngine {
             applied: AtomicUsize::new(0),
             sfx_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             music_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
+            voice_ids: [const { AtomicU32::new(0) }; MAX_VOICES],
             next_id: AtomicU32::new(1),
             attached: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -1922,8 +1927,10 @@ impl AudioEngine {
         while let Some(ev) = unsafe { self.ring.pop() } {
             let sends = (reverb.as_deref_mut(), delay.as_deref_mut());
             unsafe { self.apply(voices, seq, songs, sends, ev) };
+            self.publish_voice_ids(voices);
             // Published after the event is applied: whatever it let go of
-            // is no longer touched.
+            // is no longer touched, and the voices it started or stopped
+            // show in `voice_ids`.
             let applied = self.applied.load(Ordering::Relaxed);
             self.applied
                 .store(applied.wrapping_add(1), Ordering::Release);
@@ -1989,6 +1996,28 @@ impl AudioEngine {
             buf[frame * 2] += (acc_l + wet_l).tanh();
             buf[frame * 2 + 1] += (acc_r + wet_r).tanh();
         }
+        // The voices that ran out, and those the songs started or stole.
+        self.publish_voice_ids(voices);
+    }
+
+    /// Publishes which voice sounds in each slot. Audio-thread only.
+    fn publish_voice_ids(&self, voices: &[Voice; MAX_VOICES]) {
+        for (at, v) in self.voice_ids.iter().zip(voices) {
+            at.store(if v.active { v.id } else { 0 }, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the voice `id` sounds, as of the mixer's last buffer or
+    /// applied event: release tail included, false once it ran out, was
+    /// stolen or released to silence. A note-on the mixer hasn't applied
+    /// yet doesn't show here (see [`has_applied`](Self::has_applied)).
+    /// Lock-free.
+    pub fn is_sounding(&self, id: u32) -> bool {
+        id != 0
+            && self
+                .voice_ids
+                .iter()
+                .any(|at| at.load(Ordering::Relaxed) == id)
     }
 
     /// Advances every playing song one sample, sounding the steps that start

@@ -243,8 +243,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         toast: None,
     };
 
-    // Track the palette files' mtimes so the palette and sheet editors
-    // live-reload when the user edits / drops in / removes one mid-session.
+    // Track the palette files' mtimes so the sheet editor's palette
+    // live-reloads when the user edits / drops in / removes one
+    // mid-session. The palette editor polls its own files.
     let mut palette_stamp = vfs.as_ref().map(|v| crate::assets::palette_stamp(v));
 
     let mut cursor = MouseCursor::MOUSE_CURSOR_DEFAULT;

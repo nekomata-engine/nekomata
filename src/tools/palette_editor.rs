@@ -23,33 +23,12 @@
 //! only the swatches show it.
 
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::palette_doc::{Channel, Command, PaletteEditor, format_hex, parse_hex};
+use super::palette_doc::{Channel, Command, PaletteEditor, format_hex, typed_hex};
 use super::palette_preview::{self, Preview};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
+use crate::palette::COLOR_NAMES;
 use sola_raylib::prelude::*;
 use std::path::Path;
-
-/// Per-slot `gfx.COLOR_*` name for the 16 named palette indices. Slots
-/// beyond 16 (when the user's palette is larger than 16) are labelled
-/// by their bare integer index. `COLOR_NAMES[0]` corresponds to slot 1.
-const COLOR_NAMES: [&str; 16] = [
-    "COLOR_BLACK",
-    "COLOR_DARK_BLUE",
-    "COLOR_DARK_PURPLE",
-    "COLOR_DARK_GREEN",
-    "COLOR_BROWN",
-    "COLOR_DARK_GRAY",
-    "COLOR_LIGHT_GRAY",
-    "COLOR_WHITE",
-    "COLOR_RED",
-    "COLOR_ORANGE",
-    "COLOR_YELLOW",
-    "COLOR_GREEN",
-    "COLOR_BLUE",
-    "COLOR_INDIGO",
-    "COLOR_PINK",
-    "COLOR_PEACH",
-];
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 
@@ -128,7 +107,8 @@ impl State {
     /// **Live reload**: the sprite sheet or its cell edits changed (or
     /// first loaded), so the preview re-reads them.
     pub(super) fn sheet_reloaded(&mut self, vfs: &dyn crate::vfs::VirtualFs) {
-        self.preview.set_sheet(palette_preview::Sheet::read(vfs));
+        self.preview
+            .set_sheet(palette_preview::SheetSource::read(vfs));
     }
 
     /// What the tab's encoders ask of the tools window: see [`encoder::Grip`].
@@ -151,17 +131,23 @@ impl State {
         self.editor.take_changed()
     }
 
-    /// **Live reload**: a change to `palette.png` or the palette edits
-    /// file made outside the tab reopens them; the toast, if any.
+    /// **Live reload**: a change to `palette.png`, the palette edits
+    /// file or the cell edits file made outside the tab reopens them; the
+    /// toast, if any.
     pub(super) fn poll(&mut self) -> Option<String> {
         let warnings = self.editor.poll()?;
         self.entry = None;
-        self.selected = self.selected.min(self.slots()).max(1);
+        self.keep_selection();
         self.warnings = warnings;
         Some(match self.warnings.first() {
-            Some(warning) => format!("reopened {}: {warning}", crate::palette_edits::FILE),
-            None => "the palette changed on disk; reopened it".to_owned(),
+            Some(warning) => format!("reopened the palette files: {warning}"),
+            None => "the palette files changed on disk; reopened them".to_owned(),
         })
+    }
+
+    /// Keeps the selection on the palette.
+    fn keep_selection(&mut self) {
+        self.selected = self.selected.clamp(1, self.slots().max(1));
     }
 
     fn slots(&self) -> i32 {
@@ -175,15 +161,7 @@ impl State {
         if let Err(refusal) = self.editor.run(command) {
             return Some(refusal);
         }
-        match command {
-            Command::Insert { after } => self.selected = after + 1,
-            Command::Add => self.selected = self.slots(),
-            Command::Move { slot, to } if slot == self.selected => {
-                self.selected = to.clamp(1, self.slots());
-            }
-            _ => {}
-        }
-        self.selected = self.selected.min(self.slots()).max(1);
+        self.selected = self.editor.doc().selected_after(command, self.selected);
         self.editor.take_renumbered().then(|| RENUMBERED.to_owned())
     }
 
@@ -205,7 +183,7 @@ impl State {
             Ok(false) => format!("{name}: the palette already has its colors"),
             Ok(true) => {
                 self.entry = None;
-                self.selected = self.selected.min(self.slots()).max(1);
+                self.keep_selection();
                 let slots = self.slots();
                 let imported = format!("imported {slots} colors from {name}");
                 match self.editor.take_renumbered() {
@@ -213,15 +191,6 @@ impl State {
                     false => imported,
                 }
             }
-        }
-    }
-
-    /// The Lua that names the selected slot: its `gfx.COLOR_*` name while
-    /// the palette is Pico-8's, otherwise its number.
-    fn snippet(&self) -> String {
-        match COLOR_NAMES.get(self.selected as usize - 1) {
-            Some(name) if self.editor.doc().is_pico8() => format!("gfx.{name}"),
-            _ => self.selected.to_string(),
         }
     }
 
@@ -360,7 +329,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         }
     }
     if !ctrl && rl.is_key_pressed(KeyboardKey::KEY_C) {
-        let snippet = state.snippet();
+        let snippet = state.editor.doc().snippet(state.selected);
         let msg = if rl.set_clipboard_text(&snippet).is_ok() {
             format!("copied {snippet}")
         } else {
@@ -385,16 +354,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
             Action::End => Command::End,
             // Right-click: the channel's source value, as reset does for
             // the whole color.
-            Action::Reset => {
-                let doc = state.editor.doc();
-                let (Some(color), Some(source)) = (doc.color(slot), doc.source_color(slot)) else {
-                    continue;
-                };
-                Command::Recolor {
-                    slot,
-                    to: channel.set(color, channel.get(source)),
-                }
-            }
+            Action::Reset => Command::ResetChannel { slot, channel },
             Action::Type => {
                 toast = state.start_typing(Field::Channel(channel));
                 continue;
@@ -445,7 +405,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     let centred = |s: &str, x: f32| x - font.measure_text(s, SMALL, 0.0).x / 2.0;
 
     let doc = state.editor.doc();
-    state.preview.update(doc.source(), &doc.text());
+    state.preview.update(doc.source(), doc.slots());
     palette_preview::draw(d, font, &mut state.preview, ART_POS);
     let doc = state.editor.doc();
     let palette = doc.palette();
@@ -710,17 +670,8 @@ fn draw_entry(
     let slot = state.selected;
     let current = state.editor.doc().color(slot)?;
     let to = match field {
-        Field::Hex => parse_hex(&typed).ok_or_else(|| {
-            format!(
-                "`{}` isn't a color: type six hex digits, rrggbb",
-                typed.trim()
-            )
-        }),
-        Field::Channel(channel) => typed
-            .trim()
-            .parse::<u8>()
-            .map(|v| channel.set(current, v))
-            .map_err(|_| format!("`{}` isn't 0 to 255", typed.trim())),
+        Field::Hex => typed_hex(&typed),
+        Field::Channel(channel) => channel.typed(&typed, current),
     };
     match to {
         Ok(to) => state.run(Command::Recolor { slot, to }),

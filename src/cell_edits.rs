@@ -48,12 +48,21 @@ impl CellEdit {
 /// Every cell edit of the sheet, by cell.
 pub(crate) type CellEdits = std::collections::BTreeMap<CellPos, CellEdit>;
 
+/// The sheet with its cell edits applied, as [`apply`] returns it.
+pub(crate) struct Applied {
+    pub(crate) pixels: Vec<Color>,
+    /// Each pixel's palette slot after the remaps and flips, `None` for a
+    /// transparent or off-palette pixel.
+    pub(crate) slots: Vec<Option<i32>>,
+    /// A warning for each problem the file has.
+    pub(crate) warnings: Vec<String>,
+}
+
 /// The sprite sheet: the source image's `pixels` (row-major, `width`
 /// wide, cut into `sprite_size` cells) with the cell edits in `text` (the
 /// file's text) applied. `slots` holds each pixel's **palette slot**, or
 /// `None` for a transparent or **off-palette pixel**, which no remap or
-/// transparent slot catches; remaps draw in `palette`'s colors. Returns
-/// the composed pixels and a warning for each problem the file has; a
+/// transparent slot catches; remaps draw in `palette`'s colors. A
 /// problem never fails the compose. [`crate::art::compose`] is its one
 /// caller.
 pub(crate) fn apply(
@@ -63,49 +72,57 @@ pub(crate) fn apply(
     sprite_size: i32,
     text: &str,
     palette: &Palette,
-) -> (Vec<Color>, Vec<String>) {
-    let mut out = pixels.to_vec();
-    let (edits, mut warnings) = read(text);
+) -> Applied {
+    let mut out = Applied {
+        pixels: pixels.to_vec(),
+        slots: slots.to_vec(),
+        warnings: Vec::new(),
+    };
+    let (edits, warnings) = read(text);
+    out.warnings = warnings;
     if width <= 0 || sprite_size <= 0 {
-        return (out, warnings);
+        return out;
     }
     let sz = sprite_size as usize;
-    let width = width as usize;
-    let (cols, rows) = (width / sz, pixels.len() / width / sz);
+    let (cols, rows) = (width as usize / sz, pixels.len() / width as usize / sz);
     for (pos, edit) in &edits {
         if pos.col as usize >= cols || pos.row as usize >= rows {
-            warnings.push(format!(
+            out.warnings.push(format!(
                 "{FILE}: `{},{}` is past the {cols}x{rows} cells of sprites.png; skipped",
                 pos.col, pos.row
             ));
             continue;
         }
-        let (x0, y0) = (pos.col as usize * sz, pos.row as usize * sz);
-        let recolor = recoloring(*pos, edit, palette, &mut warnings);
-        let cell: Vec<Color> = (0..sz * sz)
-            .map(|i| {
-                let at = (y0 + i / sz) * width + x0 + i % sz;
-                recolor(pixels[at], slots[at])
-            })
-            .collect();
-        for y in 0..sz {
-            for x in 0..sz {
-                // Undo the turns, then the flips: where the pixel came from.
-                let (mut sx, mut sy) = (x, y);
-                for _ in 0..edit.turns {
-                    (sx, sy) = (sy, sz - 1 - sx);
-                }
-                if edit.flip_x {
-                    sx = sz - 1 - sx;
-                }
-                if edit.flip_y {
-                    sy = sz - 1 - sy;
-                }
-                out[(y0 + y) * width + x0 + x] = cell[sy * sz + sx];
+        let recolor = recoloring(*pos, edit, palette, &mut out.warnings);
+        let at: Vec<usize> = cell_pixels(*pos, sprite_size, width).collect();
+        let cell: Vec<(Color, Option<i32>)> =
+            at.iter().map(|&p| recolor(pixels[p], slots[p])).collect();
+        for (i, &to) in at.iter().enumerate() {
+            // Undo the turns, then the flips: where the pixel came from.
+            let (x, y) = (i % sz, i / sz);
+            let (mut sx, mut sy) = (x, y);
+            for _ in 0..edit.turns {
+                (sx, sy) = (sy, sz - 1 - sx);
             }
+            if edit.flip_x {
+                sx = sz - 1 - sx;
+            }
+            if edit.flip_y {
+                sy = sz - 1 - sy;
+            }
+            (out.pixels[to], out.slots[to]) = cell[sy * sz + sx];
         }
     }
-    (out, warnings)
+    out
+}
+
+/// The sheet indices of the pixels of the cell at `pos`, `size` pixels
+/// square, on a sheet `width` pixels wide (row-major): the cell's pixels
+/// in reading order.
+pub(crate) fn cell_pixels(pos: CellPos, size: i32, width: i32) -> impl Iterator<Item = usize> {
+    let (size, width) = (size.max(0) as usize, width.max(0) as usize);
+    let (x0, y0) = (pos.col as usize * size, pos.row as usize * size);
+    (0..size * size).map(move |i| (y0 + i / size) * width + x0 + i % size)
 }
 
 /// The pixel transparent cells and slots draw.
@@ -113,13 +130,14 @@ const CLEAR: Color = Color::new(0, 0, 0, 0);
 
 /// How `edit` recolors one pixel of the cell at `pos`, given its slot:
 /// its remaps and transparent slots, or everything clear for an empty
-/// cell. A remap to a slot `palette` lacks is dropped with a warning.
+/// cell; the pixel and its slot after. A remap to a slot `palette` lacks
+/// is dropped with a warning.
 fn recoloring<'a>(
     pos: CellPos,
     edit: &'a CellEdit,
     palette: &'a Palette,
     warnings: &mut Vec<String>,
-) -> impl Fn(Color, Option<i32>) -> Color + 'a {
+) -> impl Fn(Color, Option<i32>) -> (Color, Option<i32>) + 'a {
     let slots = palette.len() as i32;
     for (from, to) in &edit.remap {
         if *to > slots {
@@ -131,20 +149,20 @@ fn recoloring<'a>(
     }
     move |c: Color, slot: Option<i32>| {
         if edit.empty {
-            return CLEAR;
+            return (CLEAR, None);
         }
         let Some(slot) = slot else {
-            return c;
+            return (c, None);
         };
         if edit.transparent.contains(&slot) {
-            return CLEAR;
+            return (CLEAR, None);
         }
         match edit.remap.get(&slot) {
             Some(&to) if to <= slots => {
                 let t = palette.lookup(to);
-                Color::new(t.r, t.g, t.b, c.a)
+                (Color::new(t.r, t.g, t.b, c.a), Some(to))
             }
-            _ => c,
+            _ => (c, Some(slot)),
         }
     }
 }
@@ -285,10 +303,12 @@ mod tests {
     use crate::art::tests::art as sheet;
 
     /// Composes the sheet `rows` (2-pixel cells, Pico-8 palette, no
-    /// palette edits) with the cell edits file `text`.
+    /// palette edits) with the cell edits file `text`: the pixels and the
+    /// file's warnings.
     fn composed(rows: &[&str], text: Option<&str>) -> (Vec<Color>, Vec<String>) {
         let out = crate::art::tests::composed(rows, None, text);
-        (out.pixels, out.warnings)
+        let warnings = out.warnings.into_iter().filter(|w| w.starts_with(FILE));
+        (out.pixels, warnings.collect())
     }
 
     #[test]

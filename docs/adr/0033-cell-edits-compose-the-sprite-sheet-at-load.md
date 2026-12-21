@@ -4,7 +4,9 @@ Date: 2026-12-21
 
 ## Status
 
-Accepted.
+Accepted. Amended by ADR 0035: the palette editor also rewrites
+`sprites/edits.lua`, renumbering its slots when slots move, and the
+palette edits apply before the cell edits.
 
 ## Context
 
@@ -17,7 +19,9 @@ plain data the engine owns.
 
 **`sprites.png` is the source image, and no tool writes it.** Edits go
 in an **editor file**, `sprites/edits.lua`. This file holds the **cell
-edits** and is owned by the tab, now the **sheet editor**. It is plain
+edits** and is owned by the tab, now the **sheet editor**; the
+**palette editor** (ADR 0035) also rewrites it, when slots move, so its
+slot numbers follow their colors. It is plain
 data, rewritten whole when a gesture ends, with one undo history:
 
 ```lua
@@ -41,14 +45,16 @@ return {
   then turn clockwise. Pixels
   that match no palette color are left alone. There is no color math
   (invert, hue): it leaves the palette.
-- **Applied once, at load.** `assets.rs` composes the **sprite sheet**
-  texture from the source image and the cell edits, on every platform,
-  through the VFS. `spr`, `spr_batch`, `sspr`, `gfx.get_spr_px`, the
+- **Applied once, at load.** The art compose (`art.rs`) makes the
+  **sprite sheet** texture from the source image, the **palette edits**
+  (ADR 0035) and then the cell edits, on every platform, through the
+  VFS. `spr`, `spr_batch`, `sspr`, `gfx.get_spr_px`, the
   window and exported icons, the animation editor and the sheet editor
-  all read the composed sheet, and only the sheet editor knows that
-  cell edits exist (it can also show the source image, to compare). A
-  change to `sprites.png`, the edits file or `palette.png` re-composes
-  the sheet on live reload.
+  all read the composed sheet. Only the sheet editor and the palette
+  editor (which renumbers them and previews a cell with them) know that
+  cell edits exist; the sheet editor can also show the source image, to
+  compare. A change to `sprites.png`, the edits file, `palette.png` or
+  `palette/edits.lua` re-composes the sheet on live reload.
 - **The sheet editor never drops what it can't read.** A file that
   isn't plain data, or has an entry the reader skips, opens read-only.
 - **A cell edit outside the source image draws nothing** and gives one

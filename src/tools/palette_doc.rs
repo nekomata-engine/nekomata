@@ -53,6 +53,12 @@ pub(crate) enum Command {
     End,
     /// Slot `slot` shows its source slot's color again.
     ResetColor(i32),
+    /// Slot `slot`'s `channel` takes its source slot's value again, the
+    /// other two kept.
+    ResetChannel {
+        slot: i32,
+        channel: Channel,
+    },
     /// A slot with no source pixels joins the end of the palette.
     Add,
     /// A slot with no source pixels goes right after slot `after`.
@@ -114,6 +120,16 @@ impl Channel {
         }
     }
 
+    /// The color `current` with this channel set to the value `typed`
+    /// in its box, or why the text isn't one.
+    pub(crate) fn typed(self, typed: &str, current: (u8, u8, u8)) -> Result<(u8, u8, u8), String> {
+        let typed = typed.trim();
+        typed
+            .parse::<u8>()
+            .map(|v| self.set(current, v))
+            .map_err(|_| format!("`{typed}` isn't 0 to 255"))
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Channel::R => "R",
@@ -127,7 +143,7 @@ impl Channel {
 /// position of the encoder being turned, so a slow snapped drag keeps
 /// moving.
 struct Gesture {
-    before: Edits,
+    before: Snapshot,
     turning: Option<(i32, Channel, f32)>,
     /// Whether it moved slots.
     renumbers: bool,
@@ -136,7 +152,7 @@ struct Gesture {
 /// One finished change, as undo takes it back: the edits before it, and
 /// whether it moved slots.
 struct Step {
-    before: Edits,
+    before: Snapshot,
     renumbers: bool,
 }
 
@@ -149,7 +165,7 @@ const HEADER: &str = "\
 /// Everything one undo step takes back: the palette's slots, and the
 /// **cell edits**, whose slot numbers follow the slots when they move.
 #[derive(Debug, Clone, PartialEq)]
-struct Edits {
+struct Snapshot {
     slots: Vec<Slot>,
     cells: CellEdits,
 }
@@ -160,7 +176,7 @@ struct Edits {
 pub(crate) struct PaletteDoc {
     /// The **source palette** the slots name.
     source: Palette,
-    edits: Edits,
+    current: Snapshot,
     /// Why the file can't be edited (it isn't plain data, or the reader
     /// skips part of it), if so.
     read_only: Option<String>,
@@ -207,7 +223,7 @@ impl PaletteDoc {
         warnings.extend(cell_warnings);
         let doc = PaletteDoc {
             source,
-            edits: Edits {
+            current: Snapshot {
                 slots,
                 cells: sheet.edits().clone(),
             },
@@ -223,9 +239,7 @@ impl PaletteDoc {
     /// Runs `command`: `Ok(true)` when it changed the palette (the file
     /// should get it), the refusal when it can't run.
     pub(crate) fn run(&mut self, command: Command) -> Result<bool, String> {
-        if let Some(reason) = &self.read_only {
-            return Err(format!("read-only: {reason}"));
-        }
+        self.writable()?;
         match command {
             Command::Begin => {
                 self.begin();
@@ -249,24 +263,39 @@ impl PaletteDoc {
             Command::Undo => Ok(match self.undo.pop() {
                 Some(step) => {
                     self.gesture = None;
-                    self.edits = step.before;
+                    self.current = step.before;
                     self.renumbered = step.renumbers;
                     true
                 }
                 None => false,
             }),
-            _ => {
-                self.begin();
-                let applied = self.apply(command);
-                let changed = self.end_gesture();
-                applied.map(|()| changed)
-            }
+            _ => self.gesture(|doc| doc.apply(command)),
         }
+    }
+
+    /// The refusal while the file is read-only.
+    fn writable(&self) -> Result<(), String> {
+        match &self.read_only {
+            Some(reason) => Err(format!("read-only: {reason}")),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs `change` as one gesture: whether it changed anything, or its
+    /// refusal.
+    fn gesture(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.begin();
+        let applied = change(self);
+        let changed = self.end_gesture();
+        applied.map(|()| changed)
     }
 
     fn begin(&mut self) {
         self.gesture = Some(Gesture {
-            before: self.edits.clone(),
+            before: self.current.clone(),
             turning: None,
             renumbers: false,
         });
@@ -296,7 +325,7 @@ impl PaletteDoc {
     /// Ends the gesture; whether it changed anything (one undo step).
     fn end_gesture(&mut self) -> bool {
         match self.gesture.take() {
-            Some(g) if g.before != self.edits => {
+            Some(g) if g.before != self.current => {
                 self.renumbered = g.renumbers;
                 self.undo.push(Step {
                     before: g.before,
@@ -312,7 +341,14 @@ impl PaletteDoc {
         let (slot, color) = match command {
             Command::Recolor { slot, to } => (slot, Some(to)),
             Command::ResetColor(slot) => (slot, None),
-            Command::Add => return self.insert(self.edits.slots.len()),
+            Command::ResetChannel { slot, channel } => {
+                let (Some(color), Some(source)) = (self.color(slot), self.source_color(slot))
+                else {
+                    return Err(format!("slot {slot} has no source color"));
+                };
+                (slot, Some(channel.set(color, channel.get(source))))
+            }
+            Command::Add => return self.insert(self.current.slots.len()),
             Command::Insert { after } => {
                 self.index(after)?;
                 return self.insert(after as usize);
@@ -327,7 +363,7 @@ impl PaletteDoc {
         let Some(s) = usize::try_from(slot)
             .ok()
             .and_then(|i| i.checked_sub(1))
-            .and_then(|i| self.edits.slots.get_mut(i))
+            .and_then(|i| self.current.slots.get_mut(i))
         else {
             return Err(format!("there's no slot {slot}"));
         };
@@ -344,18 +380,18 @@ impl PaletteDoc {
         usize::try_from(slot)
             .ok()
             .and_then(|s| s.checked_sub(1))
-            .filter(|&i| i < self.edits.slots.len())
+            .filter(|&i| i < self.current.slots.len())
             .ok_or_else(|| format!("there's no slot {slot}"))
     }
 
     fn delete(&mut self, slot: i32) -> Result<(), String> {
         let index = self.index(slot)?;
-        if self.edits.slots.len() == 1 {
+        if self.current.slots.len() == 1 {
             return Err("the palette keeps at least one slot".into());
         }
-        let mut slots = self.edits.slots.clone();
+        let mut slots = self.current.slots.clone();
         slots.remove(index);
-        let moved_to: Vec<Option<i32>> = (1..=self.edits.slots.len() as i32)
+        let moved_to: Vec<Option<i32>> = (1..=self.current.slots.len() as i32)
             .map(|s| match s.cmp(&slot) {
                 std::cmp::Ordering::Less => Some(s),
                 std::cmp::Ordering::Equal => None,
@@ -367,12 +403,12 @@ impl PaletteDoc {
 
     fn move_slot(&mut self, slot: i32, to: i32) -> Result<(), String> {
         let from = self.index(slot)?;
-        let len = self.edits.slots.len();
+        let len = self.current.slots.len();
         let to = usize::try_from(to).unwrap_or(1).clamp(1, len) - 1;
         let mut order: Vec<usize> = (0..len).collect();
         let moving = order.remove(from);
         order.insert(to, moving);
-        let slots = order.iter().map(|&i| self.edits.slots[i]).collect();
+        let slots = order.iter().map(|&i| self.current.slots[i]).collect();
         let mut moved_to = vec![None; len];
         for (new, &old) in order.iter().enumerate() {
             moved_to[old] = Some(new as i32 + 1);
@@ -383,7 +419,7 @@ impl PaletteDoc {
     /// A slot with no source pixels at 0-based `index`, in the color of
     /// the slot before it (or black at the start).
     fn insert(&mut self, index: usize) -> Result<(), String> {
-        let slots = &self.edits.slots;
+        let slots = &self.current.slots;
         if slots.len() >= MAX_SLOTS {
             return Err(format!("the palette holds at most {MAX_SLOTS} slots"));
         }
@@ -424,12 +460,12 @@ impl PaletteDoc {
                     crate::cell_edits::FILE
                 ));
             }
-            self.edits.cells = renumber(&self.edits.cells, moved_to);
+            self.current.cells = renumber(&self.current.cells, moved_to);
             if let Some(g) = &mut self.gesture {
                 g.renumbers = true;
             }
         }
-        self.edits.slots = slots;
+        self.current.slots = slots;
         Ok(())
     }
 
@@ -440,9 +476,7 @@ impl PaletteDoc {
     /// palette; the refusal, changing nothing, when the file doesn't read
     /// or the palette can't take it.
     pub(crate) fn import(&mut self, bytes: &[u8], ext: &str) -> Result<bool, String> {
-        if let Some(reason) = &self.read_only {
-            return Err(format!("read-only: {reason}"));
-        }
+        self.writable()?;
         let colors = super::palette_import::read(bytes, ext)?;
         if colors.is_empty() {
             return Err("the file holds no colors".into());
@@ -453,7 +487,7 @@ impl PaletteDoc {
                 colors.len()
             ));
         }
-        let old = self.edits.slots.len();
+        let old = self.current.slots.len();
         if colors.len() < old
             && let Some(reason) = &self.cells_read_only
         {
@@ -467,7 +501,7 @@ impl PaletteDoc {
             .iter()
             .enumerate()
             .map(|(i, &color)| {
-                let from = self.edits.slots.get(i).and_then(|s| s.from);
+                let from = self.current.slots.get(i).and_then(|s| s.from);
                 normal(
                     &self.source,
                     Slot {
@@ -480,18 +514,18 @@ impl PaletteDoc {
         let moved_to: Vec<Option<i32>> = (1..=old as i32)
             .map(|s| (s as usize <= colors.len()).then_some(s))
             .collect();
-        self.begin();
-        let applied = self.reslot(slots, &moved_to);
-        let changed = self.end_gesture();
-        applied.map(|()| changed)
+        self.gesture(|doc| doc.reslot(slots, &moved_to))
+    }
+
+    /// Slot `slot`, `None` past the palette.
+    fn slot(&self, slot: i32) -> Option<Slot> {
+        let i = usize::try_from(slot).ok()?.checked_sub(1)?;
+        self.current.slots.get(i).copied()
     }
 
     /// Slot `slot`'s current color, `None` past the palette.
     pub(crate) fn color(&self, slot: i32) -> Option<(u8, u8, u8)> {
-        let slot = *self
-            .edits
-            .slots
-            .get(usize::try_from(slot).ok()?.checked_sub(1)?)?;
+        let slot = self.slot(slot)?;
         slot.color.or_else(|| {
             let c = self.source.lookup(slot.from?);
             Some((c.r, c.g, c.b))
@@ -501,12 +535,40 @@ impl PaletteDoc {
     /// The color slot `slot`'s source slot has in the source palette;
     /// `None` for a slot with no source slot, or past the palette.
     pub(crate) fn source_color(&self, slot: i32) -> Option<(u8, u8, u8)> {
-        let slot = *self
-            .edits
-            .slots
-            .get(usize::try_from(slot).ok()?.checked_sub(1)?)?;
-        let c = self.source.lookup(slot.from?);
+        let c = self.source.lookup(self.slot(slot)?.from?);
         Some((c.r, c.g, c.b))
+    }
+
+    /// The palette's slots, as the file lists them.
+    pub(crate) fn slots(&self) -> &[Slot] {
+        &self.current.slots
+    }
+
+    /// The Lua that names slot `slot`: its `gfx.COLOR_*` name while the
+    /// palette is Pico-8's, otherwise its number.
+    pub(crate) fn snippet(&self, slot: i32) -> String {
+        let name = usize::try_from(slot)
+            .ok()
+            .and_then(|s| s.checked_sub(1))
+            .and_then(|i| crate::palette::COLOR_NAMES.get(i));
+        match name {
+            Some(name) if self.is_pico8() => format!("gfx.{name}"),
+            _ => slot.to_string(),
+        }
+    }
+
+    /// The slot selected after `command` ran with slot `selected`
+    /// selected: an inserted or added slot, the moved slot where it went,
+    /// otherwise `selected`, always on the palette.
+    pub(crate) fn selected_after(&self, command: Command, selected: i32) -> i32 {
+        let slots = self.current.slots.len() as i32;
+        let selected = match command {
+            Command::Insert { after } => after + 1,
+            Command::Add => slots,
+            Command::Move { slot, to } if slot == selected => to,
+            _ => selected,
+        };
+        selected.clamp(1, slots.max(1))
     }
 
     /// For each slot (index 0 is slot 1), whether another slot has its
@@ -538,7 +600,7 @@ impl PaletteDoc {
 
     /// The **palette** the game draws with.
     pub(crate) fn palette(&self) -> Palette {
-        crate::palette_edits::apply(&self.source, &self.edits.slots).palette
+        crate::palette_edits::apply(&self.source, &self.current.slots).palette
     }
 
     /// Why the file opened read-only, if it did.
@@ -554,7 +616,7 @@ impl PaletteDoc {
     /// The text of the cell edits file holding the cell edits, as the
     /// sheet editor writes it.
     pub(crate) fn cells_text(&self) -> String {
-        super::sheet_doc::write(&self.edits.cells)
+        super::sheet_doc::write(&self.current.cells)
     }
 
     /// Whether the last finished change (or undo) moved slots, so slot
@@ -568,7 +630,7 @@ impl PaletteDoc {
     /// slot in order.
     pub(crate) fn text(&self) -> String {
         let mut text = format!("{HEADER}return {{\n");
-        for slot in &self.edits.slots {
+        for slot in &self.current.slots {
             let mut fields = Vec::new();
             if let Some(from) = slot.from {
                 fields.push(format!("from = {from}"));
@@ -586,12 +648,17 @@ impl PaletteDoc {
 /// A color typed as `rrggbb`, with or without a leading `#`.
 pub(crate) fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
     let text = text.trim();
-    let hex = text.strip_prefix('#').unwrap_or(text);
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some((channel(0)?, channel(2)?, channel(4)?))
+    crate::palette::hex_rgb(text.strip_prefix('#').unwrap_or(text))
+}
+
+/// The color typed into the hex field, or why the text isn't one.
+pub(crate) fn typed_hex(typed: &str) -> Result<(u8, u8, u8), String> {
+    parse_hex(typed).ok_or_else(|| {
+        format!(
+            "`{}` isn't a color: type six hex digits, rrggbb",
+            typed.trim()
+        )
+    })
 }
 
 /// A color as the file and the hex field write it: lowercase `rrggbb`.
@@ -652,7 +719,7 @@ pub(crate) struct PaletteEditor {
 /// read or written.
 struct Files {
     root: PathBuf,
-    edits: PathBuf,
+    palette_edits: PathBuf,
     /// The cell edits file, rewritten when slots move.
     cells: PathBuf,
     /// The cell edits text as last read or written.
@@ -662,25 +729,30 @@ struct Files {
 
 impl Files {
     fn new(root: &Path) -> Self {
-        let edits = root.join(crate::palette_edits::FILE);
+        let palette_edits = root.join(crate::palette_edits::FILE);
         let cells = root.join(crate::cell_edits::FILE);
-        let seen = [&edits, &root.join("palette.png"), &cells].map(|p| Fingerprint::of(p));
         Files {
+            seen: fingerprints(root, &palette_edits, &cells),
             root: root.to_path_buf(),
-            edits,
+            palette_edits,
             cells,
             cells_text: String::new(),
-            seen,
         }
     }
 
     fn fingerprints(&self) -> [Fingerprint; 3] {
-        [&self.edits, &self.root.join("palette.png"), &self.cells].map(|p| Fingerprint::of(p))
+        fingerprints(&self.root, &self.palette_edits, &self.cells)
     }
 }
 
+/// How the three files look now: the palette edits file, `palette.png`
+/// and the cell edits file.
+fn fingerprints(root: &Path, palette_edits: &Path, cells: &Path) -> [Fingerprint; 3] {
+    [palette_edits, &root.join("palette.png"), cells].map(Fingerprint::of)
+}
+
 /// Writes `text` to `path`, making its folder; the toast if it fails.
-fn save(path: &Path, file: &str, text: &str) -> Result<(), String> {
+fn write_file(path: &Path, file: &str, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -700,18 +772,18 @@ impl PaletteEditor {
         (editor, warnings)
     }
 
-    /// Reads both files into a fresh document; the warnings about them.
+    /// Reads the three files into a fresh document; the warnings about
+    /// them.
     fn reopen(&mut self) -> Vec<String> {
         let Some(files) = &mut self.files else {
             return Vec::new();
         };
         files.seen = files.fingerprints();
         let vfs = crate::vfs::FsBacked::from_project_dir(files.root.clone());
-        let (palette, warning) = crate::assets::PaletteFiles::read(&vfs);
-        let text = std::fs::read_to_string(&files.edits).ok();
+        let (source, warning) = crate::assets::read_source_palette(&vfs);
+        let text = std::fs::read_to_string(&files.palette_edits).ok();
         let cells = std::fs::read_to_string(&files.cells).ok();
-        let (doc, mut warnings) =
-            PaletteDoc::open(palette.source, text.as_deref(), cells.as_deref());
+        let (doc, mut warnings) = PaletteDoc::open(source, text.as_deref(), cells.as_deref());
         files.cells_text = doc.cells_text();
         warnings.splice(0..0, warning);
         self.doc = doc;
@@ -752,9 +824,13 @@ impl PaletteEditor {
             Ok(())
         } else {
             files.cells_text.clone_from(&cells_text);
-            save(&files.cells, crate::cell_edits::FILE, &cells_text)
+            write_file(&files.cells, crate::cell_edits::FILE, &cells_text)
         };
-        let palette = save(&files.edits, crate::palette_edits::FILE, &self.doc.text());
+        let palette = write_file(
+            &files.palette_edits,
+            crate::palette_edits::FILE,
+            &self.doc.text(),
+        );
         files.seen = files.fingerprints();
         palette.and(cells).map(|()| true)
     }
@@ -789,7 +865,6 @@ impl PaletteEditor {
 mod tests {
     use super::*;
     use crate::art::tests::art;
-    use crate::art::{CellEditsText, Source, compose};
 
     const RED: i32 = 9;
     const Y: (u8, u8, u8) = (0x11, 0x22, 0x33);
@@ -814,18 +889,8 @@ mod tests {
 
     /// What the game draws from the palette edits text `text` and the cell
     /// edits text `cells`.
-    fn composed(text: Option<&str>, cells: Option<&str>) -> crate::art::Composed {
-        let (pixels, width) = art(&ROWS);
-        let source = Source {
-            name: "sprites.png",
-            pixels: &pixels,
-            width,
-        };
-        let cells = cells.map(|text| CellEditsText {
-            text,
-            sprite_size: 2,
-        });
-        compose(source, &Palette::pico8(), text, cells)
+    fn composed(text: Option<&str>, cells: Option<&str>) -> crate::art::tests::Out {
+        crate::art::tests::composed(&ROWS, text, cells)
     }
 
     /// The art the game draws from the document's saved text.
@@ -901,6 +966,85 @@ mod tests {
         );
         assert_eq!(game_art(&doc), art(&["rZkb", "bk.x"]).0);
         assert!(!doc.text().contains("from = 9,"), "{}", doc.text());
+    }
+
+    #[test]
+    fn resetting_a_channel_takes_only_it_back_to_the_source_color() {
+        let mut doc = doc();
+        run(
+            &mut doc,
+            &[
+                Command::Recolor { slot: RED, to: Y },
+                Command::ResetChannel {
+                    slot: RED,
+                    channel: Channel::G,
+                },
+            ],
+        );
+        // Red is ff004d: only the green channel, 00, comes back.
+        assert_eq!(doc.color(RED), Some((0x11, 0x00, 0x33)));
+        doc.run(Command::Undo).unwrap();
+        assert_eq!(doc.color(RED), Some(Y));
+    }
+
+    #[test]
+    fn an_added_slot_has_no_channel_to_reset() {
+        let mut doc = doc();
+        run(&mut doc, &[Command::Add]);
+        let refusal = doc
+            .run(Command::ResetChannel {
+                slot: 17,
+                channel: Channel::R,
+            })
+            .unwrap_err();
+        assert!(refusal.contains("no source color"), "{refusal}");
+    }
+
+    #[test]
+    fn a_typed_hex_color_reads_with_or_without_a_hash() {
+        assert_eq!(typed_hex("aaBBcc"), Ok(Z));
+        assert_eq!(typed_hex(" #112233 "), Ok(Y));
+        for bad in ["12345", "1234567", "gg0000", "", "#"] {
+            let refusal = typed_hex(bad).unwrap_err();
+            assert!(refusal.contains("rrggbb"), "{bad}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_typed_channel_value_sets_only_that_channel() {
+        assert_eq!(Channel::G.typed(" 255 ", Y), Ok((0x11, 0xff, 0x33)));
+        for bad in ["256", "-1", "ff", ""] {
+            let refusal = Channel::R.typed(bad, Y).unwrap_err();
+            assert!(refusal.contains("0 to 255"), "{bad}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn the_selection_follows_an_inserted_added_or_moved_slot() {
+        let mut doc = doc();
+        let ran = |doc: &mut PaletteDoc, command, selected| {
+            doc.run(command).unwrap();
+            doc.selected_after(command, selected)
+        };
+        assert_eq!(ran(&mut doc, Command::Insert { after: 3 }, 3), 4);
+        assert_eq!(ran(&mut doc, Command::Add, 1), 18);
+        assert_eq!(ran(&mut doc, Command::Move { slot: 5, to: 2 }, 5), 2);
+        // Moving another slot leaves the selection where it was.
+        assert_eq!(ran(&mut doc, Command::Move { slot: 1, to: 3 }, 7), 7);
+        // Past the end of the palette, the selection stays on it.
+        assert_eq!(ran(&mut doc, Command::Move { slot: 2, to: 99 }, 2), 18);
+        assert_eq!(ran(&mut doc, Command::Delete(18), 18), 17);
+    }
+
+    #[test]
+    fn c_copies_a_color_name_while_the_palette_is_pico8_s_and_a_number_otherwise() {
+        let mut doc = doc();
+        assert_eq!(doc.snippet(RED), "gfx.COLOR_RED");
+        assert_eq!(doc.snippet(16), "gfx.COLOR_PEACH");
+        run(&mut doc, &[Command::Recolor { slot: 2, to: Y }]);
+        assert_eq!(doc.snippet(RED), "9");
+        run(&mut doc, &[Command::Undo, Command::Add]);
+        assert_eq!(doc.snippet(17), "17");
     }
 
     #[test]
@@ -1591,6 +1735,25 @@ return {
             let (editor, _) = PaletteEditor::open(Some(dir.path()));
             assert_eq!(editor.doc().palette().len(), 2);
             assert_eq!(editor.doc().source_color(2), Some((4, 5, 6)));
+        }
+
+        #[test]
+        fn a_palette_png_past_256_colors_opens_its_first_256_and_saves_an_editable_file() {
+            let dir = TempDir::new().unwrap();
+            let colors: Vec<[u8; 4]> = (0..300u32)
+                .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
+                .collect();
+            fs::write(dir.path().join("palette.png"), png(&colors)).unwrap();
+            let (mut editor, warnings) = PaletteEditor::open(Some(dir.path()));
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("300 colors"), "{warnings:?}");
+            assert_eq!(editor.doc().palette().len(), MAX_SLOTS);
+            assert!(editor.run(Command::Add).is_err());
+            editor.run(Command::Recolor { slot: 1, to: Y }).unwrap();
+            let (editor, _) = PaletteEditor::open(Some(dir.path()));
+            assert_eq!(editor.doc().read_only(), None);
+            assert_eq!(editor.doc().palette().len(), MAX_SLOTS);
+            assert_eq!(editor.doc().color(1), Some(Y));
         }
 
         #[test]

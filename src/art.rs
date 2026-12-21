@@ -5,6 +5,7 @@
 //! ([`crate::cell_edits`]) are its two steps.
 
 use crate::palette::Palette;
+use crate::palette_edits::Slot;
 use sola_raylib::prelude::Color;
 
 /// The source pixels of one piece of art.
@@ -26,114 +27,152 @@ pub(crate) struct CellEditsText<'a> {
     pub(crate) sprite_size: i32,
 }
 
+/// The palettes every piece of art of one load composes with: the
+/// **source palette**, and the **palette** the palette edits make of it,
+/// read once.
+pub(crate) struct Palettes {
+    source: Palette,
+    applied: crate::palette_edits::Applied,
+    /// A warning for each problem of the palette: the palette edits
+    /// file's and the source palette's duplicate colors. They are the
+    /// same for every art composed with these palettes, so the caller
+    /// logs them once.
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Palettes {
+    /// The `source` palette (`palette.png`, or Pico-8's without one) with
+    /// the palette edits file's text (`None` with no file). A file that
+    /// doesn't read leaves the source palette.
+    pub(crate) fn new(source: Palette, palette_edits: Option<&str>) -> Self {
+        let (slots, warnings) = match palette_edits {
+            Some(text) => crate::palette_edits::read(text, source.len()),
+            None => (None, Vec::new()),
+        };
+        let mut palettes = Self::from_slots(source, slots.as_deref());
+        palettes.warnings.splice(0..0, warnings);
+        palettes
+    }
+
+    /// The `source` palette with the palette edits' `slots` as read
+    /// (`None`: no palette edits).
+    pub(crate) fn from_slots(source: Palette, slots: Option<&[Slot]>) -> Self {
+        let applied = match slots {
+            Some(slots) => crate::palette_edits::apply(&source, slots),
+            None => crate::palette_edits::Applied {
+                palette: source.clone(),
+                moved_to: (1..=source.len() as i32).map(Some).collect(),
+            },
+        };
+        Self {
+            warnings: crate::palette_edits::duplicates_warning(&source)
+                .into_iter()
+                .collect(),
+            source,
+            applied,
+        }
+    }
+
+    /// The **palette** the game draws with: the source palette with the
+    /// palette edits applied. The active palette is this, so slot lookups
+    /// and pixel reads follow the edits.
+    pub(crate) fn palette(&self) -> &Palette {
+        &self.applied.palette
+    }
+
+    /// Takes the palette, dropping the rest.
+    pub(crate) fn into_palette(self) -> Palette {
+        self.applied.palette
+    }
+}
+
 /// The art as the game draws it.
 pub(crate) struct Composed {
     /// Row-major, as wide as the source.
     pub(crate) pixels: Vec<Color>,
-    /// The **palette** the game draws with: the source palette with the
-    /// palette edits applied. The active palette is this, so slot lookups
-    /// and pixel reads follow the edits.
-    pub(crate) palette: Palette,
+    /// Each pixel's **palette slot**, `None` for a transparent or
+    /// **off-palette pixel**: the slot the art compose put it in, which
+    /// a pixel read by RGB can't tell apart when two slots share a color.
+    /// Only the palette editor's preview reads it.
+    #[cfg(desktop)]
+    pub(crate) slots: Vec<Option<i32>>,
     /// A warning for each problem of this art: its **off-palette pixels**
     /// (one warning for them all) and the cell edits file's problems.
     pub(crate) warnings: Vec<String>,
-    /// A warning for each problem of the palette: the palette edits file's
-    /// and the source palette's duplicate colors. They are the same for
-    /// every art composed with the same files, so a caller composing many
-    /// logs them once.
-    pub(crate) palette_warnings: Vec<String>,
 }
 
-/// Composes `source` with the `source_palette` (`palette.png`, or Pico-8's
-/// without one), the palette edits file's text (`None` with no file) and,
-/// for the sheet, the cell edits.
+/// Composes `source` with the `palettes` and, for the sheet, the cell
+/// edits.
 ///
 /// Each source pixel is matched by RGB to its **source slot** (the lowest
 /// of two with one color) and drawn in that slot's current color, alpha
 /// kept. A pixel matching no source slot, or a deleted one, is
 /// off-palette: it draws as painted. Then the cell edits apply (recolor,
 /// then flip, then turn); their slots name current palette slots, and no
-/// remap catches an off-palette pixel. With no palette edits the pixels
-/// are only cell-edited and the palette is the source palette, as before
-/// ADR 0035. No problem fails the compose.
+/// remap catches an off-palette pixel. With no palette edits only the
+/// cell edits change pixels, as before ADR 0035. No problem fails the
+/// compose.
 pub(crate) fn compose(
     source: Source<'_>,
-    source_palette: &Palette,
-    palette_edits: Option<&str>,
+    palettes: &Palettes,
     cell_edits: Option<CellEditsText<'_>>,
 ) -> Composed {
     let mut warnings = Vec::new();
-    let mut palette_warnings = Vec::new();
-    let slots = palette_edits.and_then(|text| {
-        let (slots, file_warnings) = crate::palette_edits::read(text, source_palette.len());
-        palette_warnings.extend(file_warnings);
-        slots
-    });
-    let lowest_slot = lowest_slots(source_palette);
-    let source_slot = |c: &Color| -> Option<i32> {
-        (c.a > 0)
-            .then(|| lowest_slot.get(&(c.r, c.g, c.b)).copied())
-            .flatten()
-    };
-    let (palette, pixels, pixel_slots) = match slots {
-        None => {
-            let pixel_slots = match cell_edits {
-                Some(_) => source.pixels.iter().map(source_slot).collect(),
-                None => Vec::new(),
-            };
-            (source_palette.clone(), source.pixels.to_vec(), pixel_slots)
-        }
-        Some(slots) => {
-            palette_warnings.extend(crate::palette_edits::duplicates_warning(source_palette));
-            let applied = crate::palette_edits::apply(source_palette, &slots);
-            let mut off_palette = 0usize;
-            let (pixels, pixel_slots) = source
-                .pixels
-                .iter()
-                .map(|c| {
-                    let now = source_slot(c).and_then(|s| applied.moved_to[s as usize - 1]);
-                    match now {
-                        Some(slot) => {
-                            let to = applied.palette.lookup(slot);
-                            (Color::new(to.r, to.g, to.b, c.a), Some(slot))
-                        }
-                        None => {
-                            off_palette += usize::from(c.a > 0);
-                            (*c, None)
-                        }
-                    }
-                })
-                .unzip();
-            if off_palette > 0 {
-                warnings.push(format!(
-                    "{}: {off_palette} off-palette pixel{} (in no palette slot) draw as painted",
-                    source.name,
-                    if off_palette == 1 { "" } else { "s" }
-                ));
+    let lowest_slot = lowest_slots(&palettes.source);
+    let palette = palettes.palette();
+    let moved_to = &palettes.applied.moved_to;
+    let mut off_palette = 0usize;
+    let (pixels, slots): (Vec<Color>, Vec<Option<i32>>) = source
+        .pixels
+        .iter()
+        .map(|c| {
+            if c.a == 0 {
+                return (*c, None);
             }
-            (applied.palette, pixels, pixel_slots)
-        }
-    };
-    let pixels = match cell_edits {
+            let now = lowest_slot
+                .get(&(c.r, c.g, c.b))
+                .and_then(|&s| moved_to[s as usize - 1]);
+            match now {
+                Some(slot) => {
+                    let to = palette.lookup(slot);
+                    (Color::new(to.r, to.g, to.b, c.a), Some(slot))
+                }
+                None => {
+                    off_palette += 1;
+                    (*c, None)
+                }
+            }
+        })
+        .unzip();
+    if off_palette > 0 {
+        warnings.push(format!(
+            "{}: {off_palette} off-palette pixel{} (in no palette slot) draw as painted",
+            source.name,
+            if off_palette == 1 { "" } else { "s" }
+        ));
+    }
+    let (pixels, slots) = match cell_edits {
         Some(cells) => {
-            let (pixels, cell_warnings) = crate::cell_edits::apply(
+            let out = crate::cell_edits::apply(
                 &pixels,
-                &pixel_slots,
+                &slots,
                 source.width,
                 cells.sprite_size,
                 cells.text,
-                &palette,
+                palette,
             );
-            warnings.extend(cell_warnings);
-            pixels
+            warnings.extend(out.warnings);
+            (out.pixels, out.slots)
         }
-        None => pixels,
+        None => (pixels, slots),
     };
+    #[cfg(not(desktop))]
+    let _ = slots;
     Composed {
         pixels,
-        palette,
+        #[cfg(desktop)]
+        slots,
         warnings,
-        palette_warnings,
     }
 }
 
@@ -175,6 +214,16 @@ pub(crate) mod tests {
         (pixels, rows[0].len() as i32)
     }
 
+    /// The art compose's result in a test: the art, and the palette it
+    /// composed with.
+    pub(crate) struct Out {
+        pub(crate) pixels: Vec<Color>,
+        pub(crate) slots: Vec<Option<i32>>,
+        pub(crate) warnings: Vec<String>,
+        pub(crate) palette: Palette,
+        pub(crate) palette_warnings: Vec<String>,
+    }
+
     /// Composes the art `rows` (Pico-8 source palette) with the palette
     /// edits `palette_edits` and, in 2-pixel cells, the cell edits
     /// `cell_edits`.
@@ -182,16 +231,16 @@ pub(crate) mod tests {
         rows: &[&str],
         palette_edits: Option<&str>,
         cell_edits: Option<&str>,
-    ) -> Composed {
+    ) -> Out {
         composed_with(rows, &Palette::pico8(), palette_edits, cell_edits)
     }
 
-    fn composed_with(
+    pub(crate) fn composed_with(
         rows: &[&str],
         source_palette: &Palette,
         palette_edits: Option<&str>,
         cell_edits: Option<&str>,
-    ) -> Composed {
+    ) -> Out {
         let (pixels, width) = art(rows);
         let source = Source {
             name: "sprites.png",
@@ -202,7 +251,15 @@ pub(crate) mod tests {
             text,
             sprite_size: 2,
         });
-        compose(source, source_palette, palette_edits, cell_edits)
+        let palettes = Palettes::new(source_palette.clone(), palette_edits);
+        let art = compose(source, &palettes, cell_edits);
+        Out {
+            pixels: art.pixels,
+            slots: art.slots,
+            warnings: art.warnings,
+            palette: palettes.palette().clone(),
+            palette_warnings: palettes.warnings,
+        }
     }
 
     /// Pico-8's palette with slot 9 recolored to `color`: the list of all
@@ -229,15 +286,44 @@ pub(crate) mod tests {
             out.palette_warnings
         );
     }
+
     #[test]
     fn with_no_palette_edits_the_art_and_palette_are_the_source() {
-        let rows = ["rgkb", "bk.x"];
+        let rows = ["rgkb", "bk.b"];
         let out = composed(&rows, None, None);
         assert_eq!(out.pixels, art(&rows).0);
         assert_eq!(out.palette.colors(), Palette::pico8().colors());
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(
             out.palette_warnings.is_empty(),
+            "{:?}",
+            out.palette_warnings
+        );
+    }
+
+    #[test]
+    fn with_no_palette_edits_off_palette_pixels_still_draw_as_painted_with_one_warning() {
+        let rows = ["rxkx", "x..r"];
+        let out = composed(&rows, None, None);
+        assert_eq!(out.pixels, art(&rows).0);
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(
+            out.warnings[0].starts_with("sprites.png") && out.warnings[0].contains("3 off-palette"),
+            "{:?}",
+            out.warnings
+        );
+    }
+
+    #[test]
+    fn with_no_palette_edits_a_duplicate_source_color_still_warns_once() {
+        let mut colors = Palette::pico8().colors().to_vec();
+        colors[2] = colors[0];
+        let source = Palette::from_colors(colors);
+        let out = composed_with(&["kr"], &source, None, None);
+        assert_eq!(out.pixels, art(&["kr"]).0);
+        assert_eq!(out.palette_warnings.len(), 1, "{:?}", out.palette_warnings);
+        assert!(
+            out.palette_warnings[0].contains("slot 3 as 1"),
             "{:?}",
             out.palette_warnings
         );
@@ -350,6 +436,7 @@ pub(crate) mod tests {
             ),
         );
         assert_eq!(out.pixels, art(&[".b", "kb"]).0);
+        assert_eq!(out.slots, [None, Some(3), Some(4), Some(3)]);
         assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     }
 
@@ -374,12 +461,8 @@ pub(crate) mod tests {
             pixels: &pixels,
             width,
         };
-        let out = compose(
-            source,
-            &Palette::pico8(),
-            Some(&recolor_red("112233")),
-            None,
-        );
+        let palettes = Palettes::new(Palette::pico8(), Some(&recolor_red("112233")));
+        let out = compose(source, &palettes, None);
         assert_eq!(out.pixels, art(&["YgY", "kY."]).0);
     }
 

@@ -6,7 +6,9 @@
 //! editor tab's side of it.
 
 use super::theme;
+use crate::art::Palettes;
 use crate::palette::Palette;
+use crate::palette_edits::Slot;
 use sola_raylib::prelude::*;
 
 /// Which way the arrows step.
@@ -19,7 +21,7 @@ pub(super) enum Dir {
 /// The cell after (or before) `from` among those `drawn` marks, wrapping
 /// at the ends: `from` itself when it's the only one, `None` when none
 /// draws anything. Cells are in reading order, 0-based.
-pub(super) fn step(drawn: &[bool], from: usize, dir: Dir) -> Option<usize> {
+pub(super) fn next_drawn(drawn: &[bool], from: usize, dir: Dir) -> Option<usize> {
     let n = drawn.len();
     (1..=n)
         .map(|k| match dir {
@@ -29,9 +31,9 @@ pub(super) fn step(drawn: &[bool], from: usize, dir: Dir) -> Option<usize> {
         .find(|&i| drawn[i])
 }
 
-/// The sprite sheet as the preview reads it: `sprites.png`'s source
-/// pixels and the cell edits file's text.
-pub(super) struct Sheet {
+/// What the preview composes the sprite sheet from: the **source
+/// image**'s pixels (`sprites.png`) and the cell edits file's text.
+pub(super) struct SheetSource {
     /// Row-major, `width` wide.
     pub pixels: Vec<Color>,
     pub width: i32,
@@ -39,20 +41,15 @@ pub(super) struct Sheet {
     pub cell_edits: Option<String>,
 }
 
-impl Sheet {
+impl SheetSource {
     /// Reads `sprites.png` and the cell edits file; `None` without a
     /// `sprites.png` that decodes.
     pub(super) fn read(vfs: &dyn crate::vfs::VirtualFs) -> Option<Self> {
-        let bytes = vfs.read_sprites()?;
-        let mut image = Image::load_image_from_mem(".png", &bytes).ok()?;
-        image.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
-        let cell_edits = vfs
-            .read_file(crate::cell_edits::FILE)
-            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        let files = crate::assets::SheetFiles::read(vfs)?;
         Some(Self {
-            pixels: image.get_image_data().to_vec(),
-            width: image.width,
-            cell_edits,
+            pixels: files.source.get_image_data().to_vec(),
+            width: files.source.width,
+            cell_edits: files.cell_edits,
         })
     }
 }
@@ -61,7 +58,7 @@ impl Sheet {
 /// composed both ways.
 pub(super) struct Preview {
     sprite_size: i32,
-    sheet: Option<Sheet>,
+    sheet: Option<SheetSource>,
     /// The current cell, 0-based in reading order. Kept across sheet
     /// reloads until the tools window closes.
     cell: Option<usize>,
@@ -70,12 +67,10 @@ pub(super) struct Preview {
 
 /// The whole sheet composed before and after, for the palettes in `key`.
 struct Composed {
-    /// The source palette's colors and the palette edits text.
-    key: (Vec<Color>, String),
-    before: Vec<Color>,
-    before_palette: Palette,
-    after: Vec<Color>,
-    after_palette: Palette,
+    /// The source palette's colors and the palette edits' slots.
+    key: (Vec<Color>, Vec<Slot>),
+    before: crate::art::Composed,
+    after: crate::art::Composed,
     /// Which cells draw something (after the cell edits), in reading
     /// order.
     drawn: Vec<bool>,
@@ -86,8 +81,8 @@ pub(super) struct CellImage {
     /// Row-major, `size` wide, as the game draws them (alpha 0 is
     /// transparent).
     pub pixels: Vec<Color>,
-    /// Which pixels are **off-palette**: drawn in a color that is in no
-    /// slot of the palette the image is drawn with.
+    /// Which pixels are **off-palette**: in no slot of the palette the
+    /// image is drawn with, whatever their color.
     pub off_palette: Vec<bool>,
 }
 
@@ -100,7 +95,7 @@ pub(super) struct View {
     pub before: CellImage,
     pub after: CellImage,
     /// The palette slot a click on each pixel selects, in either image:
-    /// the slot a pixel read of it returns now, as the game reads it.
+    /// the slot the art compose puts it in now, with the palette edits.
     /// `None` for an off-palette or transparent pixel.
     pub selects: Vec<Option<i32>>,
 }
@@ -118,23 +113,34 @@ impl Preview {
     /// Takes the sheet as (re)loaded, `None` with no `sprites.png`. The
     /// next [`update`](Self::update) composes it; the current cell is
     /// kept while it still draws something.
-    pub(super) fn set_sheet(&mut self, sheet: Option<Sheet>) {
+    pub(super) fn set_sheet(&mut self, sheet: Option<SheetSource>) {
         self.sheet = sheet;
         self.composed = None;
     }
 
     /// The sheet's columns and rows of whole cells.
-    fn grid(&self, sheet: &Sheet) -> (usize, usize) {
+    fn grid(&self, sheet: &SheetSource) -> (usize, usize) {
         let size = self.sprite_size.max(1);
         let height = sheet.pixels.len() as i32 / sheet.width.max(1);
         ((sheet.width / size) as usize, (height / size) as usize)
     }
 
+    /// The sheet indices of cell `cell`'s pixels (reading order,
+    /// 0-based), in the cell's reading order.
+    fn cell_pixels(&self, sheet: &SheetSource, cell: usize) -> impl Iterator<Item = usize> {
+        let (cols, _) = self.grid(sheet);
+        let pos = crate::cell_edits::CellPos {
+            row: (cell / cols.max(1)) as i32,
+            col: (cell % cols.max(1)) as i32,
+        };
+        crate::cell_edits::cell_pixels(pos, self.sprite_size, sheet.width)
+    }
+
     /// Composes the sheet against the `source` palette and the palette
-    /// edits file's `edits` text, when either (or the sheet) changed since
-    /// the last call.
-    pub(super) fn update(&mut self, source: &Palette, edits: &str) {
-        let key = (source.colors().to_vec(), edits.to_owned());
+    /// edits' `slots`, when either (or the sheet) changed since the last
+    /// call.
+    pub(super) fn update(&mut self, source: &Palette, slots: &[Slot]) {
+        let key = (source.colors().to_vec(), slots.to_vec());
         if self.composed.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
@@ -153,25 +159,25 @@ impl Preview {
                 text,
                 sprite_size: self.sprite_size,
             });
-        let before = crate::art::compose(art, source, None, cells);
-        let after = crate::art::compose(art, source, Some(edits), cells);
+        let compose = |slots| {
+            let palettes = Palettes::from_slots(source.clone(), slots);
+            crate::art::compose(art, &palettes, cells)
+        };
+        let before = compose(None);
+        let after = compose(Some(slots));
         let (cols, rows) = self.grid(sheet);
         let drawn = (0..cols * rows)
-            .map(|i| {
-                cell_pixels(i, cols, sheet.width, self.sprite_size).any(|p| after.pixels[p].a > 0)
-            })
+            .map(|i| self.cell_pixels(sheet, i).any(|p| after.pixels[p].a > 0))
             .collect::<Vec<_>>();
         self.cell = match self.cell {
             Some(c) if drawn.get(c) == Some(&true) => Some(c),
-            Some(c) => step(&drawn, c, Dir::Next),
+            Some(c) => next_drawn(&drawn, c, Dir::Next),
             None => drawn.iter().position(|&d| d),
         };
         self.composed = Some(Composed {
             key,
-            before: before.pixels,
-            before_palette: before.palette,
-            after: after.pixels,
-            after_palette: after.palette,
+            before,
+            after,
             drawn,
         });
     }
@@ -179,7 +185,7 @@ impl Preview {
     /// Steps to the previous or next cell that draws something.
     pub(super) fn step(&mut self, dir: Dir) {
         if let (Some(c), Some(composed)) = (self.cell, &self.composed) {
-            self.cell = step(&composed.drawn, c, dir).or(self.cell);
+            self.cell = next_drawn(&composed.drawn, c, dir).or(self.cell);
         }
     }
 
@@ -191,45 +197,22 @@ impl Preview {
         let Some(cell) = self.cell.filter(|&c| composed.drawn.get(c) == Some(&true)) else {
             return Err("sprites.png draws nothing to preview.");
         };
-        let (cols, _) = self.grid(sheet);
-        let pixels: Vec<usize> = cell_pixels(cell, cols, sheet.width, self.sprite_size).collect();
-        let image = |art: &[Color], palette: &Palette| CellImage {
-            pixels: pixels.iter().map(|&p| art[p]).collect(),
+        let pixels: Vec<usize> = self.cell_pixels(sheet, cell).collect();
+        let image = |art: &crate::art::Composed| CellImage {
+            pixels: pixels.iter().map(|&p| art.pixels[p]).collect(),
             off_palette: pixels
                 .iter()
-                .map(|&p| art[p].a > 0 && slot_of(palette, art[p]).is_none())
+                .map(|&p| art.pixels[p].a > 0 && art.slots[p].is_none())
                 .collect(),
         };
         Ok(View {
             index: cell as i32 + 1,
             size: self.sprite_size,
-            before: image(&composed.before, &composed.before_palette),
-            after: image(&composed.after, &composed.after_palette),
-            selects: pixels
-                .iter()
-                .map(|&p| composed.after[p])
-                .map(|c| {
-                    (c.a > 0)
-                        .then(|| slot_of(&composed.after_palette, c))
-                        .flatten()
-                })
-                .collect(),
+            before: image(&composed.before),
+            after: image(&composed.after),
+            selects: pixels.iter().map(|&p| composed.after.slots[p]).collect(),
         })
     }
-}
-
-/// The slot of `palette` a pixel of color `c` reads as: the lowest of that
-/// RGB.
-fn slot_of(palette: &Palette, c: Color) -> Option<i32> {
-    palette.slot_of(c.r, c.g, c.b)
-}
-
-/// The sheet indices of cell `cell`'s pixels (reading order, 0-based) on a
-/// sheet `cols` cells and `width` pixels wide, row-major.
-fn cell_pixels(cell: usize, cols: usize, width: i32, size: i32) -> impl Iterator<Item = usize> {
-    let (size, width) = (size as usize, width as usize);
-    let (x0, y0) = ((cell % cols) * size, (cell / cols) * size);
-    (0..size * size).map(move |i| (y0 + i / size) * width + x0 + i % size)
 }
 
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
@@ -385,36 +368,36 @@ mod tests {
 
     #[test]
     fn next_skips_cells_that_draw_nothing() {
-        assert_eq!(step(&DRAWN, 1, Dir::Next), Some(3));
+        assert_eq!(next_drawn(&DRAWN, 1, Dir::Next), Some(3));
     }
 
     #[test]
     fn previous_skips_cells_that_draw_nothing() {
-        assert_eq!(step(&DRAWN, 3, Dir::Prev), Some(1));
+        assert_eq!(next_drawn(&DRAWN, 3, Dir::Prev), Some(1));
     }
 
     #[test]
     fn next_wraps_from_the_last_drawn_cell_to_the_first() {
-        assert_eq!(step(&DRAWN, 3, Dir::Next), Some(1));
-        assert_eq!(step(&DRAWN, 4, Dir::Next), Some(1));
+        assert_eq!(next_drawn(&DRAWN, 3, Dir::Next), Some(1));
+        assert_eq!(next_drawn(&DRAWN, 4, Dir::Next), Some(1));
     }
 
     #[test]
     fn previous_wraps_from_the_first_drawn_cell_to_the_last() {
-        assert_eq!(step(&DRAWN, 1, Dir::Prev), Some(3));
-        assert_eq!(step(&DRAWN, 0, Dir::Prev), Some(3));
+        assert_eq!(next_drawn(&DRAWN, 1, Dir::Prev), Some(3));
+        assert_eq!(next_drawn(&DRAWN, 0, Dir::Prev), Some(3));
     }
 
     #[test]
     fn the_only_drawn_cell_steps_to_itself() {
-        assert_eq!(step(&[false, true, false], 1, Dir::Next), Some(1));
-        assert_eq!(step(&[false, true, false], 1, Dir::Prev), Some(1));
+        assert_eq!(next_drawn(&[false, true, false], 1, Dir::Next), Some(1));
+        assert_eq!(next_drawn(&[false, true, false], 1, Dir::Prev), Some(1));
     }
 
     #[test]
     fn a_sheet_that_draws_nothing_has_no_cell_to_step_to() {
-        assert_eq!(step(&[false, false], 0, Dir::Next), None);
-        assert_eq!(step(&[], 0, Dir::Prev), None);
+        assert_eq!(next_drawn(&[false, false], 0, Dir::Next), None);
+        assert_eq!(next_drawn(&[], 0, Dir::Prev), None);
     }
 
     /// A preview of the art `rows` (Pico-8's colors, see
@@ -423,13 +406,21 @@ mod tests {
     fn preview(rows: &[&str], cell_edits: Option<&str>, edits: &str) -> Preview {
         let (pixels, width) = art(rows);
         let mut preview = Preview::new(2);
-        preview.set_sheet(Some(Sheet {
+        preview.set_sheet(Some(SheetSource {
             pixels,
             width,
             cell_edits: cell_edits.map(str::to_owned),
         }));
-        preview.update(&Palette::pico8(), edits);
+        update(&mut preview, edits);
         preview
+    }
+
+    /// Composes `preview` with Pico-8's source palette and the palette
+    /// edits file text `edits`.
+    fn update(preview: &mut Preview, edits: &str) {
+        let (slots, warnings) = crate::palette_edits::read(edits, 16);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        preview.update(&Palette::pico8(), &slots.expect("the edits read"));
     }
 
     /// No palette edits: Pico-8's 16 slots, in order.
@@ -477,7 +468,7 @@ mod tests {
     #[test]
     fn no_sheet_or_a_sheet_that_draws_nothing_shows_a_message() {
         let mut p = Preview::new(2);
-        p.update(&Palette::pico8(), UNEDITED);
+        update(&mut p, UNEDITED);
         assert!(p.view().is_err_and(|m| m.contains("sprites.png")));
         let p = preview(&["....", "...."], None, UNEDITED);
         assert!(p.view().is_err_and(|m| m.contains("draws nothing")));
@@ -508,7 +499,7 @@ mod tests {
     fn after_follows_an_edit_made_after_the_sheet_loaded() {
         let mut p = preview(&["rg", "kr"], None, UNEDITED);
         assert_eq!(p.view().unwrap().after.pixels, art(&["rg", "kr"]).0);
-        p.update(&Palette::pico8(), &red_recolored());
+        update(&mut p, &red_recolored());
         assert_eq!(p.view().unwrap().after.pixels, art(&["Yg", "kY"]).0);
     }
 
@@ -537,18 +528,59 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_slot_s_pixel_is_off_palette_though_a_slot_now_has_its_color() {
+        // An import of three colors whose third is red: red's source
+        // slot 9 is deleted, and slot 3 is recolored to red's RGB.
+        let p = preview(
+            &["rk", "rk"],
+            None,
+            r#"return { { from = 1 }, { from = 2 }, { from = 3, color = "ff004d" } }"#,
+        );
+        let view = p.view().unwrap();
+        assert_eq!(view.after.pixels, art(&["rk", "rk"]).0);
+        assert_eq!(view.after.off_palette, [true, false, true, false]);
+        assert_eq!(view.before.off_palette, [false; 4]);
+        assert_eq!(view.selects, [None, Some(1), None, Some(1)]);
+    }
+
+    #[test]
+    fn a_pixel_selects_its_own_slot_when_another_slot_has_its_color() {
+        // Red (slot 9) recolored to black, slot 1's color.
+        let p = preview(
+            &["rk", "kr"],
+            None,
+            &UNEDITED.replace("{ from = 9 }", r#"{ from = 9, color = "000000" }"#),
+        );
+        let view = p.view().unwrap();
+        assert_eq!(view.after.pixels, art(&["kk", "kk"]).0);
+        assert_eq!(view.selects, [Some(9), Some(1), Some(1), Some(9)]);
+    }
+
+    #[test]
+    fn a_pixel_a_cell_edit_remaps_selects_the_slot_it_is_drawn_in() {
+        let p = preview(
+            &["rk", "k."],
+            Some(r#"return { ["0,0"] = { remap = { [9] = 12 }, flip_x = true } }"#),
+            UNEDITED,
+        );
+        let view = p.view().unwrap();
+        assert_eq!(view.after.pixels, art(&["kg", ".k"]).0);
+        assert_eq!(view.selects, [Some(1), Some(12), None, Some(1)]);
+    }
+
+    #[test]
     fn a_reloaded_sheet_keeps_the_current_cell_while_it_draws_something() {
         let mut p = preview(&["rg..rgrg", "gr..grgr"], None, UNEDITED);
         p.step(Dir::Next);
         assert_eq!(index(&p), 3);
         let reload = |p: &mut Preview, rows: &[&str]| {
             let (pixels, width) = art(rows);
-            p.set_sheet(Some(Sheet {
+            p.set_sheet(Some(SheetSource {
                 pixels,
                 width,
                 cell_edits: None,
             }));
-            p.update(&Palette::pico8(), UNEDITED);
+            update(p, UNEDITED);
         };
         reload(&mut p, &["kk..rgrg", "kk..grgr"]);
         assert_eq!(index(&p), 3);

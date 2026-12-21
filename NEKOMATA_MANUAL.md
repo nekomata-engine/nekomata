@@ -152,7 +152,7 @@ my_game/
     main_menu.lua    -- optional: require "scenes.main_menu" - source code can be in folders
   images/            -- optional: .png images of any size, file stems become image names
     title.png
-  sfx/               -- optional: .wav files, file stems become sfx names
+  sfx/               -- optional: .wav files, file stems become sample names (see Samples)
     jump.wav
     coin.wav
   music/             -- optional: .ogg/.mp3/.wav/.flac, file stems become track names
@@ -236,7 +236,7 @@ imports kept as globals are `Player = require("player")`. lua-language-server's
 `lowercase-global` lint flags any unguarded lowercase assignment at file scope
 as an accidental missing `local`; a command-line `lua-language-server --check`
 needs `--checklevel=Information` to show it. Engine API (`gfx`,
-`input`, `sfx`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
+`input`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
 lowercase and is exempt
 from the lint via `meta/nekomata.lua`.
 
@@ -321,18 +321,13 @@ gfx.COLOR_TRUE_WHITE
 
 -- Sound
 
-sfx.play(name)
-sfx.play_ex(name, volume, pitch, pan)
-sfx.stop(name)
-sfx.stop_all()
-sfx.is_playing(name)
 music.play(name)
 music.loop(name)
 music.stop()
 music.play_ex(name, volume, pitch, pan, loop)
 music.mutate(volume, pitch, pan)
 
--- Synth (generated tones, no .wav)
+-- Synth (generated tones, and .wav files as samples)
 
 synth.sfx(opts)   -- start a voice on the SFX bus, returns id
 synth.music(opts) -- start a voice on the Music bus, returns id
@@ -1344,38 +1339,13 @@ exposed; the sticks and triggers come through `input.stick` and
 covers gamepad input; if you need finer-grained control than that, you've likely
 outgrown Nekomata. Fork the engine or use Love2D!
 
-### `sfx`
-
-- `sfx.play(name)` — play `sfx/<name>.wav`. Unknown names silently no-op. Each
-  sfx has a pool of 8 voices that overlap; the 9th simultaneous play steals the
-  oldest.
-- `sfx.play_ex(name, volume, pitch, pan)` — fire-and-forget with per-call
-  params. Useful for varied one-shot effects without needing to commit extra
-  `.wav` files. All three params required:
-  - `volume` (number) — `0..1` multiplier on the pause-menu sfx volume. `1.0` is
-    identity. Clamped.
-  - `pitch` (number) — pitch multiplier. `1.0` is identity, `0.5` is an octave
-    down, `2.0` is an octave up. Useful with `math.random` for varied footsteps
-    / coin pickups from a single .wav.
-  - `pan` (number) — stereo pan, `-1..1`. `-1` left, `0` center, `1` right.
-    Clamped.
-- `sfx.stop(name)` — stop every playing voice of `name`. Unknown or idle names
-  silently no-op.
-- `sfx.stop_all()` — stop every voice of every loaded sfx.
-- `sfx.is_playing(name)` — `true` if any voice of `name` is currently playing,
-  `false` for unknown or idle names.
-
-  These only act on `.wav` sound effects. Synth voices (`synth.sfx`,
-  `synth.music`) and music tracks keep playing; stop those with `synth.stop` /
-  `synth.stop_all` and `music.stop`.
-
 ### `synth`
 
-Tones generated and mixed on the audio thread, with no `.wav` files. Lives in
-its own `synth` namespace (not `sfx`) because a voice can sustain like music as
-readily as it fires a one-shot effect; `examples/jumper.lua` uses it for both a
-bass riff and a sustained pad chord progression. The synth runs independently of
-the `.wav`-backed `sfx.play` pool. See also `examples/presets`, which plays every
+Sound generated and mixed on the audio thread: tones from the models, and
+`.wav` files under `sfx/` played as [samples](#samples). A voice can sustain
+like music as readily as it fires a one-shot effect; `examples/jumper.lua` uses
+it for both a bass riff and a sustained pad chord progression, and
+`examples/sound` plays `.wav` sound effects. See also `examples/presets`, which plays every
 factory preset and a short demo song per genre. The tools window's [instrument editor](#instrument-editor) shapes
 a voice's opts by ear and saves them as an instrument file you `require`.
 
@@ -1617,7 +1587,7 @@ loudness as it moves, so a hard-panned one is a little louder on its side
 so a panned voice's tail still comes back from both sides. A game moves a
 playing voice with `synth.set_pan`, and a song with the `PAN` step command.
 A dry bounce stays centred (the game pans the sound effect when it plays it);
-a wet one keeps the pan. Sampled sound effects pan with `sfx.play_ex`.
+a wet one keeps the pan. A sample part pans like any other part.
 
 #### Sends settings
 
@@ -1824,7 +1794,9 @@ and repeat the part in the chain, or let a looping song repeat it.
 #### Migrating from file sound effects
 
 A `.wav` file under `sfx/` is a [sample](#samples), played by an instrument
-with a sample part (ADR 0033). `nekomata migrate` writes
+with a sample part (ADR 0033). The `sfx` namespace is gone: every `sfx.*`
+call raises an error naming `synth.sfx` and `nekomata migrate`. `nekomata
+migrate` writes
 `instruments/<name>.lua` for each `sfx/<name>.wav` that has none: one sample
 part played once, with `freq = 261.63` (C4) so `synth.sfx` plays it at its
 recorded speed. Then, in every `.lua` file:
@@ -2758,13 +2730,15 @@ the old one first.
 - `music.stop()` — stop whatever's playing. No-op if nothing is.
 - `music.play_ex(name, volume, pitch, pan, loop)` — play with explicit initial
   params. `loop` is a boolean (`true` to loop forever, `false` to play once).
-  The other params follow `sfx.play_ex`. The chosen volume / pitch / pan become
+  `volume` is a `0..1` multiplier on the pause-menu music volume, `pitch` a
+  speed multiplier (`1.0` as recorded, `2.0` an octave up) and `pan` `-1..1`
+  (left to right). The chosen volume / pitch / pan become
   the initial values that subsequent `music.mutate` calls modulate from.
 - `music.mutate(volume, pitch, pan)` — modulate the **currently playing**
   track's params in place. Replace semantics: each call sets the absolute
   values, no stacking. No-op when nothing is playing. Use this for ducking music
   under dialogue, pitch-warping during hitstun, and fade-outs on death. Volume /
-  pitch / pan ranges match `sfx.play_ex`. The engine doesn't expose getters by
+  pitch / pan ranges match `music.play_ex`. The engine doesn't expose getters by
   design. Track values in your own game state if you want to tween (see
   `examples/music`).
 
@@ -2776,9 +2750,9 @@ Recognized extensions: `.ogg`, `.mp3`, `.wav`, `.flac`. **OGG is recommended for
 music as they're small and cross-platform.**
 
 The file stem is the name; `music/intro.ogg` is `music.play("intro")`. Music
-lives in a separate directory from sfx because the formats and lifetimes differ
-— sfx is loaded fully into memory and one-shotted, music is decoded
-incrementally on the audio thread.
+lives in a separate directory from `sfx/` because the formats and lifetimes
+differ: a sample is loaded fully into memory and played by the synth's mixer,
+music is decoded incrementally on the audio thread.
 
 ### `util`
 
@@ -3113,6 +3087,7 @@ clock:
 
 ```lua
 local Anims = require("animations.hero")
+local STEP = require("instruments.step") -- plays sfx/step.wav
 
 function _init()
   State = { anim = anim.player(Anims), x = 60 }
@@ -3121,7 +3096,7 @@ end
 function _update(dt)
   State.anim:play(moving and "walk" or "idle") -- no-op if already playing
   for _, e in ipairs(State.anim:update(dt)) do
-    if e == "step" then sfx.play("step") end
+    if e == "step" then synth.sfx(STEP) end
   end
 end
 
@@ -3592,12 +3567,13 @@ save: a jingle plays again, or a second copy of a song starts under the first.
 
 ```lua
 local LEVELS = neko.read_json("data/levels.json") -- a read: fine at the top
+local START = require("instruments.start") -- a read too
 
--- Don't: `sfx.play("start")` here would play on every save.
+-- Don't: `synth.sfx(START)` here would play on every save.
 
 function _init()
   State = { level = 1 }
-  sfx.play("start") -- an action: runs once, and again on reset
+  synth.sfx(START) -- an action: runs once, and again on reset
   gfx.shader_set("crt")
 end
 ```
@@ -3682,11 +3658,11 @@ What a reset leaves alone:
 
 - `neko.elapsed` keeps counting from session start. Track your own counter in
   `State` for a per-run timer.
-- Music and sfx already playing. Stop them in `_init` if you want silence on
+- Music and sound effects already playing. Stop them in `_init` if you want silence on
   reset.
 - On-disk state: save data, pause-menu volumes, the fullscreen setting, and
   keyboard / gamepad remaps.
-- Loaded assets (`sprites.png`, images, sfx, music).
+- Loaded assets (`sprites.png`, images, samples, music).
 - The window. Changes to the game size in `_config` apply on the next restart.
 
 Use `neko.IS_DEV` in `_init` to set up `State` in the scene or situation you are
@@ -3748,8 +3724,9 @@ reason shown, and is never overwritten.
 
 ### Jukebox
 
-Lists every `.wav` in `<project>/sfx/` and lets you audition them. Selected
-sounds play automatically on selection change (Pico-8 SFX editor style), so you
+Lists every `.wav` in `<project>/sfx/` and lets you audition them, each played
+once at its recorded speed as a [sample](#samples). Selected sounds play
+automatically on selection change (Pico-8 SFX editor style), so you
 can just arrow through the list to hear each one.
 
 - **up** / **down** or **W** / **S** to select.
@@ -3919,9 +3896,10 @@ opens. The same rules hold in the [Song](#songs) and
 
 A **bounce** prints an instrument, played at one note, to a WAV file:
 `instruments/<name>.lua` becomes `sfx/<name>.wav`. From there it's an ordinary
-file-based sound effect: `sfx.play("<name>")` plays it and the jukebox lists
-it. Bounce a sound to freeze it (later edits to the instrument don't change the
-file), to play it as a sample instead of synthesizing it, or to take it into
+[sample](#samples): a part with `sample = "<name>"` plays it and the jukebox
+lists it. Bounce a sound to freeze it (later edits to the instrument don't
+change the file), to play it as a sample instead of synthesizing it, or to
+take it into
 another program.
 
 ```sh

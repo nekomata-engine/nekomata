@@ -1069,7 +1069,7 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         state.pending.push(Command::Mutate(seed));
     }
 
-    // Undo and Revert, top right beside the patch name.
+    // Undo and Revert, top right beside the instrument's name.
     if !doc.can_undo() {
         d.gui_disable();
     }
@@ -1961,7 +1961,7 @@ mod tests {
         state.press_dup();
         assert_eq!(
             state.toast.take().as_deref(),
-            Some("no project: nowhere to save a patch")
+            Some("no project: nowhere to save an instrument")
         );
     }
 
@@ -2000,7 +2000,7 @@ mod tests {
         state.renaming = Some("lead".into());
         assert_eq!(
             state.enter_rename().as_deref(),
-            Some("a patch named lead already exists")
+            Some("an instrument named lead already exists")
         );
         assert_eq!(state.renaming.as_deref(), Some("lead"), "still open");
         state.renaming = Some("bass_soft".into());

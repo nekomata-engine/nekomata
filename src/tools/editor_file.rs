@@ -632,10 +632,10 @@ impl<K: Kind> EditorFiles<K> {
         else {
             return Err(format!("open {} first", self.a_noun()));
         };
-        let noun = self.kind.noun();
+        let (noun, a_noun) = (self.kind.noun(), self.a_noun());
         if !is_file_name(new) {
             return Err(format!(
-                "\"{new}\" isn't a {noun} name: use letters, digits, _ and -"
+                "\"{new}\" isn't {a_noun} name: use letters, digits, _ and -"
             ));
         }
         if new == old {
@@ -647,7 +647,7 @@ impl<K: Kind> EditorFiles<K> {
             .iter()
             .any(|n| *n != old && n.eq_ignore_ascii_case(new))
         {
-            return Err(format!("a {noun} named {new} already exists"));
+            return Err(format!("{a_noun} named {new} already exists"));
         }
         let moved = self.kind.move_file(&dir, &old, new)?;
         let fingerprint = Fingerprint::of(&dir.join(format!("{new}.lua")));

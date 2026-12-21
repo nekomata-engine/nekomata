@@ -34,6 +34,8 @@ pub enum CommandType {
     Res,
     Aux,
     Pan,
+    Srv,
+    Sdl,
 }
 
 /// One step command: its type and its value, `0x00..=0xFF`. A step holds
@@ -76,7 +78,7 @@ const NOTE: &[StepKind] = &[StepKind::Note];
 
 /// Every step command type, in [`CommandType`]'s order (ADR 0023's): the
 /// order the editor cycles through them.
-pub const COMMANDS: [CommandInfo; 21] = {
+pub const COMMANDS: [CommandInfo; 23] = {
     use CommandType::*;
     [
         info(Arp, "ARP", NOTE_TIE),
@@ -100,6 +102,8 @@ pub const COMMANDS: [CommandInfo; 21] = {
         info(Res, "RES", ALL),
         info(Aux, "AUX", ALL),
         info(Pan, "PAN", ALL),
+        info(Srv, "SRV", ALL),
+        info(Sdl, "SDL", ALL),
     ]
 };
 
@@ -136,6 +140,8 @@ impl CommandType {
             Res => SoundControl::Resonance,
             Aux => SoundControl::Aux,
             Pan => SoundControl::Pan,
+            Srv => SoundControl::ReverbSend,
+            Sdl => SoundControl::DelaySend,
             Arp | Arc | Ret | Del | Kil | Off | Cha | Hop | Tpo | Pit | Psl | Pbn | Pvb | Pvx => {
                 return None;
             }
@@ -407,6 +413,8 @@ impl StepCommand {
                 p if p < 0.0 => format!("pan {}% left", (-p * 100.0).round()),
                 p => format!("pan {}% right", (p * 100.0).round()),
             },
+            Srv => level("the reverb send"),
+            Sdl => level("the delay send"),
         }
     }
 }
@@ -538,11 +546,12 @@ mod tests {
         use CommandType::*;
         let rest = |from, by| CommandType::cycle(from, StepKind::Rest, by);
         assert_eq!(rest(None, 1), Some(Del));
-        assert_eq!(rest(None, -1), Some(Pan));
+        assert_eq!(rest(None, -1), Some(Sdl));
         assert_eq!(rest(Some(Kil), 1), Some(Hop), "OFF isn't on a rest");
         assert_eq!(rest(Some(Aux), 1), Some(Pan));
-        assert_eq!(rest(Some(Pan), 1), Some(Del));
-        assert_eq!(rest(Some(Del), -2), Some(Aux));
+        assert_eq!(rest(Some(Pan), 1), Some(Srv));
+        assert_eq!(rest(Some(Sdl), 1), Some(Del));
+        assert_eq!(rest(Some(Del), -2), Some(Srv));
         assert_eq!(rest(None, 0), None);
         assert_eq!(CommandType::cycle(None, StepKind::Note, 1), Some(Arp));
     }
@@ -635,6 +644,20 @@ mod tests {
         assert_eq!(explained("PAN40"), "pan 50% left");
         assert_eq!(explained("PANC0"), "pan 50% right");
         assert_eq!(explained("PANFF"), "pan 100% right");
+        assert_eq!(explained("SRV80"), "set the reverb send to 50%");
+        assert_eq!(explained("SDLFF"), "set the delay send to 100%");
+        assert_eq!(explained("SDL00"), "set the delay send to 0%");
+    }
+
+    #[test]
+    fn the_send_commands_set_the_voices_send_levels_on_any_step() {
+        for kind in [StepKind::Note, StepKind::Tie, StepKind::Rest] {
+            let srv = StepCommand::parse("SRV40", kind).unwrap();
+            assert_eq!(srv.kind.sound_control(), Some(SoundControl::ReverbSend));
+            let sdl = StepCommand::parse("SDLC0", kind).unwrap();
+            assert_eq!(sdl.kind.sound_control(), Some(SoundControl::DelaySend));
+            assert_eq!(sdl.to_string(), "SDLC0");
+        }
     }
 
     fn commands(texts: [Option<&str>; COLUMNS]) -> StepCommands {

@@ -561,6 +561,21 @@ mod tests {
     }
 
     #[test]
+    fn s_narrows_to_the_send_commands_on_any_step() {
+        for step in [Step::note(60, 1.0), Step::TIE, Step::REST] {
+            assert_eq!(typed_types("S", step), [CommandType::Srv, CommandType::Sdl]);
+            assert_eq!(
+                type_letter(Some("S"), step, b'R'),
+                Letter::Picked(CommandType::Srv)
+            );
+            assert_eq!(
+                type_letter(Some("S"), step, b'D'),
+                Letter::Picked(CommandType::Sdl)
+            );
+        }
+    }
+
+    #[test]
     fn a_typed_command_shows_over_the_cells_command() {
         let step = Step::note(60, 1.0)
             .with_cmd(

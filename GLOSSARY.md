@@ -462,8 +462,8 @@ details, no specs.
   its pitch and **step volume**: a three-letter type and a two-digit hex
   value (`ARP37`, `TBR80`). Up to three per step, one in each **command
   column**. Some move notes in time
-  or pitch; some set the playing **voice**'s **model** controls or filter,
-  over the **instrument**'s own values.
+  or pitch; some set the playing **voice**'s **model** controls, filter,
+  **pan** or **send** levels, over the **instrument**'s own values.
   _Avoid_: effect, FX, step FX (an **effect** is hitstop, shake, flash or
   slow-mo), parameter lock, p-lock.
 - **Tick** — a sixth of a **step**: the unit **step commands** count time
@@ -589,7 +589,8 @@ details, no specs.
 - **Aux output** (ADR 0021) — a **model**'s second output, a
   variant of its main sound. A **part** crossfades between the two (`aux`).
 - **Send** — one of the synth's two shared processors, **reverb** or
-  **delay**, that every synth voice feeds by its own level. There is one of
+  **delay**, that every synth voice feeds by its own level: its
+  **instrument**'s, or a step's `SRV` or `SDL`. There is one of
   each for the whole synth, and both return in stereo over the dry mix.
   They hear each voice after its **pan**: the delay's echoes come back
   from the voice's side, while the reverb's room spreads every voice

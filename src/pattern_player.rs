@@ -1691,6 +1691,98 @@ mod tests {
             }
         }
 
+        /// Send commands: `SRV` and `SDL` set the step's voice's reverb and
+        /// delay send levels, by the sound commands' rules.
+        mod sends {
+            use super::*;
+            use crate::audio_engine::SoundControl;
+
+            fn set(voice: u32, control: SoundControl, value: u8) -> Action {
+                Action::SetSound {
+                    voice,
+                    control,
+                    value: Some(f32::from(value) / 255.0),
+                }
+            }
+
+            #[test]
+            fn srv_and_sdl_set_the_send_levels_of_the_note_they_start() {
+                let actions = timed(vec![note_with("C4", "SRV40")]);
+                assert_eq!(actions[1], (0, set(1, SoundControl::ReverbSend, 0x40)));
+                let actions = timed(vec![note_with("C4", "SDLFF")]);
+                assert_eq!(
+                    actions[1],
+                    (0, set(1, SoundControl::DelaySend, 0xFF)),
+                    "SDLFF feeds the delay in full"
+                );
+            }
+
+            #[test]
+            fn a_notes_send_level_holds_through_its_ties() {
+                let actions = timed(vec![note_with("C4", "SRV40"), Step::TIE, Step::TIE]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (0, set(1, SoundControl::ReverbSend, 0x40)),
+                        (3 * STEP, Action::NoteOff { voice: 1 }),
+                    ],
+                    "the ties set nothing more"
+                );
+            }
+
+            #[test]
+            fn on_a_tie_they_change_the_held_voices_sends_from_that_step() {
+                let actions = timed(vec![note("C4"), tie_with("SDL80", None), Step::TIE]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, set(1, SoundControl::DelaySend, 0x80)),
+                        (3 * STEP, Action::NoteOff { voice: 1 }),
+                    ]
+                );
+            }
+
+            #[test]
+            fn on_a_rest_they_shape_what_the_released_note_sends() {
+                let actions = timed(vec![note("C4"), rest_with("SRVFF")]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (STEP, Action::NoteOff { voice: 1 }),
+                        (STEP, set(1, SoundControl::ReverbSend, 0xFF)),
+                    ]
+                );
+            }
+
+            #[test]
+            fn the_next_note_sends_at_its_instruments_levels() {
+                let actions = timed(vec![note_with("C4", "SRV10"), Step::TIE, note("E4")]);
+                assert!(matches!(actions[3].1, Action::NoteOn { voice: 2, .. }));
+                assert!(
+                    !actions[4..]
+                        .iter()
+                        .any(|(_, a)| matches!(a, Action::SetSound { .. })),
+                    "a fresh voice, no send set on it: {actions:?}"
+                );
+                // A legato PSL note goes on in the voice SDL moved: it puts
+                // the sends back.
+                let actions = timed(vec![note_with("C4", "SDL10"), note_with("E4", "PSL03")]);
+                for control in [SoundControl::ReverbSend, SoundControl::DelaySend] {
+                    assert!(
+                        actions.contains(&(
+                            STEP,
+                            Action::SetSound {
+                                voice: 2,
+                                control,
+                                value: None
+                            }
+                        )),
+                        "{control:?} back to the instrument's: {actions:?}"
+                    );
+                }
+            }
+        }
+
         /// `ARP`, `RET` and `PIT`: commands that shape a note's pitch and
         /// onsets.
         mod shaping {

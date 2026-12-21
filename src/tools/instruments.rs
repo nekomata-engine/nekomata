@@ -1497,10 +1497,10 @@ fn draw_picker(
 }
 
 /// Play, left of Dup: drawn for its look only, as [`play_input`]
-/// reads its press. Disabled when the instrument can't play; locked, as
-/// Delete is, under a picker or a rename.
+/// reads its press. Disabled when the instrument can't play. Play, Dup
+/// and Delete are hidden during a rename and locked under a picker.
 fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
-    if state.picker.is_some() || state.renaming.is_some() {
+    if state.picker.is_some() {
         d.gui_lock();
     }
     enabled(d, playable(state).is_ok(), |d| {
@@ -1509,24 +1509,22 @@ fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
     d.gui_unlock();
 }
 
-/// Dup, left of Delete: disabled for a read-only file, which it can't
-/// copy.
+/// Dup, left of Delete: drawn whenever a file is open, a read-only one
+/// too, so a click on that one says why it can't be copied.
 fn draw_dup(d: &mut RaylibDrawHandle, state: &mut State) {
     if state.picker.is_some() {
         d.gui_lock();
     }
-    enabled(d, state.doc().is_some(), |d| {
-        if d.gui_button(dup_button(), "Dup") {
-            state.dup_clicked = true;
-        }
-    });
+    if d.gui_button(dup_button(), "Dup") {
+        state.dup_clicked = true;
+    }
     d.gui_unlock();
 }
 
 /// Delete, left of Undo: drawn for a read-only file too, which can be
 /// deleted. It reads "Delete?" while it waits for the second click.
 fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
-    if state.picker.is_some() || state.renaming.is_some() {
+    if state.picker.is_some() {
         d.gui_lock();
     }
     let label = if state.delete.is_armed() {
@@ -1940,6 +1938,19 @@ mod tests {
         );
         assert!(!exists(&dir, "odd_copy"));
         assert_eq!(state.renaming, None);
+    }
+
+    #[test]
+    fn a_dup_click_on_a_read_only_instrument_says_why_it_cant_copy() {
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("instruments/odd.lua"), "return {").unwrap();
+        state.select("odd");
+        state.dup_clicked = true;
+        after_draw(&mut state);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("read-only instrument: it doesn't load, so Dup can't copy it")
+        );
     }
 
     #[test]

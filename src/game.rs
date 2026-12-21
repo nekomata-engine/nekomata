@@ -1429,45 +1429,6 @@ mod tests {
             let _ = engine().render_for_test(512);
         }
 
-        /// The row a song of one-beat rows plays in the middle of each of
-        /// its first `beats` beats, through `song.position` on track 0:
-        /// `None` once it has ended. Each of `rows` is a Lua row table's
-        /// insides; `"a"` is a chain of one beat.
-        fn rows_played(rows: &[&str], beats: usize) -> Vec<Option<u64>> {
-            let _guard = lock_engine_for_test();
-            engine().install_part_renderers_for_test();
-            crate::song_registry::stop_all();
-            let mut game = game();
-            let rows: Vec<String> = rows.iter().map(|r| format!("{{ {r} }}")).collect();
-            let tune: u64 = game
-                .frame()
-                .lua
-                .load(format!(
-                    r#"
-                    return song.compile({{
-                      bpm = 60,
-                      instruments = {{ lead = {{ shape = synth.ADSR }} }},
-                      phrases = {{ a = {{ steps = "C4", steps_per_beat = 1, instrument = "lead" }} }},
-                      chains = {{ a = {{ "a" }} }},
-                      rows = {{ {} }},
-                    }})
-                    "#,
-                    rows.join(", ")
-                ))
-                .eval()
-                .unwrap();
-            play(&mut game, tune);
-            let mut seen = Vec::new();
-            let _ = crate::song_registry::tests::run(24_000);
-            for _ in 0..beats {
-                seen.push(position(&mut game, tune, 0).first().copied());
-                let _ = crate::song_registry::tests::run(48_000);
-            }
-            crate::song_registry::stop_all();
-            let _ = engine().render_for_test(512);
-            seen
-        }
-
         #[test]
         fn row_markers_are_accepted_on_a_rows_table() {
             let _guard = lock_engine_for_test();
@@ -1486,7 +1447,7 @@ mod tests {
         #[test]
         fn a_song_stops_after_its_last_row() {
             assert_eq!(
-                rows_played(&[r#""a""#, r#""a""#], 3),
+                rows_seen(&[r#""a""#, r#""a""#], "song.play(S)", &[], 3),
                 [Some(0), Some(1), None]
             );
         }
@@ -1494,12 +1455,14 @@ mod tests {
         #[test]
         fn a_loop_back_goes_to_the_nearest_loop_start_above_it() {
             assert_eq!(
-                rows_played(
+                rows_seen(
                     &[
                         r#""a""#,
                         r#""a", loop_start = true"#,
                         r#""a", loop_back = true"#
                     ],
+                    "song.play(S)",
+                    &[],
                     6
                 ),
                 [Some(0), Some(1), Some(2), Some(1), Some(2), Some(1)]
@@ -1509,7 +1472,12 @@ mod tests {
         #[test]
         fn a_loop_back_without_a_loop_start_goes_to_row_0() {
             assert_eq!(
-                rows_played(&[r#""a""#, r#""a", loop_back = true"#, r#""a""#], 5),
+                rows_seen(
+                    &[r#""a""#, r#""a", loop_back = true"#, r#""a""#],
+                    "song.play(S)",
+                    &[],
+                    5
+                ),
                 [Some(0), Some(1), Some(0), Some(1), Some(0)]
             );
         }
@@ -1517,7 +1485,12 @@ mod tests {
         #[test]
         fn a_stop_ends_the_song_at_its_rows_end() {
             assert_eq!(
-                rows_played(&[r#""a""#, r#""a", stop = true"#, r#""a""#], 4),
+                rows_seen(
+                    &[r#""a""#, r#""a", stop = true"#, r#""a""#],
+                    "song.play(S)",
+                    &[],
+                    4
+                ),
                 [Some(0), Some(1), None, None]
             );
         }
@@ -1533,7 +1506,7 @@ mod tests {
                 r#""a", loop_start = true, loop_back = true"#,
             ];
             assert_eq!(
-                rows_played(&rows, 5),
+                rows_seen(&rows, "song.play(S)", &[], 5),
                 [Some(0), Some(1), Some(2), Some(1), Some(2)]
             );
         }

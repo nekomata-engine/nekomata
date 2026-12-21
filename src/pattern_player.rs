@@ -21,7 +21,7 @@ use crate::effect::Xorshift32;
 use crate::pattern::{
     InstrumentIndex, NoteOn, Pattern, PatternClock, PitchGlide, Step, TICKS_PER_STEP, voice_volume,
 };
-use crate::step_command::{ArpShape, CommandType, PVX_TIMES, StepCommand, StepCommands};
+use crate::step_command::{ArpShape, CommandType, HOP_STOP, PVX_TIMES, StepCommand, StepCommands};
 
 /// What a step asks of the voices.
 // A note-on carries its patch, modulator slots and all; the mixer hands
@@ -115,10 +115,6 @@ struct Arp {
     /// Ticks since it started, or since an `ARC` reshaped it.
     elapsed: u32,
 }
-
-/// The `HOP` value that silences a song's track until its row ends (ADR
-/// 0035, ADR 0036).
-const HOP_STOP: u8 = 0xFF;
 
 /// How a song's phrase ends once a `HOP` or its last step has played: see
 /// [`PatternPlayer::ends_next`].
@@ -422,16 +418,25 @@ impl PatternPlayer {
     /// tie or a `PSL` on the first step continues from before. `pattern`
     /// has as many tracks as the one before. Doesn't allocate.
     pub fn continue_into(&mut self, pattern: &Pattern, from: usize) {
+        let from = self.begin_at(pattern, from);
+        self.clock.restart(pattern.steps_per_beat, from as u64);
+    }
+
+    /// Moves to `pattern`'s step `from` (0 if `pattern` is shorter), every
+    /// track's `HOP` forgotten, and returns the step: what
+    /// [`PatternPlayer::continue_into`] and [`PatternPlayer::start_at`]
+    /// share before they set the clock.
+    fn begin_at(&mut self, pattern: &Pattern, from: usize) -> usize {
         let from = if from < pattern.max_track_len() {
             from
         } else {
             0
         };
-        self.clock.restart(pattern.steps_per_beat, from as u64);
         self.current_step = from;
         for track in &mut self.tracks {
             track.hop = Hop::default();
         }
+        from
     }
 
     /// Cuts a song's phrase off where it is: releases what its tracks
@@ -462,18 +467,10 @@ impl PatternPlayer {
     /// pitch and the held voice's instrument go on, as through
     /// [`PatternPlayer::continue_into`]. Doesn't allocate.
     pub fn start_at(&mut self, pattern: &Pattern, from: usize, bpm: f32, at: f64, now: u64) {
-        let from = if from < pattern.max_track_len() {
-            from
-        } else {
-            0
-        };
+        let from = self.begin_at(pattern, from);
         self.clock
             .start_at(bpm, pattern.steps_per_beat, from as u64, at, now);
-        self.current_step = from;
         self.finished = false;
-        for track in &mut self.tracks {
-            track.hop = Hop::default();
-        }
     }
 
     /// Advances one output sample. If a step or one of its ticks starts on

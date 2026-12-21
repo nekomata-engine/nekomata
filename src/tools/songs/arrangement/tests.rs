@@ -1,7 +1,7 @@
 //! The arrangement screen, driven key by key without a window.
 
 use super::*;
-use song_doc::Marker;
+use crate::song::Marker;
 use std::path::Path;
 
 const INSTRUMENT: &str = "return { model = synth.VIRTUAL_ANALOG }\n";
@@ -830,7 +830,7 @@ fn marks(state: &State, row: usize) -> String {
     Marker::ALL
         .into_iter()
         .filter(|k| k.on(m))
-        .map(glyph)
+        .map(Marker::glyph)
         .collect()
 }
 

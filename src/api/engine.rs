@@ -885,15 +885,14 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 
     let mut rows = Vec::new();
     let mut markers = Vec::new();
-    // Whether any row writes a row marker key, true or false.
     if let Some(rows_tbl) = data.get::<Option<LuaTable>>("rows")? {
         for (r, row) in rows_tbl.sequence_values::<LuaValue>().enumerate() {
             let not_a_list = || fail(format!("row {} must be a list of chain names", r + 1));
             let LuaValue::Table(row) = row? else {
                 return Err(not_a_list());
             };
-            // A cell can be nil, so count to the last one written. The
-            // row markers are keys beside the cells (ADR 0036).
+            // A song cell can be nil, so count to the last one written. The
+            // row markers are keys beside the song cells (ADR 0036).
             let mut width = 0;
             let mut marks = crate::song::RowMarkers::default();
             for pair in row.pairs::<LuaValue, LuaValue>() {
@@ -906,26 +905,17 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
                     LuaValue::String(key) => key.to_string_lossy().to_string(),
                     _ => return Err(not_a_list()),
                 };
-                let mark = match key.as_str() {
-                    "loop_start" => &mut marks.loop_start,
-                    "loop_back" => &mut marks.loop_back,
-                    "stop" => &mut marks.stop,
-                    _ => {
-                        return Err(fail(format!(
-                            "row {}: unknown key `{key}`; a row holds chain names and \
-                             `loop_start`, `loop_back`, `stop`",
-                            r + 1
-                        )));
-                    }
+                let Some(marker) = crate::song::Marker::of_key(&key) else {
+                    return Err(fail(crate::song::unknown_row_key(r + 1, &key)));
                 };
                 let LuaValue::Boolean(on) = value else {
-                    return Err(fail(format!(
-                        "row {}: `{key}` must be true or false, got a {}",
+                    return Err(fail(crate::song::marker_not_a_bool(
                         r + 1,
-                        value.type_name()
+                        &key,
+                        value.type_name(),
                     )));
                 };
-                *mark = on;
+                *marker.of(&mut marks) = on;
             }
             let mut cells = Vec::with_capacity(width);
             for t in 1..=width {

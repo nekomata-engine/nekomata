@@ -26,7 +26,10 @@ use super::restricted_loader::{self, Data};
 use super::step_doc::{
     self, HIGHEST_NOTE, LOWEST_NOTE, Step, TOKENS_PER_LINE, Tokens, key, lua_string,
 };
-use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, RowMarkers, is_valid_name};
+use crate::song::{
+    MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, Marker, RowMarkers, is_valid_name,
+    marker_not_a_bool, unknown_row_key,
+};
 use crate::step_command::StepCommand;
 
 /// The first lines of every file the editor writes.
@@ -126,42 +129,6 @@ pub(crate) struct Song {
     /// Each row's row markers (ADR 0036), by row; a row past the end has
     /// none. Never longer than `rows`.
     pub markers: Vec<RowMarkers>,
-}
-
-/// One of a row's three **row markers** (ADR 0036).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Marker {
-    LoopStart,
-    LoopBack,
-    Stop,
-}
-
-impl Marker {
-    /// In the order the row-number column and the file show them.
-    pub(crate) const ALL: [Marker; 3] = [Marker::LoopStart, Marker::LoopBack, Marker::Stop];
-
-    /// Its key on a row's table in a song file.
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            Marker::LoopStart => "loop_start",
-            Marker::LoopBack => "loop_back",
-            Marker::Stop => "stop",
-        }
-    }
-
-    /// Its flag in `markers`.
-    pub(crate) fn of(self, markers: &mut RowMarkers) -> &mut bool {
-        match self {
-            Marker::LoopStart => &mut markers.loop_start,
-            Marker::LoopBack => &mut markers.loop_back,
-            Marker::Stop => &mut markers.stop,
-        }
-    }
-
-    /// Whether `markers` has it.
-    pub(crate) fn on(self, mut markers: RowMarkers) -> bool {
-        *self.of(&mut markers)
-    }
 }
 
 impl Song {
@@ -744,17 +711,11 @@ fn read_rows(value: Data) -> Result<(Rows, Vec<RowMarkers>), String> {
                 cells.push((key, value));
                 continue;
             };
-            let Some(marker) = Marker::ALL.into_iter().find(|m| m.key() == key) else {
-                return Err(format!(
-                    "{place}: unknown key `{key}`; a row holds chain names and \
-                     `loop_start`, `loop_back`, `stop`"
-                ));
+            let Some(marker) = Marker::of_key(&key) else {
+                return Err(unknown_row_key(r + 1, &key));
             };
             let Data::Bool(on) = value else {
-                return Err(format!(
-                    "{place}: `{key}` must be true or false, got a {}",
-                    kind(&value)
-                ));
+                return Err(marker_not_a_bool(r + 1, &key, kind(&value)));
             };
             *marker.of(&mut marks) = on;
         }
@@ -1702,10 +1663,7 @@ pub(crate) fn audition_spec(
         phrases: BTreeMap::from([(phrase.to_string(), spec)]),
         chains: BTreeMap::from([(phrase.to_string(), vec![EntrySpec::from(phrase)])]),
         rows: vec![vec![Some(phrase.to_string())]],
-        markers: vec![RowMarkers {
-            loop_back: true,
-            ..RowMarkers::default()
-        }],
+        markers: vec![RowMarkers::LOOP_BACK],
     })
 }
 
@@ -2843,9 +2801,10 @@ return {
         (0..song.rows.len())
             .map(|r| {
                 let m = song.markers_at(r);
-                [(m.loop_start, '['), (m.loop_back, ']'), (m.stop, '■')]
+                Marker::ALL
                     .into_iter()
-                    .filter_map(|(on, glyph)| on.then_some(glyph))
+                    .filter(|marker| marker.on(m))
+                    .map(Marker::glyph)
                     .collect()
             })
             .collect()
@@ -3031,10 +2990,7 @@ return {
         );
         assert!(crate::song::compile(spec).is_ok());
         // A chain alone: one row, on the first track, looping.
-        let back = vec![RowMarkers {
-            loop_back: true,
-            ..RowMarkers::default()
-        }];
+        let back = vec![RowMarkers::LOOP_BACK];
         let spec = arrangement_spec(
             doc.song(),
             vec![vec![Some("tail".into())]],

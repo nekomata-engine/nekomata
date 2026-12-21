@@ -14,7 +14,7 @@
 //! one line to the log.
 
 use super::super::encoder::{self, Entry};
-use super::super::song_doc::{self, Cells, ChainEntry, Command, Marker, Song};
+use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
 use super::super::song_time::{TimeLayout, scrolled};
 use super::super::step_doc::Step;
 use super::super::theme;
@@ -23,6 +23,7 @@ use super::{
     CHAR_W, Choice, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob, PHRASE_X, Plays,
     ROW_H, SONG_CHARS, SONG_X, SPACE_X, Screen, State, clip, text,
 };
+use crate::song::Marker;
 use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, RowMarkers, is_valid_name};
 use crate::song_player::TrackPosition;
 use sola_raylib::prelude::*;
@@ -970,10 +971,7 @@ impl State {
     /// Plays chain `chain` alone, looping. Returns why it can't.
     pub(super) fn play_chain(&mut self, chain: &str) -> Option<String> {
         let rows = vec![vec![Some(chain.to_string())]];
-        let back = vec![RowMarkers {
-            loop_back: true,
-            ..RowMarkers::default()
-        }];
+        let back = vec![RowMarkers::LOOP_BACK];
         self.play_rows(rows, back, Plays::Chain(chain.to_string()), 0)
     }
 
@@ -1245,14 +1243,6 @@ fn marker_at(point: Vector2) -> Option<(usize, Marker)> {
 }
 
 /// How the row-number column shows row marker `marker`.
-fn glyph(marker: Marker) -> char {
-    match marker {
-        Marker::LoopStart => '[',
-        Marker::LoopBack => ']',
-        Marker::Stop => '■',
-    }
-}
-
 fn pane_line(i: usize) -> Rectangle {
     Rectangle::new(PANE_X, LINES_Y + i as f32 * ROW_H, PANE_W, ROW_H)
 }
@@ -1596,7 +1586,7 @@ fn draw_grid(
         let marks = song.markers_at(row);
         for marker in Marker::ALL.into_iter().filter(|m| m.on(marks)) {
             let slot = marker_slot(shown, marker);
-            match glyph(marker) {
+            match marker.glyph() {
                 // The bundled font has no `■`.
                 '■' => d.draw_rectangle_rec(
                     Rectangle::new(slot.x + 3.0, slot.y + 8.0, CHAR_W - 6.0, CHAR_W - 6.0),

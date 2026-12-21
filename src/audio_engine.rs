@@ -1661,6 +1661,20 @@ fn pack_position(id: u64, at: Option<TrackPosition>) -> u64 {
     ((id & 0xFFFF) << 48) | position
 }
 
+/// What [`pack_position`] packed for song `id`: `None` when the word holds
+/// another song's, `Some(None)` for a silent track.
+fn unpack_position(packed: u64, id: u64) -> Option<Option<TrackPosition>> {
+    if packed >> 48 != id & 0xFFFF {
+        return None;
+    }
+    let position = packed & SILENT;
+    Some((position != SILENT).then_some(TrackPosition {
+        row: (position >> 36) as usize & 0xFFF,
+        entry: (position >> 24) as usize & 0xFFF,
+        step: position as usize & 0xFF_FFFF,
+    }))
+}
+
 /// The engine: event ring, voice array and song slots. A single
 /// `'static` instance ([`engine`]) backs the master processor, since the
 /// callback gets no user pointer.
@@ -1866,26 +1880,14 @@ impl AudioEngine {
             .get(slot)?
             .get(track)?
             .load(Ordering::Acquire);
-        if packed >> 48 != id & 0xFFFF {
-            return None;
-        }
-        let position = packed & SILENT;
-        Some((position != SILENT).then_some(TrackPosition {
-            row: (position >> 36) as usize & 0xFFF,
-            entry: (position >> 24) as usize & 0xFFF,
-            step: position as usize & 0xFF_FFFF,
-        }))
+        unpack_position(packed, id)
     }
 
     /// The row song `id` in `slot` is on, once the mixer has the song:
     /// `Some(None)` once it has ended. `None` until then.
     pub fn song_row(&self, slot: usize, id: u64) -> Option<Option<usize>> {
         let packed = self.song_rows.get(slot)?.load(Ordering::Acquire);
-        if packed >> 48 != id & 0xFFFF {
-            return None;
-        }
-        let position = packed & SILENT;
-        Some((position != SILENT).then_some((position >> 36) as usize & 0xFFF))
+        unpack_position(packed, id).map(|at| at.map(|at| at.row))
     }
 
     /// Publishes where each track of `player`, playing in song slot `slot`,

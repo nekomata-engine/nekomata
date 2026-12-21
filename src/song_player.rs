@@ -69,7 +69,7 @@ pub struct SongPlayer {
 
 /// How much shorter than its row a chain is when it repeats to fill it:
 /// one as long is cut off by the row's end instead.
-const SHORTER: f64 = 1e-9;
+const REPEAT_EPSILON_BEATS: f64 = 1e-9;
 
 impl SongPlayer {
     /// A player for `song`, about to start its first row.
@@ -202,7 +202,7 @@ impl SongPlayer {
                     Some(entry + 1)
                 } else {
                     // A shorter chain starts again to fill its row.
-                    (chain.beats < row_beats - SHORTER).then_some(0)
+                    (chain.beats < row_beats - REPEAT_EPSILON_BEATS).then_some(0)
                 };
                 if let Some(next) = next
                     && let Some(p) = song.phrase_at(track, row, next)

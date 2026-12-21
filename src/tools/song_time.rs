@@ -25,9 +25,9 @@
 //! layout, which then shows each row play can reach from where it starts.
 
 use super::song_doc::Song;
-use crate::song::MAX_TRACKS;
+use crate::song::{MAX_TRACKS, first_hop, loop_start};
 use crate::song_player::TrackPosition;
-use crate::step_command::CommandType;
+use crate::step_command::{CommandType, HOP_STOP};
 use std::ops::Range;
 
 /// One chain entry's phrase as a track plays it: where in the song it
@@ -174,7 +174,7 @@ impl TimeLayout {
             next = if markers.stop {
                 None
             } else if markers.loop_back {
-                let start = loop_start_for(song, row);
+                let start = loop_start(&song.markers, row);
                 let begin = rows
                     .iter()
                     .rev()
@@ -326,9 +326,6 @@ pub(crate) struct Place<'a> {
     pub step: usize,
 }
 
-/// The `HOP` value that stops a track (ADR 0035).
-const HOP_STOP: u8 = 0xFF;
-
 /// Where a track goes after one pass through its chain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Then {
@@ -344,22 +341,6 @@ enum Then {
 struct Pass {
     spans: Vec<Span>,
     then: Then,
-}
-
-/// The first `HOP` the phrase's steps from `first` on play, and its step:
-/// one under a `CHA00` never plays.
-fn first_hop(phrase: &super::song_doc::Phrase, first: usize) -> Option<(usize, u8)> {
-    phrase
-        .steps
-        .iter()
-        .enumerate()
-        .skip(first)
-        .find_map(|(i, step)| {
-            let cmds = step.step.cmds();
-            let skipped = cmds.get(CommandType::Cha).is_some_and(|c| c.value == 0);
-            let hop = cmds.get(CommandType::Hop).filter(|_| !skipped)?;
-            Some((i, hop.value))
-        })
 }
 
 /// One pass through the chain song cell (`row`, `track`) plays, from beat
@@ -379,7 +360,7 @@ fn chain_pass(song: &Song, track: usize, row: usize, mut step: usize, start: f64
             return None;
         }
         let first = if step < phrase.steps.len() { step } else { 0 };
-        let hop = first_hop(phrase, first);
+        let hop = first_hop(phrase.steps.iter().map(|s| s.step.cmds()), first);
         let last = hop.map_or(phrase.steps.len() - 1, |(i, _)| i);
         let steps = last + 1 - first;
         let span = Span {
@@ -444,15 +425,6 @@ fn fill(song: &Song, track: usize, row: usize, start: f64, end: f64) -> Vec<Span
         }
     }
     spans
-}
-
-/// The row a loop back on row `row` goes to: the nearest loop start at or
-/// above it, else row 0.
-fn loop_start_for(song: &Song, row: usize) -> usize {
-    (0..=row)
-        .rev()
-        .find(|r| song.markers_at(*r).loop_start)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

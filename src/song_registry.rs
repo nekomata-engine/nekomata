@@ -32,6 +32,14 @@ struct Compiled {
     live: Option<Live>,
 }
 
+impl Compiled {
+    /// The row it starts on: the first that takes time from the one it
+    /// was played from.
+    fn start_row(&self) -> Option<usize> {
+        self.song.settle(Some(self.start_row))
+    }
+}
+
 /// What a playing song has handed the mixer.
 struct Live {
     slot: usize,
@@ -75,17 +83,20 @@ impl SongRegistry {
         SongHandle::new(id)
     }
 
-    fn play(&mut self, handle: SongHandle, row: usize) -> bool {
+    /// Starts a song from `row`: Ok(false) for an unknown handle or no
+    /// free slot, an error for a row it doesn't have.
+    fn play(&mut self, handle: SongHandle, row: usize) -> Result<bool, String> {
         let id = handle.id();
         let Some(compiled) = self.songs.get_mut(&id) else {
-            return false;
+            return Ok(false);
         };
+        compiled.song.check_row(row)?;
         if compiled.live.is_some() {
-            return true;
+            return Ok(true);
         }
         let Some(slot) = self.slots.iter().position(Option::is_none) else {
             crate::msg::warn!("song.play: {MAX_SONGS} songs are already playing; stop one first");
-            return false;
+            return Ok(false);
         };
         compiled.start_row = row;
         let player = Box::new(SongPlayer::starting_at(id, &compiled.song, row));
@@ -94,7 +105,7 @@ impl SongRegistry {
         compiled.live = Some(Live { slot, player, song });
         self.slots[slot] = Some(id);
         self.post(Event::SongStart { slot, player, song });
-        true
+        Ok(true)
     }
 
     /// Queues a jump to `row` for a playing song. Nothing for an unknown
@@ -104,7 +115,7 @@ impl SongRegistry {
         let Some(compiled) = self.songs.get(&id) else {
             return Ok(());
         };
-        check_row(&compiled.song, row)?;
+        compiled.song.check_row(row)?;
         if let Some(live) = &compiled.live {
             let slot = live.slot;
             self.post(Event::SongJump { slot, id, row });
@@ -169,7 +180,7 @@ impl SongRegistry {
             return None;
         }
         // Until the mixer has it, the song is where it starts.
-        let start = self.start_row(compiled).and_then(|row| {
+        let start = compiled.start_row().and_then(|row| {
             compiled
                 .song
                 .phrase_at(track, row, 0)
@@ -192,17 +203,11 @@ impl SongRegistry {
     fn row(&self, handle: SongHandle) -> Option<usize> {
         let id = handle.id();
         let compiled = self.songs.get(&id)?;
-        let start = self.start_row(compiled);
+        let start = compiled.start_row();
         match &compiled.live {
             Some(live) => engine().song_row(live.slot, id).unwrap_or(start),
             None => start,
         }
-    }
-
-    /// The row `compiled` starts on: the first that takes time from the
-    /// one it was played from.
-    fn start_row(&self, compiled: &Compiled) -> Option<usize> {
-        compiled.song.settle(Some(compiled.start_row))
     }
 
     /// Queues `ev` for the mixer and sends what fits.
@@ -222,19 +227,6 @@ impl SongRegistry {
     }
 }
 
-/// An error unless `song` has row `row` (from 0), naming its row count.
-fn check_row(song: &Song, row: usize) -> Result<(), String> {
-    let rows = song.markers.len();
-    if row < rows {
-        return Ok(());
-    }
-    let span = match rows {
-        0 => String::new(),
-        n => format!(" (0 to {})", n - 1),
-    };
-    Err(format!("row {row} is past the song's {rows} rows{span}"))
-}
-
 /// Registers a compiled song and returns its handle. It doesn't play until
 /// [`play`].
 pub fn add(song: Song) -> SongHandle {
@@ -244,7 +236,12 @@ pub fn add(song: Song) -> SongHandle {
 /// Starts a song from its first row; a playing song plays on.
 /// False on an unknown handle, or when [`MAX_SONGS`] songs already play.
 pub fn play(handle: SongHandle) -> bool {
-    SONG_REGISTRY.lock().unwrap().play(handle, 0)
+    // Every song has row 0.
+    SONG_REGISTRY
+        .lock()
+        .unwrap()
+        .play(handle, 0)
+        .unwrap_or(false)
 }
 
 /// Starts a song from row `row` (from 0), as `song.play` does and the
@@ -254,11 +251,7 @@ pub fn play(handle: SongHandle) -> bool {
 /// row the song doesn't have, naming its row count; Ok(false) as
 /// [`play`]'s false.
 pub fn play_row(handle: SongHandle, row: usize) -> Result<bool, String> {
-    let mut registry = SONG_REGISTRY.lock().unwrap();
-    if let Some(compiled) = registry.songs.get(&handle.id()) {
-        check_row(&compiled.song, row)?;
-    }
-    Ok(registry.play(handle, row))
+    SONG_REGISTRY.lock().unwrap().play(handle, row)
 }
 
 /// Moves a playing song to row `row` (from 0) when its playing row ends,

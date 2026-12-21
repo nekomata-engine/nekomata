@@ -391,6 +391,7 @@ examples:
     just example text
     just example keyboard
     just example util
+    just example state_machine
     just example effect
     just example debug
     just example resolution/vertical

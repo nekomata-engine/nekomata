@@ -3751,7 +3751,7 @@ mod tests {
                          _update(1 / 60)
                          if not State.fade then break end
                          local a = overlay()
-                         if State.current_scene == from then
+                         if State.scene == from then
                            outs[#outs + 1] = a
                          else
                            ins[#ins + 1] = a
@@ -3762,9 +3762,9 @@ mod tests {
                      local _, launch = run_fade(nil)
                      Pressing = true
                      local fade_out, fade_in = run_fade('main_menu')
-                     local after = State.current_scene .. ' ' .. overlay()
+                     local after = State.scene .. ' ' .. overlay()
                      run_fade('gameplay')
-                     return launch, fade_out, fade_in, after, State.current_scene",
+                     return launch, fade_out, fade_in, after, State.scene",
             )
             .eval()
             .unwrap();
@@ -3789,6 +3789,55 @@ mod tests {
         );
         assert_eq!(after, "gameplay 0", "one switch, overlay gone");
         assert_eq!(back, "main_menu", "the press after the fade switches back");
+    }
+
+    /// The state_machine example runs one player on two machines: walking
+    /// right into the spikes switches `move` to run and `life` to hurt;
+    /// the last hit goes straight on to dying (hurt's enter returns it),
+    /// and the player respawns alive with full health.
+    #[test]
+    fn the_state_machine_example_hurts_kills_and_respawns_its_player() {
+        let mut game = load_example("examples/state_machine/main.lua");
+        let (first_hit, hp, last_hit, respawned): (String, i32, String, String) = game
+            .frame()
+            .lua
+            .load(
+                "Right = false
+                 input.held = function(b) return Right and b == input.RIGHT end
+                 input.pressed = function() return false end
+                 local p = State.player
+                 local function states() local m, l = p:states(); return m .. ' ' .. l end
+                 -- Steps until `life` leaves `from`; returns the states then.
+                 local function until_life_leaves(from)
+                   for _ = 1, 1200 do
+                     _update(1 / 60)
+                     local _, l = p:states()
+                     if l ~= from then return states() end
+                   end
+                   error('life stayed ' .. from .. ': ' .. states() .. ' at x ' .. p.x)
+                 end
+                 Right = true
+                 local first_hit = until_life_leaves('alive')
+                 local hp = p.hp
+                 Right = false
+                 until_life_leaves('hurt')
+                 -- Wait out the invulnerability, then take the last hit.
+                 for _ = 1, 120 do _update(1 / 60) end
+                 p.hp = 1
+                 Right = true
+                 local last_hit = until_life_leaves('alive')
+                 Right = false
+                 until_life_leaves('dying')
+                 until_life_leaves('respawning')
+                 for _ = 1, 120 do _update(1 / 60) end
+                 return first_hit, hp, last_hit, states() .. ' ' .. p.hp",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(first_hit, "run hurt");
+        assert_eq!(hp, 2);
+        assert!(last_hit.ends_with(" dying"), "{last_hit}");
+        assert_eq!(respawned, "idle alive 3");
     }
 
     /// The band example loads its song and instrument files and plays the

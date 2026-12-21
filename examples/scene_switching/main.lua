@@ -1,7 +1,9 @@
 -- Scene switching example: how to organize your game into multiple different scenes, like a main menu, gameplay, credits, etc.
--- Each scene is a table returned from a Lua file in ./scenes that must have a
--- `draw()` and `update(dt)` function. An optional `init()` and `close()` get
--- called if defined.
+-- Each scene is a state of a `util.state_machine`, a table returned from a Lua
+-- file in ./scenes with optional `enter`, `exit`, `update(owner, dt)` and
+-- `draw(owner)` callbacks. The machine's owner is `State`, which keeps the
+-- current scene's name in `State.scene`: a live reload keeps that name and the
+-- edited scene runs on the next frame.
 --
 -- Switching scenes fades to black, swaps the scene at full black, then fades
 -- back in. The fade is a black `gfx.rect_fill` over the whole screen whose
@@ -11,29 +13,18 @@ function _config()
   return { name = "Scene Switching" }
 end
 
-local scenes = {
+local scenes = util.state_machine({
   main_menu = require("scenes.main_menu"),
   gameplay = require("scenes.gameplay"),
-}
+}, { field = "scene" })
 
 -- Seconds each half of the fade takes: to black, then back from it.
 local FADE_TIME = 0.4
 
--- Leaves the current scene and enters the one named `key`.
-local function enter_scene(key)
-  if State.current_scene and scenes[State.current_scene].close then
-    scenes[State.current_scene].close()
-  end
-  State.current_scene = key
-  if scenes[key].init then
-    scenes[key].init()
-  end
-end
-
 -- Starts a fade to the scene matching the passed in key. The scene swaps
 -- once the screen is fully black.
 function SwitchScene(key)
-  assert(scenes[key], "scene not found: " .. key)
+  assert(scenes.states[key], "scene not found: " .. key)
   -- The fade lives in `State` as plain data (the target's name, not its
   -- table) so a live reload keeps it going with the new code.
   State.fade = { to = key, phase = "out", t = 0 }
@@ -41,7 +32,7 @@ end
 
 function _init()
   State = {}
-  enter_scene("main_menu")
+  scenes:change(State, "main_menu")
   -- Start black and fade the first scene in.
   State.fade = { phase = "in", t = 0 }
 end
@@ -54,7 +45,7 @@ local function update_fade(dt)
     return
   end
   if fade.phase == "out" then
-    enter_scene(fade.to)
+    scenes:change(State, fade.to)
     State.fade = { phase = "in", t = 0 }
   else
     State.fade = nil
@@ -68,7 +59,7 @@ function _update(dt)
     update_fade(dt)
     return
   end
-  scenes[State.current_scene].update(dt)
+  scenes:update(State, dt)
 end
 
 -- The black overlay's opacity: 0 shows the scene, 1 is full black.
@@ -86,7 +77,7 @@ end
 
 function _draw()
   gfx.clear(gfx.COLOR_BLACK)
-  scenes[State.current_scene].draw()
+  scenes:draw(State)
   local alpha = fade_alpha()
   if alpha > 0 then
     gfx.rect_fill(0, 0, neko.GAME_W, neko.GAME_H, gfx.COLOR_BLACK, alpha)

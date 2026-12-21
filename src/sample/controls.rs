@@ -112,6 +112,8 @@ impl SampleControlOpts {
             start: fraction(self.start, 0.0),
             loop_start: fraction(self.loop_start, 0.0),
             length: fraction(self.length, 1.0),
+            slices: 1,
+            degrade: Fraction::new(0.0),
         }
     }
 }

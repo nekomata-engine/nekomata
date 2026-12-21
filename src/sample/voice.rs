@@ -1,22 +1,35 @@
 //! A sample part's playback on the audio thread: where it is in its
 //! sample, which way it moves and how fast. It runs through the stretch
-//! its settings choose in its **play mode**, at the speed the note asks
-//! for, reading between frames with linear interpolation. Lock-free,
-//! allocation-free and never panicking (ADR 0002).
+//! its settings choose, of the whole sample or of the **slice** the note
+//! picks, in its **play mode**, at the speed the note asks for (a
+//! slice's own), reading between frames with linear interpolation, or,
+//! degraded, holding each frame it reads for longer, with no
+//! interpolation. Lock-free, allocation-free and never panicking (ADR
+//! 0002).
 //!
 //! Each frame [`SampleVoice::next_frame`] gives is the sample's sound
 //! before the part's tone: the part then runs it through its filter and
 //! level, as it runs a model's output.
 
-use super::{PlayMode, SampleData, SampleSettings};
+use super::{PlayMode, SLICE_BASE_NOTE, SampleData, SampleSettings};
 use crate::plaits::semitones_to_ratio;
 use crate::synth::SAMPLE_RATE;
 
 /// The note that plays a sample at the speed it was recorded: C4.
 pub(crate) const ROOT_NOTE: f32 = 60.0;
 
+/// How many octaves full degrade lowers the rate: each frame read is held
+/// for `2^6 = 64` mixer samples, 750 Hz at 48 kHz.
+const DEGRADE_OCTAVES: f32 = 6.0;
+
+/// How many mixer samples a part at `degrade` (`0.0..=1.0`) holds each
+/// frame it reads: 1 at 0, doubling each sixth of the way to 64 at 1.
+pub(crate) fn hold_samples(degrade: f32) -> f32 {
+    (DEGRADE_OCTAVES * degrade).exp2()
+}
+
 /// What a part's modulators add to its stretch's start, loop start and
-/// length this frame, as fractions of the sample.
+/// length this frame, as fractions of the sample (or of its slice).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct StretchOffsets {
     pub(crate) start: f32,
@@ -24,8 +37,9 @@ pub(crate) struct StretchOffsets {
     pub(crate) length: f32,
 }
 
-/// The stretch a part plays this frame, in frames: from `begin` up to
-/// `end` (not included), its loop from `loop_begin`.
+/// The stretch a part plays this frame, in frames from the sample's
+/// first: from `begin` up to `end` (not included), its loop from
+/// `loop_begin`.
 #[derive(Debug, Clone, Copy)]
 struct Stretch {
     begin: f64,
@@ -44,6 +58,13 @@ pub(crate) struct SampleVoice {
     pos: Option<f64>,
     /// Whether it is moving backwards.
     reversed: bool,
+    /// The frames its stretch's fractions are of: the whole sample, or
+    /// its slice. From `region_begin` up to `region_end`, not included.
+    region_begin: usize,
+    region_end: usize,
+    /// Whether the note sets the speed: false for a slice, which plays
+    /// at the sample's own pitch.
+    follows_note: bool,
     /// How many frames a mixer sample moves at the recorded speed: the
     /// file's rate over the mixer's.
     rate_ratio: f32,
@@ -51,6 +72,12 @@ pub(crate) struct SampleVoice {
     start: f32,
     loop_start: f32,
     length: f32,
+    /// The part's degrade before modulators.
+    degrade: f32,
+    /// The frame a degraded part holds, and how many mixer samples it
+    /// holds it still; `0` reads a new one.
+    held: (f32, f32),
+    hold_left: f32,
 }
 
 impl SampleVoice {
@@ -60,26 +87,57 @@ impl SampleVoice {
             data: None,
             pos: None,
             reversed: false,
+            region_begin: 0,
+            region_end: 0,
+            follows_note: true,
             rate_ratio: 1.0,
             play_mode: PlayMode::Forward,
             start: 0.0,
             loop_start: 0.0,
             length: 1.0,
+            degrade: 0.0,
+            held: (0.0, 0.0),
+            hold_left: 0.0,
         }
     }
 
-    /// About to play `data` as `settings` say.
-    pub(crate) fn start(data: &'static SampleData, settings: &SampleSettings) -> Self {
+    /// About to play `data` as `settings` say, for the voice's `note` (a
+    /// fractional MIDI note). A sliced part plays the slice the note
+    /// picks, the nearest note's; one above the last slice, or below the
+    /// first, plays nothing.
+    pub(crate) fn start(data: &'static SampleData, settings: &SampleSettings, note: f32) -> Self {
+        let frames = data.frames();
+        let slices = usize::from(settings.slices.max(1));
+        let (region_begin, region_end) = if slices == 1 {
+            (0, frames)
+        } else {
+            let slice = note.round() as i32 - SLICE_BASE_NOTE;
+            match usize::try_from(slice) {
+                Ok(k) if k < slices => (frames * k / slices, frames * (k + 1) / slices),
+                _ => return Self::silent(),
+            }
+        };
         Self {
             data: Some(data),
-            pos: None,
             reversed: settings.play_mode.starts_reversed(),
+            region_begin,
+            region_end,
+            follows_note: slices == 1,
             rate_ratio: data.rate() as f32 / SAMPLE_RATE as f32,
             play_mode: settings.play_mode,
             start: settings.start.get(),
             loop_start: settings.loop_start.get(),
             length: settings.length.get(),
+            degrade: settings.degrade.get(),
+            ..Self::silent()
         }
+    }
+
+    /// Whether the voice's note sets the speed; a slice plays at the
+    /// sample's own pitch, which only the part's transpose, detune, pin
+    /// and pitch bends move.
+    pub(crate) fn follows_note(&self) -> bool {
+        self.follows_note
     }
 
     /// Whether a sample is playing, not run out.
@@ -92,13 +150,17 @@ impl SampleVoice {
         self.data.is_some_and(SampleData::is_stereo)
     }
 
-    /// The stretch of `frames` frames the settings, moved by `offsets`,
-    /// choose: at least one frame long, inside the sample, its loop
-    /// inside it.
-    fn stretch(&self, frames: usize, offsets: StretchOffsets) -> Stretch {
+    /// The stretch of the region the settings, moved by `offsets`,
+    /// choose: at least one frame long, inside the region, its loop
+    /// inside it. `None` for an empty region.
+    fn stretch(&self, offsets: StretchOffsets) -> Option<Stretch> {
         let unit = |v: f32| f64::from(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
+        if self.region_end <= self.region_begin {
+            return None;
+        }
         // Whole frames, so a fraction's rounding error can't add a frame.
-        let n = frames as f64;
+        let base = self.region_begin as f64;
+        let n = (self.region_end - self.region_begin) as f64;
         let start = unit(self.start + offsets.start);
         let begin = (start * n).round().min(n - 1.0);
         let end = ((start + unit(self.length + offsets.length)) * n)
@@ -108,11 +170,11 @@ impl SampleVoice {
         let loop_begin = (unit(self.loop_start + offsets.loop_start) * n)
             .round()
             .clamp(begin, end - 1.0);
-        Stretch {
-            begin,
-            loop_begin,
-            end,
-        }
+        Some(Stretch {
+            begin: base + begin,
+            loop_begin: base + loop_begin,
+            end: base + end,
+        })
     }
 
     /// `pos` brought back inside `s` by the play mode, or `None` once a
@@ -148,17 +210,23 @@ impl SampleVoice {
 
     /// The next frame, left and right, at `note` (a fractional MIDI
     /// note: [`ROOT_NOTE`] plays the recorded speed, each octave up
-    /// twice it) with the stretch moved by `offsets`, and moves on.
+    /// twice it), with the stretch moved by `offsets` and the part's
+    /// degrade by `degrade_offset` (its modulators), and moves on.
     /// `None` once the sample has run out.
     #[inline]
-    pub(crate) fn next_frame(&mut self, note: f32, offsets: StretchOffsets) -> Option<(f32, f32)> {
+    pub(crate) fn next_frame(
+        &mut self,
+        note: f32,
+        offsets: StretchOffsets,
+        degrade_offset: f32,
+    ) -> Option<(f32, f32)> {
         let data = self.data?;
         let speed = self.rate_ratio * semitones_to_ratio(note - ROOT_NOTE);
-        if data.frames() == 0 || !speed.is_finite() {
+        let s = self.stretch(offsets).filter(|_| speed.is_finite());
+        let Some(s) = s else {
             self.data = None;
             return None;
-        }
-        let s = self.stretch(data.frames(), offsets);
+        };
         let pos = match self.pos {
             Some(pos) => pos,
             None if self.reversed => s.end - 1.0,
@@ -168,20 +236,31 @@ impl SampleVoice {
             self.data = None;
             return None;
         };
-        let i = (pos.max(0.0) as usize).min(data.frames() - 1);
-        let frac = (pos - i as f64).clamp(0.0, 1.0) as f32;
-        let (l0, r0) = data.frame(i);
-        let (l1, r1) = if i + 1 < data.frames() {
-            data.frame(i + 1)
-        } else {
-            (l0, r0)
-        };
         let step = f64::from(speed);
         self.pos = Some(if self.reversed {
             pos - step
         } else {
             pos + step
         });
+        let i = (pos.max(0.0) as usize).clamp(self.region_begin, self.region_end - 1);
+        // A NaN offset plays undegraded rather than hold forever.
+        let degrade = (self.degrade + degrade_offset).clamp(0.0, 1.0);
+        if degrade > 0.0 {
+            if self.hold_left <= 0.0 {
+                self.held = data.frame(i);
+                self.hold_left += hold_samples(degrade);
+            }
+            self.hold_left -= 1.0;
+            return Some(self.held);
+        }
+        self.hold_left = 0.0;
+        let frac = (pos - i as f64).clamp(0.0, 1.0) as f32;
+        let (l0, r0) = data.frame(i);
+        let (l1, r1) = if i + 1 < self.region_end {
+            data.frame(i + 1)
+        } else {
+            (l0, r0)
+        };
         Some((l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac))
     }
 }
@@ -203,10 +282,10 @@ mod tests {
     /// The frames a voice of `settings` plays over a 10-frame ramp at its
     /// recorded speed, at most `limit`, with `offsets` each frame.
     fn played(settings: SampleSettings, limit: usize, offsets: StretchOffsets) -> Vec<usize> {
-        let mut voice = SampleVoice::start(ramp(10), &settings);
+        let mut voice = SampleVoice::start(ramp(10), &settings, ROOT_NOTE);
         let mut out = Vec::new();
         while out.len() < limit {
-            match voice.next_frame(ROOT_NOTE, offsets) {
+            match voice.next_frame(ROOT_NOTE, offsets, 0.0) {
                 Some((l, _)) => out.push((l * 32768.0 / 8.0).round() as usize),
                 None => break,
             }
@@ -221,6 +300,8 @@ mod tests {
             start: Fraction::new(start),
             loop_start: Fraction::new(loop_start),
             length: Fraction::new(length),
+            slices: 1,
+            degrade: Fraction::new(0.0),
         }
     }
 
@@ -325,5 +406,22 @@ mod tests {
             played(mode(PlayMode::Forward, 0.0, 0.0, 1.0), 99, offsets),
             vec![3, 4, 5, 6, 7]
         );
+    }
+
+    #[test]
+    fn a_slice_plays_in_the_play_mode_over_its_own_stretch() {
+        // The second of two slices is frames 5 to 9; its loop starts 40%
+        // into it, on frame 7.
+        let settings = SampleSettings {
+            slices: 2,
+            ..mode(PlayMode::ForwardLoop, 0.0, 0.4, 1.0)
+        };
+        let note = (SLICE_BASE_NOTE + 1) as f32;
+        let mut voice = SampleVoice::start(ramp(10), &settings, note);
+        let got: Vec<usize> = (0..8)
+            .filter_map(|_| voice.next_frame(ROOT_NOTE, still(), 0.0))
+            .map(|(l, _)| (l * 32768.0 / 8.0).round() as usize)
+            .collect();
+        assert_eq!(got, vec![5, 6, 7, 8, 9, 7, 8, 9]);
     }
 }

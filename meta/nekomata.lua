@@ -468,6 +468,8 @@ function sfx.is_playing(name) end
 ---- PITCH:     the pitch, by `amount` semitones
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
 ---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
+---- DEGRADE:   a sample part's `degrade`, by `amount` (`-1..1`); nothing on
+---  a model part
 ---
 ---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
 ---note-on and swings the destination by up to `amount` either way (aimed
@@ -595,6 +597,7 @@ function sfx.is_playing(name) end
 ---@field CUTOFF    integer  5
 ---@field RESONANCE integer  6
 ---@field AUX       integer  7
+---@field DEGRADE   integer  8
 ---@field LFO_TRIANGLE  integer  0
 ---@field LFO_SINE      integer  1
 ---@field LFO_RAMP_UP   integer  2
@@ -653,9 +656,10 @@ synth.MORPH = 4
 synth.CUTOFF = 5
 synth.RESONANCE = 6
 synth.AUX = 7
-synth.START = 8
-synth.LOOP_START = 9
-synth.LENGTH = 10
+synth.DEGRADE = 8
+synth.START = 9
+synth.LOOP_START = 10
+synth.LENGTH = 11
 ---A sample part's play modes (`play_mode`).
 synth.FORWARD = 0
 synth.REVERSE = 1
@@ -715,6 +719,8 @@ synth.NOTCH = 3
 ---@field start?     number   where a sample part's stretch starts, `0..1` of the sample (default 0)
 ---@field loop_start? number  where a looping mode's loop starts, `0..1` of the sample (default 0); one before `start` loops from `start`
 ---@field length?    number   how long the stretch is from `start`, `0..1` of the sample (default 1); it stops at the sample's end
+---@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
+---@field degrade?   number   a sample part's lo-fi crunch `0..1` (default 0, off): lowers its sample rate, holding each frame for up to 64 mixer samples, with no interpolation above 0; an error on a model part
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
@@ -791,7 +797,7 @@ synth.NOTCH = 3
 ---  `mods` up to four modulators, each an envelope or an LFO aimed at a
 ---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
 ---  `CUTOFF/RESONANCE/AUX` destination, or a sample part's
----  `START/LOOP_START/LENGTH` (default LEVEL), and `amount`
+---  `DEGRADE/START/LOOP_START/LENGTH` (default LEVEL), and `amount`
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat

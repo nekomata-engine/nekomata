@@ -6,10 +6,10 @@ use super::{SampleName, register, wav};
 use crate::audio_engine::{AudioEngine, Bus, Event, InstrumentOpts};
 
 /// C4, which plays a sample at its recorded speed.
-const C4_HZ: f32 = 261.625_58;
+pub(super) const C4_HZ: f32 = 261.625_58;
 
 /// A mixer of the test's own whose sample `stem` is the WAV file `file`.
-fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
+pub(super) fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
     let mixer = AudioEngine::new_for_test();
     let id = register(wav::read(file).unwrap()).unwrap();
     mixer.set_sample(SampleName::intern(stem).unwrap(), Some(id));
@@ -17,7 +17,7 @@ fn mixer_with(stem: &str, file: Vec<u8>) -> Box<AudioEngine> {
 }
 
 /// The instrument the Lua table `src` reads as, on voice `id`.
-fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
+pub(super) fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
     let lua = mlua::Lua::new();
     let table: mlua::Table = lua.load(src).eval().unwrap();
     InstrumentOpts::from_lua_table(&table)
@@ -27,7 +27,7 @@ fn instrument(src: &str, id: u32) -> crate::audio_engine::Instrument {
 
 /// `mixer`'s next `frames` frames, left and right, undoing the mixer's
 /// soft clip so they read as the voices summed.
-fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
+pub(super) fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
     mixer
         .render_for_test(frames)
         .chunks(2)
@@ -36,13 +36,13 @@ fn render(mixer: &AudioEngine, frames: usize) -> Vec<(f32, f32)> {
 }
 
 /// A mono ramp of `frames` frames: frame `i` is `i * 8 / 32768`.
-fn ramp(rate: u32, frames: usize) -> Vec<u8> {
+pub(super) fn ramp(rate: u32, frames: usize) -> Vec<u8> {
     let values: Vec<i16> = (0..frames).map(|i| (i * 8) as i16).collect();
     wav16(rate, 1, &values)
 }
 
 /// How many frames the voice plays before it ends, at most `limit`.
-fn frames_until_done(mixer: &AudioEngine, limit: usize) -> usize {
+pub(super) fn frames_until_done(mixer: &AudioEngine, limit: usize) -> usize {
     for n in 0..limit {
         mixer.render_for_test(1);
         if mixer.sounding_for_test() == 0 {
@@ -314,9 +314,11 @@ fn a_song_phrase_plays_a_sample_part_on_its_step() {
     );
 }
 
-/// The frames of a [`ramp`] the mixer played, read back as frame numbers.
-fn frame_numbers(out: &[(f32, f32)]) -> Vec<i32> {
-    out.iter()
+/// The ramp's frame numbers (`ramp`'s values back as frames) of `mixer`'s
+/// next `frames` frames, rounded.
+fn ramp_frames(mixer: &AudioEngine, frames: usize) -> Vec<i32> {
+    render(mixer, frames)
+        .iter()
         .map(|&(l, _)| (l * 32768.0 / 8.0).round() as i32)
         .collect()
 }
@@ -331,7 +333,7 @@ fn an_instrument_names_its_play_mode_and_stretch() {
         ),
         1,
     )));
-    let got = frame_numbers(&render(&mixer, 25));
+    let got = ramp_frames(&mixer, 25);
     let want: Vec<i32> = (30..50).rev().chain((45..50).rev()).collect();
     assert_eq!(
         got, want,
@@ -358,7 +360,7 @@ fn a_looping_mode_loops_until_the_level_modulator_releases_it() {
 
 #[test]
 fn a_modulator_aimed_at_the_loop_start_moves_the_loop() {
-    // A forward loop (2) whose loop start (dest 9) an envelope moves, up
+    // A forward loop (2) whose loop start (dest 10) an envelope moves, up
     // to `amount` 1 ms in, long before the first pass ends.
     let loops_from = |amount: f32| {
         let mixer = mixer_with("ramp", ramp(48_000, 100));
@@ -367,12 +369,12 @@ fn a_modulator_aimed_at_the_loop_start_moves_the_loop() {
                 "return {{ sample = 'ramp', freq = {C4_HZ}, play_mode = 2,
                     mods = {{
                       {{ shape = 1, dest = 0, attack = 0, sustain = 1 }},
-                      {{ shape = 1, dest = 9, amount = {amount}, attack = 1, sustain = 1 }},
+                      {{ shape = 1, dest = 10, amount = {amount}, attack = 1, sustain = 1 }},
                     }} }}"
             ),
             1,
         )));
-        frame_numbers(&render(&mixer, 101))[100]
+        ramp_frames(&mixer, 101)[100]
     };
     assert_eq!(loops_from(0.0), 0, "unmoved, the loop starts at 0");
     assert_eq!(loops_from(0.5), 50, "moved by half, at 50%");
@@ -408,4 +410,71 @@ fn a_play_mode_or_position_out_of_range_fails_the_instrument() {
         InstrumentOpts::from_lua_table(&ends).is_ok(),
         "0 and 1 are in range"
     );
+}
+
+#[test]
+fn degrade_holds_each_frame_for_longer_without_interpolating() {
+    // Half degrade holds each frame for 8 mixer samples: the ramp plays in
+    // steps of 8 frames.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!("return {{ sample = 'ramp', freq = {C4_HZ}, degrade = 0.5 }}"),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 32);
+    let steps: Vec<i32> = (0..32).map(|i| i / 8 * 8).collect();
+    assert_eq!(out, steps, "held steps of 8");
+
+    // Full degrade holds for 64.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!("return {{ sample = 'ramp', freq = {C4_HZ}, degrade = 1 }}"),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 130);
+    assert!(out[..64].iter().all(|&f| f == 0), "{out:?}");
+    assert!(out[64..128].iter().all(|&f| f == 64), "{out:?}");
+    assert_eq!(out[128], 128);
+}
+
+#[test]
+fn any_degrade_turns_interpolation_off() {
+    // At half speed (a 24 kHz file at C4) interpolation reads half frames;
+    // the slightest degrade reads whole frames, each held about twice.
+    let play = |degrade: &str| {
+        let mixer = mixer_with("ramp", ramp(24_000, 1000));
+        mixer.post(Event::NoteOn(instrument(
+            &format!("return {{ sample = 'ramp', freq = {C4_HZ}{degrade} }}"),
+            1,
+        )));
+        render(&mixer, 8)
+            .iter()
+            .map(|&(l, _)| l * 32768.0 / 8.0)
+            .collect::<Vec<f32>>()
+    };
+    let smooth = play("");
+    assert!(close(smooth[1], 0.5), "between frames: {smooth:?}");
+    let crunchy = play(", degrade = 0.001");
+    assert!(
+        crunchy.iter().all(|f| close(*f, f.round())),
+        "whole frames: {crunchy:?}"
+    );
+}
+
+#[test]
+fn a_modulator_aimed_at_degrade_moves_it() {
+    // A held envelope of amount 0.5 lifts degrade from 0 to 0.5.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!(
+            "return {{ sample = 'ramp', freq = {C4_HZ}, mods = {{
+                 {{ shape = 1, attack = 0, decay = 0, sustain = 1 }},
+                 {{ shape = 1, attack = 0, decay = 0, sustain = 1, dest = 8, amount = 0.5 }},
+             }} }}"
+        ),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 32);
+    let steps: Vec<i32> = (0..32).map(|i| i / 8 * 8).collect();
+    assert_eq!(out, steps, "held steps of 8");
 }

@@ -34,6 +34,8 @@ pub(crate) mod wav;
 
 #[cfg(test)]
 mod mixer_tests;
+#[cfg(test)]
+mod slice_tests;
 
 /// Most different sample names (file stems) a run can intern: the size of
 /// every mixer's [`SampleSlots`].
@@ -197,32 +199,54 @@ pub(crate) struct SampleSettings {
     pub(crate) name: SampleName,
     /// How it runs through the stretch it plays.
     pub(crate) play_mode: PlayMode,
-    /// Where the stretch starts.
+    /// Where the stretch starts, a fraction of the sample (or of its
+    /// slice).
     pub(crate) start: Fraction,
     /// Where a looping mode's loop starts; one before `start` loops from
     /// `start`.
     pub(crate) loop_start: Fraction,
-    /// How long the stretch is from `start`; it stops at the sample's end.
+    /// How long the stretch is from `start`; it stops at the sample's (or
+    /// slice's) end.
     pub(crate) length: Fraction,
+    /// How many equal slices it cuts the sample into, `1..=MAX_SLICES`:
+    /// above 1 the note picks one, from [`SLICE_BASE_NOTE`] up, and no
+    /// longer sets the pitch.
+    pub(crate) slices: u8,
+    /// How far the part lowers its sample's rate, `0.0..=1.0`: 0 plays it
+    /// as recorded, above 0 each frame is held for longer
+    /// ([`voice::hold_samples`]) and read without interpolation.
+    pub(crate) degrade: Fraction,
 }
 
-/// A fraction `0..=1` of a sample, in 65535ths: two bytes, so the note-on
-/// carrying it stays within the event ring's slot size.
+/// A sample part's control `0..=1` (a position in its sample, its
+/// degrade) in 32768ths, so halves and quarters stay exact: two bytes, so
+/// the note-on carrying it stays within the event ring's slot size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fraction(u16);
 
 impl Fraction {
+    /// What a whole is, in the fraction's units.
+    const ONE: f32 = 32768.0;
+
     /// The nearest fraction to `v`, clamped to `0..=1`; a NaN is `0`.
     pub(crate) fn new(v: f32) -> Self {
         let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        Self((v * f32::from(u16::MAX)).round() as u16)
+        Self((v * Self::ONE).round() as u16)
     }
 
     /// The fraction as `0.0..=1.0`.
     pub(crate) fn get(self) -> f32 {
-        f32::from(self.0) / f32::from(u16::MAX)
+        f32::from(self.0) / Self::ONE
     }
 }
+
+/// The most slices a sample part cuts its sample into.
+pub(crate) const MAX_SLICES: u8 = 128;
+
+/// The note that picks a sliced sample's first slice, as a MIDI number:
+/// C0, the lowest note the song editor writes. Each note up picks the
+/// next slice.
+pub(crate) const SLICE_BASE_NOTE: i32 = 12;
 
 /// Which sample each [`SampleName`] plays now, in one mixer: written by
 /// the game thread, read by the audio thread as a voice starts,

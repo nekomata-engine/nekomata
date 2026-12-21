@@ -45,8 +45,10 @@ use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
-use crate::sample::voice::{SampleVoice, StretchOffsets};
-use crate::sample::{SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots};
+use crate::sample::voice::{ROOT_NOTE, SampleVoice, StretchOffsets};
+use crate::sample::{
+    Fraction, MAX_SLICES, SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots,
+};
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
@@ -166,6 +168,12 @@ pub struct PartOpts {
     /// A sample part's play mode and stretch (`play_mode`, `start`,
     /// `loop_start`, `length`).
     pub(crate) sample_controls: SampleControlOpts,
+    /// How many equal slices a sample part cuts its sample into (the
+    /// `slices` key), `1..=MAX_SLICES`; unset is 1, off.
+    pub(crate) slices: Option<u8>,
+    /// How far a sample part lowers its sample's rate; the reader refuses
+    /// it on a model part.
+    pub(crate) degrade: Option<f32>,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -297,6 +305,20 @@ impl InstrumentOpts {
     }
 }
 
+/// A part's `slices` key: a whole number from 1 to [`MAX_SLICES`].
+fn read_slices(opts: &mlua::Table) -> mlua::Result<Option<u8>> {
+    let Some(n) = opts.get::<Option<f64>>("slices")? else {
+        return Ok(None);
+    };
+    if n.fract() == 0.0 && (1.0..=f64::from(MAX_SLICES)).contains(&n) {
+        Ok(Some(n as u8))
+    } else {
+        Err(mlua::Error::runtime(format!(
+            "`slices` must be a whole number from 1 to {MAX_SLICES}, not {n}"
+        )))
+    }
+}
+
 /// `pan` clamped to `-1.0..=1.0`, a NaN centred.
 fn clamp_pan(pan: f32) -> f32 {
     if pan.is_nan() {
@@ -351,6 +373,12 @@ impl PartOpts {
                 "a part plays a `model` or a `sample`, not both",
             ));
         }
+        let degrade = opts.get::<Option<f32>>("degrade")?;
+        if degrade.is_some() && sample.is_none() {
+            return Err(mlua::Error::runtime(
+                "`degrade` belongs to sample parts: a part playing a model has none",
+            ));
+        }
         if let Some(m) = model
             && Model::from_i32(m).is_none()
         {
@@ -358,6 +386,7 @@ impl PartOpts {
                 "unknown synth model {m}: use a model constant such as synth.VA"
             )));
         }
+        let slices = read_slices(opts)?;
         let shape = opts.get::<Option<i32>>("shape")?;
         if let Some(s) = shape
             && ModShape::from_lua_value(s).is_none()
@@ -392,6 +421,8 @@ impl PartOpts {
             model,
             sample,
             sample_controls: SampleControlOpts::from_lua_table(opts)?,
+            slices,
+            degrade,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -433,7 +464,11 @@ impl PartOpts {
             mods,
             slide_ms,
             model: self.model_settings(self.model()),
-            sample: self.sample.map(|name| self.sample_controls.settings(name)),
+            sample: self.sample.map(|name| SampleSettings {
+                slices: self.slices.unwrap_or(1),
+                degrade: Fraction::new(unit(self.degrade, 0.0)),
+                ..self.sample_controls.settings(name)
+            }),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -1239,15 +1274,16 @@ impl PartVoice {
         }
     }
 
-    /// A part about to play `p`, its synced LFOs at `tempo_bpm`, a sample
-    /// part's sample found in `samples` (one with none there stays
-    /// silent). Owns the ms→samples delay conversion.
-    fn from_part(p: &Part, tempo_bpm: f32, samples: &SampleSlots) -> Self {
+    /// A part about to play `p` for a note of `freq_hz`, its synced LFOs
+    /// at `tempo_bpm`, a sample part's sample found in `samples` (one with
+    /// none there, or a slice the note doesn't pick, stays silent). Owns
+    /// the ms→samples delay conversion.
+    fn from_part(p: &Part, freq_hz: f32, tempo_bpm: f32, samples: &SampleSlots) -> Self {
         let delay = (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32;
         let sample = p.sample.map(|s| {
-            samples
-                .get(s.name)
-                .map_or(SampleVoice::silent(), |data| SampleVoice::start(data, &s))
+            samples.get(s.name).map_or(SampleVoice::silent(), |data| {
+                SampleVoice::start(data, &s, hz_to_note(freq_hz))
+            })
         });
         Self {
             active: sample.is_none_or(|s| s.is_playing()),
@@ -1319,14 +1355,23 @@ impl PartVoice {
         };
         let mut ran_out = false;
         let (left, right) = if self.sample.is_playing() {
-            let note = hz_to_note(base_hz) + semis;
+            // A slice plays at the sample's own pitch: the note picked it.
+            let base = if self.sample.follows_note() || self.pin_hz.is_some() {
+                hz_to_note(base_hz)
+            } else {
+                ROOT_NOTE
+            };
+            let note = base + semis;
             let stereo = self.sample.is_stereo();
             let stretch = StretchOffsets {
                 start: mods.offset(ModDest::Start),
                 loop_start: mods.offset(ModDest::LoopStart),
                 length: mods.offset(ModDest::Length),
             };
-            match self.sample.next_frame(note, stretch) {
+            match self
+                .sample
+                .next_frame(note, stretch, mods.offset(ModDest::Degrade))
+            {
                 // AUX does nothing on a sample part: it has no aux output.
                 Some((l, r)) if stereo => self.tone.next_frame(
                     l,
@@ -1491,7 +1536,7 @@ impl Voice {
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
-                    PartVoice::from_part(&part, p.tempo_bpm, samples)
+                    PartVoice::from_part(&part, p.freq_hz, p.tempo_bpm, samples)
                 })
             }),
         }
@@ -2696,8 +2741,8 @@ mod tests {
     }
 
     // Build a fresh engine (not the global) so tests don't share state.
-    fn fresh() -> AudioEngine {
-        let e = AudioEngine::new();
+    fn fresh() -> Box<AudioEngine> {
+        let e = Box::new(AudioEngine::new());
         // SAFETY: nothing renders this engine yet.
         unsafe { e.install_part_renderers() };
         e
@@ -2868,7 +2913,7 @@ mod tests {
 
     /// A looping one-track song of `steps` at 60 bpm, one step a beat,
     /// playing on its own engine as song 1.
-    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
+    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> Box<AudioEngine> {
         let e = fresh();
         start_song(
             &e,
@@ -3003,7 +3048,7 @@ mod tests {
         bpm: f32,
         steps_per_beat: f32,
         looping: bool,
-    ) -> AudioEngine {
+    ) -> Box<AudioEngine> {
         let patch = InstrumentOpts {
             volume: Some(0.3),
             ..PartOpts {
@@ -3441,6 +3486,35 @@ mod tests {
             let err = read(table).unwrap_err();
             assert!(err.contains(says), "{table}: {err}");
         }
+    }
+
+    #[test]
+    fn degrade_belongs_to_sample_parts() {
+        let err = read("return { degrade = 0.5 }").unwrap_err();
+        assert!(
+            err.contains("`degrade` belongs to sample parts"),
+            "a model part: {err}"
+        );
+        let err = read("return { model = synth.FM2, degrade = 0.5 }").unwrap_err();
+        assert!(err.contains("`degrade`"), "a named model: {err}");
+        let degrade = |table: &str| {
+            let part = read(table).unwrap().parts[0].unwrap().resolve();
+            part.sample.unwrap().degrade
+        };
+        assert_eq!(
+            degrade("return { sample = 'kick' }"),
+            Fraction::new(0.0),
+            "off by default"
+        );
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 0.25 }"),
+            Fraction::new(0.25)
+        );
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 3 }"),
+            Fraction::new(1.0),
+            "clamped"
+        );
     }
 
     #[test]
@@ -5006,7 +5080,7 @@ mod tests {
         let (low_alone, high_alone) = (
             render_tone(low),
             render_ms(
-                &{
+                &*{
                     let e = fresh();
                     let mut up = toned_va(1, high);
                     first(&mut up).transpose = 12.0;
@@ -6336,7 +6410,7 @@ mod tests {
         mods: &[ModSpec],
         set: Option<Option<f32>>,
         ms: usize,
-    ) -> (AudioEngine, Vec<f32>) {
+    ) -> (Box<AudioEngine>, Vec<f32>) {
         let e = fresh();
         let tone = ToneSettings {
             aux,
@@ -7249,7 +7323,7 @@ mod tests {
 
         /// An engine whose delay returns one plain echo 10 ms on, at half
         /// the voices' feed on each side: no feedback, centred, full level.
-        fn one_echo_engine() -> AudioEngine {
+        fn one_echo_engine() -> Box<AudioEngine> {
             let e = fresh();
             e.post(Event::SetSends(crate::sends::Sends {
                 delay: DelaySettings {

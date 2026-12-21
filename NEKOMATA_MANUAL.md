@@ -1544,20 +1544,43 @@ synth.sfx({ freq = 261.63, parts = {
   part: hold it with an ADSR and `synth.stop` the voice, or let an AHD run
   out. Without an envelope of its own the part plays at full level while the
   note is held and fades over a second after a note-off.
+  The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
+  model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
+  nothing.
 - Modulators can aim at `synth.START`, `synth.LOOP_START` and
   `synth.LENGTH`, moving each by up to the whole sample (`amount` `-1..1`);
   the sum stays within `0..1`. An LFO on `LOOP_START` sweeps the loop
   through the sample while it plays.
 
-```lua
--- A held pad from a vocal: one pass, then the last third looping.
-local id = synth.music({ sample = "aah", freq = 261.63, shape = synth.ADSR,
-  release = 300, play_mode = synth.FORWARD_LOOP, loop_start = 0.66 })
-```
+  ```lua
+  -- A held pad from a vocal: one pass, then the last third looping.
+  local id = synth.music({ sample = "aah", freq = 261.63, shape = synth.ADSR,
+    release = 300, play_mode = synth.FORWARD_LOOP, loop_start = 0.66 })
+  ```
+- `slices` (a whole number, `1..128`, default `1`, off) cuts the sample
+  into that many equal **slices**, and the note picks one: C0 the first, C#0
+  the second, and so on up. A slice plays from its own start to its own end
+  at the sample's recorded speed, whatever the note; `transpose`, `detune`
+  and `pin` still move its pitch. A note above the last slice, or below C0,
+  plays nothing. On a sliced part, `start`, `loop_start` and `length` are
+  fractions of the slice, and it plays in the part's `play_mode`.
 
-  The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
-  model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
-  nothing.
+  ```lua
+  -- A drum loop of four hits: C0 to D#0 play them in turn.
+  synth.sfx({ sample = "break", slices = 4, freq = 16.35 })
+  ```
+- `degrade` (number `0..1`, default `0`, off) lowers the sample's rate for a
+  lo-fi crunch, as the M8's DEGRADE does: above `0` the part holds each frame
+  it reads for longer and stops interpolating between frames. Each step of
+  `1/6` doubles the hold, from one mixer sample at `0` to 64 at `1` (750 Hz),
+  so `0.5` holds each frame for 8. It keeps the sample's speed and pitch:
+  only the rate it is read at drops. A modulator aimed at `synth.DEGRADE`
+  moves it. Only a sample part has it: a `degrade` on a model part is an
+  error.
+
+  ```lua
+  synth.sfx({ sample = "voice", freq = 261.63, degrade = 0.6 })
+  ```
 - A part names a `model` or a `sample`, not both. One naming a file the
   project lacks, or one that isn't a sample, is an error where the
   instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),
@@ -1856,8 +1879,9 @@ Each entry's fields are optional:
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
   `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
   control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
-  [sample](#samples) part's `synth.START`, `synth.LOOP_START`,
-  `synth.LENGTH`.
+  [sample](#samples) part's `synth.DEGRADE`, `synth.START`,
+  `synth.LOOP_START` or `synth.LENGTH` (which move nothing on a model
+  part).
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in

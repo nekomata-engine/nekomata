@@ -955,6 +955,9 @@ pub enum Event {
     },
     /// Stop song `id` in `slot` and release its voices.
     SongStop { slot: usize, id: u64 },
+    /// Send song `id` in `slot` to `row` at its playing row's end
+    /// ([`SongPlayer::jump`]).
+    SongJump { slot: usize, id: u64, row: usize },
 }
 
 /// One audio-thread-owned voice: a sounding instrument. Inactive voices are
@@ -2076,6 +2079,16 @@ impl AudioEngine {
                 {
                     *s = SongSlot::FREE;
                     apply_voice_event(voices, seq, Event::StopOwner { owner: id });
+                }
+            }
+            Event::SongJump { slot, id, row } => {
+                // SAFETY: as for `SongStop`; the mixer is the player's
+                // only user while it plays.
+                if let Some(s) = songs.get_mut(slot)
+                    && let Some(player) = unsafe { s.player.as_mut() }
+                    && player.id() == id
+                {
+                    player.jump(row);
                 }
             }
             Event::ClearSends => {

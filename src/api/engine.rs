@@ -956,7 +956,12 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 ///
 /// - `song.compile(data) -> handle` checks a song's data and returns a
 ///   handle for playback. Raises on anything that can't play, naming it.
-/// - `song.play(handle)` starts a compiled song.
+/// - `song.play(handle, row?)` starts a compiled song at `row` (from 0,
+///   default 0); a playing song plays on.
+/// - `song.jump(handle, row)` moves a playing song to `row` at its
+///   playing row's end, in place of that row's loop back and stop.
+/// - `song.row(handle) -> row` the row a song is on, nothing once it has
+///   ended.
 /// - `song.stop(handle)` stops one song and releases its voices.
 /// - `song.stop_all()` stops every song and releases their voices.
 /// - `song.position(handle, track) -> row, entry, step` where one track
@@ -975,11 +980,32 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let compile = fallible_at_caller(lua, compile)?;
     song_tbl.set("compile", wrap(lua, compile, "song.compile", &["table"])?)?;
 
-    let play = lua.create_function(|_, id: u64| {
-        crate::song_registry::play(crate::song::SongHandle::new(id));
-        Ok(())
+    let play = lua.create_function(|_, (id, row): (u64, Option<u64>)| {
+        let handle = crate::song::SongHandle::new(id);
+        caught(
+            crate::song_registry::play_row(handle, row.unwrap_or(0) as usize)
+                .map(|_| ())
+                .map_err(|e| LuaError::RuntimeError(format!("song.play: {e}"))),
+        )
     })?;
-    song_tbl.set("play", wrap(lua, play, "song.play", &["u64"])?)?;
+    let play = fallible_at_caller(lua, play)?;
+    song_tbl.set("play", wrap(lua, play, "song.play", &["u64", "u64?"])?)?;
+
+    let jump = lua.create_function(|_, (id, row): (u64, u64)| {
+        let handle = crate::song::SongHandle::new(id);
+        caught(
+            crate::song_registry::jump(handle, row as usize)
+                .map_err(|e| LuaError::RuntimeError(format!("song.jump: {e}"))),
+        )
+    })?;
+    let jump = fallible_at_caller(lua, jump)?;
+    song_tbl.set("jump", wrap(lua, jump, "song.jump", &["u64", "u64"])?)?;
+
+    // Nothing once the song has ended, so `if song.row(s)` reads.
+    let row = lua.create_function(|_, id: u64| {
+        Ok(crate::song_registry::row(crate::song::SongHandle::new(id)))
+    })?;
+    song_tbl.set("row", wrap(lua, row, "song.row", &["u64"])?)?;
 
     let stop = lua.create_function(|_, id: u64| {
         // The mixer releases its voices.

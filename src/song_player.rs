@@ -13,7 +13,8 @@
 //! step xx; a `HOPFF` silences the track. A row ends when its longest
 //! chain's first pass does ([`Song::row_leader`]): on that sample every
 //! track starts the next row, the one the row's markers send play to
-//! ([`Song::row_after`]), cut off wherever it was, and a track with an
+//! ([`Song::row_after`]) or a jump sends it to ([`SongPlayer::jump`]),
+//! cut off wherever it was, and a track with an
 //! empty song cell there is silent for the row. Rows of empty cells take no
 //! time ([`Song::settle`]). The song has ended once there is no next row.
 //!
@@ -55,6 +56,9 @@ pub struct SongPlayer {
     id: u64,
     /// The row playing; `None` once the song has ended.
     row: Option<usize>,
+    /// The row a `song.jump` sends play to at the row's end, in place of
+    /// its markers.
+    jump: Option<usize>,
     /// Every track's, or none for a song with no phrase at all.
     tracks: [Option<TrackPlayer>; MAX_TRACKS],
     /// The tempo, as the last `TPO` set it.
@@ -96,6 +100,7 @@ impl SongPlayer {
         Self {
             id,
             row,
+            jump: None,
             tracks,
             bpm: song.bpm,
             sample: 0,
@@ -127,6 +132,16 @@ impl SongPlayer {
         })
     }
 
+    /// Sends play to `row` when the playing row ends, in place of where
+    /// its loop back and stop markers would send it; `row`'s own markers
+    /// apply after it. A second jump before then replaces the first.
+    /// Nothing on a song that has ended. Doesn't allocate.
+    pub fn jump(&mut self, row: usize) {
+        if self.row.is_some() {
+            self.jump = Some(row);
+        }
+    }
+
     /// There is no next row: the song has ended.
     pub fn is_finished(&self) -> bool {
         self.row.is_none()
@@ -151,7 +166,8 @@ impl SongPlayer {
         // sample the next row starts.
         if let Some(at) = self.row_ends_at(song, row) {
             moved = true;
-            match song.settle(song.row_after(row)) {
+            let after = self.jump.take().or_else(|| song.row_after(row));
+            match song.settle(after) {
                 Some(next) => {
                     self.start_row(song, next, at, emit);
                     row = next;
@@ -606,6 +622,42 @@ mod tests {
         assert_eq!(from_1.at(3), [Some((2, 0, 0)), None, None]);
         let past_the_end = SongPlayer::starting_at(3, &from_1.song, 9);
         assert!(past_the_end.is_finished());
+    }
+
+    #[test]
+    fn a_jumps_row_starts_on_the_exact_sample_after_the_row_it_was_queued_in() {
+        // 70 bpm at 48 kHz: a beat is 41 142.857 samples, so row 0's four
+        // beats end mid-sample.
+        let song = arranged_at(
+            70.0,
+            false,
+            &[
+                ("l", "C4, C4, C4, C4", 1.0),
+                ("s", "E4, F4", 1.0),
+                ("n", "G4", 1.0),
+            ],
+            &[
+                ("long", &[("l", 0.0)]),
+                ("short", &[("s", 0.0)]),
+                ("next", &[("n", 0.0)]),
+            ],
+            &[&["long"], &["short"], &["next"]],
+        );
+        let mut playing = Playing::of(song);
+        playing.run(41_143);
+        playing.player.jump(2);
+        let mut notes = Vec::new();
+        for sample in 41_143..41_143 * 6 {
+            for a in playing.run(1) {
+                if let Action::NoteOn { note, .. } = a {
+                    notes.push((sample, note.patch.freq_hz.unwrap()));
+                }
+            }
+        }
+        let row_end = (4.0 * 41_142.857_142_857_f64).round() as u64;
+        assert_eq!(at(&notes, "G4"), [row_end], "row 2, on row 0's end");
+        assert!(at(&notes, "E4").is_empty(), "row 1 is skipped: {notes:?}");
+        assert_eq!(playing.player.row(), None, "row 2's end ends the song");
     }
 
     #[test]

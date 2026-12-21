@@ -1583,6 +1583,174 @@ mod tests {
             let _ = engine().render_for_test(512);
         }
 
+        /// What `song.row` gives in the middle of each of the first
+        /// `beats` beats of a song of `rows` (each a Lua row table's
+        /// insides; `"a"` is a chain of one beat, `"b"` of two), compiled
+        /// as `S` and started by the Lua `start`. Each of `calls` is a beat
+        /// and Lua run right after that beat's `song.row`.
+        fn rows_seen(
+            rows: &[&str],
+            start: &str,
+            calls: &[(usize, &str)],
+            beats: usize,
+        ) -> Vec<Option<u64>> {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            let rows: Vec<String> = rows.iter().map(|r| format!("{{ {r} }}")).collect();
+            let lua = &game.frame().lua;
+            // A marker key, so the retired `loop` doesn't default to true.
+            lua.load(format!(
+                r#"
+                local rows = {{ {} }}
+                rows[1].stop = rows[1].stop or false
+                S = song.compile({{
+                  bpm = 60,
+                  instruments = {{ lead = {{ shape = synth.ADSR }} }},
+                  phrases = {{
+                    a = {{ steps = "C4", steps_per_beat = 1, instrument = "lead" }},
+                    b = {{ steps = "C4, -", steps_per_beat = 1, instrument = "lead" }},
+                  }},
+                  chains = {{ a = {{ "a" }}, b = {{ "b" }} }},
+                  rows = rows,
+                }})
+                {start}
+                "#,
+                rows.join(", ")
+            ))
+            .exec()
+            .unwrap();
+            let mut seen = Vec::new();
+            for beat in 0..beats {
+                let _ = crate::song_registry::tests::run(24_000);
+                let lua = &game.frame().lua;
+                seen.push(lua.load("return song.row(S)").eval().unwrap());
+                for (_, call) in calls.iter().filter(|(b, _)| *b == beat) {
+                    lua.load(*call).exec().unwrap();
+                }
+                let _ = crate::song_registry::tests::run(24_000);
+            }
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+            seen
+        }
+
+        const FOUR_ROWS: [&str; 4] = [r#""a""#, r#""a""#, r#""a""#, r#""a""#];
+
+        #[test]
+        fn play_starts_a_song_from_a_row_or_from_row_0() {
+            assert_eq!(
+                rows_seen(&FOUR_ROWS, "song.play(S, 2)", &[], 3),
+                [Some(2), Some(3), None]
+            );
+            assert_eq!(
+                rows_seen(&FOUR_ROWS, "song.play(S)", &[], 2),
+                [Some(0), Some(1)]
+            );
+        }
+
+        #[test]
+        fn row_gives_the_songs_row_and_nothing_once_it_has_stopped() {
+            assert_eq!(
+                rows_seen(&[r#""a""#, r#""a""#], "song.play(S)", &[], 3),
+                [Some(0), Some(1), None]
+            );
+            assert_eq!(
+                rows_seen(&FOUR_ROWS, "song.play(S)", &[(0, "song.stop(S)")], 2),
+                [Some(0), None]
+            );
+        }
+
+        #[test]
+        fn jump_moves_play_to_its_row_at_the_rows_end() {
+            let rows = [r#""b""#, r#""a""#, r#""a""#, r#""a""#];
+            assert_eq!(
+                rows_seen(&rows, "song.play(S)", &[(0, "song.jump(S, 3)")], 4),
+                [Some(0), Some(0), Some(3), None]
+            );
+        }
+
+        #[test]
+        fn the_last_jump_before_the_rows_end_wins() {
+            let rows = [r#""b""#, r#""a""#, r#""a""#, r#""a""#];
+            let calls = [(0, "song.jump(S, 3)"), (1, "song.jump(S, 2)")];
+            assert_eq!(
+                rows_seen(&rows, "song.play(S)", &calls, 4),
+                [Some(0), Some(0), Some(2), Some(3)]
+            );
+        }
+
+        #[test]
+        fn a_jump_wins_over_its_rows_loop_back_and_stop() {
+            let rows = [r#""a""#, r#""a", loop_back = true, stop = true"#, r#""a""#];
+            assert_eq!(
+                rows_seen(&rows, "song.play(S, 1)", &[(0, "song.jump(S, 2)")], 3),
+                [Some(1), Some(2), None]
+            );
+        }
+
+        #[test]
+        fn the_jumped_to_rows_markers_apply_after_it() {
+            let rows = [
+                r#""a""#,
+                r#""a", loop_start = true"#,
+                r#""a", loop_back = true"#,
+                r#""a""#,
+            ];
+            assert_eq!(
+                rows_seen(&rows, "song.play(S, 3)", &[(0, "song.jump(S, 2)")], 4),
+                [Some(3), Some(2), Some(1), Some(2)]
+            );
+        }
+
+        #[test]
+        fn jump_does_nothing_on_a_song_that_is_not_playing() {
+            // Before it plays, and after it has ended.
+            let calls = [(0, "song.jump(S, 1)"), (2, "song.jump(S, 0)")];
+            assert_eq!(
+                rows_seen(
+                    &[r#""a""#, r#""a""#],
+                    "song.jump(S, 1) song.play(S)",
+                    &calls,
+                    4
+                ),
+                [Some(0), Some(1), None, None]
+            );
+        }
+
+        #[test]
+        fn a_row_the_song_does_not_have_is_an_error_naming_its_row_count() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            for call in [
+                "song.jump(S, 2)",
+                "song.play(S) song.jump(S, 2)",
+                "song.play(S, 2)",
+            ] {
+                let tune = compile(&mut game, r#"D.rows[2] = { "01" }"#).unwrap();
+                let err = game
+                    .frame()
+                    .lua
+                    .load(format!(
+                        "S = {tune} local ok, err = pcall(function() {call} end) return err"
+                    ))
+                    .eval::<String>()
+                    .unwrap();
+                let name = if call.contains("jump") {
+                    "jump"
+                } else {
+                    "play"
+                };
+                let want = format!("song.{name}: row 2 is past the song's 2 rows (0 to 1)");
+                assert!(err.ends_with(&want), "{call}: {err}");
+                assert!(err.contains(":1:"), "raised at the game's line: {err}");
+                crate::song_registry::stop_all();
+            }
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+        }
+
         #[test]
         fn a_reset_stops_every_song() {
             let _guard = lock_engine_for_test();

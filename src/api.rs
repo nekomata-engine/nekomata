@@ -3003,4 +3003,5 @@ pub(crate) mod validator_table;
 mod anim_lua;
 #[cfg(test)]
 mod anim_tests;
+pub(crate) mod draw_fns;
 pub(crate) mod engine;

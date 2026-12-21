@@ -103,6 +103,8 @@ mod tools;
 // emscripten has no real filesystem to write artifacts to.
 #[cfg(desktop)]
 mod capture;
+#[cfg(desktop)]
+mod check;
 
 // Per-game settings (volume, future user knobs). Native: persisted to
 // `settings.json` next to save.json in the OS data dir. Web: routed
@@ -206,6 +208,18 @@ enum Command {
         /// run only (the saved setting is not changed).
         #[arg(long)]
         fullscreen: bool,
+    },
+    /// Run a game without a window for a number of frames, and exit
+    /// non-zero on its first script error: `_config`, `_init`, then
+    /// `_update` and `_draw` each frame, at a fixed 1/60 s. Nothing is
+    /// drawn and no button is pressed. Defaults to the current directory.
+    Check {
+        /// Path to a .lua file, a directory with main.lua, or a .neko
+        /// bundle. Defaults to ".".
+        path: Option<String>,
+        /// How many frames to run.
+        #[arg(long, default_value_t = 60)]
+        frames: u32,
     },
     /// Bootstrap a new project (main.lua, .luarc.json, .gitignore, LSP
     /// stubs, embedded docs, agent guidance). Defaults to the current
@@ -441,6 +455,9 @@ pub fn main() -> ExitCode {
             Some(Command::Dev { path, fullscreen }) => {
                 start_session(path.as_deref().unwrap_or("."), true, fullscreen)
             }
+            Some(Command::Check { path, frames }) => {
+                check::run(path.as_deref().unwrap_or("."), frames)
+            }
             Some(Command::Init { path }) => init::run(path.as_deref().unwrap_or(".")),
             Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
@@ -539,38 +556,49 @@ fn finish(result: Result<()>) -> ExitCode {
 
 #[cfg(not(android))]
 fn start_session(path_arg: &str, dev: bool, force_fullscreen: bool) -> Result<()> {
-    if Path::new(path_arg)
+    if dev && is_bundle_path(path_arg) {
+        return Err(Error::Cli(
+            "live-reload (`nekomata dev`) only works on source projects, not .neko bundles".into(),
+        ));
+    }
+    let vfs = open_project(path_arg, dev)?;
+    session::run(vfs, dev, force_fullscreen)
+}
+
+/// Whether `path_arg` names a `.neko` bundle.
+#[cfg(not(android))]
+fn is_bundle_path(path_arg: &str) -> bool {
+    Path::new(path_arg)
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("neko"))
-    {
-        if dev {
-            return Err(Error::Cli(
-                "live-reload (`nekomata dev`) only works on source projects, not .neko bundles"
-                    .into(),
-            ));
-        }
+}
+
+/// The game `path_arg` names, as `run`, `dev` and `check` take it: a
+/// `.neko` bundle, a `.lua` file or a directory with `main.lua`.
+/// `case_check` warns when a source project's `require` differs from a
+/// file's name only in case. A `luajit` game is handed to `nekomata-jit`
+/// where the platform has it (ADR 0012): this returns only when the game
+/// runs in this process.
+#[cfg(not(android))]
+fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
+    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = if is_bundle_path(path_arg) {
         let bundle = Bundle::load_from_path(Path::new(path_arg))
             .map_err(|e| Error::Cli(format!("loading bundle from {path_arg}: {e}")))?;
-        let vfs: std::rc::Rc<dyn vfs::VirtualFs> = std::rc::Rc::new(BundleBacked::new(bundle));
-        // A `luajit` bundle hands off like a source project. Fused mode
-        // never does: it runs on the runtime it was fused onto.
-        #[cfg(desktop)]
-        jit_handoff::maybe_hand_off(&vfs)?;
-        return session::run(vfs, false, force_fullscreen);
-    }
-
-    let script_path = cli::resolve_script_path(path_arg)?;
-    let mut game = FsBacked::from_script_path(Path::new(&script_path));
-    if dev {
-        game = game.with_case_check();
-    }
-    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = std::rc::Rc::new(game);
-    // A `luajit` game runs on `nekomata-jit` where the platform has it
-    // (ADR 0012). Returns only when the game runs in this process.
+        std::rc::Rc::new(BundleBacked::new(bundle))
+    } else {
+        let script_path = cli::resolve_script_path(path_arg)?;
+        let mut game = FsBacked::from_script_path(Path::new(&script_path));
+        if case_check {
+            game = game.with_case_check();
+        }
+        std::rc::Rc::new(game)
+    };
+    // Bundles and source projects both hand off. Fused mode never
+    // does: it runs on the runtime it was fused onto.
     #[cfg(desktop)]
     jit_handoff::maybe_hand_off(&vfs)?;
-    session::run(vfs, dev, force_fullscreen)
+    Ok(vfs)
 }
 
 /// Runs a game from a bundle: fused mode and the bundle in an Android APK.
@@ -679,6 +707,22 @@ mod tests {
                 fullscreen: true
             })
         ));
+    }
+
+    #[test]
+    fn check_takes_a_project_and_a_frame_count() {
+        let cli = Cli::try_parse_from(["nekomata", "check"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Check {
+                path: None,
+                frames: 60
+            })
+        ));
+        let cli = Cli::try_parse_from(["nekomata", "check", "game", "--frames", "5"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5 }) if p == "game")
+        );
     }
 
     #[test]

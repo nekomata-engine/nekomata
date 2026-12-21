@@ -125,8 +125,8 @@ impl Spaces {
 
     /// Spaces with only the default, at the engine's defaults, on a test
     /// mixer of their own that nothing renders: for a link with no audio
-    /// device behind it.
-    #[cfg(test)]
+    /// device behind it (tests, `nekomata check`).
+    #[cfg(desktop)]
     pub(crate) fn headless() -> SharedSpaces {
         let mixer = Box::leak(Box::new(AudioEngine::new()));
         Rc::new(RefCell::new(Self::empty(mixer)))

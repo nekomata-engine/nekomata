@@ -28,6 +28,17 @@ impl Camera {
         prev
     }
 
+    /// `gfx.camera(x?, y?)`: moves the Camera to `(x, y)` when both are
+    /// given, otherwise puts it back at the origin, and returns the
+    /// previous offset. `gfx_camera_binding` lets only both or neither
+    /// through.
+    pub fn apply(&mut self, x: Option<f64>, y: Option<f64>) -> (i32, i32) {
+        match (x, y) {
+            (Some(x), Some(y)) => self.set(x, y),
+            _ => self.reset(),
+        }
+    }
+
     /// Puts the Camera back at the origin and returns the previous
     /// offset: the start of every `_draw`, and `gfx.camera()`.
     pub fn reset(&mut self) -> (i32, i32) {

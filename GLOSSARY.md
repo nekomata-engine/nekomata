@@ -8,11 +8,14 @@ details, no specs.
 - **Session** — one running instance of a game: the frame loop that
   drives the **lifecycle callbacks**, polls input, and presents the
   **render target**.
-- **Game** — a **project** running in a **session**: its Lua state, the
-  **lifecycle callbacks** bound from it, the settings `_config` gave it,
-  and its last script error. Built once when the session starts, replaced
-  by a fresh one on **reset**, and changed in place by **live reload**. A
-  session runs exactly one game at a time.
+- **Game** — a **project** running in a **session**, or under a
+  **check**: its Lua state, the **lifecycle callbacks** bound from it, the
+  settings `_config` gave it, and its last script error. Built once when
+  the session starts, replaced by a fresh one on **reset**, and changed in
+  place by **live reload**. A session runs exactly one game at a time.
+- **Check** — running a **game** without a window for a fixed number of
+  frames, with no player input and nothing drawn, to catch its script
+  errors (`nekomata check`).
 - **Lifecycle callbacks** — the four global functions a game defines and
   the engine calls: `_config` (project settings, once), `_init` (start
   and every **reset**), `_update` (game logic, per frame), and `_draw`

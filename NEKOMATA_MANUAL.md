@@ -140,6 +140,8 @@ my_game/
   sprites/
     edits.lua        -- optional: the sheet editor's cell edits (see Sheet editor)
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
+  palette/
+    edits.lua        -- optional: palette edits, recoloring the art (see Palette edits)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
   sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
   sends/
@@ -1037,6 +1039,56 @@ your engine colors and the swatches you paint with.
 See
 [`examples/palette_swap`](https://github.com/nekomata-engine/nekomata/tree/main/examples/palette_swap)
 for a runnable demo (ships sweetie16, uses a `COLOR` table for its named slots).
+
+#### Palette edits (`palette/edits.lua`)
+
+`palette.png` (or Pico-8's 16 colors without one) is the **source palette**: the
+colors your sprites and images are painted in. `palette/edits.lua` changes the
+palette the game draws with on top of it, and the art follows, the way
+recoloring a slot works in Pico-8: every pixel painted in a slot's source color
+draws in the slot's new color. Neither `sprites.png`, your images nor
+`palette.png` is touched.
+
+The file lists the whole palette, in order:
+
+```lua
+return {
+  { from = 1 },                     -- source slot 1, unchanged, now slot 1
+  { from = 9, color = "29adff" },   -- source slot 9, recolored, now slot 2
+  { color = "ffffff" },             -- a slot with no source pixels
+  -- source slots not listed are deleted
+}
+```
+
+- **Recolor:** `{ from = n, color = "rrggbb" }` draws every pixel of source
+  slot `n` in the new color, in the sprite sheet and in every image.
+- **Reorder:** listing source slots in another order changes their slot numbers
+  (what `gfx.clear(2)` or a tint by slot draws) but not how the art looks.
+- **Delete:** a source slot left out of the list is deleted. Its pixels draw as
+  painted, as off-palette pixels.
+- **Add:** `{ color = "rrggbb" }` adds a slot with no source pixels, for colors
+  you only draw from code.
+- At most 256 slots, and each source slot is listed at most once.
+
+Without the file nothing changes. With it:
+
+- Slot lookups follow the edited palette: `gfx.clear`, shapes, text, tints and
+  flashes by slot, and `gfx.get_px` / `gfx.get_spr_px`, which return a pixel's
+  current slot. The pause menu keeps its own colors.
+- **Off-palette pixels** (a color in no kept source slot) draw as painted and
+  follow no recolor. Each sheet or image with any gives one warning when it
+  loads.
+- If two source slots share a color, its pixels belong to the lower slot, with
+  a warning.
+- The sheet editor's cell edits apply after the palette edits: their `remap`
+  and `transparent` slots name slots of the edited palette, and they never
+  catch an off-palette pixel.
+- A file that doesn't read, or a bad entry in it, gives a warning, never an
+  error: a bad entry is skipped, and a file that doesn't read leaves the
+  palette as the source palette.
+- It live-reloads like `palette.png` (without restarting your script), and
+  `nekomata export` bundles it on every platform.
+- `font.png` is not recolored.
 
 #### Custom fonts (`font.png`)
 
@@ -3643,7 +3695,7 @@ knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png`, `sends.lua` or `sprites/edits.lua`, or add, edit or remove an instrument, song or
+`sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua` or `palette/edits.lua`, or add, edit or remove an instrument, song or
 animation file, and the tools pick it up within a second.
 
 The editor tabs (Instr, Song, Anim, Sheet and Sends) save every finished change to its

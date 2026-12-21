@@ -118,6 +118,16 @@ impl Palette {
         Ok(Self { colors })
     }
 
+    /// A palette of `colors`, slot 1 first.
+    pub(crate) fn from_colors(colors: Vec<Color>) -> Self {
+        Self { colors }
+    }
+
+    /// Every slot's color, slot 1 first.
+    pub(crate) fn colors(&self) -> &[Color] {
+        &self.colors
+    }
+
     pub fn len(&self) -> usize {
         self.colors.len()
     }

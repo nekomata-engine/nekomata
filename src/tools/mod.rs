@@ -41,7 +41,7 @@ pub(super) mod theme;
 mod timeline;
 
 use crate::assets::{MusicLibrary, SfxLibrary};
-use crate::vfs::{FsBacked, VirtualFs};
+use crate::vfs::FsBacked;
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -240,9 +240,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         toast: None,
     };
 
-    // Track palette.png mtime so the ColorPalette tool live-reloads
-    // when the user edits / drops in / removes the file mid-session.
-    let mut palette_mtime = vfs.as_ref().and_then(|v| v.palette_mtime());
+    // Track the palette files' mtimes so the palette and sheet editors
+    // live-reload when the user edits / drops in / removes one mid-session.
+    let mut palette_stamp = vfs.as_ref().map(|v| crate::assets::palette_stamp(v));
 
     let mut cursor = MouseCursor::MOUSE_CURSOR_DEFAULT;
     // Where the cursor goes back to when a drag's cursor lock ends: the
@@ -308,14 +308,14 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
 
         if let Some(v) = vfs.as_ref() {
-            let cur = v.palette_mtime();
-            if cur != palette_mtime {
-                palette_mtime = cur;
+            let cur = Some(crate::assets::palette_stamp(v));
+            if cur != palette_stamp {
+                palette_stamp = cur;
                 state.color_palette.reload(Some(v));
                 state
                     .sheet_editor
                     .palette_reloaded(crate::assets::project_palette(v));
-                crate::msg::info!("tools reloaded palette.png");
+                crate::msg::info!("tools reloaded the palette");
             }
         }
         // Every tab plays through the space open in the Sends tab, which

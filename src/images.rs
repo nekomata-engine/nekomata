@@ -8,9 +8,11 @@
 //!   the **VFS** and the PNG header. It backs `gfx.img_size` /
 //!   `gfx.has_img`, so those work in the windowless game builder too.
 //! - `ImageTextures` owns the GPU textures the `gfx.img*` draw calls
-//!   use. It loads every image at startup and, in **dev mode**, reloads
-//!   only the images that changed.
+//!   use. It loads every image at startup, recolored by the **palette
+//!   edits** (ADR 0035), and, in **dev mode**, reloads only the images
+//!   that changed, or every image when a palette file changed.
 
+use crate::assets::{PaletteFiles, PaletteStamp, palette_stamp};
 use crate::vfs::VirtualFs;
 use sola_raylib::prelude::*;
 use std::cell::RefCell;
@@ -87,17 +89,24 @@ impl ImageIndex {
     }
 }
 
-/// Decodes a PNG and uploads it as a point-filtered texture, the same
-/// filtering the sprite sheet uses.
+/// Decodes a PNG, composes it with the `palette` files when there are
+/// palette edits (logging its warnings), and uploads it as a
+/// point-filtered texture, the same filtering the sprite sheet uses.
 fn load_texture(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
+    palette: &PaletteFiles,
     name: &str,
     bytes: &[u8],
 ) -> Option<Texture2D> {
-    let image = Image::load_image_from_mem(".png", bytes)
+    let mut image = Image::load_image_from_mem(".png", bytes)
         .map_err(|e| crate::msg::err!("failed to decode images/{name}.png: {e}"))
         .ok()?;
+    if palette.edits.is_some() {
+        for warning in palette.compose_into(&format!("images/{name}.png"), &mut image, None) {
+            crate::msg::warn!("{warning}");
+        }
+    }
     let texture = rl
         .load_texture_from_image(thread, &image)
         .map_err(|e| crate::msg::err!("failed to upload images/{name}.png: {e}"))
@@ -110,27 +119,31 @@ fn load_texture(
 pub struct ImageTextures {
     textures: HashMap<String, Texture2D>,
     manifest: HashMap<String, SystemTime>,
+    palette: PaletteStamp,
 }
 
 impl ImageTextures {
     pub fn load(rl: &mut RaylibHandle, thread: &RaylibThread, vfs: &dyn VirtualFs) -> Self {
+        let palette = PaletteFiles::read(vfs).0;
         let textures = vfs
             .image_names()
             .into_iter()
             .filter_map(|name| {
-                let texture = load_texture(rl, thread, &name, &vfs.read_image(&name)?)?;
+                let texture = load_texture(rl, thread, &palette, &name, &vfs.read_image(&name)?)?;
                 Some((name, texture))
             })
             .collect();
         Self {
             textures,
             manifest: vfs.image_manifest(),
+            palette: palette_stamp(vfs),
         }
     }
 
     /// **Live reload**: reloads only images whose file was added or
-    /// changed, and drops removed ones. Returns true when anything
-    /// changed. Always false on a bundle, which has no mtimes.
+    /// changed, and drops removed ones; a change to a palette file
+    /// reloads them all. Returns true when anything changed. Always false
+    /// on a bundle, which has no mtimes.
     pub fn reload_if_changed(
         &mut self,
         rl: &mut RaylibHandle,
@@ -138,9 +151,15 @@ impl ImageTextures {
         vfs: &dyn VirtualFs,
     ) -> bool {
         let manifest = vfs.image_manifest();
-        if manifest == self.manifest {
+        let palette_stamp = palette_stamp(vfs);
+        if manifest == self.manifest && palette_stamp == self.palette {
             return false;
         }
+        if palette_stamp != self.palette {
+            self.manifest.clear();
+            self.palette = palette_stamp;
+        }
+        let palette = PaletteFiles::read(vfs).0;
         self.textures.retain(|name, _| manifest.contains_key(name));
         for (name, mtime) in &manifest {
             if self.manifest.get(name) == Some(mtime) {
@@ -148,7 +167,7 @@ impl ImageTextures {
             }
             match vfs
                 .read_image(name)
-                .and_then(|bytes| load_texture(rl, thread, name, &bytes))
+                .and_then(|bytes| load_texture(rl, thread, &palette, name, &bytes))
             {
                 Some(texture) => {
                     self.textures.insert(name.clone(), texture);

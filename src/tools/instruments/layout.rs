@@ -2,7 +2,7 @@
 //! the layout is tested without a window. Top to bottom in the editing
 //! area right of the file list:
 //!
-//! - the name row: the file name, Play, Delete, Undo and Revert;
+//! - the name row: the file name, Play, Dup, Delete, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
@@ -133,18 +133,39 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
     Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
 }
 
+/// Revert to saved, at the name row's right end.
+pub(crate) fn revert_button() -> Rectangle {
+    Rectangle::new(EDIT_X + EDIT_W - 210.0, ROW_Y - 6.0, 210.0, SIDE_H)
+}
+
+/// Undo, on the name row left of Revert.
+pub(crate) fn undo_button() -> Rectangle {
+    Rectangle::new(EDIT_X + EDIT_W - 330.0, ROW_Y - 6.0, 110.0, SIDE_H)
+}
+
 /// Delete, on the name row left of Undo.
 pub(crate) fn delete_button() -> Rectangle {
     Rectangle::new(EDIT_X + EDIT_W - 450.0, ROW_Y - 6.0, 110.0, SIDE_H)
 }
 
-/// Play, on the name row left of Delete, as far from it as Delete is from
-/// Undo.
-pub(crate) fn play_button() -> Rectangle {
+/// Dup, on the name row left of Delete: the file actions sit together.
+pub(crate) fn dup_button() -> Rectangle {
     let delete = delete_button();
     Rectangle {
-        x: delete.x - 10.0 - delete.width,
+        x: delete.x - 10.0 - 70.0,
+        width: 70.0,
         ..delete
+    }
+}
+
+/// Play, on the name row left of Dup, as far from it as Delete is from
+/// Undo.
+pub(crate) fn play_button() -> Rectangle {
+    let dup = dup_button();
+    Rectangle {
+        x: dup.x - 10.0 - 110.0,
+        width: 110.0,
+        ..dup
     }
 }
 
@@ -301,11 +322,23 @@ mod tests {
     };
 
     #[test]
-    fn play_sits_left_of_delete_on_the_name_row() {
-        let (play, delete) = (play_button(), delete_button());
-        assert_eq!((play.y, play.height), (delete.y, delete.height));
-        assert!(play.x + play.width < delete.x, "{play:?} {delete:?}");
+    fn play_dup_delete_undo_and_revert_share_the_name_row_in_order() {
+        let row = [
+            ("play", play_button()),
+            ("dup", dup_button()),
+            ("delete", delete_button()),
+            ("undo", undo_button()),
+            ("revert", revert_button()),
+        ];
+        for pair in row.windows(2) {
+            let ((a, ra), (b, rb)) = (pair[0], pair[1]);
+            assert_eq!((ra.y, ra.height), (rb.y, rb.height), "{a} {b}");
+            assert!(ra.x + ra.width < rb.x, "{a} {ra:?} reaches {b} {rb:?}");
+        }
+        let play = play_button();
         assert!(play.x > EDIT_X, "the name keeps the row's start");
+        let revert = revert_button();
+        assert!(revert.x + revert.width <= EDIT_X + EDIT_W);
     }
 
     #[test]

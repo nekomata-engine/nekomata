@@ -3641,7 +3641,7 @@ destination, LFO shape and rate (**HZ** or a beat division).
   out of screen, and comes back on the knob when you let go. Nothing else in
   the window reacts to the mouse until then: letting go over a button doesn't
   press it. This holds for every knob in the tools window.
-- **Play**, left of **Delete**, or **Space** plays the instrument at its
+- **Play**, left of **Dup**, or **Space** plays the instrument at its
   `freq`, as `synth.sfx` plays it: every part, through the same reader as the
   game (an ADSR instrument sustains while Play or Space is held). It plays
   through the reverb and the delay at the instrument's SEND levels, set as the
@@ -3659,8 +3659,9 @@ destination, LFO shape and rate (**HZ** or a beat division).
   files that ship with nekomata, listed under their categories (drums, bass,
   lead, keys, pad/strings, pluck, orchestral, FX, voice), with the picked one
   marked. Picking one replaces the open instrument with it, locks or not. **New** copies the picked preset's
-  file into your `instruments/` folder under the next free name (`fx_coin_1`)
-  and opens it. The copy is yours: a later nekomata that retunes the preset
+  file into your `instruments/` folder under the next free name (`fx_coin_1`),
+  opens it and starts renaming it: type its real name and press **Enter**, or
+  press **Escape** to keep `fx_coin_1`. The copy is yours: a later nekomata that retunes the preset
   leaves it alone. The pad, orchestral and other spacious presets carry
   `reverb` and `delay_send` levels, so a copy sounds through your project's
   [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
@@ -3676,6 +3677,14 @@ destination, LFO shape and rate (**HZ** or a beat division).
   to the new name; `require("instruments.<old>")` calls in your game code are
   not, and the toast
   reminds you to fix them by hand.
+- **Dup**, left of **Delete**, or **Ctrl+D** copies the open instrument, as
+  you hear it, into a new instrument file named `<name>_copy` (then
+  `<name>_copy_2`, `_3`, ...; a copy of `kick_copy` is `kick_copy_2`), opens
+  it and starts renaming it, as New does. Use it for a second flavor of a
+  sound: the two files share nothing afterwards, so editing one never changes
+  the other, and a song keeps playing the instrument it links. The copy starts
+  with an empty undo history. Dup has no undo: delete the copy instead. A
+  read-only instrument can't be duplicated.
 - **Delete**, left of **Undo**, deletes the instrument file after a second
   click. While a song file links the instrument, it refuses and names those
   songs: point them at another instrument first.

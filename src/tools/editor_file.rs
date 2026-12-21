@@ -4,7 +4,7 @@
 //! picked file as a document or read-only ([`ReadOnly`]) when it isn't
 //! plain data, runs commands on the document and saves it whole once a
 //! gesture ends, notices changes made outside the editor
-//! ([`Fingerprint`]), and creates, renames and deletes files.
+//! ([`Fingerprint`]), and creates, duplicates, renames and deletes files.
 //!
 //! Each editor plugs its file kind in through a [`Kind`] adapter and keeps
 //! only its own concerns: how it shows the list, its cursor and selection,
@@ -574,16 +574,40 @@ impl<K: Kind> EditorFiles<K> {
         };
     }
 
+    /// The folder new files are saved in, or why there is none: no
+    /// project.
+    pub fn save_dir(&self) -> Result<&Path, String> {
+        self.dir
+            .as_deref()
+            .ok_or_else(|| format!("no project: nowhere to save {}", self.a_noun()))
+    }
+
     /// Saves a new file under the next free `<stem>_<n>` name and picks
     /// it. Returns its name.
     pub fn create(&mut self) -> Result<String, String> {
-        let Some(dir) = self.dir.clone() else {
-            return Err(format!("no project: nowhere to save {}", self.a_noun()));
-        };
+        self.save_dir()?;
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
-        let path = dir.join(format!("{name}.lua"));
         let text = self.kind.new_text();
+        self.save_new(&name, &text)?;
+        Ok(name)
+    }
+
+    /// Saves `data` as a new file `name` and picks it: a duplicate, which
+    /// shares nothing with the file it was copied from. Never overwrites:
+    /// a file already named `name` is refused. The caller picks a free
+    /// name ([`copy_name`]).
+    pub fn duplicate(&mut self, name: &str, data: &K::Data) -> Result<(), String> {
+        self.save_dir()?;
+        let text = self.kind.save(data);
+        self.save_new(name, &text)
+    }
+
+    /// Writes `text` to a new file `name` (create-new: never over one),
+    /// rescans and picks it.
+    fn save_new(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let dir = self.save_dir()?.to_path_buf();
+        let path = dir.join(format!("{name}.lua"));
         std::fs::create_dir_all(&dir)
             .and_then(|()| {
                 use std::io::Write;
@@ -595,8 +619,8 @@ impl<K: Kind> EditorFiles<K> {
             })
             .map_err(|e| format!("can't save {name}: {e}"))?;
         self.rescan();
-        self.pick_name(&name);
-        Ok(name)
+        self.pick_name(name);
+        Ok(())
     }
 
     /// Renames the open file to `new`, keeping it open with its document
@@ -898,6 +922,20 @@ mod tests {
         assert_eq!(files.picked_name(), Some("song_2"));
         assert_eq!(files.poll(0.0), Event::Opened);
         assert_eq!(files.create().as_deref(), Ok("song_4"));
+    }
+
+    #[test]
+    fn a_duplicate_never_overwrites_a_file_and_picks_the_new_one() {
+        let (dir, mut files) = songs(&[("song", &at_bpm(90.0)), ("taken", &empty())]);
+        let data = song_doc::load(&at_bpm(90.0)).unwrap();
+        let refused = files.duplicate("taken", &data).unwrap_err();
+        assert!(refused.starts_with("can't save taken: "), "{refused}");
+        assert_eq!(read(&dir, "taken"), Some(empty()));
+        assert_eq!(files.picked_name(), Some("song"));
+
+        assert_eq!(files.duplicate("song_copy", &data), Ok(()));
+        assert_eq!(read(&dir, "song_copy"), Some(at_bpm(90.0)));
+        assert_eq!(files.picked_name(), Some("song_copy"));
     }
 
     #[test]

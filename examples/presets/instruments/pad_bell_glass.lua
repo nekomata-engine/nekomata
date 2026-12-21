@@ -11,6 +11,6 @@ return {
   reverb = 0.5,
   delay_send = 0.3,
   transpose = 12,
-  amp = 1.02,
+  amp = 1.55,
   aux = 0,
 }

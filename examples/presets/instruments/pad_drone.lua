@@ -10,7 +10,7 @@ return {
       harmonics = 0.5,
       timbre = 0.5,
       morph = 0.5,
-      amp = 1.78,
+      amp = 0.8,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 2000, decay = 500, sustain = 0.9, release = 3000 },
@@ -24,7 +24,7 @@ return {
       timbre = 0.3,
       morph = 0.8,
       transpose = -12,
-      amp = 0.53,
+      amp = 0.24,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 2500, decay = 500, sustain = 0.9, release = 3000 },

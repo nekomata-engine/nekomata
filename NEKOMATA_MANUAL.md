@@ -172,7 +172,10 @@ Run with:
   `.luarc.json`, `.gitignore`, LSP stubs, `NEKOMATA_MANUAL.md` docs, guidance
   for coding agents, and empty `sfx/`, `music/`, `data/`, `images/` folders).
   The agent guidance is `NEKOMATA_AGENTS.md`, reached from `AGENTS.md` (and
-  `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game.
+  `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game
+  and a `Mode:` line choosing whether agents coach you (`Mode: coach`: hints,
+  no edits to your files) or write the code (`Mode: code`). The first agent
+  session asks and writes the line; change it any time.
   Run it again in an existing project to add the files it lacks; it never
   overwrites one.
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,

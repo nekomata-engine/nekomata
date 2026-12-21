@@ -274,6 +274,27 @@ mod tests {
         }
     }
 
+    /// The developer's working mode is a `Mode:` line in AGENTS.md; a fresh
+    /// one has none, so the first session asks (and records the answer).
+    #[test]
+    fn a_fresh_agents_md_leaves_the_working_mode_for_the_first_session_to_ask() {
+        assert!(
+            !AGENTS_MD.lines().any(|l| l.starts_with("Mode:")),
+            "the seeded AGENTS.md must not pick a mode for the developer"
+        );
+        assert!(AGENTS_MD.contains("`Mode: coach`") && AGENTS_MD.contains("`Mode: code`"));
+        let mode = NEKOMATA_AGENTS_MD
+            .split("\n## ")
+            .find(|s| s.starts_with("Working mode"))
+            .expect("NEKOMATA_AGENTS.md has a Working mode section");
+        for needle in ["Mode: coach", "Mode: code", "no `Mode:` line", "AGENTS.md"] {
+            assert!(
+                mode.contains(needle),
+                "Working mode section lacks {needle:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_agent_guidance_has_no_repo_relative_links() {
         // It lives in a game project, not the engine repo.

@@ -4,6 +4,27 @@ This project is a game for Nekomata, a 2D pixel-art engine scripted in Lua 5.5.
 `nekomata refresh` rewrites this file for the installed engine version; this
 game's own notes live in `AGENTS.md`.
 
+## Working mode
+
+The developer picks how you help, recorded in `AGENTS.md` as a line starting
+with `Mode:` (mentions inside comments don't count):
+
+- `Mode: code`: you write and edit the game's code.
+- `Mode: coach`: you coach. Lay out the approach in steps, name the engine
+  functions with their signatures from `meta/nekomata.lua`, give the manual
+  headings to read, and end on the developer's next step. Snippets stay at a
+  few lines showing one call or pattern. Read files freely; leave the project's
+  files for the developer to change. Reviewing their code, point at bugs and
+  rule breaks by line.
+
+When `AGENTS.md` has no `Mode:` line, your first reply asks which mode they
+want, coach or code, before anything else. Then write their answer into
+`AGENTS.md` as that line (in coach mode too: it is the one edit coaching
+makes), say you did, and carry on with their request in that mode.
+
+A request for the other mode ("write this one", "just hints for this") holds
+for that task only. "From now on…" rewrites the `Mode:` line; confirm the change.
+
 ## Looking things up
 
 - **Signatures**: `meta/nekomata.lua` is the typed index of every engine table

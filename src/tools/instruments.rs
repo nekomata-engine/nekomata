@@ -17,7 +17,8 @@
 //! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
 //! becomes document [`Command`]s; each finished change is saved to the
 //! file. Edits are silent, except that Randomize and Mutate play what
-//! they rolled. Space plays the instrument; PageUp / PageDown pick the
+//! they rolled. Play, left of Delete, plays the instrument at its `freq`,
+//! as `synth.sfx` does; Space is its shortcut. PageUp / PageDown pick the
 //! file. A `.syx` file dropped on the window imports its DX7 voice into a
 //! 6-op FM part, or opens the voice picker on its 32-voice bank.
 //! The files are handled by [`editor_file`]. A file that isn't plain
@@ -115,8 +116,10 @@ pub(super) struct State {
     files: EditorFiles<InstrumentKind>,
     scroll: i32,
     focus: i32,
-    /// The voice Space started, released when Space comes up (ADSR).
+    /// The voice Play or Space started, released when it comes up (ADSR).
     held_voice: Option<u32>,
+    /// Whether the mouse, not Space, pressed Play: its release lets go.
+    play_by_mouse: bool,
     /// Counts down to releasing `held_voice` when Randomize or Mutate, not
     /// Space, played it.
     auto_release: Option<f32>,
@@ -185,6 +188,7 @@ impl State {
             scroll: 0,
             focus: -1,
             held_voice: None,
+            play_by_mouse: false,
             auto_release: None,
             can_play,
             encoders: Encoders::new(),
@@ -274,6 +278,23 @@ impl State {
                 self.toast = Some(format!("deleted instruments/{name}.lua"));
             }
             Err(reason) => self.toast = Some(reason),
+        }
+    }
+
+    /// Play (the button, or Space): plays the open instrument at its
+    /// `freq`, as `synth.sfx` plays it. A sustained (ADSR) voice is held
+    /// until [`release_play`](Self::release_play); a toast says why
+    /// nothing played.
+    fn press_play(&mut self) {
+        if let Some(msg) = play(self) {
+            self.toast = Some(msg);
+        }
+    }
+
+    /// Releases the voice Play holds, if any.
+    fn release_play(&mut self) {
+        if let Some(id) = self.held_voice.take() {
+            audition::note_off(id);
         }
     }
 
@@ -443,17 +464,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             }
         }
     }
-    if rl.is_key_released(KeyboardKey::KEY_SPACE)
-        && let Some(id) = state.held_voice.take()
-    {
-        audition::note_off(id);
-    }
-    if !typing
-        && rl.is_key_pressed(KeyboardKey::KEY_SPACE)
-        && let Some(msg) = play(state)
-    {
-        return Some(msg);
-    }
+    play_input(rl, state, typing);
     if let Some(msg) = piano_input(rl, state, typing) {
         return Some(msg);
     }
@@ -511,6 +522,37 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         // Stay in the rename so the name can be fixed.
         Err(reason) => Some(reason),
     }
+}
+
+/// Play and its shortcut Space: a press plays the open instrument at its
+/// `freq`, and a sustained voice holds until the key or the mouse button
+/// comes up. The button presses on mouse-down, not on raygui's click (a
+/// release), so it can hold; a release anywhere lets go.
+fn play_input(rl: &RaylibHandle, state: &mut State, typing: bool) {
+    let left = MouseButton::MOUSE_BUTTON_LEFT;
+    if rl.is_key_released(KeyboardKey::KEY_SPACE)
+        || (state.play_by_mouse && rl.is_mouse_button_released(left))
+    {
+        state.play_by_mouse = false;
+        state.release_play();
+    }
+    if !typing && rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+        state.press_play();
+    }
+    // Only where the button is drawn enabled: see `draw_play`.
+    if play_clickable(state)
+        && rl.is_mouse_button_pressed(left)
+        && play_button().check_collision_point_rec(rl.get_mouse_position())
+    {
+        state.play_by_mouse = true;
+        state.press_play();
+    }
+}
+
+/// Whether Play takes a click: an instrument open that can play, and no
+/// picker or rename over the editor.
+fn play_clickable(state: &State) -> bool {
+    state.picker.is_none() && state.renaming.is_none() && playable(state).is_ok()
 }
 
 /// The piano keys: a press plays the instrument at the key's note, a
@@ -730,8 +772,9 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     None
 }
 
-/// Plays the opened instrument; a sustained (ADSR) voice is held until
-/// Space comes up. Returns a toast when there is nothing to play.
+/// Plays the opened instrument at its `freq`; a sustained (ADSR) voice is
+/// held until Play or Space comes up, or Randomize and Mutate
+/// auto-release it. Returns a toast when there is nothing to play.
 fn play(state: &mut State) -> Option<String> {
     let doc = match playable(state) {
         Ok(doc) => doc,
@@ -841,6 +884,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
                 None => text(d, name, x, y, theme::TEXT),
             }
+            draw_play(d, state);
             draw_delete(d, state);
             match state.files.opened() {
                 None => {}
@@ -872,7 +916,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
-        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn file  ^R rename"
+        "tab bank  F1-F4 knob  arrows turn  L lock  space play at freq  ^Z undo  PgUp/Dn file  ^R rename"
     } else {
         "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^R rename  (no audio)"
     };
@@ -880,7 +924,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     if state.can_play && !state.is_typing() {
         let octave = state.piano.octave();
         let piano_hint = format!(
-            "piano: Z-M (C{octave})  Q-U (C{})   [ ]: octave",
+            "piano: Z-M (C{octave})  Q-U (C{})   [ ]: octave   notes, not freq",
             octave + 1
         );
         text(d, &piano_hint, EDIT_X, PIANO_HINT_Y, theme::TEXT_MUTED);
@@ -1378,6 +1422,14 @@ fn draw_picker(
     state.picker = None;
 }
 
+/// Play, left of Delete: drawn for its look only, as [`play_input`]
+/// reads its press. Disabled when it can't play.
+fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
+    enabled(d, play_clickable(state), |d| {
+        d.gui_button(play_button(), "Play");
+    });
+}
+
 /// Delete, left of Undo: drawn for a read-only file too, which can be
 /// deleted. It reads "Delete?" while it waits for the second click.
 fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
@@ -1451,6 +1503,7 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_engine::{Event, engine, lock_engine_for_test};
     use instrument_banks::Bank;
 
     /// A project with instruments `bass` and `lead`, `bass` open, and
@@ -1475,6 +1528,120 @@ mod tests {
         let mut state = State::new(Some(p), false);
         state.select("bass");
         (dir, state)
+    }
+
+    /// A project with an audio device and instruments `pad` (ADSR, held)
+    /// and `blip` (AHD, a one-shot), `pad` open, both quick to fall silent.
+    /// Holds the engine's test lock and starts with no audition voice
+    /// sounding.
+    fn playable_project() -> (tempfile::TempDir, State, std::sync::MutexGuard<'static, ()>) {
+        let guard = lock_engine_for_test();
+        stop_auditions();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join("instruments")).unwrap();
+        std::fs::write(
+            p.join("instruments/pad.lua"),
+            "return { shape = synth.ADSR, sustain = 0.8, release = 1 }",
+        )
+        .unwrap();
+        std::fs::write(p.join("instruments/blip.lua"), "return { decay = 50 }").unwrap();
+        let mut state = State::new(Some(p), true);
+        state.select("pad");
+        (dir, state, guard)
+    }
+
+    fn stop_auditions() {
+        engine().post(Event::StopOwner {
+            owner: audition::AUDITION_OWNER,
+        });
+        // A stopped voice releases before it leaves the mix: 200 renders
+        // are 133 ms, past the test instruments' tails.
+        for _ in 0..200 {
+            let _ = engine().active_owners();
+        }
+        assert!(!engine().active_owners().contains(&audition::AUDITION_OWNER));
+    }
+
+    /// Whether an audition voice is sounding, after letting the mixer run.
+    fn auditioning() -> bool {
+        for _ in 0..20 {
+            let _ = engine().active_owners();
+        }
+        engine().active_owners().contains(&audition::AUDITION_OWNER)
+    }
+
+    #[test]
+    fn play_holds_a_sustained_instrument_until_it_is_released() {
+        let (_dir, mut state, _guard) = playable_project();
+        state.press_play();
+        assert!(auditioning(), "Play sounds the open instrument");
+        assert!(state.toast.is_none());
+
+        state.release_play();
+        assert_eq!(state.held_voice, None, "the held voice is released");
+        stop_auditions();
+    }
+
+    #[test]
+    fn play_lets_a_one_shot_run_out_by_itself() {
+        let (_dir, mut state, _guard) = playable_project();
+        state.select("blip");
+        state.press_play();
+        assert!(auditioning(), "Play sounds the open instrument");
+        assert_eq!(state.held_voice, None, "a one-shot holds nothing");
+        state.release_play();
+        stop_auditions();
+    }
+
+    #[test]
+    fn play_again_while_one_is_held_releases_the_first() {
+        let (_dir, mut state, _guard) = playable_project();
+        state.press_play();
+        let first = state.held_voice;
+        state.press_play();
+        assert!(first.is_some() && state.held_voice != first);
+        state.release_play();
+        stop_auditions();
+    }
+
+    #[test]
+    fn play_without_an_audio_device_says_so_and_sounds_nothing() {
+        let (_dir, mut state) = project();
+        state.press_play();
+        assert_eq!(state.toast.take().as_deref(), Some("no audio device"));
+        assert_eq!(state.held_voice, None);
+    }
+
+    #[test]
+    fn play_on_a_read_only_instrument_says_why_and_sounds_nothing() {
+        let (dir, mut state, _guard) = playable_project();
+        std::fs::write(
+            dir.path().join("instruments/odd.lua"),
+            "local x = 1\nreturn { freq = x }",
+        )
+        .unwrap();
+        state.select("odd");
+        state.press_play();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("read-only instrument: see the reason")
+        );
+        assert!(!auditioning());
+    }
+
+    #[test]
+    fn play_with_no_instrument_open_asks_for_one() {
+        let (dir, mut state, _guard) = playable_project();
+        std::fs::remove_file(dir.path().join("instruments/pad.lua")).unwrap();
+        std::fs::remove_file(dir.path().join("instruments/blip.lua")).unwrap();
+        state.select("pad");
+        state.press_play();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("select an instrument first")
+        );
+        assert!(!auditioning());
     }
 
     /// The mouse resting on encoder `slot` (0 to 3, or off them all),

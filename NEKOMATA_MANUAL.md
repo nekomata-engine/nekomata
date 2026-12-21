@@ -3898,8 +3898,8 @@ switched to. Click SPACE to open the Sends tab.
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
-  screen), LOOP (click to turn it on or off), what is playing (for the
-  song, its play time and the tempo it is playing at) and CLEAR UNUSED.
+  screen), what is playing (for the song, its play time and the tempo it
+  is playing at) and CLEAR UNUSED.
   CLEAR UNUSED counts the chains no song cell names and the phrases no
   placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
   them all; one `Ctrl+Z` puts them back. The song plays the same after.
@@ -3909,7 +3909,12 @@ switched to. Click SPACE to open the Sends tab.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),
   each naming a chain or empty, and above each track the row it is playing.
   There is no row limit: the grid scrolls past the last filled row, and the
-  empty rows after it aren't written.
+  empty rows after it aren't written. Beside each row's number are its
+  [row markers](#song): `[` loop start, `]` loop back, `■` stop, each in
+  a slot of its own. Click a slot to turn its marker on or off on that row,
+  or use `Ctrl+L`, `Ctrl+B` and `Ctrl+E` on the cursor's row. A song with
+  no markers stops after its last row; for a song that loops, put a loop
+  back on its last row.
 - **Chain pane** (right): the chain under the cursor, one line per **chain
   entry** (its phrase and transpose), up to 16, then an empty line for
   adding one.
@@ -3918,8 +3923,8 @@ switched to. Click SPACE to open the Sends tab.
   each track is on. Each chain entry's phrase is a block in its chain's
   colour, as long as its steps last at its own steps per beat, with its notes
   marked when there is room; the cursor's song cell is outlined. It runs
-  until the last track reaches its first empty row; with LOOP on, a track
-  that gets there sooner starts over from the first row. The ruler gives the
+  until the last track reaches its first empty row; with a loop back, a
+  track that gets there sooner starts over from the first row. The ruler gives the
   play time at each bar, counting every `TPO` the song plays on the way.
   While the song plays, a line marks the playhead and the overview turns a
   page to keep it in sight; played from the cursor's row, the overview starts
@@ -3935,10 +3940,12 @@ switched to. Click SPACE to open the Sends tab.
 | `Ctrl+Left/Right`, `Ctrl+Up/Down` | pick the chain by name, by 1 / by 5                          | pick the phrase by 1 / by 5, or move the transpose by 1 / 12 semitones |
 | letters, digits, `_`        | search the chains by name                                         | search the phrases by name (phrase column)              |
 | `Delete`                    | clear the song cells in place; nothing shifts                     | remove the chain entries, closing the gap               |
-| `Insert`                    |                                                                   | copy the chain entry, transpose included, pushing the rest down |
+| `Insert`                    | add an empty row at the cursor, pushing the rows below down       | copy the chain entry, transpose included, pushing the rest down |
+| `Ctrl+Delete`               | delete the selection's rows, moving the rows below up             |                                                         |
+| `Ctrl+L` / `Ctrl+B` / `Ctrl+E` | turn loop start / loop back / stop on or off on the cursor's row |                                                      |
 | `Shift+arrows`              | select a rectangle of song cells                                  | select chain entries (Up/Down)                          |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy, cut (clearing in place), paste (overwriting down and right, cut short at track 8) | copy, cut (closing the gap), paste (overwriting down, cut short at line 16) |
-| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass           | move the chain entries a place, swapping likewise       |
+| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass (across all 8 tracks, the rows' markers move too) | move the chain entries a place, swapping likewise       |
 | `Ctrl+D`                    | clone each distinct chain the song cells name                     | clone the chain entries' phrases                        |
 | `Ctrl+Shift+D`              | deep clone: the chains and each distinct phrase they play         | as `Ctrl+D`                                             |
 | `Ctrl+R`                    | rename the chain everywhere                                       | rename the phrase everywhere                            |
@@ -3964,6 +3971,13 @@ a phrase, the number keys type into the search.
 There is one clipboard for song cells and one for chain entries; `Ctrl+V`
 pastes the one for where the cursor is.
 
+A row's markers stay with it: rows added or deleted above it move it and its
+markers together. Each marker change is one `Ctrl+Z`. An empty row takes no
+time, so adding one changes nothing you hear. The editor writes the markers as
+keys on the row, `{ "verse", false, "drums", loop_back = true }`, and never
+writes `loop`; a song file that still has `loop = true` opens with a loop back
+on its last row.
+
 A clone is named after the original: its first characters, `_` and the lowest
 free number, 8 characters in all, so `abcdefgh` clones to `abcde_01` (then
 `abcde_02`, ..., `abcd_100`, up to `a_999999`), `lead` to `lead_01`, and a
@@ -3979,8 +3993,8 @@ The editor never leaves a song that `song.compile` refuses. An action it
 refuses changes nothing, shows nothing, and writes one line to the log: a
 clone or rename on an empty song cell, a clone on the phrase screen, removing
 or cutting a chain's last chain entry, a 17th chain entry, a clone with no
-free name left, a rename to a name in use or one outside the rules, and a move
-past either end. The phrase screen's refusals are logged the same way. A
+free name left, a rename to a name in use or one outside the rules, a move
+past either end, and a marker that would leave a loop with no chain in it. The phrase screen's refusals are logged the same way. A
 paste cut short logs how many song cells or chain entries
 it dropped.
 

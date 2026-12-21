@@ -1,6 +1,7 @@
 //! The arrangement screen, driven key by key without a window.
 
 use super::*;
+use song_doc::Marker;
 use std::path::Path;
 
 const INSTRUMENT: &str = "return { model = synth.VIRTUAL_ANALOG }\n";
@@ -737,4 +738,112 @@ fn clear_unused_sits_between_the_play_readout_and_space() {
         field.x + field.width < SPACE_X,
         "the field ends before SPACE"
     );
+}
+
+/// Row `row`'s row markers as the row-number column shows them.
+fn marks(state: &State, row: usize) -> String {
+    let m = state.song().unwrap().markers_at(row);
+    Marker::ALL
+        .into_iter()
+        .filter(|k| k.on(m))
+        .map(glyph)
+        .collect()
+}
+
+#[test]
+fn ctrl_l_b_and_e_toggle_the_cursor_rows_markers_and_a_letter_still_searches() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[
+            arrow(1, 0),
+            Arrange::Marker(Marker::LoopStart),
+            Arrange::Marker(Marker::LoopBack),
+            Arrange::Marker(Marker::Stop),
+        ],
+    );
+    assert_eq!(marks(&state, 1), "[]■");
+    assert_eq!(marks(&state, 0), "");
+    assert!(
+        on_disk(&dir)
+            .contains("{ false, \"tail\", loop_start = true, loop_back = true, stop = true }"),
+        "{}",
+        on_disk(&dir)
+    );
+    keys(&mut state, &[Arrange::Marker(Marker::LoopStart)]);
+    assert_eq!(marks(&state, 1), "]■", "a second press takes it off");
+    state.press(Key::Undo);
+    assert_eq!(marks(&state, 1), "[]■", "one undo a toggle");
+    // A plain letter still starts a name search, and toggles nothing.
+    let before = on_disk(&dir);
+    typed(&mut state, "t");
+    assert_eq!(
+        state.arr.search.as_ref().map(|s| s.typed.as_str()),
+        Some("t")
+    );
+    assert_eq!(on_disk(&dir), before);
+}
+
+#[test]
+fn a_marker_toggle_that_leaves_a_loop_with_no_chain_is_refused_and_logged() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[arrow(2, 0), Arrange::Marker(Marker::LoopStart)],
+    );
+    let before = on_disk(&dir);
+    let lines = logged(|| state.arrange(Arrange::Marker(Marker::LoopBack)));
+    assert_eq!(
+        lines,
+        ["songs: row 3: the loop back to row 3 plays no chain"]
+    );
+    assert_eq!(on_disk(&dir), before);
+    assert_eq!(marks(&state, 2), "[");
+}
+
+#[test]
+fn insert_adds_a_row_and_ctrl_delete_deletes_the_selected_rows_with_their_markers() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[
+            arrow(1, 0),
+            Arrange::Marker(Marker::LoopBack),
+            Arrange::Insert,
+        ],
+    );
+    assert_eq!(
+        grid(&state),
+        [vec!["verse", "", "tail"], vec![], vec!["", "tail"]]
+    );
+    assert_eq!(marks(&state, 2), "]", "the marker moved with its row");
+    assert_eq!(state.arr.row, 1, "the cursor stays on the new row");
+    keys(&mut state, &[select(1, 0), Arrange::DeleteRows]);
+    assert_eq!(grid(&state), [vec!["verse", "", "tail"]]);
+    assert!(!on_disk(&dir).contains("loop_back"));
+    assert_eq!(state.arr.row, 1);
+    assert_eq!(state.arr.anchor, None);
+    state.press(Key::Undo);
+    assert_eq!(marks(&state, 2), "]", "one undo puts both rows back");
+}
+
+#[test]
+fn a_click_on_a_marker_slot_in_the_row_number_column_toggles_it() {
+    for shown in [0, 7] {
+        let number_end = GRID_X + 3.0 * CHAR_W;
+        for marker in Marker::ALL {
+            let slot = marker_slot(shown, marker);
+            let centre = Vector2::new(slot.x + slot.width / 2.0, slot.y + slot.height / 2.0);
+            assert_eq!(marker_at(centre), Some((shown, marker)));
+            assert!(slot.x >= number_end, "{marker:?} clear of the row number");
+            assert!(slot.x + slot.width <= song_cell_rect(shown, 0).x);
+        }
+        let number = Vector2::new(GRID_X + CHAR_W, ROWS_Y + shown as f32 * ROW_H + 4.0);
+        assert_eq!(marker_at(number), None);
+    }
+    let (_dir, mut state) = opened(SONG);
+    state.arr.first_row = 1;
+    state.click_marker(0, Marker::Stop);
+    assert_eq!(marks(&state, 1), "■", "the row shown first is row 1");
+    assert_eq!(state.screen, Screen::Grid);
 }

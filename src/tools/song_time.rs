@@ -116,11 +116,14 @@ impl TimeLayout {
     /// after that ends too). With `loop`, a track that ends sooner starts
     /// over from its first row, as many times as fit.
     pub(crate) fn new(song: &Song, from: usize) -> Self {
+        // Until the overview lays out rows in time (#425), a loop back
+        // anywhere reads as the old `loop`.
+        let looping = song.markers.iter().any(|m| m.loop_back);
         let first: [Walk; MAX_TRACKS] = std::array::from_fn(|t| walk(song, t, from, 0, 0.0));
         // A lap goes on from the step the last `HOP` before it sent the
         // track to; a track that played nothing has no laps.
         let lap_from = |t: usize, then: Then, at: f64| match then {
-            Then::EmptyRow { step } if song.looping && !first[t].spans.is_empty() => {
+            Then::EmptyRow { step } if looping && !first[t].spans.is_empty() => {
                 Some(walk(song, t, 0, step, at))
             }
             _ => None,
@@ -446,7 +449,8 @@ return {
 
     fn looping(text: &str) -> Song {
         let mut song = song(text);
-        song.looping = true;
+        song.markers.resize(song.rows.len(), Default::default());
+        song.markers.last_mut().expect("a row").loop_back = true;
         song
     }
 

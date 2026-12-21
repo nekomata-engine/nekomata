@@ -1,10 +1,12 @@
 //! The Songs tab's arrangement screen (ADR 0028, layout A of #318): the
 //! **song grid** (rows by 8 tracks, each **song cell** naming a chain or
 //! empty) with the **chain pane** beside it (the chain under the cursor,
-//! one line per **chain entry**), the song's `bpm`, `loop` and CLEAR
-//! UNUSED above, and the **song overview** along the bottom: the song in
-//! time order, a lane per track, laid out by [`TimeLayout`]. The keys are
-//! in the tab's module docs ([`super`]).
+//! one line per **chain entry**), the song's `bpm` and CLEAR UNUSED
+//! above, and the **song overview** along the bottom: the song in time
+//! order, a lane per track, laid out by [`TimeLayout`]. The grid's
+//! row-number column shows each row's **row markers** (ADR 0036): `[`
+//! loop start, `]` loop back and `■` stop, each in its own slot a click
+//! toggles. The keys are in the tab's module docs ([`super`]).
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
@@ -12,7 +14,7 @@
 //! one line to the log.
 
 use super::super::encoder::{self, Entry};
-use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};
+use super::super::song_doc::{self, Cells, ChainEntry, Command, Marker, Song};
 use super::super::song_time::{TimeLayout, scrolled};
 use super::super::step_doc::Step;
 use super::super::theme;
@@ -21,7 +23,7 @@ use super::{
     CHAR_W, Choice, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob, PHRASE_X, Plays,
     ROW_H, SONG_CHARS, SONG_X, SPACE_X, Screen, State, clip, text,
 };
-use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, is_valid_name};
+use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, RowMarkers, is_valid_name};
 use crate::song_player::TrackPosition;
 use sola_raylib::prelude::*;
 use std::ops::Range;
@@ -130,7 +132,12 @@ pub(super) enum Arrange {
         up: bool,
     },
     Delete,
+    /// `Ctrl+Delete`: on the song grid, deletes the selection's rows.
+    DeleteRows,
     Insert,
+    /// `Ctrl+L`, `Ctrl+B`, `Ctrl+E`: on the song grid, toggle a row marker
+    /// on the cursor's row.
+    Marker(Marker),
     Copy,
     Cut,
     Paste,
@@ -363,6 +370,22 @@ impl State {
                 let cells = self.selected_cells();
                 self.edit(Command::ClearCells(cells));
             }
+            Arrange::Insert => {
+                self.arr.anchor = None;
+                self.edit(Command::InsertRow { at: row });
+            }
+            Arrange::DeleteRows => {
+                let rows = self.selected_cells().rows;
+                let first = rows.start;
+                if self.edit(Command::DeleteRows(rows)) {
+                    self.arr.anchor = None;
+                    self.arr.row = first;
+                    self.clamp_arrangement();
+                }
+            }
+            Arrange::Marker(marker) => {
+                self.edit(Command::ToggleMarker { row, marker });
+            }
             Arrange::Copy | Arrange::Cut => {
                 let cells = self.selected_cells();
                 let Some(song) = self.view() else { return };
@@ -422,8 +445,18 @@ impl State {
                 self.arr.anchor = None;
                 self.start_search(NameKind::Chain, c);
             }
-            Arrange::Insert | Arrange::Backspace | Arrange::Play { .. } => {}
+            Arrange::Backspace | Arrange::Play { .. } => {}
         }
+    }
+
+    /// A click on row marker `marker`'s slot on the grid's `shown`th row
+    /// on screen: toggles it on that row.
+    pub(super) fn click_marker(&mut self, shown: usize, marker: Marker) {
+        self.screen = Screen::Grid;
+        self.edit(Command::ToggleMarker {
+            row: self.arr.first_row + shown,
+            marker,
+        });
     }
 
     fn chain_key(&mut self, key: Arrange) {
@@ -589,7 +622,10 @@ impl State {
                     self.start_search(NameKind::Phrase, c);
                 }
             }
-            Arrange::Backspace | Arrange::Play { .. } => {}
+            Arrange::DeleteRows
+            | Arrange::Marker(_)
+            | Arrange::Backspace
+            | Arrange::Play { .. } => {}
         }
     }
 
@@ -871,11 +907,11 @@ impl State {
     /// can't.
     pub(super) fn play_song(&mut self, from: Option<usize>) -> Option<String> {
         let rows = self.song()?.rows.clone();
-        let looping = self.song()?.looping;
+        let markers = self.song()?.markers.clone();
         let from = from.unwrap_or(0);
         self.arr.played_from = from;
         self.arr.playhead = None;
-        self.play_rows(rows, looping, Plays::Song, from)
+        self.play_rows(rows, markers, Plays::Song, from)
     }
 
     // ------------------------------------------------------ song overview
@@ -934,13 +970,17 @@ impl State {
     /// Plays chain `chain` alone, looping. Returns why it can't.
     pub(super) fn play_chain(&mut self, chain: &str) -> Option<String> {
         let rows = vec![vec![Some(chain.to_string())]];
-        self.play_rows(rows, true, Plays::Chain(chain.to_string()), 0)
+        let back = vec![RowMarkers {
+            loop_back: true,
+            ..RowMarkers::default()
+        }];
+        self.play_rows(rows, back, Plays::Chain(chain.to_string()), 0)
     }
 
     fn play_rows(
         &mut self,
         rows: Vec<Vec<Option<String>>>,
-        looping: bool,
+        markers: Vec<RowMarkers>,
         plays: Plays,
         from: usize,
     ) -> Option<String> {
@@ -950,7 +990,7 @@ impl State {
         }
         let song = self.song()?;
         let load = self.instrument_loader()?;
-        let spec = match song_doc::arrangement_spec(song, rows, looping, load) {
+        let spec = match song_doc::arrangement_spec(song, rows, markers, load) {
             Ok(spec) => spec,
             Err(e) => return Some(format!("can't play: {e}")),
         };
@@ -1079,16 +1119,12 @@ fn is_name_char(c: char) -> bool {
 
 // ------------------------------------------------------------------ input
 
-/// The header's bpm encoder, and the LOOP field a click toggles.
+/// The header's bpm encoder.
 fn bpm_knob() -> Vector2 {
     Vector2::new(PHRASE_X + KNOB_RADIUS, KNOB_Y)
 }
 
-fn loop_field() -> Rectangle {
-    Rectangle::new(PHRASE_X + 165.0, HEADER_Y, 8.0 * CHAR_W, 56.0)
-}
-
-const PLAY_X: f32 = PHRASE_X + 165.0 + 10.0 * CHAR_W;
+const PLAY_X: f32 = PHRASE_X + 165.0;
 
 /// The CLEAR UNUSED field a click runs, left of SPACE.
 fn clear_unused_field() -> Rectangle {
@@ -1118,11 +1154,13 @@ fn counted(unused: &song_doc::Unused, say: impl Fn(usize, &str) -> String) -> Ve
     .collect()
 }
 
-/// The song grid: a row-number gutter, then 8 tracks of 9 characters.
+/// The song grid: a row-number column (the number, then a slot for each
+/// row marker), then 8 tracks of 9 characters.
 const GRID_X: f32 = PANEL_X + 10.0;
 const GRID_Y: f32 = PANEL_Y + 66.0;
 const ROWS_Y: f32 = GRID_Y + ROW_H + 2.0;
-const GUTTER_W: f32 = 4.0 * CHAR_W;
+const MARKERS_X: f32 = GRID_X + 3.0 * CHAR_W;
+const GUTTER_W: f32 = 7.0 * CHAR_W;
 const SONG_CELL_W: f32 = 9.0 * CHAR_W;
 const GRID_W: f32 = GUTTER_W + MAX_TRACKS as f32 * SONG_CELL_W;
 
@@ -1169,6 +1207,37 @@ fn song_cell_rect(shown: usize, track: usize) -> Rectangle {
         SONG_CELL_W,
         ROW_H,
     )
+}
+
+/// Row marker `marker`'s slot in the row-number column, on the grid's
+/// `shown`th row on screen.
+fn marker_slot(shown: usize, marker: Marker) -> Rectangle {
+    let i = Marker::ALL.iter().position(|m| *m == marker).unwrap_or(0);
+    Rectangle::new(
+        MARKERS_X + i as f32 * CHAR_W,
+        ROWS_Y + shown as f32 * ROW_H,
+        CHAR_W,
+        ROW_H,
+    )
+}
+
+/// The row marker slot under `point`: the row on screen, and the marker.
+fn marker_at(point: Vector2) -> Option<(usize, Marker)> {
+    (0..rows_shown()).find_map(|shown| {
+        Marker::ALL
+            .into_iter()
+            .find(|m| marker_slot(shown, *m).check_collision_point_rec(point))
+            .map(|m| (shown, m))
+    })
+}
+
+/// How the row-number column shows row marker `marker`.
+fn glyph(marker: Marker) -> char {
+    match marker {
+        Marker::LoopStart => '[',
+        Marker::LoopBack => ']',
+        Marker::Stop => '■',
+    }
 }
 
 fn pane_line(i: usize) -> Rectangle {
@@ -1231,7 +1300,6 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         (KeyboardKey::KEY_KP_ENTER, Arrange::Enter),
         (KeyboardKey::KEY_ESCAPE, Arrange::Escape),
         (KeyboardKey::KEY_BACKSPACE, Arrange::Backspace),
-        (KeyboardKey::KEY_DELETE, Arrange::Delete),
         (KeyboardKey::KEY_INSERT, Arrange::Insert),
     ];
     for (key, arrange) in simple {
@@ -1239,8 +1307,18 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
             keys.push(arrange);
         }
     }
+    if pressed(KeyboardKey::KEY_DELETE) {
+        keys.push(if ctrl && !typing {
+            Arrange::DeleteRows
+        } else {
+            Arrange::Delete
+        });
+    }
     if ctrl && !typing {
         let ctrl_keys = [
+            (KeyboardKey::KEY_L, Arrange::Marker(Marker::LoopStart)),
+            (KeyboardKey::KEY_B, Arrange::Marker(Marker::LoopBack)),
+            (KeyboardKey::KEY_E, Arrange::Marker(Marker::Stop)),
             (KeyboardKey::KEY_C, Arrange::Copy),
             (KeyboardKey::KEY_X, Arrange::Cut),
             (KeyboardKey::KEY_V, Arrange::Paste),
@@ -1274,8 +1352,8 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     state.toast.take()
 }
 
-/// Clicks on the LOOP field, the song cells and the chain pane's lines,
-/// and the wheel over the grid.
+/// Clicks on the row marker slots, the song cells and the chain pane's
+/// lines, and the wheel over the grid.
 fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
@@ -1296,13 +1374,12 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
         }
         return;
     }
-    if loop_field().check_collision_point_rec(mouse) {
-        if let Some(looping) = state.song().map(|s| s.looping) {
-            state.edit(Command::SetLoop(!looping));
-        }
+    if state.arr.search.is_some() || state.arr.renaming.is_some() {
         return;
     }
-    if state.arr.search.is_some() || state.arr.renaming.is_some() {
+    if let Some((shown, marker)) = marker_at(mouse) {
+        state.arr.anchor = None;
+        state.click_marker(shown, marker);
         return;
     }
     if clear_unused_field().check_collision_point_rec(mouse) {
@@ -1353,7 +1430,7 @@ const HINTS: [&str; 4] = [
     "a-z 0-9 _ (8 at most)  enter: rename everywhere  esc: cancel",
     "type: narrow  up/down: choose  enter: pick  backspace: delete  esc: cancel",
     "enter: open/new  ins: copy  del: remove  ctrl+arrows: pick  ctrl+r: rename  esc: song",
-    "enter: open/new  type: search  ctrl+arrows: pick  del: clear  shift+space: play here",
+    "enter: open/new  type: search  del: clear  ins/ctrl+del: add/delete row  ctrl+l/b/e: [ ] stop",
 ];
 
 /// The hint line for what the keys do now.
@@ -1395,7 +1472,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     }
 }
 
-/// The header: the song file, the bpm encoder, LOOP and what plays.
+/// The header: the song file, the bpm encoder and what plays.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let (label_y, value_y) = (HEADER_Y, HEADER_Y + 24.0);
     text(d, font, "SONG", SONG_X, label_y, theme::TEXT_MUTED);
@@ -1413,7 +1490,7 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         theme::TEXT,
     );
     let Some(song) = state.view() else { return };
-    let (bpm, looping) = (song.bpm, song.looping);
+    let bpm = song.bpm;
     let center = bpm_knob();
     let n = Knob::Bpm.scale().to_n(bpm);
     let selected = state.knobs.dragging() == Some(Knob::Bpm);
@@ -1422,10 +1499,6 @@ fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     text(d, font, "bpm", kx, label_y, theme::TEXT_MUTED);
     let shown = super::super::instrument_doc::format_number(bpm);
     text(d, font, &shown, kx, value_y, theme::TEXT);
-    let field = loop_field();
-    text(d, font, "LOOP", field.x, label_y, theme::TEXT_MUTED);
-    let on = if looping { "on" } else { "off" };
-    text(d, font, on, field.x, value_y, theme::TEXT);
     let field = clear_unused_field();
     text(d, font, CLEAR_UNUSED, field.x, label_y, theme::TEXT_MUTED);
     match unused_counts(&state.unused()) {
@@ -1507,6 +1580,18 @@ fn draw_grid(
             theme::TEXT_MUTED
         };
         text(d, font, &format!("{row:03}"), GRID_X, y, number);
+        let marks = song.markers_at(row);
+        for marker in Marker::ALL.into_iter().filter(|m| m.on(marks)) {
+            let slot = marker_slot(shown, marker);
+            match glyph(marker) {
+                // The bundled font has no `■`.
+                '■' => d.draw_rectangle_rec(
+                    Rectangle::new(slot.x + 3.0, slot.y + 8.0, CHAR_W - 6.0, CHAR_W - 6.0),
+                    theme::ACCENT,
+                ),
+                c => text(d, font, &c.to_string(), slot.x, slot.y, theme::ACCENT),
+            }
+        }
         for (track, playhead) in playheads.iter().enumerate() {
             let r = song_cell_rect(shown, track);
             let inner = Rectangle::new(r.x + 1.0, r.y + 1.0, r.width - 2.0, r.height - 2.0);

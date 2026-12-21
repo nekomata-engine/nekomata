@@ -13,21 +13,26 @@
 //! # Arrangement screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
-//!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
-//!   it), what plays (for the song, its play time and tempo), CLEAR UNUSED
-//!   and SPACE. CLEAR UNUSED counts the song's **unused** chains and
+//!   `Ctrl+Shift+N`), the song's bpm as an encoder, what plays (for the
+//!   song, its play time and tempo), CLEAR UNUSED and SPACE. CLEAR UNUSED counts the song's **unused** chains and
 //!   phrases (`2 ch 5 ph`, or a dimmed `none`); a click removes them all
 //!   as one edit, toasts the counts and logs their names. A phrase screen
 //!   left without its phrase shows the song's first.
 //! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
 //!   name or empty, and each track's playing row. It scrolls past the last
-//!   filled row. `Enter` on a song cell opens its chain in the chain pane;
-//!   on an empty one it makes a new chain (`01`, `02`, ...) holding a new
-//!   phrase. `Delete` clears song cells in place, `Shift+arrows` select a
-//!   rectangle, `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut (clearing) and
-//!   paste (overwriting down and right, cut short at track 8), and
-//!   `Alt+Up` / `Alt+Down` move the song cells a row, swapping with what
-//!   they pass.
+//!   filled row. The row-number column shows each row's **row markers**
+//!   (ADR 0036): `[` loop start, `]` loop back, `■` stop. `Ctrl+L`,
+//!   `Ctrl+B` and `Ctrl+E` toggle them on the cursor's row, and a click on
+//!   a marker's slot toggles it on that row. `Enter` on a song cell opens
+//!   its chain in the chain pane; on an empty one it makes a new chain
+//!   (`01`, `02`, ...) holding a new phrase. `Delete` clears song cells in
+//!   place, `Insert` adds an empty row at the cursor and `Ctrl+Delete`
+//!   deletes the selection's rows, `Shift+arrows` select a rectangle,
+//!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut (clearing) and paste
+//!   (overwriting down and right, cut short at track 8), and `Alt+Up` /
+//!   `Alt+Down` move the song cells a row, swapping with what they pass.
+//!   A row's markers move with it when rows are added or deleted, and
+//!   when song cells across all 8 tracks move.
 //! - **Chain pane** (right): the chain under the cursor, one line per
 //!   **chain entry** (phrase and transpose) and an empty line for a new
 //!   one; `Left` / `Right` pick the column. `Enter` opens the chain

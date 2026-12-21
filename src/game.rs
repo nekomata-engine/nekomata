@@ -1354,6 +1354,109 @@ mod tests {
         out
     }
 
+    /// `synth.is_playing`: whether a voice the game started still sounds.
+    mod is_playing {
+        use super::*;
+        use crate::audio_engine::{Event, engine, lock_engine_for_test};
+
+        /// A game, on an engine whose voices have all fallen silent: an
+        /// earlier test's release tail would take a slot.
+        fn game() -> Game {
+            crate::song_registry::stop_all();
+            engine().post(Event::StopAll);
+            for _ in 0..100 {
+                if engine().active_owners().is_empty() {
+                    break;
+                }
+                let _ = engine().render_for_test(4_800);
+            }
+            assert_eq!(
+                engine().active_owners(),
+                Vec::<u64>::new(),
+                "voices still ring"
+            );
+            build(&project(&[("main.lua", "function _init() end")]))
+        }
+
+        fn start(game: &mut Game, call: &str) -> u32 {
+            game.frame()
+                .lua
+                .load(format!("return {call}"))
+                .eval()
+                .unwrap()
+        }
+
+        fn is_playing(game: &mut Game, id: u32) -> bool {
+            game.frame()
+                .lua
+                .load(format!("return synth.is_playing({id})"))
+                .eval()
+                .unwrap()
+        }
+
+        #[test]
+        fn a_one_shot_plays_from_the_call_until_it_runs_out() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let id = start(
+                &mut game,
+                "synth.sfx({ attack = 0, hold = 10, decay = 10 })",
+            );
+            assert!(is_playing(&mut game, id), "before the mixer has it");
+            let _ = engine().render_for_test(240);
+            assert!(is_playing(&mut game, id), "5 ms in");
+            let _ = engine().render_for_test(4_800);
+            assert!(!is_playing(&mut game, id), "100 ms in, it has run out");
+        }
+
+        #[test]
+        fn a_held_voice_plays_until_its_stop_has_released_it() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let id = start(
+                &mut game,
+                "synth.music({ shape = synth.ADSR, sustain = 1, release = 10 })",
+            );
+            let _ = engine().render_for_test(48_000);
+            assert!(is_playing(&mut game, id), "held for a second");
+            game.frame()
+                .lua
+                .load(format!("synth.stop({id})"))
+                .exec()
+                .unwrap();
+            let _ = engine().render_for_test(4_800);
+            assert!(!is_playing(&mut game, id), "stopped and released");
+        }
+
+        #[test]
+        fn a_stolen_voice_no_longer_plays() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let held = "synth.sfx({ shape = synth.ADSR, attack = 0, sustain = 1 })";
+            let first = start(&mut game, held);
+            for _ in 1..crate::audio_engine::MAX_VOICES {
+                start(&mut game, held);
+            }
+            // Every voice at its sustain level: the next note steals the oldest.
+            let _ = engine().render_for_test(4_800);
+            assert!(is_playing(&mut game, first), "every slot plays");
+            let last = start(&mut game, held);
+            let _ = engine().render_for_test(64);
+            assert!(!is_playing(&mut game, first), "the oldest was stolen");
+            assert!(is_playing(&mut game, last));
+            engine().post(Event::StopAll);
+            let _ = engine().render_for_test(4_800);
+        }
+
+        #[test]
+        fn an_unknown_id_is_not_playing() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            assert!(!is_playing(&mut game, 4_000_000_000));
+            assert!(!is_playing(&mut game, 0));
+        }
+    }
+
     /// The `song` namespace as a game sees it (ADR 0028).
     mod songs {
         use super::*;

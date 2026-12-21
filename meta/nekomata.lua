@@ -743,8 +743,8 @@ synth.NOTCH = 3
 ---pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
----keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
----(shared across both buses); a 17th steals the quietest. A voice plays one
+---keep the id for held notes, sirens, charge-ups. Up to 32 voices play at once
+---(shared across both buses); a 33rd steals the quietest. A voice plays one
 ---instrument: up to two parts listed under `parts`, each placed by
 ---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
 ---cancels a part still waiting out its delay.
@@ -807,6 +807,14 @@ function synth.music(opts) end
 ---don't need this.
 ---@param id integer  an id returned by `synth.sfx` or `synth.music`
 function synth.stop(id) end
+
+---Whether the voice with this `id` still sounds: true from the call that
+---started it until it runs out, is stolen, or a `synth.stop` has released it
+---to silence (the release tail still counts). False for an unknown id. There
+---is no check by instrument: keep the ids you need.
+---@param id integer  an id returned by `synth.sfx` or `synth.music`
+---@return boolean
+function synth.is_playing(id) end
 
 ---Releases every active synth voice.
 function synth.stop_all() end

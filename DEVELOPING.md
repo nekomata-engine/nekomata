@@ -294,9 +294,9 @@ and no audio device:
   delay) costs fed and ringing out.
 - `just bench-voices`: the voice budget check. It renders the mixer one
   480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
-  with 16 voices of two parts of each model in turn (filtered, three
+  with 32 voices of two parts of each model in turn (filtered, three
   envelopes and an LFO each, a new note stealing a voice every 60 ms), then
-  16 voices of string, modal and drums struck once and fading to silence.
+  32 voices of string, modal and drums struck once and fading to silence.
   Every voice sends half its sound to the reverb and half to the delay: the
   busy voices play in the default space, the decaying ones in the space with
   the longest tails (the reverb's longest decay, the delay's longest time

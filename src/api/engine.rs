@@ -548,8 +548,9 @@ pub(crate) fn register_music_api(
 /// (rides the Music slider); both take the same options and return a voice id
 /// (AHD/DRUM one-shot, ADSR sustains until stop). The id-based controls are
 /// bus-agnostic: `synth.stop(id)`, `synth.stop_all()`, `synth.set_freq`,
-/// `synth.set_volume`, `synth.set_pan`. An instrument's sample parts are
-/// checked against `samples` before it plays.
+/// `synth.set_volume`, `synth.set_pan`, `synth.is_playing(id)`. An
+/// instrument's sample parts are checked against `samples` before it
+/// plays.
 pub(crate) fn register_synth_api(
     lua: &Lua,
     samples: &crate::sample::bank::SharedSamples,
@@ -557,6 +558,7 @@ pub(crate) fn register_synth_api(
     use crate::audio_engine::{Bus, Event, InstrumentOpts, engine};
 
     let synth_tbl: LuaTable = lua.globals().get("synth")?;
+    let starts = Rc::new(std::cell::RefCell::new(Starts::default()));
 
     // The instrument `opts` describes, its samples checked.
     let read = {
@@ -568,23 +570,17 @@ pub(crate) fn register_synth_api(
         }
     };
 
+    let s = Rc::clone(&starts);
     let read_sfx = read.clone();
     let sfx = lua.create_function(move |_, opts: LuaTable| {
-        caught(read_sfx(&opts).map(|opts| {
-            let id = engine().next_id();
-            engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
-            id
-        }))
+        caught(read_sfx(&opts).map(|opts| s.borrow_mut().start(opts, Bus::Sfx)))
     })?;
     let sfx = fallible_at_caller(lua, sfx)?;
     synth_tbl.set("sfx", wrap(lua, sfx, "synth.sfx", &["table"])?)?;
 
+    let s = Rc::clone(&starts);
     let music = lua.create_function(move |_, opts: LuaTable| {
-        caught(read(&opts).map(|opts| {
-            let id = engine().next_id();
-            engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
-            id
-        }))
+        caught(read(&opts).map(|opts| s.borrow_mut().start(opts, Bus::Music)))
     })?;
     let music = fallible_at_caller(lua, music)?;
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
@@ -594,6 +590,13 @@ pub(crate) fn register_synth_api(
         Ok(())
     })?;
     synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;
+
+    let is_playing =
+        lua.create_function(move |_, id: u32| Ok(starts.borrow_mut().is_playing(id)))?;
+    synth_tbl.set(
+        "is_playing",
+        wrap(lua, is_playing, "synth.is_playing", &["u32"])?,
+    )?;
 
     let stop_all = lua.create_function(|_, ()| {
         engine().post(Event::StopAll);
@@ -643,6 +646,54 @@ pub(crate) fn register_synth_api(
     )?;
 
     Ok(())
+}
+
+/// The voices a game started with `synth.sfx` / `synth.music` whose
+/// note-on the mixer hasn't applied yet, oldest first: each id with its
+/// event's sequence number. Until the mixer has a note-on its voice
+/// doesn't show in [`AudioEngine::is_sounding`], yet it plays from the
+/// call.
+///
+/// [`AudioEngine::is_sounding`]: crate::audio_engine::AudioEngine::is_sounding
+#[derive(Default)]
+struct Starts(std::collections::VecDeque<(u32, usize)>);
+
+impl Starts {
+    /// Starts `opts` on `bus` and returns its voice id. A note-on the full
+    /// ring dropped never plays, so it isn't kept.
+    fn start(
+        &mut self,
+        opts: crate::audio_engine::InstrumentOpts,
+        bus: crate::audio_engine::Bus,
+    ) -> u32 {
+        use crate::audio_engine::{Event, engine};
+        let id = engine().next_id();
+        self.forget_applied();
+        if let Some(seq) = engine().post_counted(Event::NoteOn(opts.resolve(id, bus))) {
+            self.0.push_back((id, seq));
+        }
+        id
+    }
+
+    /// Whether voice `id` sounds: waiting for the mixer, or in a voice slot.
+    fn is_playing(&mut self, id: u32) -> bool {
+        self.forget_applied();
+        self.0.iter().any(|&(waiting, _)| waiting == id)
+            || crate::audio_engine::engine().is_sounding(id)
+    }
+
+    /// Drops the note-ons the mixer has applied: their voices show in the
+    /// voice slots now. Sequence numbers rise, so they leave from the front.
+    fn forget_applied(&mut self) {
+        let engine = crate::audio_engine::engine();
+        while self
+            .0
+            .front()
+            .is_some_and(|&(_, seq)| engine.has_applied(seq))
+        {
+            self.0.pop_front();
+        }
+    }
 }
 
 /// Parses a phrase's token array of steps, each error starting with

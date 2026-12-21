@@ -1,14 +1,14 @@
 //! The voice budget check (`just bench-voices`): whether the mixer renders
-//! ADR 0021's budget, 16 voices of two parts, faster than real time with a
-//! safe margin. It renders the engine as the audio callback does, one
+//! its budget, `MAX_VOICES` (32, ADR 0033) voices of two parts (ADR 0021),
+//! faster than real time with a safe margin. It renders the engine as the audio callback does, one
 //! buffer at a time, and times each buffer against the buffer's duration.
 //!
 //! Two scenarios:
 //!
-//! - **Busiest**: 16 voices, each two parts of the most expensive model
+//! - **Busiest**: 32 voices, each two parts of the most expensive model
 //!   (every model is run; the dearest one counts), each part filtered and moved by four
 //!   modulators, with a new note stealing a voice every 60 ms.
-//! - **Decaying**: 16 voices of the self-decaying models (string, modal,
+//! - **Decaying**: 32 voices of the self-decaying models (string, modal,
 //!   bass drum, snare, hi-hat), two parts each, struck once and left to
 //!   fade to silence: the denormal guards' test, since wasm has no
 //!   flush-to-zero mode.
@@ -190,7 +190,7 @@ fn any_voice_active(e: &AudioEngine) -> bool {
     unsafe { &*e.voices.get() }.iter().any(|v| v.active)
 }
 
-/// Starts the busiest scenario: 16 voices of `model`.
+/// Starts the busiest scenario: [`MAX_VOICES`] voices of `model`.
 fn start_busiest(e: &AudioEngine, model: Model) {
     for id in 1..=MAX_VOICES as u32 {
         e.post(Event::NoteOn(busiest(id, model)));
@@ -218,7 +218,7 @@ fn longest_space() -> Sends {
     }
 }
 
-/// Starts the decaying scenario: 16 struck voices, in [`longest_space`].
+/// Starts the decaying scenario: [`MAX_VOICES`] struck voices, in [`longest_space`].
 fn start_decaying(e: &AudioEngine) {
     e.post(Event::SetSends(longest_space()));
     for id in 1..=MAX_VOICES as u32 {
@@ -268,7 +268,7 @@ fn decaying_cost() -> (Cost, Cost, bool) {
 
 #[cfg(test)]
 #[test]
-fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
+fn the_busiest_scenario_sounds_every_voice_of_two_parts_of_its_model() {
     let e = engine();
     start_busiest(&e, Model::Fm2);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
@@ -296,7 +296,7 @@ fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
 
 #[cfg(test)]
 #[test]
-fn the_decaying_scenario_strikes_sixteen_voices_that_fade_to_silence() {
+fn the_decaying_scenario_strikes_every_voice_that_fade_to_silence() {
     let e = engine();
     start_decaying(&e);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
@@ -346,10 +346,16 @@ pub(crate) fn report() -> bool {
     for (model, cost) in &busy {
         println!(
             "{}",
-            cost.line(&format!("16 voices x 2 parts of {}", model.lua_name()))
+            cost.line(&format!(
+                "{MAX_VOICES} voices x 2 parts of {}",
+                model.lua_name()
+            ))
         );
     }
-    println!("{}", decay.line("16 decaying voices, longest send tails"));
+    println!(
+        "{}",
+        decay.line(&format!("{MAX_VOICES} decaying voices, longest send tails"))
+    );
     println!("{}", tail.line("  their last quarter (the quiet tail)"));
     let worst = busy
         .iter()

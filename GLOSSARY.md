@@ -543,7 +543,7 @@ details, no specs.
 - **Voice pool** — the fixed set of simultaneously-playable copies of one
   sound. When all are busy, the oldest is stolen for the next play.
 - **Voice budget** — the most synth sound a game can rely on playing
-  without dropouts: 16 **voices** of two **parts** each, of any **model**,
+  without dropouts: 32 **voices** of two **parts** each, of any **model**,
   on every target (desktop, web and Android). A target that can't play the
   dearest model at the full budget is a bug in the engine, not a smaller
   budget for that target.
@@ -578,7 +578,7 @@ details, no specs.
   owned by the audio thread.
   A **one-shot** voice self-terminates (an AHD / DRUM envelope runs to
   zero on its own); a **sustained** voice (ADSR) holds until the game
-  calls `synth.stop(id)`. Up to 16 voices play at once; a new note past
+  calls `synth.stop(id)`. Up to 32 voices play at once; a new note past
   the cap **steals** the quietest voice.
 - **Voice id** — the integer returned by `synth.sfx` or `synth.music`,
   used to address a later `synth.stop`. Unique per call (never reused).

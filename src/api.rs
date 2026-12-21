@@ -2711,6 +2711,51 @@ mod tests {
         );
     }
 
+    /// The guard against a change from inside an exit is per owner: an
+    /// exit may change another owner, even one with an exit of its own,
+    /// and the guard on the first owner still holds afterwards. An exit
+    /// that raises leaves no guard behind, so the owner can change again.
+    #[test]
+    fn state_machine_exit_guard_is_per_owner_and_never_left_behind() {
+        run_util_lua(
+            "exit guard",
+            r#"
+            local other = {}
+            local m
+            m = util.state_machine({
+              a = { exit = function(o)
+                m:change(other, "y")
+                local ok, err = pcall(m.change, m, o, "z")
+                o.inner = ok and "changed" or tostring(err)
+              end },
+              x = { exit = function() end },
+              b = {}, y = {}, z = {},
+            })
+            local p = {}
+            m:change(other, "x")
+            m:change(p, "a")
+            m:change(p, "b")
+            assert(other.state == "y", "an exit may change another owner")
+            assert(p.state == "b", "the outer change finished; got " .. tostring(p.state))
+            assert(p.inner:find("can't change state from inside an exit (a.exit, changing to b)", 1, true),
+              "the guard held after the other owner's exit: " .. p.inner)
+
+            local bad = util.state_machine({
+              a = { exit = function() error("boom") end },
+              b = {},
+            })
+            local q = {}
+            bad:change(q, "a")
+            local ok, err = pcall(bad.change, bad, q, "b")
+            assert(not ok and tostring(err):find("boom"), "the exit's own error comes through: " .. tostring(err))
+            assert(q.state == "a", "a failed exit leaves the owner where it was")
+            bad.states.a.exit = nil
+            bad:change(q, "b")
+            assert(q.state == "b", "no guard left behind")
+            "#,
+        );
+    }
+
     /// Every mistake raises at the game's own line, naming the call and
     /// the state; an unknown name lists the states the machine has.
     #[test]
@@ -2757,7 +2802,7 @@ mod tests {
                 "local c = util.state_machine({ ping = { enter = function() return 'pong' end }, \
                  pong = { enter = function() return 'ping' end } }); c:change({}, 'ping')"
                     .into(),
-                "util.state_machine:change: more than 16 changes in a row (an enter keeps returning another state)",
+                r#"util.state_machine:change: more than 16 changes in a row from "ping" (an enter keeps returning another state)"#,
             ),
             (
                 // The change inside the exit raises at its own line in the

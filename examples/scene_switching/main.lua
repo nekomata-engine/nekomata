@@ -1,9 +1,9 @@
 -- Scene switching example: how to organize your game into multiple different scenes, like a main menu, gameplay, credits, etc.
--- Each scene is a state of a `util.state_machine`, a table returned from a Lua
--- file in ./scenes with optional `enter`, `exit`, `update(owner, dt)` and
--- `draw(owner)` callbacks. The machine's owner is `State`, which keeps the
--- current scene's name in `State.scene`: a live reload keeps that name and the
--- edited scene runs on the next frame.
+-- Each scene is a machine state of a `util.state_machine`: a table returned
+-- from a Lua file in ./scenes with optional `enter`, `exit`, `update(owner, dt)`
+-- and `draw(owner)` callbacks. The machine's owner is the game's `State` table,
+-- which keeps the current scene's name in `State.scene`: a live reload keeps
+-- that name, and the edited scene runs on the next frame.
 --
 -- Switching scenes fades to black, swaps the scene at full black, then fades
 -- back in. The fade is a black `gfx.rect_fill` over the whole screen whose

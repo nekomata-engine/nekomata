@@ -3806,12 +3806,12 @@ mod tests {
                  input.held = function(b) return Right and b == input.RIGHT end
                  input.pressed = function() return false end
                  local p = State.player
-                 local function states() local m, l = p:states(); return m .. ' ' .. l end
+                 local function states() local m, l = p:state_names(); return m .. ' ' .. l end
                  -- Steps until `life` leaves `from`; returns the states then.
                  local function until_life_leaves(from)
                    for _ = 1, 1200 do
                      _update(1 / 60)
-                     local _, l = p:states()
+                     local _, l = p:state_names()
                      if l ~= from then return states() end
                    end
                    error('life stayed ' .. from .. ': ' .. states() .. ' at x ' .. p.x)
@@ -5049,8 +5049,9 @@ mod tests {
             assert_eq!(dev.eval::<i32>("return State.fires"), 1);
         }
 
-        /// A player class whose module builds a state machine, with
-        /// `walk`'s update adding `step` to the player's count.
+        /// A player class whose module builds a state machine of one
+        /// state, named `state`, whose update adds `step` to the player's
+        /// count.
         fn walker(step: i32, state: &str) -> String {
             format!(
                 r#"

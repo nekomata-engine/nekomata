@@ -25,25 +25,29 @@ local function floor_y()
   return neko.GAME_H - 16 - SIZE
 end
 
+-- "airborne" when a grounded state should leave the ground: jumping, or
+-- walking off an edge. Shared by idle and run.
+local function jump_or_fall(p, jump)
+  if jump then
+    p.vy = JUMP_VEL
+    return "airborne"
+  end
+  if not p.on_ground then return "airborne" end
+end
+
 local move = util.state_machine({
   idle = {
     enter = function(p) p.vx = 0 end,
     update = function(p, _dt, dir, jump)
-      if jump then
-        p.vy = JUMP_VEL
-        return "airborne"
-      end
-      if not p.on_ground then return "airborne" end
+      local next_state = jump_or_fall(p, jump)
+      if next_state then return next_state end
       if dir ~= 0 then return "run" end
     end,
   },
   run = {
     update = function(p, _dt, dir, jump)
-      if jump then
-        p.vy = JUMP_VEL
-        return "airborne"
-      end
-      if not p.on_ground then return "airborne" end
+      local next_state = jump_or_fall(p, jump)
+      if next_state then return next_state end
       if dir == 0 then return "idle" end
       p.vx = dir * RUN_SPEED
     end,
@@ -152,7 +156,7 @@ function Player:rect()
 end
 
 -- The names of the player's two states, for the debug overlay.
-function Player:states()
+function Player:state_names()
   return move:current(self), life:current(self)
 end
 

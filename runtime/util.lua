@@ -501,8 +501,8 @@ function util.cooldown(duration)
 end
 
 -- State machines (ADR 0034). A machine is built once, in module code,
--- from a table of states by name, and holds no per-object data: each
--- owner keeps only the name of its state, in one string field. Saving
+-- from a table of states by name, and keeps no per-object data between
+-- calls: each owner keeps only the name of its state, in one string field. Saving
 -- the module rebuilds the machine, and an owner kept in `State` still
 -- names a state in it, so the edited state runs on the next frame.
 
@@ -546,20 +546,20 @@ local function state_names(self)
 end
 
 -- Raises "no state named ..." at `level`, listing the machine's states.
-local function unknown(self, name, fn_name, level)
+local function raise_unknown(self, name, fn_name, level)
   raise(fn_name, level, "no state named %q (have: %s)", tostring(name), state_names(self))
 end
 
 -- The state table `owner` is in, by the name in its field. Raises when
 -- the owner has no state yet, or names one the machine doesn't have.
 ---@return table
-local function current(self, owner, fn_name, level)
+local function current_state(self, owner, fn_name, level)
   local name = owner[self.field]
   if name == nil then
     raise(fn_name, level, "the owner has no state in field %q yet: call change first", self.field)
   end
   local s = self.states[name]
-  if s == nil then unknown(self, name, fn_name, level + 1) end
+  if s == nil then raise_unknown(self, name, fn_name, level + 1) end
   ---@cast s -nil
   return s
 end
@@ -579,18 +579,21 @@ end
 -- run, so a change still moves the owner on.
 local function step(self, owner, name, fn_name, level, ...)
   local new = self.states[name]
-  if new == nil then unknown(self, name, fn_name, level + 1) end
+  if new == nil then raise_unknown(self, name, fn_name, level + 1) end
   ---@cast new -nil
   local from = owner[self.field]
   if name == from then return nil end
   local old = from ~= nil and self.states[from] or nil
   if old and old.exit then
-    -- A change the exit starts would run the same exit again: the
-    -- guard names the owner, so an exit can still change another one.
-    -- It stays set if the exit raises, which stops the game anyway.
-    self.exiting, self.exiting_from, self.exiting_to = owner, from, name
-    old.exit(owner, name)
-    self.exiting, self.exiting_from, self.exiting_to = nil, nil, nil
+    -- A change of this owner that the exit starts would run the same
+    -- exit again, so `change` refuses it while the owner is in
+    -- `exiting`. The guard is per owner: an exit may change another
+    -- one. A raised error still clears it, since the game runs on after
+    -- a script error; its message already names the game's line.
+    self.exiting[owner] = name
+    local ok, err = pcall(old.exit, owner, name)
+    self.exiting[owner] = nil
+    if not ok then error(err, 0) end
   end
   owner[self.field] = name
   if not new.enter then return nil end
@@ -602,16 +605,18 @@ end
 -- Changes `owner` to state `name`. An enter that returns a name changes
 -- again, without the extra arguments, until a state settles.
 local function change(self, owner, name, fn_name, level, ...)
-  if self.exiting == owner then
+  local exiting_to = self.exiting[owner]
+  if exiting_to ~= nil then
     raise(fn_name, level, "can't change state from inside an exit (%s.exit, changing to %s)",
-      tostring(self.exiting_from), tostring(self.exiting_to))
+      tostring(owner[self.field]), exiting_to)
   end
   local next_name = step(self, owner, name, fn_name, level + 1, ...)
   local changes = 1
   while next_name ~= nil do
     changes = changes + 1
     if changes > MAX_CHAIN then
-      raise(fn_name, level, "more than %d changes in a row (an enter keeps returning another state)", MAX_CHAIN)
+      raise(fn_name, level, "more than %d changes in a row from %q (an enter keeps returning another state)",
+        MAX_CHAIN, tostring(name))
     end
     next_name = step(self, owner, next_name, fn_name, level + 1)
   end
@@ -627,7 +632,7 @@ end
 --- it returns changes `owner` to that state.
 function Machine:update(owner, ...)
   check_call(self, owner, "update", 3)
-  local s = current(self, owner, "update", 3)
+  local s = current_state(self, owner, "update", 3)
   if not s.update then return end
   local name = owner[self.field]
   local next_name = s.update(owner, ...)
@@ -638,7 +643,7 @@ end
 --- Runs the current state's draw with `owner` and `...`.
 function Machine:draw(owner, ...)
   check_call(self, owner, "draw", 3)
-  local s = current(self, owner, "draw", 3)
+  local s = current_state(self, owner, "draw", 3)
   if s.draw then s.draw(owner, ...) end
 end
 
@@ -698,7 +703,8 @@ end
 function util.state_machine(states, opts)
   check_states(states)
   local field = read_field(opts)
-  return setmetatable({ states = states, field = field }, Machine)
+  -- `exiting` holds an owner only while its state's exit runs.
+  return setmetatable({ states = states, field = field, exiting = setmetatable({}, { __mode = "k" }) }, Machine)
 end
 
 -- Layout: pure arithmetic over rects. Each helper returns a list of

@@ -30,7 +30,7 @@ end
 
 function _update(dt)
   State.player:update(dt, spikes())
-  local move, life = State.player:states()
+  local move, life = State.player:state_names()
   neko.debug.set("move", move)
   neko.debug.set("life", life)
 end
@@ -44,6 +44,6 @@ function _draw()
     end
   end
   State.player:draw()
-  local move, life = State.player:states()
+  local move, life = State.player:state_names()
   gfx.text(move .. " / " .. life, 4, 12, gfx.COLOR_WHITE)
 end

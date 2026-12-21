@@ -1919,7 +1919,6 @@ function Cooldown:reset(duration) end
 ---```
 ---@class Nekomata.StateMachine
 ---@field states table<string, Nekomata.MachineState>  the states it was built from
----@field field string  the owner field holding its state's name
 local StateMachine = {}
 
 ---@class Nekomata.StateMachineOpts

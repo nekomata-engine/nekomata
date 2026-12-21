@@ -12,12 +12,10 @@
 //! browser between frames). The web build links without ASYNCIFY, so
 //! nothing on the web path may call `emscripten_sleep`.
 
+use crate::api::draw_fns;
 use crate::api::engine::InputBridge;
-use crate::api::engine::{
-    GFX_IMG_ARGS, GFX_IMG_EX_ARGS, GFX_IMG_SSPR_ARGS, GFX_IMG_SSPR_EX_ARGS, GFX_SPR_BATCH_ARGS,
-    GFX_SPR_BATCH_EX_ARGS, SprBatchExArgs, sprite_batch,
-};
-use crate::api::{fallible, record_err, wrap};
+use crate::api::engine::{SprBatchExArgs, sprite_batch};
+use crate::api::{fallible, record_err};
 use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
 use crate::camera::Camera;
 #[cfg(desktop)]
@@ -1086,13 +1084,8 @@ impl Session {
             input::set_mouse_visible(&mut self.rl, visible);
         }
 
-        // Bump elapsed and mirror it into Lua before _update sees the
-        // frame. Best-effort: if the Lua side has clobbered `neko`
-        // somehow, don't tear down the session over it.
         self.elapsed += dt as f64;
-        if let Ok(neko) = self.game.frame().lua.globals().get::<LuaTable>("neko") {
-            let _ = neko.set("elapsed", self.elapsed);
-        }
+        self.game.set_elapsed(self.elapsed);
 
         // Level-based, so a reset (F5 / Ctrl+R) that closes the menu
         // before its `update` still resumes audio.
@@ -1135,14 +1128,8 @@ impl Session {
         } else if focus_paused {
             self.run_draw(dt, fps);
         } else {
-            // Decay juice timers with real wall-clock dt before
-            // anything reads them, so hitstop/shake/flash/slow_mo
-            // expire on schedule even when slow_mo is active.
-            self.game.link().effects.borrow_mut().tick(dt);
-            let frozen = self.game.link().effects.borrow().frozen();
-            let scaled_dt = dt * self.game.link().effects.borrow().time_scale();
-            if !frozen {
-                self.run_update(scaled_dt);
+            if let Some(update_dt) = self.game.advance_effects(dt) {
+                self.run_update(update_dt);
             }
             self.run_draw(dt, fps);
         }
@@ -1593,10 +1580,7 @@ impl Session {
                     });
                     Ok(crate::pixels::read_screen(snapshot, x, y))
                 })?;
-                gfx_tbl.set(
-                    "get_px",
-                    wrap(lua, get_px, "gfx.get_px", &["number", "number"])?,
-                )?;
+                gfx_tbl.set("get_px", draw_fns::bind(lua, "get_px", get_px)?)?;
                 let get_spr_px = scope.create_function(|_, (idx, x, y): (i32, f32, f32)| {
                     Ok(crate::pixels::read_sprite(
                         sprite_pixels_ref,
@@ -1606,15 +1590,7 @@ impl Session {
                         y,
                     ))
                 })?;
-                gfx_tbl.set(
-                    "get_spr_px",
-                    wrap(
-                        lua,
-                        get_spr_px,
-                        "gfx.get_spr_px",
-                        &["i32", "number", "number"],
-                    )?,
-                )?;
+                gfx_tbl.set("get_spr_px", draw_fns::bind(lua, "get_spr_px", get_spr_px)?)?;
 
                 update_fn.call::<()>(dt)?;
                 Ok(())
@@ -2197,209 +2173,11 @@ impl Session {
                             Ok(())
                         },
                     )?;
-                    gfx_tbl.set("img", wrap(lua, img, "gfx.img", GFX_IMG_ARGS)?)?;
-                    gfx_tbl.set("img_ex", wrap(lua, img_ex, "gfx.img_ex", GFX_IMG_EX_ARGS)?)?;
-                    gfx_tbl.set(
-                        "img_sspr",
-                        wrap(lua, img_sspr, "gfx.img_sspr", GFX_IMG_SSPR_ARGS)?,
-                    )?;
-                    gfx_tbl.set(
-                        "img_sspr_ex",
-                        wrap(lua, img_sspr_ex, "gfx.img_sspr_ex", GFX_IMG_SSPR_EX_ARGS)?,
-                    )?;
-                    gfx_tbl.set("clear", wrap(lua, clear, "gfx.clear", &["i32"])?)?;
-                    gfx_tbl.set(
-                        "text",
-                        wrap(lua, text, "gfx.text", crate::api::GFX_TEXT_ARGS)?,
-                    )?;
-                    gfx_tbl.set(
-                        "text_ex",
-                        wrap(lua, text_ex, "gfx.text_ex", crate::api::GFX_TEXT_EX_ARGS)?,
-                    )?;
-                    gfx_tbl.set(
-                        "rect",
-                        wrap(
-                            lua,
-                            rect,
-                            "gfx.rect",
-                            &["number", "number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "rect_fill",
-                        wrap(
-                            lua,
-                            rect_fill,
-                            "gfx.rect_fill",
-                            &["number", "number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "circ",
-                        wrap(
-                            lua,
-                            circ,
-                            "gfx.circ",
-                            &["number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "circ_fill",
-                        wrap(
-                            lua,
-                            circ_fill,
-                            "gfx.circ_fill",
-                            &["number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "line",
-                        wrap(
-                            lua,
-                            line,
-                            "gfx.line",
-                            &["number", "number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "rect_ex",
-                        wrap(
-                            lua,
-                            rect_ex,
-                            "gfx.rect_ex",
-                            &[
-                                "number", "number", "number", "number", "number", "i32",
-                                "number?",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "circ_ex",
-                        wrap(
-                            lua,
-                            circ_ex,
-                            "gfx.circ_ex",
-                            &["number", "number", "number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "line_ex",
-                        wrap(
-                            lua,
-                            line_ex,
-                            "gfx.line_ex",
-                            &[
-                                "number", "number", "number", "number", "number", "i32",
-                                "number?",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "tri",
-                        wrap(
-                            lua,
-                            tri,
-                            "gfx.tri",
-                            &[
-                                "number", "number", "number", "number", "number", "number",
-                                "i32", "number?",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "tri_fill",
-                        wrap(
-                            lua,
-                            tri_fill,
-                            "gfx.tri_fill",
-                            &[
-                                "number", "number", "number", "number", "number", "number",
-                                "i32", "number?",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "px",
-                        wrap(
-                            lua,
-                            px,
-                            "gfx.px",
-                            &["number", "number", "i32", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "spr",
-                        wrap(
-                            lua,
-                            spr,
-                            "gfx.spr",
-                            &["i32", "number", "number", "number?"],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "spr_batch",
-                        wrap(
-                            lua,
-                            spr_batch,
-                            "gfx.spr_batch",
-                            GFX_SPR_BATCH_ARGS,
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "spr_batch_ex",
-                        wrap(
-                            lua,
-                            spr_batch_ex,
-                            "gfx.spr_batch_ex",
-                            GFX_SPR_BATCH_EX_ARGS,
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "spr_ex",
-                        wrap(
-                            lua,
-                            spr_ex,
-                            "gfx.spr_ex",
-                            &[
-                                "i32", "number", "number", "boolean", "boolean", "number",
-                                "i32", "number",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "sspr",
-                        wrap(
-                            lua,
-                            sspr,
-                            "gfx.sspr",
-                            &[
-                                "number", "number", "number", "number", "number", "number",
-                                "number?",
-                            ],
-                        )?,
-                    )?;
-                    gfx_tbl.set(
-                        "sspr_ex",
-                        wrap(
-                            lua,
-                            sspr_ex,
-                            "gfx.sspr_ex",
-                            &[
-                                "number", "number", "number", "number", "number", "number",
-                                "number", "number", "boolean", "boolean", "number", "i32",
-                                "number",
-                            ],
-                        )?,
-                    )?;
 
                     let get_px = scope.create_function(|_, (x, y): (f32, f32)| {
                         screen_px_used_ref.set(true);
                         Ok(crate::pixels::read_screen(screen_pixels_ref, x, y))
                     })?;
-                    gfx_tbl.set(
-                        "get_px",
-                        wrap(lua, get_px, "gfx.get_px", &["number", "number"])?,
-                    )?;
                     let get_spr_px = scope.create_function(|_, (idx, x, y): (i32, f32, f32)| {
                         Ok(crate::pixels::read_sprite(
                             sprite_pixels_ref,
@@ -2409,15 +2187,6 @@ impl Session {
                             y,
                         ))
                     })?;
-                    gfx_tbl.set(
-                        "get_spr_px",
-                        wrap(
-                            lua,
-                            get_spr_px,
-                            "gfx.get_spr_px",
-                            &["i32", "number", "number"],
-                        )?,
-                    )?;
 
                     let set_camera =
                         scope.create_function(|_, (x, y): (Option<f64>, Option<f64>)| {
@@ -2432,9 +2201,39 @@ impl Session {
                             translation.replace(cam.offset());
                             Ok(prev)
                         })?;
-                    gfx_tbl.set(
-                        "camera",
-                        crate::api::gfx_camera_binding(lua, set_camera)?,
+
+                    draw_fns::install(
+                        lua,
+                        &gfx_tbl,
+                        vec![
+                            ("img", img),
+                            ("img_ex", img_ex),
+                            ("img_sspr", img_sspr),
+                            ("img_sspr_ex", img_sspr_ex),
+                            ("clear", clear),
+                            ("text", text),
+                            ("text_ex", text_ex),
+                            ("rect", rect),
+                            ("rect_fill", rect_fill),
+                            ("circ", circ),
+                            ("circ_fill", circ_fill),
+                            ("line", line),
+                            ("rect_ex", rect_ex),
+                            ("circ_ex", circ_ex),
+                            ("line_ex", line_ex),
+                            ("tri", tri),
+                            ("tri_fill", tri_fill),
+                            ("px", px),
+                            ("spr", spr),
+                            ("spr_batch", spr_batch),
+                            ("spr_batch_ex", spr_batch_ex),
+                            ("spr_ex", spr_ex),
+                            ("sspr", sspr),
+                            ("sspr_ex", sspr_ex),
+                            ("get_px", get_px),
+                            ("get_spr_px", get_spr_px),
+                            ("camera", set_camera),
+                        ],
                     )?;
 
                     draw_fn.call::<()>(dt)?;
@@ -2730,6 +2529,7 @@ fn run_emscripten(session: Box<Session>) {
 mod tests {
     use super::*;
     use crate::api::engine::{register_input_api, register_quit_api};
+    use crate::api::wrap;
     use crate::lua_vm::LuaVm;
 
     /// `initial_window_scale` is native-only, like its caller.
@@ -3492,7 +3292,7 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == name), "gfx.{name} not registered");
         }
-        names.extend(draw_time_gfx_functions());
+        names.extend(draw_fns::DRAW_FNS.iter().map(|(n, _)| n.to_string()));
         for name in &names {
             assert!(
                 meta.contains(&format!("function gfx.{name}(")),
@@ -3501,44 +3301,39 @@ mod tests {
         }
     }
 
-    /// The `gfx` functions `run_draw` registers for `_draw` only, read
-    /// from its source text rather than from the `gfx` table `_draw`
-    /// sees: running `_draw` needs a window (there is no headless
-    /// display), and each name is set next to its own scoped closure
-    /// over the frame's draw handle, so there is no list to share. Some
-    /// of these (`gfx.camera`) exist nowhere else, so this is what keeps
-    /// their meta stubs checked. It guards against a draw-time function
-    /// missing from `meta/nekomata.lua`; it can't catch a `gfx_tbl.set`
-    /// with a non-literal name, which `expect` below rejects.
-    fn draw_time_gfx_functions() -> Vec<String> {
+    /// The names `run_draw` hands [`draw_fns::install`], read from its
+    /// source text: running `_draw` needs a window (there is no headless
+    /// display), so this is what catches a binding missing from
+    /// `run_draw` before a game draws. `install` refuses such a set at run
+    /// time too.
+    fn run_draw_installs() -> Vec<String> {
         let src = include_str!("session.rs");
         let start = src
             .find("    fn run_draw(")
             .expect("run_draw in session.rs");
         let body = &src[start..];
         let body = &body[..body[1..].find("\n    fn ").map_or(body.len(), |i| i + 1)];
-        let mut names = Vec::new();
-        for (at, _) in body.match_indices("gfx_tbl.set(") {
-            let rest = body[at + "gfx_tbl.set(".len()..].trim_start();
-            let name = rest
-                .strip_prefix('"')
-                .and_then(|r| r.split_once('"'))
-                .map(|(name, _)| name)
-                .expect("gfx_tbl.set takes a string literal name");
-            names.push(name.to_string());
-        }
-        names
+        let list = &body[body.find("draw_fns::install(").expect("run_draw installs")..];
+        let list = &list[list.find("vec![").expect("a vec! of bindings")..];
+        let list = &list[..list.find(']').expect("the vec! closes")];
+        list.match_indices("(\"")
+            .map(|(at, _)| {
+                let rest = &list[at + 2..];
+                rest[..rest.find('"').expect("a closing quote")].to_string()
+            })
+            .collect()
     }
 
     #[test]
-    fn draw_registers_the_camera_with_the_other_drawing_functions() {
-        let names = draw_time_gfx_functions();
-        for name in ["clear", "px", "spr", "get_px", "camera"] {
-            assert!(
-                names.iter().any(|n| n == name),
-                "_draw doesn't register gfx.{name}: {names:?}"
-            );
-        }
+    fn run_draw_binds_every_draw_time_function() {
+        let mut names = run_draw_installs();
+        names.sort();
+        let mut expected: Vec<String> = draw_fns::DRAW_FNS
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[test]

@@ -84,7 +84,8 @@ pub(crate) struct EngineLink {
 impl EngineLink {
     /// A link with no window, no font and no audio device behind it.
     /// Every API still registers; calls that need a device are no-ops.
-    #[cfg(test)]
+    /// `nekomata check` runs games on one.
+    #[cfg(desktop)]
     pub(crate) fn headless(game_id: crate::game_id::GameId) -> Self {
         Self {
             user_font: None,
@@ -165,6 +166,20 @@ impl Game {
         lua_vm: LuaVm,
         link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
     ) -> crate::Result<Self> {
+        Self::build_with(vfs, dev, lua_vm, link, |_| Ok(()))
+    }
+
+    /// [`Game::build`], with `prepare` run on the fresh Lua VM, before
+    /// the engine API is set up (and the portable standard library hides
+    /// `jit`) and any game code runs: `nekomata check` arms its deadline
+    /// there.
+    pub(crate) fn build_with(
+        vfs: &Rc<dyn VirtualFs>,
+        dev: bool,
+        lua_vm: LuaVm,
+        link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
+        prepare: impl FnOnce(&Lua) -> LuaResult<()>,
+    ) -> crate::Result<Self> {
         // Unsafe mode opens the full standard library, including `debug`.
         // User scripts (logging, traceback rendering, third-party debuggers
         // like debugger.lua) rely on it. mlua's safe mode refuses to load
@@ -186,6 +201,7 @@ impl Game {
         lua.gc_inc(GC_PAUSE, GC_STEPMUL, GC_STEPSIZE);
         // The environment follows the declared Lua VM from the script's first
         // line, so it was decided before this VM runs any game code.
+        prepare(&lua)?;
         setup_api(&lua, dev, lua_vm)?;
         install_require(&lua, vfs.clone())
             .map_err(|e| crate::Error::Cli(format!("installing require: {e}")))?;
@@ -292,6 +308,29 @@ impl Game {
             callbacks: &mut self.callbacks,
             last_error: &mut self.last_error,
         }
+    }
+}
+
+/// What a frame does to the game ahead of `_update`, with no window: the
+/// session and `nekomata check` both step a game through these.
+impl Game {
+    /// Mirrors the frame clock into `neko.elapsed`, the seconds since the
+    /// session started, before `_update` sees the frame. Best-effort: a
+    /// game that has clobbered `neko` keeps running.
+    pub(crate) fn set_elapsed(&self, elapsed: f64) {
+        if let Ok(neko) = self.lua.globals().get::<LuaTable>("neko") {
+            let _ = neko.set("elapsed", elapsed);
+        }
+    }
+
+    /// Decays the **effects** by a frame's real `dt`, so hitstop, shake,
+    /// flash and slow-mo expire on schedule even under slow-mo, and
+    /// returns the `dt` this frame's `_update` gets: scaled by slow-mo,
+    /// or `None` while hitstop freezes the game.
+    pub(crate) fn advance_effects(&self, dt: f32) -> Option<f32> {
+        let mut effects = self.link.effects.borrow_mut();
+        effects.tick(dt);
+        (!effects.frozen()).then(|| dt * effects.time_scale())
     }
 }
 

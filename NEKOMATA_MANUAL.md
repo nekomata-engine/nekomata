@@ -181,6 +181,15 @@ Run with:
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
   images and sfx reload on save; [Reset](#reset) re-runs `_init`).
 - `nekomata run path/to/my_game` to run without live-reload.
+- `nekomata check path/to/my_game` runs the game without a window and exits
+  non-zero on its first script error: `_config`, `_init`, then 60 frames
+  (`--frames N` for more) of `_update` and `_draw` at a fixed 1/60 s. The
+  error prints as in `nekomata dev`, followed by the frame it happened in.
+  Nothing is drawn and no button is pressed, so a clean check means the game
+  runs, not that it plays right. The game runs as under `nekomata dev`
+  (`neko.IS_DEV` is true), on a save of its own that starts empty, so your
+  saved game is never touched. A check that runs over 10 seconds fails as a
+  hang. Takes a `.neko` bundle too.
 - Pass `--fullscreen` to `nekomata dev` or `nekomata run` (or to an exported
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.

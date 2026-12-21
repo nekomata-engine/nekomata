@@ -81,6 +81,7 @@ as a missing `local`.
 
 Layout and asset folders: the manual's `## Project Layout`. Commands
 (`nekomata --help` has them all): `dev` runs with live reload, `run` without,
+`check` runs the game without a window and fails on its first error,
 `refresh` updates the engine's files after an engine update, `migrate` brings
 older project files up to date, `export` packages the game.
 
@@ -92,10 +93,15 @@ to check it.
 
 ## Checking your work
 
-- Run `nekomata dev` in the background and read its terminal output: reloads,
-  `print` lines and Lua errors all land there. A save that doesn't compile is
-  skipped and its error printed, so a clean reload line is the signal the edit
-  took. `print(neko.dump(t))` prints a table.
+- Run `nekomata check` after each change. It runs `_config`, `_init` and 60
+  frames of `_update` and `_draw` without a window, then exits 1 and prints
+  the error if any of it fails (`--frames N` runs longer). It presses no
+  buttons and draws nothing, so it shows the game runs, not that it plays
+  right: code behind a button press or a later level isn't reached.
+- While the developer plays, run `nekomata dev` in the background and read its
+  terminal output: reloads, `print` lines and Lua errors all land there. A save
+  that doesn't compile is skipped and its error printed, so a clean reload line
+  is the signal the edit took. `print(neko.dump(t))` prints a table.
 - With `lua-language-server` installed,
   `lua-language-server --check=. --checklevel=Information` lints the project
   against `meta/nekomata.lua` (`lowercase-global` reports at Information).

@@ -1160,6 +1160,21 @@ impl InputState {
         }
     }
 
+    /// A snapshot with nothing held, labelled for the keyboard from the
+    /// default keymap and pad map: what a game sees with no player, under
+    /// `nekomata check`.
+    #[cfg(desktop)]
+    pub fn idle() -> Self {
+        let source = InputSource::Keyboard;
+        let family = GamepadFamily::default();
+        Self {
+            mapping: mapping_table(&Keymap::default(), &PadMap::default(), source, family),
+            last_source: source,
+            gamepad_family: family,
+            ..Self::default()
+        }
+    }
+
     /// Test-only snapshot with these action bitmasks (bit `i` = action
     /// `i + 1`) and `mapping_for` labels for `source` / `family` under
     /// the default keymap and pad map.

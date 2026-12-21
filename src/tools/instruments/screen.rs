@@ -1,6 +1,7 @@
 //! The instrument screen: the display at the top of the editing area,
 //! showing the selected part. Its source (its model's name and controls,
-//! or its sample's name and waveform, a lane per channel),
+//! or its sample's name and waveform, a lane per channel, marked where
+//! its start, loop start, length and slices fall),
 //! its envelope or selected modulator, its pitch curve and placement, and
 //! the live output trace, each in its field's colour, with each rolled
 //! field's padlock on its own drawing.
@@ -9,10 +10,11 @@ use super::super::instrument_banks::Element;
 use super::super::instrument_doc::{Document, Field, Lock, PartDoc};
 use super::super::scope;
 use super::super::theme;
-use super::super::waveform::Waveform;
+use super::super::waveform::{Marks, Waveform};
 use super::layout::SCREEN;
 use crate::modulator::{LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
 use crate::plaits::{FilterType, Model, dx7};
+use crate::sample::PlayMode;
 use sola_raylib::prelude::*;
 
 const SOURCE_BOX: Rectangle = Rectangle {
@@ -234,7 +236,7 @@ fn draw_sample(
     wave: Result<&Waveform, String>,
     r: Rectangle,
 ) {
-    let mut title = format!("SAMPLE {stem}");
+    let mut title = format!("SAMPLE {stem}  {}", play_mode_name(part.play_mode));
     if let Some(filter) = part.filter {
         title.push_str("  ");
         title.push_str(filter_name(filter));
@@ -278,6 +280,45 @@ fn draw_sample(
             );
         }
     }
+    draw_marks(d, &Marks::of(part), area);
+}
+
+/// The sample controls' [`Marks`] across `area`, each a line in its
+/// field's colour: the slice points dim and full height, then in each
+/// slice the loop start, the end of the length and the start, the start
+/// drawn last so it shows where marks meet.
+fn draw_marks(d: &mut RaylibDrawHandle, marks: &Marks, area: Rectangle) {
+    let line = |d: &mut RaylibDrawHandle, at: f32, inset: f32, color: Color| {
+        // Inside the drawing: a mark at the very end sits on its last pixel.
+        let x = (area.x + at * area.width).min(area.x + area.width - 1.0) + 0.5;
+        d.draw_line_v(
+            Vector2::new(x, area.y + inset),
+            Vector2::new(x, area.y + area.height - inset),
+            color,
+        );
+    };
+    let slice = Field::Slices.color().alpha(0.5);
+    for &at in &marks.slices {
+        line(d, at, 0.0, slice);
+    }
+    let stretch = [
+        (&marks.loop_start, Field::LoopStart),
+        (&marks.end, Field::Length),
+        (&marks.start, Field::Start),
+    ];
+    for (ats, field) in stretch {
+        for &at in ats {
+            line(d, at, 2.0, field.color());
+        }
+    }
+}
+
+/// A play mode's name as its combo box shows it: its constant's name.
+pub(super) fn play_mode_name(mode: PlayMode) -> &'static str {
+    PlayMode::LUA_CONSTS
+        .iter()
+        .find(|(_, _, m)| *m == mode)
+        .map_or("FORWARD", |(name, _, _)| name)
 }
 
 /// A filter type's name as its combo box shows it.

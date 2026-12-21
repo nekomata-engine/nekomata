@@ -3816,8 +3816,13 @@ The editor shows one part at a time. The row under the file name picks it:
   only the file changes. The model button then reads **SAMPLE** and the
   file's name, and the screen draws the file's waveform (a stereo file in two
   lanes, left over right) where a model's controls go. A sample part has no
-  harmonics, timbre, morph or aux, so its OSC bank and aux knob are gone, and
-  Randomize leaves its sample. Picking a model from the list makes it a model
+  harmonics, timbre, morph or aux: its **SAMPLE** bank takes the OSC bank's
+  place and degrade the aux knob's, and Randomize leaves its sample. Beside
+  the model button, the play mode box picks its [play mode](#samples)
+  (FORWARD, REVERSE, FORWARD LOOP, REVERSE LOOP, PING PONG or REVERSE PING
+  PONG). Lines on the waveform mark the slice points, and in each slice the
+  start (green), loop start (yellow) and the end of the length (orange),
+  moving as their knobs turn. Picking a model from the list makes it a model
   part again; one **Ctrl+Z** undoes either change. Adding, saving or removing
   a file in `sfx/` updates the list and the waveform while the window is
   open, and Play and the piano play the file as it is now.
@@ -3837,10 +3842,13 @@ selected bank. The banks a part has depend on what it plays:
   [`delay_send`](#delay) levels, shared by both parts. At `0` the file
   writes neither field, so a dry instrument's file doesn't change.
   Randomize and Mutate leave them;
-- **OSC**: the model's harmonics, timbre and morph (none on a sample part);
+- **OSC**: the model's harmonics, timbre and morph;
+- **SAMPLE**, on a sample part in place of OSC: its `start`, `loop_start`,
+  `length` and `slices` (off at 1). The file writes each only when it isn't
+  its default, as it does the play mode;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
 - **TONE**: the filter's cutoff and resonance when it has one, amp and aux
-  (amp alone on a sample part, after the filter's);
+  (amp and `degrade` on a sample part, after the filter's);
   **GATE** (with the gate on): its decay and colour;
 - **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with
@@ -3856,7 +3864,10 @@ remove the selected one, and its kind (AHD, ADSR, DRUM or LFO). Switching to
 MODS starts the list with the modulators the flat envelope and slide play as.
 The last row holds the part's filter type (OFF or a filter), **GATE** for the
 low-pass gate and **PIN** for a fixed pitch, then the selected modulator's
-destination, LFO shape and rate (**HZ** or a beat division).
+destination, LFO shape and rate (**HZ** or a beat division). A sample part's
+destinations are its sample controls (DEGRADE, START, LOOP_START, LENGTH) in
+place of a model's HARMONICS, TIMBRE, MORPH and AUX, and a new envelope on it
+aims at START.
 
 - **Tab** cycles the banks; **F1**–**F4** select a knob.
 - **Up** / **Down** turn the selected knob, **Left** / **Right** turn it by fine
@@ -3957,7 +3968,13 @@ nekomata bounce --note 48 --wet        # all at C3, with the reverb and delay
 - Each bounced file is marked as a bounce of its instrument file, so bouncing
   again overwrites it. A sound in `sfx/` of the same name that a bounce didn't
   write is skipped and left as it is; `--force` overwrites it.
-- An instrument file that can't be read, or that makes no sound, is skipped
+- A sample part plays its file from `sfx/`. An instrument playing the very
+  file its bounce would write (`instruments/jump.lua` playing
+  `sfx/jump.wav`, as [`nekomata migrate`](#migrating-from-file-sound-effects)
+  writes them) is never
+  bounced, even with `--force`, so the recording is never overwritten.
+- An instrument file that can't be read, that plays a sample that can't be,
+  or that makes no sound, is skipped
   with the reason, and the others are still bounced. `nekomata bounce` exits
   with an error when any instrument was skipped.
 

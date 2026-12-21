@@ -117,6 +117,12 @@ pub(crate) fn dx7_button() -> Rectangle {
     after(source_button(), 180.0)
 }
 
+/// A sample part's play mode (a combo box), where a model part's DX7
+/// voice or words go.
+pub(crate) fn play_mode_combo() -> Rectangle {
+    dx7_button()
+}
+
 /// Where the source and DX7 pickers open: over the screen.
 pub(crate) fn picker() -> Rectangle {
     Rectangle::new(
@@ -255,6 +261,7 @@ fn every_control() -> Vec<(&'static str, Rectangle)> {
         ("remove part", remove_part()),
         ("source", source_button()),
         ("dx7", dx7_button()),
+        ("play mode", play_mode_combo()),
         ("factory preset", factory_preset_button()),
         ("new", new_button()),
         ("randomize", randomize_button()),
@@ -320,7 +327,7 @@ mod tests {
     fn alternatives(a: &str, b: &str) -> bool {
         const MODS: [&str; 5] = ["mod slot", "add envelope", "add lfo", "remove mod", "kind"];
         let either = |x: &str, y: &[&str]| (a == x && y.contains(&b)) || (b == x && y.contains(&a));
-        either("shape", &MODS)
+        either("shape", &MODS) || either("play mode", &["dx7"])
     }
 
     #[test]

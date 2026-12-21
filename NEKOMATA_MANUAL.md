@@ -1004,6 +1004,8 @@ palette. Pixels are read in **row-major** order (left-to-right, top-to-bottom):
 Behavior:
 
 - Missing `palette.png` → engine uses the Pico-8 default (16 colors).
+- At most 256 slots: colors past the 256th are in no slot, with a warning, and
+  their pixels are off-palette.
 - Live-reloads like `sprites.png`. Save a new `palette.png` over the old one and
   the running game flips colors immediately.
 - Slot indices outside the palette range render as magenta (`255,0,255,255`) —
@@ -1070,16 +1072,19 @@ return {
   you only draw from code.
 - At most 256 slots, and each source slot is listed at most once.
 
-Without the file nothing changes. With it:
+Without the file nothing is recolored. With it or without it:
 
-- Slot lookups follow the edited palette: `gfx.clear`, shapes, text, tints and
-  flashes by slot, and `gfx.get_px` / `gfx.get_spr_px`, which return a pixel's
-  current slot. The pause menu keeps its own colors.
 - **Off-palette pixels** (a color in no kept source slot) draw as painted and
   follow no recolor. Each sheet or image with any gives one warning when it
   loads.
 - If two source slots share a color, its pixels belong to the lower slot, with
   a warning.
+
+With it:
+
+- Slot lookups follow the edited palette: `gfx.clear`, shapes, text, tints and
+  flashes by slot, and `gfx.get_px` / `gfx.get_spr_px`, which return a pixel's
+  current slot. The pause menu keeps its own colors.
 - The sheet editor's cell edits apply after the palette edits: their `remap`
   and `transparent` slots name slots of the edited palette, and they never
   catch an off-palette pixel.
@@ -3699,7 +3704,7 @@ The tools live-reload their files: drop a new WAV in `sfx/`, save a new
 `sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua` or `palette/edits.lua`, or add, edit or remove an instrument, song or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instr, Song, Anim, Sheet and Sends) save every finished change to its
+The editor tabs (Instr, Song, Anim, Sheet, Palette and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the

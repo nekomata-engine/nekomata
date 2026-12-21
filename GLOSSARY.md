@@ -535,7 +535,7 @@ details, no specs.
   **modulators** stay baked from note-on.
 - **Modulator** — one of a **part**'s four slots (ADR 0021), evaluated
   per sample in the callback: an **envelope**
-  or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
+  or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph, pan) with an
   amount. Level modulators scale the gain (multiplicative), the others
   add an offset. A part's flat envelope and **slide** are two modulators: the
   envelope aimed at the level, the slide (a ramp that then holds) at the

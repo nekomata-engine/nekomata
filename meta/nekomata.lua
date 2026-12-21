@@ -701,6 +701,7 @@ synth.NOTCH = 3
 ---@class Nekomata.SynthPart
 ---@field model?     integer  a `synth.*` model (default VA)
 ---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model: once, from start to end, at its recorded speed on C4, ending when it runs out; not beside `model`
+---@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)

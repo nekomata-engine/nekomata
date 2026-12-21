@@ -2936,12 +2936,12 @@ mod tests {
     }
 
     #[test]
-    fn playing_cha_and_hop_in_a_one_shot_neither_allocates_nor_frees() {
+    fn playing_cha_and_hop_neither_allocates_nor_frees() {
         use crate::pattern::{Step, parse_note_token};
         let note = |n| parse_note_token(n).unwrap();
-        // A track that skips some notes and loops a phrase by a HOP, one
-        // whose HOP on its last step jumps across the wrap, and a one-shot
-        // track the HOPs outlast.
+        // In a looping song: a track that skips some notes and HOPs back
+        // into its phrase part-way in (and once past its end), one a HOPFF
+        // stops, and one that plays on.
         let tracks = std::collections::BTreeMap::from([
             (
                 "a".to_string(),
@@ -2958,14 +2958,13 @@ mod tests {
                 vec![
                     note("C3"),
                     with_cmd(note("G3"), "CHA80"),
-                    with_cmd(Step::REST, "HOP00"),
+                    with_cmd(Step::REST, "HOPFF"),
                 ],
             ),
             ("c".to_string(), vec![note("C5"), note("E5")]),
         ]);
-        // 480 bpm, 4 steps a beat: about twelve steps, past the one-shot's
-        // length.
-        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, false), 4);
+        // 480 bpm, 4 steps a beat: about twelve steps, several phrases.
+        renders_without_the_heap(&playing_tracks(tracks, 480.0, 4.0, true), 4);
     }
     #[test]
     fn playing_every_step_command_neither_allocates_nor_frees() {

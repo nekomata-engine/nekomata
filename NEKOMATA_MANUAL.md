@@ -202,11 +202,13 @@ Run with:
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
-  turns its patterns' step slides into `PSL` glides, and writes a song file
-  for each pattern file. See
+  turns its patterns' step slides into `PSL` glides, writes a song file
+  for each pattern file, and lists the song files whose phrases use the
+  `HOP` that used to jump within a phrase. See
   [Migrating from patches](#migrating-from-patches),
-  [Migrating from the step slide](#migrating-from-the-step-slide) and
-  [Migrating from patterns](#migrating-from-patterns).
+  [Migrating from the step slide](#migrating-from-the-step-slide),
+  [Migrating from patterns](#migrating-from-patterns) and
+  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -1703,13 +1705,15 @@ it as the pattern did, sample for sample:
   name.
 
 A looping pattern starts every track over each time its longest track does,
-where a phrase wraps on its own length; and a `HOP` holds in a pattern only
-until it starts over, in a phrase for good. So in a looping pattern a track
-whose length doesn't fit its longest track's a whole number of times, or
-that `HOP`s, becomes a phrase that writes out the steps it played, without
-its `HOP`s. A `HOP` on the last step of a pass that never leads back to the
-first pass has no phrase: that pattern file is left without a song, with
-the reason.
+where a phrase wraps on its own length; and a pattern's `HOP` sent its track
+to a step of its own, where a phrase's ends the phrase. So in a looping
+pattern a track whose length doesn't fit its longest track's a whole number
+of times, or that `HOP`s, becomes a phrase that writes out the steps it
+played, and in a one-shot pattern a track that `HOP`s becomes a phrase of
+the steps it played until it ran out. No phrase keeps a pattern's `HOP`. A
+`HOP` on the last step of a pass that never leads back to the first pass,
+or one that keeps a one-shot track playing for ever, has no phrase: that
+pattern file is left without a song, with the reason.
 
 Calling any `pattern` function is an error now, naming `song` and
 `nekomata migrate`. Migrate deletes nothing: the pattern files stay where
@@ -1735,6 +1739,21 @@ local _, _, step = song.position(Tune, 0) -- the first track's step
 becomes a song the same way migrate writes one: one row, a phrase and a
 one-phrase chain per track. Once nothing calls `pattern.*`, delete
 `patterns/`.
+
+#### Migrating from the in-phrase HOP
+
+A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
+step 2 of the same phrase, and a track that looped that way stayed in it.
+Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
+phrase from its step xx, and `HOPFF` stops the track (see
+[Step commands](#step-commands)). A song file written before plays
+differently wherever a phrase `HOP`s.
+
+`nekomata migrate` can't rewrite those `HOP`s, since nothing writes a loop
+within a phrase now. It lists each song file whose phrases use `HOP`, with
+those phrases, and changes nothing in them. Listen to each one. To repeat
+part of a phrase, split it at the `HOP`'s target into phrases of its own
+and repeat the part in the chain, or let a looping song repeat it.
 
 #### Modulators
 
@@ -2354,8 +2373,8 @@ end
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
   cells from the left) is: its row, the entry of that row's chain, and the
   step of that entry's phrase, all 0-based: the step that last started,
-  even when a `DEL` holds back what it plays or a `HOP` sends the track
-  elsewhere. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
+  even when a `DEL` holds back what it plays or a `HOP` started the phrase
+  part-way in. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
   frame to sync visuals.
 
 Each track plays its phrase at the phrase's `steps_per_beat` against the
@@ -2471,7 +2490,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
-| `HOP` | `xx` | After this step, the track jumps to step xx of its phrase | ✓ | ✓ | ✓ |
+| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` stops the track | ✓ | ✓ | ✓ |
 | `TPO` | `xx` | Song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
@@ -2547,12 +2566,16 @@ Each command:
   arpeggio, sound and bend go on as through a tie. The draw is random on every
   playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
   and a game's music doesn't repeat exactly. There is no seed.
-- **`HOP xx`** — after this step, the track goes to step xx (0-based) of its
-  phrase and plays on from there; the other tracks play on where they are. A
-  `HOP` back to an earlier step loops part of a phrase, and the track stays
-  in that phrase for as long as it loops. A `HOP` past the phrase's end does
-  nothing, so shortening a phrase doesn't break it. `song.position` shows
-  the step the track plays, where a `HOP` sent it.
+- **`HOP xx`** — as on the M8: after this step, the phrase ends, and the
+  track plays its next phrase (the chain's next entry, else its next row's
+  chain) from step xx (0-based) instead of from step 0. The other tracks
+  play on where they are. Use it to cut a phrase short (an odd-length bar,
+  a fill) or to start the next phrase part-way in. Where the next phrase
+  has no step xx, it starts from step 0. **`HOPFF`** stops the track: its
+  note is released and it plays nothing more until the song is played
+  again, even in a looping song. At the end of a one-shot song, where
+  there is no next phrase, a `HOP` silences the track as running out
+  would. A `CHA` step the dice skip doesn't `HOP`.
 - **`TPO xx`** — sets the song's tempo to xx bpm (hex: `TPO78` is 120 bpm,
   `TPOFF` 255), on every track, from the start of its step: a track
   part-way through a step plays the rest of it at the new tempo, and each

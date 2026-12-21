@@ -6,8 +6,11 @@
 //! Time is in beats, which every track shares: a phrase's steps run at
 //! its own steps per beat, and a `TPO` changes how long a beat lasts, not
 //! where a step falls on the beat (ADR 0028). The tempo map turns beats
-//! into play time. A `HOP` isn't followed: a phrase is laid out as its
-//! steps in order.
+//! into play time. A `HOP` is followed (ADR 0035): it ends its phrase's
+//! span after its step and starts the next span on its step, and a
+//! `HOPFF` ends the track. A `HOP` on a `CHA` step is taken to play, as
+//! it does unless the dice skip it, except under a `CHA00`, which never
+//! plays.
 
 use super::song_doc::Song;
 use crate::song::MAX_TRACKS;
@@ -24,6 +27,10 @@ pub(crate) struct Span {
     pub phrase: String,
     /// The beat its first step starts on, from the song's start.
     pub start: f64,
+    /// The phrase's step it starts on: 0, or where a `HOP` sent it.
+    pub first: usize,
+    /// How many of the phrase's steps it plays, from `first`: to its end,
+    /// or to a `HOP`.
     pub steps: usize,
     pub steps_per_beat: f64,
 }
@@ -38,9 +45,14 @@ impl Span {
         self.start + self.beats()
     }
 
-    /// The beat step `step` starts on.
+    /// The phrase's steps it plays.
+    pub(crate) fn played(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.steps
+    }
+
+    /// The beat the phrase's step `step` starts on, for a step it plays.
     pub(crate) fn step_start(&self, step: usize) -> f64 {
-        self.start + step as f64 / self.steps_per_beat
+        self.start + (step as f64 - self.first as f64) / self.steps_per_beat
     }
 }
 
@@ -67,7 +79,13 @@ fn tempo_map(song: &Song, tracks: &[Vec<Span>; MAX_TRACKS]) -> Vec<(f64, f32)> {
             let Some(phrase) = song.phrase(&span.phrase) else {
                 continue;
             };
-            for (i, step) in phrase.steps.iter().enumerate() {
+            for (i, step) in phrase
+                .steps
+                .iter()
+                .enumerate()
+                .take(span.played().end)
+                .skip(span.first)
+            {
                 if let Some(cmd) = step.step.cmds().get(CommandType::Tpo)
                     && cmd.value > 0
                 {
@@ -98,30 +116,39 @@ impl TimeLayout {
     /// after that ends too). With `loop`, a track that ends sooner starts
     /// over from its first row, as many times as fit.
     pub(crate) fn new(song: &Song, from: usize) -> Self {
-        let first: [Vec<Span>; MAX_TRACKS] = std::array::from_fn(|t| walk(song, t, from));
-        let laps: [Vec<Span>; MAX_TRACKS] = std::array::from_fn(|t| {
-            if song.looping && !first[t].is_empty() {
-                walk(song, t, 0)
-            } else {
-                Vec::new()
+        let first: [Walk; MAX_TRACKS] = std::array::from_fn(|t| walk(song, t, from, 0, 0.0));
+        // A lap goes on from the step the last `HOP` before it sent the
+        // track to; a track that played nothing has no laps.
+        let lap_from = |t: usize, then: Then, at: f64| match then {
+            Then::EmptyRow { step } if song.looping && !first[t].spans.is_empty() => {
+                Some(walk(song, t, 0, step, at))
             }
-        });
+            _ => None,
+        };
+        let laps: [Option<Walk>; MAX_TRACKS] =
+            std::array::from_fn(|t| lap_from(t, first[t].then, 0.0));
         let end = |spans: &[Span]| spans.last().map_or(0.0, Span::end);
         let beats = (0..MAX_TRACKS)
-            .map(|t| end(&first[t]) + if from > 0 { end(&laps[t]) } else { 0.0 })
+            .map(|t| {
+                let lap = laps[t].as_ref().map_or(0.0, |l| end(&l.spans));
+                end(&first[t].spans) + if from > 0 { lap } else { 0.0 }
+            })
             .fold(0.0, f64::max);
         let tracks = std::array::from_fn(|t| {
-            let mut spans = first[t].clone();
-            let lap = end(&laps[t]);
-            if lap > 0.0 {
-                let mut offset = end(&spans);
-                while offset < beats {
-                    spans.extend(laps[t].iter().map(|s| Span {
-                        start: s.start + offset,
-                        ..s.clone()
-                    }));
-                    offset += lap;
-                }
+            let mut spans = first[t].spans.clone();
+            let mut then = first[t].then;
+            let mut offset = end(&spans);
+            // Each lap is walked afresh, as a `HOP` may start it on
+            // another step than the one before.
+            while offset < beats {
+                let Some(lap) =
+                    lap_from(t, then, offset).filter(|lap| end(&lap.spans) > offset + EPSILON)
+                else {
+                    break;
+                };
+                offset = end(&lap.spans);
+                then = lap.then;
+                spans.extend(lap.spans);
             }
             spans
         });
@@ -153,7 +180,9 @@ impl TimeLayout {
                     .tracks
                     .get(track)?
                     .iter()
-                    .filter(|s| s.row == p.row && s.chain_entry == p.entry && p.step < s.steps)
+                    .filter(|s| {
+                        s.row == p.row && s.chain_entry == p.entry && s.played().contains(&p.step)
+                    })
                     .map(|s| s.step_start(p.step))
                     .collect();
                 (!beats.is_empty()).then_some(beats)
@@ -208,7 +237,7 @@ impl TimeLayout {
             entry: span.chain_entry,
             chain: &span.chain,
             phrase: &span.phrase,
-            step: (step as usize).min(span.steps - 1),
+            step: span.first + (step as usize).min(span.steps - 1),
         })
     }
 }
@@ -240,11 +269,49 @@ pub(crate) struct Place<'a> {
     pub step: usize,
 }
 
+/// The `HOP` value that stops a track (ADR 0035).
+const HOP_STOP: u8 = 0xFF;
+
+/// Where a track goes after a span or a walk.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Then {
+    /// To its next phrase (or, after a walk, past its empty row), from
+    /// this step: 0, or where a `HOP` sent it.
+    EmptyRow { step: usize },
+    /// A `HOPFF` stopped it.
+    Stopped,
+}
+
+/// A track's spans down its column, and where it goes after them.
+#[derive(Debug, Clone)]
+struct Walk {
+    spans: Vec<Span>,
+    then: Then,
+}
+
+/// The first `HOP` the phrase's steps from `first` on play, and its step:
+/// one under a `CHA00` never plays.
+fn first_hop(phrase: &super::song_doc::Phrase, first: usize) -> Option<(usize, u8)> {
+    phrase
+        .steps
+        .iter()
+        .enumerate()
+        .skip(first)
+        .find_map(|(i, step)| {
+            let cmds = step.step.cmds();
+            let skipped = cmds.get(CommandType::Cha).is_some_and(|c| c.value == 0);
+            let hop = cmds.get(CommandType::Hop).filter(|_| !skipped)?;
+            Some((i, hop.value))
+        })
+}
+
 /// The spans of the chain song cell (`row`, `track`) plays, from beat
-/// `start`. `None` for an empty song cell, and for one whose chain plays
-/// no time: a name the song lacks, an empty chain or phrase, or a step
-/// rate that isn't positive (a read-only song may hold any of them).
-fn chain_spans(song: &Song, track: usize, row: usize, start: f64) -> Option<Vec<Span>> {
+/// `start`, its first phrase from step `step` (0 where it is shorter),
+/// and where the track goes after them. `None` for an empty song cell,
+/// and for one whose chain plays no time: a name the song lacks, an empty
+/// chain or phrase, or a step rate that isn't positive (a read-only song
+/// may hold any of them).
+fn chain_spans(song: &Song, track: usize, row: usize, mut step: usize, start: f64) -> Option<Walk> {
     let name = song.song_cell(row, track)?;
     let chain = song.chain(name)?;
     let mut spans = Vec::with_capacity(chain.entries.len());
@@ -255,35 +322,57 @@ fn chain_spans(song: &Song, track: usize, row: usize, start: f64) -> Option<Vec<
         if phrase.steps.is_empty() || !steps_per_beat.is_finite() || steps_per_beat <= 0.0 {
             return None;
         }
+        let first = if step < phrase.steps.len() { step } else { 0 };
+        let hop = first_hop(phrase, first);
+        let last = hop.map_or(phrase.steps.len() - 1, |(i, _)| i);
         let span = Span {
             row,
             chain_entry: entry,
             chain: name.to_string(),
             phrase: phrase.name.clone(),
             start: at,
-            steps: phrase.steps.len(),
+            first,
+            steps: last + 1 - first,
             steps_per_beat,
         };
         at = span.end();
         spans.push(span);
+        match hop {
+            Some((_, HOP_STOP)) => {
+                return Some(Walk {
+                    spans,
+                    then: Then::Stopped,
+                });
+            }
+            Some((_, to)) => step = usize::from(to),
+            None => step = 0,
+        }
     }
-    (!spans.is_empty()).then_some(spans)
+    (!spans.is_empty()).then_some(Walk {
+        spans,
+        then: Then::EmptyRow { step },
+    })
 }
 
 /// Track `track`'s spans from row `from` down its own column to its first
-/// empty row.
-fn walk(song: &Song, track: usize, from: usize) -> Vec<Span> {
-    let mut spans: Vec<Span> = Vec::new();
+/// empty row or a `HOPFF`, from beat `start`, its first phrase from step
+/// `step`.
+fn walk(song: &Song, track: usize, from: usize, step: usize, start: f64) -> Walk {
+    let mut walked = Walk {
+        spans: Vec::new(),
+        then: Then::EmptyRow { step },
+    };
     let mut row = from;
-    loop {
-        let start = spans.last().map_or(0.0, Span::end);
-        let Some(chain) = chain_spans(song, track, row, start) else {
+    while let Then::EmptyRow { step } = walked.then {
+        let start = walked.spans.last().map_or(start, Span::end);
+        let Some(chain) = chain_spans(song, track, row, step, start) else {
             break;
         };
-        spans.extend(chain);
+        walked.spans.extend(chain.spans);
+        walked.then = chain.then;
         row += 1;
     }
-    spans
+    walked
 }
 
 #[cfg(test)]
@@ -478,6 +567,91 @@ return {
         assert_eq!(looped.playhead(&alone, None), Some(1.0));
         assert_eq!(looped.playhead(&alone, Some(3.5)), Some(4.0));
         assert_eq!(looped.playhead(&alone, Some(4.5)), Some(1.0));
+    }
+
+    /// Track 1: chain `ab` of `a` (a `HOP02` on its step 1) then `b`, 4
+    /// steps a beat each. Track 2: chain `hops`, phrase `h` (6 steps, a
+    /// `HOP01` on its step 2), and track 3 chain `stop`, phrase `s` (a
+    /// `HOPFF` on its step 1). Track 4: `long`, 10 steps.
+    const HOPS: &str = "\
+return {
+  bpm = 120,
+  loop = false,
+  instruments = { bass = require(\"instruments.bass\") },
+  phrases = {
+    a = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", { note = \"-\", cmd = \"HOP02\" }, \"-\", \"-\" } },
+    b = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", \"-\", \"C4\", \"-\" } },
+    h = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", \"-\", { note = \"-\", cmd = \"HOP01\" }, \"-\", \"-\", \"-\" } },
+    s = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", { note = \"-\", cmd = \"HOPFF\" }, \"-\" } },
+    long = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\" } },
+  },
+  chains = { ab = { \"a\", \"b\" }, hops = { \"h\" }, stop = { \"s\" }, long = { \"long\" } },
+  rows = { { \"ab\", \"hops\", \"stop\", \"long\" } },
+}
+";
+
+    /// Each of `track`'s spans as (phrase, start beat, first step, steps).
+    fn played(layout: &TimeLayout, track: usize) -> Vec<(String, f64, usize, usize)> {
+        layout.tracks[track]
+            .iter()
+            .map(|s| (s.phrase.clone(), s.start, s.first, s.steps))
+            .collect()
+    }
+
+    fn of(phrase: &str, start: f64, first: usize, steps: usize) -> (String, f64, usize, usize) {
+        (phrase.into(), start, first, steps)
+    }
+
+    #[test]
+    fn a_hop_ends_its_phrase_and_starts_the_next_on_its_step() {
+        let layout = TimeLayout::new(&song(HOPS), 0);
+        assert_eq!(played(&layout, 0), [of("a", 0.0, 0, 2), of("b", 2.0, 2, 2)]);
+        assert_eq!(plays(&layout, 0, 1.5), Some((0, 0, "a".into(), 1)));
+        assert_eq!(plays(&layout, 0, 2.5), Some((0, 1, "b".into(), 2)));
+        assert_eq!(plays(&layout, 0, 3.5), Some((0, 1, "b".into(), 3)));
+        assert_eq!(plays(&layout, 0, 4.0), None, "the track has ended");
+        let mut positions = [None; MAX_TRACKS];
+        positions[0] = at(0, 1, 3);
+        assert_eq!(layout.playhead(&positions, None), Some(3.0));
+    }
+
+    #[test]
+    fn hopff_ends_the_track_even_in_a_looping_song() {
+        let layout = TimeLayout::new(&looping(HOPS), 0);
+        assert_eq!(played(&layout, 2), [of("s", 0.0, 0, 2)]);
+        assert_eq!(layout.beats, 10.0);
+    }
+
+    #[test]
+    fn with_loop_each_lap_starts_where_the_hop_before_it_sent_the_track() {
+        let layout = TimeLayout::new(&looping(HOPS), 0);
+        assert_eq!(
+            played(&layout, 1),
+            [
+                of("h", 0.0, 0, 3),
+                of("h", 3.0, 1, 2),
+                of("h", 5.0, 1, 2),
+                of("h", 7.0, 1, 2),
+                of("h", 9.0, 1, 2),
+            ]
+        );
+        // a, then b from step 2: each lap after the first starts `a` on
+        // step 0 again, as `b` has no `HOP`.
+        assert_eq!(
+            played(&layout, 0)[2..4],
+            [of("a", 4.0, 0, 2), of("b", 6.0, 2, 2)]
+        );
+    }
+
+    #[test]
+    fn a_hop_under_cha00_never_plays() {
+        let text = HOPS.replace(
+            r#"{ note = "-", cmd = "HOP02" }"#,
+            r#"{ note = "D4", cmd = "CHA00", cmd2 = "HOP02" }"#,
+        );
+        assert_ne!(text, HOPS);
+        let layout = TimeLayout::new(&song(&text), 0);
+        assert_eq!(played(&layout, 0), [of("a", 0.0, 0, 4), of("b", 4.0, 0, 4)]);
     }
 
     #[test]

@@ -42,6 +42,10 @@
 //! pattern files stay (migrate deletes nothing of the project's), and the
 //! Lua files still calling `pattern.*`, which fails now, are listed for
 //! the user to move to `song`.
+//!
+//! It also lists the song files whose phrases use `HOP`, which ends the
+//! phrase now (ADR 0035) and so can't write the jump within a phrase
+//! those files were written for; they are left as they are.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
@@ -259,19 +263,35 @@ fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     use super::step_doc::{TOKENS_PER_LINE, file_token, key, lua_string};
     let mut pattern = pattern_file::load(pattern_text)?;
-    if pattern.looping {
-        let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
-        for track in &mut pattern.tracks {
-            match passes_until_back(&track.steps, passes.unwrap_or(0)) {
-                Passes::WrittenOut(steps) => track.steps = steps,
-                Passes::OwnSteps => {}
-                Passes::NeverBack => {
-                    return Err(format!(
-                        "track `{}` HOPs from its last step into steps no phrase can loop; \
-                         write its song by hand",
-                        track.name
-                    ));
-                }
+    let passes = pattern.tracks.iter().map(|t| t.steps.len()).max();
+    for track in &mut pattern.tracks {
+        let written = if pattern.looping {
+            passes_until_back(&track.steps, passes.unwrap_or(0))
+        } else {
+            one_shot_steps(&track.steps)
+        };
+        match written {
+            Passes::WrittenOut(steps) => track.steps = steps,
+            // A `HOP` it keeps goes nowhere in the pattern, but would end
+            // the phrase.
+            Passes::OwnSteps => {
+                track.steps = (0..track.steps.len())
+                    .map(|row| without_hop(&track.steps, row))
+                    .collect();
+            }
+            Passes::NeverBack if pattern.looping => {
+                return Err(format!(
+                    "track `{}` HOPs from its last step into steps no phrase can loop; \
+                     write its song by hand",
+                    track.name
+                ));
+            }
+            Passes::NeverBack => {
+                return Err(format!(
+                    "track `{}` HOPs back into steps it plays for ever, which a one-shot \
+                     song can't; write its song by hand",
+                    track.name
+                ));
             }
         }
     }
@@ -329,37 +349,86 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// How a looping pattern's track is written out as a phrase: see
-/// [`passes_until_back`].
+/// How a pattern's track is written out as a phrase: see
+/// [`passes_until_back`] and [`one_shot_steps`]. A phrase's `HOP` ends
+/// the phrase (ADR 0035), unlike a pattern's, so no written-out phrase
+/// keeps one.
 #[derive(Debug)]
 enum Passes {
     /// Its own steps already are the phrase.
     OwnSteps,
-    /// Every pass it plays, in turn, until it is back where it started.
+    /// The steps it plays, in turn: in a looping pattern every pass until
+    /// it is back where it started.
     WrittenOut(Vec<super::step_doc::Step>),
     /// A `HOP` leads into a cycle that never comes back to the first
-    /// pass: no phrase plays it.
+    /// pass, or keeps a one-shot playing for ever: no phrase plays it.
     NeverBack,
+}
+
+/// Where the `HOP` on `steps[row]` sends a pattern's track: nowhere past
+/// its end.
+fn hop_target(steps: &[super::step_doc::Step], row: usize) -> Option<usize> {
+    steps[row]
+        .cmds()
+        .get(crate::step_command::CommandType::Hop)
+        .map(|c| usize::from(c.value))
+        .filter(|to| *to < steps.len())
+}
+
+/// `steps[row]` without its `HOP`.
+fn without_hop(steps: &[super::step_doc::Step], row: usize) -> super::step_doc::Step {
+    use crate::step_command::{CommandType, StepCommands};
+    let cmds = steps[row]
+        .cmds()
+        .0
+        .map(|c| c.filter(|c| c.kind != CommandType::Hop));
+    steps[row].with_cmds(StepCommands(cmds))
+}
+
+/// The steps a one-shot pattern's track plays, written out as a phrase.
+/// From a `HOP`'s target the track plays on from there, and it ends once
+/// it runs past its last step; a `HOP` back into steps it has played keeps
+/// it playing for ever. A track with no `HOP` keeps its own steps.
+fn one_shot_steps(steps: &[super::step_doc::Step]) -> Passes {
+    let len = steps.len();
+    if !(0..len).any(|row| {
+        steps[row]
+            .cmds()
+            .get(crate::step_command::CommandType::Hop)
+            .is_some()
+    }) {
+        return Passes::OwnSteps;
+    }
+    let mut played = vec![false; len];
+    let mut rows = Vec::new();
+    let mut row = 0;
+    while row < len {
+        if played[row] {
+            return Passes::NeverBack;
+        }
+        played[row] = true;
+        rows.push(row);
+        row = hop_target(steps, row).unwrap_or(row + 1);
+    }
+    Passes::WrittenOut(
+        rows.into_iter()
+            .map(|row| without_hop(steps, row))
+            .collect(),
+    )
 }
 
 /// The steps a looping pattern's track plays, written out as a phrase. A
 /// looping pattern starts every track over each `pass` steps (its longest
 /// track's length), which a phrase, wrapping on its own length, doesn't;
-/// and a `HOP` holds there only until the pattern starts over, but in a
-/// phrase for good. So the phrase plays out each pass in turn until the
-/// track is back where it started, its `HOP` steps losing their command.
+/// and a pattern's `HOP` holds only until the pattern starts over, where
+/// a phrase's ends the phrase (ADR 0035). So the phrase plays out each
+/// pass in turn until the track is back where it started, its `HOP` steps
+/// losing their command.
 /// A track with no `HOP` that fits `pass` a whole number of times keeps
 /// its own steps.
 fn passes_until_back(steps: &[super::step_doc::Step], pass: usize) -> Passes {
-    use crate::step_command::CommandType;
     let len = steps.len();
-    let hop_to = |row: usize| {
-        steps[row]
-            .cmds()
-            .get(CommandType::Hop)
-            .map(|c| usize::from(c.value))
-            .filter(|to| *to < len)
-    };
+    let hop_to = |row: usize| hop_target(steps, row);
     let hops = (0..len).any(|row| hop_to(row).is_some());
     if len == 0 || (!hops && pass.is_multiple_of(len)) {
         return Passes::OwnSteps;
@@ -392,16 +461,7 @@ fn passes_until_back(steps: &[super::step_doc::Step], pass: usize) -> Passes {
     }
     Passes::WrittenOut(
         rows.into_iter()
-            .map(|row| match hop_to(row) {
-                Some(_) => {
-                    let cmds = steps[row]
-                        .cmds()
-                        .0
-                        .map(|c| c.filter(|c| c.kind != CommandType::Hop));
-                    steps[row].with_cmds(crate::step_command::StepCommands(cmds))
-                }
-                None => steps[row],
-            })
+            .map(|row| without_hop(steps, row))
             .collect(),
     )
 }
@@ -455,6 +515,10 @@ pub(crate) struct Report {
     /// Lua files still calling `pattern.*`, relative to the project, with
     /// the lines that do.
     pub pattern_callers: Vec<(PathBuf, Vec<usize>)>,
+    /// Song files whose phrases use `HOP`, which now ends the phrase
+    /// (ADR 0035), relative to the project, with those phrases' names.
+    /// Migrate can't rewrite them: the user checks them by ear.
+    pub hop_songs: Vec<(PathBuf, Vec<String>)>,
 }
 
 /// Migrates the project at `dir` (see the module doc).
@@ -524,7 +588,42 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
     }
     move_step_slides(dir, &mut report)?;
     write_songs(dir, &mut report)?;
+    report.hop_songs = hop_songs(dir);
     Ok(report)
+}
+
+/// The song files under `dir`'s `songs/` whose phrases use `HOP`, with
+/// those phrases' names: a song file written before ADR 0035 played its
+/// `HOP`s as a jump within the phrase, which the new `HOP` can't write.
+/// A file that doesn't read is left to the song editor to report.
+fn hop_songs(dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    use crate::step_command::CommandType;
+    let mut files = Vec::new();
+    collect_lua_files(&dir.join("songs"), &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let song = super::song_doc::read(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let phrases: Vec<String> = song
+                .phrases
+                .iter()
+                .filter(|phrase| {
+                    phrase.steps.iter().any(|s| {
+                        s.step
+                            .cmds()
+                            .0
+                            .iter()
+                            .flatten()
+                            .any(|c| c.kind == CommandType::Hop)
+                    })
+                })
+                .map(|phrase| phrase.name.clone())
+                .collect();
+            let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+            (!phrases.is_empty()).then_some((rel, phrases))
+        })
+        .collect()
 }
 
 /// The move from patterns to songs (ADR 0028): each pattern file gets a
@@ -1085,8 +1184,29 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
              songs; delete patterns/ then."
         );
     }
+    for (path, phrases) in &report.hop_songs {
+        let (noun, verb) = if phrases.len() == 1 {
+            ("phrase", "uses")
+        } else {
+            ("phrases", "use")
+        };
+        eprintln!(
+            "{}: {noun} {} {verb} HOP, which now ends the phrase; check how it plays",
+            path.display(),
+            phrases.join(", ")
+        );
+    }
+    if !report.hop_songs.is_empty() {
+        eprintln!(
+            "A HOP no longer jumps within its phrase: HOPxx plays the next phrase from its \
+             step xx, and HOPFF stops the track (see NEKOMATA_MANUAL.md, \
+             \"Migrating from the in-phrase HOP\")."
+        );
+    }
+    // Warnings, not changes.
     let changed = Report {
         pattern_callers: Vec::new(),
+        hop_songs: Vec::new(),
         ..report.clone()
     };
     if changed == Report::default() {
@@ -1957,7 +2077,13 @@ return {
 
     #[test]
     fn a_migrated_one_shot_pattern_plays_sample_for_sample_as_the_pattern_did() {
-        let one_shot = QUARTET.replace("loop = true", "loop = false");
+        // The hat's `HOP` skips a step forward, where QUARTET's loops it
+        // for ever, which no one-shot song plays.
+        let one_shot = QUARTET.replace("loop = true", "loop = false").replace(
+            r#"{ note = "C6", volume = 0.4 }, "-","#,
+            r#"{ note = "C6", volume = 0.4, cmd = "HOP04" }, "-","#,
+        );
+        let one_shot = one_shot.replace(r#"{ note = "C6", cmd = "HOP02" }"#, r#""C6""#);
         // Past the longest track's end, and the release after it.
         let (pattern, song) = pattern_and_song(&one_shot, 3 * SAMPLE_RATE as usize);
         assert!(pattern.iter().any(|s| s.abs() > 0.01), "the pattern sounds");
@@ -2028,7 +2154,50 @@ return {
 }"#;
         let why = song_text(text).unwrap_err();
         assert!(why.contains("track `lead`"), "{why}");
-        assert!(song_text(&text.replace("loop = true", "loop = false")).is_ok());
+        // A one-shot it keeps playing for ever.
+        let why = song_text(&text.replace("loop = true", "loop = false")).unwrap_err();
+        assert!(
+            why.contains("track `lead`") && why.contains("for ever"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_one_shot_tracks_hops_are_written_out_and_dropped() {
+        let text = r#"return {
+  tracks = {
+    lead = { { note = "C4", cmd = "HOP02" }, "D4", { note = "E4", cmd = "HOPFF" }, "F4" },
+  },
+  opts = { loop = false, instruments = { lead = require("instruments.keys") } },
+}"#;
+        let song = song_text(text).unwrap();
+        // C4 skips to E4, whose `HOPFF` went past the end: nowhere.
+        assert!(song.contains(r#""C4", "E4", "F4""#), "{song}");
+        assert!(!song.contains("HOP"), "{song}");
+    }
+
+    #[test]
+    fn song_files_whose_phrases_hop_are_listed_and_left_as_they_are() {
+        let hopping = r#"return {
+  bpm = 120,
+  loop = true,
+  instruments = { keys = require("instruments.keys") },
+  phrases = {
+    a = { steps_per_beat = 4, instrument = "keys", steps = { "C4", { note = "-", cmd2 = "HOP00" } } },
+    b = { steps_per_beat = 4, instrument = "keys", steps = { "C4" } },
+  },
+  chains = { ab = { "a", "b" } },
+  rows = { { "ab" } },
+}
+"#;
+        let plain = hopping.replace(r#"cmd2 = "HOP00""#, r#"cmd = "DEL01""#);
+        let dir = project(&[("songs/hops.lua", hopping), ("songs/plain.lua", &plain)]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(
+            report.hop_songs,
+            [(PathBuf::from("songs/hops.lua"), vec!["a".to_string()])]
+        );
+        assert_eq!(read(&dir, "songs/hops.lua").as_deref(), Some(hopping));
     }
 
     #[test]

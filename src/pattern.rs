@@ -342,17 +342,17 @@ impl PatternClock {
         })
     }
 
-    /// Counts the step about to start as step 0 and runs at
+    /// Counts the step about to start as step `from` and runs at
     /// `steps_per_beat` from it, at the same tempo. It starts on the
     /// sample it would have, and the steps after it are worked out from
     /// its exact, unrounded start, so restarting the clock at every
     /// phrase of a song drifts no sample from a clock never restarted.
     /// Call it between ticks, while no step is part-way through.
-    pub fn restart(&mut self, steps_per_beat: f32) {
+    pub fn restart(&mut self, steps_per_beat: f32, from: u64) {
         let step_tick = self.next_tick.div_ceil(TICKS_PER_STEP) * TICKS_PER_STEP;
         self.base_sample = self.exact_start(step_tick);
-        self.base_tick = 0;
-        self.next_tick = 0;
+        self.base_tick = from * TICKS_PER_STEP;
+        self.next_tick = self.base_tick;
         self.steps_per_beat = steps_per_beat;
         self.step_samples = step_samples(self.bpm, steps_per_beat);
     }

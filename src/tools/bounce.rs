@@ -32,7 +32,8 @@
 
 use super::instrument_doc::{self, InstrumentDoc, holds_a_part};
 use crate::audio_engine::{AudioEngine, Bus, Event};
-use crate::sample::{SampleId, SampleName, register, wav};
+use crate::sample::bank::{sample_of, sample_problem};
+use crate::sample::{SampleId, SampleName};
 use crate::synth::SAMPLE_RATE;
 use std::path::{Path, PathBuf};
 
@@ -314,12 +315,13 @@ fn load_samples(sfx: &Path, doc: &InstrumentDoc) -> Result<Vec<(SampleName, Samp
         .filter_map(|p| p.sample.as_deref())
         .map(|stem| {
             let name = SampleName::intern(stem)?;
-            let Ok(bytes) = std::fs::read(sfx.join(format!("{stem}.wav"))) else {
-                return Err(format!("sample \"{stem}\": there is no {}", name.file()));
+            let bytes = match std::fs::read(sfx.join(format!("{stem}.wav"))) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(sample_problem(stem, None));
+                }
+                read => read.ok(),
             };
-            let id = wav::read(bytes)
-                .and_then(register)
-                .map_err(|why| format!("sample \"{stem}\": {} {why}", name.file()))?;
+            let id = sample_of(bytes).map_err(|why| sample_problem(stem, Some(&why)))?;
             Ok((name, id))
         })
         .collect()

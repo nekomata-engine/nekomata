@@ -87,10 +87,10 @@ return function(_, key)
 end
 "##;
 
-/// Lua source of `sfx`'s `__index`: file sound effects are sample
-/// instruments played with `synth.sfx` (ADR 0033), so reading any `sfx`
-/// function (`sfx.play`, `sfx.stop`, ...) raises at the game's line, naming
-/// `synth.sfx` and `nekomata migrate`.
+/// Lua source of `sfx`'s `__index` and `__newindex`: file sound effects
+/// are sample instruments played with `synth.sfx` (ADR 0033), so reading
+/// or setting any `sfx` field (`sfx.play`, `sfx.stop = f`, ...) raises at
+/// the game's line, naming `synth.sfx` and `nekomata migrate`.
 const RETIRED_SFX_INDEX_LUA: &str = r##"
 local error, tostring = error, tostring
 return function(_, key)
@@ -515,15 +515,17 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     )?;
     lua.globals().set("input", input)?;
 
-    // File sound effects are sample instruments (ADR 0033): reading any
-    // `sfx` function raises at the game's line, saying how to move on.
+    // File sound effects are sample instruments (ADR 0033): reading or
+    // setting any `sfx` field raises at the game's line, saying how to
+    // move on.
     let retired_sfx: LuaFunction = lua
         .load(RETIRED_SFX_INDEX_LUA)
         .set_name("=nekomata/sfx.lua")
         .eval()?;
     let sfx = lua.create_table()?;
     let retired = lua.create_table()?;
-    retired.set("__index", retired_sfx)?;
+    retired.set("__index", &retired_sfx)?;
+    retired.set("__newindex", retired_sfx)?;
     sfx.set_metatable(Some(retired))?;
     lua.globals().set("sfx", sfx)?;
 

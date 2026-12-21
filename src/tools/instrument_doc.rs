@@ -52,7 +52,7 @@ use crate::modulator::{
 };
 use crate::plaits::lpc_words::{self, MAX_WORDS};
 use crate::plaits::{FilterType, Model, dx7};
-use crate::sample::{MAX_SLICES, PlayMode};
+use crate::sample::{MAX_SLICES, PlayMode, SampleControls};
 use sola_raylib::prelude::Color;
 use std::path::Path;
 
@@ -1196,15 +1196,16 @@ impl PartDoc {
         let model = r.model.model;
         let controls = o.model_settings(model);
         let gate = o.gate_settings();
+        let sample = o.sample_controls.resolve();
         PartDoc {
             model,
             sample: o.sample.map(|name| name.stem().to_string()),
-            play_mode: o.sample_controls.play_mode.unwrap_or_default(),
-            start: o.sample_controls.start.unwrap_or(0.0),
-            loop_start: o.sample_controls.loop_start.unwrap_or(0.0),
-            length: o.sample_controls.length.unwrap_or(1.0),
-            slices: o.slices.unwrap_or(1),
-            degrade: o.degrade.unwrap_or(0.0),
+            play_mode: sample.play_mode,
+            start: sample.start,
+            loop_start: sample.loop_start,
+            length: sample.length,
+            slices: sample.slices,
+            degrade: sample.degrade,
             harmonics: controls.harmonics,
             timbre: controls.timbre,
             morph: controls.morph,
@@ -1241,9 +1242,11 @@ impl PartDoc {
     /// the file gave it none and something other than an envelope shapes
     /// its level.
     fn plays_default_envelope(&self) -> bool {
-        let shapes_own = self.sample.is_some()
-            || self.model.shapes_own_decay()
-            || (self.model == Model::Speech && self.words.is_some());
+        let shapes_own = crate::audio_engine::part_shapes_own_decay(
+            self.sample.is_some(),
+            self.model,
+            self.words.is_some(),
+        );
         self.default_envelope && self.mods.is_none() && (shapes_own || self.low_pass_gate)
     }
 
@@ -1252,30 +1255,11 @@ impl PartDoc {
     /// aux, a model part the other way round, and whatever one of its
     /// modulators already aims at.
     pub(crate) fn mod_dests(&self) -> Vec<ModDest> {
-        let sample_only = |d: ModDest| {
-            matches!(
-                d,
-                ModDest::Degrade | ModDest::Start | ModDest::LoopStart | ModDest::Length
-            )
-        };
-        let model_only = |d: ModDest| {
-            matches!(
-                d,
-                ModDest::Harmonics | ModDest::Timbre | ModDest::Morph | ModDest::Aux
-            )
-        };
         let aimed = |d: ModDest| self.mods.is_some_and(|m| m.iter().any(|m| m.dest == d));
         ModDest::LUA_CONSTS
             .iter()
             .map(|(_, _, d)| *d)
-            .filter(|&d| {
-                let fits = if self.sample.is_some() {
-                    !model_only(d)
-                } else {
-                    !sample_only(d)
-                };
-                fits || aimed(d)
-            })
+            .filter(|&d| d.moves(self.sample.is_some()) || aimed(d))
             .collect()
     }
 
@@ -1289,8 +1273,9 @@ impl PartDoc {
     /// The fields naming what the part plays.
     fn source(&self) -> Vec<(&'static str, Value)> {
         if let Some(stem) = &self.sample {
+            let unset = SampleControls::DEFAULT;
             let mut fields = vec![("sample", Value::Str(stem.clone()))];
-            if self.play_mode != PlayMode::default() {
+            if self.play_mode != unset.play_mode {
                 fields.push((
                     "play_mode",
                     named_constant(PlayMode::LUA_CONSTS, self.play_mode),
@@ -1301,11 +1286,11 @@ impl PartDoc {
                     fields.push((key, Value::Num(v)));
                 }
             };
-            num("start", self.start, 0.0);
-            num("loop_start", self.loop_start, 0.0);
-            num("length", self.length, 1.0);
-            num("slices", f32::from(self.slices), 1.0);
-            num("degrade", self.degrade, 0.0);
+            num("start", self.start, unset.start);
+            num("loop_start", self.loop_start, unset.loop_start);
+            num("length", self.length, unset.length);
+            num("slices", f32::from(self.slices), f32::from(unset.slices));
+            num("degrade", self.degrade, unset.degrade);
             return fields;
         }
         let model = self.model;

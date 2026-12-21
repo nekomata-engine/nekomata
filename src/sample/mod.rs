@@ -29,6 +29,8 @@ pub(crate) mod bank;
 mod controls;
 pub(crate) mod voice;
 
+#[cfg(desktop)]
+pub(crate) use controls::SampleControls;
 pub(crate) use controls::{PlayMode, SampleControlOpts};
 pub(crate) mod wav;
 
@@ -180,11 +182,6 @@ impl SampleName {
     /// The file stem the name stands for.
     pub(crate) fn stem(self) -> &'static str {
         NAMES.get(usize::from(self.0)).map_or("", String::as_str)
-    }
-
-    /// The sample's file, relative to the project root.
-    pub(crate) fn file(self) -> String {
-        file_of(self.stem())
     }
 }
 

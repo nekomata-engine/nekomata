@@ -1,7 +1,7 @@
 //! A sample part's controls as an instrument's Lua table sets them: its
 //! **play mode** and the stretch it plays (ADR 0033).
 
-use super::{Fraction, SampleName, SampleSettings};
+use super::{Fraction, MAX_SLICES, SampleName, SampleSettings};
 
 /// A sample part's **play mode**: how it runs through its stretch, from
 /// `start` for `length`. Its loop runs from `loop_start` to the stretch's
@@ -77,19 +77,53 @@ impl PlayMode {
     }
 }
 
+/// A sample part's controls, each set: its play mode, its stretch
+/// (fractions of the sample, or of its slice), how many slices it cuts
+/// the sample into and how far it lowers the sample's rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SampleControls {
+    pub(crate) play_mode: PlayMode,
+    pub(crate) start: f32,
+    pub(crate) loop_start: f32,
+    pub(crate) length: f32,
+    pub(crate) slices: u8,
+    pub(crate) degrade: f32,
+}
+
+impl SampleControls {
+    /// What a part's table leaving them unset plays: forward, once, the
+    /// whole sample, looping from its start, unsliced, at its own rate.
+    pub(crate) const DEFAULT: Self = Self {
+        play_mode: PlayMode::Forward,
+        start: 0.0,
+        loop_start: 0.0,
+        length: 1.0,
+        slices: 1,
+        degrade: 0.0,
+    };
+}
+
 /// A part's sample controls from its Lua table, each optional: the
-/// `play_mode`, `start`, `loop_start` and `length` keys.
+/// `play_mode`, `start`, `loop_start`, `length`, `slices` and `degrade`
+/// keys.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct SampleControlOpts {
     pub(crate) play_mode: Option<PlayMode>,
     pub(crate) start: Option<f32>,
     pub(crate) loop_start: Option<f32>,
     pub(crate) length: Option<f32>,
+    /// How many equal slices the part cuts its sample into,
+    /// `1..=MAX_SLICES`.
+    pub(crate) slices: Option<u8>,
+    /// How far the part lowers its sample's rate; the reader refuses it
+    /// on a model part.
+    pub(crate) degrade: Option<f32>,
 }
 
 impl SampleControlOpts {
-    /// Reads the controls from a part's table. An unknown play mode, or a
-    /// position that isn't a number from 0 to 1, is an error.
+    /// Reads the controls from a part's table. An unknown play mode, a
+    /// position that isn't a number from 0 to 1, or a slice count that
+    /// isn't a whole number from 1 to [`MAX_SLICES`], is an error.
     pub(crate) fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         let play_mode = match opts.get::<Option<i32>>("play_mode")? {
             None => None,
@@ -112,21 +146,50 @@ impl SampleControlOpts {
             start: fraction("start")?,
             loop_start: fraction("loop_start")?,
             length: fraction("length")?,
+            slices: read_slices(opts)?,
+            degrade: opts.get::<Option<f32>>("degrade")?,
         })
     }
 
-    /// The settings of a part playing `name` under these controls; unset,
-    /// it plays forward, once, the whole sample, looping from its start.
+    /// The controls, each unset one at its [`SampleControls::DEFAULT`].
+    pub(crate) fn resolve(self) -> SampleControls {
+        let d = SampleControls::DEFAULT;
+        SampleControls {
+            play_mode: self.play_mode.unwrap_or(d.play_mode),
+            start: self.start.unwrap_or(d.start),
+            loop_start: self.loop_start.unwrap_or(d.loop_start),
+            length: self.length.unwrap_or(d.length),
+            slices: self.slices.unwrap_or(d.slices),
+            degrade: self.degrade.unwrap_or(d.degrade),
+        }
+    }
+
+    /// The settings of a part playing `name` under these controls (see
+    /// [`SampleControlOpts::resolve`]).
     pub(crate) fn settings(self, name: SampleName) -> SampleSettings {
-        let fraction = |v: Option<f32>, default: f32| Fraction::new(v.unwrap_or(default));
+        let c = self.resolve();
         SampleSettings {
             name,
-            play_mode: self.play_mode.unwrap_or_default(),
-            start: fraction(self.start, 0.0),
-            loop_start: fraction(self.loop_start, 0.0),
-            length: fraction(self.length, 1.0),
-            slices: 1,
-            degrade: Fraction::new(0.0),
+            play_mode: c.play_mode,
+            start: Fraction::new(c.start),
+            loop_start: Fraction::new(c.loop_start),
+            length: Fraction::new(c.length),
+            slices: c.slices,
+            degrade: Fraction::new(c.degrade),
         }
+    }
+}
+
+/// A part's `slices` key: a whole number from 1 to [`MAX_SLICES`].
+fn read_slices(opts: &mlua::Table) -> mlua::Result<Option<u8>> {
+    let Some(n) = opts.get::<Option<f64>>("slices")? else {
+        return Ok(None);
+    };
+    if n.fract() == 0.0 && (1.0..=f64::from(MAX_SLICES)).contains(&n) {
+        Ok(Some(n as u8))
+    } else {
+        Err(mlua::Error::runtime(format!(
+            "`slices` must be a whole number from 1 to {MAX_SLICES}, not {n}"
+        )))
     }
 }

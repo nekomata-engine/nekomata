@@ -21,7 +21,8 @@ pub(crate) type SharedSamples = Rc<RefCell<SampleBank>>;
 
 /// The samples of a project, by file stem, and the mixer that plays them.
 pub(crate) struct SampleBank {
-    mixer: &'static AudioEngine,
+    /// `None` for a link with no audio device behind it.
+    mixer: Option<&'static AudioEngine>,
     /// Each file under `sfx/`: its sample, or why it can't be one.
     files: BTreeMap<String, Result<SampleId, String>>,
     /// Each file's mtime when last read, for live reload.
@@ -31,6 +32,10 @@ pub(crate) struct SampleBank {
 impl SampleBank {
     /// No samples yet, handing them to `mixer` once loaded.
     pub(crate) fn shared(mixer: &'static AudioEngine) -> SharedSamples {
+        Self::new(Some(mixer))
+    }
+
+    fn new(mixer: Option<&'static AudioEngine>) -> SharedSamples {
         Rc::new(RefCell::new(Self {
             mixer,
             files: BTreeMap::new(),
@@ -38,12 +43,12 @@ impl SampleBank {
         }))
     }
 
-    /// [`SampleBank::shared`] on a mixer of its own that nothing renders:
-    /// for a link with no audio device behind it (tests, `nekomata
-    /// check`), so its instruments are still checked.
+    /// A bank handing its samples to no mixer: for a link with no audio
+    /// device behind it (tests, `nekomata check`), so its instruments are
+    /// still checked.
     #[cfg(desktop)]
     pub(crate) fn headless() -> SharedSamples {
-        Self::shared(Box::leak(Box::new(AudioEngine::new())))
+        Self::new(None)
     }
 
     /// Reads every sample of the project behind `vfs`, in place of those
@@ -104,12 +109,8 @@ impl SampleBank {
             let stem = name.stem();
             match self.files.get(stem) {
                 Some(Ok(_)) => {}
-                Some(Err(why)) => {
-                    return Err(format!("sample \"{stem}\": {} {why}", name.file()));
-                }
-                None => {
-                    return Err(format!("sample \"{stem}\": there is no {}", name.file()));
-                }
+                Some(Err(why)) => return Err(sample_problem(stem, Some(why))),
+                None => return Err(sample_problem(stem, None)),
             }
         }
         Ok(())
@@ -118,13 +119,9 @@ impl SampleBank {
     /// Reads the sample `stem` and hands it to the mixer; one that can't
     /// be read hands over none, and [`SampleBank::check`] says why.
     fn read(&mut self, vfs: &dyn VirtualFs, stem: &str) {
-        let sample = vfs
-            .read_sfx(stem)
-            .ok_or_else(|| "could not be read".to_string())
-            .and_then(wav::read)
-            .and_then(register);
-        if let Ok(name) = SampleName::intern(stem) {
-            self.mixer.set_sample(name, sample.as_ref().ok().copied());
+        let sample = sample_of(vfs.read_sfx(stem));
+        if let (Some(mixer), Ok(name)) = (self.mixer, SampleName::intern(stem)) {
+            mixer.set_sample(name, sample.as_ref().ok().copied());
         }
         self.files.insert(stem.to_string(), sample);
     }
@@ -145,8 +142,59 @@ impl SampleBank {
     /// Drops the sample `stem`, whose file is gone.
     fn forget(&mut self, stem: &str) {
         self.files.remove(stem);
-        if let Ok(name) = SampleName::intern(stem) {
-            self.mixer.set_sample(name, None);
+        if let (Some(mixer), Ok(name)) = (self.mixer, SampleName::intern(stem)) {
+            mixer.set_sample(name, None);
         }
+    }
+}
+
+/// The sample in a file's `bytes` (`None` when the file couldn't be
+/// read), registered; or why it can't be one, a sentence after the file's
+/// name.
+pub(crate) fn sample_of(bytes: Option<Vec<u8>>) -> Result<SampleId, String> {
+    bytes
+        .ok_or_else(|| "could not be read".to_string())
+        .and_then(wav::read)
+        .and_then(register)
+}
+
+/// Why sample `stem` can't play, as the game hears it: there is no file
+/// (`why` is `None`), or `why` (from [`sample_of`]) the file can't be one.
+pub(crate) fn sample_problem(stem: &str, why: Option<&str>) -> String {
+    let file = file_of(stem);
+    match why {
+        None => format!("sample \"{stem}\": there is no {file}"),
+        Some(why) => format!("sample \"{stem}\": {file} {why}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample::test_support::wav16;
+
+    /// A headless bank holds no mixer of its own (one leaked per link
+    /// would pile up over a test run), yet reads and checks samples.
+    #[test]
+    fn a_headless_bank_checks_samples_without_a_mixer() {
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("sfx/kick.wav", wav16(48_000, 1, &[0, 1000, -1000]));
+        let vfs = crate::vfs::BundleBacked::new(bundle);
+        let bank = SampleBank::headless();
+        assert!(bank.borrow().mixer.is_none());
+        bank.borrow_mut().load(&vfs);
+        let lua = mlua::Lua::new();
+        let opts = |src: &str| {
+            let t: mlua::Table = lua.load(src).eval().unwrap();
+            InstrumentOpts::from_lua_table(&t).unwrap()
+        };
+        assert_eq!(
+            bank.borrow().check(&opts("return { sample = 'kick' }")),
+            Ok(())
+        );
+        assert_eq!(
+            bank.borrow().check(&opts("return { sample = 'snare' }")),
+            Err("sample \"snare\": there is no sfx/snare.wav".to_string())
+        );
     }
 }

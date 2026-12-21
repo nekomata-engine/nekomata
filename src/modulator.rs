@@ -409,6 +409,19 @@ pub enum ModDest {
 }
 
 impl ModDest {
+    /// Whether a modulator aimed here moves anything on a sample part
+    /// (`sample_part`) or a model part: a sample part has no model
+    /// controls and no aux output, a model part no sample controls.
+    #[cfg(desktop)]
+    pub(crate) fn moves(self, sample_part: bool) -> bool {
+        use ModDest::*;
+        if sample_part {
+            !matches!(self, Harmonics | Timbre | Morph | Aux)
+        } else {
+            !matches!(self, Degrade | Start | LoopStart | Length)
+        }
+    }
+
     /// Every destination: (Lua name, Lua value, variant).
     pub const LUA_CONSTS: &'static [(&'static str, i32, ModDest)] = &[
         ("LEVEL", 0, ModDest::Level),

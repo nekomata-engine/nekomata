@@ -4249,6 +4249,30 @@ mod tests {
         }
     }
 
+    /// Setting a field of the retired `sfx` table (a game patching
+    /// `sfx.play`) raises the same message as reading one, instead of
+    /// passing silently.
+    #[test]
+    fn setting_an_sfx_field_says_to_use_synth_sfx_and_migrate() {
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        let err = game
+            .frame()
+            .lua
+            .load("local _ = 0\nsfx.play = function() end")
+            .set_name("=main.lua")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("main.lua:2:")
+                && err.contains("sfx.play is gone")
+                && err.contains("synth.sfx")
+                && err.contains("nekomata migrate"),
+            "{err}"
+        );
+    }
+
     /// The waveform constants are gone; reading one says how to move on,
     /// and the other `synth` names still read as they did.
     #[test]

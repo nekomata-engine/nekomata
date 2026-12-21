@@ -124,17 +124,85 @@ fn a_call_spread_over_lines_with_nested_arguments_is_rewritten_whole() {
 }
 
 #[test]
-fn a_field_named_sfx_and_a_wav_whose_stem_no_require_can_name_are_left_alone() {
-    let main = "game.sfx.play(\"jump\")\n";
+fn a_field_named_sfx_is_left_alone_and_not_listed() {
+    let main = "game.sfx.play(\"jump\")\nt:sfx()\nlocal t = { sfx = 1 }\nprint(t . sfx)\n";
+    let dir = project(&[("main.lua", main.into()), ("sfx/jump.wav", ramp())]);
+    let report = migrate_project(dir.path()).unwrap();
+    assert_eq!(read(&dir, "main.lua").unwrap(), main);
+    assert_eq!(report.sfx.left, Vec::new());
+}
+
+#[test]
+fn a_wav_whose_stem_no_require_can_name_is_listed_with_its_calls() {
+    let main = "sfx.play(\"hit.big\")\nsfx.play_ex('big hit', 1, 1, 0)\n";
     let dir = project(&[
         ("main.lua", main.into()),
         ("sfx/jump.wav", ramp()),
-        ("sfx/two.parts.wav", ramp()),
+        ("sfx/hit.big.wav", ramp()),
+        ("sfx/big hit.wav", ramp()),
+        ("sfx/\u{fc}.wav", ramp()),
     ]);
     let report = migrate_project(dir.path()).unwrap();
     assert_eq!(read(&dir, "main.lua").unwrap(), main);
     assert_eq!(report.sfx.instruments, vec!["jump".to_string()]);
-    assert!(read(&dir, "instruments/two.parts.lua").is_none());
+    assert!(read(&dir, "instruments/hit.big.lua").is_none());
+    let dot = "no instrument file can be named \"hit.big\": `require` reads a `.` as a folder";
+    let other = |stem: &str| {
+        format!(
+            "no instrument file can be named \"{stem}\": a name `require` finds is \
+             ASCII letters, digits, `_` and `-`"
+        )
+    };
+    let wav = |stem: &str, why: &str| {
+        (
+            PathBuf::from("sfx").join(format!("{stem}.wav")),
+            format!("{why}; rename the file and run `nekomata migrate` again"),
+        )
+    };
+    assert_eq!(
+        report.sfx.wavs_left,
+        vec![
+            wav("big hit", &other("big hit")),
+            wav("hit.big", dot),
+            wav("\u{fc}", &other("\u{fc}")),
+        ]
+    );
+    assert_eq!(
+        report.sfx.left,
+        vec![
+            (
+                PathBuf::from("main.lua"),
+                1,
+                format!("sfx.play(\"hit.big\") is left as it is: {dot}")
+            ),
+            (
+                PathBuf::from("main.lua"),
+                2,
+                format!(
+                    "sfx.play_ex('big hit') is left as it is: {}",
+                    other("big hit")
+                )
+            ),
+        ]
+    );
+}
+
+#[test]
+fn every_other_use_of_the_sfx_table_is_listed() {
+    let main =
+        "sfx . play(\"jump\")\nsfx[\"play\"](\"jump\")\nlocal s = sfx\ns.play(\"jump\")\nf(sfx)\n";
+    let dir = project(&[("main.lua", main.into()), ("sfx/jump.wav", ramp())]);
+    let report = migrate_project(dir.path()).unwrap();
+    assert_eq!(
+        read(&dir, "main.lua").unwrap(),
+        "synth.sfx(require(\"instruments.jump\"))\nsfx[\"play\"](\"jump\")\nlocal s = sfx\n\
+         s.play(\"jump\")\nf(sfx)\n",
+        "a spaced `sfx . play` call is rewritten as `sfx.play`"
+    );
+    let why = "sfx is left as it is: migrate rewrites only `sfx.play(...)` and \
+               `sfx.play_ex(...)` calls";
+    let left = |line| (PathBuf::from("main.lua"), line, why.to_string());
+    assert_eq!(report.sfx.left, vec![left(2), left(3), left(5)]);
 }
 
 /// The tables `main.lua` of the project at `dir` hands `synth.sfx` from

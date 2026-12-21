@@ -422,7 +422,8 @@ details, no specs.
   editor**: plain data only, rewritten whole on save.
 - **Editor file** — an **instrument file**, **song file**, **animation
   file**, a **space**'s file (`sends.lua`, `sends/<name>.lua`) or the
-  **sprite sheet**'s **cell edits** (`sprites/edits.lua`): a
+  **sprite sheet**'s **cell edits** (`sprites/edits.lua`) or the
+  **palette edits** (`palette/edits.lua`): a
   **module** a **tools window** editor owns, holding plain data that the
   editor rewrites whole. Its name is letters, digits, `_` and `-`, so a
   game can name it: `require` links the first three, and a space is

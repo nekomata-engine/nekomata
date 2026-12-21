@@ -55,7 +55,7 @@ cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in
 
 - Logic lives where it can be tested without a window: each tools window
   editor's **document model** (`instrument_doc`, `song_doc`, `anim_doc`,
-  `sends_doc`, `sheet_doc`) does no drawing. A test
+  `sends_doc`, `sheet_doc`, `palette_doc`) does no drawing. A test
   that needs a window is a design smell.
 - A test name states the behaviour (`a_tie_with_a_step_volume_loads_and_saves`),
   not the function under test.

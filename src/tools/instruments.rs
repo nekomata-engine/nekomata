@@ -17,7 +17,7 @@
 //! Tab cycles banks, F1–F4 select an encoder, the arrows turn it. Input
 //! becomes document [`Command`]s; each finished change is saved to the
 //! file. Edits are silent, except that Randomize and Mutate play what
-//! they rolled. Play, left of Delete, plays the instrument at its `freq`,
+//! they rolled. Play, left of Dup, plays the instrument at its `freq`,
 //! as `synth.sfx` does; Space is its shortcut. PageUp / PageDown pick the
 //! file. A `.syx` file dropped on the window imports its DX7 voice into a
 //! 6-op FM part, or opens the voice picker on its 32-voice bank.
@@ -25,6 +25,9 @@
 //! instrument data opens read-only with its reason, and an edit says so.
 //! Ctrl+R renames the open file, keeping its undo history, and rewrites
 //! the song files that link it ([`instrument_rename`](super::instrument_rename)).
+//! Dup, left of Delete, or Ctrl+D copies the open instrument into a new
+//! file (`kick_copy`, then `kick_copy_2`), opens it and starts renaming
+//! it; the two files share nothing after that.
 //! Delete, left of Undo, deletes it after a second click, unless a
 //! song file links it: then it says which, and nothing is deleted.
 //! The two-octave [`piano`] plays the instrument at any note without
@@ -34,8 +37,9 @@
 //! of the encoders opens the factory preset picker, the factory presets
 //! under their category labels. Picking one sets the open instrument to
 //! it, and New copies its file into the project at once under a numbered
-//! name (`fx_coin_1`). Randomize and Mutate, right of the encoders, roll
-//! the unlocked fields, model and shape of the instrument and selected part.
+//! name (`fx_coin_1`), opens it and starts renaming it. Randomize and
+//! Mutate, right of the encoders, roll the unlocked fields, model and
+//! shape of the instrument and selected part.
 //! Each has a padlock on its own drawing of the [`screen`], in its
 //! colour; a click (or L for the selected encoder's field) locks it
 //! against them.
@@ -160,7 +164,9 @@ pub(super) struct State {
     /// [`factory_presets::library`].
     factory_preset: usize,
     /// Whether New was clicked this frame.
-    new_instrument: bool,
+    new_clicked: bool,
+    /// Whether Dup was clicked this frame.
+    dup_clicked: bool,
     /// Whether Delete was clicked this frame.
     delete_clicked: bool,
     /// Delete's two-click confirmation.
@@ -208,7 +214,8 @@ impl State {
             piano: Piano::new(),
             piano_voices: Vec::new(),
             factory_preset: 0,
-            new_instrument: false,
+            new_clicked: false,
+            dup_clicked: false,
             delete_clicked: false,
             delete: ConfirmDelete::default(),
             rolls: 0,
@@ -239,17 +246,87 @@ impl State {
         library[self.factory_preset.min(library.len() - 1)]
     }
 
-    /// Copies the picked factory preset into the project under the next
-    /// free `<factory preset>_<n>` name and selects it.
+    /// New: copies the picked factory preset into the project under the
+    /// next free `<factory preset>_<n>` name, opens it and starts renaming
+    /// it.
     fn create_instrument(&mut self) -> String {
+        self.delete.disarm();
         self.files.kind_mut().factory_preset = self.picked_factory_preset();
         match self.files.create() {
             Ok(name) => {
-                self.sync(0.0);
+                self.open_and_rename(&name);
                 format!("new instrument {name}")
             }
             Err(reason) => reason,
         }
+    }
+
+    /// Dup (the button, or Ctrl+D): copies the open instrument, as the
+    /// editor holds it, into a new file
+    /// ([`EditorFiles::duplicate`](editor_file::EditorFiles::duplicate):
+    /// `kick_copy`, then `kick_copy_2`), opens it and starts renaming it. A gesture in progress ends first, so the
+    /// original's file and the copy both hold what was playing. There is
+    /// no undo: delete the copy instead.
+    fn press_dup(&mut self) {
+        self.delete.disarm();
+        self.toast = Some(match self.duplicate() {
+            Ok(name) => format!("new instrument {name}"),
+            Err(reason) => reason,
+        });
+    }
+
+    fn duplicate(&mut self) -> Result<String, String> {
+        let (name, patch) = match (self.files.open_name(), self.files.opened()) {
+            (Some(name), Some(Ok(doc))) => (name.to_string(), doc.patch().clone()),
+            (_, Some(Err(_))) => {
+                return Err("read-only instrument: it doesn't load, so Dup can't copy it".into());
+            }
+            // Nothing is open outside a project either: say that first.
+            _ => {
+                self.files.save_dir()?;
+                return Err("select an instrument first".into());
+            }
+        };
+        self.run(Command::End);
+        let copy = self.files.duplicate(&name, &patch)?;
+        self.open_and_rename(&copy);
+        Ok(copy)
+    }
+
+    /// Opens the instrument New or Dup just saved as `name` and starts
+    /// renaming it, holding its whole name: Enter on it unchanged, or
+    /// Escape, keeps the name.
+    fn open_and_rename(&mut self, name: &str) {
+        self.sync(0.0);
+        self.renaming = Some(name.to_string());
+    }
+
+    /// Enter in the rename: renames the open file to the typed name
+    /// (nothing to do when it is unchanged) and closes the rename.
+    /// Returns the toast. A refused name keeps the rename open, so it
+    /// can be fixed.
+    fn enter_rename(&mut self) -> Option<String> {
+        let new = self.renaming.clone()?;
+        let Some(old) = self.files.open_name().map(str::to_string) else {
+            self.renaming = None;
+            return None;
+        };
+        if new == old {
+            self.renaming = None;
+            return None;
+        }
+        match self.files.rename(&new) {
+            Ok(renamed) => {
+                self.renaming = None;
+                Some(renamed.toast(&old, &new))
+            }
+            Err(reason) => Some(reason),
+        }
+    }
+
+    /// Escape in the rename: closes it, keeping the name.
+    fn escape_rename(&mut self) {
+        self.renaming = None;
     }
 
     /// Delete: refused at once, saying why, while a song file links the
@@ -478,9 +555,13 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     if let Some(msg) = piano_input(rl, state, typing) {
         return Some(msg);
     }
-    // Ctrl+R, not F2: F1–F4 select encoders.
+    // Ctrl+D duplicates, Ctrl+R renames (not F2: F1–F4 select encoders).
     let ctrl = rl.is_key_down(KeyboardKey::KEY_LEFT_CONTROL)
         || rl.is_key_down(KeyboardKey::KEY_RIGHT_CONTROL);
+    if !typing && ctrl && rl.is_key_pressed(KeyboardKey::KEY_D) {
+        state.press_dup();
+        return state.toast.take();
+    }
     if !typing && ctrl && rl.is_key_pressed(KeyboardKey::KEY_R) {
         return match state.files.open_name() {
             Some(name) => {
@@ -509,29 +590,13 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
         typed.pop();
     }
     if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
-        state.renaming = None;
+        state.escape_rename();
         return None;
     }
-    if !rl.is_key_pressed(KeyboardKey::KEY_ENTER) && !rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
-        return None;
+    if rl.is_key_pressed(KeyboardKey::KEY_ENTER) || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        return state.enter_rename();
     }
-    let new = typed.clone();
-    let Some(old) = state.files.open_name().map(str::to_string) else {
-        state.renaming = None;
-        return None;
-    };
-    if new == old {
-        state.renaming = None;
-        return None;
-    }
-    match state.files.rename(&new) {
-        Ok(renamed) => {
-            state.renaming = None;
-            Some(renamed.toast(&old, &new))
-        }
-        // Stay in the rename so the name can be fixed.
-        Err(reason) => Some(reason),
-    }
+    None
 }
 
 /// Lets go of the voice Play or Space holds once Space or the mouse
@@ -830,8 +895,11 @@ pub(super) fn after_draw(state: &mut State) {
             }
         }
     }
-    if std::mem::take(&mut state.new_instrument) {
+    if std::mem::take(&mut state.new_clicked) {
         state.toast = Some(state.create_instrument());
+    }
+    if std::mem::take(&mut state.dup_clicked) {
+        state.press_dup();
     }
     if std::mem::take(&mut state.delete_clicked) {
         state.press_delete();
@@ -885,12 +953,17 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     match state.files.open_name() {
         None => text(d, "select an instrument", x, y, theme::TEXT_MUTED),
         Some(name) => {
+            // The rename takes the row up to Undo: New and Dup open it,
+            // so it often holds a long generated name.
             match &state.renaming {
                 Some(typed) => text(d, &format!("rename to: {typed}_"), x, y, theme::ACCENT),
-                None => text(d, name, x, y, theme::TEXT),
+                None => {
+                    text(d, name, x, y, theme::TEXT);
+                    draw_play(d, state);
+                    draw_dup(d, state);
+                    draw_delete(d, state);
+                }
             }
-            draw_play(d, state);
-            draw_delete(d, state);
             match state.files.opened() {
                 None => {}
                 Some(Err(read_only)) => {
@@ -921,9 +994,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
-        "tab bank  F1-F4 knob  arrows turn  L lock  space play at freq  ^Z undo  PgUp/Dn file  ^R rename"
+        "tab bank  F1-F4 knob  arrows turn  L lock  space play  ^Z undo  PgUp/Dn file  ^D dup  ^R rename"
     } else {
-        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^R rename  (no audio)"
+        "tab bank  F1-F4 knob  arrows turn  L lock  ^Z undo  PgUp/Dn file  ^D dup  ^R rename  (no audio)"
     };
     text(d, hint, 30.0, HINT_Y, theme::TEXT_MUTED);
     if state.can_play && !state.is_typing() {
@@ -993,25 +1066,18 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         state.pending.push(Command::Mutate(seed));
     }
 
-    // Undo and Revert, top right beside the patch name.
-    let right = EDIT_X + EDIT_W;
+    // Undo and Revert, top right beside the instrument's name.
     if !doc.can_undo() {
         d.gui_disable();
     }
-    if d.gui_button(
-        Rectangle::new(right - 330.0, ROW_Y - 6.0, 110.0, 32.0),
-        "Undo",
-    ) {
+    if d.gui_button(undo_button(), "Undo") {
         state.pending.push(Command::Undo);
     }
     d.gui_enable();
     if !doc.is_changed() {
         d.gui_disable();
     }
-    if d.gui_button(
-        Rectangle::new(right - 210.0, ROW_Y - 6.0, 210.0, 32.0),
-        "Revert to saved",
-    ) {
+    if d.gui_button(revert_button(), "Revert to saved") {
         state.pending.push(Command::Revert);
     }
     d.gui_enable();
@@ -1427,11 +1493,11 @@ fn draw_picker(
     state.picker = None;
 }
 
-/// Play, left of Delete: drawn for its look only, as [`play_input`]
-/// reads its press. Disabled when the instrument can't play; locked, as
-/// Delete is, under a picker or a rename.
+/// Play, left of Dup: drawn for its look only, as [`play_input`]
+/// reads its press. Disabled when the instrument can't play. Play, Dup
+/// and Delete are hidden during a rename and locked under a picker.
 fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
-    if state.picker.is_some() || state.renaming.is_some() {
+    if state.picker.is_some() {
         d.gui_lock();
     }
     enabled(d, playable(state).is_ok(), |d| {
@@ -1440,10 +1506,22 @@ fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
     d.gui_unlock();
 }
 
+/// Dup, left of Delete: drawn whenever a file is open, a read-only one
+/// too, so a click on that one says why it can't be copied.
+fn draw_dup(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.picker.is_some() {
+        d.gui_lock();
+    }
+    if d.gui_button(dup_button(), "Dup") {
+        state.dup_clicked = true;
+    }
+    d.gui_unlock();
+}
+
 /// Delete, left of Undo: drawn for a read-only file too, which can be
 /// deleted. It reads "Delete?" while it waits for the second click.
 fn draw_delete(d: &mut RaylibDrawHandle, state: &mut State) {
-    if state.picker.is_some() || state.renaming.is_some() {
+    if state.picker.is_some() {
         d.gui_lock();
     }
     let label = if state.delete.is_armed() {
@@ -1492,7 +1570,7 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
         state.picker_scroll = 0;
     }
     if d.gui_button(new_button(), "New") {
-        state.new_instrument = true;
+        state.new_clicked = true;
     }
     d.gui_unlock();
     if state.picker == Some(Picker::FactoryPresets) {
@@ -1761,6 +1839,205 @@ mod tests {
         state.press_delete();
         assert!(exists(&dir, "lead"), "the armed click was for bass");
         assert!(exists(&dir, "bass"));
+    }
+
+    fn instrument(dir: &tempfile::TempDir, name: &str) -> InstrumentDoc {
+        let path = dir.path().join(format!("instruments/{name}.lua"));
+        instrument_doc::load(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn set_volume(state: &mut State, volume: f32) {
+        state.run(Command::Begin);
+        state.run(Command::Set(Field::Volume, volume));
+        state.run(Command::End);
+    }
+
+    #[test]
+    fn dup_copies_the_open_instrument_opens_it_and_starts_renaming_it() {
+        let (dir, mut state) = project();
+        set_volume(&mut state, 0.25);
+        state.press_dup();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("new instrument bass_copy")
+        );
+        assert_eq!(instrument(&dir, "bass_copy"), instrument(&dir, "bass"));
+        assert_eq!(instrument(&dir, "bass_copy").volume, 0.25);
+        assert_eq!(state.files.open_name(), Some("bass_copy"));
+        assert!(!state.doc().unwrap().can_undo(), "a fresh undo history");
+        assert_eq!(state.renaming.as_deref(), Some("bass_copy"));
+    }
+
+    #[test]
+    fn dup_again_counts_up_and_so_does_a_dup_of_the_copy() {
+        let (dir, mut state) = project();
+        state.press_dup();
+        state.select("bass");
+        state.press_dup();
+        assert_eq!(state.files.open_name(), Some("bass_copy_2"));
+        state.press_dup();
+        assert_eq!(state.files.open_name(), Some("bass_copy_3"));
+        assert!(exists(&dir, "bass_copy") && exists(&dir, "bass_copy_2"));
+    }
+
+    #[test]
+    fn a_name_taken_in_another_letter_case_counts_as_taken() {
+        let (dir, mut state) = project();
+        std::fs::write(
+            dir.path().join("instruments/Bass_Copy.lua"),
+            "return { volume = 1 }",
+        )
+        .unwrap();
+        state.press_dup();
+        assert_eq!(state.files.open_name(), Some("bass_copy_2"));
+        assert_eq!(instrument(&dir, "Bass_Copy").volume, 1.0, "not overwritten");
+    }
+
+    #[test]
+    fn editing_the_copy_leaves_the_original_alone_and_back() {
+        let (dir, mut state) = project();
+        state.press_dup();
+        state.renaming = None;
+        set_volume(&mut state, 0.75);
+        assert_eq!(instrument(&dir, "bass").volume, 0.5);
+        state.select("bass");
+        set_volume(&mut state, 0.125);
+        assert_eq!(instrument(&dir, "bass_copy").volume, 0.75);
+    }
+
+    #[test]
+    fn dup_in_the_middle_of_a_drag_copies_what_is_playing() {
+        let (dir, mut state) = project();
+        state.run(Command::Begin);
+        state.run(Command::Set(Field::Volume, 0.25));
+        state.press_dup();
+        assert_eq!(instrument(&dir, "bass_copy").volume, 0.25);
+        assert_eq!(
+            instrument(&dir, "bass").volume,
+            0.25,
+            "the drag ends and is saved to the original"
+        );
+    }
+
+    #[test]
+    fn dup_on_a_read_only_instrument_is_refused() {
+        let (dir, mut state) = project();
+        std::fs::write(
+            dir.path().join("instruments/odd.lua"),
+            "local x = 1\nreturn { freq = x }",
+        )
+        .unwrap();
+        state.select("odd");
+        state.press_dup();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("read-only instrument: it doesn't load, so Dup can't copy it")
+        );
+        assert!(!exists(&dir, "odd_copy"));
+        assert_eq!(state.renaming, None);
+    }
+
+    #[test]
+    fn a_dup_click_on_a_read_only_instrument_says_why_it_cant_copy() {
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("instruments/odd.lua"), "return {").unwrap();
+        state.select("odd");
+        state.dup_clicked = true;
+        after_draw(&mut state);
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("read-only instrument: it doesn't load, so Dup can't copy it")
+        );
+    }
+
+    #[test]
+    fn dup_with_nothing_open_asks_for_an_instrument() {
+        let (dir, mut state) = project();
+        std::fs::remove_file(dir.path().join("instruments/bass.lua")).unwrap();
+        std::fs::remove_file(dir.path().join("instruments/lead.lua")).unwrap();
+        state.select("bass");
+        state.press_dup();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("select an instrument first")
+        );
+    }
+
+    #[test]
+    fn dup_outside_a_project_says_there_is_nowhere_to_save() {
+        let mut state = State::new(None, false);
+        state.press_dup();
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("no project: nowhere to save an instrument")
+        );
+    }
+
+    #[test]
+    fn new_opens_the_new_instrument_and_starts_renaming_it() {
+        let (dir, mut state) = project();
+        let toast = state.create_instrument();
+        let name = toast.strip_prefix("new instrument ").unwrap().to_string();
+        assert!(exists(&dir, &name));
+        assert_eq!(state.files.open_name(), Some(name.as_str()));
+        assert_eq!(state.renaming.as_deref(), Some(name.as_str()));
+    }
+
+    #[test]
+    fn escape_or_an_unchanged_enter_keeps_the_generated_name() {
+        let (dir, mut state) = project();
+        state.press_dup();
+        state.toast = None;
+        assert_eq!(state.enter_rename(), None);
+        assert_eq!(state.renaming, None);
+        assert_eq!(state.files.open_name(), Some("bass_copy"));
+
+        state.select("bass");
+        state.press_dup();
+        state.renaming.as_mut().unwrap().push('x');
+        state.escape_rename();
+        assert_eq!(state.renaming, None);
+        assert_eq!(state.files.open_name(), Some("bass_copy_2"));
+        assert!(exists(&dir, "bass_copy_2"));
+    }
+
+    #[test]
+    fn a_typed_name_renames_the_copy_and_a_refused_one_keeps_the_field_open() {
+        let (dir, mut state) = project();
+        state.press_dup();
+        state.renaming = Some("lead".into());
+        assert_eq!(
+            state.enter_rename().as_deref(),
+            Some("an instrument named lead already exists")
+        );
+        assert_eq!(state.renaming.as_deref(), Some("lead"), "still open");
+        state.renaming = Some("bass_soft".into());
+        assert!(state.enter_rename().is_some());
+        assert_eq!(state.renaming, None);
+        assert!(exists(&dir, "bass_soft") && !exists(&dir, "bass_copy"));
+        assert_eq!(state.files.open_name(), Some("bass_soft"));
+    }
+
+    #[test]
+    fn dup_and_new_disarm_delete() {
+        let (dir, mut state) = project();
+        state.press_delete();
+        state.press_dup();
+        state.press_delete();
+        assert!(exists(&dir, "bass_copy"), "the armed click was for bass");
+
+        state.create_instrument();
+        let new = state.files.open_name().unwrap().to_string();
+        state.press_delete();
+        assert!(exists(&dir, &new), "the armed click was for bass_copy");
+
+        // A refused Dup disarms too.
+        std::fs::write(dir.path().join("instruments/odd.lua"), "return {").unwrap();
+        state.select("odd");
+        state.press_delete();
+        state.press_dup();
+        state.press_delete();
+        assert!(exists(&dir, "odd"), "the armed click went with Dup");
     }
 
     fn part(text: &str) -> PartDoc {

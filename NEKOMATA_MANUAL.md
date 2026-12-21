@@ -202,11 +202,13 @@ Run with:
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
-  turns its patterns' step slides into `PSL` glides, and writes a song file
-  for each pattern file. See
+  turns its patterns' step slides into `PSL` glides, writes a song file
+  for each pattern file, and lists the song files whose phrases use the
+  `HOP` that used to jump within a phrase. See
   [Migrating from patches](#migrating-from-patches),
-  [Migrating from the step slide](#migrating-from-the-step-slide) and
-  [Migrating from patterns](#migrating-from-patterns).
+  [Migrating from the step slide](#migrating-from-the-step-slide),
+  [Migrating from patterns](#migrating-from-patterns) and
+  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -471,6 +473,14 @@ cd = util.cooldown(duration)    -- starts ready
 cd:update(dt)                   -- true on the one call it expires
 cd:ready()                      -- true when expired (or never reset)
 cd:reset(duration?)             -- start cooling down
+
+-- Util -- state machines (build in module code, never in State)
+
+m = util.state_machine(states, {field=}?) -- states: { name = { enter=, exit=, update=, draw= } }
+m:change(owner, name, ...)      -- exit old, set owner.state, enter new (with ...)
+m:update(owner, ...)            -- state's update; a returned name changes state
+m:draw(owner, ...)              -- state's draw
+m:current(owner)                -- the state's name, or nil
 
 -- Animation
 
@@ -1695,13 +1705,15 @@ it as the pattern did, sample for sample:
   name.
 
 A looping pattern starts every track over each time its longest track does,
-where a phrase wraps on its own length; and a `HOP` holds in a pattern only
-until it starts over, in a phrase for good. So in a looping pattern a track
-whose length doesn't fit its longest track's a whole number of times, or
-that `HOP`s, becomes a phrase that writes out the steps it played, without
-its `HOP`s. A `HOP` on the last step of a pass that never leads back to the
-first pass has no phrase: that pattern file is left without a song, with
-the reason.
+where a phrase wraps on its own length; and a pattern's `HOP` sent its track
+to a step of its own, where a phrase's ends the phrase. So in a looping
+pattern a track whose length doesn't fit its longest track's a whole number
+of times, or that `HOP`s, becomes a phrase that writes out the steps it
+played, and in a one-shot pattern a track that `HOP`s becomes a phrase of
+the steps it played until it ran out. No phrase keeps a pattern's `HOP`. A
+`HOP` on the last step of a pass that never leads back to the first pass,
+or one that keeps a one-shot track playing for ever, has no phrase: that
+pattern file is left without a song, with the reason.
 
 Calling any `pattern` function is an error now, naming `song` and
 `nekomata migrate`. Migrate deletes nothing: the pattern files stay where
@@ -1727,6 +1739,21 @@ local _, _, step = song.position(Tune, 0) -- the first track's step
 becomes a song the same way migrate writes one: one row, a phrase and a
 one-phrase chain per track. Once nothing calls `pattern.*`, delete
 `patterns/`.
+
+#### Migrating from the in-phrase HOP
+
+A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
+step 2 of the same phrase, and a track that looped that way stayed in it.
+Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
+phrase from its step xx, and `HOPFF` stops the track (see
+[Step commands](#step-commands)). A song file written before plays
+differently wherever a phrase `HOP`s.
+
+`nekomata migrate` can't rewrite those `HOP`s, since nothing writes a loop
+within a phrase now. It lists each song file whose phrases use `HOP`, with
+those phrases, and changes nothing in them. Listen to each one. To repeat
+part of a phrase, split it at the `HOP`'s target into phrases of its own
+and repeat the part in the chain, or let a looping song repeat it.
 
 #### Modulators
 
@@ -2346,8 +2373,8 @@ end
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
   cells from the left) is: its row, the entry of that row's chain, and the
   step of that entry's phrase, all 0-based: the step that last started,
-  even when a `DEL` holds back what it plays or a `HOP` sends the track
-  elsewhere. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
+  even when a `DEL` holds back what it plays or a `HOP` started the phrase
+  part-way in. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
   frame to sync visuals.
 
 Each track plays its phrase at the phrase's `steps_per_beat` against the
@@ -2463,7 +2490,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
-| `HOP` | `xx` | After this step, the track jumps to step xx of its phrase | ✓ | ✓ | ✓ |
+| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` stops the track | ✓ | ✓ | ✓ |
 | `TPO` | `xx` | Song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
@@ -2539,12 +2566,16 @@ Each command:
   arpeggio, sound and bend go on as through a tie. The draw is random on every
   playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
   and a game's music doesn't repeat exactly. There is no seed.
-- **`HOP xx`** — after this step, the track goes to step xx (0-based) of its
-  phrase and plays on from there; the other tracks play on where they are. A
-  `HOP` back to an earlier step loops part of a phrase, and the track stays
-  in that phrase for as long as it loops. A `HOP` past the phrase's end does
-  nothing, so shortening a phrase doesn't break it. `song.position` shows
-  the step the track plays, where a `HOP` sent it.
+- **`HOP xx`** — as on the M8: after this step, the phrase ends, and the
+  track plays its next phrase (the chain's next entry, else its next row's
+  chain) from step xx (0-based) instead of from step 0. The other tracks
+  play on where they are. Use it to cut a phrase short (an odd-length bar,
+  a fill) or to start the next phrase part-way in. Where the next phrase
+  has no step xx, it starts from step 0. **`HOPFF`** stops the track: its
+  note is released and it plays nothing more until the song is played
+  again, even in a looping song. At the end of a one-shot song, where
+  there is no next phrase, a `HOP` silences the track as running out
+  would. A `CHA` step the dice skip doesn't `HOP`.
 - **`TPO xx`** — sets the song's tempo to xx bpm (hex: `TPO78` is 120 bpm,
   `TPOFF` 255), on every track, from the start of its step: a track
   part-way through a step plays the rest of it at the new tempo, and each
@@ -2841,6 +2872,85 @@ end
   (`util.flash(cd.left, 8)`); `duration` is the full length.
 - `duration` and `dt` must be `0` or more. A bad argument raises an error at
   your call site, such as `util.timer: duration must be 0 or more, got -1`.
+
+**State machines:**
+
+`util.state_machine(states)` returns a **state machine** (ADR 0034): a table of
+**states** by name that every object running it shares. Each object, its
+*owner*, keeps only the name of the state it's in, in `owner.state`. A state is
+a table of optional callbacks, each given the owner first:
+
+```lua
+-- player.lua
+local Player = {}
+Player.__index = Player
+
+local machine = util.state_machine({
+  grounded = {
+    update = function(p, dt)
+      if input.pressed(input.BTN1) then p.vy = -250 end
+      if p.vy < 0 then return "airborne" end -- a returned name changes state
+    end,
+  },
+  airborne = {
+    enter = function(p, from) p.jumps = p.jumps + 1 end,
+    update = function(p, dt)
+      p.vy = p.vy + 600 * dt
+      p.y = p.y + p.vy * dt
+      if p.y >= 100 then return "grounded" end
+    end,
+    exit = function(p, to) p.y, p.vy = 100, 0 end,
+  },
+})
+
+function Player.new()
+  local p = setmetatable({ y = 100, vy = 0, jumps = 0 }, Player)
+  machine:change(p, "grounded")
+  return p
+end
+
+function Player:update(dt) machine:update(self, dt) end
+function Player:bounce() -- a change from outside, too
+  self.vy = -150
+  machine:change(self, "airborne")
+end
+
+return Player
+```
+
+- **Build the machine in module code**, as above, never in `_init` or `State`.
+  A save rebuilds it with the edited states; the player in `State` still
+  names its state, so the edited `update` runs on the next frame (see
+  [Closures stored in `State` go stale](#closures-stored-in-state-go-stale)).
+- `machine:change(owner, name, ...)` runs the old state's `exit(owner, to)`,
+  sets the owner's field, then runs the new state's `enter(owner, from, ...)`
+  with the extra arguments. `from` is `nil` on the owner's first change.
+  Changing to the state the owner is in does nothing, so a change on every
+  frame is safe.
+- `machine:update(owner, ...)` and `machine:draw(owner, ...)` run the state's
+  `update` and `draw` with the owner and every extra argument, usually `dt`.
+  A state name `update` returns changes state; so does one `enter` returns,
+  which lets a state pick another on entry (`return p.vx == 0 and "idle" or
+  "walk"`). More than 16 changes in a row raise, so a cycle of `enter`s shows
+  an error instead of hanging.
+- `machine:current(owner)` is the owner's state name, or `nil` before its first
+  change. Read it instead of spelling the field.
+- `util.state_machine(states, { field = "move" })` keeps the state in
+  `owner.move`. Give two machines on one owner different fields, and each gets
+  the owner itself: a `move` machine (idle, run, airborne) and a `life` machine
+  (alive, hurt, dying) on the same player.
+- A state holds behaviour only: a key other than `enter`, `exit`, `update` or
+  `draw` raises, so a misspelled `udpate` is caught at once. Put data per state
+  in a table of your own keyed by name (`ANIM_FOR[machine:current(p)]`).
+- Mistakes raise at your call site, naming the state: an unknown name (`no
+  state named "jump" (have: airborne, grounded)`), a returned value that isn't
+  one, `update` or `draw` before the owner's first `change`, and a `change` of
+  the same owner from inside an `exit`. A save that renames the state an owner
+  is in raises on the next frame; press F5 to start over.
+- [`examples/state_machine/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/state_machine)
+  runs a player on two machines;
+  [`examples/scene_switching/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scene_switching)
+  switches scenes with one.
 
 ### `anim`
 
@@ -3421,8 +3531,9 @@ over with the new `_init`.
 A function stored in `State` is the version from before the save: live reload
 replaces the code in your files, not the values in `State`. Store a key and look
 the behaviour up by it each frame, so the lookup always finds the current code.
-[`examples/scene_switching/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scene_switching)
-keeps the current scene's name in `State`, not the scene table:
+A [state machine](#util) does this for you: the owner keeps its state's name,
+and the machine looks the state up on every call. By hand, keep the current
+scene's name in `State`, not the scene table:
 
 ```lua
 local SCENES = {
@@ -3641,7 +3752,7 @@ destination, LFO shape and rate (**HZ** or a beat division).
   out of screen, and comes back on the knob when you let go. Nothing else in
   the window reacts to the mouse until then: letting go over a button doesn't
   press it. This holds for every knob in the tools window.
-- **Play**, left of **Delete**, or **Space** plays the instrument at its
+- **Play**, left of **Dup**, or **Space** plays the instrument at its
   `freq`, as `synth.sfx` plays it: every part, through the same reader as the
   game (an ADSR instrument sustains while Play or Space is held). It plays
   through the reverb and the delay at the instrument's SEND levels, set as the
@@ -3659,8 +3770,9 @@ destination, LFO shape and rate (**HZ** or a beat division).
   files that ship with nekomata, listed under their categories (drums, bass,
   lead, keys, pad/strings, pluck, orchestral, FX, voice), with the picked one
   marked. Picking one replaces the open instrument with it, locks or not. **New** copies the picked preset's
-  file into your `instruments/` folder under the next free name (`fx_coin_1`)
-  and opens it. The copy is yours: a later nekomata that retunes the preset
+  file into your `instruments/` folder under the next free name (`fx_coin_1`),
+  opens it and starts renaming it: type its real name and press **Enter**, or
+  press **Escape** to keep `fx_coin_1`. The copy is yours: a later nekomata that retunes the preset
   leaves it alone. The pad, orchestral and other spacious presets carry
   `reverb` and `delay_send` levels, so a copy sounds through your project's
   [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
@@ -3676,6 +3788,14 @@ destination, LFO shape and rate (**HZ** or a beat division).
   to the new name; `require("instruments.<old>")` calls in your game code are
   not, and the toast
   reminds you to fix them by hand.
+- **Dup**, left of **Delete**, or **Ctrl+D** copies the open instrument, as
+  you hear it, into a new instrument file named `<name>_copy` (then
+  `<name>_copy_2`, `_3`, ...; a copy of `kick_copy` is `kick_copy_2`), opens
+  it and starts renaming it, as New does. Use it for a second flavor of a
+  sound: the two files share nothing afterwards, so editing one never changes
+  the other, and a song keeps playing the instrument it links. The copy starts
+  with an empty undo history. Dup has no undo: delete the copy instead. A
+  read-only instrument can't be duplicated.
 - **Delete**, left of **Undo**, deletes the instrument file after a second
   click. While a song file links the instrument, it refuses and names those
   songs: point them at another instrument first.
@@ -4034,7 +4154,9 @@ the game does.
   removes the selected block.
 - Double-click a block or its flag to type its animation event name.
 - Click a row's **loop** / **once** to switch its mode. Its **ren**, **dup** and
-  **del** rename, duplicate and delete the animation.
+  **del** rename, duplicate and delete the animation. A duplicate of `walk` is
+  `walk_copy`, then `walk_copy_2`; a duplicate of `walk_copy` is `walk_copy_2`
+  too.
 - The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
 - **Ctrl+Z** undoes one change.
 

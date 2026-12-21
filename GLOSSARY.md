@@ -99,8 +99,22 @@ details, no specs.
   ratio.
 - **Letterbox** — the bars around the scaled **render target** where the
   window has no game content.
-- **Palette** — the ordered list of colors a game draws with; Pico-8's 16
-  colors unless the **project** supplies its own.
+- **Palette** — the ordered list of colors a game draws with: the
+  **source palette** with its **palette edits** applied. Sprites and
+  **images** follow it: a pixel painted in a **source slot**'s color
+  draws in that slot's color now.
+- **Source palette** — `palette.png`, or Pico-8's 16 colors without one:
+  the colors the **source image** and **images** are painted in. Only
+  external tools change it; the engine never writes it.
+- **Source slot** — a slot of the **source palette**. A source pixel
+  belongs to the source slot whose color it matches exactly.
+- **Palette edits** — the **palette editor**'s changes on top of the
+  **source palette**: which **source slots** the **palette** keeps, in
+  what order, each one's color, and slots added with no source pixels.
+  Without any, the palette is the source palette.
+  _Avoid_: palette override, palette patch.
+- **Off-palette pixel** — a source pixel whose color matches no kept
+  **source slot**. It draws as painted and follows no recolor.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
   always true white.
 - **Sprite sheet** — the **project**'s **source image** with its **cell
@@ -294,7 +308,7 @@ details, no specs.
 
 - **Tools window** — the in-engine developer workbench, separate from any
   running **session**. Its tabs: jukebox, **instrument editor**,
-  **song editor**, color palette, **sheet editor**, **animation editor**,
+  **song editor**, **palette editor**, **sheet editor**, **animation editor**,
   save inspector and the **sends** tab. **Desktop-only**.
 - **Encoder** — a round dial in a **tools window** editor that sets one
   value: dragged up or down, wheeled, or turned by the arrows; a
@@ -307,6 +321,13 @@ details, no specs.
   width: each step a **step cell** (note, **step volume**, three
   **command columns**) and the **instrument** it plays. Every edit of the song file
   shares one undo history. (ADR 0028)
+- **Clone** — on the **song editor**'s arrangement screen, giving the
+  selected **song cells** (or **chain entries**) copies of their own
+  **chains** (or **phrases**), so editing them no longer changes the
+  other places that shared the original. A deep clone also copies the
+  chains' phrases.
+  _Avoid_: duplicate (which adds a copy next to the original and changes
+  no link).
 - **Song overview** — the strip along the bottom of the **song editor**'s
   arrangement screen: the **song** in time order, a lane per **track**,
   so steps that start together line up, with each **row**'s start and
@@ -390,6 +411,11 @@ details, no specs.
   sheet**, copies a cell's **sprite index** or a source rectangle for
   drawing, and writes **cell edits**. It never paints pixels.
   _Avoid_: tilepicker, tile picker, sprite editor, pixel editor.
+- **Palette editor** — the **tools window** tab that shows the
+  **palette** and changes it: a **palette slot**'s color, the order and
+  number of slots, or a whole palette imported from another program.
+  It never paints pixels.
+  _Avoid_: palette tool, color palette, ColorPalette.
 - **Animation file** — a **module** under the **project**'s
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation

@@ -1772,7 +1772,14 @@ fn draw_overview(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, song:
             if step_w >= MIN_STEP_W
                 && let Some(phrase) = song.phrase(&span.phrase)
             {
-                for (i, step) in phrase.steps.iter().enumerate() {
+                let played = span.played();
+                for (i, step) in phrase
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .take(played.end)
+                    .skip(played.start)
+                {
                     if matches!(step.step, Step::Note { .. }) {
                         let sx = x_of(span.step_start(i));
                         d.draw_rectangle_rec(

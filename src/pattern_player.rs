@@ -116,22 +116,55 @@ struct Arp {
     elapsed: u32,
 }
 
-/// Where `HOP`s have sent a track: from a `HOP`'s target on it plays its
-/// own steps, one a step, instead of the pattern's shared step.
+/// The `HOP` value that stops a song's track (ADR 0035).
+const HOP_STOP: u8 = 0xFF;
+
+/// How a song's phrase ends once a `HOP` or its last step has played: see
+/// [`PatternPlayer::ends_next`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhraseEnd {
+    /// The track goes on to its next phrase, starting at step `from` (0
+    /// where the next phrase is shorter).
+    Next { from: usize },
+    /// A `HOPFF`: the track falls silent.
+    Stop,
+}
+
+/// Where `HOP`s send a track. In a song's phrase a `HOP` ends the phrase
+/// (ADR 0035): its track plays no step of it after. In a pattern, the
+/// retired multi-track unit `nekomata migrate` still checks its songs
+/// against, a `HOP` sends the track to a step of its own (ADR 0023), and
+/// from there it plays its own steps, one a step, instead of the
+/// pattern's shared step.
 #[derive(Debug, Default, Clone, Copy)]
 struct Hop {
-    /// The step a `HOP` on the step just played sends the track to.
-    to: Option<usize>,
-    /// The track's own step since a `HOP`; `None` while it follows the
-    /// shared step.
+    /// The value of the `HOP` on the step just played.
+    to: Option<u8>,
+    /// A pattern's track's own step since a `HOP`; `None` while it follows
+    /// the shared step.
     own_step: Option<usize>,
 }
 
 impl Hop {
     /// The step `track` plays when the pattern starts shared step `step`
-    /// (wrapped in loop mode), moving on from the one before.
-    fn step_at(&mut self, pattern: &Pattern, track: usize, step: usize) -> TrackStep {
-        self.own_step = match self.to.take() {
+    /// (wrapped in loop mode), moving on from the one before. In a
+    /// `phrase`, none once a `HOP` has ended it.
+    fn step_at(&mut self, pattern: &Pattern, track: usize, step: usize, phrase: bool) -> TrackStep {
+        if phrase {
+            return match self.to {
+                Some(_) => TrackStep::default(),
+                None => {
+                    let row = pattern.track_row(track, step);
+                    TrackStep {
+                        row,
+                        step: row.map(|row| pattern.tracks[track].steps[row]),
+                    }
+                }
+            };
+        }
+        // Past the track's end, a pattern's `HOP` goes nowhere.
+        let len = pattern.tracks[track].steps.len();
+        self.own_step = match self.to.take().map(usize::from).filter(|to| *to < len) {
             Some(to) => Some(to),
             // A looping pattern starting over brings every track back to
             // its shared step, so each pass plays the same.
@@ -225,8 +258,9 @@ pub struct PatternPlayer {
     current_step: usize,
     finished: bool,
     /// A song's phrase: the song reads every track's `TPO` and sets the
-    /// tempo (ADR 0028), so the player doesn't read its own.
-    song_tempo: bool,
+    /// tempo (ADR 0028), so the player doesn't read its own, and a `HOP`
+    /// ends it (ADR 0035).
+    phrase: bool,
 }
 
 /// Where a track's steps sound: the owner its voices carry, the tempo
@@ -266,7 +300,7 @@ impl PatternPlayer {
             tracks: vec![TrackPlayback::default(); pattern.tracks.len()],
             current_step: from,
             finished: false,
-            song_tempo: false,
+            phrase: false,
         };
         // `CHA` is random on every playback (ADR 0023).
         player.seed_tracks(fresh_seed(id));
@@ -288,7 +322,7 @@ impl PatternPlayer {
     /// its own `TPO`s don't. Allocates: build it on the main thread.
     pub fn for_phrase(id: u64, phrase: &Pattern) -> Self {
         Self {
-            song_tempo: true,
+            phrase: true,
             ..Self::new(id, phrase, 0)
         }
     }
@@ -315,7 +349,7 @@ impl PatternPlayer {
             .rev()
             .find_map(|(track, state)| {
                 let mut hop = state.hop;
-                let now = hop.step_at(pattern, track, step).step;
+                let now = hop.step_at(pattern, track, step, self.phrase).step;
                 // The same roll `start_step` will make: a skipped `CHA`
                 // step's `TPO` doesn't apply.
                 let mut chance = state.chance;
@@ -345,35 +379,55 @@ impl PatternPlayer {
         self.finished
     }
 
-    /// The next sample starts a step past the end of one-shot `pattern` on
-    /// every track: it has run out there. A track a `HOP` keeps going
-    /// hasn't.
-    pub fn runs_out_next(&self, pattern: &Pattern) -> bool {
+    /// How song phrase `pattern` ends on the next sample, if it does: that
+    /// sample starts a step past its end, or the step after a `HOP` (ADR
+    /// 0035). A `HOPxx` goes on to the next phrase's step xx, a `HOPFF`
+    /// stops the track. The song moves the track on
+    /// ([`PatternPlayer::continue_into`]); left alone, the phrase plays no
+    /// more and finishes.
+    pub fn ends_next(&self, pattern: &Pattern) -> Option<PhraseEnd> {
         if self.finished || pattern.looping {
-            return false;
+            return None;
         }
-        let Some(at) = self.clock.peek().filter(|at| at.tick == 0) else {
-            return false;
-        };
-        self.tracks
+        let at = self.clock.peek().filter(|at| at.tick == 0)?;
+        let ended = self
+            .tracks
             .iter()
             .enumerate()
             .take(pattern.tracks.len())
             .all(|(track, state)| {
                 let mut hop = state.hop;
-                hop.step_at(pattern, track, at.step as usize).step.is_none()
-            })
+                hop.step_at(pattern, track, at.step as usize, self.phrase)
+                    .step
+                    .is_none()
+            });
+        if !ended {
+            return None;
+        }
+        Some(match self.tracks.iter().find_map(|state| state.hop.to) {
+            Some(HOP_STOP) => PhraseEnd::Stop,
+            Some(to) => PhraseEnd::Next {
+                from: usize::from(to),
+            },
+            None => PhraseEnd::Next { from: 0 },
+        })
     }
 
     /// Plays on into `pattern` from the step about to start, which is its
-    /// step 0: at the clock's tempo and `pattern`'s step rate, without a
-    /// sample's drift (see [`PatternClock::restart`]). Unlike a fresh player, held
-    /// voices, the last pitch, the held voice's instrument and an arpeggio
-    /// go on, so a tie or a `PSL` on step 0 continues from before. `pattern` has as many tracks as
-    /// the one before. Doesn't allocate.
-    pub fn continue_into(&mut self, pattern: &Pattern) {
-        self.clock.restart(pattern.steps_per_beat);
-        self.current_step = 0;
+    /// step `from` (0 if `pattern` is shorter): at the clock's tempo and
+    /// `pattern`'s step rate, without a sample's drift (see
+    /// [`PatternClock::restart`]). Unlike a fresh player, held voices, the
+    /// last pitch, the held voice's instrument and an arpeggio go on, so a
+    /// tie or a `PSL` on the first step continues from before. `pattern`
+    /// has as many tracks as the one before. Doesn't allocate.
+    pub fn continue_into(&mut self, pattern: &Pattern, from: usize) {
+        let from = if from < pattern.max_track_len() {
+            from
+        } else {
+            0
+        };
+        self.clock.restart(pattern.steps_per_beat, from as u64);
+        self.current_step = from;
         for track in &mut self.tracks {
             track.hop = Hop::default();
         }
@@ -434,7 +488,7 @@ impl PatternPlayer {
         let mut playing = false;
         for (track, state) in self.tracks.iter_mut().enumerate() {
             if track < pattern.tracks.len() {
-                state.now = state.hop.step_at(pattern, track, step);
+                state.now = state.hop.step_at(pattern, track, step, self.phrase);
                 playing |= state.now.step.is_some();
                 // A `CHA` step the dice skip isn't there, `TPO` and all.
                 state.skipping = state.chance.skips(state.now.step);
@@ -448,7 +502,7 @@ impl PatternPlayer {
             .rev()
             .filter(|state| !state.skipping)
             .find_map(|state| step_tempo(state.now.step))
-            .filter(|_| !self.song_tempo)
+            .filter(|_| !self.phrase)
         {
             self.clock.set_bpm(bpm);
             out.tempo_bpm = bpm;
@@ -529,12 +583,10 @@ fn tick_track(
         if let Some(arp) = cmds.get(CommandType::Arp) {
             start_arp(step, arp.value, state, out);
         }
-        // After this step the track goes to step xx; past its end, nowhere.
+        // After this step the phrase ends, or the pattern's track goes to
+        // step xx: see `Hop`.
         if let Some(hop) = cmds.get(CommandType::Hop) {
-            let to = usize::from(hop.value);
-            if to < pattern.tracks[track].steps.len() {
-                state.hop.to = Some(to);
-            }
+            state.hop.to = Some(hop.value);
         }
     }
     // The note again every y ticks, its volume moved by x each time; with

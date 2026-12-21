@@ -71,9 +71,9 @@ cd my_game
 nekomata dev
 ```
 
-`init` writes `main.lua` (with `_init` / `_update` / `_draw` stubs),
-`.luarc.json` for Lua LSP support, `.gitignore`, `meta/nekomata.lua` (API type
-stubs), and `NEKOMATA_MANUAL.md` (a copy of these docs).
+`init` writes a starter project: `main.lua` with `_init` / `_update` /
+`_draw` stubs, Lua LSP support, a copy of these docs and guidance for coding
+agents. [Project Layout](#project-layout) lists every file.
 
 Edit `main.lua`, save, and the running game picks up the change without
 restarting or losing state. Drawing "Hello, Nekomata!" looks like:
@@ -140,6 +140,8 @@ my_game/
   sprites/
     edits.lua        -- optional: the sheet editor's cell edits (see Sheet editor)
   palette.png        -- optional: custom palette (1px tall, one color per pixel)
+  palette/
+    edits.lua        -- optional: palette edits, recoloring the art (see Palette edits)
   font.png           -- optional: custom font (bake with `nekomata font bake`)
   sends.lua          -- optional: the synth's reverb and delay settings (see Sends settings)
   sends/
@@ -170,9 +172,11 @@ multi-file projects ship as a single binary or `.neko` with no extra config.
 
 Run with:
 
-- `nekomata init path/to/new_game` bootstraps a project (main.lua stub,
-  `.luarc.json`, `.gitignore`, LSP stubs, `NEKOMATA_MANUAL.md` docs, guidance
-  for coding agents, and empty `sfx/`, `music/`, `data/`, `images/` folders).
+- `nekomata init path/to/new_game` bootstraps a project: `main.lua` (with
+  `_init` / `_update` / `_draw` stubs), `.luarc.json` and `meta/nekomata.lua`
+  (the API type stubs) for Lua LSP support, `.gitignore`, `NEKOMATA_MANUAL.md`
+  (a copy of these docs), guidance for coding agents, and empty `sfx/`,
+  `music/`, `data/`, `images/` folders.
   The agent guidance is `NEKOMATA_AGENTS.md`, reached from `AGENTS.md` (and
   `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game
   and a `Mode:` line choosing whether agents coach you (`Mode: coach`: hints,
@@ -212,9 +216,9 @@ Run with:
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
-- `nekomata export path/to/my_game` packages a game for distribution: zips for
-  Linux, macOS, Windows, and the web, plus a portable `.neko` bundle. See the
-  **Export** section below.
+- `nekomata export path/to/my_game` packages a game for distribution: a zip
+  for each desktop platform and the web, an Android APK, and a portable `.neko`
+  bundle. See [Export](#export).
 
 Running the binary with no arguments at all (double-clicking it, or launching a
 `.desktop` file) opens a small drop window. Drop a project folder or a `.lua`
@@ -232,13 +236,10 @@ signatures.
 names, and table fields. `SCREAMING_SNAKE_CASE` for file-scope constants
 (`local TICK = 0.12`, `gfx.COLOR_*`). Cross-frame globals are **`Capitalized`**.
 The canonical game-state container is `State`, set inside `_init`. Module
-imports kept as globals are `Player = require("player")`. lua-language-server's
-`lowercase-global` lint flags any unguarded lowercase assignment at file scope
-as an accidental missing `local`; a command-line `lua-language-server --check`
-needs `--checklevel=Information` to show it. Engine API (`gfx`,
+imports kept as globals are `Player = require("player")`. Engine API (`gfx`,
 `input`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
-lowercase and is exempt
-from the lint via `meta/nekomata.lua`.
+lowercase. A lint flags lowercase globals as a missing `local`: see
+[Catching stray globals](#catching-stray-globals).
 
 [View the Lua 5.5 docs for full language reference.](https://www.lua.org/manual/5.5/)
 
@@ -544,10 +545,14 @@ Supported fields:
   native size lands on an integer multiple anyway, and it still looks good in
   windowed mode.
 - `game_id`: reverse-DNS string like `com.example.snake`, namespaces
-  save data and the macOS bundle identifier. Optional.
-- `icon`: 1-based tile index into `sprites.png`, used as the window icon and (on
-  `nekomata export --target macos`) the `.app` icon. Optional, defaults to the
-  built-in Nekomata icon.
+  save data and the macOS bundle identifier, and is the Android package name
+  (see [Android](#android)). Required for `neko.save` / `neko.load`; optional
+  for a game that never persists anything.
+- `icon`: 1-based tile index into `sprites.png`, same indexing as `gfx.spr`.
+  The tile is the game window's icon on Linux and Windows. `nekomata export
+  --target macos` scales it up into `Resources/AppIcon.icns` inside the `.app`,
+  which the Dock and Finder show, and `nekomata export --target android` makes
+  it the launcher icon. Optional, defaults to the built-in Nekomata icon.
 - `sprite_size` (default `16`): side length, in pixels, of one cell in
   `sprites.png`. Drives `gfx.spr` indexing, the sheet editor's grid, and the
   window-icon slicer. Your `sprites.png` must use a multiple of this value on
@@ -574,8 +579,9 @@ Supported fields:
   needed) and embed cleanly in itch at any iframe size. A custom shell's canvas
   gets a backing store that follows whatever box its CSS gives the canvas.
   Optional.
-- `pause_menu` (default `true`): when `true`, the engine intercepts Esc / P /
-  Enter / gamepad Start to open the built-in pause overlay. Set to `false` and
+- `pause_menu` (default `true`): when `true`, the engine intercepts the
+  [pause keys](#shortcuts) (Esc / P / Enter / gamepad Start) to open the
+  built-in pause overlay. Set to `false` and
   those keys flow through to user code so the game can roll its own menu with
   `neko.menu_item`, `neko.toggle_fullscreen`, `neko.quit`, and the
   `input.key_*` APIs. Disabling also turns off the keyboard remap UI, the Input
@@ -647,8 +653,7 @@ Supported fields:
   `"landscape"` follows the sensor between both landscape directions,
   `"portrait"` stays upright, and `"sensor"` turns whichever way the phone is
   held. Any other value is reported and the game runs landscape, but an Android
-  export stops until it's fixed. Android apps always
-  run full-screen, with the status and navigation bars hidden. Optional.
+  export stops until it's fixed. Optional.
 - `lua_vm` (default `"lua55"`): the Lua VM the game runs on. `"luajit"` opts
   into LuaJIT on Linux x64 and Windows x64: `nekomata run` and `nekomata dev`
   hand the game to `nekomata-jit` (same arguments; live reload works as
@@ -662,20 +667,9 @@ Supported fields:
   doesn't load, or `_config()` raises an error), the game runs on `"lua55"`
   and shows the error with its file and line, and `nekomata export` stops
   until it's fixed. A changed `lua_vm` applies when you restart the game, not
-  on live reload or reset (the console says so).
-
-  **Don't assign to a `for` loop variable.** LuaJIT accepts
-  `for i = 1, n do i = i + 1 end`, but Lua 5.5 rejects it at load time
-  (`attempt to assign to const variable 'i'`), so the game would run on
-  your machine and fail on web. Copy the value into a local instead:
-  `local j = i`. A label repeated in a nested block (`::skip::` inside a
-  block that already sees a `::skip::`) is the other case LuaJIT allows
-  and 5.5 rejects. `nekomata dev` can't see either, so `nekomata export`
-  compiles every `.lua` file of a `luajit` game on Lua 5.5 first and
-  refuses to export if one fails, naming the file and line. Export with
-  `nekomata`, not `nekomata-jit`, which can't run that check. For each
-  target where the game runs on Lua 5.5 (web, macOS, Linux ARM64,
-  Android), export prints a one-line note saying so.
+  on live reload or reset (the console says so). The Lua a `luajit` game
+  can use, and what `nekomata dev` and `nekomata export` check, is in
+  [Writing a `luajit` game](#writing-a-luajit-game).
 
 ```lua
 function _config()
@@ -700,18 +694,13 @@ function _config()
 end
 ```
 
-`icon` (optional) is a 1-based tile index into your `sprites.png`, same indexing
-as `gfx.spr`. Omitted, the embedded default Nekomata icon is used. The chosen
-tile is applied to the game window on Linux/Windows. At `nekomata export --target macos`
-time the same tile is scaled up and packed into `Resources/AppIcon.icns` inside
-the `.app`, which is what the macOS Dock/Finder pick up.
-
 `_config()` runs before the runtime is fully alive (the window doesn't exist
 yet), so its return value is **read once at startup and cached**. Editing
-`_config()` while the game is running won't update the title or any future
-config field on save; restart the session to pick up changes.
+`_config()` while the game is running changes no setting, on save or on
+[Reset](#reset): restart the session to pick up changes. A reset that finds a
+changed field says so in the console, naming it.
 
-#### The `luajit` standard library
+#### Writing a `luajit` game
 
 A `luajit` game runs on LuaJIT where the platform has it and on Lua 5.5
 everywhere else, so it gets one standard library that's the same on both. Code
@@ -738,6 +727,18 @@ maths and `math.floor(a / b)` for integer division. In a `luajit` game,
 naming the file and line, on every platform, and `nekomata export` refuses the
 game until it's fixed.
 
+Two differences `nekomata dev` can't see. LuaJIT lets you assign to a `for`
+loop variable (`for i = 1, n do i = i + 1 end`), which Lua 5.5 rejects at load
+time (`attempt to assign to const variable 'i'`): copy the value into a local
+instead, `local j = i`. LuaJIT also allows a label repeated in a nested block
+(`::skip::` inside a block that already sees a `::skip::`), which 5.5 rejects.
+Either would run on your machine and fail on web, so `nekomata export` compiles
+every `.lua` file of a `luajit` game on Lua 5.5 first and refuses to export if
+one fails, naming the file and line. Export with `nekomata`, not
+`nekomata-jit`, which can't run that check. For each target where the game runs
+on Lua 5.5 (web, macOS, Linux ARM64, Android), export prints a one-line note
+saying so.
+
 A `lua55` game (the default) sees plain Lua 5.5 and has no `bit`.
 
 #### Window sizing and scaling
@@ -749,8 +750,8 @@ A game larger than the display opens maximized. Players can resize the window
 and toggle fullscreen with Alt+Enter or the pause menu; fullscreen is saved for
 the next launch.
 
-Set `pixel_perfect = true` to keep the game at an integer scale at every window
-size. On Windows and Linux Nekomata turns off the OS high-DPI mode and scales in
+With [`pixel_perfect`](#_config) on, the game keeps an integer scale at every
+window size. On Windows and Linux Nekomata turns off the OS high-DPI mode and scales in
 real pixels, so integer scales land on whole pixels at fractional display
 scaling (125%, 150%) too.
 
@@ -810,12 +811,10 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
   the engine copies every frame back from the GPU (games that never call it
   skip that copy). Use it with care.
 - `gfx.text(text, x, y, color, alpha?)` — bundled monogram font (5×7 pixel font,
-  12 px line height; see Credits below). Renders the engine's default
-  Latin/Cyrillic/Greek glyph set, or your custom font if a `font.png` is present
-  at the project root (see "Custom fonts" below). To measure text dimensions,
-  use `neko.measure_text` — it lives on `neko` rather than `gfx` because
-  measurement is a pure utility (no render side-effect) and is callable from any
-  callback, including `_init`.
+  12 px line height; its glyph coverage is under [Credits](#credits)), or your
+  custom font if a `font.png` is present at the project root (see
+  [Custom fonts](#custom-fonts-fontpng)). To measure text, use
+  `neko.measure_text`, which can run in any callback, including `_init`.
 - `gfx.text_ex(text, x, y, scale, rotation, color, alpha, spacing)` — extended
   `text`:
   - `scale` (number) — font-size multiplier. **Use integers** (`1`, `2`, `3`)
@@ -860,11 +859,8 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
     `(x, y)` stays the top-left of the unrotated bounding box.
   - `tint` (palette color) — multiplied over the sprite. `gfx.COLOR_TRUE_WHITE`
     is the identity (no recolor). Other colors recolor the sprite (e.g.
-    `gfx.COLOR_RED` for a hit flash). Note that `gfx.COLOR_WHITE` is the Pico-8
-    palette white (`255,241,232`), which is _slightly_ warm and will shift
-    colors a touch; use it intentionally for a paper-aged look, or use
-    `gfx.COLOR_TRUE_WHITE` (off-palette pure white) when you want pixels to pass
-    through unchanged. Multiplicative semantics, so this can't produce a
+    `gfx.COLOR_RED` for a hit flash). `gfx.COLOR_WHITE` is not the identity: it
+    is slightly warm (see [`gfx.COLOR_TRUE_WHITE`](#gfx)). Multiplicative semantics, so this can't produce a
     full-white silhouette: for that, use a shader or draw a colored rect on top.
   - `alpha` (number) — opacity in `0..1`. `1.0` is opaque, `0.0` is invisible.
 - `gfx.spr_batch_ex(index, positions, flip_x, flip_y, rotation, tint, alpha)` —
@@ -929,7 +925,8 @@ Every `gfx` drawing call below takes an optional trailing `alpha` (opacity in
   `gfx.spr_ex` / `gfx.sspr_ex` when you want sprites to draw with their source
   colors untouched. The Pico-8 `gfx.COLOR_WHITE` is slightly warm
   (`255, 241, 232`) and will tint sprites a touch peachy if you pass it as the
-  tint, fine if you want that look, but `gfx.COLOR_TRUE_WHITE` is the no-op.
+  tint: use it on purpose for a paper-aged look, but `gfx.COLOR_TRUE_WHITE` is
+  the no-op.
   (Indices below `0` or above the active palette's length render as magenta as
   an obvious "unknown color" sentinel.)
 
@@ -998,6 +995,8 @@ palette. Pixels are read in **row-major** order (left-to-right, top-to-bottom):
 Behavior:
 
 - Missing `palette.png` → engine uses the Pico-8 default (16 colors).
+- At most 256 slots: colors past the 256th are in no slot, with a warning, and
+  their pixels are off-palette.
 - Live-reloads like `sprites.png`. Save a new `palette.png` over the old one and
   the running game flips colors immediately.
 - Slot indices outside the palette range render as magenta (`255,0,255,255`) —
@@ -1033,6 +1032,60 @@ your engine colors and the swatches you paint with.
 See
 [`examples/palette_swap`](https://github.com/nekomata-engine/nekomata/tree/main/examples/palette_swap)
 for a runnable demo (ships sweetie16, uses a `COLOR` table for its named slots).
+
+#### Palette edits (`palette/edits.lua`)
+
+`palette.png` (or Pico-8's 16 colors without one) is the **source palette**: the
+colors your sprites and images are painted in. `palette/edits.lua` changes the
+palette the game draws with on top of it, and the art follows, the way
+recoloring a slot works in Pico-8: every pixel painted in a slot's source color
+draws in the slot's new color. Neither `sprites.png`, your images nor
+`palette.png` is touched.
+
+The file lists the whole palette, in order:
+
+```lua
+return {
+  { from = 1 },                     -- source slot 1, unchanged, now slot 1
+  { from = 9, color = "29adff" },   -- source slot 9, recolored, now slot 2
+  { color = "ffffff" },             -- a slot with no source pixels
+  -- source slots not listed are deleted
+}
+```
+
+- **Recolor:** `{ from = n, color = "rrggbb" }` draws every pixel of source
+  slot `n` in the new color, in the sprite sheet and in every image.
+- **Reorder:** listing source slots in another order changes their slot numbers
+  (what `gfx.clear(2)` or a tint by slot draws) but not how the art looks.
+- **Delete:** a source slot left out of the list is deleted. Its pixels draw as
+  painted, as off-palette pixels.
+- **Add:** `{ color = "rrggbb" }` adds a slot with no source pixels, for colors
+  you only draw from code.
+- At most 256 slots, and each source slot is listed at most once.
+
+Without the file nothing is recolored. With it or without it:
+
+- **Off-palette pixels** (a color in no kept source slot) draw as painted and
+  follow no recolor. Each sheet or image with any gives one warning when it
+  loads.
+- If two source slots share a color, its pixels belong to the lower slot, with
+  a warning.
+
+With it:
+
+- Slot lookups follow the edited palette: `gfx.clear`, shapes, text, tints and
+  flashes by slot, and `gfx.get_px` / `gfx.get_spr_px`, which return a pixel's
+  current slot. The pause menu keeps its own colors.
+- The sheet editor's cell edits apply after the palette edits: their `remap`
+  and `transparent` slots name slots of the edited palette, and they never
+  catch an off-palette pixel.
+- A file that doesn't read, or a bad entry in it, gives a warning, never an
+  error: a bad entry is skipped, and a file that doesn't read leaves the
+  palette as the source palette.
+- It live-reloads like `palette.png` (without restarting your script), and
+  `nekomata export` bundles it on every platform.
+- `font.png` is not recolored.
+- The tools window's [palette editor](#palette-editor) writes it for you.
 
 #### Custom fonts (`font.png`)
 
@@ -1107,8 +1160,8 @@ Behavior of the project drop-in:
 - Missing `font.png` → engine uses the bundled monogram font (current default).
 - Bundled into `nekomata export` automatically when present.
 
-**Asian-language support:** the bundled monogram font covers Latin / Cyrillic /
-partial Greek but no CJK. For Japanese, Chinese, or Korean text, grab a pixel
+**Asian-language support:** the bundled monogram font covers Latin and part
+of Greek and Cyrillic ([Credits](#credits)) but no CJK. For Japanese, Chinese, or Korean text, grab a pixel
 font that covers the scripts you need and bake it:
 
 ```bash
@@ -1212,9 +1265,8 @@ perspective `input.pressed(input.BTN1)` still means "primary action."
 buttons, and analog sticks. Tilting the stick past the deadzone fires a single
 press the frame it crosses; releasing fires the frame it falls back inside.
 `L2` and `R2` work the same way on an analog trigger: they go down once it is
-pulled halfway (0.5) and up when it falls back under. Where the platform reports
-no analog trigger axis (web browsers, Android before the pad's first motion
-event), they fire at the platform's own press point instead.
+pulled halfway (0.5) and up when it falls back under, except on a platform
+without an analog trigger axis (see `input.trigger` below).
 
 #### Control glyphs (source-aware)
 
@@ -1375,10 +1427,10 @@ right slider controls it. All `opts` fields are optional:
 
 - `shape` (integer): envelope constant, one of `synth.AHD` (default),
   `synth.ADSR`, `synth.DRUM`. `AHD` and `DRUM` self-terminate (fire-and-forget
-  one-shots); `ADSR` sustains until `synth.stop(id)`. A model that shapes its
-  own decay, or a part behind the low-pass gate, given no envelope, plays at
-  full level instead and releases its note on its own after a second (see
-  [Models](#models) and [Tone](#tone)).
+  one-shots); `ADSR` sustains until `synth.stop(id)`. A struck model, or a
+  part behind the low-pass gate, can go without an envelope and shape its own
+  decay (see the struck models in [Models](#models), and `low_pass_gate` in
+  [Tone](#tone)).
 - `attack`, `hold`, `decay`, `release` (number): envelope times in ms.
 - `sustain` (number): `0..1` ADSR sustain level (default `1`).
 - `slide` (number): pitch bend in semitones (`+` up, `-` down) reached over
@@ -1716,7 +1768,9 @@ again changes nothing. A file it can't read, or whose `instruments/` file
 already exists, is left where it is with the reason.
 
 Sounds written in game code (`synth.sfx` and `pattern.compile` tables) are
-yours to change, by the same table:
+yours to change, by the same table. `pattern.compile` itself is gone now: once
+its tables are changed, turn them into songs as in
+[Migrating from patterns](#migrating-from-patterns).
 
 | Waveform           | Model                                                                  | `amp`      |
 | ------------------ | ---------------------------------------------------------------------- | ---------- |
@@ -1750,8 +1804,9 @@ the `slide_ms` beside `parts` from instrument files; a one-part instrument
 written flat keeps its `slide_ms`, the window of its own `slide`. Running it
 again changes nothing.
 
-Patterns written in game code (`pattern.compile` tables) are yours to change
-the same way: replace `{ note = "E4", slide = true }` with `{ note = "E4",
+Patterns written in game code (`pattern.compile` tables, which then become
+songs as in [Migrating from patterns](#migrating-from-patterns)) are yours to
+change the same way: replace `{ note = "E4", slide = true }` with `{ note = "E4",
 cmd = "PSL03" }` (the ticks your glide took), and move a sliding tie's glide
 onto the note after it as `PSL06`. A `PSL` glide is legato while the track's
 note still sounds and retriggers once it has ended, so a sliding note after a
@@ -2284,11 +2339,10 @@ envelope, then which algorithm connects them.
   faster its envelope runs up the keyboard, as a real piano's high notes die
   sooner.
 
-nekomata ships four voices written this way (`"e_piano"`, `"bell"`, `"bass"`,
-`"brass"`), each a starting point to change. A voice of your own comes from a
-DX7 editor that saves `.syx` files: import it with `nekomata dx7` or drop it
-on the instrument editor. You can also write the `dx7` field's 310 hex digits
-directly: they are the voice's 155 bytes, two digits each, in the DX7's
+The four shipped voices are written this way, each a starting point to
+change, and a `.syx` file imports as described under [Models](#models) (or
+dropped on the [instrument editor](#instrument-editor)). You can also write
+the `dx7` field's 310 hex digits directly: they are the voice's 155 bytes, two digits each, in the DX7's
 single-voice layout. Operator 6 comes first, 21 bytes each:
 
 | Byte  | Operator field                                   |
@@ -2391,8 +2445,9 @@ turn, each phrase transposed by its entry's `transpose`; once the chain
 ends, it moves down to its own next row. No track waits for another, so
 with chains of different lengths the tracks are on different rows at the
 same moment. At its first empty row a track goes back to its first row,
-or falls silent if the song doesn't `loop`. A track with no chain on the
-first row stays silent.
+or falls silent if the song doesn't `loop`; a song without `loop` has
+ended once every track is silent (its handle goes). A track with no chain
+on the first row stays silent.
 
 ```lua
 local TUNE = {
@@ -2477,10 +2532,7 @@ end
 Each track plays its phrase at the phrase's `steps_per_beat` against the
 song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
 and one at 3 plays triplets. Every track starts on the same sample and
-keeps time on its own, so the tracks meet exactly on every beat. With
-`loop`, each track goes back to its first row at its own first empty
-row; without it, the track falls silent there, and the song has ended
-once every track is silent (its handle goes).
+keeps time on its own, so the tracks meet exactly on every beat.
 A chain whose phrases step at different rates stays on the beat too: each
 phrase starts exactly where the one before it ended. A `TPO` step command
 in any phrase sets the whole song's tempo, on every track, from its step on
@@ -2646,9 +2698,8 @@ Each command:
   the note and the release of the note before it, so the note before rings
   on until then; on a tie it delays the tie's volume change; on a rest it
   delays the release, so the note before plays longer by part of a step.
-  Delaying a few steps by a tick or two adds swing or flams. A step
-  has six ticks, so `DEL06` to `DELFF` wait five, as `DEL05`: the step
-  always plays.
+  Delaying a few steps by a tick or two adds swing or flams. The step
+  always plays: past `DEL05` it waits five ticks, as the tick rule says.
 - **`KIL xx`** — stops the track's voice dead xx ticks into the step: no
   release, just a fade of about 5 ms so it doesn't click. On a note or tie it
   stops the note (`KIL00` on a note stops it as it starts); on a rest, which
@@ -2714,8 +2765,6 @@ Each command:
   speed and depth without restarting the swing. With x or y `0` it does nothing.
 - **`PVX xy`** — `PVB` four times as fast and four times as deep (`PVX84`
   a cycle every 2 ticks, two semitones either side): a trill or a warble.
-  `PVB` and `PVX` set the same vibrato, so of the two in one step the
-  rightmost plays.
 
   `PBN00` and `PVB00` do nothing: a tie with one leaves the bend or vibrato
   before it running.
@@ -2738,7 +2787,7 @@ Each command:
   holds for the note and the ties after it; on a tie it changes the held
   note from that step on, gliding there over about 5 ms so it doesn't
   click; on a rest it shapes the release tail of the note the rest
-  released. The next note starts from the instrument's values again. The
+  released. The
   model, the filter type and the low-pass gate stay as the instrument says.
 - **`SRV` `SDL` `xx`** — set how much of the voice feeds the
   [reverb](#reverb) and the [delay](#delay), xx/FF, in place of the
@@ -2746,7 +2795,7 @@ Each command:
   `SRV00` plays the note dry; `SDLFF` sends all of it to the delay. Like
   the sound commands, on a note the level holds through its ties, on a tie
   it changes the held note's level from that step, gliding over about
-  5 ms, and the next note sends at its instrument's levels again. On a
+  5 ms. On a
   rest they change what the released note's tail still sends, so
   `{ note = "-", cmd = "SRVFF" }` lets a note's release bloom into the
   room. Echoes and tails already in the sends keep going.
@@ -3155,8 +3204,8 @@ end
 - `p.speed` — clock multiplier, default 1. Set it from the character's velocity
   to speed a walk cycle up, or to 0 to freeze it.
 
-Pass the game's `dt`, not `neko.elapsed` (wall-clock time), so slow-mo, hitstop
-and the pause menu slow or stop animations too. Keep the player in `State`: it
+Pass the game's `dt`, not `neko.elapsed`, for the reason [above](#anim). Keep
+the player in `State`: it
 stores only its set, the animation name, `t` and `speed`, and looks the
 animation up by name on every call, so it survives live reload, and a re-saved
 animation file changes what it shows without F5.
@@ -3184,13 +3233,13 @@ Engine-level info.
   `not neko.IS_DEV` when gating release-only code.
 - `neko.elapsed` — wall-clock seconds since the session started, updated once
   per frame before `_update`. Frame-stable (every read in one frame returns the
-  same value). Survives [Reset](#reset); track your own counter from `_init` if
-  you need a per-run timer.
+  same value). Survives [Reset](#reset).
 - `neko.measure_text(text, scale?, spacing?)` — returns two values,
   `width, height` in pixels, for `text` rendered in the game's font, exactly as
   `gfx.text_ex` draws it at `scale` (default `1`) and `spacing` (default `0`).
-  Pure utility (no rendering); call it from `_init` to pre-compute layouts, or
-  from `_update` / `_draw` for dynamic strings.
+  It lives on `neko` rather than `gfx` because it draws nothing: call it from
+  `_init` to pre-compute layouts, or from `_update` / `_draw` for dynamic
+  strings.
 
   ```lua
   local w, h = neko.measure_text("Game Over")
@@ -3245,8 +3294,7 @@ Engine-level info.
   - Windows: `%APPDATA%\<game_id>\save.json`
   - Web: `localStorage`, key `neko.save.<game_id>`
 
-  `game_id` is a reverse-DNS string like `com.example.snake`. It's
-  required for save / load but optional for games that never persist anything.
+  `neko.save` and `neko.load` need a [`game_id`](#_config).
 
   Native writes are atomic (`save.json.tmp` + rename), so a crash mid-write
   leaves the previous save intact. JSON values must be representable: tables,
@@ -3285,8 +3333,7 @@ function _config()
 end
 
 -- Read at the top of the chunk so live reload picks up edits to the JSON
--- without needing F5. The script re-runs whenever any data file mtime
--- changes, the same way it does for any .lua file.
+-- without needing F5.
 local levels = neko.read_json("levels.json")
 local intro  = neko.read_text("dialog/intro.txt")
 
@@ -3297,11 +3344,9 @@ function _draw(_dt)
 end
 ```
 
-Live reload: any save to a file under `data/` triggers the same script re-run
-that a `.lua` save does. State globals (capitalized vars set in `_init`) are
-preserved across reloads; if you want a true reset, press F5. Bundled builds
-have no mtimes, so live reload is a dev-only convenience; exported games read
-once from the bundle.
+A save to a file under `data/` triggers the same
+[live reload](#writing-reload-friendly-scripts) a `.lua` save does. Exported
+games have no live reload and read each file once from the bundle.
 
 For CSV, use `read_text` + Lua splitting. A 3-line `string.gmatch` covers the
 simple-grid case (see `examples/level_from_csv/`).
@@ -3401,7 +3446,7 @@ end
 ```
 
 **Cross-platform shader files.** Desktop GL targets compile GLSL `#version 330`.
-GLES targets, the web build and the Linux ARM (Raspberry Pi) build, use GLSL ES
+GLES targets, the web, Android and Linux ARM (Raspberry Pi) builds, use GLSL ES
 `#version 100` (WebGL 1 / GLES 2). Include two files alongside each other to
 support both:
 
@@ -3445,8 +3490,9 @@ Sequence-style APIs (`gfx.spr`) are _1-based_ to match Lua conventions
 
 Palette constants are 1-based too: `gfx.COLOR_BLACK` is `1`, `gfx.COLOR_RED` is
 `9`. Pico-8's familiar `0..15` numbering is shifted up by one across the board
-so slot indices double as Lua array indices. Slot `0` and any index above the
-active palette's length render as a magenta sentinel.
+so slot indices double as Lua array indices. Slot `0` is
+`gfx.COLOR_TRUE_WHITE`; an index below `0` or above the active palette's length
+renders as a magenta sentinel.
 
 ### Randomness
 
@@ -3489,10 +3535,12 @@ spr(0, 20, 30)
 - Press **~** (grave/tilde) to toggle the debug overlay: the frame rate plus,
   in dev mode, the rows set with `neko.debug.set`. Hidden by default in `dev`.
 - Press **Alt+Enter** to toggle borderless fullscreen. Persists in
-  `settings.json` and applies before the first frame on the next launch. No Lua
-  or `_config` surface by design; the player owns this setting.
-- Press **Esc**, **P**, or gamepad **Start** to pause. The same keys (plus
-  **BTN2**) close the menu. While paused, `_update` is skipped but `_draw` still
+  `settings.json` and applies before the first frame on the next launch. How
+  that saved choice ranks against `--fullscreen` and `initial_fullscreen` is in
+  [Window sizing and scaling](#window-sizing-and-scaling).
+- Press **Esc**, **P**, **Enter**, or gamepad **Start** to pause. **Esc**, **P**,
+  **Start** and **BTN2** close the menu; inside it, **Enter** picks the
+  selected item. While paused, `_update` is skipped but `_draw` still
   runs each frame, with the pause overlay rendered on top. Music pauses on menu
   open and resumes on close.
 - Press **Shift+Esc** in dev mode to quit the game.
@@ -3598,7 +3646,7 @@ setting a shader, spawning things. At the top level they run again on each
 save: a jingle plays again, or a second copy of a song starts under the first.
 
 ```lua
-local LEVELS = neko.read_json("data/levels.json") -- a read: fine at the top
+local LEVELS = neko.read_json("levels.json") -- a read: fine at the top
 local START = require("instruments.start") -- a read too
 
 -- Don't: `synth.sfx(START)` here would play on every save.
@@ -3658,7 +3706,9 @@ forgetting `local` and accidentally creating a global named `score`, `timer`,
 etc. It is on by default at Information severity, so the editor shows it as a
 hint, and a command-line `lua-language-server --check` needs
 `--checklevel=Information` to report it. Capitalize anything you actually mean
-to make global; lowercase top-level assignments get flagged.
+to make global; lowercase top-level assignments get flagged. The engine API
+tables are lowercase but exempt, through the `meta/nekomata.lua` that
+`nekomata init` writes.
 
 See
 [`examples/hello_nekomata.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/hello_nekomata.lua)
@@ -3689,13 +3739,14 @@ What a reset clears:
 What a reset leaves alone:
 
 - `neko.elapsed` keeps counting from session start. Track your own counter in
-  `State` for a per-run timer.
+  `State`, set in `_init`, for a per-run timer.
 - Music and sound effects already playing. Stop them in `_init` if you want silence on
   reset.
 - On-disk state: save data, pause-menu volumes, the fullscreen setting, and
   keyboard / gamepad remaps.
 - Loaded assets (`sprites.png`, images, samples, music).
-- The window. Changes to the game size in `_config` apply on the next restart.
+- The window, and every other [`_config`](#_config) setting: changes apply on
+  the next restart.
 
 Use `neko.IS_DEV` in `_init` to set up `State` in the scene or situation you are
 refining, so each reset drops you straight back into it.
@@ -3726,7 +3777,7 @@ Switch tools by clicking the tab buttons, left to right:
 | Jukebox | [Jukebox](#jukebox)                     |
 | Instr   | [Instrument editor](#instrument-editor) |
 | Song    | [Songs](#songs)                         |
-| Palette | [Palette](#palette)                     |
+| Palette | [Palette editor](#palette-editor)       |
 | Sheet   | [Sheet editor](#sheet-editor)           |
 | Anim    | [Animation editor](#animation-editor)   |
 | Saves   | [Saves](#saves)                         |
@@ -3744,15 +3795,21 @@ knob in the header. It scales everything the tools window plays and is never
 saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
-`sprites.png`, `palette.png`, `sends.lua` or `sprites/edits.lua`, or add, edit or remove an instrument, song or
+`sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua` or `palette/edits.lua`, or add, edit or remove an instrument, song or
 animation file, and the tools pick it up within a second.
 
-The editor tabs (Instr, Song, Anim, Sheet and Sends) save every finished change to its
+The editor tabs (Instr, Song, Anim, Sheet, Palette and Sends) save every finished change to its
 file at once; there is no save button. A game running in `nekomata dev` reloads
 the file like any other module. Each editor writes its files whole, as plain
 data with a header comment, so hand edits that aren't plain data are lost on the
 next save. A file the editor can't read as plain data opens read-only, with the
 reason shown, and is never overwritten.
+
+In the Instr, Song and Anim tabs, a file changed outside the tools window (in
+your text editor, say) is re-read, and undo starts over from it. A change that
+lands while you're turning a knob waits until you let go; your version is then
+saved over it, and a toast says so. If the open file is deleted or moved away,
+the file now at its place in the list opens.
 
 ### Jukebox
 
@@ -3881,7 +3938,7 @@ aims at START.
   out of screen, and comes back on the knob when you let go. Nothing else in
   the window reacts to the mouse until then: letting go over a button doesn't
   press it. This holds for every knob in the tools window.
-- **Play**, left of **Delete**, or **Space** plays the instrument at its
+- **Play**, left of **Dup**, or **Space** plays the instrument at its
   `freq`, as `synth.sfx` plays it: every part, through the same reader as the
   game (an ADSR instrument sustains while Play or Space is held). It plays
   through the reverb and the delay at the instrument's SEND levels, set as the
@@ -3899,8 +3956,9 @@ aims at START.
   files that ship with nekomata, listed under their categories (drums, bass,
   lead, keys, pad/strings, pluck, orchestral, FX, voice), with the picked one
   marked. Picking one replaces the open instrument with it, locks or not. **New** copies the picked preset's
-  file into your `instruments/` folder under the next free name (`fx_coin_1`)
-  and opens it. The copy is yours: a later nekomata that retunes the preset
+  file into your `instruments/` folder under the next free name (`fx_coin_1`),
+  opens it and starts renaming it: type its real name and press **Enter**, or
+  press **Escape** to keep `fx_coin_1`. The copy is yours: a later nekomata that retunes the preset
   leaves it alone. The pad, orchestral and other spacious presets carry
   `reverb` and `delay_send` levels, so a copy sounds through your project's
   [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
@@ -3916,6 +3974,14 @@ aims at START.
   to the new name; `require("instruments.<old>")` calls in your game code are
   not, and the toast
   reminds you to fix them by hand.
+- **Dup**, left of **Delete**, or **Ctrl+D** copies the open instrument, as
+  you hear it, into a new instrument file named `<name>_copy` (then
+  `<name>_copy_2`, `_3`, ...; a copy of `kick_copy` is `kick_copy_2`), opens
+  it and starts renaming it, as New does. Use it for a second flavor of a
+  sound: the two files share nothing afterwards, so editing one never changes
+  the other, and a song keeps playing the instrument it links. The copy starts
+  with an empty undo history. Dup has no undo: delete the copy instead. A
+  read-only instrument can't be duplicated.
 - **Delete**, left of **Undo**, deletes the instrument file after a second
   click. While a song file links the instrument, it refuses and names those
   songs: point them at another instrument first.
@@ -3925,15 +3991,9 @@ aims at START.
   the reverb and delay too. The toast says what was written and what was
   skipped. See [Bouncing instruments](#bouncing-instruments).
 
-Every change is saved to the file as soon as it's finished. Edits are silent,
-except that Randomize and Mutate play what they rolled. A file that isn't plain
-instrument data opens read-only, and an edit to it says why in a toast. A file
-changed outside the tools window (in your text editor, say) is re-read, and
-undo starts over from it. A change that lands while you're turning a knob waits
-until you let go; your version is then saved over it, and a toast says so. If
-the open file is deleted or moved away, the file now at its place in the list
-opens. The same rules hold in the [Song](#songs) and
-[Anim](#animation-editor) tabs.
+Changes save as the [Tools](#tools) intro describes. Edits are silent, except
+that Randomize and Mutate play what they rolled. An edit to a read-only
+instrument says why in a toast.
 
 #### Bouncing instruments
 
@@ -4095,8 +4155,8 @@ written from the bottom up.
 #### Phrase screen
 
 - **Header:** the song file, the phrase on screen, encoders for the phrase's
-  steps per beat and length and the song's bpm (they work like the instrument
-  editor's: drag, wheel, double-click to type, right-click to reset), the
+  steps per beat and length and the song's bpm (they work like the
+  [instrument editor's](#instrument-editor) knobs), the
   piano's octave, and the phrase's starting INSTRUMENT: click it for the next
   instrument, right-click for the one before. `Ctrl+PageUp` / `Ctrl+PageDown`
   open the song file before or after, and `Ctrl+Shift+N` saves a new
@@ -4167,7 +4227,7 @@ the song's bpm, on its instruments, looping. Undo covers every edit, one
 history for the whole song file, both screens. `Ctrl+D` (clone) is refused on
 this screen.
 
-The tab saves the whole file on every change, as plain data with the
+The tab [saves](#tools) the whole file on every change, with the
 header comment `-- Song file written by the nekomata song editor.`: phrases as
 token arrays, a step that names an instrument as
 `{ note = "C4", instrument = "lead" }`. A song file that isn't plain data, or
@@ -4175,10 +4235,62 @@ that `song.compile` refuses (changed outside the tool), opens read-only: one red
 line, `read-only: <reason>`, with the song still drawn and every edit refused.
 It opens again for editing when the file changes on disk.
 
-### Palette
+### Palette editor
 
-Shows swatches for each of the 16 default colors or your custom `palette.png`
-with the ability to click to copy the Lua value to your clipboard.
+The **Palette** tab (ADR 0035). Shows a swatch for every slot of the palette
+the game draws with, and changes it without touching `palette.png`: every
+change goes to [`palette/edits.lua`](#palette-edits-paletteeditslua), and the
+running game recolors as you work.
+
+- Click a swatch to select its slot. **C** copies the slot's number, or its
+  `gfx.COLOR_*` name while the palette is Pico-8's with no edits.
+- Each swatch shows its current color with its source color (the one in
+  `palette.png`, the color to paint new pixels with) in a band at its right.
+  Two slots of the same current color are both marked as duplicates.
+- The selected slot has a hex field (click it and type `rrggbb`), and R, G and
+  B encoders: drag or scroll to turn, Ctrl for fine, Shift to snap to `00`,
+  `11` … `ff`, double-click to type a value, right-click to take the channel
+  back to the source color's.
+- **Reset to source color** shows the slot's source color again.
+- **Add** puts a new slot at the end of the palette, **Insert** puts one right
+  after the selected slot. A new slot has no source pixels and starts in the
+  color of the slot before it. The palette holds at most 256 slots.
+- **Delete** removes the selected slot. Its pixels in the art become
+  off-palette: they keep drawing as painted, but no recolor reaches them.
+- Drag a swatch onto another to move the slot there, or move the selected slot
+  one place with **Alt+←/→**. The art looks the same after a move or a delete:
+  each pixel follows its color to its new slot number, and so do the cell
+  edits' `remap` and `transparent` slots in `sprites/edits.lua` (an entry
+  naming a deleted slot goes). Slot numbers in your Lua code (`cls(9)`) can't
+  follow, so a toast warns that they now name different colors. While
+  `sprites/edits.lua` is read-only, slots don't move.
+- Drop a palette file from another program onto the window to import it, as
+  loading a palette does in Pico-8: its color *i* becomes slot *i*'s color,
+  and the art recolors slot by slot. A longer palette adds slots; a shorter
+  one deletes the slots past its end (their cell edits entries go, as with
+  **Delete**). The tab reads `.hex` (one `rrggbb` per line, as Lospec
+  exports), GIMP `.gpl`, JASC `.pal`, Paint.NET `.txt` and `.png` (its
+  distinct opaque colors, in reading order). A file it can't read, or one of
+  more than 256 colors, is refused and nothing changes; so is a drop that
+  would delete slots while `sprites/edits.lua` is read-only. The whole import
+  is one undo step.
+- The cell preview shows one cell of the sprite sheet twice, side by side:
+  **before** in the source palette and **after** with your palette changes,
+  both with the cell's [cell edits](#sheet-editor). After follows every change
+  as you make it. Off-palette pixels (a color in no slot, or a deleted slot's)
+  are crossed out in red: they draw as painted and follow no recolor. The
+  arrows step to the previous or next cell that draws something, wrapping at
+  the ends, with the cell's sprite index between them. Click a pixel in
+  either image to select the slot it draws in now; an off-palette pixel
+  selects nothing. Without a `sprites.png` that draws something, the preview
+  says so.
+- Each drag, typed value, button press or move is one undo step (**Ctrl+Z**)
+  and saves the file whole when it ends, with `sprites/edits.lua` when slots
+  moved; one undo restores both. Without the file the tab opens on the
+  source palette, and the first change creates it.
+- A file that isn't plain data, or has an entry the editor can't read, opens
+  read-only and is never overwritten. A change made outside the tab, to it or
+  to `palette.png`, reopens it.
 
 ### Sheet editor
 
@@ -4281,12 +4393,13 @@ the game does.
   removes the selected block.
 - Double-click a block or its flag to type its animation event name.
 - Click a row's **loop** / **once** to switch its mode. Its **ren**, **dup** and
-  **del** rename, duplicate and delete the animation.
+  **del** rename, duplicate and delete the animation. A duplicate of `walk` is
+  `walk_copy`, then `walk_copy_2`; a duplicate of `walk_copy` is `walk_copy_2`
+  too.
 - The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
 - **Ctrl+Z** undoes one change.
 
-Every finished change is saved to the file at once, and a file changed outside
-the tools window is re-read, as in [Instruments](#instrument-editor). Saving a new `sprites.png`
+Changes save as the [Tools](#tools) intro describes. Saving a new `sprites.png`
 updates the drawer without losing its zoom or pan.
 
 ### Saves
@@ -4321,10 +4434,8 @@ type, **Rename** (or **Ctrl+R**) renames its file, and **Delete**, pressed twice
 deletes it; the default space can't be renamed or deleted, and neither changes
 your `synth.space` calls.
 
-The knobs work as the instrument editor's: drag or scroll to turn, Ctrl for
-fine steps, Shift to snap, double-click to type an exact value, right-click to
-reset to the default. **Ctrl+Z** undoes. Every finished change is saved at
-once, and a game running in `nekomata dev` and the instrument editor's preview
+The knobs work as the [instrument editor's](#instrument-editor).
+**Ctrl+Z** undoes. Every finished change is saved at once, and a game running in `nekomata dev` and the instrument editor's preview
 pick up the new settings as soon as it is.
 
 The tab plays nothing itself: to hear the sends, preview an instrument whose
@@ -4455,8 +4566,7 @@ Bundle (`.aab`) instead of an APK.
 
 ### Signing Android Exports
 
-Android only installs signed APKs, and it only installs an update over an
-installed game when both are signed with the same key. `nekomata export --target
+Android only installs signed APKs. `nekomata export --target
 android` signs with a built-in **debug key** unless you give it your own. The
 debug key is fine for sideloading (`adb install`, a download from itch.io) but
 it's public, so anyone can sign an APK that installs over yours, and app stores
@@ -4510,7 +4620,7 @@ from source and export games for yourself:
    ```
 
 On a host outside the published set, `nekomata export` (default `--target all`)
-also produces a host-fuse zip named `<slug>-<os>-<arch>.zip` alongside the four
+also produces a host-fuse zip named `<slug>-<os>-<arch>.zip` alongside the
 published-platform zips. Use `--target host` if you want only that zip without
 fetching the cross-platform templates.
 

@@ -2207,7 +2207,7 @@ impl super::editor_file::Kind for InstrumentKind {
     type Moved = super::instrument_rename::Renamed;
 
     fn noun(&self) -> &'static str {
-        "patch"
+        "instrument"
     }
     fn load(&self, text: &str) -> Result<InstrumentDoc, String> {
         load_in(text, self.project.as_deref())
@@ -3815,7 +3815,7 @@ return {
         let doc = document(AHD_FILE, &[Command::ToggleLock(lock)]);
         assert!(doc.is_locked(lock));
         assert!(!doc.is_locked(Lock::Model));
-        assert!(!doc.can_undo(), "a lock isn't a patch edit");
+        assert!(!doc.can_undo(), "a lock isn't an instrument edit");
         let doc = apply(doc, Command::ToggleLock(lock));
         assert!(!doc.is_locked(lock));
     }

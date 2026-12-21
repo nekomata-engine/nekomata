@@ -2,7 +2,7 @@
 //! the layout is tested without a window. Top to bottom in the editing
 //! area right of the file list:
 //!
-//! - the name row: the file name, Play, Delete, Undo and Revert;
+//! - the name row: the file name, Play, Dup, Delete, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
@@ -139,19 +139,47 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
     Vector2::new(mid + (slot as f32 - 1.5) * KNOB_PITCH, KNOB_Y)
 }
 
-/// Delete, on the name row left of Undo.
-pub(crate) fn delete_button() -> Rectangle {
-    Rectangle::new(EDIT_X + EDIT_W - 450.0, ROW_Y - 6.0, 110.0, SIDE_H)
+/// The name row's buttons: their widths, and the gap between two of
+/// them.
+const REVERT_W: f32 = 210.0;
+const NAME_BUTTON_W: f32 = 110.0;
+const DUP_W: f32 = 70.0;
+const NAME_GAP: f32 = 10.0;
+
+/// The rectangle `w` wide right before `r` in its row, a name-row gap
+/// from it: the mirror of [`after`].
+fn left_of(r: Rectangle, w: f32) -> Rectangle {
+    Rectangle {
+        x: r.x - NAME_GAP - w,
+        width: w,
+        ..r
+    }
 }
 
-/// Play, on the name row left of Delete, as far from it as Delete is from
+/// Revert to saved, at the name row's right end.
+pub(crate) fn revert_button() -> Rectangle {
+    Rectangle::new(EDIT_X + EDIT_W - REVERT_W, ROW_Y - 6.0, REVERT_W, SIDE_H)
+}
+
+/// Undo, on the name row left of Revert.
+pub(crate) fn undo_button() -> Rectangle {
+    left_of(revert_button(), NAME_BUTTON_W)
+}
+
+/// Delete, on the name row left of Undo.
+pub(crate) fn delete_button() -> Rectangle {
+    left_of(undo_button(), NAME_BUTTON_W)
+}
+
+/// Dup, on the name row left of Delete: the file actions sit together.
+pub(crate) fn dup_button() -> Rectangle {
+    left_of(delete_button(), DUP_W)
+}
+
+/// Play, on the name row left of Dup, as far from it as Delete is from
 /// Undo.
 pub(crate) fn play_button() -> Rectangle {
-    let delete = delete_button();
-    Rectangle {
-        x: delete.x - 10.0 - delete.width,
-        ..delete
-    }
+    left_of(dup_button(), NAME_BUTTON_W)
 }
 
 /// The factory preset button, which opens the factory preset picker,
@@ -308,11 +336,23 @@ mod tests {
     };
 
     #[test]
-    fn play_sits_left_of_delete_on_the_name_row() {
-        let (play, delete) = (play_button(), delete_button());
-        assert_eq!((play.y, play.height), (delete.y, delete.height));
-        assert!(play.x + play.width < delete.x, "{play:?} {delete:?}");
+    fn play_dup_delete_undo_and_revert_share_the_name_row_in_order() {
+        let row = [
+            ("play", play_button()),
+            ("dup", dup_button()),
+            ("delete", delete_button()),
+            ("undo", undo_button()),
+            ("revert", revert_button()),
+        ];
+        for pair in row.windows(2) {
+            let ((a, ra), (b, rb)) = (pair[0], pair[1]);
+            assert_eq!((ra.y, ra.height), (rb.y, rb.height), "{a} {b}");
+            assert!(ra.x + ra.width < rb.x, "{a} {ra:?} reaches {b} {rb:?}");
+        }
+        let play = play_button();
         assert!(play.x > EDIT_X, "the name keeps the row's start");
+        let revert = revert_button();
+        assert!(revert.x + revert.width <= EDIT_X + EDIT_W);
     }
 
     #[test]

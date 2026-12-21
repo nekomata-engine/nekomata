@@ -4,7 +4,7 @@
 //! picked file as a document or read-only ([`ReadOnly`]) when it isn't
 //! plain data, runs commands on the document and saves it whole once a
 //! gesture ends, notices changes made outside the editor
-//! ([`Fingerprint`]), and creates, renames and deletes files.
+//! ([`Fingerprint`]), and creates, duplicates, renames and deletes files.
 //!
 //! Each editor plugs its file kind in through a [`Kind`] adapter and keeps
 //! only its own concerns: how it shows the list, its cursor and selection,
@@ -193,6 +193,26 @@ pub(crate) fn next_free_name(stem: &str, existing: &[String]) -> String {
     (1..)
         .map(|n| format!("{stem}_{n}"))
         .find(|name| !existing.iter().any(|e| e.eq_ignore_ascii_case(name)))
+        .expect("some number is free")
+}
+
+/// The name a copy of `name` gets: `<stem>_copy`, or `<stem>_copy_<n>`
+/// with the lowest `n` from 2 that `taken` refuses, where the stem is
+/// `name` less a trailing `_copy` or `_copy_<n>`, so a copy of a copy
+/// counts up instead of stacking. The instrument editor's Dup and the
+/// animation editor's Duplicate animation both name copies this way.
+pub(crate) fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let stem = name
+        .strip_suffix("_copy")
+        .or_else(|| {
+            let (rest, number) = name.rsplit_once('_')?;
+            let rest = rest.strip_suffix("_copy")?;
+            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(rest)
+        })
+        .unwrap_or(name);
+    std::iter::once(format!("{stem}_copy"))
+        .chain((2..).map(|n| format!("{stem}_copy_{n}")))
+        .find(|candidate| !taken(candidate))
         .expect("some number is free")
 }
 
@@ -554,17 +574,47 @@ impl<K: Kind> EditorFiles<K> {
         };
     }
 
+    /// The folder new files are saved in, or why there is none: no
+    /// project.
+    pub fn save_dir(&self) -> Result<PathBuf, String> {
+        self.dir
+            .clone()
+            .ok_or_else(|| format!("no project: nowhere to save {}", self.a_noun()))
+    }
+
     /// Saves a new file under the next free `<stem>_<n>` name and picks
     /// it. Returns its name.
     pub fn create(&mut self) -> Result<String, String> {
-        let Some(dir) = self.dir.clone() else {
-            return Err(format!("no project: nowhere to save {}", self.a_noun()));
-        };
+        let dir = self.save_dir()?;
         self.rescan();
         let name = next_free_name(self.kind.stem(), &self.names);
-        let path = dir.join(format!("{name}.lua"));
         let text = self.kind.new_text();
-        std::fs::create_dir_all(&dir)
+        self.save_new(&dir, &name, &text)?;
+        Ok(name)
+    }
+
+    /// Saves `data` as a new file named for a copy of `from`
+    /// ([`copy_name`]: `kick_copy`, then `kick_copy_2`; a name another
+    /// file has in any letter case counts as taken, as for a rename) and
+    /// picks it: a duplicate, which shares nothing with the file it was
+    /// copied from. Never overwrites a file. Returns its name.
+    pub fn duplicate(&mut self, from: &str, data: &K::Data) -> Result<String, String> {
+        let dir = self.save_dir()?;
+        self.rescan();
+        let names = &self.names;
+        let name = copy_name(from, |candidate| {
+            names.iter().any(|n| n.eq_ignore_ascii_case(candidate))
+        });
+        let text = self.kind.save(data);
+        self.save_new(&dir, &name, &text)?;
+        Ok(name)
+    }
+
+    /// Writes `text` to a new file `name` in `dir` (create-new: never
+    /// over one), rescans and picks it.
+    fn save_new(&mut self, dir: &Path, name: &str, text: &str) -> Result<(), String> {
+        let path = dir.join(format!("{name}.lua"));
+        std::fs::create_dir_all(dir)
             .and_then(|()| {
                 use std::io::Write;
                 std::fs::OpenOptions::new()
@@ -575,8 +625,8 @@ impl<K: Kind> EditorFiles<K> {
             })
             .map_err(|e| format!("can't save {name}: {e}"))?;
         self.rescan();
-        self.pick_name(&name);
-        Ok(name)
+        self.pick_name(name);
+        Ok(())
     }
 
     /// Renames the open file to `new`, keeping it open with its document
@@ -588,10 +638,10 @@ impl<K: Kind> EditorFiles<K> {
         else {
             return Err(format!("open {} first", self.a_noun()));
         };
-        let noun = self.kind.noun();
+        let (noun, a_noun) = (self.kind.noun(), self.a_noun());
         if !is_file_name(new) {
             return Err(format!(
-                "\"{new}\" isn't a {noun} name: use letters, digits, _ and -"
+                "\"{new}\" isn't {a_noun} name: use letters, digits, _ and -"
             ));
         }
         if new == old {
@@ -603,7 +653,7 @@ impl<K: Kind> EditorFiles<K> {
             .iter()
             .any(|n| *n != old && n.eq_ignore_ascii_case(new))
         {
-            return Err(format!("a {noun} named {new} already exists"));
+            return Err(format!("{a_noun} named {new} already exists"));
         }
         let moved = self.kind.move_file(&dir, &old, new)?;
         let fingerprint = Fingerprint::of(&dir.join(format!("{new}.lua")));
@@ -881,6 +931,16 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_takes_a_name_no_file_has_in_any_case_and_picks_it() {
+        let (dir, mut files) = songs(&[("song", &at_bpm(90.0)), ("Song_Copy", &empty())]);
+        let data = song_doc::load(&at_bpm(90.0)).unwrap();
+        assert_eq!(files.duplicate("song", &data).as_deref(), Ok("song_copy_2"));
+        assert_eq!(read(&dir, "song_copy_2"), Some(at_bpm(90.0)));
+        assert_eq!(read(&dir, "Song_Copy"), Some(empty()), "not overwritten");
+        assert_eq!(files.picked_name(), Some("song_copy_2"));
+    }
+
+    #[test]
     fn a_rename_keeps_the_document_and_its_undo() {
         let (dir, mut files) = songs(&[("song", &empty())]);
         files.run(Command::SetBpm(90.0));
@@ -1070,6 +1130,49 @@ mod tests {
             project_file(&dir, "instruments/fx_coin_2.lua").unwrap(),
             coin.text
         );
+    }
+
+    /// A `taken` test for [`copy_name`]: the names in `names`, exactly.
+    fn taken(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |n| names.contains(&n)
+    }
+
+    #[test]
+    fn a_copy_is_named_copy_then_counts_up_from_2() {
+        assert_eq!(copy_name("kick", taken(&[])), "kick_copy");
+        assert_eq!(copy_name("kick", taken(&["kick_copy"])), "kick_copy_2");
+        assert_eq!(
+            copy_name("kick", taken(&["kick_copy", "kick_copy_2"])),
+            "kick_copy_3"
+        );
+        // The lowest free number, not one past the highest.
+        assert_eq!(
+            copy_name("kick", taken(&["kick_copy", "kick_copy_3"])),
+            "kick_copy_2"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_a_copy_counts_up_instead_of_stacking() {
+        assert_eq!(copy_name("kick_copy", taken(&["kick_copy"])), "kick_copy_2");
+        assert_eq!(
+            copy_name("kick_copy_2", taken(&["kick_copy", "kick_copy_2"])),
+            "kick_copy_3"
+        );
+        // Removed only when trailing, and only `_copy` or `_copy_<digits>`.
+        assert_eq!(copy_name("copy_kick", taken(&[])), "copy_kick_copy");
+        assert_eq!(copy_name("kick_copyx", taken(&[])), "kick_copyx_copy");
+        assert_eq!(copy_name("kick_copy_a", taken(&[])), "kick_copy_a_copy");
+        assert_eq!(copy_name("kick_2", taken(&[])), "kick_2_copy");
+    }
+
+    #[test]
+    fn a_copy_name_is_free_under_the_callers_taken_test() {
+        let names = ["Kick_Copy".to_string()];
+        let any_case = |n: &str| names.iter().any(|e| e.eq_ignore_ascii_case(n));
+        assert_eq!(copy_name("kick", any_case), "kick_copy_2");
+        let exact = |n: &str| names.iter().any(|e| e == n);
+        assert_eq!(copy_name("kick", exact), "kick_copy");
     }
 
     use crate::tools::anim_doc::{self, AnimationKind};

@@ -20,9 +20,9 @@
 //! never plays.
 //!
 //! After a row its row markers apply: a stop ends the layout, and a loop
-//! back goes to its loop start once, the first time it would go to a row
-//! the layout doesn't hold yet. Going back to a row it holds ends the
-//! layout, which then shows each row play can reach from where it starts.
+//! back goes to its loop start once, so the loop's first repeat shows;
+//! the second time play reaches it the layout ends, having shown each row
+//! play can reach from where it starts.
 
 use super::song_doc::Song;
 use crate::song::{MAX_TRACKS, first_hop, loop_start};
@@ -150,12 +150,13 @@ fn tempo_map(song: &Song, tracks: &[Vec<Span>; MAX_TRACKS]) -> Vec<(f64, f32)> {
 impl TimeLayout {
     /// `song` as it plays from row `from` (as `song_registry::play_row`
     /// plays it): row by row, following each row's markers, until a stop,
-    /// the last row, or a loop back to a row already laid out.
+    /// the last row, or a loop back it has followed once already.
     pub(crate) fn new(song: &Song, from: usize) -> Self {
         let mut tracks: [Vec<Span>; MAX_TRACKS] = Default::default();
         let mut rows: Vec<RowTime> = Vec::new();
         let mut loops = Vec::new();
-        let mut laid = vec![false; song.rows.len()];
+        // The loop backs followed so far, by row.
+        let mut followed = vec![false; song.rows.len()];
         let mut next = (from < song.rows.len()).then_some(from);
         let mut at = 0.0;
         while let Some(row) = next {
@@ -168,7 +169,6 @@ impl TimeLayout {
                 start: at,
                 end,
             });
-            laid[row] = true;
             at = end;
             let markers = song.markers_at(row);
             next = if markers.stop {
@@ -181,7 +181,7 @@ impl TimeLayout {
                     .find(|r| r.row == start)
                     .map_or(0.0, |r| r.start);
                 loops.push(begin..at);
-                (!laid[start]).then_some(start)
+                (!std::mem::replace(&mut followed[row], true)).then_some(start)
             } else {
                 Some(row + 1).filter(|r| *r < song.rows.len())
             };
@@ -770,11 +770,21 @@ return {
 
     #[test]
     fn a_loop_back_is_followed_once_and_its_loop_bracketed() {
-        // From the top: the loop plays once, and row 3 is never reached.
+        // From the top: the loop plays, then its first repeat, and row 3
+        // is never reached.
         let layout = TimeLayout::new(&song(LOOPS), 0);
-        assert_eq!(rows(&layout), [(0, 0.0, 1.0), (1, 1.0, 2.0), (2, 2.0, 3.0)]);
-        assert_eq!(layout.loops, [1.0..3.0]);
-        assert_eq!(layout.beats, 3.0);
+        assert_eq!(
+            rows(&layout),
+            [
+                (0, 0.0, 1.0),
+                (1, 1.0, 2.0),
+                (2, 2.0, 3.0),
+                (1, 3.0, 4.0),
+                (2, 4.0, 5.0)
+            ]
+        );
+        assert_eq!(layout.loops, [1.0..3.0, 3.0..5.0]);
+        assert_eq!(layout.beats, 5.0);
         assert!(!layout.holds_row(3));
         // From inside the loop: to its end, then once round from its start.
         let layout = TimeLayout::new(&song(LOOPS), 2);

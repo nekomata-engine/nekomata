@@ -3979,8 +3979,9 @@ switched to. Click SPACE to open the Sends tab.
   all-empty row takes no time. A `HOP` is followed: a chain whose last entry
   hops starts over at that step, and after a `HOPFF` the lane is blank until
   the row ends. The overview follows the row markers: it ends at a stop or
-  after the last row, and follows a loop back to its loop start once,
-  bracketing the loop along the foot of the ruler. The ruler gives the play
+  after the last row, and follows a loop back to its loop start once, so
+  the loop's first repeat shows, bracketing each pass along the foot of the
+  ruler. The ruler gives the play
   time at each bar, counting every `TPO` the song plays on the way. While the
   song plays, a line marks the playhead and the overview turns a page to keep
   it in sight, following a loop back and a `song.jump`; played from the

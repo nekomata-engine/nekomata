@@ -438,6 +438,7 @@ pub fn install_print(lua: &Lua, sink: impl Fn(&str) + 'static) -> LuaResult<()> 
 ///   in (SYNC_1_4, ...): `LfoShape::from_lua_value`, `lfo_sync_beats`.
 /// - Plaits models (VA, ...): `plaits::Model::from_i32`.
 /// - Filter types (LOWPASS, ...): `plaits::FilterType::from_i32`.
+/// - A sample part's play modes (FORWARD, ...): `sample::PlayMode::from_lua_value`.
 pub(crate) fn synth_constants() -> impl Iterator<Item = (&'static str, i32)> {
     use crate::modulator::{LFO_SYNC_CONSTS, LfoShape, ModDest};
     use crate::plaits::{FilterType, Model};
@@ -445,12 +446,16 @@ pub(crate) fn synth_constants() -> impl Iterator<Item = (&'static str, i32)> {
     let dests = ModDest::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
     let lfos = LfoShape::LUA_CONSTS.iter().map(|(n, v, _)| (*n, *v));
     let syncs = LFO_SYNC_CONSTS.iter().map(|(n, v, _)| (*n, *v));
+    let plays = crate::sample::PlayMode::LUA_CONSTS
+        .iter()
+        .map(|(n, v, _)| (*n, *v));
     shapes
         .chain(dests)
         .chain(lfos)
         .chain(syncs)
         .chain(Model::LUA_CONSTS.iter().copied())
         .chain(FilterType::LUA_CONSTS.iter().copied())
+        .chain(plays)
 }
 
 /// [`setup_api`] for a test of the engine API itself: a `lua55` game,
@@ -3207,6 +3212,13 @@ mod tests {
             );
         }
         for (name, value) in crate::plaits::FilterType::LUA_CONSTS {
+            assert_eq!(
+                declared(name),
+                Some(*value),
+                "meta/nekomata.lua must say synth.{name} = {value}"
+            );
+        }
+        for (name, value, _) in crate::sample::PlayMode::LUA_CONSTS {
             assert_eq!(
                 declared(name),
                 Some(*value),

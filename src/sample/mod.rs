@@ -26,7 +26,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::plaits::registry::{CAPACITY, Registry};
 
 pub(crate) mod bank;
+mod controls;
 pub(crate) mod voice;
+
+pub(crate) use controls::{PlayMode, SampleControlOpts};
 pub(crate) mod wav;
 
 #[cfg(test)]
@@ -194,6 +197,17 @@ pub(crate) fn file_of(stem: &str) -> String {
 pub(crate) struct SampleSettings {
     /// The sample the part plays.
     pub(crate) name: SampleName,
+    /// How it runs through the stretch it plays.
+    pub(crate) play_mode: PlayMode,
+    /// Where the stretch starts, a fraction of the sample (or of its
+    /// slice).
+    pub(crate) start: Fraction,
+    /// Where a looping mode's loop starts; one before `start` loops from
+    /// `start`.
+    pub(crate) loop_start: Fraction,
+    /// How long the stretch is from `start`; it stops at the sample's (or
+    /// slice's) end.
+    pub(crate) length: Fraction,
     /// How many equal slices it cuts the sample into, `1..=MAX_SLICES`:
     /// above 1 the note picks one, from [`SLICE_BASE_NOTE`] up, and no
     /// longer sets the pitch.
@@ -201,7 +215,29 @@ pub(crate) struct SampleSettings {
     /// How far the part lowers its sample's rate, `0.0..=1.0`: 0 plays it
     /// as recorded, above 0 each frame is held for longer
     /// ([`voice::hold_samples`]) and read without interpolation.
-    pub(crate) degrade: f32,
+    pub(crate) degrade: Fraction,
+}
+
+/// A sample part's control `0..=1` (a position in its sample, its
+/// degrade) in 32768ths, so halves and quarters stay exact: two bytes, so
+/// the note-on carrying it stays within the event ring's slot size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fraction(u16);
+
+impl Fraction {
+    /// What a whole is, in the fraction's units.
+    const ONE: f32 = 32768.0;
+
+    /// The nearest fraction to `v`, clamped to `0..=1`; a NaN is `0`.
+    pub(crate) fn new(v: f32) -> Self {
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        Self((v * Self::ONE).round() as u16)
+    }
+
+    /// The fraction as `0.0..=1.0`.
+    pub(crate) fn get(self) -> f32 {
+        f32::from(self.0) / Self::ONE
+    }
 }
 
 /// The most slices a sample part cuts its sample into.

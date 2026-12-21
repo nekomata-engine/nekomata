@@ -13,6 +13,10 @@
 //!   fade to silence: the denormal guards' test, since wasm has no
 //!   flush-to-zero mode.
 //!
+//! Every voice feeds both sends (ADR 0027): the busiest scenario plays
+//! in the default space, the decaying one in the space with the longest
+//! tails, which still ring when its voices have ended.
+//!
 //! Render cost is the proxy for dropout-free playback: no device is opened.
 //! The run itself is an `#[ignore]` test, meant for release builds. The
 //! `synth-bench` feature builds [`report`] into the `nekomata-synth-bench`
@@ -23,7 +27,8 @@ use std::time::Instant;
 
 use super::{AudioEngine, Bus, Event, Instrument, InstrumentOpts, MAX_VOICES};
 use crate::modulator::{LfoShape, ModDest, ModShape};
-use crate::plaits::{FilterType, Model};
+use crate::plaits::{DELAY_MAX_TIME_MS, DelaySettings, FilterType, Model, ReverbSettings};
+use crate::sends::Sends;
 use crate::synth::SAMPLE_RATE;
 
 /// Frames per audio callback: 10 ms at 48 kHz, miniaudio's default
@@ -45,6 +50,10 @@ const DECAY_MAX_SECONDS: usize = 30;
 /// A new note steals a voice every this many buffers in the busiest
 /// scenario (60 ms), as a busy song would.
 const RETRIGGER_BUFFERS: usize = 6;
+
+/// Every voice's send levels: half to the reverb and half to the delay,
+/// so both sends work throughout, as in a game that uses them.
+const SENT: &str = "reverb = 0.5, delay_send = 0.5,";
 
 /// The models that shape their own decay and ring out to silence.
 const DECAYING: [Model; 5] = [
@@ -112,7 +121,7 @@ fn busiest(id: u32, model: Model) -> Instrument {
     instrument(
         id,
         &format!(
-            "return {{ freq = {}, volume = 0.1, parts = {{ {}, {} }} }}",
+            "return {{ freq = {}, volume = 0.1, {SENT} parts = {{ {}, {} }} }}",
             note_hz(id),
             part(""),
             part(", transpose = 7, detune = 8"),
@@ -128,7 +137,7 @@ fn decaying(id: u32) -> Instrument {
     instrument(
         id,
         &format!(
-            "return {{ freq = {}, volume = 0.1, parts = {{ {{ {part} }}, {{ {part}, transpose = 12 }} }} }}",
+            "return {{ freq = {}, volume = 0.1, {SENT} parts = {{ {{ {part} }}, {{ {part}, transpose = 12 }} }} }}",
             note_hz(id)
         ),
     )
@@ -188,8 +197,30 @@ fn start_busiest(e: &AudioEngine, model: Model) {
     }
 }
 
-/// Starts the decaying scenario: 16 struck voices.
+/// The space with the longest tails a game can give the sends: the
+/// reverb's longest decay, and the delay's longest time and feedback with
+/// its tone open. Its echoes take minutes to fall quiet, so the decaying
+/// scenario ends with its voices, both sends still ringing.
+fn longest_space() -> Sends {
+    Sends {
+        reverb: ReverbSettings {
+            decay: 1.0,
+            tone: 1.0,
+            level: 1.0,
+        },
+        delay: DelaySettings {
+            time_ms: DELAY_MAX_TIME_MS,
+            feedback: 1.0,
+            tone: 1.0,
+            width: 1.0,
+            level: 1.0,
+        },
+    }
+}
+
+/// Starts the decaying scenario: 16 struck voices, in [`longest_space`].
 fn start_decaying(e: &AudioEngine) {
+    e.post(Event::SetSends(longest_space()));
     for id in 1..=MAX_VOICES as u32 {
         e.post(Event::NoteOn(decaying(id)));
     }
@@ -249,6 +280,18 @@ fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
         "every voice sounds both parts: {held:?}"
     );
     assert!(buf.iter().any(|s| *s != 0.0), "the voices sound");
+    assert!(
+        unsafe { &*e.reverb.get() }
+            .as_ref()
+            .is_some_and(|r| r.is_ringing()),
+        "the voices feed the reverb"
+    );
+    assert!(
+        unsafe { &*e.delay.get() }
+            .as_ref()
+            .is_some_and(|d| d.is_ringing()),
+        "and the delay"
+    );
 }
 
 #[cfg(test)]
@@ -269,6 +312,15 @@ fn the_decaying_scenario_strikes_sixteen_voices_that_fade_to_silence() {
         render_buffer(&e, &mut buf);
     }
     assert!(!any_voice_active(&e), "every voice rang out and ended");
+    assert!(
+        unsafe { &*e.reverb.get() }
+            .as_ref()
+            .is_some_and(|r| r.is_ringing())
+            && unsafe { &*e.delay.get() }
+                .as_ref()
+                .is_some_and(|d| d.is_ringing()),
+        "while both sends' long tails ring on"
+    );
 }
 
 #[cfg(test)]
@@ -287,7 +339,7 @@ pub(crate) fn report() -> bool {
     let (decay, tail, silent) = decaying_cost();
     println!(
         "Voice budget: render time per {BUFFER_FRAMES}-frame buffer ({:.1} ms) \
-         vs the buffer's duration; budget {:.0}%",
+         vs the buffer's duration; budget {:.0}%; every voice feeds the reverb and the delay",
         BUFFER_FRAMES as f64 * 1000.0 / SAMPLE_RATE as f64,
         BUDGET * 100.0,
     );
@@ -297,7 +349,7 @@ pub(crate) fn report() -> bool {
             cost.line(&format!("16 voices x 2 parts of {}", model.lua_name()))
         );
     }
-    println!("{}", decay.line("16 decaying voices, strike to silence"));
+    println!("{}", decay.line("16 decaying voices, longest send tails"));
     println!("{}", tail.line("  their last quarter (the quiet tail)"));
     let worst = busy
         .iter()

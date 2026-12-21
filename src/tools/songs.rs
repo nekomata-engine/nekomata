@@ -1480,6 +1480,15 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
     }
 }
 
+/// The tools window is leaving the tab: every voice a piano key holds
+/// goes into its release, since the key comes up where this tab no
+/// longer hears it.
+pub(super) fn leave(state: &mut State) {
+    for (_, id) in state.piano_voices.drain(..) {
+        audition::note_off(id);
+    }
+}
+
 /// The piano and the editing keys.
 fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String> {
     state.piano_voices.retain(|&(key, id)| {
@@ -2623,6 +2632,48 @@ mod tests {
             song,
         });
         e.render_for_test(frames)
+    }
+
+    #[test]
+    fn leaving_the_tab_releases_the_piano_voices_it_holds() {
+        use crate::audio_engine::{Event, engine};
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        let stop = || {
+            engine().post(Event::StopOwner {
+                owner: audition::AUDITION_OWNER,
+            })
+        };
+        let sounding = || {
+            for _ in 0..200 {
+                let _ = engine().active_owners();
+            }
+            engine().active_owners().contains(&audition::AUDITION_OWNER)
+        };
+        stop();
+        let (dir, _) = opened(&new_song_text());
+        for name in ["bass", "lead"] {
+            std::fs::write(
+                dir.path().join(format!("instruments/{name}.lua")),
+                "return { shape = synth.ADSR, sustain = 0.8, release = 1 }",
+            )
+            .unwrap();
+        }
+        let mut state = State::new(Some(dir.path()), true);
+        enter_phrase_screen(&mut state);
+        state.press(Key::Piano(48));
+        state.cursor = 0;
+        assert_eq!(state.audition(KeyboardKey::KEY_Z, 48), None);
+        assert!(
+            !state.piano_voices.is_empty(),
+            "the piano key holds a voice"
+        );
+        assert!(sounding());
+
+        leave(&mut state);
+        assert!(state.piano_voices.is_empty(), "nothing held on return");
+        let silent = !sounding();
+        stop();
+        assert!(silent, "the held voice was released");
     }
 
     #[test]

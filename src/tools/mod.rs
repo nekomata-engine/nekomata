@@ -112,6 +112,20 @@ struct State {
     toast: Option<Toast>,
 }
 
+/// Opens `tool`'s tab. The tab being left hears no more input, so it is
+/// told first and lets go of the voices it holds.
+fn switch_tab(state: &mut State, tool: Tool) {
+    if state.active == tool {
+        return;
+    }
+    match state.active {
+        Tool::Instruments => instruments::leave(&mut state.instruments),
+        Tool::Songs => songs::leave(&mut state.songs),
+        _ => {}
+    }
+    state.active = tool;
+}
+
 pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     let project_dir = project_path.and_then(resolve_project_dir);
     let vfs = project_dir
@@ -353,7 +367,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
                 if opens_sends {
-                    state.active = Tool::Sends;
+                    switch_tab(&mut state, Tool::Sends);
                 }
             }
         }
@@ -412,7 +426,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     if tab_button(&mut d_rt, rect, label, state.active == *tool)
                         && state.pressed_tab == Some(*tool)
                     {
-                        state.active = *tool;
+                        switch_tab(&mut state, *tool);
                     }
                 }
 

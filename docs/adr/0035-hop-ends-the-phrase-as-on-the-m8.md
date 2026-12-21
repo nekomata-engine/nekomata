@@ -66,5 +66,8 @@ phrase's step xx.
 - The pattern player keeps ADR 0023's `HOP` for patterns, which only
   migrate's tests still play, as the reference its songs are checked
   against.
-- The song overview (`song_time`) still lays each phrase out at its full
-  length, so after a `HOP` it runs ahead of the track.
+- The song overview (`song_time`) follows `HOP`s: a phrase's span ends
+  after its `HOP` and the next starts on its target step, a `HOPFF` ends
+  the track's lane, and each lap of a looping song starts where the `HOP`
+  before it sent the track. It can't know the `CHA` dice, so it takes a
+  `HOP` on a `CHA` step to play, unless that step's `CHA` is `CHA00`.

@@ -208,9 +208,10 @@ signatures.
 names, and table fields. `SCREAMING_SNAKE_CASE` for file-scope constants
 (`local TICK = 0.12`, `gfx.COLOR_*`). Cross-frame globals are **`Capitalized`**.
 The canonical game-state container is `State`, set inside `_init`. Module
-imports kept as globals are `Player = require("player")`. The shipped
-`.luarc.json` enables `lowercase-global`, so any unguarded lowercase assignment
-at file scope is flagged as an accidental missing `local`. Engine API (`gfx`,
+imports kept as globals are `Player = require("player")`. lua-language-server's
+`lowercase-global` lint flags any unguarded lowercase assignment at file scope
+as an accidental missing `local`; a command-line `lua-language-server --check`
+needs `--checklevel=Information` to show it. Engine API (`gfx`,
 `input`, `sfx`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
 lowercase and is exempt
 from the lint via `meta/nekomata.lua`.
@@ -3405,10 +3406,12 @@ end
 
 #### Catching stray globals
 
-The `.luarc.json` from `nekomata init` enables the `lowercase-global` diagnostic
-to catch the most common footgun: forgetting `local` and accidentally creating
-a global named `score`, `timer`, etc. Capitalize anything you actually mean to
-make global; lowercase top-level assignments will warn.
+lua-language-server's `lowercase-global` lint catches the most common footgun:
+forgetting `local` and accidentally creating a global named `score`, `timer`,
+etc. It is on by default at Information severity, so the editor shows it as a
+hint, and a command-line `lua-language-server --check` needs
+`--checklevel=Information` to report it. Capitalize anything you actually mean
+to make global; lowercase top-level assignments get flagged.
 
 See
 [`examples/hello_nekomata.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/hello_nekomata.lua)

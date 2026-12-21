@@ -2582,13 +2582,6 @@ Each command:
   [pan](#pan): `00` hard left, `80` no move, `FF` hard right, as on the M8.
   Unlike the others it *adds* to the instrument's value (clamped), so an
   instrument set a little right stays a little right of where `PAN` puts it.
-- **`SRV` `SDL` `xx`** — set how much of the voice feeds the
-  [reverb](#reverb) and the [delay](#delay), xx/FF, in place of the
-  instrument's `reverb` and `delay_send`, as the M8's send commands do.
-  `SRV00` plays the note dry; `SDLFF` sends all of it to the delay. On a
-  rest they change what the released note's tail still sends, so
-  `{ note = "-", cmd = "SRVFF" }` lets a note's release bloom into the
-  room. Tails already ringing in the sends keep going.
 
   The six part sound commands *set* the control, they don't add to it, and
   the part's modulators still move it from the new value. On a note the value
@@ -2597,6 +2590,16 @@ Each command:
   click; on a rest it shapes the release tail of the note the rest
   released. The next note starts from the instrument's values again. The
   model, the filter type and the low-pass gate stay as the instrument says.
+- **`SRV` `SDL` `xx`** — set how much of the voice feeds the
+  [reverb](#reverb) and the [delay](#delay), xx/FF, in place of the
+  instrument's `reverb` and `delay_send`, as the M8's send commands do.
+  `SRV00` plays the note dry; `SDLFF` sends all of it to the delay. Like
+  the sound commands, on a note the level holds through its ties, on a tie
+  it changes the held note's level from that step, gliding over about
+  5 ms, and the next note sends at its instrument's levels again. On a
+  rest they change what the released note's tail still sends, so
+  `{ note = "-", cmd = "SRVFF" }` lets a note's release bloom into the
+  room. Echoes and tails already in the sends keep going.
 
 ### `music`
 

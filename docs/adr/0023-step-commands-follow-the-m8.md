@@ -7,7 +7,7 @@ Date: 2026-12-17
 Accepted. Amended by ADR 0030: a step has three command columns,
 which add `ARC` and `PVX`.
 Amended by ADR 0031: a `PAN` sound command.
-Amended by ADR 0027 (#310): the `SRV` and `SDL` send commands.
+Amended for ADR 0027's sends (#310): the `SRV` and `SDL` send commands.
 
 ## Context
 

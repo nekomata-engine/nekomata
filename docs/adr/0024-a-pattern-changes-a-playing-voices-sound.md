@@ -7,6 +7,9 @@ Date: 2026-12-17
 Accepted. Amended by ADR 0031: a seventh control, the voice's pan
 offset (`-1` to `1`, added to the instrument's pan rather than set),
 moved by a `PAN` step command and by the game's `synth.set_pan`.
+Amended for ADR 0027's sends (#310): the voice's reverb and delay send
+levels, set (not added) by the `SRV` and `SDL` step commands; `None`
+puts back the instrument's.
 
 ## Context
 

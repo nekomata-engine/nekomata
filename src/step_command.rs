@@ -140,8 +140,8 @@ impl CommandType {
             Res => SoundControl::Resonance,
             Aux => SoundControl::Aux,
             Pan => SoundControl::Pan,
-            Srv => SoundControl::Reverb,
-            Sdl => SoundControl::Delay,
+            Srv => SoundControl::ReverbSend,
+            Sdl => SoundControl::DelaySend,
             Arp | Arc | Ret | Del | Kil | Off | Cha | Hop | Tpo | Pit | Psl | Pbn | Pvb | Pvx => {
                 return None;
             }
@@ -653,9 +653,9 @@ mod tests {
     fn the_send_commands_set_the_voices_send_levels_on_any_step() {
         for kind in [StepKind::Note, StepKind::Tie, StepKind::Rest] {
             let srv = StepCommand::parse("SRV40", kind).unwrap();
-            assert_eq!(srv.kind.sound_control(), Some(SoundControl::Reverb));
+            assert_eq!(srv.kind.sound_control(), Some(SoundControl::ReverbSend));
             let sdl = StepCommand::parse("SDLC0", kind).unwrap();
-            assert_eq!(sdl.kind.sound_control(), Some(SoundControl::Delay));
+            assert_eq!(sdl.kind.sound_control(), Some(SoundControl::DelaySend));
             assert_eq!(sdl.to_string(), "SDLC0");
         }
     }

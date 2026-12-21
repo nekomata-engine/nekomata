@@ -751,10 +751,11 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
-/// One of a playing voice's continuous sound controls a song or a game
-/// can move (ADR 0024): a part's six (the model's three, then the tone's
-/// three), set on every part, then the voice's own pan offset (ADR 0031)
-/// and its two send levels (ADR 0027).
+/// One of a playing voice's continuous sound controls a song can move
+/// (ADR 0024): a part's six (the model's three, then the tone's three),
+/// set on every part, then the voice's own pan offset (ADR 0031) and its
+/// two send levels (ADR 0027). A game moves the pan alone
+/// (`synth.set_pan`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundControl {
     Harmonics,
@@ -767,10 +768,10 @@ pub enum SoundControl {
     Pan,
     /// How much of the voice feeds the reverb send, `0.0..=1.0`, in place
     /// of its instrument's `reverb` (a song's `SRV`).
-    Reverb,
+    ReverbSend,
     /// How much of the voice feeds the delay send, `0.0..=1.0`, in place
     /// of its instrument's `delay_send` (a song's `SDL`).
-    Delay,
+    DelaySend,
 }
 
 impl SoundControl {
@@ -783,8 +784,8 @@ impl SoundControl {
         Self::Resonance,
         Self::Aux,
         Self::Pan,
-        Self::Reverb,
-        Self::Delay,
+        Self::ReverbSend,
+        Self::DelaySend,
     ];
 
     /// The controls each part holds, in declaration order:
@@ -805,7 +806,7 @@ impl SoundControl {
     }
 
     /// The value a step command's byte sets: `0x00..=0xFF` over
-    /// `0.0..=1.0` for a part's controls; for pan `0x80` is the centre,
+    /// `0.0..=1.0` for a part's controls and the send levels; for pan `0x80` is the centre,
     /// `0x00` hard left and `0xFF` hard right, as on the M8.
     pub fn value_of_byte(self, value: u8) -> f32 {
         match self {
@@ -815,7 +816,9 @@ impl SoundControl {
         }
     }
 
-    /// The note-on value `part` gives this control.
+    /// The note-on value `part` gives this control, for a part's own
+    /// ([`PART`](Self::PART)); the voice's own controls aren't a part's,
+    /// so they read 0.
     fn home(self, part: &Part) -> f32 {
         match self {
             Self::Harmonics => part.model.harmonics,
@@ -824,9 +827,9 @@ impl SoundControl {
             Self::Cutoff => part.tone.cutoff,
             Self::Resonance => part.tone.resonance,
             Self::Aux => part.tone.aux,
-            // The voice's own, not a part's: it starts on the instrument's
-            // pan and sends.
-            Self::Pan | Self::Reverb | Self::Delay => 0.0,
+            // The voice's own, not a part's: `Voice::from_patch` starts it
+            // on the instrument's pan and send levels.
+            Self::Pan | Self::ReverbSend | Self::DelaySend => 0.0,
         }
     }
 }
@@ -1472,8 +1475,8 @@ impl Voice {
                 self.place();
                 return;
             }
-            SoundControl::Reverb => return self.reverb.set(value, samples),
-            SoundControl::Delay => return self.delay_send.set(value, samples),
+            SoundControl::ReverbSend => return self.reverb.set(value, samples),
+            SoundControl::DelaySend => return self.delay_send.set(value, samples),
             _ => {}
         }
         for part in &mut self.parts {
@@ -4833,6 +4836,21 @@ mod tests {
         );
     }
 
+    /// The send levels of the live voice `id`: reverb, then delay.
+    fn send_levels(e: &AudioEngine, id: u32) -> Option<(f32, f32)> {
+        let voices = unsafe { &*e.voices.get() };
+        voices
+            .iter()
+            .find(|v| v.active && v.id == id)
+            .map(|v| (v.reverb.value, v.delay_send.value))
+    }
+
+    /// Posts a song's send command for voice `id`: `control`'s level to
+    /// `value`, or with `None` back to the instrument's.
+    fn set_send(e: &AudioEngine, id: u32, control: SoundControl, value: Option<f32>) {
+        e.post(Event::SetSound { id, control, value });
+    }
+
     /// The RMS level of `x`; `0` when it is empty.
     fn rms(x: &[f32]) -> f32 {
         (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
@@ -6602,15 +6620,6 @@ mod tests {
             }
         }
 
-        /// The send levels of the live voice `id`.
-        pub(super) fn send_levels(e: &AudioEngine, id: u32) -> Option<(f32, f32)> {
-            let voices = unsafe { &*e.voices.get() };
-            voices
-                .iter()
-                .find(|v| v.active && v.id == id)
-                .map(|v| (v.reverb.value, v.delay_send.value))
-        }
-
         #[test]
         fn step_commands_leave_a_voice_feeding_its_sends() {
             let e = fresh();
@@ -7036,7 +7045,7 @@ mod tests {
         fn a_step_send_level_ramps_what_reaches_the_send() {
             let set = |value| Event::SetSound {
                 id: 1,
-                control: SoundControl::Delay,
+                control: SoundControl::DelaySend,
                 value,
             };
             let dry = send_changed(0.0, &[]);
@@ -7087,34 +7096,22 @@ mod tests {
 
         #[test]
         fn srv_moves_the_reverb_send_alone_and_sdl_the_delay_send() {
-            use super::reverb_send::send_levels;
+            use SoundControl::{DelaySend, ReverbSend};
             let e = fresh();
             e.post(Event::NoteOn(Instrument {
                 reverb: 0.8,
                 delay_send: 0.5,
                 ..fed(1, 0.0)
             }));
-            e.post(Event::SetSound {
-                id: 1,
-                control: SoundControl::Reverb,
-                value: Some(0.25),
-            });
-            let _ = e.render_for_test(frames(10));
+            // Set before the voice sounds, it lands at once.
+            set_send(&e, 1, ReverbSend, Some(0.25));
+            let _ = e.render_for_test(1);
             assert_eq!(send_levels(&e, 1), Some((0.25, 0.5)), "SRV");
-            e.post(Event::SetSound {
-                id: 1,
-                control: SoundControl::Delay,
-                value: Some(1.0),
-            });
+            set_send(&e, 1, DelaySend, Some(1.0));
             let _ = e.render_for_test(frames(10));
             assert_eq!(send_levels(&e, 1), Some((0.25, 1.0)), "SDL");
-            for control in [SoundControl::Reverb, SoundControl::Delay] {
-                e.post(Event::SetSound {
-                    id: 1,
-                    control,
-                    value: None,
-                });
-            }
+            set_send(&e, 1, ReverbSend, None);
+            set_send(&e, 1, DelaySend, None);
             let _ = e.render_for_test(frames(10));
             assert_eq!(
                 send_levels(&e, 1),
@@ -7128,19 +7125,11 @@ mod tests {
             let e = fresh();
             for id in 1..=4 {
                 e.post(Event::NoteOn(fed(id, 0.2)));
-                e.post(Event::SetSound {
-                    id,
-                    control: SoundControl::Delay,
-                    value: Some(0.9),
-                });
+                set_send(&e, id, SoundControl::DelaySend, Some(0.9));
             }
             renders_without_the_heap(&e, 1);
             for id in 1..=4 {
-                e.post(Event::SetSound {
-                    id,
-                    control: SoundControl::Reverb,
-                    value: Some(0.6),
-                });
+                set_send(&e, id, SoundControl::ReverbSend, Some(0.6));
             }
             renders_without_the_heap(&e, 2);
         }

@@ -1708,12 +1708,25 @@ mod tests {
             #[test]
             fn srv_and_sdl_set_the_send_levels_of_the_note_they_start() {
                 let actions = timed(vec![note_with("C4", "SRV40")]);
-                assert_eq!(actions[1], (0, set(1, SoundControl::Reverb, 0x40)));
+                assert_eq!(actions[1], (0, set(1, SoundControl::ReverbSend, 0x40)));
                 let actions = timed(vec![note_with("C4", "SDLFF")]);
                 assert_eq!(
                     actions[1],
-                    (0, set(1, SoundControl::Delay, 0xFF)),
+                    (0, set(1, SoundControl::DelaySend, 0xFF)),
                     "SDLFF feeds the delay in full"
+                );
+            }
+
+            #[test]
+            fn a_notes_send_level_holds_through_its_ties() {
+                let actions = timed(vec![note_with("C4", "SRV40"), Step::TIE, Step::TIE]);
+                assert_eq!(
+                    actions[1..],
+                    [
+                        (0, set(1, SoundControl::ReverbSend, 0x40)),
+                        (3 * STEP, Action::NoteOff { voice: 1 }),
+                    ],
+                    "the ties set nothing more"
                 );
             }
 
@@ -1723,7 +1736,7 @@ mod tests {
                 assert_eq!(
                     actions[1..],
                     [
-                        (STEP, set(1, SoundControl::Delay, 0x80)),
+                        (STEP, set(1, SoundControl::DelaySend, 0x80)),
                         (3 * STEP, Action::NoteOff { voice: 1 }),
                     ]
                 );
@@ -1736,7 +1749,7 @@ mod tests {
                     actions[1..],
                     [
                         (STEP, Action::NoteOff { voice: 1 }),
-                        (STEP, set(1, SoundControl::Reverb, 0xFF)),
+                        (STEP, set(1, SoundControl::ReverbSend, 0xFF)),
                     ]
                 );
             }
@@ -1754,7 +1767,7 @@ mod tests {
                 // A legato PSL note goes on in the voice SDL moved: it puts
                 // the sends back.
                 let actions = timed(vec![note_with("C4", "SDL10"), note_with("E4", "PSL03")]);
-                for control in [SoundControl::Reverb, SoundControl::Delay] {
+                for control in [SoundControl::ReverbSend, SoundControl::DelaySend] {
                     assert!(
                         actions.contains(&(
                             STEP,

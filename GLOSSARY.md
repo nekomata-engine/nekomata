@@ -462,8 +462,8 @@ details, no specs.
   its pitch and **step volume**: a three-letter type and a two-digit hex
   value (`ARP37`, `TBR80`). Up to three per step, one in each **command
   column**. Some move notes in time
-  or pitch; some set the playing **voice**'s **model** controls or filter,
-  over the **instrument**'s own values.
+  or pitch; some set the playing **voice**'s **model** controls, filter,
+  **pan** or **send** levels, over the **instrument**'s own values.
   _Avoid_: effect, FX, step FX (an **effect** is hitstop, shake, flash or
   slow-mo), parameter lock, p-lock.
 - **Tick** — a sixth of a **step**: the unit **step commands** count time

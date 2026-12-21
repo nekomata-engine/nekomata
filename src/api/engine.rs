@@ -548,32 +548,43 @@ pub(crate) fn register_music_api(
 /// (rides the Music slider); both take the same options and return a voice id
 /// (AHD/DRUM one-shot, ADSR sustains until stop). The id-based controls are
 /// bus-agnostic: `synth.stop(id)`, `synth.stop_all()`, `synth.set_freq`,
-/// `synth.set_volume`, `synth.set_pan`.
-pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
-    use crate::audio_engine::{Bus, Event, engine};
+/// `synth.set_volume`, `synth.set_pan`. An instrument's sample parts are
+/// checked against `samples` before it plays.
+pub(crate) fn register_synth_api(
+    lua: &Lua,
+    samples: &crate::sample::bank::SharedSamples,
+) -> LuaResult<()> {
+    use crate::audio_engine::{Bus, Event, InstrumentOpts, engine};
 
     let synth_tbl: LuaTable = lua.globals().get("synth")?;
 
-    let sfx = lua.create_function(|_, opts: LuaTable| {
-        caught(
-            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
-                let id = engine().next_id();
-                engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
-                id
-            }),
-        )
+    // The instrument `opts` describes, its samples checked.
+    let read = {
+        let samples = samples.clone();
+        move |opts: &LuaTable| {
+            let opts = InstrumentOpts::from_lua_table(opts)?;
+            samples.borrow().check(&opts).map_err(LuaError::runtime)?;
+            Ok::<_, LuaError>(opts)
+        }
+    };
+
+    let read_sfx = read.clone();
+    let sfx = lua.create_function(move |_, opts: LuaTable| {
+        caught(read_sfx(&opts).map(|opts| {
+            let id = engine().next_id();
+            engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
+            id
+        }))
     })?;
     let sfx = fallible_at_caller(lua, sfx)?;
     synth_tbl.set("sfx", wrap(lua, sfx, "synth.sfx", &["table"])?)?;
 
-    let music = lua.create_function(|_, opts: LuaTable| {
-        caught(
-            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
-                let id = engine().next_id();
-                engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
-                id
-            }),
-        )
+    let music = lua.create_function(move |_, opts: LuaTable| {
+        caught(read(&opts).map(|opts| {
+            let id = engine().next_id();
+            engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
+            id
+        }))
     })?;
     let music = fallible_at_caller(lua, music)?;
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
@@ -745,9 +756,13 @@ pub(crate) fn parse_steps(
 }
 
 /// Reads `song.compile`'s data table into a [`crate::song::SongSpec`]:
-/// steps and instruments parse here, names resolve in
-/// [`crate::song::compile`]. Each error names its place.
-fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
+/// steps and instruments parse here, each instrument's samples checked
+/// against `samples`, and names resolve in [`crate::song::compile`]. Each
+/// error names its place.
+fn read_song(
+    data: &LuaTable,
+    samples: &crate::sample::bank::SampleBank,
+) -> LuaResult<crate::song::SongSpec> {
     use crate::song::{PhraseSpec, SongSpec};
     use std::collections::BTreeMap;
 
@@ -805,6 +820,9 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
             return Err(fail(format!("instrument '{name}' must be a table")));
         };
         let opts = crate::audio_engine::InstrumentOpts::from_lua_table(&t)
+            .map_err(|e| fail(format!("instrument '{name}': {e}")))?;
+        samples
+            .check(&opts)
             .map_err(|e| fail(format!("instrument '{name}': {e}")))?;
         instruments.insert(name, opts);
     }
@@ -919,18 +937,23 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 
 /// Installs the `song` namespace (ADR 0028):
 ///
-/// - `song.compile(data) -> handle` checks a song's data and returns a
-///   handle for playback. Raises on anything that can't play, naming it.
+/// - `song.compile(data) -> handle` checks a song's data, its
+///   instruments' samples against `samples`, and returns a handle for
+///   playback. Raises on anything that can't play, naming it.
 /// - `song.play(handle)` starts a compiled song.
 /// - `song.stop(handle)` stops one song and releases its voices.
 /// - `song.stop_all()` stops every song and releases their voices.
 /// - `song.position(handle, track) -> row, entry, step` where one track
 ///   is, safe to poll every frame; nothing for a silent track.
-pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
+pub(crate) fn register_song_api(
+    lua: &Lua,
+    samples: &crate::sample::bank::SharedSamples,
+) -> LuaResult<()> {
     let song_tbl: LuaTable = lua.globals().get("song")?;
 
-    let compile = lua.create_function(|_, data: LuaTable| {
-        caught(read_song(&data).and_then(|spec| {
+    let samples = samples.clone();
+    let compile = lua.create_function(move |_, data: LuaTable| {
+        caught(read_song(&data, &samples.borrow()).and_then(|spec| {
             crate::song::compile(spec)
                 .map(|song| crate::song_registry::add(song).id())
                 .map_err(|e| LuaError::RuntimeError(format!("song.compile: {e}")))

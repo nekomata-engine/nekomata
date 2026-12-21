@@ -1491,6 +1491,43 @@ beside `parts` timed the retired step slide, and is an error now (see
 [Migrating from the step slide](#migrating-from-the-step-slide)); a part's own
 `slide_ms` is its slide's window.
 
+#### Samples
+
+A part can play a recording, a **sample**, in place of a model: `sample =
+"kick"` plays `sfx/kick.wav`. It plays in the synth's mixer like any part, so
+it starts on its song step to the sample, and feeds the reverb and delay by
+its instrument's `reverb` and `delay_send`.
+
+```lua
+-- A kick, played as a sound effect at its recorded speed.
+synth.sfx({ sample = "kick", freq = 261.63 })
+-- A sample layered with a model: a snare under a burst of noise.
+synth.sfx({ freq = 261.63, parts = {
+  { sample = "snare", filter = synth.HIGHPASS, cutoff = 0.4 },
+  { model = synth.PARTICLE, harmonics = 0, timbre = 1, decay = 40, amp = 0.3 },
+} })
+```
+
+- A sample is a mono or stereo `.wav` file under `sfx/`: 8, 16, 24 or 32-bit
+  PCM, or 32 or 64-bit float. A stereo file stays stereo: `pan` balances it,
+  and the part's filter runs on each side.
+- C4 (261.63 Hz) plays it at the speed it was recorded. Other notes, and the
+  part's `transpose`, `detune` and `pin`, play it faster or slower, which
+  moves its pitch with its length. `synth.sfx`'s `freq` defaults to 440 Hz
+  (A4), nine semitones up, so a sound effect names its `freq`.
+- It plays once, from start to end, and the part ends when it runs out, even
+  while its envelope holds. Without an envelope of its own the part plays at
+  full level while the note is held and fades over a second after a note-off.
+  The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
+  model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
+  nothing.
+- A part names a `model` or a `sample`, not both. One naming a file the
+  project lacks, or one that isn't a sample, is an error where the
+  instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),
+  naming the file.
+- Saving a sample in dev mode reloads it: notes played after the save play
+  the new file, while those already playing finish on the old one.
+
 #### Reverb
 
 Every synth voice can play in one shared room: the synth's **reverb**, Mutable

@@ -100,7 +100,7 @@ pub(super) fn interpolate_wrap(table: &[f32], index: f32, size: f32) -> f32 {
 /// The frequency ratio of an interval in semitones, from stmlib's tables.
 /// Exact to the tables in `-128.0..128.0`; outside it the index clamps.
 #[inline]
-pub(super) fn semitones_to_ratio(semitones: f32) -> f32 {
+pub(crate) fn semitones_to_ratio(semitones: f32) -> f32 {
     let (integral, fractional) = integral_fractional(semitones + 128.0);
     let high = LUT_PITCH_RATIO_HIGH[integral.clamp(0, 255) as usize];
     let low = LUT_PITCH_RATIO_LOW[((fractional * 256.0) as i32).clamp(0, 255) as usize];

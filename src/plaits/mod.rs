@@ -68,7 +68,7 @@ mod oscillator;
 mod particle;
 mod phase_distortion;
 mod random;
-mod registry;
+pub(crate) mod registry;
 mod resources;
 mod reverb;
 mod sine_oscillator;
@@ -99,7 +99,7 @@ pub use delay::Delay;
 pub(crate) use delay::{
     DelaySettings, MAX_TIME_MS as DELAY_MAX_TIME_MS, MIN_TIME_MS as DELAY_MIN_TIME_MS,
 };
-pub(crate) use dsp::{hz_to_note, unit};
+pub(crate) use dsp::{hz_to_note, semitones_to_ratio, unit};
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
 pub use reverb::Reverb;

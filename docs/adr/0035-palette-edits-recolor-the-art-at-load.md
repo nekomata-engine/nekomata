@@ -4,7 +4,7 @@ Date: 2026-12-21
 
 ## Status
 
-Proposed.
+Accepted.
 
 ## Context
 
@@ -61,8 +61,12 @@ return {
   slots past its end. Supported: `.hex`, GIMP `.gpl`, JASC `.pal`,
   Paint.NET `.txt`, and `.png` (its distinct colors, in reading order).
 - **External art tools paint with the source palette.** The palette
-  editor shows each slot's source color next to its current color, and
-  exports the source palette (`.gpl`, `.hex`, 1px `.png`) for them.
+  editor shows each slot's source color next to its current color. Art
+  tools load `palette.png` as their palette directly (or use their
+  built-in Pico-8 one when there's no file).
+- **At most 256 slots.** Two slots may share a color. A duplicate in
+  the source palette warns at load, and its pixels belong to the lower
+  source slot.
 
 ## Considered options
 
@@ -81,3 +85,6 @@ return {
 - **Draw off-palette pixels magenta, or snap them to the nearest
   slot.** Magenta is stricter and may follow once the tools make such
   pixels easy to fix. Snapping changes the art without saying so.
+- **Export the source palette (`.gpl`, `.hex`) for art tools.**
+  Dropped: `palette.png` already is that file, and art tools load
+  palettes from PNGs.

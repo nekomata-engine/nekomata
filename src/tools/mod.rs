@@ -7,7 +7,6 @@ mod anim_doc;
 mod animations;
 mod audition;
 pub(crate) mod bounce;
-mod color_palette;
 mod editor_file;
 mod encoder;
 pub(crate) mod factory_presets;
@@ -21,6 +20,8 @@ mod master_volume;
 pub(crate) mod measure;
 pub(crate) mod migrate;
 mod model_init;
+mod palette_doc;
+mod palette_editor;
 mod piano;
 mod pitch;
 mod restricted_loader;
@@ -66,7 +67,7 @@ enum Tool {
     Jukebox,
     SheetEditor,
     SaveInspector,
-    ColorPalette,
+    PaletteEditor,
     Instruments,
     Animations,
     Sends,
@@ -100,7 +101,7 @@ struct State {
     jukebox: jukebox::State,
     sheet_editor: sheet_editor::State,
     save_inspector: save_inspector::State,
-    color_palette: color_palette::State,
+    palette_editor: palette_editor::State,
     instruments: instruments::State,
     animations: animations::State,
     sends: sends::State,
@@ -144,10 +145,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     let music_dir_display = project_dir.as_ref().map(|d| d.join("music"));
     let sprites_path_display = project_dir.as_ref().map(|d| d.join("sprites.png"));
     // The tools UI uses its own dark theme (see `theme.rs`) for chrome,
-    // independent of whatever palette the project ships. The
-    // ColorPalette tool still reads `palette.png` itself (see
-    // `color_palette::State::new`) to show the user's custom palette
-    // in its swatches.
+    // independent of whatever palette the project ships. The palette
+    // editor reads the project's palette files itself (see
+    // `palette_doc::PaletteEditor`) to show the palette in its swatches.
 
     // Same log-level handling as the game session: raylib defaults
     // to LOG_INFO and floods the terminal with GLFW/GL/audio init
@@ -228,9 +228,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 .unwrap_or_default(),
         ),
         save_inspector: save_inspector::State::new(project_path),
-        color_palette: color_palette::State::new(
-            vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
-        ),
+        palette_editor: palette_editor::State::new(project_dir.as_deref()),
         instruments: instruments::State::new(project_dir.as_deref(), audio.is_some()),
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         sends: sends::State::new(project_dir.as_deref()),
@@ -299,6 +297,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if state.sheet_editor.take_changed() {
             sprites.reload_now();
         }
+        // A palette the palette editor saved recolors the sheet at once.
+        if state.palette_editor.take_changed() {
+            sprites.reload_now();
+            state
+                .sheet_editor
+                .palette_reloaded(state.palette_editor.palette());
+        }
         if let Some(v) = vfs.as_ref()
             && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {
@@ -311,7 +316,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             let cur = Some(crate::assets::palette_stamp(v));
             if cur != palette_stamp {
                 palette_stamp = cur;
-                state.color_palette.reload(Some(v));
                 state
                     .sheet_editor
                     .palette_reloaded(crate::assets::project_palette(v));
@@ -324,6 +328,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if let Some(msg) = state.sheet_editor.poll() {
             state.toast = Some(Toast::new(msg));
         }
+        if let Some(msg) = state.palette_editor.poll() {
+            state.toast = Some(Toast::new(msg));
+        }
 
         // While a tab takes typed text, Escape cancels the typing instead
         // of quitting. The Songs tab takes Escape to go up a level from its
@@ -331,6 +338,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing())
             || (state.active == Tool::Sends && state.sends.is_typing())
+            || (state.active == Tool::PaletteEditor && state.palette_editor.is_typing())
             || (state.active == Tool::Songs && state.songs.is_typing());
         let quits = !typing && !(state.active == Tool::Songs && state.songs.takes_escape());
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
@@ -358,8 +366,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                     state.toast = Some(Toast::new(msg));
                 }
             }
-            Tool::ColorPalette => {
-                if let Some(msg) = color_palette::handle_input(&mut rl, &mut state.color_palette) {
+            Tool::PaletteEditor => {
+                if let Some(msg) = palette_editor::handle_input(&mut rl, &mut state.palette_editor)
+                {
                     state.toast = Some(Toast::new(msg));
                 }
             }
@@ -482,8 +491,12 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                             state.toast = Some(Toast::new(msg));
                         }
                     }
-                    Tool::ColorPalette => {
-                        color_palette::draw(&mut d_rt, &font, &state.color_palette);
+                    Tool::PaletteEditor => {
+                        if let Some(msg) =
+                            palette_editor::draw(&mut d_rt, &font, &mut state.palette_editor)
+                        {
+                            state.toast = Some(Toast::new(msg));
+                        }
                     }
                     Tool::Instruments => {
                         instruments::draw(&mut d_rt, &font, &mut state.instruments)
@@ -699,7 +712,7 @@ const TABS: [(Tool, &str); 8] = [
     (Tool::Jukebox, "Jukebox"),
     (Tool::Instruments, "Instr"),
     (Tool::Songs, "Song"),
-    (Tool::ColorPalette, "Palette"),
+    (Tool::PaletteEditor, "Palette"),
     (Tool::SheetEditor, "Sheet"),
     (Tool::Animations, "Anim"),
     (Tool::SaveInspector, "Saves"),
@@ -719,6 +732,7 @@ fn grip(state: &State) -> encoder::Grip {
         Tool::Instruments => state.instruments.grip(),
         Tool::Songs => state.songs.grip(),
         Tool::Sends => state.sends.grip(),
+        Tool::PaletteEditor => state.palette_editor.grip(),
         _ => encoder::Grip::default(),
     };
     tab.or(master_grip(state))
@@ -886,7 +900,7 @@ mod tab_bar_tests {
             Tool::Jukebox,
             Tool::SheetEditor,
             Tool::SaveInspector,
-            Tool::ColorPalette,
+            Tool::PaletteEditor,
             Tool::Instruments,
             Tool::Animations,
             Tool::Sends,

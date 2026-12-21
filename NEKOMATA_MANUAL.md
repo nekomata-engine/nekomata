@@ -1089,6 +1089,7 @@ Without the file nothing changes. With it:
 - It live-reloads like `palette.png` (without restarting your script), and
   `nekomata export` bundles it on every platform.
 - `font.png` is not recolored.
+- The tools window's [palette editor](#palette-editor) writes it for you.
 
 #### Custom fonts (`font.png`)
 
@@ -3677,7 +3678,7 @@ Switch tools by clicking the tab buttons, left to right:
 | Jukebox | [Jukebox](#jukebox)                     |
 | Instr   | [Instrument editor](#instrument-editor) |
 | Song    | [Songs](#songs)                         |
-| Palette | [Palette](#palette)                     |
+| Palette | [Palette editor](#palette-editor)       |
 | Sheet   | [Sheet editor](#sheet-editor)           |
 | Anim    | [Animation editor](#animation-editor)   |
 | Saves   | [Saves](#saves)                         |
@@ -4091,10 +4092,29 @@ that `song.compile` refuses (changed outside the tool), opens read-only: one red
 line, `read-only: <reason>`, with the song still drawn and every edit refused.
 It opens again for editing when the file changes on disk.
 
-### Palette
+### Palette editor
 
-Shows swatches for each of the 16 default colors or your custom `palette.png`
-with the ability to click to copy the Lua value to your clipboard.
+The **Palette** tab (ADR 0035). Shows a swatch for every slot of the palette
+the game draws with, and changes it without touching `palette.png`: every
+change goes to [`palette/edits.lua`](#palette-edits-paletteeditslua), and the
+running game recolors as you work.
+
+- Click a swatch to select its slot. **C** copies the slot's number, or its
+  `gfx.COLOR_*` name while the palette is Pico-8's with no edits.
+- Each swatch shows its current color with its source color (the one in
+  `palette.png`, the color to paint new pixels with) in a band at its right.
+  Two slots of the same current color are both marked as duplicates.
+- The selected slot has a hex field (click it and type `rrggbb`), and R, G and
+  B encoders: drag or scroll to turn, Ctrl for fine, Shift to snap to `00`,
+  `11` … `ff`, double-click to type a value, right-click to take the channel
+  back to the source color's.
+- **Reset to source color** shows the slot's source color again.
+- Each drag, typed value or button press is one undo step (**Ctrl+Z**) and
+  saves the file whole when it ends. Without the file the tab opens on the
+  source palette, and the first change creates it.
+- A file that isn't plain data, or has an entry the editor can't read, opens
+  read-only and is never overwritten. A change made outside the tab, to it or
+  to `palette.png`, reopens it.
 
 ### Sheet editor
 

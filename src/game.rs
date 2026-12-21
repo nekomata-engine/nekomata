@@ -1612,7 +1612,12 @@ mod tests {
         }
 
         #[test]
-        fn row_gives_the_songs_row_and_nothing_once_it_has_stopped() {
+        fn row_gives_the_songs_row_and_nothing_before_it_plays_or_once_it_has_stopped() {
+            assert_eq!(
+                rows_seen(&FOUR_ROWS, "", &[], 2),
+                [None, None],
+                "compiled, never played"
+            );
             assert_eq!(
                 rows_seen(&[r#""a""#, r#""a""#], "song.play(S)", &[], 3),
                 [Some(0), Some(1), None]

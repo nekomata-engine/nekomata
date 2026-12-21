@@ -179,35 +179,30 @@ impl SongRegistry {
         if track >= MAX_TRACKS {
             return None;
         }
-        // Until the mixer has it, the song is where it starts.
-        let start = compiled.start_row().and_then(|row| {
-            compiled
-                .song
-                .phrase_at(track, row, 0)
-                .map(|_| TrackPosition {
+        let live = compiled.live.as_ref()?;
+        engine()
+            .song_position(live.slot, id, track)
+            .unwrap_or_else(|| {
+                // Until the mixer has it, the song is where it starts.
+                let row = compiled.start_row()?;
+                compiled.song.phrase_at(track, row, 0)?;
+                Some(TrackPosition {
                     row,
                     entry: 0,
                     step: 0,
                 })
-        });
-        match &compiled.live {
-            Some(live) => engine()
-                .song_position(live.slot, id, track)
-                .unwrap_or(start),
-            None => start,
-        }
+            })
     }
 
-    /// The row a song is on: `None` for an unknown handle, and once it
-    /// has ended.
+    /// The row a song is on: `None` for an unknown handle, a song not
+    /// playing, and once it has ended.
     fn row(&self, handle: SongHandle) -> Option<usize> {
         let id = handle.id();
         let compiled = self.songs.get(&id)?;
-        let start = compiled.start_row();
-        match &compiled.live {
-            Some(live) => engine().song_row(live.slot, id).unwrap_or(start),
-            None => start,
-        }
+        let live = compiled.live.as_ref()?;
+        engine()
+            .song_row(live.slot, id)
+            .unwrap_or_else(|| compiled.start_row())
     }
 
     /// Queues `ev` for the mixer and sends what fits.
@@ -283,14 +278,14 @@ pub fn poll() -> Vec<SongHandle> {
 }
 
 /// Where `track` (0 to 7) of a song is: `None` for an unknown handle, a
-/// track silent on its row (an empty song cell or a `HOPFF`), and once the
-/// song has ended. [`row`] gives the row of a silent track.
+/// song not playing, a track silent on its row (an empty song cell or a
+/// `HOPFF`), and once the song has ended. [`row`] gives the row of a silent track.
 pub fn position(handle: SongHandle, track: usize) -> Option<TrackPosition> {
     SONG_REGISTRY.lock().unwrap().position(handle, track)
 }
 
 /// The row a song is on (from 0), every track's: `None` for an unknown
-/// handle, and once the song has ended.
+/// handle, a song not playing, and once the song has ended.
 pub fn row(handle: SongHandle) -> Option<usize> {
     SONG_REGISTRY.lock().unwrap().row(handle)
 }
@@ -362,11 +357,12 @@ pub(crate) mod tests {
         let _guard = lock_engine_for_test();
         reset();
         let s = song(&[("C4, D4", 1.0), ("E4, F4, G4", 2.0)], true);
+        assert!(play(s));
         assert_eq!(
             (step_of(s, 0), step_of(s, 1), step_of(s, 2)),
-            (Some(0), Some(0), None)
+            (Some(0), Some(0), None),
+            "where it starts, before the mixer has it"
         );
-        assert!(play(s));
         // Two and a half beats with no game frames at all.
         for _ in 0..5 {
             let _ = engine().render_for_test(STEP / 2);
@@ -375,6 +371,24 @@ pub(crate) mod tests {
         assert_eq!(step_of(s, 0), Some(0), "the row's second pass");
         assert_eq!(step_of(s, 1), Some(1), "the second step of three, again");
         assert_eq!(held(s), 2, "both tracks sound");
+        reset();
+    }
+
+    #[test]
+    fn a_compiled_song_never_played_is_on_no_row_and_no_step() {
+        let _guard = lock_engine_for_test();
+        reset();
+        let s = song(&[("C4, D4", 1.0)], true);
+        assert_eq!(row(s), None);
+        assert_eq!(position(s, 0), None);
+        let _ = run(STEP / 2);
+        assert_eq!(
+            (row(s), position(s, 0)),
+            (None, None),
+            "it still isn't playing"
+        );
+        assert!(play(s));
+        assert_eq!(row(s), Some(0));
         reset();
     }
 

@@ -369,8 +369,8 @@ song.play(handle, row?)       -- from 0-based row (default 0), at once
 song.jump(handle, row)        -- to 0-based row at the playing row's end
 song.stop(handle)
 song.stop_all()
-song.row(handle)              -- 0-based row; nothing once ended
-song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, nil when silent; nothing once ended
+song.row(handle)              -- 0-based row; nothing unless playing
+song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, nil when silent; nothing unless playing
 
 -- Input -- actions
 
@@ -2442,14 +2442,16 @@ end
 - `song.stop_all()` — stops every song. Live reload and reset already call
   it, and every handle is dead afterwards, so recompile (as above).
 - `song.row(handle)` — the row the song is on, 0-based, the same for
-  every track: nothing once it has ended. Poll it to sync to a section.
+  every track: nothing before it plays and once it has ended. Poll it to
+  sync to a section.
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
   cells from the left) is: the song's row, the entry of that row's chain,
   and the step of that entry's phrase, all 0-based: the step that last
   started, even when a `DEL` holds back what it plays or a `HOP` started
   the phrase part-way in. Every track reports the same row. A track silent
-  on its row (an empty cell, or after a `HOPFF`) gives `row, nil, nil`;
-  a song that has ended, or a dead handle, gives nothing. Safe to poll
+  on its row (an empty song cell, or after a `HOPFF`) gives `row, nil, nil`;
+  a song not yet played, one that has ended, or a dead handle gives
+  nothing. Safe to poll
   each frame to sync visuals.
 
 Each track plays its phrase at the phrase's `steps_per_beat` against the

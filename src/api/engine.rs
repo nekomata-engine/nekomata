@@ -948,13 +948,13 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 ///   default 0); a playing song plays on.
 /// - `song.jump(handle, row)` moves a playing song to `row` at its
 ///   playing row's end, in place of that row's loop back and stop.
-/// - `song.row(handle) -> row` the row a song is on, nothing once it has
-///   ended.
+/// - `song.row(handle) -> row` the row a song is on, nothing before it
+///   plays and once it has ended.
 /// - `song.stop(handle)` stops one song and releases its voices.
 /// - `song.stop_all()` stops every song and releases their voices.
 /// - `song.position(handle, track) -> row, entry, step` where one track
 ///   is, safe to poll every frame: `row, nil, nil` for a track silent on
-///   the song's row, nothing once the song has ended.
+///   the song's row, nothing before the song plays and once it has ended.
 pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let song_tbl: LuaTable = lua.globals().get("song")?;
 
@@ -989,7 +989,7 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let jump = fallible_at_caller(lua, jump)?;
     song_tbl.set("jump", wrap(lua, jump, "song.jump", &["u64", "u64"])?)?;
 
-    // Nothing once the song has ended, so `if song.row(s)` reads.
+    // Nothing unless the song plays, so `if song.row(s)` reads.
     let row = lua.create_function(|_, id: u64| {
         Ok(crate::song_registry::row(crate::song::SongHandle::new(id)))
     })?;
@@ -1009,7 +1009,7 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     song_tbl.set("stop_all", wrap(lua, stop_all, "song.stop_all", &[])?)?;
 
     // The song's row alone for a track silent on it, and nothing at all
-    // once the song has ended, so `if song.position(s, t)` reads.
+    // unless the song plays, so `if song.position(s, t)` reads.
     let position = lua.create_function(|lua, (id, track): (u64, u64)| {
         let handle = crate::song::SongHandle::new(id);
         if track as usize >= crate::song::MAX_TRACKS {

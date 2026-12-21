@@ -996,7 +996,7 @@ function song.play(handle, row) end
 function song.jump(handle, row) end
 
 ---The row a song is on, 0-based, the same for every track: nothing for an
----unknown handle or a song that has ended. Safe to poll every frame for
+---unknown handle, a song not yet played, or one that has ended. Safe to poll every frame for
 ---syncing to a section.
 ---@param handle integer  a handle from `song.compile`
 ---@return integer? row
@@ -1014,9 +1014,9 @@ function song.stop_all() end
 
 ---Where one track of a song is: the song's row, the entry of that row's
 ---chain, and the step of that entry's phrase, all 0-based. Every track
----reports the same row. A track silent on its row (an empty cell, or after
----a `HOPFF`) returns `row, nil, nil`; an unknown handle or a song that has
----ended returns nothing. Safe to poll every frame for syncing visuals to
+---reports the same row. A track silent on its row (an empty song cell, or
+---after a `HOPFF`) returns `row, nil, nil`; an unknown handle, a song not
+---yet played, or one that has ended returns nothing. Safe to poll every frame for syncing visuals to
 ---the music.
 ---@param handle integer  a handle from `song.compile`
 ---@param track integer  the track, 0 to 7: a row's cells from the left

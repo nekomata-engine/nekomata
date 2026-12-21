@@ -1,14 +1,17 @@
 //! The palette editor tab (ADR 0035): a swatch for every slot of the
 //! project's **palette**, each beside its **source slot**'s color, and the
 //! selected slot's hex field, R, G and B **encoders** and "Reset to
-//! source color". Every finished change is saved to `palette/edits.lua`
-//! at once, and the running game recolors on its live reload;
-//! `palette.png` is never written. The document lives in
+//! source color", and Add, Insert and Delete for slots. Dragging a
+//! swatch onto another moves it there. Every finished change is saved to
+//! `palette/edits.lua` at once (with `sprites/edits.lua` when slots move,
+//! its slot numbers following), and the running game recolors on its
+//! live reload; `palette.png` is never written. The document lives in
 //! [`palette_doc`](super::palette_doc); this module only turns input into
 //! its commands and draws it.
 //!
 //! Keys: C copies the selected slot's number, or its `gfx.COLOR_*` name
-//! while the palette is Pico-8's; Ctrl+Z undoes.
+//! while the palette is Pico-8's; Alt+←/→ moves the selected slot one
+//! place; Ctrl+Z undoes.
 //!
 //! The tab's own chrome keeps the theme's colors whatever the palette is;
 //! only the swatches show it.
@@ -63,6 +66,13 @@ const KNOB_RADIUS: f32 = 34.0;
 const KNOB_STEP: f32 = 110.0;
 const KNOB_Y: f32 = HEX_Y + FIELD_H + 40.0 + KNOB_RADIUS;
 const RESET_Y: f32 = KNOB_Y + KNOB_RADIUS + 2.0 * SMALL + 30.0;
+/// The Add, Insert and Delete buttons, under "Reset to source color".
+const SLOTS_Y: f32 = RESET_Y + FIELD_H + 16.0;
+const WARNINGS_Y: f32 = SLOTS_Y + FIELD_H + 24.0;
+
+/// The toast when slots moved: Lua code names slots by number.
+const RENUMBERED: &str =
+    "slot numbers moved: slot numbers in Lua code (cls(9), ...) now name different colors";
 
 /// What a text box is typing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +89,8 @@ pub(super) struct State {
     selected: i32,
     encoders: Encoders<Channel>,
     entry: Option<TextEntry<Field>>,
+    /// The slot whose swatch is being dragged to a new place.
+    dragging: Option<i32>,
 }
 
 impl State {
@@ -93,6 +105,7 @@ impl State {
             selected: 1,
             encoders: Encoders::new(),
             entry: None,
+            dragging: None,
         }
     }
 
@@ -133,8 +146,23 @@ impl State {
         self.editor.doc().palette().len() as i32
     }
 
+    /// Runs `command`; the toast: a refusal, or the warning that slot
+    /// numbers in code moved. The selection follows a moved slot and
+    /// stays on the palette.
     fn run(&mut self, command: Command) -> Option<String> {
-        self.editor.run(command).err()
+        if let Err(refusal) = self.editor.run(command) {
+            return Some(refusal);
+        }
+        match command {
+            Command::Insert { after } => self.selected = after + 1,
+            Command::Add => self.selected = self.slots(),
+            Command::Move { slot, to } if slot == self.selected => {
+                self.selected = to.clamp(1, self.slots());
+            }
+            _ => {}
+        }
+        self.selected = self.selected.min(self.slots()).max(1);
+        self.editor.take_renumbered().then(|| RENUMBERED.to_owned())
     }
 
     /// The Lua that names the selected slot: its `gfx.COLOR_*` name while
@@ -224,6 +252,12 @@ fn reset_rect() -> Rectangle {
     Rectangle::new(SIDE_X, RESET_Y, 260.0, FIELD_H + 6.0)
 }
 
+/// The Add, Insert and Delete buttons, left to right.
+fn slot_button_rects() -> [Rectangle; 3] {
+    let w = (SIDE_W - 2.0 * 10.0) / 3.0;
+    [0.0, 1.0, 2.0].map(|i| Rectangle::new(SIDE_X + i * (w + 10.0), SLOTS_Y, w, FIELD_H + 6.0))
+}
+
 /// An encoder's colour.
 fn channel_color(channel: Channel) -> Color {
     match channel {
@@ -248,6 +282,25 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     let mut toast = None;
     if ctrl && rl.is_key_pressed(KeyboardKey::KEY_Z) {
         toast = state.run(Command::Undo);
+    }
+    let alt =
+        rl.is_key_down(KeyboardKey::KEY_LEFT_ALT) || rl.is_key_down(KeyboardKey::KEY_RIGHT_ALT);
+    let pressed = |rl: &RaylibHandle, key| rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key);
+    if alt {
+        let step = if pressed(rl, KeyboardKey::KEY_LEFT) {
+            -1
+        } else if pressed(rl, KeyboardKey::KEY_RIGHT) {
+            1
+        } else {
+            0
+        };
+        if step != 0 && (1..=state.slots()).contains(&(state.selected + step)) {
+            let slot = state.selected;
+            toast = state.run(Command::Move {
+                slot,
+                to: slot + step,
+            });
+        }
     }
     if !ctrl && rl.is_key_pressed(KeyboardKey::KEY_C) {
         let snippet = state.snippet();
@@ -303,9 +356,18 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         let mouse = rl.get_mouse_position();
         if let Some(slot) = slot_at(mouse, state.slots() as usize) {
             state.selected = slot;
+            state.dragging = Some(slot);
         } else if hex_rect().check_collision_point_rec(mouse) {
             toast = state.start_typing(Field::Hex);
         }
+    }
+    // A swatch dropped on another moves there: one gesture.
+    if rl.is_mouse_button_released(MouseButton::MOUSE_BUTTON_LEFT)
+        && let Some(slot) = state.dragging.take()
+        && let Some(to) = slot_at(rl.get_mouse_position(), state.slots() as usize)
+        && to != slot
+    {
+        toast = state.run(Command::Move { slot, to });
     }
     toast
 }
@@ -375,7 +437,11 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
             }
         }
         let duplicate = duplicates[slot as usize - 1];
-        let (border, thickness) = if slot == state.selected {
+        let drop_target = state.dragging.is_some_and(|from| from != slot)
+            && cell.check_collision_point_rec(mouse);
+        let (border, thickness) = if drop_target {
+            (theme::ACCENT, 5.0)
+        } else if slot == state.selected {
             (theme::SELECTION, 3.0)
         } else if cell.check_collision_point_rec(mouse) {
             (theme::ACCENT, 3.0)
@@ -504,8 +570,23 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     }
     d.gui_unlock();
 
+    if !enabled {
+        d.gui_lock();
+    }
+    let [add, insert, delete] = slot_button_rects();
+    if d.gui_button(add, "Add") {
+        toast = state.run(Command::Add);
+    }
+    if d.gui_button(insert, "Insert") {
+        toast = state.run(Command::Insert { after: slot });
+    }
+    if d.gui_button(delete, "Delete") {
+        toast = state.run(Command::Delete(slot));
+    }
+    d.gui_unlock();
+
     let doc = state.editor.doc();
-    let mut y = RESET_Y + FIELD_H + 24.0;
+    let mut y = WARNINGS_Y;
     for warning in &state.warnings {
         text(d, warning, Vector2::new(SIDE_X, y), theme::DANGER);
         y += SMALL + 4.0;
@@ -518,7 +599,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     };
     let undo = if doc.can_undo() { "  ^Z undo" } else { "" };
     let hint = format!(
-        "click: select  C: copy {copies}  drag/wheel turn  double-click type  right-click source{undo}"
+        "click: select  drag/alt+arrows: move  C: copy {copies}  double-click type  RMB source{undo}"
     );
     text(
         d,
@@ -601,6 +682,10 @@ mod tests {
         let [_, _, (_, last)] = knob_layout();
         assert!(last.x + KNOB_RADIUS < PANEL_X + PANEL_W);
         assert!(knob_layout()[0].1.x - KNOB_RADIUS >= SIDE_X);
-        assert!(reset_rect().y + reset_rect().height < HINT_Y);
+        assert!(reset_rect().y + reset_rect().height < SLOTS_Y);
+        let [_, _, delete] = slot_button_rects();
+        assert!(delete.x + delete.width <= SIDE_X + SIDE_W);
+        assert!(delete.y + delete.height < WARNINGS_Y);
+        const { assert!(WARNINGS_Y + SMALL < HINT_Y) };
     }
 }

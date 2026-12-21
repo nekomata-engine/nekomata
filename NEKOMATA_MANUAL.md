@@ -1438,7 +1438,7 @@ of which bus it plays on):
 - `synth.space(name)` switches the reverb and the delay to another
   [space](#spaces); `synth.space()` goes back to the default.
 
-Up to 16 voices play at once across both buses; a 17th note-on steals the
+Up to 32 voices play at once across both buses; a 33rd note-on steals the
 quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
 

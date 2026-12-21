@@ -54,9 +54,9 @@ pub enum Bus {
 }
 
 /// Maximum simultaneous synth voices. Beyond this the mixer steals the
-/// quietest voice. 16 is generous for chiptune-style sfx without making the
-/// per-frame voice sweep costly.
-pub const MAX_VOICES: usize = 16;
+/// quietest voice. 32 leaves room for sound effects from samples beside a
+/// song (ADR 0033); the voice budget measures the cost.
+pub const MAX_VOICES: usize = 32;
 
 /// Songs the mixer can play at once, each in its own slot. Playing
 /// another fails rather than stopping one (ADR 0028).
@@ -3807,6 +3807,50 @@ mod tests {
             voices.iter().any(|v| v.active && v.id == 999),
             "new voice should have stolen a slot"
         );
+    }
+
+    #[test]
+    fn thirty_two_voices_sound_at_once_and_a_thirty_third_steals_the_quietest() {
+        let e = fresh();
+        // Voice 7 is the quietest of 32 held notes: its envelope sustains
+        // lowest (stealing reads the envelope, not the volume).
+        let held = |id: u32, sustain: f32| {
+            one_part(
+                id,
+                440.0,
+                0.8,
+                Part {
+                    mods: level(
+                        ModShape::Adsr,
+                        EnvSpec {
+                            attack_ms: 1.0,
+                            hold_ms: 0.0,
+                            decay_ms: 1.0,
+                            sustain,
+                            release_ms: 5.0,
+                        },
+                    ),
+                    ..part(square_model())
+                },
+            )
+        };
+        for id in 1..=32u32 {
+            let sustain = if id == 7 { 0.2 } else { 0.8 };
+            e.post(Event::NoteOn(held(id, sustain)));
+        }
+        render_ms(&e, 20);
+        let active = |e: &AudioEngine| -> Vec<u32> {
+            let voices = unsafe { &*e.voices.get() };
+            voices.iter().filter(|v| v.active).map(|v| v.id).collect()
+        };
+        assert_eq!(active(&e).len(), 32, "all 32 notes sound");
+
+        e.post(Event::NoteOn(held(99, 0.8)));
+        render_ms(&e, 1);
+        let ids = active(&e);
+        assert_eq!(ids.len(), 32, "{ids:?}");
+        assert!(ids.contains(&99), "the new note plays: {ids:?}");
+        assert!(!ids.contains(&7), "the quietest made way: {ids:?}");
     }
 
     #[test]

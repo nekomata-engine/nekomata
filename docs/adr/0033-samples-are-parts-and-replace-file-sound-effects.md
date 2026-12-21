@@ -124,3 +124,22 @@ sample memory. Removing the Jukebox tab is #381.
   are migrated, then fixed by hand where migrate lists a call.
 - The settings' Sfx volume slider now scales file sounds as synth sound
   effects, since they are.
+- **The 32-voice budget, measured** (#389). The voice budget check
+  (`just bench-voices`, `bench-web`, `bench-android`) now renders 32 voices
+  of two parts of each model, every voice feeding both sends, in 480-frame
+  buffers. The busiest model's mean render time, as a share of real time,
+  against the 50% budget:
+
+  | Target | Dearest model, 32 voices x 2 parts | 32 decaying voices |
+  | --- | --- | --- |
+  | Desktop (x86_64, release) | ADDITIVE 32.8%, FM2 30.3% | 5.3% |
+  | Web (wasm under node 26) | ADDITIVE 33.7%, FM2 32.8% | 6.1% |
+  | Android emulator (x86_64, API 34) | ADDITIVE 30.8–31.8%, FM2 31.0–37.1% | 5.4% |
+
+  All three were measured on one shared, busy host: runs where another
+  process took the cores spiked a random model past the budget, and the
+  quiet runs above pass. One part's cost (`just bench-plaits`) is
+  unchanged by the voice count: 0.07–0.35% of a core per model on
+  desktop. The emulator runs on the host's CPU, so a real arm64 phone,
+  and the slow-core measurement of ADR 0021's amendment, are still to do
+  before release.

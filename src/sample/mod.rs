@@ -198,6 +198,10 @@ pub(crate) struct SampleSettings {
     /// above 1 the note picks one, from [`SLICE_BASE_NOTE`] up, and no
     /// longer sets the pitch.
     pub(crate) slices: u8,
+    /// How far the part lowers its sample's rate, `0.0..=1.0`: 0 plays it
+    /// as recorded, above 0 each frame is held for longer
+    /// ([`voice::hold_samples`]) and read without interpolation.
+    pub(crate) degrade: f32,
 }
 
 /// The most slices a sample part cuts its sample into.

@@ -313,3 +313,79 @@ fn a_song_phrase_plays_a_sample_part_on_its_step() {
         "and ends with it"
     );
 }
+
+/// The ramp's frame numbers (`ramp`'s values back as frames) of `mixer`'s
+/// next `frames` frames, rounded.
+fn ramp_frames(mixer: &AudioEngine, frames: usize) -> Vec<i32> {
+    render(mixer, frames)
+        .iter()
+        .map(|&(l, _)| (l * 32768.0 / 8.0).round() as i32)
+        .collect()
+}
+
+#[test]
+fn degrade_holds_each_frame_for_longer_without_interpolating() {
+    // Half degrade holds each frame for 8 mixer samples: the ramp plays in
+    // steps of 8 frames.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!("return {{ sample = 'ramp', freq = {C4_HZ}, degrade = 0.5 }}"),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 32);
+    let steps: Vec<i32> = (0..32).map(|i| i / 8 * 8).collect();
+    assert_eq!(out, steps, "held steps of 8");
+
+    // Full degrade holds for 64.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!("return {{ sample = 'ramp', freq = {C4_HZ}, degrade = 1 }}"),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 130);
+    assert!(out[..64].iter().all(|&f| f == 0), "{out:?}");
+    assert!(out[64..128].iter().all(|&f| f == 64), "{out:?}");
+    assert_eq!(out[128], 128);
+}
+
+#[test]
+fn any_degrade_turns_interpolation_off() {
+    // At half speed (a 24 kHz file at C4) interpolation reads half frames;
+    // the slightest degrade reads whole frames, each held about twice.
+    let play = |degrade: &str| {
+        let mixer = mixer_with("ramp", ramp(24_000, 1000));
+        mixer.post(Event::NoteOn(instrument(
+            &format!("return {{ sample = 'ramp', freq = {C4_HZ}{degrade} }}"),
+            1,
+        )));
+        render(&mixer, 8)
+            .iter()
+            .map(|&(l, _)| l * 32768.0 / 8.0)
+            .collect::<Vec<f32>>()
+    };
+    let smooth = play("");
+    assert!(close(smooth[1], 0.5), "between frames: {smooth:?}");
+    let crunchy = play(", degrade = 0.001");
+    assert!(
+        crunchy.iter().all(|f| close(*f, f.round())),
+        "whole frames: {crunchy:?}"
+    );
+}
+
+#[test]
+fn a_modulator_aimed_at_degrade_moves_it() {
+    // A held envelope of amount 0.5 lifts degrade from 0 to 0.5.
+    let mixer = mixer_with("ramp", ramp(48_000, 1000));
+    mixer.post(Event::NoteOn(instrument(
+        &format!(
+            "return {{ sample = 'ramp', freq = {C4_HZ}, mods = {{
+                 {{ shape = 1, attack = 0, decay = 0, sustain = 1 }},
+                 {{ shape = 1, attack = 0, decay = 0, sustain = 1, dest = 8, amount = 0.5 }},
+             }} }}"
+        ),
+        1,
+    )));
+    let out = ramp_frames(&mixer, 32);
+    let steps: Vec<i32> = (0..32).map(|i| i / 8 * 8).collect();
+    assert_eq!(out, steps, "held steps of 8");
+}

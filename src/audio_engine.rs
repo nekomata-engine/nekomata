@@ -166,6 +166,9 @@ pub struct PartOpts {
     /// How many equal slices a sample part cuts its sample into (the
     /// `slices` key), `1..=MAX_SLICES`; unset is 1, off.
     pub(crate) slices: Option<u8>,
+    /// How far a sample part lowers its sample's rate; the reader refuses
+    /// it on a model part.
+    pub(crate) degrade: Option<f32>,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -365,6 +368,12 @@ impl PartOpts {
                 "a part plays a `model` or a `sample`, not both",
             ));
         }
+        let degrade = opts.get::<Option<f32>>("degrade")?;
+        if degrade.is_some() && sample.is_none() {
+            return Err(mlua::Error::runtime(
+                "`degrade` belongs to sample parts: a part playing a model has none",
+            ));
+        }
         if let Some(m) = model
             && Model::from_i32(m).is_none()
         {
@@ -407,6 +416,7 @@ impl PartOpts {
             model,
             sample,
             slices,
+            degrade,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -451,6 +461,7 @@ impl PartOpts {
             sample: self.sample.map(|name| SampleSettings {
                 name,
                 slices: self.slices.unwrap_or(1),
+                degrade: unit(self.degrade, 0.0),
             }),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
@@ -1346,7 +1357,7 @@ impl PartVoice {
             };
             let note = base + semis;
             let stereo = self.sample.is_stereo();
-            match self.sample.next_frame(note) {
+            match self.sample.next_frame(note, mods.offset(ModDest::Degrade)) {
                 // AUX does nothing on a sample part: it has no aux output.
                 Some((l, r)) if stereo => self.tone.next_frame(
                     l,
@@ -3461,6 +3472,28 @@ mod tests {
             let err = read(table).unwrap_err();
             assert!(err.contains(says), "{table}: {err}");
         }
+    }
+
+    #[test]
+    fn degrade_belongs_to_sample_parts() {
+        let err = read("return { degrade = 0.5 }").unwrap_err();
+        assert!(
+            err.contains("`degrade` belongs to sample parts"),
+            "a model part: {err}"
+        );
+        let err = read("return { model = synth.FM2, degrade = 0.5 }").unwrap_err();
+        assert!(err.contains("`degrade`"), "a named model: {err}");
+        let degrade = |table: &str| {
+            let part = read(table).unwrap().parts[0].unwrap().resolve();
+            part.sample.unwrap().degrade
+        };
+        assert_eq!(degrade("return { sample = 'kick' }"), 0.0, "off by default");
+        assert_eq!(degrade("return { sample = 'kick', degrade = 0.25 }"), 0.25);
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 3 }"),
+            1.0,
+            "clamped"
+        );
     }
 
     #[test]

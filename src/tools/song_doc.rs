@@ -1727,6 +1727,26 @@ return {
     }
 
     #[test]
+    fn send_commands_load_and_save_to_identical_text() {
+        let text = SONG.replace(
+            "{ note = \"E3\", cmd = \"PSL05\" }",
+            "{ note = \"E3\", cmd = \"SRV40\", cmd2 = \"SDLC0\" }, \
+             { note = \"-\", cmd3 = \"SRVFF\" }",
+        );
+        let song = load(&text).unwrap();
+        let cmds = |i: usize| {
+            song.phrase("01").unwrap().steps[i]
+                .step
+                .cmds()
+                .0
+                .map(|c| c.map(|c| c.to_string()))
+        };
+        assert_eq!(cmds(4), [Some("SRV40".into()), Some("SDLC0".into()), None]);
+        assert_eq!(cmds(5), [None, None, Some("SRVFF".into())]);
+        assert_eq!(save(&song), text);
+    }
+
+    #[test]
     fn a_bad_command_in_any_column_is_refused_naming_it() {
         for key in ["cmd", "cmd2", "cmd3"] {
             let text = SONG.replace(

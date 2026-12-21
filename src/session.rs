@@ -5600,9 +5600,9 @@ mod tests {
             crate::api::engine::parse_steps(&tbl, "phrase 'lead'").unwrap()
         }
 
-        /// Whether ADR 0023's, ADR 0030's and ADR 0031's tables allow
-        /// `name` on a note, a tie and a rest, written out by hand from the
-        /// ADRs.
+        /// Whether ADR 0023's table (with ADR 0030's and ADR 0031's rows)
+        /// allows `name` on a note, a tie and a rest, written out by hand
+        /// from the ADRs.
         fn allowed(name: &str) -> [bool; 3] {
             match name {
                 "ARP" | "ARC" => [true, true, false],
@@ -5611,7 +5611,9 @@ mod tests {
                 "OFF" => [true, true, false],
                 "CHA" | "PIT" | "PSL" => [true, false, false],
                 "PBN" | "PVB" | "PVX" => [true, true, false],
-                "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" | "PAN" => [true, true, true],
+                "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" | "PAN" | "SRV" | "SDL" => {
+                    [true, true, true]
+                }
                 other => panic!("{other} isn't in ADR 0023's, ADR 0030's or ADR 0031's table"),
             }
         }
@@ -5620,8 +5622,8 @@ mod tests {
         fn every_command_compiles_on_the_kinds_of_step_that_allow_it() {
             assert_eq!(
                 COMMANDS.len(),
-                21,
-                "ADR 0023 lists 18 types, ADR 0030 two more, ADR 0031 one"
+                23,
+                "ADR 0023 lists 20 types, ADR 0030 two more, ADR 0031 one"
             );
             for info in COMMANDS {
                 let [note, tie, rest] = allowed(info.name);

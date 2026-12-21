@@ -1498,7 +1498,8 @@ a wet voice sounds wide. The tail rings on after the note ends, and a reset
 (F5) silences it. Only synth voices reach the reverb: sampled sound effects
 and streamed music play dry. An instrument without `reverb` plays as it did.
 The room's decay, tone and level are the project's
-[sends settings](#sends-settings).
+[sends settings](#sends-settings). A song's `SRV` step command sets the
+level for one step (see [Step commands](#step-commands)).
 
 #### Delay
 
@@ -1518,7 +1519,8 @@ the delay is fed after the voice's `volume` and bus slider, rings on after
 the note ends, is silenced by a reset (F5), and only hears synth voices. The
 two are side by side: the echoes don't go through the room. The echo time,
 feedback, tone, width and level are the project's
-[sends settings](#sends-settings).
+[sends settings](#sends-settings). A song's `SDL` step command sets the
+level for one step (see [Step commands](#step-commands)).
 
 #### Pan
 
@@ -2469,6 +2471,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
 | `PAN` | `xx` | Move the voice from its instrument's pan: 00 hard left, 80 none, FF hard right | ✓ | ✓ | ✓ |
+| `SRV` `SDL` | `xx` | Set how much of the voice feeds the reverb, the delay | ✓ | ✓ | ✓ |
 
 The rules for every command:
 
@@ -2564,7 +2567,7 @@ Each command:
   glide too. The glide can run past its step: `PSL0C` takes two steps, at
   the tempo a `TPO` last set. The note's own `volume` still applies, and a
   legato note starts from the instrument's sound again, undoing a sound
-  command (`HAR` … `PAN`) earlier on that voice, and stops a `PBN` bend or
+  command (`HAR` … `SDL`) earlier on that voice, and stops a `PBN` bend or
   `PVB` vibrato, gliding from the bent pitch.
 - **`PBN xx`** — bend. The pitch moves steadily from the step on: `00`–`7F`
   up, `80`–`FF` down, by xx sixteenths of a semitone a tick (`PBN10` rises a
@@ -2607,6 +2610,16 @@ Each command:
   click; on a rest it shapes the release tail of the note the rest
   released. The next note starts from the instrument's values again. The
   model, the filter type and the low-pass gate stay as the instrument says.
+- **`SRV` `SDL` `xx`** — set how much of the voice feeds the
+  [reverb](#reverb) and the [delay](#delay), xx/FF, in place of the
+  instrument's `reverb` and `delay_send`, as the M8's send commands do.
+  `SRV00` plays the note dry; `SDLFF` sends all of it to the delay. Like
+  the sound commands, on a note the level holds through its ties, on a tie
+  it changes the held note's level from that step, gliding over about
+  5 ms, and the next note sends at its instrument's levels again. On a
+  rest they change what the released note's tail still sends, so
+  `{ note = "-", cmd = "SRVFF" }` lets a note's release bloom into the
+  room. Echoes and tails already in the sends keep going.
 
 ### `music`
 
@@ -3492,28 +3505,25 @@ instrument, song and animation files under `instruments/`, `songs/` and
 `animations/`.
 Without a path the tools open with empty state.
 
-Switch tools via the tab buttons or with the number keys, which match the tab
-bar left to right:
+Switch tools by clicking the tab buttons, left to right:
 
-| Key | Tab      | Section                                 |
-| --- | -------- | --------------------------------------- |
-| 1   | Jukebox  | [Jukebox](#jukebox)                     |
-| 2   | Instr    | [Instrument editor](#instrument-editor) |
-| 3   | Song     | [Songs](#songs)                         |
-| 4   | Palette  | [Palette](#palette)                     |
-| 5   | Tiles    | [Tiles](#tiles)                         |
-| 6   | Anim     | [Animation editor](#animation-editor)   |
-| 7   | Saves    | [Saves](#saves)                         |
-| 8   | Sends    | [Sends](#sends)                         |
+| Tab     | Section                                 |
+| ------- | --------------------------------------- |
+| Jukebox | [Jukebox](#jukebox)                     |
+| Instr   | [Instrument editor](#instrument-editor) |
+| Song    | [Songs](#songs)                         |
+| Palette | [Palette](#palette)                     |
+| Tiles   | [Tiles](#tiles)                         |
+| Anim    | [Animation editor](#animation-editor)   |
+| Saves   | [Saves](#saves)                         |
+| Sends   | [Sends](#sends)                         |
 
-The number keys don't switch tabs from Instr or Song, where they are the
-piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instr, Anim, Sends or Song (a file,
-animation or phrase name, a knob's exact value, an animation event name, or a
-step volume or command); there Escape cancels the
-typing. Escape otherwise
-quits the tools window, except in Song away from the song grid, where it goes
-up a level.
+No key switches tabs: the number keys are left to the tabs, such as the
+piano's sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
+Song (a file, animation or phrase name, a knob's exact value, an animation
+event name, or a step volume or command), Escape cancels the typing. Escape
+otherwise quits the tools window, except in Song away from the song grid,
+where it goes up a level.
 
 The Jukebox, Instr and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
@@ -3795,8 +3805,7 @@ several matches a list opens below, sorted by name, four at a time; `Up` /
 `Down` choose, `Enter` picks, `Backspace` takes a letter back and `Esc`
 cancels, leaving the cell as it was. Nothing changes until `Enter`, and a
 letter that matches no name is ignored. While the cursor is on a song cell or
-a phrase, the number keys type into the search; they never switch tabs on the
-Song tab.
+a phrase, the number keys type into the search.
 
 There is one clipboard for song cells and one for chain entries; `Ctrl+V`
 pastes the one for where the cursor is.

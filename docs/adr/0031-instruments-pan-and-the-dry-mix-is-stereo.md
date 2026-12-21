@@ -8,6 +8,8 @@ Accepted. Amends ADR 0027, which kept the dry mix mono ("Voices keep no
 pan") and turned down "a stereo mixer with pan per voice first".
 Decided in a design Q&A on 2026-12-19. Whether pan, or any other mix
 setting, should be set per part is left to #351.
+Amended by ADR 0032: parts pan too, pan is a modulator destination, and
+the delay hears where a voice sits.
 
 ## Context
 
@@ -20,7 +22,8 @@ happens on screen, though `sfx.play_ex` already pans WAV files.
 
 ## Decision
 
-- **One pan per instrument**, shared by both parts, as on the M8. It
+- **One pan per instrument**, shared by both parts, as on the M8
+  (amended by ADR 0032: each part adds its own pan). It
   goes from −1 to 1, defaults to 0, and is saved only when not 0, so
   every existing file plays as before.
 - **Equal-power, unity at centre**: left gain √2·cos θ, right gain
@@ -39,9 +42,12 @@ happens on screen, though `sfx.play_ex` already pans WAV files.
   0024): it glides over about 5 ms and goes back to the instrument's
   pan at the next note.
 - **The sends hear a voice before its pan.** They stay mono-fed and
-  unchanged, so a panned voice's tail comes back from both sides.
+  unchanged, so a panned voice's tail comes back from both sides
+  (amended by ADR 0032: they hear the voice after its pans, and the
+  delay echoes from the voice's side).
 - **Pan is not a modulator destination yet.** Modulators belong to a
-  part and pan to the instrument; #351 decides how they meet.
+  part and pan to the instrument; #351 decides how they meet (amended
+  by ADR 0032: a `PAN` modulator moves its own part's pan).
 - **A dry bounce stays mono and ignores pan.** A game places a bounced
   sound effect with `sfx.play_ex`'s own pan, and baking pan in would
   apply it twice. A wet bounce, already stereo, applies pan.

@@ -34,7 +34,6 @@ use crate::vfs::VirtualFs;
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 /// Argument tuple for `gfx.sspr_ex`: `(sx, sy, sw, sh, dx, dy, dw, dh,
 /// flip_x, flip_y, rotation_rad, tint_idx, alpha)`. Aliased so the
@@ -307,28 +306,25 @@ fn end_rt_blend() {
     unsafe { sola_raylib::ffi::EndBlendMode() }
 }
 
-/// Reads the project's optional `palette.png` and installs it as the
-/// active palette. Missing file keeps the Pico-8 default. A malformed
-/// or oversized image (e.g. anything taller than 1px) logs a warning
-/// and the default stays active — never a hard failure at session
-/// start.
+/// Installs the project's **palette** as the active palette: the
+/// **source palette** (`palette.png`, or Pico-8's) with the **palette
+/// edits** applied, logging the palette's warnings. A malformed file
+/// logs a warning and falls back (to Pico-8's colors, or to the source
+/// palette), never a hard failure at session start.
 pub(crate) fn load_palette_from_vfs(vfs: &dyn VirtualFs) {
-    let Some(bytes) = vfs.read_palette() else {
-        return;
-    };
-    match crate::palette::Palette::from_image_bytes(&bytes) {
-        Ok(p) => {
-            let n = p.len();
-            crate::palette::set_active(p);
-            crate::msg::info!(
-                "loaded palette.png ({n} color{})",
-                if n == 1 { "" } else { "s" }
-            );
-        }
-        Err(e) => {
-            crate::msg::warn!("palette.png: {e}; using default Pico-8 palette");
-        }
+    let palettes = crate::assets::read_palettes(vfs);
+    for warning in &palettes.warnings {
+        crate::msg::warn!("{warning}");
     }
+    let palette = palettes.into_palette();
+    if palette.colors() != crate::palette::Palette::pico8().colors() {
+        let n = palette.len();
+        crate::msg::info!(
+            "loaded the palette ({n} color{})",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+    crate::palette::set_active(palette);
 }
 
 /// All long-lived session state. Constructed once, frame() called once per
@@ -375,10 +371,10 @@ struct Session {
     /// not a real leak (process exit reclaims it).
     audio: Option<&'static RaylibAudio>,
 
-    /// mtime of `palette.png` at the last load, for live-reload
-    /// detection. None when the project has no palette.png (or the
-    /// backend has no mtimes, e.g. bundled games).
-    palette_mtime: Option<SystemTime>,
+    /// mtimes of `palette.png` and the palette edits file at the last
+    /// load, for live-reload detection. Empty when the project has
+    /// neither (or the backend has no mtimes, e.g. bundled games).
+    palette_stamp: crate::assets::PaletteStamp,
     /// Whether the **debug overlay** is showing (toggled with backtick).
     show_debug: bool,
     /// One-shot guard for the display/scaling diagnostic, logged on an
@@ -516,7 +512,7 @@ impl Session {
             sprites,
             image_textures,
             font,
-            palette_mtime,
+            palette_stamp,
             audio,
             settings,
             fullscreen_preference,
@@ -537,7 +533,7 @@ impl Session {
             screen_pixels: None,
             screen_px_used: std::cell::Cell::new(false),
             audio,
-            palette_mtime,
+            palette_stamp,
             show_debug: false,
             display_logged: false,
             // Android always has a touch screen, so its overlay shows from
@@ -600,7 +596,7 @@ struct Boot {
     sprites: SpriteSheet,
     image_textures: ImageTextures,
     font: &'static Font,
-    palette_mtime: Option<SystemTime>,
+    palette_stamp: crate::assets::PaletteStamp,
     audio: Option<&'static RaylibAudio>,
     settings: crate::settings::Settings,
     fullscreen_preference: bool,
@@ -803,7 +799,7 @@ impl Boot {
         // we don't want a broken palette.png to refuse to start the
         // session.
         load_palette_from_vfs(vfs.as_ref());
-        let palette_mtime = vfs.palette_mtime();
+        let palette_stamp = crate::assets::palette_stamp(vfs.as_ref());
         let font: &'static Font =
             &*Box::leak(Box::new(crate::font::load_bundled(&mut rl, &thread)));
         let user_font: &'static Font = match crate::font::load_user(&mut rl, &thread, vfs.as_ref())
@@ -897,7 +893,7 @@ impl Boot {
                 sprites,
                 image_textures,
                 font,
-                palette_mtime,
+                palette_stamp,
                 audio,
                 settings,
                 fullscreen_preference,
@@ -1187,10 +1183,10 @@ impl Session {
             pixel_perfect: self.game.config().pixel_perfect,
             sprite_size: self.game.config().sprite_size,
             pause_menu: self.game.config().pause_menu,
-            // `palette_mtime` is only populated when a `palette.png`
-            // exists in the project; the default Pico-8 palette has no
-            // mtime.
-            palette_custom: self.palette_mtime.is_some(),
+            // The stamp is only populated when a `palette.png` or palette
+            // edits exist in the project; the default Pico-8 palette has
+            // no mtime.
+            palette_custom: self.palette_stamp.custom(),
             // The link's `user_font` aliases `font` when no `font.png` is
             // present. Compare addresses to distinguish "bundled" from "custom".
             font_custom: self
@@ -1260,16 +1256,10 @@ impl Session {
             crate::msg::info!("reloaded images/ ({count} image(s))");
         }
 
-        let new_palette_mtime = self.vfs.palette_mtime();
-        if new_palette_mtime != self.palette_mtime {
-            self.palette_mtime = new_palette_mtime;
-            if new_palette_mtime.is_some() {
-                load_palette_from_vfs(self.vfs.as_ref());
-            } else {
-                // File deleted: fall back to the engine default.
-                crate::palette::set_active(crate::palette::Palette::pico8());
-                crate::msg::info!("palette.png removed, restoring default palette");
-            }
+        let palette_stamp = crate::assets::palette_stamp(self.vfs.as_ref());
+        if palette_stamp != self.palette_stamp {
+            self.palette_stamp = palette_stamp;
+            load_palette_from_vfs(self.vfs.as_ref());
         }
 
         for file in self
@@ -4689,6 +4679,7 @@ mod tests {
         use super::*;
         use crate::game::ScriptReload;
         use std::fs;
+        use std::time::SystemTime;
         use tempfile::TempDir;
 
         /// A game built in dev mode from an on-disk project, with a clock

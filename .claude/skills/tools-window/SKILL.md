@@ -7,9 +7,9 @@ The **tools window** is the desktop-only developer workbench (`GLOSSARY.md` → 
 
 ## The split
 
-- **Document model** (`GLOSSARY.md`): `instrument_doc`, `song_doc`, `anim_doc`, `sends_doc`, `sheet_doc`. Every edit is a command on it, tested without a window; one undo takes back one **gesture**.
-- **`editor_file.rs`**: the file rules the instrument, song and animation editors share (folder list, read-only opening, saving whole once a gesture ends, outside changes, create/rename/delete), plugged in through each editor's `Kind` adapter. Two editors are the exceptions: `SendsEditor` in `sends_doc.rs` handles its spaces itself, borrowing only `ConfirmDelete`, `Fingerprint` and `is_file_name`, and `SheetEditor` in `sheet_doc.rs` ties the sheet editor to its one fixed file, `sprites/edits.lua`, borrowing only `Fingerprint`.
-- **The tab** (`instruments.rs`, `songs.rs`, `animations.rs`, `sends.rs`, `sheet_editor.rs`): turns input into document commands, lays out and draws; the three `editor_file` tabs also turn its `Outcome`s and `Event`s into their toasts. Colours come from `theme.rs`.
+- **Document model** (`GLOSSARY.md`): `instrument_doc`, `song_doc`, `anim_doc`, `sends_doc`, `sheet_doc`, `palette_doc`. Every edit is a command on it, tested without a window; one undo takes back one **gesture**.
+- **`editor_file.rs`**: the file rules the instrument, song and animation editors share (folder list, read-only opening, saving whole once a gesture ends, outside changes, create/rename/delete), plugged in through each editor's `Kind` adapter. Three editors are the exceptions: `SendsEditor` in `sends_doc.rs` handles its spaces itself, borrowing only `ConfirmDelete`, `Fingerprint` and `is_file_name`, and `SheetEditor` in `sheet_doc.rs` ties the sheet editor to its one fixed file, `sprites/edits.lua`, borrowing only `Fingerprint`, and `PaletteEditor` in `palette_doc.rs` ties the palette editor to `palette/edits.lua` (and reads `palette.png`, never writing it), borrowing only `Fingerprint`.
+- **The tab** (`instruments.rs`, `songs.rs`, `animations.rs`, `sends.rs`, `sheet_editor.rs`, `palette_editor.rs`): turns input into document commands, lays out and draws; the three `editor_file` tabs also turn its `Outcome`s and `Event`s into their toasts. Colours come from `theme.rs`.
 
 A new behaviour starts in the document model with its test, then gets its control on the tab (CODING_STANDARDS.md → Tests).
 

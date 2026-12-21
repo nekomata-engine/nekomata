@@ -1,7 +1,7 @@
 //! The instrument editor's encoder banks: which four fields the encoders
 //! turn. A bank's fields depend on the selected part ([`View`]): a filter
-//! and a low-pass gate add their controls, a sample part has no OSC bank
-//! and no aux, and a flat envelope has ENV
+//! and a low-pass gate add their controls, a sample part has a SAMPLE bank
+//! in place of OSC and degrade in place of aux, and a flat envelope has ENV
 //! and PITCH banks where a `mods` list has MOD banks for the selected
 //! modulator. No raylib, so the mapping is tested here and the
 //! Instruments tab only draws it.
@@ -18,6 +18,8 @@ pub(crate) enum Bank {
     Send,
     /// The part's model controls.
     Osc,
+    /// A sample part's stretch and slices, in place of OSC.
+    Sample,
     /// The part's placement: transpose, detune, delay, pin.
     Place,
     /// The part's filter, amp and aux.
@@ -102,11 +104,12 @@ impl Bank {
             Bank::Inst => &[Freq, Volume, Pan],
             Bank::Send => &[Reverb, DelaySend],
             Bank::Osc => &[Harmonics, Timbre, Morph],
+            Bank::Sample => &[Start, LoopStart, Length, Slices],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
-            // A sample part has no aux output to mix.
-            Bank::Tone if view.sample && view.filter => &[Cutoff, Resonance, Amp],
-            Bank::Tone if view.sample => &[Amp],
+            // A sample part has no aux output to mix: its degrade instead.
+            Bank::Tone if view.sample && view.filter => &[Cutoff, Resonance, Amp, Degrade],
+            Bank::Tone if view.sample => &[Amp, Degrade],
             Bank::Tone if view.filter => &[Cutoff, Resonance, Amp, Aux],
             Bank::Tone => &[Amp, Aux],
             Bank::Gate => &[GateDecay, GateColor],
@@ -131,7 +134,7 @@ impl Bank {
     /// The screen drawing this bank drives, outlined while it shows.
     pub(crate) fn element(self) -> Element {
         match self {
-            Bank::Osc | Bank::Tone | Bank::Gate => Element::Source,
+            Bank::Osc | Bank::Sample | Bank::Tone | Bank::Gate => Element::Source,
             // The sends have no drawing of their own; their levels act on
             // the note as it plays and rings out, which the envelope shows.
             Bank::Send | Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
@@ -145,6 +148,7 @@ impl Bank {
             Bank::Inst => "INST",
             Bank::Send => "SEND",
             Bank::Osc => "OSC",
+            Bank::Sample => "SAMPLE",
             Bank::Place => "PLACE",
             Bank::Tone => "TONE",
             Bank::Gate => "GATE",
@@ -170,10 +174,8 @@ pub(crate) enum Element {
 pub(crate) fn banks(view: &View) -> Vec<Bank> {
     use Bank::*;
     let mut list = vec![Inst, Send];
-    // A sample part has no model controls.
-    if !view.sample {
-        list.push(Osc);
-    }
+    // A sample part has its sample controls in place of model controls.
+    list.push(if view.sample { Sample } else { Osc });
     list.extend([Place, Tone]);
     if view.gate {
         list.push(Gate);
@@ -217,17 +219,19 @@ impl Selection {
     }
 
     /// The bank showing for a part with `view`: a bank the part lacks
-    /// shows as its nearest kin (ENV 2 as ENV, MOD 2 as MOD, OSC as TONE
-    /// on a sample part), else OSC, else TONE.
+    /// shows as its nearest kin (ENV 2 as ENV, MOD 2 as MOD, OSC as
+    /// SAMPLE on a sample part and back on a model part), else OSC or
+    /// SAMPLE, else TONE.
     pub(crate) fn bank(&self, view: &View) -> Bank {
         let list = banks(view);
         let kin = match self.bank {
             Bank::Env2 | Bank::Pitch => Bank::Env,
             Bank::Mod2 => Bank::Mod,
-            Bank::Osc => Bank::Tone,
+            Bank::Osc => Bank::Sample,
+            Bank::Sample => Bank::Osc,
             other => other,
         };
-        [self.bank, kin, Bank::Osc, Bank::Tone]
+        [self.bank, kin, Bank::Osc, Bank::Sample, Bank::Tone]
             .into_iter()
             .find(|b| list.contains(b))
             .expect("every part has a TONE bank")
@@ -510,24 +514,39 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_part_has_no_model_controls_or_aux() {
+    fn a_sample_part_turns_its_sample_controls_where_a_model_turns_its_own() {
         use Bank::*;
         let v = view(
             "return { model = synth.VA, filter = synth.LOWPASS }",
             &[Command::SetSample("kick".into())],
         );
-        assert_eq!(banks(&v), [Inst, Send, Place, Tone, Env, Env2, Pitch]);
+        assert_eq!(
+            banks(&v),
+            [Inst, Send, Sample, Place, Tone, Env, Env2, Pitch]
+        );
+        assert_eq!(
+            Sample.fields(&v),
+            [Field::Start, Field::LoopStart, Field::Length, Field::Slices]
+        );
+        // Degrade in place of the aux a sample part lacks.
         assert_eq!(
             Tone.fields(&v),
-            [Field::Cutoff, Field::Resonance, Field::Amp]
+            [Field::Cutoff, Field::Resonance, Field::Amp, Field::Degrade]
         );
-        // Opening on OSC, or leaving a model part on it, shows its tone.
-        assert_eq!(Selection::new().bank(&v), Tone);
+        assert_eq!(Sample.element(), Element::Source);
+        assert_eq!(Sample.label(), "SAMPLE");
+        // Opening on OSC, or leaving a model part on it, shows SAMPLE,
+        // and leaving a sample part on SAMPLE shows OSC.
+        assert_eq!(Selection::new().bank(&v), Sample);
+        let mut on_sample = Selection::new();
+        on_sample.show(Sample);
+        assert_eq!(on_sample.bank(&flat(ModShape::Ahd)), Osc);
         let back = view(
             "return { sample = \"kick\" }",
             &[Command::SetModel(crate::plaits::Model::Va)],
         );
         assert!(banks(&back).contains(&Osc));
+        assert!(!banks(&back).contains(&Sample));
         assert_eq!(Tone.fields(&back), [Field::Amp, Field::Aux]);
     }
 

@@ -5,13 +5,17 @@
 //! picks the part's source, one of the Plaits models or SAMPLE (the
 //! picker opens over the screen; SAMPLE opens the samples picker, the
 //! project's `sfx/*.wav` files by stem, held by [`ProjectSamples`] and
-//! reloaded when they change), for `synth.SIX_OP` its DX7 voice, and for
+//! reloaded when they change), for a sample part its play mode, for
+//! `synth.SIX_OP` its DX7 voice, and for
 //! `synth.SPEECH` its words: the row lists them, and the words picker
 //! removes one or adds a word file from the project's `words/` folder.
 //! The display-only [`screen`] shows the selected part (a sample part's
-//! waveform in place of the model controls); four encoders
+//! waveform in place of the model controls, marked where its start, loop
+//! start, length and slices fall); four encoders
 //! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
-//! instrument, the model controls, the placement, the tone, the gate, the flat
+//! instrument, the model controls or a sample part's start, loop start,
+//! length and slices, the placement, the tone (with a sample part's
+//! degrade), the gate, the flat
 //! envelope and slide, or the selected modulator). Under them, the bank
 //! buttons; FLAT / MODS with the envelope shape or the modulator slots,
 //! add and remove, and the modulator's kind; and the filter, gate and pin
@@ -64,6 +68,7 @@ use crate::modulator::{
     DEFAULT_LFO_HZ, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape,
 };
 use crate::plaits::{FilterType, Model, dx7};
+use crate::sample::PlayMode;
 use crate::tools::theme;
 use layout::*;
 use sola_raylib::prelude::*;
@@ -1115,8 +1120,25 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         state.picker = Some(Picker::Source);
         state.picker_scroll = 0;
     }
-    // A sample part plays no model: no words or DX7 voice.
+    // A sample part plays no model: no words or DX7 voice, but its play
+    // mode where they go.
     if part.sample.is_some() {
+        let modes = PlayMode::LUA_CONSTS;
+        let mut active = modes
+            .iter()
+            .position(|(_, _, m)| *m == part.play_mode)
+            .unwrap_or(0) as i32;
+        let before = active;
+        let labels: Vec<String> = modes
+            .iter()
+            .map(|(name, _, _)| name.replace('_', " "))
+            .collect();
+        d.gui_combo_box(play_mode_combo(), &labels.join(";"), &mut active);
+        if active != before
+            && let Some(&(_, _, mode)) = modes.get(active as usize)
+        {
+            state.pending.push(Command::SetPlayMode(mode));
+        }
         return;
     }
     if part.model == Model::Speech {
@@ -1255,13 +1277,21 @@ fn draw_detail_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, 
     let Some(m) = part.modulator(slot) else {
         return;
     };
-    let dests = ModDest::LUA_CONSTS;
-    let mut active = dests.iter().position(|(_, _, d)| *d == m.dest).unwrap_or(0) as i32;
+    let dests = part.mod_dests();
+    let mut active = dests.iter().position(|d| *d == m.dest).unwrap_or(0) as i32;
     let before = active;
-    let labels: Vec<&str> = dests.iter().map(|(name, _, _)| *name).collect();
+    let labels: Vec<&str> = dests
+        .iter()
+        .filter_map(|d| {
+            ModDest::LUA_CONSTS
+                .iter()
+                .find(|(_, _, c)| c == d)
+                .map(|(name, _, _)| *name)
+        })
+        .collect();
     d.gui_combo_box(dest_combo(), &labels.join(";"), &mut active);
     if active != before
-        && let Some(&(_, _, dest)) = dests.get(active as usize)
+        && let Some(&dest) = dests.get(active as usize)
     {
         state.pending.push(Command::SetModDest(dest));
     }

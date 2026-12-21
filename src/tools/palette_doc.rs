@@ -433,6 +433,59 @@ impl PaletteDoc {
         Ok(())
     }
 
+    /// Imports the palette file `bytes` of extension `ext` (no dot) by
+    /// position, as one gesture: its color `i` becomes slot `i`'s, the
+    /// slot keeping its source slot; extra colors become new slots, and
+    /// slots past its end are deleted. `Ok(true)` when it changed the
+    /// palette; the refusal, changing nothing, when the file doesn't read
+    /// or the palette can't take it.
+    pub(crate) fn import(&mut self, bytes: &[u8], ext: &str) -> Result<bool, String> {
+        if let Some(reason) = &self.read_only {
+            return Err(format!("read-only: {reason}"));
+        }
+        let colors = super::palette_import::read(bytes, ext)?;
+        if colors.is_empty() {
+            return Err("the file holds no colors".into());
+        }
+        if colors.len() > MAX_SLOTS {
+            return Err(format!(
+                "the file holds {} colors; a palette holds at most {MAX_SLOTS}",
+                colors.len()
+            ));
+        }
+        let old = self.edits.slots.len();
+        if colors.len() < old
+            && let Some(reason) = &self.cells_read_only
+        {
+            return Err(format!(
+                "{} is read-only ({reason}), so the import can't delete slots {}-{old}",
+                crate::cell_edits::FILE,
+                colors.len() + 1
+            ));
+        }
+        let slots = colors
+            .iter()
+            .enumerate()
+            .map(|(i, &color)| {
+                let from = self.edits.slots.get(i).and_then(|s| s.from);
+                normal(
+                    &self.source,
+                    Slot {
+                        from,
+                        color: Some(color),
+                    },
+                )
+            })
+            .collect();
+        let moved_to: Vec<Option<i32>> = (1..=old as i32)
+            .map(|s| (s as usize <= colors.len()).then_some(s))
+            .collect();
+        self.begin();
+        let applied = self.reslot(slots, &moved_to);
+        let changed = self.end_gesture();
+        applied.map(|()| changed)
+    }
+
     /// Slot `slot`'s current color, `None` past the palette.
     pub(crate) fn color(&self, slot: i32) -> Option<(u8, u8, u8)> {
         let slot = *self
@@ -673,7 +726,20 @@ impl PaletteEditor {
     /// a change: whether it did. The error is the toast: a refusal, or a
     /// failed write.
     pub(crate) fn run(&mut self, command: Command) -> Result<bool, String> {
-        if !self.doc.run(command)? {
+        let changed = self.doc.run(command)?;
+        self.save(changed)
+    }
+
+    /// Imports the palette file `bytes` of extension `ext` and saves, as
+    /// [`PaletteEditor::run`] does: see [`PaletteDoc::import`].
+    pub(crate) fn import(&mut self, bytes: &[u8], ext: &str) -> Result<bool, String> {
+        let changed = self.doc.import(bytes, ext)?;
+        self.save(changed)
+    }
+
+    /// Saves the files when the document `changed`: whether it did.
+    fn save(&mut self, changed: bool) -> Result<bool, String> {
+        if !changed {
             return Ok(false);
         }
         self.changed = true;
@@ -1254,6 +1320,222 @@ return {
         assert_eq!(format_hex((0x29, 0xad, 0xff)), "29adff");
     }
 
+    /// Pico-8's colors as `rrggbb`, with slot `n`'s color swapped for
+    /// `to` where `(n, to)` is in `changes`.
+    fn pico8_hex(changes: &[(i32, (u8, u8, u8))]) -> Vec<String> {
+        (1..=16)
+            .map(|slot| {
+                let c = Palette::pico8().lookup(slot);
+                let color = changes
+                    .iter()
+                    .find(|(n, _)| *n == slot)
+                    .map_or((c.r, c.g, c.b), |&(_, to)| to);
+                format_hex(color)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hex_file_recolors_each_slot_by_position_and_adds_its_extra_colors() {
+        let mut doc = doc();
+        let mut lines = pico8_hex(&[(RED, Y)]);
+        lines.push(format_hex(Z));
+        let file = lines.join("\n") + "\n";
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(true));
+        assert_eq!(doc.palette().len(), 17);
+        let text = doc.text();
+        assert!(
+            text.contains("  { from = 9, color = \"112233\" },\n"),
+            "{text}"
+        );
+        assert!(text.contains("  { from = 12 },\n"), "{text}");
+        assert!(text.ends_with("  { color = \"aabbcc\" },\n}\n"), "{text}");
+        assert_eq!(game_art(&doc), art(&["Ygkb", "bk.x"]).0);
+    }
+
+    /// The colors `hex` as `r g b` decimal lines.
+    fn decimal_lines(hex: &[String]) -> String {
+        hex.iter()
+            .map(|h| {
+                let (r, g, b) = parse_hex(h).unwrap();
+                format!("{r:>3} {g:>3} {b:>3}\n")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_gimp_palette_imports_its_colors_and_skips_its_header_and_names() {
+        let mut doc = doc();
+        let colors = decimal_lines(&pico8_hex(&[(12, Z)]));
+        let colors = colors.replacen('\n', "\tblack\n", 1);
+        let file = format!("GIMP Palette\nName: test\nColumns: 4\n# a comment\n{colors}");
+        assert_eq!(doc.import(file.as_bytes(), "gpl"), Ok(true));
+        assert_eq!(doc.palette().len(), 16);
+        assert!(
+            doc.text()
+                .contains("  { from = 12, color = \"aabbcc\" },\n")
+        );
+        assert_eq!(game_art(&doc), art(&["rZkb", "bk.x"]).0);
+    }
+
+    #[test]
+    fn a_jasc_palette_imports_its_colors() {
+        let mut doc = doc();
+        let colors = decimal_lines(&pico8_hex(&[(13, Y)]));
+        let file = format!("JASC-PAL\r\n0100\r\n16\r\n{}", colors.replace('\n', "\r\n"));
+        assert_eq!(doc.import(file.as_bytes(), "PAL"), Ok(true));
+        assert_eq!(doc.palette().len(), 16);
+        assert_eq!(game_art(&doc), art(&["rgkY", "Yk.x"]).0);
+    }
+
+    #[test]
+    fn a_jasc_palette_that_lists_fewer_colors_than_it_says_is_refused() {
+        let mut doc = doc();
+        let file = "JASC-PAL\n0100\n3\n0 0 0\n1 2 3\n";
+        let refusal = doc.import(file.as_bytes(), "pal").unwrap_err();
+        assert!(refusal.contains("3 colors"), "{refusal}");
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_paint_net_palette_imports_its_colors_ignoring_alpha() {
+        let mut doc = doc();
+        let colors: String = pico8_hex(&[(1, Z)])
+            .iter()
+            .map(|h| format!("FF{}\n", h.to_uppercase()))
+            .collect();
+        let file = format!(";paint.net Palette File\n;Colors: 16\n{colors}");
+        assert_eq!(doc.import(file.as_bytes(), "txt"), Ok(true));
+        assert!(doc.text().contains("  { from = 1, color = \"aabbcc\" },\n"));
+        assert_eq!(game_art(&doc), art(&["rgZb", "bZ.x"]).0);
+    }
+
+    /// A PNG of `rows` of RGBA pixels.
+    fn png_of(rows: &[&[[u8; 4]]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, rows[0].len() as u32, rows.len() as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer
+            .write_image_data(rows.concat().as_flattened())
+            .unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn a_png_gives_its_distinct_opaque_colors_in_reading_order() {
+        let mut doc = doc();
+        let rgba = |h: &String| {
+            let (r, g, b) = parse_hex(h).unwrap();
+            [r, g, b, 255]
+        };
+        // Pico-8's first twelve colors, red now Y, over two rows, with
+        // a repeat and two pixels that aren't opaque.
+        let hex = pico8_hex(&[(RED, Y)]);
+        let mut top: Vec<[u8; 4]> = hex[..6].iter().map(rgba).collect();
+        top.push([9, 9, 9, 0]);
+        top.push(rgba(&hex[0]));
+        let mut bottom: Vec<[u8; 4]> = hex[6..12].iter().map(rgba).collect();
+        bottom.push([9, 9, 9, 128]);
+        bottom.push(rgba(&hex[3]));
+        assert_eq!(doc.import(&png_of(&[&top, &bottom]), "png"), Ok(true));
+        assert_eq!(doc.palette().len(), 12);
+        // Blue (slot 13) is gone: its pixels draw as painted.
+        assert_eq!(game_art(&doc), art(&["Ygkb", "bk.x"]).0);
+        assert_eq!(doc.color(13), None);
+    }
+
+    #[test]
+    fn a_shorter_import_deletes_the_slots_past_its_end_and_their_cell_edits() {
+        let mut doc = doc_with_cells(CELLS);
+        let file = pico8_hex(&[(RED, Y)])[..12].join("\n");
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(true));
+        assert!(
+            doc.cells_text()
+                .ends_with("return {\n  [\"0,0\"] = { remap = { [9] = 12 } },\n}\n"),
+            "{}",
+            doc.cells_text()
+        );
+        // Red draws green still; blue, deleted, is no longer transparent.
+        assert_eq!(game_art_with_cells(&doc), art(&["ggkb", "bk.x"]).0);
+        assert!(doc.take_renumbered());
+    }
+
+    #[test]
+    fn one_undo_takes_back_a_whole_import_and_its_cell_edits() {
+        let mut doc = doc_with_cells(CELLS);
+        let (palette, cells) = (doc.text(), doc.cells_text());
+        let file = pico8_hex(&[(RED, Y), (1, Z)])[..4].join("\n");
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(true));
+        assert_eq!(doc.run(Command::Undo), Ok(true));
+        assert_eq!(doc.text(), palette);
+        assert_eq!(doc.cells_text(), cells);
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn importing_the_palette_it_already_has_is_no_undo_step() {
+        let mut doc = doc();
+        let file = pico8_hex(&[]).join("\n");
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(false));
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_file_that_does_not_import_is_refused_and_changes_nothing() {
+        let too_many = vec!["000000"; MAX_SLOTS + 1].join("\n");
+        let refusals = [
+            (b"000000".as_slice(), "aco", ".aco"),
+            (b"000000\nnot a color\n", "hex", "line 2"),
+            (b"Name: x\n0 0 0\n", "gpl", "GIMP Palette"),
+            (b"0 0 0\n", "pal", "JASC-PAL"),
+            (b"FF000000\nFF00\n", "txt", "line 2"),
+            (b"\x89PNG not really", "png", "PNG"),
+            (b"\xff\xfe", "hex", "text"),
+            (b"\n\n", "hex", "no colors"),
+            (too_many.as_bytes(), "hex", "257 colors"),
+        ];
+        for (bytes, ext, says) in refusals {
+            let mut doc = doc();
+            let refusal = doc.import(bytes, ext).unwrap_err();
+            assert!(refusal.contains(says), "{ext}: {refusal}");
+            assert!(doc.is_pico8());
+            assert!(!doc.can_undo());
+        }
+    }
+
+    #[test]
+    fn a_palette_of_256_colors_imports() {
+        let mut doc = doc();
+        let file = vec!["000000"; MAX_SLOTS].join("\n");
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(true));
+        assert_eq!(doc.palette().len(), MAX_SLOTS);
+    }
+
+    #[test]
+    fn an_import_is_refused_while_the_palette_edits_file_is_read_only() {
+        let (mut doc, _) = PaletteDoc::open(Palette::pico8(), Some("local t = {} return t"), None);
+        let file = pico8_hex(&[(RED, Y)]).join("\n");
+        let refusal = doc.import(file.as_bytes(), "hex").unwrap_err();
+        assert!(refusal.starts_with("read-only"), "{refusal}");
+    }
+
+    #[test]
+    fn an_import_that_would_delete_slots_is_refused_while_the_cell_edits_file_is_read_only() {
+        let cells = r#"local c = { [9] = 12 } return { ["0,0"] = { remap = c } }"#;
+        let (mut doc, _) = PaletteDoc::open(Palette::pico8(), None, Some(cells));
+        let short = pico8_hex(&[(RED, Y)])[..12].join("\n");
+        let refusal = doc.import(short.as_bytes(), "hex").unwrap_err();
+        assert!(refusal.contains("sprites/edits.lua"), "{refusal}");
+        assert!(doc.is_pico8());
+        // One that deletes nothing still imports.
+        let mut long = pico8_hex(&[(RED, Y)]);
+        long.push(format_hex(Z));
+        assert_eq!(doc.import(long.join("\n").as_bytes(), "hex"), Ok(true));
+    }
+
     mod editor {
         use super::*;
         use std::fs;
@@ -1419,6 +1701,23 @@ return {
             assert!(editor.run(Command::Delete(1)).is_err());
             assert_eq!(editor.run(Command::Add), Ok(true));
             assert_eq!(fs::read_to_string(cells_file(&dir)).unwrap(), text);
+        }
+
+        #[test]
+        fn an_import_saves_both_files() {
+            let dir = TempDir::new().unwrap();
+            write_outside(&cells_file(&dir), CELLS.as_bytes());
+            let (mut editor, _) = PaletteEditor::open(Some(dir.path()));
+            let file = pico8_hex(&[(RED, Y)])[..12].join("\n");
+            assert_eq!(editor.import(file.as_bytes(), "hex"), Ok(true));
+            let palette = fs::read_to_string(edits_file(&dir)).unwrap();
+            let cells = fs::read_to_string(cells_file(&dir)).unwrap();
+            assert_eq!(
+                composed(Some(&palette), Some(&cells)).pixels,
+                art(&["ggkb", "bk.x"]).0
+            );
+            assert!(editor.take_changed());
+            assert_eq!(editor.poll(), None);
         }
 
         #[test]

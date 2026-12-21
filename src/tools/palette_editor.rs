@@ -11,6 +11,10 @@
 //! [`palette_doc`](super::palette_doc); this module only turns input into
 //! its commands and draws it.
 //!
+//! Dropping a palette file (`.hex`, `.gpl`, `.pal`, `.txt`, `.png`) on
+//! the window imports it by position: see
+//! [`PaletteDoc::import`](super::palette_doc::PaletteDoc::import).
+//!
 //! Keys: C copies the selected slot's number, or its `gfx.COLOR_*` name
 //! while the palette is Pico-8's; Alt+←/→ moves the selected slot one
 //! place; Ctrl+Z undoes.
@@ -183,6 +187,35 @@ impl State {
         self.editor.take_renumbered().then(|| RENUMBERED.to_owned())
     }
 
+    /// Imports the palette file dropped at `path` (ADR 0035); the toast.
+    fn import(&mut self, path: &Path) -> String {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let imported = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| self.editor.import(&bytes, &ext));
+        match imported {
+            Err(refusal) => format!("{name}: {refusal}"),
+            Ok(false) => format!("{name}: the palette already has its colors"),
+            Ok(true) => {
+                self.entry = None;
+                self.selected = self.selected.min(self.slots()).max(1);
+                let slots = self.slots();
+                let imported = format!("imported {slots} colors from {name}");
+                match self.editor.take_renumbered() {
+                    true => format!("{imported}\n{RENUMBERED}"),
+                    false => imported,
+                }
+            }
+        }
+    }
+
     /// The Lua that names the selected slot: its `gfx.COLOR_*` name while
     /// the palette is Pico-8's, otherwise its number.
     fn snippet(&self) -> String {
@@ -292,6 +325,12 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
 /// Turns clicks, the encoders, C and Ctrl+Z into commands; the toast, if
 /// any.
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
+    if rl.is_file_dropped() {
+        let dropped = rl.load_dropped_files();
+        if let Some(path) = crate::launcher::dropped_paths(&dropped).first() {
+            return Some(state.import(path));
+        }
+    }
     if state.is_typing() {
         return None;
     }
@@ -418,7 +457,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         ),
         None => (
             format!(
-                "{count} slots. Changes go to {}; palette.png is never written.",
+                "{count} slots in {}; palette.png is never written. Drop a palette file to import.",
                 crate::palette_edits::FILE
             ),
             theme::TEXT,

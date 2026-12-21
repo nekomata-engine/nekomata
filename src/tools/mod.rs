@@ -22,6 +22,7 @@ pub(crate) mod migrate;
 mod model_init;
 mod palette_doc;
 mod palette_editor;
+mod palette_import;
 mod palette_preview;
 mod piano;
 mod pitch;

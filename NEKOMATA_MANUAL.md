@@ -549,9 +549,11 @@ Supported fields:
   windowed mode.
 - `game_id`: reverse-DNS string like `com.example.snake`, namespaces
   save data and the macOS bundle identifier. Optional.
-- `icon`: 1-based tile index into `sprites.png`, used as the window icon and (on
-  `nekomata export --target macos`) the `.app` icon. Optional, defaults to the
-  built-in Nekomata icon.
+- `icon`: 1-based tile index into `sprites.png`, same indexing as `gfx.spr`.
+  The tile is the game window's icon on Linux and Windows. `nekomata export
+  --target macos` scales it up into `Resources/AppIcon.icns` inside the `.app`,
+  which the Dock and Finder show, and `nekomata export --target android` makes
+  it the launcher icon. Optional, defaults to the built-in Nekomata icon.
 - `sprite_size` (default `16`): side length, in pixels, of one cell in
   `sprites.png`. Drives `gfx.spr` indexing, the sheet editor's grid, and the
   window-icon slicer. Your `sprites.png` must use a multiple of this value on
@@ -703,12 +705,6 @@ function _config()
   }
 end
 ```
-
-`icon` (optional) is a 1-based tile index into your `sprites.png`, same indexing
-as `gfx.spr`. Omitted, the embedded default Nekomata icon is used. The chosen
-tile is applied to the game window on Linux/Windows. At `nekomata export --target macos`
-time the same tile is scaled up and packed into `Resources/AppIcon.icns` inside
-the `.app`, which is what the macOS Dock/Finder pick up.
 
 `_config()` runs before the runtime is fully alive (the window doesn't exist
 yet), so its return value is **read once at startup and cached**. Editing

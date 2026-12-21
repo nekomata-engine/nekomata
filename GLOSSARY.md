@@ -307,6 +307,13 @@ details, no specs.
   width: each step a **step cell** (note, **step volume**, three
   **command columns**) and the **instrument** it plays. Every edit of the song file
   shares one undo history. (ADR 0028)
+- **Clone** — on the **song editor**'s arrangement screen, giving the
+  selected **song cells** (or **chain entries**) copies of their own
+  **chains** (or **phrases**), so editing them no longer changes the
+  other places that shared the original. A deep clone also copies the
+  chains' phrases.
+  _Avoid_: duplicate (which adds a copy next to the original and changes
+  no link).
 - **Song overview** — the strip along the bottom of the **song editor**'s
   arrangement screen: the **song** in time order, a lane per **track**,
   so steps that start together line up whatever **row** each track is

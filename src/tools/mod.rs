@@ -28,6 +28,8 @@ mod save_inspector;
 mod scope;
 mod sends;
 mod sends_doc;
+mod sheet_doc;
+mod sheet_editor;
 mod sheet_reload;
 mod sheet_view;
 mod song_doc;
@@ -36,7 +38,6 @@ mod songs;
 mod step_cell;
 mod step_doc;
 pub(super) mod theme;
-mod tilepicker;
 mod timeline;
 
 use crate::assets::{MusicLibrary, SfxLibrary};
@@ -63,7 +64,7 @@ const TOAST_SECS: f32 = 2.5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tool {
     Jukebox,
-    TilePicker,
+    SheetEditor,
     SaveInspector,
     ColorPalette,
     Instruments,
@@ -97,7 +98,7 @@ impl Toast {
 struct State {
     active: Tool,
     jukebox: jukebox::State,
-    tilepicker: tilepicker::State,
+    sheet_editor: sheet_editor::State,
     save_inspector: save_inspector::State,
     color_palette: color_palette::State,
     instruments: instruments::State,
@@ -132,7 +133,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         .as_ref()
         .map(|d| FsBacked::from_project_dir(d.clone()));
     // Read the project's `_config()` once at startup so tools that
-    // depend on its values (currently the tilepicker's grid size)
+    // depend on its values (currently the sheet editor's grid size)
     // pick up overrides like `sprite_size`. Falls back to defaults
     // when there's no project path.
     let project_config = match project_dir.as_ref() {
@@ -201,7 +202,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         _ => MusicLibrary::empty(),
     };
 
-    let mut sprites = sheet_reload::LiveSheet::new();
+    let mut sprites = sheet_reload::LiveSheet::new(project_config.sprite_size);
     let font = crate::font::load_bundled(&mut rl, &thread);
 
     // Make raygui draw with monogram instead of raylib's built-in font.
@@ -219,7 +220,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     let mut state = State {
         active: Tool::Jukebox,
         jukebox: jukebox::State::new(&sfx, music_lib.track_names()),
-        tilepicker: tilepicker::State::new(project_config.sprite_size),
+        sheet_editor: sheet_editor::State::new(
+            project_config.sprite_size,
+            project_dir.as_deref(),
+            vfs.as_ref()
+                .map(|v| crate::assets::project_palette(v))
+                .unwrap_or_default(),
+        ),
         save_inspector: save_inspector::State::new(project_path),
         color_palette: color_palette::State::new(
             vfs.as_ref().map(|v| v as &dyn crate::vfs::VirtualFs),
@@ -290,9 +297,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         if let Some(v) = vfs.as_ref()
             && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {
-            state.tilepicker.sheet_reloaded(w, h);
+            state.sheet_editor.sheet_reloaded(w, h);
             state.animations.sheet_reloaded(w, h);
-            crate::msg::info!("tools loaded sprites.png ({w}x{h})");
+            crate::msg::info!("tools loaded the sprite sheet ({w}x{h})");
         }
 
         if let Some(v) = vfs.as_ref() {
@@ -300,12 +307,18 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             if cur != palette_mtime {
                 palette_mtime = cur;
                 state.color_palette.reload(Some(v));
+                state
+                    .sheet_editor
+                    .palette_reloaded(crate::assets::project_palette(v));
                 crate::msg::info!("tools reloaded palette.png");
             }
         }
         // Every tab plays through the space open in the Sends tab, which
         // also re-reads the project's changed space files.
         state.sends.poll();
+        if let Some(msg) = state.sheet_editor.poll() {
+            state.toast = Some(Toast::new(msg));
+        }
 
         // While a tab takes typed text, Escape cancels the typing instead
         // of quitting. The Songs tab takes Escape to go up a level from its
@@ -328,8 +341,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         let tex = sprites.texture();
         match state.active {
             Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &sfx, &mut music_lib),
-            Tool::TilePicker => {
-                if let Some(msg) = tilepicker::handle_input(&mut rl, &mut state.tilepicker, tex, dt)
+            Tool::SheetEditor => {
+                if let Some(msg) =
+                    sheet_editor::handle_input(&mut rl, &mut state.sheet_editor, tex, dt)
                 {
                     state.toast = Some(Toast::new(msg));
                 }
@@ -445,11 +459,12 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         sfx_dir_display.as_deref(),
                         music_dir_display.as_deref(),
                     ),
-                    Tool::TilePicker => tilepicker::draw(
+                    Tool::SheetEditor => sheet_editor::draw(
                         &mut d_rt,
                         &font,
-                        &state.tilepicker,
+                        &state.sheet_editor,
                         tex,
+                        sprites.source(),
                         sprites_path_display.as_deref(),
                     ),
                     Tool::SaveInspector => {
@@ -680,7 +695,7 @@ const TABS: [(Tool, &str); 8] = [
     (Tool::Instruments, "Instr"),
     (Tool::Songs, "Song"),
     (Tool::ColorPalette, "Palette"),
-    (Tool::TilePicker, "Tiles"),
+    (Tool::SheetEditor, "Sheet"),
     (Tool::Animations, "Anim"),
     (Tool::SaveInspector, "Saves"),
     (Tool::Sends, "Sends"),
@@ -864,7 +879,7 @@ mod tab_bar_tests {
     fn every_tool_has_one_tab() {
         let tools = [
             Tool::Jukebox,
-            Tool::TilePicker,
+            Tool::SheetEditor,
             Tool::SaveInspector,
             Tool::ColorPalette,
             Tool::Instruments,

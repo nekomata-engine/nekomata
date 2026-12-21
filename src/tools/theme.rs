@@ -1,5 +1,5 @@
 //! Dark theme for the `nekomata tools` window. Single source of truth so
-//! the four tool panes (tilepicker, jukebox, save inspector, color
+//! the four tool panes (sheet editor, jukebox, save inspector, color
 //! palette) read consistently, and so swapping the overall feel later
 //! is one file. The `mod.rs::apply_theme` function pumps these colors
 //! into raygui's style table; the per-tool draw code reads them
@@ -96,7 +96,7 @@ pub const ACCENT: Color = Color {
 /// pressed button).
 pub const ON_ACCENT: Color = BG;
 
-/// Committed selection in the tilepicker. Warm enough to pop against
+/// Committed selection in the sheet editor. Warm enough to pop against
 /// the dark panel without competing with `ACCENT`.
 pub const SELECTION: Color = Color {
     r: 0xe0,

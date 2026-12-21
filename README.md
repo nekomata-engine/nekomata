@@ -70,7 +70,7 @@ end
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
   [More](NEKOMATA_MANUAL.md#effects-hitstop-screen-shake-flash-slow-mo)
 - **Dev tools.** Synth instrument and song editors, an animation editor, a
-  jukebox, tile picker, save inspector and colour palette.
+  jukebox, sprite sheet editor, save inspector and colour palette.
   [More](NEKOMATA_MANUAL.md#tools)
 - **Small, fixed API.** You can't do everything, but you've got what you need
   for a great 2D game.

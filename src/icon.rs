@@ -28,26 +28,20 @@ pub fn apply(rl: &mut RaylibHandle) {
     }
 }
 
-/// Slices tile `index` (1-based) out of `sprites_bytes` (using
-/// `sprite_size`-pixel cells, matching `gfx.spr` semantics) and
-/// applies it as the window icon. Falls back silently to the
-/// embedded default if the index is out of range, the sprite sheet
-/// can't be decoded, or the sheet isn't a multiple of `sprite_size`
-/// wide. No-op on emscripten.
-pub fn apply_from_sprites(
-    rl: &mut RaylibHandle,
-    sprites_bytes: &[u8],
-    index: u32,
-    sprite_size: i32,
-) {
+/// Slices cell `index` (1-based) out of the composed sprite sheet
+/// `sheet` (using `sprite_size`-pixel cells, matching `gfx.spr`
+/// semantics) and applies it as the window icon. Falls back silently to
+/// the embedded default if the index is out of range or the sheet holds
+/// no whole cell. No-op on emscripten.
+pub fn apply_from_sheet(rl: &mut RaylibHandle, sheet: &Image, index: u32, sprite_size: i32) {
     #[cfg(not(desktop))]
     {
-        let _ = (rl, sprites_bytes, index, sprite_size);
+        let _ = (rl, sheet, index, sprite_size);
         return;
     }
     #[cfg(desktop)]
     {
-        let Some(tile) = slice_sprite_tile(sprites_bytes, index, sprite_size) else {
+        let Some(tile) = slice_sprite_tile(sheet, index, sprite_size) else {
             apply(rl);
             return;
         };
@@ -105,16 +99,15 @@ fn apply_multires(rl: &mut RaylibHandle, src: &Image) {
     }
 }
 
-/// Loads `sprites_bytes` and extracts the `sprite_size`-pixel-square
-/// region at the 1-based `index` (matches `gfx.spr` semantics: `1` =
+/// Extracts the `sprite_size`-pixel-square region of the sheet `full`
+/// at the 1-based `index` (matches `gfx.spr` semantics: `1` =
 /// top-left cell, then row-major). Returns `None` on any failure so
 /// the caller can fall back to the default icon.
 #[cfg(desktop)]
-fn slice_sprite_tile(sprites_bytes: &[u8], index: u32, sprite_size: i32) -> Option<Image> {
+fn slice_sprite_tile(full: &Image, index: u32, sprite_size: i32) -> Option<Image> {
     if index < 1 || sprite_size < 1 {
         return None;
     }
-    let full = Image::load_image_from_mem(".png", sprites_bytes).ok()?;
     let cols = full.width() / sprite_size;
     let rows = full.height() / sprite_size;
     if cols <= 0 || rows <= 0 {
@@ -176,8 +169,8 @@ pub fn launcher_png_for_export(
         .map_err(|e| std::io::Error::other(format!("encoding launcher icon: {e}")))
 }
 
-/// Tries to load the project's `config.icon` tile from
-/// `sprites.png`. Returns `None` (no error) when any step doesn't
+/// Tries to load the project's `config.icon` cell from the sprite
+/// sheet, its cell edits applied. Returns `None` (no error) when any step doesn't
 /// resolve, so the caller can fall through to the default.
 #[cfg(desktop)]
 fn sprite_icon_source(
@@ -186,8 +179,8 @@ fn sprite_icon_source(
 ) -> Option<Image> {
     let index = config.icon.filter(|&i| i >= 1)?;
     let vfs = crate::vfs::FsBacked::from_script_path(script_path);
-    let sprites_bytes = crate::vfs::VirtualFs::read_sprites(&vfs)?;
-    slice_sprite_tile(&sprites_bytes, index, config.sprite_size)
+    let sheet = crate::assets::SheetImages::read(&vfs, config.sprite_size)?;
+    slice_sprite_tile(&sheet.composed, index, config.sprite_size)
 }
 
 /// Encodes a raylib `Image` as a multi-resolution `.icns` container

@@ -16,7 +16,7 @@ use crate::api::draw_fns;
 use crate::api::engine::InputBridge;
 use crate::api::engine::{SprBatchExArgs, sprite_batch};
 use crate::api::{fallible, record_err};
-use crate::assets::{MusicLibrary, SfxLibrary, SpriteSheet};
+use crate::assets::{MusicLibrary, SfxLibrary, SheetImages, SpriteSheet};
 use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
@@ -725,15 +725,19 @@ impl Boot {
 
         let (mut rl, thread) = builder.build();
 
-        // Apply window icon: configured tile from sprites.png if set,
-        // otherwise the embedded nekomata default. macOS title bars
-        // ignore this (Cocoa limitation); the bundle path in
-        // `nekomata export` is what makes the Dock icon stick there.
-        match (config.icon, vfs.read_sprites()) {
-            (Some(n), Some(bytes)) => {
-                crate::icon::apply_from_sprites(&mut rl, &bytes, n, config.sprite_size)
+        // Apply window icon: configured cell of the sprite sheet (its
+        // cell edits applied) if set, otherwise the embedded nekomata
+        // default. macOS title bars ignore this (Cocoa limitation); the
+        // bundle path in `nekomata export` is what makes the Dock icon
+        // stick there.
+        let icon_sheet = config
+            .icon
+            .and_then(|n| Some((n, SheetImages::read(vfs.as_ref(), config.sprite_size)?)));
+        match icon_sheet {
+            Some((n, sheet)) => {
+                crate::icon::apply_from_sheet(&mut rl, &sheet.composed, n, config.sprite_size)
             }
-            _ => crate::icon::apply(&mut rl),
+            None => crate::icon::apply(&mut rl),
         }
 
         // Fullscreen, or size and center the window, now that it exists.
@@ -792,7 +796,7 @@ impl Boot {
         // `neko.measure_text` against a leaked `&'static Font`. That
         // makes the function callable from any callback (including
         // `_init`), not just from inside per-frame scopes.
-        let sprites = SpriteSheet::load(&mut rl, &thread, vfs.as_ref());
+        let sprites = SpriteSheet::load(&mut rl, &thread, vfs.as_ref(), config.sprite_size);
         let image_textures = ImageTextures::load(&mut rl, &thread, vfs.as_ref());
         // Load the user's palette.png if present, otherwise stay on
         // the Pico-8 default. Errors fall back to default with a log;
@@ -1238,11 +1242,14 @@ impl Session {
     }
 
     fn maybe_reload_assets(&mut self) {
-        if self
-            .sprites
-            .reload_if_changed(&mut self.rl, &self.thread, self.vfs.as_ref())
-        {
-            crate::msg::info!("reloaded sprites.png");
+        let sprite_size = self.game.config().sprite_size;
+        if self.sprites.reload_if_changed(
+            &mut self.rl,
+            &self.thread,
+            self.vfs.as_ref(),
+            sprite_size,
+        ) {
+            crate::msg::info!("reloaded the sprite sheet");
         }
 
         if self

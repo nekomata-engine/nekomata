@@ -9,7 +9,7 @@
 //!
 //! Input comes back as [`SheetEvent`]s: a click on one cell, a click
 //! off the sheet, or a finished drag between two cells. A drag can be
-//! read as a rectangle ([`cell_rect`], what the tilepicker copies) or
+//! read as a rectangle ([`cell_rect`], what the sheet editor copies) or
 //! as a run of cells in drag order ([`cell_run`]).
 
 use crate::tools::theme;

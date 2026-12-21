@@ -8,6 +8,9 @@ Accepted. Amended by ADR 0030: a step has three command columns,
 which add `ARC` and `PVX`.
 Amended by ADR 0031: a `PAN` sound command.
 Amended for ADR 0027's sends (#310): the `SRV` and `SDL` send commands.
+Amended by ADR 0035: in a song a `HOP` ends its phrase, as on the M8, and
+`HOPFF` stops the track. What follows on `HOP` holds for the retired
+patterns only.
 
 ## Context
 

@@ -6,8 +6,9 @@
 //! Time is in beats, which every track shares: a phrase's steps run at
 //! its own steps per beat, and a `TPO` changes how long a beat lasts, not
 //! where a step falls on the beat (ADR 0028). The tempo map turns beats
-//! into play time. A `HOP` isn't followed: a phrase is laid out as its
-//! steps in order.
+//! into play time. A `HOP` isn't followed: a phrase is laid out as all
+//! its steps in order, though a `HOP` ends it sooner and starts the next
+//! part-way in (ADR 0035).
 
 use super::song_doc::Song;
 use crate::song::MAX_TRACKS;

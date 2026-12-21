@@ -575,9 +575,9 @@ details, no specs.
   _Avoid_: patch (the one-voice sound of before instruments, retired),
   multi-patch, layered patch, preset.
 - **Part** (ADR 0021) — one sound source inside an **instrument**:
-  a **model** with its own pitch offset, start delay, filter, level and
-  **modulators**. A part can be pinned to a fixed pitch so it ignores the
-  note.
+  a **model** or a **sample** (ADR 0033), with its own pitch offset, start
+  delay, filter, level and **modulators**. A part can be pinned to a fixed
+  pitch so it ignores the note.
   _Avoid_: layer, oscillator, element, partial.
 - **Model** (ADR 0021) — the synthesis method of a **part**, taken
   from Mutable Instruments Plaits (virtual analog, FM, speech, snare, and
@@ -587,6 +587,23 @@ details, no specs.
   _Avoid_: waveform and shape parameter (the five oscillators and their
   one control of before instruments, retired; `nekomata migrate` maps
   each to its nearest model), shape, engine.
+- **Sample** (ADR 0033) — a recording, a mono or stereo `.wav` file under
+  the **project**'s `sfx/` folder, that a **part** plays as its source in
+  place of a **model**. It is the only way a `.wav` file plays: a sound
+  effect from a file is an instrument with a sample part.
+  _Avoid_: sampler (the M8's instrument type, which here is a part with a
+  sample), clip, word file (the speech model's LPC-10 words).
+- **Play mode** (ADR 0033) — how a **sample** part runs through its
+  sample: forward or in reverse, once, looping, or ping-pong. A part that
+  plays once ends when its sample runs out.
+  _Avoid_: effect, FX, direction.
+- **Slice** (ADR 0033) — one of the equal pieces a **sample** part cuts its
+  sample into; the note picks which one plays, at the sample's own pitch.
+  _Avoid_: effect, FX, chop, region.
+- **Degrade** (ADR 0033) — a **sample** part's lowering of its sample
+  rate, for a lo-fi crunch.
+  _Avoid_: effect, FX, bit-crush (that lowers the bit depth, which
+  nekomata doesn't do).
 - **DX7 voice** (ADR 0021) — one DX7 sound's parameters (Yamaha's 155-byte
   single-voice data: six operators, an algorithm, envelopes, an LFO), which
   the 6-op FM **model** plays. An instrument carries one, as a shipped

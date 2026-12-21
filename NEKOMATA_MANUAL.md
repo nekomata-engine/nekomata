@@ -1900,9 +1900,14 @@ recorded speed. Then, in every `.lua` file:
     { __index = require("instruments.jump") }))
   ```
 
-It lists the calls it leaves, with their file and line: `sfx.stop`,
-`sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed, and
-one naming a sound with no instrument file. Move those by hand: keep the id
+A wav whose name `require` can't find (one with a `.`, a space or a letter
+outside ASCII, such as `hit.big.wav`) gets no instrument: migrate lists it,
+so rename it to letters, digits, `_` and `-` and run migrate again.
+
+It lists the uses of `sfx` it leaves, with their file and line: `sfx.stop`,
+`sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed, one
+naming a sound with no instrument file, and any other use of the table
+(`sfx["play"]`, `local s = sfx`). Move those by hand: keep the id
 `synth.sfx` returns, and pass it to `synth.stop(id)` or
 `synth.is_playing(id)`. Running migrate again changes nothing.
 

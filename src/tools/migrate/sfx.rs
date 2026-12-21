@@ -3,9 +3,11 @@
 //! (the sample's recorded speed), unless the file exists. Then every
 //! `sfx.play("x")` with a literal name plays that instrument with
 //! `synth.sfx`, and `sfx.play_ex("x", volume, pitch, pan)` the same with
-//! its volume, pan and pitch (as a transpose) laid over it. The other
-//! `sfx` calls (`stop`, `stop_all`, `is_playing`, a computed name, a name
-//! with no instrument file) are left as they are and listed.
+//! its volume, pan and pitch (as a transpose) laid over it. A wav whose
+//! stem no `require` can name (`hit.big.wav`) gets no instrument and is
+//! listed. Every other use of the `sfx` table (`stop`, `stop_all`,
+//! `is_playing`, a computed name, a name with no instrument file,
+//! `sfx["play"]`, `local s = sfx`) is left as it is and listed.
 
 use crate::preprocess::{CodeToken, CodeTokenKind, code_tokens};
 use crate::tools::instrument_doc::format_number;
@@ -27,6 +29,9 @@ pub(crate) struct SfxReport {
     pub rewritten: Vec<PathBuf>,
     /// The `sfx` uses left as they are: file, line, and why.
     pub left: Vec<(PathBuf, usize, String)>,
+    /// The wav files that got no instrument, relative to the project, and
+    /// why.
+    pub wavs_left: Vec<(PathBuf, String)>,
 }
 
 /// Moves the project at `dir` from file sound effects to sample
@@ -36,7 +41,10 @@ pub(crate) fn migrate(dir: &Path, lua_files: &[PathBuf]) -> Result<SfxReport, St
     let mut report = SfxReport::default();
     let instruments = dir.join("instruments");
     for stem in wav_stems(&dir.join("sfx")) {
-        if !is_module_name(&stem) {
+        if let Some(why) = module_name_problem(&stem) {
+            let file = Path::new("sfx").join(format!("{stem}.wav"));
+            let why = format!("{why}; rename the file and run `nekomata migrate` again");
+            report.wavs_left.push((file, why));
             continue;
         }
         let to = instruments.join(format!("{stem}.lua"));
@@ -76,21 +84,36 @@ fn wav_stems(sfx: &Path) -> Vec<String> {
     let mut stems: Vec<String> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "wav"))
-        .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(String::from))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .collect();
     stems.sort();
     stems
 }
 
-/// Whether `require("instruments.<stem>")` finds `instruments/<stem>.lua`:
-/// a `.` would name a folder, and a quote or backslash would need escaping
-/// in the call.
-fn is_module_name(stem: &str) -> bool {
-    !stem.is_empty()
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+/// Why `require("instruments.<stem>")` can't find `instruments/<stem>.lua`,
+/// or `None` when it can: a `.` would name a folder, and a quote or
+/// backslash would need escaping in the call, so a name keeps to ASCII
+/// letters, digits, `_` and `-`.
+fn module_name_problem(stem: &str) -> Option<String> {
+    let named = stem
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let why = if stem.is_empty() {
+        "an instrument file needs a name"
+    } else if named {
+        return None;
+    } else if stem.contains('.') {
+        "`require` reads a `.` as a folder"
+    } else {
+        "a name `require` finds is ASCII letters, digits, `_` and `-`"
+    };
+    Some(format!("no instrument file can be named \"{stem}\": {why}"))
 }
+
+/// What migrate says of a use of the `sfx` table other than an
+/// `sfx.<member>` read.
+const OTHER_USE: &str =
+    "sfx is left as it is: migrate rewrites only `sfx.play(...)` and `sfx.play_ex(...)` calls";
 
 /// The instrument file migrate writes for `sfx/<stem>.wav`.
 pub(crate) fn instrument_text(stem: &str) -> String {
@@ -112,27 +135,38 @@ fn rewrite(text: &str, has_instrument: impl Fn(&str) -> bool) -> (String, Vec<(u
     let mut left = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
+        if !is_sfx_table(text, &tokens, i) {
+            i += 1;
+            continue;
+        }
+        let line = tokens[i].line;
         let Some(member) = sfx_member(text, &tokens, i) else {
+            left.push((line, OTHER_USE.to_string()));
             i += 1;
             continue;
         };
-        let line = tokens[i].line;
         let name = &text[tokens[member].start..tokens[member].end];
         let call = match name {
             "play" | "play_ex" => call_args(text, &tokens, member + 1),
             _ => None,
         };
         let replaced = call.as_ref().and_then(|(args, _)| {
-            let stem = literal_stem(text, &tokens, args.first()?)?;
-            if !has_instrument(&stem) {
-                return Some(Err(format!(
-                    "sfx.{name}(\"{stem}\") is left as it is: there is no instruments/{stem}.lua"
-                )));
+            let (written, stem) = literal(text, &tokens, args.first()?)?;
+            let leave = |why: String| {
+                Some(Err(format!(
+                    "sfx.{name}({written}) is left as it is: {why}"
+                )))
+            };
+            if let Some(why) = module_name_problem(stem) {
+                return leave(why);
+            }
+            if !has_instrument(stem) {
+                return leave(format!("there is no instruments/{stem}.lua"));
             }
             let args: Vec<&str> = args.iter().map(|a| arg_text(text, &tokens, a)).collect();
             Some(match (name, args.len()) {
-                ("play", 1) => Ok(play(&stem, None)),
-                ("play_ex", 4) => Ok(play(&stem, Some((args[1], args[2], args[3])))),
+                ("play", 1) => Ok(play(stem, None)),
+                ("play_ex", 4) => Ok(play(stem, Some((args[1], args[2], args[3])))),
                 _ => Err(format!(
                     "sfx.{name} with {} arguments is left as it is",
                     args.len()
@@ -161,25 +195,41 @@ fn rewrite(text: &str, has_instrument: impl Fn(&str) -> bool) -> (String, Vec<(u
     (out, left)
 }
 
-/// The index of the member token when token `i` starts a use of the `sfx`
-/// table (`sfx.<member>`), not a field of the same name (`t.sfx.play`).
-fn sfx_member(text: &str, tokens: &[CodeToken], i: usize) -> Option<usize> {
+/// Whether token `i` is a use of the `sfx` table: the name `sfx`, not a
+/// field of the same name (`t.sfx`, `t:sfx`) nor a key or a variable being
+/// set (`{ sfx = 1 }`, `local sfx = t`).
+fn is_sfx_table(text: &str, tokens: &[CodeToken], i: usize) -> bool {
     let t = tokens[i];
     if t.kind != CodeTokenKind::Name || &text[t.start..t.end] != "sfx" {
-        return None;
+        return false;
     }
     let bytes = text.as_bytes();
-    let before = t.start.checked_sub(1).map(|j| bytes[j]);
-    let a_field = match before {
-        Some(b':') => true,
-        Some(b'.') => t.start < 2 || bytes[t.start - 2] != b'.',
+    let before = text[..t.start].trim_end().len().checked_sub(1);
+    let a_field = match before.map(|j| (j, bytes[j])) {
+        Some((_, b':')) => true,
+        Some((j, b'.')) => j == 0 || bytes[j - 1] != b'.',
         _ => false,
     };
+    let punct = |k: usize| {
+        tokens
+            .get(k)
+            .filter(|t| t.kind == CodeTokenKind::Punct)
+            .map(|t| (&text[t.start..t.end], t.start))
+    };
+    let set = match (punct(i + 1), punct(i + 2)) {
+        (Some(("=", _)), Some(("=", at))) => at != tokens[i + 1].end,
+        (Some(("=", _)), _) => true,
+        _ => false,
+    };
+    !a_field && !set
+}
+
+/// The index of the member token when the `sfx` table at token `i` (see
+/// [`is_sfx_table`]) is read as `sfx.<member>`, spaces around the `.` or
+/// not.
+fn sfx_member(text: &str, tokens: &[CodeToken], i: usize) -> Option<usize> {
     let member = tokens.get(i + 1)?;
-    (!a_field
-        && bytes.get(t.end) == Some(&b'.')
-        && member.kind == CodeTokenKind::Name
-        && member.start == t.end + 1)
+    (member.kind == CodeTokenKind::Name && text[tokens[i].end..member.start].trim() == ".")
         .then_some(i + 1)
 }
 
@@ -223,19 +273,18 @@ fn arg_text<'a>(text: &'a str, tokens: &[CodeToken], (first, last): &(usize, usi
     &text[tokens[*first].start..tokens[*last].end]
 }
 
-/// The stem argument `arg` names when it is one quoted string of a
-/// module name (see [`is_module_name`]).
-fn literal_stem(
-    text: &str,
+/// Argument `arg` as written and the text between its quotes, when it is
+/// one quoted string.
+fn literal<'a>(
+    text: &'a str,
     tokens: &[CodeToken],
     (first, last): &(usize, usize),
-) -> Option<String> {
+) -> Option<(&'a str, &'a str)> {
     let t = tokens[*first];
     if first != last || t.kind != CodeTokenKind::String || t.end - t.start < 2 {
         return None;
     }
-    let stem = &text[t.start + 1..t.end - 1];
-    is_module_name(stem).then(|| stem.to_string())
+    Some((&text[t.start..t.end], &text[t.start + 1..t.end - 1]))
 }
 
 /// The `synth.sfx` call playing instrument `stem`, with `sfx.play_ex`'s

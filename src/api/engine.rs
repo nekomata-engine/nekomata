@@ -1,6 +1,6 @@
-//! The Lua engine bindings: the `input`, `sfx`, `music`, `synth`,
-//! `song`, `effect`, save, image and other APIs whose closures share
-//! engine handles (input snapshot, audio libraries, effects, image
+//! The Lua engine bindings: the `input`, `music`, `synth`, `song`,
+//! `effect`, save, image and other APIs whose closures share engine
+//! handles (input snapshot, music library, sample bank, effects, image
 //! index). They are registered once per game Lua state, outside any
 //! frame, so `_init` and every callback can call them. The `_draw`-time
 //! drawing closures live in the session, which re-registers them against

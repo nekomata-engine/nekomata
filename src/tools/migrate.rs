@@ -1216,6 +1216,9 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for path in &report.sfx.rewritten {
         println!("sfx.play -> synth.sfx: {}", path.display());
     }
+    for (path, why) in &report.sfx.wavs_left {
+        eprintln!("{}: {why}", path.display());
+    }
     for (path, line, why) in &report.sfx.left {
         eprintln!("{}:{line}: {why}", path.display());
     }
@@ -1232,6 +1235,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         hop_songs: Vec::new(),
         sfx: sfx::SfxReport {
             left: Vec::new(),
+            wavs_left: Vec::new(),
             ..report.sfx.clone()
         },
         ..report.clone()

@@ -362,11 +362,11 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Song (rows of chains of phrases, up to 8 tracks, Music bus)
 
-song.compile(data)            -- returns handle; data: bpm, loop, instruments, phrases, chains, rows
+song.compile(data)            -- returns handle; data: bpm, instruments, phrases, chains, rows (+ loop_start, loop_back, stop)
 song.play(handle)
 song.stop(handle)
 song.stop_all()
-song.position(handle, track)  -- track 0-7: its 0-based row, entry, step; nothing when silent
+song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, nil when silent; nothing once ended
 
 -- Input -- actions
 
@@ -1745,7 +1745,7 @@ one-phrase chain per track. Once nothing calls `pattern.*`, delete
 A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
 step 2 of the same phrase, and a track that looped that way stayed in it.
 Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
-phrase from its step xx, and `HOPFF` stops the track (see
+phrase from its step xx, and `HOPFF` silences the track until its row ends (see
 [Step commands](#step-commands)). A song file written before plays
 differently wherever a phrase `HOP`s.
 
@@ -2289,13 +2289,34 @@ slider), keep time with the audio rather than the frame rate, and pause with
 the pause menu. The tools window's [Song tab](#songs) writes song files you
 `require`.
 
-Each track runs free down its own column. It plays its chain's entries in
-turn, each phrase transposed by its entry's `transpose`; once the chain
-ends, it moves down to its own next row. No track waits for another, so
-with chains of different lengths the tracks are on different rows at the
-same moment. At its first empty row a track goes back to its first row,
-or falls silent if the song doesn't `loop`. A track with no chain on the
-first row stays silent.
+Rows line up in time (ADR 0036): every track plays the same row at the
+same time. A track plays its chain's entries in turn, each phrase
+transposed by its entry's `transpose`. A row lasts as long as its longest
+chain, in beats; a shorter chain starts again to fill the row and is cut
+off where the row ends. An empty cell is silence for its row, so a track
+can come in late or drop out for a few rows, and a row of empty cells
+takes no time.
+
+Each row can carry **row markers**, keys on its table beside its cells,
+acting at the row's end: `loop_start = true` marks where a loop goes back
+to, `loop_back = true` sends play to the nearest loop start at or above
+it (or to row 0 without one), and `stop = true` ends the song. Without a
+marker play goes on to the next row, and after the last row the song
+stops. Several loop start and loop back pairs divide a song into
+sections: an intro, a loop, an ending.
+
+```lua
+rows = {
+  { "intro", "pad" },                       -- plays once
+  { "verse", "drums", loop_start = true },
+  { "chorus", "drums", loop_back = true },  -- back to the verse
+},
+```
+
+`loop = true` is the older way to say a loop back on the last row, and
+`loop = false` a song that stops after it; `nekomata migrate` will
+rewrite it. Until then, a song that writes neither `loop` nor any row
+marker loops, as it always has.
 
 ```lua
 local TUNE = {
@@ -2321,8 +2342,8 @@ local TUNE = {
     ["02"] = { "02" },
   },
   rows = {
-    -- Track 2 plays both rows (two beats each) while track 1 plays row 1;
-    -- track 1's empty cell on row 2 sends it back to row 1.
+    -- Row 1 lasts track 1's four beats, track 2's two-beat chain playing
+    -- twice under it; on row 2 track 1 rests for two beats.
     { "01", "02" },
     { false, "02" },
   },
@@ -2350,7 +2371,7 @@ end
   than 8 tracks is an error that names what is wrong and where (`phrase
   '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
   track 2: unknown chain '04'`).
-  - `bpm` beats per minute (default `120`); `loop` (default `true`).
+  - `bpm` beats per minute (default `120`); `loop` (see above).
   - `instruments` maps a name to an instrument: the same fields as
     `synth.sfx` opts, often `require("instruments.<name>")` of an
     instrument file.
@@ -2363,27 +2384,31 @@ end
     `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
     shifts every note of the phrase, up or down.
   - `rows` is a list of rows, each a list of up to 8 cells, left to right:
-    a chain's name, or `false` (or `""`) for an empty cell.
-- `song.play(handle)` — starts the song from the start of every track; a
+    a chain's name, or `false` (or `""`) for an empty cell, and the row
+    markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
+    Another key on a row, a marker that isn't a boolean, or a loop whose
+    rows hold no chain is an error naming the row.
+- `song.play(handle)` — starts the song from its first row; a
   playing song plays on. At most 8 songs play at once: playing another
   while 8 play does nothing and logs a warning.
 - `song.stop(handle)` — stops one song and releases its voices.
 - `song.stop_all()` — stops every song. Live reload and reset already call
   it, and every handle is dead afterwards, so recompile (as above).
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
-  cells from the left) is: its row, the entry of that row's chain, and the
-  step of that entry's phrase, all 0-based: the step that last started,
-  even when a `DEL` holds back what it plays or a `HOP` started the phrase
-  part-way in. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
-  frame to sync visuals.
+  cells from the left) is: the song's row, the entry of that row's chain,
+  and the step of that entry's phrase, all 0-based: the step that last
+  started, even when a `DEL` holds back what it plays or a `HOP` started
+  the phrase part-way in. Every track reports the same row. A track silent
+  on its row (an empty cell, or after a `HOPFF`) gives `row, nil, nil`;
+  a song that has ended, or a dead handle, gives nothing. Safe to poll
+  each frame to sync visuals.
 
 Each track plays its phrase at the phrase's `steps_per_beat` against the
 song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
 and one at 3 plays triplets. Every track starts on the same sample and
-keeps time on its own, so the tracks meet exactly on every beat. With
-`loop`, each track goes back to its first row at its own first empty
-row; without it, the track falls silent there, and the song has ended
-once every track is silent (its handle goes).
+keeps time on its own, so the tracks meet exactly on every beat, and every
+track starts the next row on the same sample. Once a song has ended, at a
+`stop` or after its last row, its handle goes.
 A chain whose phrases step at different rates stays on the beat too: each
 phrase starts exactly where the one before it ended. A `TPO` step command
 in any phrase sets the whole song's tempo, on every track, from its step on
@@ -2490,7 +2515,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
-| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` stops the track | ✓ | ✓ | ✓ |
+| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` silences the track until its row ends | ✓ | ✓ | ✓ |
 | `TPO` | `xx` | Song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
@@ -2567,15 +2592,17 @@ Each command:
   playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
   and a game's music doesn't repeat exactly. There is no seed.
 - **`HOP xx`** — as on the M8: after this step, the phrase ends, and the
-  track plays its next phrase (the chain's next entry, else its next row's
-  chain) from step xx (0-based) instead of from step 0. The other tracks
-  play on where they are. Use it to cut a phrase short (an odd-length bar,
-  a fill) or to start the next phrase part-way in. Where the next phrase
-  has no step xx, it starts from step 0. **`HOPFF`** stops the track: its
-  note is released and it plays nothing more until the song is played
-  again, even in a looping song. At the end of a one-shot song, where
-  there is no next phrase, a `HOP` silences the track as running out
-  would. A `CHA` step the dice skip doesn't `HOP`.
+  track plays its next phrase (the chain's next entry, or in the chain's
+  last entry the chain again, as it repeats to fill its row) from step xx
+  (0-based) instead of from step 0. The other tracks play on where they
+  are. Use it to cut a phrase short (an odd-length bar, a fill) or to start
+  the next phrase part-way in. Where the next phrase has no step xx, it
+  starts from step 0. **`HOPFF`** silences the track until its row ends:
+  its note is released, and on the next row it plays whatever chain is
+  there, so a chain can play once and rest for the rest of its row. A
+  row's length counts `HOP`s: a chain lasts one pass from step 0,
+  following its `HOP`s and ending at a `HOPFF`. A `CHA` step the dice
+  skip doesn't `HOP`.
 - **`TPO xx`** — sets the song's tempo to xx bpm (hex: `TPO78` is 120 bpm,
   `TPOFF` 255), on every track, from the start of its step: a track
   part-way through a step plays the rest of it at the new tempo, and each

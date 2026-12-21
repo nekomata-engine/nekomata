@@ -2,6 +2,11 @@
 //! **chain** or empty; a chain is a list of **phrases**, and a phrase is one
 //! track's steps with its own `steps_per_beat` and a starting instrument.
 //!
+//! Rows line up in time (ADR 0036): every track plays the same row, which
+//! lasts as long as its longest chain, in beats ([`Song::row_beats`]), and
+//! play goes down the rows as their **row markers** say
+//! ([`Song::row_after`]).
+//!
 //! [`compile`] turns a [`SongSpec`] (what `song.compile` read from Lua, or
 //! what a song file holds) into a [`Song`], resolving every name and
 //! refusing what can't play, each error naming its place. A compiled phrase
@@ -97,10 +102,23 @@ impl From<&str> for EntrySpec {
     }
 }
 
+/// A row's **row markers** (ADR 0036), each acting at the row's end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RowMarkers {
+    /// Where a loop back returns to.
+    pub loop_start: bool,
+    /// Play goes to the nearest loop start at or above, or row 0.
+    pub loop_back: bool,
+    /// The song ends.
+    pub stop: bool,
+}
+
 /// A song as written, its parts linked by name.
 #[derive(Debug, Clone)]
 pub struct SongSpec {
     pub bpm: f32,
+    /// The retired `loop` field: a loop back on the last row. Goes with
+    /// `nekomata migrate`'s song step (ADR 0036).
     pub looping: bool,
     pub instruments: BTreeMap<String, InstrumentOpts>,
     pub phrases: BTreeMap<String, PhraseSpec>,
@@ -108,6 +126,8 @@ pub struct SongSpec {
     pub chains: BTreeMap<String, Vec<EntrySpec>>,
     /// Each row's cells, left to right: a chain's name or empty.
     pub rows: Vec<Vec<Option<String>>>,
+    /// Each row's markers, by row; a row past the end has none.
+    pub markers: Vec<RowMarkers>,
 }
 
 /// A compiled phrase: a one-track pattern at the song's tempo and the
@@ -122,6 +142,10 @@ pub struct Phrase {
 #[derive(Debug, Clone)]
 pub struct Chain {
     pub entries: Vec<usize>,
+    /// One pass through it from step 0, in beats: each entry from the
+    /// step the `HOP` before sends it to, to its last step or its own
+    /// `HOP`, and no further than a `HOPFF` (ADR 0036).
+    pub beats: f64,
 }
 
 /// A compiled song. Every name is resolved: a row's cells index
@@ -130,36 +154,139 @@ pub struct Chain {
 /// entry plays it at.
 #[derive(Debug, Clone)]
 pub struct Song {
+    /// The tempo it starts at.
+    pub bpm: f32,
     pub phrases: Vec<Phrase>,
     pub chains: Vec<Chain>,
     pub rows: Vec<[Option<usize>; MAX_TRACKS]>,
-    /// At its first empty row a track goes back to its first row; without
-    /// `looping` it falls silent there.
-    pub looping: bool,
+    /// Each row's markers, one per row.
+    pub markers: Vec<RowMarkers>,
 }
 
 impl Song {
     /// The phrase `track` plays at `row`, chain entry `entry`: `None` for
     /// an empty cell, or a row or entry the song doesn't have.
     pub fn phrase_at(&self, track: usize, row: usize, entry: usize) -> Option<&Phrase> {
-        let chain = (*self.rows.get(row)?.get(track)?)?;
-        let phrase = *self.chains[chain].entries.get(entry)?;
+        let chain = self.chain_at(track, row)?;
+        let phrase = *chain.entries.get(entry)?;
         Some(&self.phrases[phrase])
     }
 
-    /// Where `track` goes once the phrase at `row`, entry `entry` ends:
-    /// the chain's next entry, else its own next row, else (at its first
-    /// empty row) back to its first row if the song loops. `None` when it
-    /// falls silent.
-    pub fn next_entry(&self, track: usize, row: usize, entry: usize) -> Option<(usize, usize)> {
-        if self.phrase_at(track, row, entry + 1).is_some() {
-            return Some((row, entry + 1));
-        }
-        if self.phrase_at(track, row + 1, 0).is_some() {
-            return Some((row + 1, 0));
-        }
-        (self.looping && self.phrase_at(track, 0, 0).is_some()).then_some((0, 0))
+    /// The chain `track` plays at `row`: `None` for an empty cell.
+    pub fn chain_at(&self, track: usize, row: usize) -> Option<&Chain> {
+        let chain = (*self.rows.get(row)?.get(track)?)?;
+        Some(&self.chains[chain])
     }
+
+    /// The track whose chain sets `row`'s length: the longest, the
+    /// leftmost of a tie. `None` for a row of empty cells, which lasts no
+    /// time. Doesn't allocate.
+    pub fn row_leader(&self, row: usize) -> Option<usize> {
+        let mut leader: Option<(usize, f64)> = None;
+        for track in 0..MAX_TRACKS {
+            let Some(chain) = self.chain_at(track, row) else {
+                continue;
+            };
+            if leader.is_none_or(|(_, beats)| chain.beats > beats) {
+                leader = Some((track, chain.beats));
+            }
+        }
+        leader.map(|(track, _)| track)
+    }
+
+    /// How long `row` lasts, in beats: its longest chain's, 0 for a row
+    /// of empty cells.
+    pub fn row_beats(&self, row: usize) -> f64 {
+        self.row_leader(row)
+            .and_then(|track| self.chain_at(track, row))
+            .map_or(0.0, |chain| chain.beats)
+    }
+
+    /// Where play goes at `row`'s end, as its markers say: nowhere after
+    /// a stop, the nearest loop start at or above after a loop back (row
+    /// 0 without one), else the next row; `None` past the last.
+    pub fn row_after(&self, row: usize) -> Option<usize> {
+        let markers = self.markers.get(row).copied().unwrap_or_default();
+        if markers.stop {
+            None
+        } else if markers.loop_back {
+            Some(self.loop_start_for(row))
+        } else {
+            (row + 1 < self.rows.len()).then_some(row + 1)
+        }
+    }
+
+    /// The loop start a loop back on `row` returns to: the nearest at or
+    /// above it, else row 0.
+    pub fn loop_start_for(&self, row: usize) -> usize {
+        (0..=row.min(self.markers.len().saturating_sub(1)))
+            .rev()
+            .find(|r| self.markers[*r].loop_start)
+            .unwrap_or(0)
+    }
+
+    /// The first row from `row` on that takes time, following the markers
+    /// of the rows of empty cells passed on the way: `None` once the song
+    /// ends. [`compile`] refuses a loop of empty rows, so this ends.
+    pub fn settle(&self, mut row: Option<usize>) -> Option<usize> {
+        while let Some(r) = row {
+            if r >= self.rows.len() {
+                return None;
+            }
+            if self.row_leader(r).is_some() {
+                return Some(r);
+            }
+            row = self.row_after(r);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+impl Song {
+    /// Counts every chain's length again: for tests that edit a compiled
+    /// song's steps.
+    pub(crate) fn recount_beats(&mut self) {
+        for chain in &mut self.chains {
+            chain.beats = pass_beats(&self.phrases, &chain.entries);
+        }
+    }
+}
+
+/// The `HOP` value that stops a track: `HOPFF` (ADR 0035).
+const HOP_STOP: u8 = 0xFF;
+
+/// The first `HOP` `steps` from `first` on play, and its step: one under a
+/// `CHA00` never plays.
+fn first_hop(steps: &[Step], first: usize) -> Option<(usize, u8)> {
+    use crate::step_command::CommandType;
+    steps.iter().enumerate().skip(first).find_map(|(i, step)| {
+        let cmds = step.cmds();
+        let skipped = cmds.get(CommandType::Cha).is_some_and(|c| c.value == 0);
+        let hop = cmds.get(CommandType::Hop).filter(|_| !skipped)?;
+        Some((i, hop.value))
+    })
+}
+
+/// One pass through a chain of `entries` (indexes into `phrases`), in
+/// beats: see [`Chain::beats`].
+fn pass_beats(phrases: &[Phrase], entries: &[usize]) -> f64 {
+    let mut beats = 0.0;
+    let mut from = 0;
+    for &entry in entries {
+        let pattern = &phrases[entry].pattern;
+        let steps = &pattern.tracks[0].steps;
+        let first = if from < steps.len() { from } else { 0 };
+        let hop = first_hop(steps, first);
+        let last = hop.map_or(steps.len() - 1, |(i, _)| i);
+        beats += (last + 1 - first) as f64 / f64::from(pattern.steps_per_beat);
+        match hop {
+            Some((_, HOP_STOP)) => break,
+            Some((_, to)) => from = usize::from(to),
+            None => from = 0,
+        }
+    }
+    beats
 }
 
 /// A tempo or step rate a clock can run at: NaN and infinity aren't.
@@ -301,7 +428,11 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
                 transposed(&mut phrases, &mut copies, index, entry.transpose)
             });
         }
-        chains.push(Chain { entries: resolved });
+        let beats = pass_beats(&phrases, &resolved);
+        chains.push(Chain {
+            entries: resolved,
+            beats,
+        });
     }
     if spec.rows.is_empty() {
         return Err(error("a song needs at least one row".into()));
@@ -329,12 +460,34 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
         }
         rows.push(row);
     }
-    Ok(Song {
+    let markers = (0..rows.len())
+        .map(|r| spec.markers.get(r).copied().unwrap_or_default())
+        .collect();
+    let mut song = Song {
+        bpm: spec.bpm,
         phrases,
         chains,
         rows,
-        looping: spec.looping,
-    })
+        markers,
+    };
+    // The retired `loop`, unless it loops rows that play nothing: a new
+    // song's one empty row plays nothing and stops.
+    let last = song.rows.len() - 1;
+    if spec.looping && (song.loop_start_for(last)..=last).any(|r| song.row_leader(r).is_some()) {
+        song.markers[last].loop_back = true;
+    }
+    // A loop of rows that take no time would spin forever.
+    for (r, m) in song.markers.iter().enumerate() {
+        let start = song.loop_start_for(r);
+        if m.loop_back && !m.stop && (start..=r).all(|r| song.row_leader(r).is_none()) {
+            return Err(error(format!(
+                "row {}: the loop back to row {} plays no chain",
+                r + 1,
+                start + 1
+            )));
+        }
+    }
+    Ok(song)
 }
 
 #[cfg(test)]
@@ -369,6 +522,7 @@ pub(crate) mod tests {
             phrases: BTreeMap::new(),
             chains: BTreeMap::new(),
             rows: vec![vec![]],
+            markers: Vec::new(),
         };
         for (t, (steps, steps_per_beat)) in tracks.iter().enumerate() {
             spec.phrases.insert(
@@ -541,5 +695,160 @@ pub(crate) mod tests {
         let mut spec = one_row(120.0, true, &[("C4", 4.0)]);
         spec.rows.clear();
         assert_eq!(error_of(spec), "a song needs at least one row");
+    }
+
+    /// `spec` with its one row's cells copied onto `rows` rows, carrying
+    /// `markers` (row from 0, markers).
+    fn rows_of(mut spec: SongSpec, rows: &[bool], markers: &[(usize, RowMarkers)]) -> SongSpec {
+        let cells = spec.rows[0].clone();
+        spec.rows = rows
+            .iter()
+            .map(|full| if *full { cells.clone() } else { vec![] })
+            .collect();
+        spec.markers = vec![RowMarkers::default(); rows.len()];
+        for (row, m) in markers {
+            spec.markers[*row] = *m;
+        }
+        spec
+    }
+
+    const LOOP_START: RowMarkers = RowMarkers {
+        loop_start: true,
+        loop_back: false,
+        stop: false,
+    };
+    const LOOP_BACK: RowMarkers = RowMarkers {
+        loop_start: false,
+        loop_back: true,
+        stop: false,
+    };
+    const STOP: RowMarkers = RowMarkers {
+        loop_start: false,
+        loop_back: false,
+        stop: true,
+    };
+
+    #[test]
+    fn a_rows_length_is_its_longest_chain_in_beats_and_an_empty_row_takes_none() {
+        let spec = one_row(120.0, false, &[("C4, D4", 1.0), ("C4, D4, E4", 2.0)]);
+        let song = compile(rows_of(spec, &[true, false], &[])).unwrap();
+        assert_eq!(song.row_beats(0), 2.0, "two beats beat a beat and a half");
+        assert_eq!(song.row_leader(0), Some(0));
+        assert_eq!(song.row_beats(1), 0.0);
+        assert_eq!(song.row_leader(1), None);
+    }
+
+    #[test]
+    fn a_chains_length_follows_its_hops_and_ends_at_a_hopff() {
+        use crate::step_command::{StepCommand, StepCommands};
+        let hop = |step: Step, text: &str| {
+            step.with_cmds(StepCommands::one(Some(
+                StepCommand::parse(text, step.kind()).unwrap(),
+            )))
+        };
+        let mut spec = one_row(
+            120.0,
+            false,
+            &[("C4, D4, E4, F4", 1.0), ("C4, D4, E4, F4", 1.0)],
+        );
+        spec.chains
+            .insert("c0".into(), vec!["p0".into(), "p1".into(), "p0".into()]);
+        // p0 hops on its step 1 to p1's step 2: 2 + 2 + 2 beats.
+        let steps = &mut spec.phrases.get_mut("p0").unwrap().steps;
+        steps[1] = hop(steps[1], "HOP02");
+        assert_eq!(compile(spec.clone()).unwrap().row_beats(0), 6.0);
+        // A HOPFF on p1's step 2 ends the pass there: 2 + 1.
+        let steps = &mut spec.phrases.get_mut("p1").unwrap().steps;
+        steps[2] = hop(steps[2], "HOPFF");
+        assert_eq!(compile(spec).unwrap().row_beats(0), 3.0);
+    }
+
+    #[test]
+    fn markers_steer_play_at_each_rows_end() {
+        let spec = one_row(120.0, false, &[("C4", 1.0)]);
+        let song = compile(rows_of(
+            spec,
+            &[true; 6],
+            &[(1, LOOP_START), (2, LOOP_BACK), (3, STOP)],
+        ))
+        .unwrap();
+        let after: Vec<_> = (0..6).map(|r| song.row_after(r)).collect();
+        assert_eq!(after, [Some(1), Some(2), Some(1), None, Some(5), None]);
+    }
+
+    #[test]
+    fn a_loop_back_without_a_loop_start_above_goes_to_row_0() {
+        let spec = one_row(120.0, false, &[("C4", 1.0)]);
+        let song = compile(rows_of(
+            spec,
+            &[true; 3],
+            &[(2, LOOP_START), (1, LOOP_BACK)],
+        ))
+        .unwrap();
+        assert_eq!(
+            song.row_after(1),
+            Some(0),
+            "the loop start below doesn't count"
+        );
+    }
+
+    #[test]
+    fn one_row_can_loop_on_itself() {
+        let spec = one_row(120.0, false, &[("C4", 1.0)]);
+        let both = RowMarkers {
+            loop_start: true,
+            loop_back: true,
+            stop: false,
+        };
+        let song = compile(rows_of(spec, &[true; 3], &[(1, both)])).unwrap();
+        assert_eq!(song.row_after(1), Some(1));
+    }
+
+    #[test]
+    fn the_retired_loop_field_is_a_loop_back_on_the_last_row() {
+        let looping = compile(rows_of(
+            one_row(120.0, true, &[("C4", 1.0)]),
+            &[true; 3],
+            &[],
+        ));
+        assert_eq!(looping.unwrap().row_after(2), Some(0));
+        let once = compile(rows_of(
+            one_row(120.0, false, &[("C4", 1.0)]),
+            &[true; 3],
+            &[],
+        ));
+        assert_eq!(once.unwrap().row_after(2), None);
+    }
+
+    #[test]
+    fn settling_passes_empty_rows_and_follows_their_markers() {
+        let spec = one_row(120.0, false, &[("C4", 1.0)]);
+        let song = compile(rows_of(
+            spec,
+            &[true, false, false, true, false],
+            &[(2, LOOP_BACK), (4, STOP)],
+        ))
+        .unwrap();
+        assert_eq!(song.settle(Some(1)), Some(0), "row 3's loop back");
+        assert_eq!(song.settle(Some(3)), Some(3));
+        assert_eq!(song.settle(Some(4)), None, "an empty row's stop");
+        assert_eq!(song.settle(Some(9)), None);
+    }
+
+    #[test]
+    fn a_loop_that_plays_no_chain_names_its_row() {
+        let spec = one_row(120.0, false, &[("C4", 1.0)]);
+        let spec = rows_of(
+            spec,
+            &[true, false, false, true],
+            &[(1, LOOP_START), (2, LOOP_BACK)],
+        );
+        assert_eq!(
+            error_of(spec.clone()),
+            "row 3: the loop back to row 2 plays no chain"
+        );
+        let mut stopped = spec;
+        stopped.markers[2].stop = true;
+        assert!(compile(stopped).is_ok(), "a stop ends it first");
     }
 }

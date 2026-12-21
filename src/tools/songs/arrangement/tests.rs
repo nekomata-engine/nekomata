@@ -594,7 +594,7 @@ fn with_follow_the_phrase_screen_tracks_the_playing_chain_entry() {
 }
 
 #[test]
-fn each_tracks_playhead_shows_its_own_row_and_chain_entry_as_they_drift() {
+fn each_tracks_playhead_shows_the_songs_row_and_its_own_chain_entry() {
     let _guard = crate::audio_engine::lock_engine_for_test();
     crate::song_registry::stop_all();
     let (_dir, mut state) = playable(DRIFTING);
@@ -603,12 +603,16 @@ fn each_tracks_playhead_shows_its_own_row_and_chain_entry_as_they_drift() {
     assert_eq!(state.plays, Some(Plays::Song));
     let at = |state: &State, t| state.track_position(t).map(|p| (p.row, p.entry));
     render(BEAT + BEAT / 2);
-    assert_eq!((at(&state, 0), at(&state, 1)), (Some((0, 1)), Some((1, 0))));
+    assert_eq!(
+        (at(&state, 0), at(&state, 1)),
+        (Some((0, 1)), Some((0, 0))),
+        "the shorter chain repeats in its row"
+    );
     state.sync(0.0);
     assert_eq!(state.arr.row, 0, "the cursor follows its track's playhead");
     assert_eq!(state.playing_entry(), Some(1));
     render(2 * BEAT);
-    assert_eq!((at(&state, 0), at(&state, 1)), (Some((1, 1)), Some((3, 0))));
+    assert_eq!((at(&state, 0), at(&state, 1)), (Some((1, 1)), Some((1, 0))));
     state.sync(0.0);
     assert_eq!(state.arr.row, 1);
     // From the cursor's row: each track starts there.

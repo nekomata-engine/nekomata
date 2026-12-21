@@ -1688,7 +1688,11 @@ pub struct AudioEngine {
     /// Per slot, each track's position in the playing song, packed by
     /// [`pack_position`]. Written audio, read game.
     song_positions: [[AtomicU64; MAX_TRACKS]; MAX_SONGS],
-    /// Per slot, the id of a one-shot song that ended there, until the game
+    /// Per slot, the row the playing song is on, packed as a position
+    /// whose entry and step are 0 ([`pack_position`]), [`SILENT`] once it
+    /// has ended. Written audio, read game.
+    song_rows: [AtomicU64; MAX_SONGS],
+    /// Per slot, the id of a song that ended there, until the game
     /// thread takes it; 0 for none. Written audio, read game.
     song_ended: [AtomicU64; MAX_SONGS],
     /// While true, music sequencing pauses: every song's clock
@@ -1739,6 +1743,7 @@ impl AudioEngine {
             seq: UnsafeCell::new(0),
             songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
             song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
+            song_rows: [const { AtomicU64::new(SILENT) }; MAX_SONGS],
             song_ended: [const { AtomicU64::new(0) }; MAX_SONGS],
             sequencing_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
@@ -1869,9 +1874,26 @@ impl AudioEngine {
         }))
     }
 
+    /// The row song `id` in `slot` is on, once the mixer has the song:
+    /// `Some(None)` once it has ended. `None` until then.
+    pub fn song_row(&self, slot: usize, id: u64) -> Option<Option<usize>> {
+        let packed = self.song_rows.get(slot)?.load(Ordering::Acquire);
+        if packed >> 48 != id & 0xFFFF {
+            return None;
+        }
+        let position = packed & SILENT;
+        Some((position != SILENT).then_some((position >> 36) as usize & 0xFFF))
+    }
+
     /// Publishes where each track of `player`, playing in song slot `slot`,
-    /// is. Audio-thread only.
+    /// is, and its row. Audio-thread only.
     fn report_positions(&self, slot: usize, player: &SongPlayer) {
+        let row = player.row().map(|row| TrackPosition {
+            row,
+            entry: 0,
+            step: 0,
+        });
+        self.song_rows[slot].store(pack_position(player.id(), row), Ordering::Release);
         for (track, at) in self.song_positions[slot].iter().enumerate() {
             at.store(
                 pack_position(player.id(), player.position(track)),
@@ -1880,7 +1902,7 @@ impl AudioEngine {
         }
     }
 
-    /// Takes the id of a one-shot song that ended in `slot`. The mixer has
+    /// Takes the id of a song that ended in `slot`. The mixer has
     /// let go of it.
     pub fn take_song_ended(&self, slot: usize) -> Option<u64> {
         let id = self.song_ended.get(slot)?.swap(0, Ordering::AcqRel);
@@ -1992,7 +2014,7 @@ impl AudioEngine {
     }
 
     /// Advances every playing song one sample, sounding the steps that start
-    /// on it. A one-shot song that ends releases its voices and leaves its
+    /// on it. A song that ends releases its voices and leaves its
     /// slot. Audio-thread only.
     ///
     /// # Safety
@@ -2686,6 +2708,7 @@ mod tests {
             phrases: Default::default(),
             chains: Default::default(),
             rows: vec![vec![]],
+            markers: Vec::new(),
         };
         for (t, (steps, instrument)) in tracks.into_iter().enumerate() {
             spec.instruments.insert(format!("i{t}"), instrument);

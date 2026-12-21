@@ -1334,6 +1334,18 @@ mod tests {
                     r#"D.rows[1][2] = 5"#,
                     "song.compile: row 1, track 2: a cell is a chain's name or empty, got a number",
                 ),
+                (
+                    r#"D.rows[2] = { "01", loop_back = "yes" }"#,
+                    "song.compile: row 2: `loop_back` must be true or false, got a string",
+                ),
+                (
+                    r#"D.rows[2] = { "01", loop_end = true }"#,
+                    "song.compile: row 2: unknown key `loop_end`",
+                ),
+                (
+                    r#"D.rows[2] = { loop_start = true }; D.rows[3] = { loop_back = true }"#,
+                    "song.compile: row 3: the loop back to row 2 plays no chain",
+                ),
             ] {
                 let err = error_of(edit);
                 assert!(err.contains(want), "{edit}: {err}");
@@ -1371,8 +1383,8 @@ mod tests {
             );
             assert_eq!(
                 position(&mut game, tune, 1),
-                Vec::<u64>::new(),
-                "an empty cell"
+                [0],
+                "an empty cell: the row alone"
             );
             assert_eq!(position(&mut game, tune, 2), [0, 0, 1]);
             crate::song_registry::stop_all();
@@ -1380,13 +1392,13 @@ mod tests {
         }
 
         #[test]
-        fn position_follows_each_track_through_its_chain_and_down_its_rows() {
+        fn every_track_plays_the_same_row_and_a_shorter_chain_repeats_in_it() {
             let _guard = lock_engine_for_test();
             engine().install_part_renderers_for_test();
             crate::song_registry::stop_all();
             let mut game = game();
             // Track 0: a beat a phrase, two to a chain, on two rows. Track
-            // 2: three beats a row.
+            // 2: three beats a row, so every row lasts three.
             let tune = compile(
                 &mut game,
                 r#"
@@ -1397,13 +1409,176 @@ mod tests {
             .unwrap();
             play(&mut game, tune);
             let _ = engine().render_for_test(2 * 48_000 + 24_000 + 100);
-            assert_eq!(position(&mut game, tune, 0), [1, 0, 1], "row 2, entry 1");
-            assert_eq!(position(&mut game, tune, 2), [0, 0, 2], "still on row 1");
+            assert_eq!(position(&mut game, tune, 0), [0, 0, 1], "row 1 again");
+            assert_eq!(position(&mut game, tune, 2), [0, 0, 2]);
             let _ = engine().render_for_test(48_000);
-            assert_eq!(position(&mut game, tune, 0), [1, 1, 1]);
+            assert_eq!(position(&mut game, tune, 0), [1, 0, 1], "row 2 together");
             assert_eq!(position(&mut game, tune, 2), [1, 0, 0]);
-            let _ = engine().render_for_test(48_000);
+            let _ = engine().render_for_test(3 * 48_000);
             assert_eq!(position(&mut game, tune, 0), [0, 0, 1], "back to row 1");
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+        }
+
+        /// The row a song of one-beat rows plays in the middle of each of
+        /// its first `beats` beats, through `song.position` on track 0:
+        /// `None` once it has ended. Each of `rows` is a Lua row table's
+        /// insides; `"a"` is a chain of one beat.
+        fn rows_played(rows: &[&str], beats: usize) -> Vec<Option<u64>> {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            let rows: Vec<String> = rows.iter().map(|r| format!("{{ {r} }}")).collect();
+            let tune: u64 = game
+                .frame()
+                .lua
+                .load(format!(
+                    r#"
+                    return song.compile({{
+                      bpm = 60,
+                      instruments = {{ lead = {{ shape = synth.ADSR }} }},
+                      phrases = {{ a = {{ steps = "C4", steps_per_beat = 1, instrument = "lead" }} }},
+                      chains = {{ a = {{ "a" }} }},
+                      rows = {{ {} }},
+                    }})
+                    "#,
+                    rows.join(", ")
+                ))
+                .eval()
+                .unwrap();
+            play(&mut game, tune);
+            let mut seen = Vec::new();
+            let _ = crate::song_registry::tests::run(24_000);
+            for _ in 0..beats {
+                seen.push(position(&mut game, tune, 0).first().copied());
+                let _ = crate::song_registry::tests::run(48_000);
+            }
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+            seen
+        }
+
+        #[test]
+        fn row_markers_are_accepted_on_a_rows_table() {
+            let _guard = lock_engine_for_test();
+            let tune = compile(
+                &mut game(),
+                r#"
+                D.rows[1].loop_start = true
+                D.rows[1].loop_back = false
+                D.rows[2] = { "01", stop = true, loop_back = true }
+                "#,
+            );
+            crate::song_registry::stop_all();
+            assert!(tune.is_ok(), "{tune:?}");
+        }
+
+        #[test]
+        fn a_song_stops_after_its_last_row() {
+            // A marker anywhere, and `loop` no longer defaults to true.
+            assert_eq!(
+                rows_played(&[r#""a", loop_start = true"#, r#""a""#], 3),
+                [Some(0), Some(1), None]
+            );
+        }
+
+        #[test]
+        fn a_loop_back_goes_to_the_nearest_loop_start_above_it() {
+            assert_eq!(
+                rows_played(
+                    &[
+                        r#""a""#,
+                        r#""a", loop_start = true"#,
+                        r#""a", loop_back = true"#
+                    ],
+                    6
+                ),
+                [Some(0), Some(1), Some(2), Some(1), Some(2), Some(1)]
+            );
+        }
+
+        #[test]
+        fn a_loop_back_without_a_loop_start_goes_to_row_0() {
+            assert_eq!(
+                rows_played(&[r#""a""#, r#""a", loop_back = true"#, r#""a""#], 5),
+                [Some(0), Some(1), Some(0), Some(1), Some(0)]
+            );
+        }
+
+        #[test]
+        fn a_stop_ends_the_song_at_its_rows_end() {
+            assert_eq!(
+                rows_played(&[r#""a""#, r#""a", stop = true"#, r#""a""#], 4),
+                [Some(0), Some(1), None, None]
+            );
+        }
+
+        #[test]
+        fn several_loops_divide_a_song_into_sections() {
+            // An intro, a loop of rows 1 and 2, then a loop of row 4 the
+            // first never reaches.
+            let rows = [
+                r#""a""#,
+                r#""a", loop_start = true"#,
+                r#""a", loop_back = true"#,
+                r#""a", loop_start = true, loop_back = true"#,
+            ];
+            assert_eq!(
+                rows_played(&rows, 5),
+                [Some(0), Some(1), Some(2), Some(1), Some(2)]
+            );
+        }
+
+        #[test]
+        fn the_retired_loop_field_still_loops_the_whole_song_or_stops_it() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            for (edit, after) in [
+                ("D.loop = true", Some(0)),
+                ("D.loop = false", None),
+                ("", Some(0)), // no `loop` and no marker: as before
+                ("D.rows[1].stop = false", None),
+            ] {
+                let tune = compile(&mut game, edit).unwrap();
+                let compiled =
+                    crate::song_registry::compiled(crate::song::SongHandle::new(tune)).unwrap();
+                assert_eq!(compiled.row_after(0), after, "{edit}");
+            }
+            crate::song_registry::stop_all();
+        }
+
+        #[test]
+        fn position_on_an_empty_song_cell_gives_the_row_and_nothing_once_stopped() {
+            let _guard = lock_engine_for_test();
+            engine().install_part_renderers_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            // Row 1 lasts three beats; row 2 leaves track 2 empty.
+            let tune = compile(&mut game, r#"D.loop = false; D.rows[2] = { "01" }"#).unwrap();
+            play(&mut game, tune);
+            let _ = crate::song_registry::tests::run(3 * 48_000 + 100);
+            assert_eq!(position(&mut game, tune, 0), [1, 0, 0]);
+            assert_eq!(position(&mut game, tune, 2), [1], "row, nil, nil");
+            let none: Vec<u64> = game
+                .frame()
+                .lua
+                .load(format!(
+                    "local r, e, s = song.position({tune}, 2) return {{ r, e == nil, s == nil }}"
+                ))
+                .eval::<Vec<LuaValue>>()
+                .unwrap()
+                .into_iter()
+                .map(|v| match v {
+                    LuaValue::Boolean(b) => u64::from(b),
+                    LuaValue::Integer(i) => i as u64,
+                    _ => 99,
+                })
+                .collect();
+            assert_eq!(none, [1, 1, 1]);
+            let _ = crate::song_registry::tests::run(48_000);
+            assert_eq!(position(&mut game, tune, 0), Vec::<u64>::new(), "ended");
+            assert_eq!(position(&mut game, tune, 2), Vec::<u64>::new());
             crate::song_registry::stop_all();
             let _ = engine().render_for_test(512);
         }

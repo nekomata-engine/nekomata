@@ -295,6 +295,18 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             }
         }
     }
+    // A one-shot pattern's track falls silent once it runs out, where a
+    // song's shorter chain repeats to fill its row (ADR 0036): rests to
+    // the longest track's end keep it silent, as running out releases its
+    // note on the step after its last.
+    if !pattern.looping {
+        let longest = pattern.tracks.iter().map(|t| t.steps.len()).max();
+        for track in &mut pattern.tracks {
+            track
+                .steps
+                .resize(longest.unwrap_or(0), super::step_doc::Step::REST);
+        }
+    }
     let number = super::instrument_doc::format_number;
     let mut out =
         String::from("-- Song file written by nekomata migrate from a pattern file.\nreturn {\n");
@@ -1199,7 +1211,7 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     if !report.hop_songs.is_empty() {
         eprintln!(
             "A HOP no longer jumps within its phrase: HOPxx plays the next phrase from its \
-             step xx, and HOPFF stops the track (see NEKOMATA_MANUAL.md, \
+             step xx, and HOPFF silences the track until its row ends (see NEKOMATA_MANUAL.md, \
              \"Migrating from the in-phrase HOP\")."
         );
     }
@@ -1866,6 +1878,8 @@ return {
 
     #[test]
     fn a_pattern_file_becomes_a_one_row_song_of_a_phrase_and_chain_per_track() {
+        // A one-shot pattern's shorter track rests to its longest's end,
+        // as it fell silent there.
         assert_eq!(
             song_text(DUET).unwrap(),
             r#"-- Song file written by nekomata migrate from a pattern file.
@@ -1888,7 +1902,8 @@ return {
       steps_per_beat = 3,
       instrument = "keys",
       steps = {
-        "C2", "-",
+        "C2", "-", "-", "-",
+        "-",
       },
     },
   },

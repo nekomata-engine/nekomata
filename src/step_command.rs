@@ -389,7 +389,7 @@ impl StepCommand {
                 0xFF => "always play".into(),
                 _ => format!("play {percent}% of the time, else hold"),
             },
-            Hop if v == 0xFF => "then stop this track".into(),
+            Hop if v == 0xFF => "then rest until the row ends".into(),
             Hop => format!("then play the next phrase from its step {v}"),
             Tpo => format!("set the song tempo to {v} bpm"),
             Pit => format!("transpose {}", semitones(f32::from(v as i8))),
@@ -623,7 +623,7 @@ mod tests {
             explained("HOP0A"),
             "then play the next phrase from its step 10"
         );
-        assert_eq!(explained("HOPFF"), "then stop this track");
+        assert_eq!(explained("HOPFF"), "then rest until the row ends");
         assert_eq!(explained("TPO78"), "set the song tempo to 120 bpm");
     }
 

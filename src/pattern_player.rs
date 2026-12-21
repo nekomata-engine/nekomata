@@ -116,7 +116,8 @@ struct Arp {
     elapsed: u32,
 }
 
-/// The `HOP` value that stops a song's track (ADR 0035).
+/// The `HOP` value that silences a song's track until its row ends (ADR
+/// 0035, ADR 0036).
 const HOP_STOP: u8 = 0xFF;
 
 /// How a song's phrase ends once a `HOP` or its last step has played: see
@@ -126,7 +127,7 @@ pub enum PhraseEnd {
     /// The track goes on to its next phrase, starting at step `from` (0
     /// where the next phrase is shorter).
     Next { from: usize },
-    /// A `HOPFF`: the track falls silent.
+    /// A `HOPFF`: the track falls silent until its row ends (ADR 0036).
     Stop,
 }
 
@@ -382,7 +383,7 @@ impl PatternPlayer {
     /// How song phrase `pattern` ends on the next sample, if it does: that
     /// sample starts a step past its end, or the step after a `HOP` (ADR
     /// 0035). A `HOPxx` goes on to the next phrase's step xx, a `HOPFF`
-    /// stops the track. The song moves the track on
+    /// silences the track until its row ends. The song moves the track on
     /// ([`PatternPlayer::continue_into`]); left alone, the phrase plays no
     /// more and finishes.
     pub fn ends_next(&self, pattern: &Pattern) -> Option<PhraseEnd> {
@@ -428,6 +429,48 @@ impl PatternPlayer {
         };
         self.clock.restart(pattern.steps_per_beat, from as u64);
         self.current_step = from;
+        for track in &mut self.tracks {
+            track.hop = Hop::default();
+        }
+    }
+
+    /// Cuts a song's phrase off where it is: releases what its tracks
+    /// hold, and it plays no more, until [`PatternPlayer::start_at`].
+    /// Doesn't allocate.
+    pub fn cut(&mut self, emit: &mut impl FnMut(Action)) {
+        for state in &mut self.tracks {
+            state.now = TrackStep::default();
+            state.arp = None;
+            if let Some(voice) = state.voice.take() {
+                emit(Action::NoteOff { voice });
+                state.released = Some(voice);
+            }
+        }
+        self.finished = true;
+    }
+
+    /// The exact sample the next tick starts on: where a song's row ends
+    /// when its longest chain's pass ends on it (ADR 0036).
+    pub fn next_tick_at(&self) -> f64 {
+        self.clock.next_tick_at()
+    }
+
+    /// Plays `pattern` from its step `from` (0 if `pattern` is shorter)
+    /// at `bpm`, starting at exact sample `at`, `now` being the next
+    /// sample [`PatternPlayer::tick`] counts: see [`PatternClock::start_at`].
+    /// Plays on from a cut or finished player too. Held voices, the last
+    /// pitch and the held voice's instrument go on, as through
+    /// [`PatternPlayer::continue_into`]. Doesn't allocate.
+    pub fn start_at(&mut self, pattern: &Pattern, from: usize, bpm: f32, at: f64, now: u64) {
+        let from = if from < pattern.max_track_len() {
+            from
+        } else {
+            0
+        };
+        self.clock
+            .start_at(bpm, pattern.steps_per_beat, from as u64, at, now);
+        self.current_step = from;
+        self.finished = false;
         for track in &mut self.tracks {
             track.hop = Hop::default();
         }

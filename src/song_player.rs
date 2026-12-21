@@ -4,20 +4,25 @@
 //! same sample and counts output samples, so the tracks' steps start on
 //! their exact samples and always meet on the beat (ADR 0017, ADR 0028).
 //!
-//! Each track runs free: once a phrase runs out, the track plays its
-//! chain's next entry, then its own next row's chain ([`Song::next_entry`]),
-//! carrying its clock on into the next phrase from the exact sample the
-//! step would have started ([`PatternPlayer::continue_into`]). A `HOPxx`
-//! ends its phrase early and starts the next on its step xx; a `HOPFF`
-//! stops the track (ADR 0035). At its first empty row a track goes back
-//! to its first row with `loop`, or falls silent without it, and the song
-//! has ended once every track has.
+//! Rows line up in time (ADR 0036). Every track plays the song's row: once
+//! a phrase runs out, the track plays its chain's next entry, carrying its
+//! clock on into the next phrase from the exact sample the step would have
+//! started ([`PatternPlayer::continue_into`]), and after the chain's last
+//! entry it starts the chain again. A `HOPxx` ends its phrase early and
+//! starts the next (or, in the chain's last entry, the chain again) on its
+//! step xx; a `HOPFF` silences the track. A row ends when its longest
+//! chain's first pass does ([`Song::row_leader`]): on that sample every
+//! track starts the next row, the one the row's markers send play to
+//! ([`Song::row_after`]), cut off wherever it was, and a track with an
+//! empty song cell there is silent for the row. Rows of empty cells take no
+//! time ([`Song::settle`]). The song has ended once there is no next row.
 //!
 //! A `TPO` on any track's step sets the song's tempo: before any track
 //! plays that sample, every track's clock takes the new tempo from the
 //! step's exact start, part-way through its own step or not, the rightmost
 //! track winning a tie ([`PatternPlayer::tempo_due`]). Each keeps its own
-//! step rate, so the tracks still meet on the beat (ADR 0028).
+//! step rate, so the tracks still meet on the beat (ADR 0028), and a row
+//! keeps its length in beats.
 //!
 //! Pure and allocation-free once built, like [`PatternPlayer`]: the main
 //! thread builds it and hands it to the mixer, which ticks it once a sample.
@@ -34,12 +39,12 @@ pub struct TrackPosition {
     pub step: usize,
 }
 
-/// One track of a playing song: where it is, and the player of the phrase
-/// it plays there. `None` once the track is silent.
+/// One track of a playing song: the chain entry it plays on the song's
+/// row, `None` while it is silent there, and the player of its phrases,
+/// kept while it is silent too (the mixer must never allocate or free).
 #[derive(Debug)]
 struct TrackPlayer {
-    row: usize,
-    entry: usize,
+    entry: Option<usize>,
     player: PatternPlayer,
 }
 
@@ -48,119 +53,207 @@ struct TrackPlayer {
 pub struct SongPlayer {
     /// The song's handle id; voices it starts carry it as their owner.
     id: u64,
+    /// The row playing; `None` once the song has ended.
+    row: Option<usize>,
+    /// Every track's, or none for a song with no phrase at all.
     tracks: [Option<TrackPlayer>; MAX_TRACKS],
-    /// Each silent track's player, kept rather than dropped: the mixer
-    /// ticks the song and must never free (a player holds its tracks in a
-    /// `Vec`). Freed with the song player, on the main thread.
-    silent: [Option<TrackPlayer>; MAX_TRACKS],
-    finished: bool,
+    /// The tempo, as the last `TPO` set it.
+    bpm: f32,
+    /// The sample the next tick plays, from the first.
+    sample: u64,
 }
 
+/// How much shorter than its row a chain is when it repeats to fill it:
+/// one as long is cut off by the row's end instead.
+const SHORTER: f64 = 1e-9;
+
 impl SongPlayer {
-    /// A player for `song`, about to start every track's first step.
+    /// A player for `song`, about to start its first row.
     /// Allocates: build it on the main thread.
     #[cfg(test)]
     pub fn new(id: u64, song: &Song) -> Self {
         Self::starting_at(id, song, 0)
     }
 
-    /// A player for `song` about to start every track at row `row`: a
-    /// track with no chain there stays silent, and the others move down
-    /// their own columns from it. Allocates: build it on the main thread.
+    /// A player for `song` about to start row `row` (or the first row
+    /// after it that takes time) on every track: a track with an empty
+    /// song cell there is silent for the row. Allocates: build it on the
+    /// main thread.
     pub fn starting_at(id: u64, song: &Song, row: usize) -> Self {
+        let row = song.settle(Some(row));
         let tracks = std::array::from_fn(|track| {
-            let phrase = song.phrase_at(track, row, 0)?;
+            let here = row.and_then(|row| song.phrase_at(track, row, 0));
+            let phrase = here.or(song.phrases.first())?;
+            let mut player = PatternPlayer::for_phrase(id, &phrase.pattern);
+            if here.is_none() {
+                player.cut(&mut |_| {});
+            }
             Some(TrackPlayer {
-                row,
-                entry: 0,
-                player: PatternPlayer::for_phrase(id, &phrase.pattern),
+                entry: here.map(|_| 0),
+                player,
             })
         });
-        let mut player = Self {
+        Self {
             id,
+            row,
             tracks,
-            silent: [const { None }; MAX_TRACKS],
-            finished: false,
-        };
-        player.finished = player.tracks.iter().all(Option::is_none);
-        player
+            bpm: song.bpm,
+            sample: 0,
+        }
     }
 
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    /// Where `track` is: `None` for a track with no chain and one that has
-    /// fallen silent.
+    /// The row playing: `None` once the song has ended.
+    pub fn row(&self) -> Option<usize> {
+        self.row
+    }
+
+    /// Where `track` is: `None` for a track silent on its row, and once
+    /// the song has ended.
     pub fn position(&self, track: usize) -> Option<TrackPosition> {
+        let row = self.row?;
         let t = self.tracks.get(track)?.as_ref()?;
+        let entry = t.entry?;
+        if t.player.is_finished() {
+            return None;
+        }
         Some(TrackPosition {
-            row: t.row,
-            entry: t.entry,
+            row,
+            entry,
             step: t.player.track_row(0).unwrap_or(t.player.current_step()),
         })
     }
 
-    /// Every track has fallen silent: a one-shot song has ended.
+    /// There is no next row: the song has ended.
     pub fn is_finished(&self) -> bool {
-        self.finished
+        self.row.is_none()
     }
 
     /// Advances one output sample on every track, sending what to sound to
     /// `emit`; `next_voice` hands out fresh voice ids. True when a position
-    /// moved: a step started on a track, or a track fell silent (which a
-    /// track running out does on the sample its next step would start).
-    /// Doesn't allocate.
+    /// moved: a step started on a track, a track fell silent (which a
+    /// track running out does on the sample its next step would start), or
+    /// a row began. Doesn't allocate.
     pub fn tick(
         &mut self,
         song: &Song,
         next_voice: &mut impl FnMut() -> u32,
         emit: &mut impl FnMut(Action),
     ) -> bool {
-        if self.finished {
+        let Some(mut row) = self.row else {
             return false;
+        };
+        let mut moved = false;
+        // The row ends first, so no track starts its chain again on the
+        // sample the next row starts.
+        if let Some(at) = self.row_ends_at(song, row) {
+            moved = true;
+            match song.settle(song.row_after(row)) {
+                Some(next) => {
+                    self.start_row(song, next, at, emit);
+                    row = next;
+                }
+                None => {
+                    for t in self.tracks.iter_mut().flatten() {
+                        t.player.cut(emit);
+                        t.entry = None;
+                    }
+                    self.row = None;
+                    return true;
+                }
+            }
         }
-        // Every track moves on to its next phrase first, so the steps about
+        // Every track moves on to its next phrase next, so the steps about
         // to start are known: a `TPO` on one sets the song's tempo on every
         // track before any plays (ADR 0028). The rightmost wins a tie.
+        let row_beats = song.row_beats(row);
         let mut tempo = None;
-        let mut moved = false;
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
-            let Some(mut phrase) = song.phrase_at(track, t.row, t.entry) else {
-                self.silent[track] = slot.take();
-                moved = true;
+            let Some(entry) = t.entry else { continue };
+            let (Some(chain), Some(mut phrase)) =
+                (song.chain_at(track, row), song.phrase_at(track, row, entry))
+            else {
                 continue;
             };
             // A phrase left to end, on its last step or a `HOPFF`, plays no
-            // more: the track falls silent.
-            if let Some(PhraseEnd::Next { from }) = t.player.ends_next(&phrase.pattern)
-                && let Some((row, entry)) = song.next_entry(track, t.row, t.entry)
-                && let Some(next) = song.phrase_at(track, row, entry)
-            {
-                (t.row, t.entry, phrase) = (row, entry, next);
-                t.player.continue_into(&phrase.pattern, from);
+            // more: the track falls silent until the row ends.
+            if let Some(PhraseEnd::Next { from }) = t.player.ends_next(&phrase.pattern) {
+                let next = if entry + 1 < chain.entries.len() {
+                    Some(entry + 1)
+                } else {
+                    // A shorter chain starts again to fill its row.
+                    (chain.beats < row_beats - SHORTER).then_some(0)
+                };
+                if let Some(next) = next
+                    && let Some(p) = song.phrase_at(track, row, next)
+                {
+                    (t.entry, phrase) = (Some(next), p);
+                    t.player.continue_into(&phrase.pattern, from);
+                }
             }
             tempo = t.player.tempo_due(&phrase.pattern).or(tempo);
         }
         if let Some((bpm, at)) = tempo {
+            self.bpm = bpm;
             for t in self.tracks.iter_mut().flatten() {
-                t.player.retime(bpm, at);
+                if t.entry.is_some() {
+                    t.player.retime(bpm, at);
+                }
             }
         }
         for (track, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
-            let Some(phrase) = song.phrase_at(track, t.row, t.entry) else {
+            let Some(entry) = t.entry else { continue };
+            let Some(phrase) = song.phrase_at(track, row, entry) else {
                 continue;
             };
             moved |= t.player.tick(&phrase.pattern, next_voice, emit);
             if t.player.is_finished() {
-                self.silent[track] = slot.take();
+                t.entry = None;
                 moved = true;
             }
         }
-        self.finished = self.tracks.iter().all(Option::is_none);
+        self.sample += 1;
         moved
+    }
+
+    /// The exact sample `row` ends on, when it ends on this one: its
+    /// longest chain's first pass ends here, past its last entry or at a
+    /// `HOPFF`.
+    fn row_ends_at(&self, song: &Song, row: usize) -> Option<f64> {
+        let leader = song.row_leader(row)?;
+        let t = self.tracks[leader].as_ref()?;
+        let entry = t.entry?;
+        let phrase = song.phrase_at(leader, row, entry)?;
+        let last = song.chain_at(leader, row)?.entries.len() - 1;
+        match t.player.ends_next(&phrase.pattern)? {
+            PhraseEnd::Next { .. } if entry < last => None,
+            _ => Some(t.player.next_tick_at()),
+        }
+    }
+
+    /// Starts `row` on every track at exact sample `at`: each with a chain
+    /// there plays it from its first step, the others are cut off.
+    fn start_row(&mut self, song: &Song, row: usize, at: f64, emit: &mut impl FnMut(Action)) {
+        self.row = Some(row);
+        for (track, slot) in self.tracks.iter_mut().enumerate() {
+            let Some(t) = slot else { continue };
+            match song.phrase_at(track, row, 0) {
+                Some(phrase) => {
+                    t.player
+                        .start_at(&phrase.pattern, 0, self.bpm, at, self.sample);
+                    t.entry = Some(0);
+                }
+                None => {
+                    t.player.cut(emit);
+                    t.entry = None;
+                }
+            }
+        }
     }
 }
 
@@ -329,9 +422,9 @@ mod tests {
     const SIXTEEN: &str = "C4,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
 
     #[test]
-    fn tracks_move_through_their_chains_and_down_their_rows_on_their_own() {
+    fn every_track_moves_to_the_next_row_together_when_its_longest_chain_ends() {
         let mut song = Playing::of(arranged(
-            true,
+            false,
             &[("a", SIXTEEN, 1.0), ("b", SIXTEEN, 1.0)],
             &[
                 ("long", &[("a", 0.0), ("b", 0.0)]),
@@ -344,11 +437,124 @@ mod tests {
         song.run(1);
         assert_eq!(
             song.at(2),
-            [Some((0, 1, 0)), Some((1, 0, 0))],
-            "the long chain's second entry, the short one's next row"
+            [Some((0, 1, 0)), Some((0, 0, 0))],
+            "the long chain's second entry, the short one again on its row"
         );
         song.run(16 * STEP);
-        assert_eq!(song.at(2), [Some((1, 0, 0)), Some((0, 0, 0))]);
+        assert_eq!(song.at(2), [Some((1, 0, 0)), Some((1, 0, 0))]);
+    }
+
+    /// A rows-only song at 60 bpm: `long` plays four one-beat steps `C4`,
+    /// `short` two, `E4, F4`, and `next` one, `G4`.
+    fn rows_of(rows: &[&[&str]]) -> Song {
+        arranged(
+            false,
+            &[
+                ("l", "C4, C4, C4, C4", 1.0),
+                ("s", "E4, F4", 1.0),
+                ("n", "G4", 1.0),
+            ],
+            &[
+                ("long", &[("l", 0.0)]),
+                ("short", &[("s", 0.0)]),
+                ("next", &[("n", 0.0)]),
+            ],
+            rows,
+        )
+    }
+
+    #[test]
+    fn a_row_lasts_as_long_as_its_longest_chain() {
+        let notes = onsets(&rows_of(&[&["short", "long"], &["next"]]), 6 * STEP);
+        assert_eq!(at(&notes, "G4"), [4 * STEP], "after four beats, not two");
+    }
+
+    #[test]
+    fn a_shorter_chain_repeats_and_is_cut_off_on_its_rows_last_sample() {
+        let song = arranged(
+            false,
+            &[("l", "C4, C4, C4", 1.0), ("s", "E4, F4", 1.0)],
+            &[("long", &[("l", 0.0)]), ("short", &[("s", 0.0)])],
+            &[&["long", "short"]],
+        );
+        let notes = onsets(&song, 4 * STEP);
+        assert_eq!(at(&notes, "E4"), [0, 2 * STEP], "it starts again");
+        assert_eq!(at(&notes, "F4"), [STEP], "and is cut off before its F4");
+
+        let mut playing = Playing::of(song);
+        playing.run(3 * STEP);
+        assert_eq!(playing.at(2), [Some((0, 0, 2)), Some((0, 0, 0))]);
+        assert!(!playing.player.is_finished(), "on the row's last sample");
+        let cut = playing.run(1);
+        assert!(playing.player.is_finished());
+        assert!(
+            cut.contains(&Action::NoteOff { voice: 6 }),
+            "the repeated E4 is released: {cut:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_song_cell_is_silent_for_its_row() {
+        let mut song = Playing::of(rows_of(&[&["long", ""], &["next", "short"]]));
+        song.run(STEP);
+        assert_eq!(song.at(2), [Some((0, 0, 0)), None]);
+        assert_eq!(song.player.row(), Some(0));
+        let notes = onsets(&song.song, 6 * STEP);
+        assert_eq!(at(&notes, "E4"), [4 * STEP], "track 2 comes in on row 2");
+        assert_eq!(
+            at(&notes, "G4"),
+            [4 * STEP, 5 * STEP],
+            "repeating under `short`"
+        );
+    }
+
+    #[test]
+    fn a_row_of_empty_song_cells_takes_no_time() {
+        let notes = onsets(&rows_of(&[&["short"], &[], &["", ""], &["next"]]), 4 * STEP);
+        assert_eq!(at(&notes, "G4"), [2 * STEP]);
+    }
+
+    #[test]
+    fn a_loop_backs_next_row_starts_on_the_exact_sample_its_row_ends() {
+        // 70 bpm at 48 kHz: a beat is 41 142.857 samples. An intro of a
+        // beat, then a loop of a beat and a third.
+        let mut song = arranged_at(
+            70.0,
+            false,
+            &[("i", "C4,C4,C4", 3.0), ("b", "E4,E4,E4,E4", 3.0)],
+            &[("intro", &[("i", 0.0)]), ("body", &[("b", 0.0)])],
+            &[&["intro"], &["body"]],
+        );
+        song.markers[1].loop_start = true;
+        song.markers[1].loop_back = true;
+        let played = onsets(&song, 41_143 * 15);
+        let beat = |b: f64| (b * 41_142.857_142_857).round() as u64;
+        let body: Vec<u64> = (0..4)
+            .map(|pass| beat(1.0 + pass as f64 * 4.0 / 3.0))
+            .collect();
+        let e4 = at(&played, "E4");
+        for start in body {
+            assert!(e4.contains(&start), "a pass at {start}: {e4:?}");
+        }
+        assert_eq!(at(&played, "C4").len(), 3, "the intro plays once");
+    }
+
+    #[test]
+    fn a_tpo_mid_row_keeps_the_rows_length_in_beats() {
+        use crate::step_command::{StepCommand, StepCommands};
+        let mut song = rows_of(&[&["long", "short"], &["next"]]);
+        // `l` is phrase 0: a TPO78 on its step 1 doubles the tempo.
+        let steps = &mut song.phrases[0].pattern.tracks[0].steps;
+        let cmd = StepCommand::parse("TPO78", steps[1].kind()).unwrap();
+        steps[1] = steps[1].with_cmds(StepCommands::one(Some(cmd)));
+        let notes = onsets(&song, 4 * STEP);
+        let fast = STEP / 2;
+        assert_eq!(at(&notes, "G4"), [STEP + 3 * fast], "four beats");
+        assert_eq!(
+            at(&notes, "E4"),
+            [0, STEP + fast],
+            "short repeats on the beat"
+        );
     }
 
     #[test]
@@ -381,41 +587,9 @@ mod tests {
         );
     }
 
-    /// Track 1 plays two rows of two steps; track 2 one step, then an
-    /// empty row before a row it never reaches; track 3 has no chain on
-    /// its first row.
-    fn ragged(looping: bool) -> Playing {
-        Playing::of(arranged(
-            looping,
-            &[("two", "C4, D4", 1.0), ("one", "E4", 1.0)],
-            &[("a", &[("two", 0.0)]), ("b", &[("one", 0.0)])],
-            &[&["a", "b", ""], &["a", "", "b"], &["", "b", "b"]],
-        ))
-    }
-
     #[test]
-    fn a_looping_song_wraps_each_track_at_its_own_first_empty_row() {
-        let mut song = ragged(true);
-        assert_eq!(song.at(3), [Some((0, 0, 0)), Some((0, 0, 0)), None]);
-        let mut seen = Vec::new();
-        for _ in 0..5 {
-            song.run(STEP);
-            seen.push(song.at(3));
-        }
-        let rows = |t: usize| seen.iter().map(|s| s[t].unwrap().0).collect::<Vec<_>>();
-        assert_eq!(rows(0), [0, 0, 1, 1, 0]);
-        assert_eq!(rows(1), [0, 0, 0, 0, 0], "row 2 is empty, so row 1 repeats");
-        assert!(seen.iter().all(|s| s[2].is_none()), "no chain on row 1");
-    }
-
-    #[test]
-    fn a_song_played_from_a_row_starts_each_track_there() {
-        let song = arranged(
-            true,
-            &[("two", "C4, D4", 1.0), ("one", "E4", 1.0)],
-            &[("a", &[("two", 0.0)]), ("b", &[("one", 0.0)])],
-            &[&["a", "b", ""], &["a", "", "b"], &["", "b", "b"]],
-        );
+    fn a_song_played_from_a_row_starts_every_track_there() {
+        let song = rows_of(&[&["long"], &["short", "", "next"], &["next"]]);
         let mut from_1 = Playing {
             player: SongPlayer::starting_at(3, &song, 1),
             song,
@@ -424,34 +598,14 @@ mod tests {
         assert_eq!(
             from_1.at(3),
             [Some((1, 0, 0)), None, Some((1, 0, 0))],
-            "a track with no chain on that row is silent"
+            "a track with an empty song cell there is silent"
         );
-        from_1.run(STEP);
-        assert_eq!(from_1.at(3), [Some((1, 0, 0)), None, Some((1, 0, 0))]);
-        from_1.run(STEP);
-        assert_eq!(
-            from_1.at(3),
-            [Some((1, 0, 1)), None, Some((2, 0, 0))],
-            "each moves down its own column from there"
-        );
-        from_1.run(STEP);
-        assert_eq!(from_1.at(3)[0], Some((0, 0, 0)), "and loops to its first");
+        from_1.run(2 * STEP);
+        assert_eq!(from_1.at(3), [Some((1, 0, 1)), None, Some((1, 0, 0))]);
+        from_1.run(1);
+        assert_eq!(from_1.at(3), [Some((2, 0, 0)), None, None]);
         let past_the_end = SongPlayer::starting_at(3, &from_1.song, 9);
         assert!(past_the_end.is_finished());
-    }
-
-    #[test]
-    fn a_one_shot_song_silences_each_track_at_its_own_first_empty_row() {
-        let mut song = ragged(false);
-        song.run(STEP);
-        assert_eq!(song.at(3), [Some((0, 0, 0)), Some((0, 0, 0)), None]);
-        song.run(STEP);
-        assert_eq!(song.at(3), [Some((0, 0, 1)), None, None]);
-        song.run(2 * STEP);
-        assert_eq!(song.at(3), [Some((1, 0, 1)), None, None]);
-        assert!(!song.player.is_finished());
-        song.run(STEP);
-        assert!(song.player.is_finished(), "every track is silent");
     }
 
     #[test]
@@ -486,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn a_looping_song_repeats_each_tracks_phrase_on_its_own_length() {
+    fn a_looping_one_row_song_repeats_its_shorter_chain_within_the_row() {
         let mut song = Playing::new(&[("C4, D4", 1.0), ("E4, F4, G4", 1.0)], true);
         assert_eq!(song.steps(), [Some(0), Some(0), None], "before it plays");
         let mut seen = Vec::new();
@@ -495,7 +649,7 @@ mod tests {
             seen.push(song.steps());
         }
         let col = |t: usize| seen.iter().map(|s| s[t].unwrap()).collect::<Vec<_>>();
-        assert_eq!(col(0), [0, 1, 0, 1, 0, 1, 0]);
+        assert_eq!(col(0), [0, 1, 0, 0, 1, 0, 0], "cut off at each row's end");
         assert_eq!(col(1), [0, 1, 2, 0, 1, 2, 0]);
         assert!(!song.player.is_finished());
         let at = song.player.position(1).unwrap();
@@ -503,25 +657,27 @@ mod tests {
     }
 
     #[test]
-    fn a_one_shot_track_falls_silent_at_its_end_and_the_song_ends_with_the_last() {
+    fn a_one_shot_song_ends_after_its_last_row_and_releases_its_notes() {
         let mut song = Playing::new(&[("C4, D4", 1.0), ("E4, F4, G4, A4", 1.0)], false);
         song.run(2 * STEP);
         assert_eq!(song.steps()[..2], [Some(1), Some(1)]);
-        let released = song.run(STEP);
+        song.run(STEP);
         assert_eq!(
             song.steps()[..2],
-            [None, Some(2)],
-            "the short track is silent"
-        );
-        assert!(
-            released.contains(&Action::NoteOff { voice: 3 }),
-            "its last note is released: {released:?}"
+            [Some(0), Some(2)],
+            "the short chain again"
         );
         song.run(STEP);
         assert!(!song.player.is_finished());
-        song.run(STEP);
+        let released = song.run(1);
         assert_eq!(song.steps()[..2], [None, None]);
-        assert!(song.player.is_finished(), "every track is silent");
+        assert!(song.player.is_finished(), "past its last row");
+        assert_eq!(song.player.row(), None);
+        assert!(
+            released.contains(&Action::NoteOff { voice: 7 })
+                && released.contains(&Action::NoteOff { voice: 8 }),
+            "the notes are released: {released:?}"
+        );
         assert!(song.run(STEP).is_empty(), "an ended song plays nothing");
     }
 
@@ -726,7 +882,7 @@ mod tests {
         let song = compile(one_row(
             70.0,
             true,
-            &[("C2", 2.0), ("E4", 3.0), ("G5", 4.0)],
+            &[("C2,C2", 2.0), ("E4,E4,E4", 3.0), ("G5,G5,G5,G5", 4.0)],
         ))
         .unwrap();
         let played = onsets(&song, 123_430);
@@ -861,7 +1017,11 @@ mod tests {
             );
             let notes = played(&mut SongPlayer::new(3, &song), &song, 2 * STEP);
             assert_eq!(starts(&notes, "C4"), [0, STEP / 2 + FAST / 2]);
-            assert_eq!(starts(&notes, "E4"), [0, STEP / 2, STEP / 2 + FAST / 2]);
+            assert_eq!(
+                starts(&notes, "E4"),
+                [0, STEP / 2, STEP / 2 + FAST / 2, STEP],
+                "and starts again, a beat and a half in, to fill its row"
+            );
         }
 
         #[test]
@@ -931,6 +1091,7 @@ mod tests {
             let steps = &mut song.phrases[phrase].pattern.tracks[0].steps;
             let cmd = Some(StepCommand::parse(text, steps[step].kind()).unwrap());
             steps[step] = steps[step].with_cmds(StepCommands::one(cmd));
+            song.recount_beats();
             song
         }
 
@@ -987,7 +1148,7 @@ mod tests {
         }
 
         #[test]
-        fn hopff_stops_the_track_and_releases_its_note() {
+        fn hopff_on_the_rows_longest_chain_ends_the_row_and_releases_its_note() {
             let mut playing = Playing::of(a_then_b(false, "HOPFF"));
             playing.run(2 * STEP);
             let released = playing.run(1);
@@ -1000,35 +1161,78 @@ mod tests {
         }
 
         #[test]
-        fn hopff_stops_a_track_of_a_looping_song_for_good() {
+        fn hopff_silences_its_track_until_the_row_ends() {
             let song = arranged(
                 true,
-                &[("a", "C4, D4, E4, F4", 1.0), ("beat", "C2, C2", 1.0)],
+                &[
+                    ("a", "C4, D4, E4, F4", 1.0),
+                    ("beat", "C2, C2, C2, C2", 1.0),
+                ],
                 &[("a", &[("a", 0.0)]), ("beat", &[("beat", 0.0)])],
                 &[&["a", "beat"]],
             );
             let song = with(song, 0, 1, "HOPFF");
+            let mut playing = Playing::of(song.clone());
+            playing.run(2 * STEP + 1);
+            assert_eq!(playing.at(2)[0], None, "silent for the rest of its row");
+            assert_eq!(playing.player.row(), Some(0));
             let notes = onsets(&song, 12 * STEP);
-            assert_eq!(at(&notes, "C4"), [0], "the stopped track never starts over");
+            assert_eq!(
+                at(&notes, "C4"),
+                [0, 4 * STEP, 8 * STEP],
+                "and back on each new row"
+            );
+            assert_eq!(at(&notes, "E4"), [0u64; 0]);
             assert_eq!(at(&notes, "C2").len(), 12, "the other track plays on");
         }
 
         #[test]
-        fn a_hop_in_the_last_phrase_of_a_one_shot_song_silences_its_track() {
+        fn a_hop_in_a_chains_last_entry_starts_the_chain_again_at_step_xx() {
             let song = arranged(
                 false,
-                &[("a", "C4, D4, E4, F4", 1.0)],
-                &[("a", &[("a", 0.0)])],
-                &[&["a"]],
+                &[
+                    ("a", "C4, D4, E4, F4", 1.0),
+                    ("beat", "C2,C2,C2,C2,C2,C2", 1.0),
+                ],
+                &[("a", &[("a", 0.0)]), ("beat", &[("beat", 0.0)])],
+                &[&["a", "beat"]],
             );
-            let mut playing = Playing::of(with(song, 0, 1, "HOP00"));
-            playing.run(2 * STEP + 1);
-            assert_eq!(playing.at(1), [None]);
-            assert!(playing.player.is_finished());
+            let notes = onsets(&with(song, 0, 1, "HOP02"), 7 * STEP);
+            assert_eq!(at(&notes, "C4"), [0, 4 * STEP]);
+            assert_eq!(at(&notes, "D4"), [STEP, 5 * STEP]);
+            assert_eq!(at(&notes, "E4"), [2 * STEP], "from step 2, within its row");
+            assert_eq!(at(&notes, "F4"), [3 * STEP]);
+            assert_eq!(at(&notes, "C2").len(), 6, "the row ends after six beats");
         }
 
         #[test]
-        fn a_looping_one_phrase_song_hops_back_into_its_phrase() {
+        fn a_rows_length_counts_its_chains_hops() {
+            // `a` hops off its step 1 into `b` at step 0: 2 + 4 beats.
+            let song = arranged(
+                false,
+                &[
+                    ("a", "C4, D4, E4, F4", 1.0),
+                    ("b", "G4, A4, B4, C5", 1.0),
+                    ("beat", "C2,C2,C2,C2,C2", 1.0),
+                    ("next", "D2", 1.0),
+                ],
+                &[
+                    ("ab", &[("a", 0.0), ("b", 0.0)]),
+                    ("beat", &[("beat", 0.0)]),
+                    ("next", &[("next", 0.0)]),
+                ],
+                &[&["ab", "beat"], &["next"]],
+            );
+            let notes = onsets(&with(song, 0, 1, "HOP00"), 8 * STEP);
+            assert_eq!(at(&notes, "D2"), [6 * STEP]);
+            assert_eq!(
+                at(&notes, "C2"),
+                [0, STEP, 2 * STEP, 3 * STEP, 4 * STEP, 5 * STEP]
+            );
+        }
+
+        #[test]
+        fn a_looping_one_phrase_song_starts_its_row_again_from_step_0() {
             let song = arranged(
                 true,
                 &[("a", "C4, D4, E4, F4", 1.0)],
@@ -1036,9 +1240,9 @@ mod tests {
                 &[&["a"]],
             );
             let notes = onsets(&with(song, 0, 2, "HOP01"), 7 * STEP);
-            assert_eq!(at(&notes, "C4"), [0]);
-            assert_eq!(at(&notes, "D4"), [STEP, 3 * STEP, 5 * STEP]);
-            assert_eq!(at(&notes, "E4"), [2 * STEP, 4 * STEP, 6 * STEP]);
+            assert_eq!(at(&notes, "C4"), [0, 3 * STEP, 6 * STEP]);
+            assert_eq!(at(&notes, "D4"), [STEP, 4 * STEP]);
+            assert_eq!(at(&notes, "E4"), [2 * STEP, 5 * STEP]);
             assert_eq!(at(&notes, "F4"), [0u64; 0]);
         }
     }

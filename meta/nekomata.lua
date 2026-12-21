@@ -894,11 +894,12 @@ function music.mutate(volume, pitch, pan) end
 ---@field cmd3? string  step command in the third command column
 ---@field instrument? string  in a song's phrase: one of the song's instruments, played from this step until a step names another
 
----**Songs** (ADR 0028): synth music arranged as rows by up to 8 **tracks**,
----each cell a **chain**, each chain a list of **phrases**. Each track plays
----its chain's phrases in turn, then moves down to its own next row, without
----waiting for the others; at its first empty row it goes back to its first
----row (or falls silent without `loop`). A phrase plays at its own
+---**Songs** (ADR 0028, ADR 0036): synth music arranged as rows by up to 8
+---**tracks**, each cell a **chain**, each chain a list of **phrases**. Every
+---track plays the same row at the same time. A row lasts as long as its
+---longest chain, in beats; a shorter chain repeats to fill it and is cut off
+---at its end, and an empty cell is silence for its row. Play goes down the
+---rows as their **row markers** say, and stops after the last. A phrase plays at its own
 ---`steps_per_beat` against the song's `bpm`, and every track starts on the
 ---same sample, so the tracks meet on every beat. Songs ride the music bus (the
 ---pause-menu Music slider), keep time with the audio rather than the frame
@@ -919,21 +920,31 @@ song = {}
 ---semitones that shift every note of it (`transpose`, default 0).
 ---@alias Nekomata.ChainEntry string|{ phrase: string, transpose?: number }
 
+---A row of a song: up to 8 cells, left to right, each a chain's name or
+---`false` (or `""`) for an empty cell, and the row's **row markers**, each
+---acting at the row's end.
+---@class Nekomata.SongRow
+---@field [integer] string|false  a chain's name, or `false` for an empty cell
+---@field loop_start? boolean  where a loop back returns to
+---@field loop_back? boolean  play goes to the nearest loop start at or above this row, or to row 0
+---@field stop? boolean  the song ends
+
 ---A song's data, the shape a song file holds.
 ---@class Nekomata.SongData
 ---@field bpm? number  beats per minute (default 120)
----@field loop? boolean  each track goes back to its first row at its first empty row (default true); without it the track falls silent there
+---@field loop? boolean  retired: `true` is a loop back on the last row, `false` stops after it; with neither `loop` nor any row marker the song loops
 ---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
 ---@field phrases table<string, Nekomata.Phrase>  phrases by name (1 to 8 of `a-z`, `0-9`, `_`, as chain names)
 ---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the 1 to 16 chain entries each plays
----@field rows (string|false)[][]  rows of up to 8 cells, left to right: a chain's name, or `false` (or `""`) for an empty cell
+---@field rows Nekomata.SongRow[]  the rows, played top to bottom as their row markers say
 
 ---Compiles a song into a playable handle, checking everything first: an
 ---unknown phrase, chain or instrument name, a bad step, a row of more
 ---than 8 tracks, a chain of more than 16 entries, a fractional transpose,
----or a chain or phrase name not 1 to 8 of `a-z`, `0-9` and `_` raises an
----error naming what is wrong and where (the phrase and step, the chain and
----entry, the row and track).
+---a chain or phrase name not 1 to 8 of `a-z`, `0-9` and `_`, an unknown
+---key on a row, a row marker that isn't a boolean, or a loop whose rows
+---hold no chain raises an error naming what is wrong and where (the phrase
+---and step, the chain and entry, the row and track).
 ---
 ---A phrase's `steps` is a **step string**, comma-separated tokens, one
 ---per step: a scientific-pitch note (`"A3"`, `"C#4"`, `"Db4"`), a rest
@@ -966,7 +977,7 @@ song = {}
 ---@return integer handle  pass to `song.play` / `song.stop` / `song.position`
 function song.compile(data) end
 
----Starts a compiled song from the start of every track; a playing song
+---Starts a compiled song from its first row; a playing song
 ---plays on. No-op on an unknown handle. At most 8 songs play at once:
 ---playing another while 8 play does nothing and logs a warning.
 ---@param handle integer  a handle from `song.compile`
@@ -978,16 +989,16 @@ function song.play(handle) end
 function song.stop(handle) end
 
 ---Stops every song and releases their voices. Live reload and reset
----already call it, and every handle is invalid afterwards. A one-shot song
----(`loop = false`) also forgets its handle once every track is silent.
+---already call it, and every handle is invalid afterwards. A song also
+---forgets its handle once it ends, at a `stop` marker or after its last row.
 function song.stop_all() end
 
----Where one track of a song is: its row, the entry of that row's chain,
----and the step of that entry's phrase, all 0-based.
----Tracks move on at their own pace, so each can be on a different row.
----Returns nothing for an unknown handle, a track with an empty cell, and a
----one-shot track that has fallen silent. Safe to poll every frame for
----syncing visuals to the music.
+---Where one track of a song is: the song's row, the entry of that row's
+---chain, and the step of that entry's phrase, all 0-based. Every track
+---reports the same row. A track silent on its row (an empty cell, or after
+---a `HOPFF`) returns `row, nil, nil`; an unknown handle or a song that has
+---ended returns nothing. Safe to poll every frame for syncing visuals to
+---the music.
 ---@param handle integer  a handle from `song.compile`
 ---@param track integer  the track, 0 to 7: a row's cells from the left
 ---@return integer? row

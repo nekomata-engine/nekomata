@@ -383,6 +383,7 @@ pub(crate) fn compile_problem(song: &Song) -> Option<String> {
         phrases,
         chains,
         rows,
+        markers: Vec::new(),
     };
     crate::song::compile(spec).err().map(|e| e.message)
 }
@@ -1561,6 +1562,7 @@ pub(crate) fn audition_spec(
         phrases: BTreeMap::from([(phrase.to_string(), spec)]),
         chains: BTreeMap::from([(phrase.to_string(), vec![EntrySpec::from(phrase)])]),
         rows: vec![vec![Some(phrase.to_string())]],
+        markers: Vec::new(),
     })
 }
 
@@ -1628,6 +1630,7 @@ pub(crate) fn arrangement_spec(
         } else {
             rows
         },
+        markers: Vec::new(),
     })
 }
 

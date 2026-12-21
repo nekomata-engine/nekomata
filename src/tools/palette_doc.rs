@@ -319,6 +319,11 @@ impl PaletteDoc {
         self.palette().colors() == Palette::pico8().colors()
     }
 
+    /// The **source palette** the slots name.
+    pub(crate) fn source(&self) -> &Palette {
+        &self.source
+    }
+
     /// The **palette** the game draws with.
     pub(crate) fn palette(&self) -> Palette {
         crate::palette_edits::apply(&self.source, &self.edits.slots).palette

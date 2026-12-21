@@ -22,6 +22,7 @@ pub(crate) mod migrate;
 mod model_init;
 mod palette_doc;
 mod palette_editor;
+mod palette_preview;
 mod piano;
 mod pitch;
 mod restricted_loader;
@@ -228,7 +229,10 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 .unwrap_or_default(),
         ),
         save_inspector: save_inspector::State::new(project_path),
-        palette_editor: palette_editor::State::new(project_dir.as_deref()),
+        palette_editor: palette_editor::State::new(
+            project_dir.as_deref(),
+            project_config.sprite_size,
+        ),
         instruments: instruments::State::new(project_dir.as_deref(), audio.is_some()),
         animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
         sends: sends::State::new(project_dir.as_deref()),
@@ -309,6 +313,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         {
             state.sheet_editor.sheet_reloaded(w, h);
             state.animations.sheet_reloaded(w, h);
+            state.palette_editor.sheet_reloaded(v);
             crate::msg::info!("tools loaded the sprite sheet ({w}x{h})");
         }
 

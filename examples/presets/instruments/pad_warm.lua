@@ -3,6 +3,7 @@
 return {
   freq = 261.63,
   volume = 0.45,
+  reverb = 0.4,
   parts = {
     {
       model = synth.VA,

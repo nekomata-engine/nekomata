@@ -3,6 +3,8 @@
 return {
   freq = 523.25,
   volume = 0.5,
+  reverb = 0.45,
+  delay_send = 0.3,
   parts = {
     {
       model = synth.FM2,

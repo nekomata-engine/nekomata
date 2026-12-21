@@ -3,6 +3,7 @@
 return {
   freq = 392,
   volume = 1,
+  reverb = 0.4,
   parts = {
     {
       model = synth.STRING,

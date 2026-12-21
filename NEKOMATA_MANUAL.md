@@ -3626,7 +3626,9 @@ destination, LFO shape and rate (**HZ** or a beat division).
   marked. Picking one replaces the open instrument with it, locks or not. **New** copies the picked preset's
   file into your `instruments/` folder under the next free name (`fx_coin_1`)
   and opens it. The copy is yours: a later nekomata that retunes the preset
-  leaves it alone. To hear them all, run `examples/presets`, whose
+  leaves it alone. The pad, orchestral and other spacious presets carry
+  `reverb` and `delay_send` levels, so a copy sounds through your project's
+  [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
   `instruments/` folder holds the factory presets.
 - **Randomize**, right of the knobs, rolls new values for the instrument's freq
   and volume and the selected part's model, controls, flat envelope, slide and

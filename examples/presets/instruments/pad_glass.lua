@@ -3,6 +3,7 @@
 return {
   freq = 261.63,
   volume = 1,
+  reverb = 0.5,
   parts = {
     {
       model = synth.WAVETABLE,

@@ -59,10 +59,15 @@ links to one.**
 - **Our own sound data only.** DX7 voices in factory presets are written
   for nekomata, not taken from Yamaha's banks (ADR 0021); no TI words; no
   product names in file names (`keys_epiano`, not a brand).
-- **Dry, and no new DSP.** Factory presets use what an instrument can do
-  today. With no send effects in V1 (ADR 0021), space comes from detuned
-  second parts and slow modulation, and drive from the waveshaping and VA
-  models. Reverb and delay are a separate follow-up.
+- **No new DSP.** Factory presets use what an instrument can do today.
+  Drive comes from the waveshaping and VA models. Space came from detuned
+  second parts and slow modulation while V1 had no send effects (ADR
+  0021); since the sends (ADR 0027), the pad and orchestral presets, and
+  the voice, keys and pluck presets the ambient and symphonic demos play
+  (`voice_choir`, `voice_formant_pad`, `keys_bell`, `pluck_mallet`), carry
+  `reverb` and `delay_send` levels, set against the default send settings.
+  A copy plays through its own project's sends. Basses, drums and the rest
+  stay dry.
 - **Checked by a test and by ear.** One headless test over the folder
   checks that every factory preset sounds, peaks below full scale, follows
   the note within ±10 cents from C2 to C6 (unless pinned, a drum, all

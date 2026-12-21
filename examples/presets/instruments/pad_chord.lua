@@ -7,6 +7,7 @@ return {
   morph = 0.35,
   freq = 261.63,
   volume = 1,
+  reverb = 0.4,
   amp = 1.3,
   aux = 0,
   mods = {

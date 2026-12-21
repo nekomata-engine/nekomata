@@ -7,6 +7,7 @@ return {
   morph = 1,
   freq = 294,
   volume = 0.87,
+  reverb = 0.3,
   filter = synth.LOWPASS,
   cutoff = 0.72,
   resonance = 0,

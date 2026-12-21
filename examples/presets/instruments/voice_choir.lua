@@ -3,6 +3,7 @@
 return {
   freq = 220,
   volume = 1,
+  reverb = 0.45,
   parts = {
     {
       model = synth.SPEECH,

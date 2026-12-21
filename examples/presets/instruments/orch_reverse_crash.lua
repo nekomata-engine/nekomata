@@ -3,6 +3,7 @@
 return {
   freq = 440,
   volume = 1,
+  reverb = 0.25,
   parts = {
     {
       model = synth.FILTERED_NOISE,

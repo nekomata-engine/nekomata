@@ -3,6 +3,7 @@
 return {
   freq = 261.63,
   volume = 1,
+  reverb = 0.45,
   parts = {
     {
       model = synth.WAVE_TERRAIN,

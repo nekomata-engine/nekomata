@@ -3,6 +3,8 @@
 return {
   freq = 261.63,
   volume = 1,
+  reverb = 0.6,
+  delay_send = 0.3,
   parts = {
     {
       model = synth.CHORDS,

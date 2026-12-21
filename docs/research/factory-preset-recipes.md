@@ -184,8 +184,10 @@ patches; their numbers are a first guess to adjust by ear.
 
 ### 2.5 Dry substitutes for effects and drive
 
-Factory presets carry no send effects (ADR 0021, #275). What each effect
-becomes:
+When this was written, factory presets carried no send effects (ADR 0021,
+#275). They now carry reverb and delay levels where space suits them (ADR
+0027, #311); the substitutes below still give the dry presets their space and
+drive. What each effect becomes:
 
 | Effect the recipe wants | Dry substitute |
 |---|---|

@@ -1445,6 +1445,29 @@ mod tests {
         }
 
         #[test]
+        fn a_song_is_on_its_start_row_from_play_before_the_mixer_has_it() {
+            let _guard = lock_engine_for_test();
+            crate::song_registry::stop_all();
+            let mut game = game();
+            let tune = compile(&mut game, r#"D.rows[2] = { "01", false, "02" }"#).unwrap();
+            game.frame()
+                .lua
+                .load(format!("song.play({tune}, 1)"))
+                .exec()
+                .unwrap();
+            let row: Option<u64> = game
+                .frame()
+                .lua
+                .load(format!("return song.row({tune})"))
+                .eval()
+                .unwrap();
+            assert_eq!(row, Some(1));
+            assert_eq!(position(&mut game, tune, 0), [1, 0, 0]);
+            crate::song_registry::stop_all();
+            let _ = engine().render_for_test(512);
+        }
+
+        #[test]
         fn a_song_stops_after_its_last_row() {
             assert_eq!(
                 rows_seen(&[r#""a""#, r#""a""#], "song.play(S)", &[], 3),

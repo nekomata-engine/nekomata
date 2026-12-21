@@ -1645,26 +1645,33 @@ impl SongSlot {
     };
 }
 
-/// A silent track's packed position: every position bit set.
+/// A silent track's packed position: every position bit set. A slot no
+/// song has played in holds it with tag 0, which no song's [`id_tag`] is.
 const SILENT: u64 = (1 << 48) - 1;
 
+/// The 16 bits [`pack_position`] keeps of song `id`: 1 to 0xFFFF, never
+/// 0, so no song reads a slot no song has played in as its own.
+fn id_tag(id: u64) -> u64 {
+    id % 0xFFFF + 1
+}
+
 /// Packs a song's id and one track's position into one atomic word, so a
-/// reader never pairs one song's id with another's position: the id's low
-/// 16 bits, then the row and the entry (12 bits each, at most 0xFFE) and
-/// the step (24 bits); [`SILENT`] for a silent track.
+/// reader never pairs one song's id with another's position: the id's
+/// [`id_tag`] (16 bits), then the row and the entry (12 bits each, at most
+/// 0xFFE) and the step (24 bits); [`SILENT`] for a silent track.
 fn pack_position(id: u64, at: Option<TrackPosition>) -> u64 {
     let position = at.map_or(SILENT, |at| {
         ((at.row.min(0xFFE) as u64) << 36)
             | ((at.entry.min(0xFFE) as u64) << 24)
             | at.step.min(0xFF_FFFF) as u64
     });
-    ((id & 0xFFFF) << 48) | position
+    (id_tag(id) << 48) | position
 }
 
 /// What [`pack_position`] packed for song `id`: `None` when the word holds
 /// another song's, `Some(None)` for a silent track.
 fn unpack_position(packed: u64, id: u64) -> Option<Option<TrackPosition>> {
-    if packed >> 48 != id & 0xFFFF {
+    if packed >> 48 != id_tag(id) {
         return None;
     }
     let position = packed & SILENT;
@@ -2748,6 +2755,44 @@ mod tests {
         let song = Box::into_raw(Box::new(song));
         let player = Box::into_raw(Box::new(SongPlayer::new(id, unsafe { &*song })));
         e.post(Event::SongStart { slot, player, song });
+    }
+
+    #[test]
+    fn a_slot_no_song_has_played_in_holds_no_songs_position() {
+        let e = fresh();
+        let first = crate::song::SongHandle::FIRST_ID;
+        // Ids whose low 16 bits are 0, the first song's among them.
+        for id in [first, first + 0x1_0000, 0x7_0000_0000] {
+            assert_eq!(e.song_row(0, id), None, "song {id:#x}'s row");
+            assert_eq!(e.song_position(0, id, 0), None, "song {id:#x}'s track");
+        }
+    }
+
+    #[test]
+    fn a_song_whose_id_bits_wrap_to_0_reports_its_position() {
+        let e = fresh();
+        let id = crate::song::SongHandle::FIRST_ID + 0x1_0000;
+        let patch = psl_patch(true);
+        let steps = ["C4", "D4"]
+            .map(|n| crate::pattern::parse_note_token(n).unwrap())
+            .to_vec();
+        start_song(
+            &e,
+            0,
+            id,
+            one_row_song(vec![(steps, patch)], 60.0, 1.0, true),
+        );
+        let _ = e.render_for_test(48_000 + 100);
+        assert_eq!(e.song_row(0, id), Some(Some(0)));
+        assert_eq!(
+            e.song_position(0, id, 0),
+            Some(Some(TrackPosition {
+                row: 0,
+                entry: 0,
+                step: 1
+            }))
+        );
+        assert_eq!(e.song_row(0, id + 1), None, "another song's");
     }
 
     /// A looping one-track song of `steps` at 60 bpm, one step a beat,

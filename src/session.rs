@@ -3891,8 +3891,8 @@ mod tests {
             seen.push(note);
         };
         game.frame().lua.load("_update()").exec().unwrap(); // starts the intro
-        step(&mut game, 0.25, "nil");
-        step(&mut game, 1.0, "nil"); // the intro has played once
+        step(&mut game, 0.0, "nil");
+        step(&mut game, 1.25, "nil"); // the intro has played once
         step(&mut game, 2.0, "input.BTN2"); // still calm: combat waits
         step(&mut game, 2.0, "nil"); // calm's two bars are up
         step(&mut game, 1.0, "nil"); // the combat loop's second row

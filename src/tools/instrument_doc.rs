@@ -909,6 +909,21 @@ pub(crate) fn holds_while_gated(part: &Part) -> bool {
     })
 }
 
+/// How long a resolved part takes to swell to its loudest, in ms: its
+/// start offset, then the longest attack and hold of its level envelopes.
+/// Not their decay: one that decays to a sustain of 0 has faded by then.
+/// The test-only `measure` module's question, so test-only too.
+#[cfg(test)]
+pub(crate) fn swell_ms(part: &Part) -> f32 {
+    let envelopes = part.mods.iter().filter_map(|m| match m.kind {
+        ModKind::Envelope { env, .. } if m.dest == ModDest::Level => {
+            Some(env.attack_ms + env.hold_ms)
+        }
+        _ => None,
+    });
+    part.delay_ms + envelopes.fold(0.0, f32::max)
+}
+
 /// Whether a resolved part rings out by itself: its model shapes its own
 /// decay, or a low-pass gate closes on it.
 pub(crate) fn rings_out(part: &Part) -> bool {

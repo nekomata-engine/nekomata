@@ -8,6 +8,7 @@ return {
   dx7 = "brass",
   freq = 220,
   volume = 0.66,
+  reverb = 0.35,
   filter = synth.LOWPASS,
   cutoff = 0.72,
   resonance = 0,

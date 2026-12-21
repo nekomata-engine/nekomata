@@ -8,28 +8,43 @@
 //! How a sound is measured depends on whether it holds while its note
 //! does:
 //!
-//! - A **sustained** instrument is held for [`RELEASE_MS`], then released,
-//!   in a render of [`SUSTAINED_MS`]; its RMS is over the whole render.
+//! - A **sustained** instrument is held until its level envelopes have
+//!   swelled to their loudest ([`swell_ms`]: a part's start offset,
+//!   attack and hold), as a song's long note would be, then for
+//!   [`RELEASE_MS`] more, and released. Its RMS is over the
+//!   [`SUSTAINED_MS`] from the swell on (the decay to the sustain, the
+//!   sustain and the release), never a slow attack's swell alone. Its
+//!   pitch is still read early in the note, as a one-shot's is.
 //! - A **one-shot** (a model that shapes its own decay, a low-pass gate,
 //!   or a level envelope that ends by itself) is rendered for up to
 //!   [`ONE_SHOT_MS`], and its RMS is over its own decay: from the note-on
 //!   until it falls [`DECAY_FLOOR_DB`] below its loudest. It is never
 //!   released, as a game's `synth.sfx` plays it, so a long string or bell
 //!   rings out whole, unless some part of it holds while its note does (a
-//!   pad under a struck part): that part is released at [`RELEASE_MS`],
-//!   as a song's note would end it, rather than held for the whole
-//!   render.
+//!   pad under a struck part): that part swells whole and is released
+//!   [`RELEASE_MS`] later, as a song's long note would end it, rather
+//!   than held for the whole render.
+//!
+//! The sends are left out: an instrument is measured dry, whatever its
+//! `reverb` and `delay_send` levels. The sends belong to the project it
+//! plays in (ADR 0027), so they are no part of its level or pitch, and a
+//! reverb tail would stretch a one-shot's decay. `nekomata bounce --wet`
+//! renders them.
 //!
 //! Peaks are read before the mixer's soft clip (its `tanh` undone), so a
 //! peak of 1 or more is a sound that would clip.
 
-use super::instrument_doc::{InstrumentDoc, holds_a_part, rings_out};
+use super::instrument_doc::{self, InstrumentDoc, holds_a_part, holds_while_gated, rings_out};
 use crate::audio_engine::{AudioEngine, Bus};
 use crate::synth::SAMPLE_RATE;
 
-/// When a sustained note is released, in ms.
+/// When a held note is released, in ms after its held parts have swelled
+/// ([`swell_ms`]).
 pub(crate) const RELEASE_MS: usize = 500;
-/// How long a sustained instrument is rendered, in ms.
+/// The longest swell a measure waits for, in ms: an envelope held for
+/// minutes still gets a render of bounded length.
+pub(crate) const MAX_SWELL_MS: usize = 10_000;
+/// How long a sustained instrument is rendered after it swells, in ms.
 pub(crate) const SUSTAINED_MS: usize = 1000;
 /// How long a one-shot is rendered at most, in ms.
 pub(crate) const ONE_SHOT_MS: usize = 4000;
@@ -82,21 +97,41 @@ pub(crate) fn is_one_shot(doc: &InstrumentDoc) -> bool {
     !doc.sustains() || resolved.parts.iter().flatten().any(rings_out)
 }
 
+/// How long the parts of `doc` that hold while its note does take to
+/// swell to their loudest ([`instrument_doc::swell_ms`]), in ms, at most
+/// [`MAX_SWELL_MS`]. 0 for an instrument with no held part.
+pub(crate) fn swell_ms(doc: &InstrumentDoc) -> usize {
+    let resolved = doc.to_opts().resolve(1, Bus::Sfx);
+    let ms = resolved
+        .parts
+        .iter()
+        .flatten()
+        .filter(|p| !rings_out(p) && holds_while_gated(p))
+        .map(instrument_doc::swell_ms)
+        .fold(0.0, f32::max);
+    (ms.ceil() as usize).min(MAX_SWELL_MS)
+}
+
 /// `doc` played at `hz` alone, released as the module doc says: the mono
-/// samples as the mixer outputs them.
+/// samples as the mixer outputs them, dry (see the module doc), a
+/// sustained instrument's from the note-on to [`SUSTAINED_MS`] past its
+/// [`swell_ms`].
 pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
     let played = InstrumentDoc {
         freq: hz,
+        reverb: 0.0,
+        delay_send: 0.0,
         ..doc.clone()
     };
     let instrument = played.to_opts().resolve(1, Bus::Sfx);
+    let swell = swell_ms(doc);
     let ms = if is_one_shot(doc) {
-        ONE_SHOT_MS
+        ONE_SHOT_MS.max(swell + SUSTAINED_MS)
     } else {
-        SUSTAINED_MS
+        swell + SUSTAINED_MS
     };
     if holds_a_part(doc) {
-        AudioEngine::render_released_for_test(instrument, frames(RELEASE_MS), frames(ms))
+        AudioEngine::render_released_for_test(instrument, frames(swell + RELEASE_MS), frames(ms))
     } else {
         AudioEngine::render_alone_for_test(instrument, frames(ms))
     }
@@ -105,24 +140,33 @@ pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
 /// Measures `doc` played at `hz` (see the module doc).
 pub(crate) fn measure(doc: &InstrumentDoc, hz: f32) -> Measurement {
     let one_shot = is_one_shot(doc);
-    let mono = render(doc, hz);
-    let peak = mono
+    let rendered = render(doc, hz);
+    // A sustained instrument from its swell on, a one-shot from its
+    // note-on (see the module doc).
+    let read_from = if one_shot { 0 } else { frames(swell_ms(doc)) };
+    let mono = &rendered[read_from.min(rendered.len())..];
+    // The peak over the whole render: an attack can overshoot the sustain.
+    let peak = rendered
         .iter()
         .fold(0.0f32, |m, s| m.max(s.abs()))
         .min(1.0 - f32::EPSILON)
         .atanh();
     let end = if one_shot {
-        decay_end(&mono)
+        decay_end(mono)
     } else {
         mono.len()
     };
     let span = &mono[..end.max(1)];
     let rms = (span.iter().map(|s| s * s).sum::<f32>() / span.len() as f32).sqrt();
-    // A steady stretch to read the pitch from: after the attack, before
-    // the release.
+    // A steady stretch to read the pitch from, early in the note, before a
+    // slow part (a sub-octave, a noise bed) swells over the one that plays
+    // it: past the first transient, before any release. A one-shot's
+    // render starts at its note-on, so `end` counts in it too.
     let from = frames(if one_shot { 20 } else { 100 });
-    let to = end.min(frames(RELEASE_MS)).min(from + 2 * PITCH_WINDOW);
-    let pitch_hz = (to > from).then(|| pitch_hz(&mono[from..to])).flatten();
+    let to = if one_shot { end } else { rendered.len() }
+        .min(frames(RELEASE_MS))
+        .min(from + 2 * PITCH_WINDOW);
+    let pitch_hz = (to > from).then(|| pitch_hz(&rendered[from..to])).flatten();
     Measurement {
         peak,
         rms,
@@ -236,6 +280,62 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_attack_is_measured_at_the_level_it_sustains_at() {
+        let pad = |attack: u32| {
+            format!(
+                "return {{ model = synth.VA, mods = {{ {{ shape = synth.ADSR, \
+                 dest = synth.LEVEL, amount = 1, attack = {attack}, decay = 500, \
+                 sustain = 0.8, release = 300 }} }} }}"
+            )
+        };
+        let load = |text: String| super::super::instrument_doc::load(&text).unwrap();
+        let fast = measure(&load(pad(5)), C4_HZ);
+        let slow = measure(&load(pad(2500)), C4_HZ);
+        assert!(!slow.one_shot);
+        let gap = db(slow.rms) - db(fast.rms);
+        assert!(
+            gap.abs() < 1.0,
+            "the slow attack reads {gap:+.1} dB off the fast one"
+        );
+        // Read early in the swell, where the level is low: the pitch
+        // detector normalises it.
+        assert!(slow.pitch_hz.is_some(), "its pitch is read");
+    }
+
+    #[test]
+    fn a_one_shots_slow_held_part_swells_whole_before_its_release() {
+        // A struck string over a pad that takes 2 s to swell.
+        let text = "return { parts = { \
+             { model = synth.STRING, harmonics = 0.2, timbre = 0.5, morph = 0.3 }, \
+             { model = synth.VA, mods = { { shape = synth.ADSR, dest = synth.LEVEL, \
+               amount = 1, attack = 2000, decay = 100, sustain = 0.8, release = 300 } } } } }";
+        let doc = super::super::instrument_doc::load(text).unwrap();
+        let m = measure(&doc, C4_HZ);
+        assert!(m.one_shot);
+        assert!(
+            m.span_ms > (2000 + RELEASE_MS) as f32,
+            "the pad is cut off at {:.0} ms",
+            m.span_ms
+        );
+    }
+
+    #[test]
+    fn an_instruments_send_levels_leave_its_measurement_alone() {
+        // A one-shot: a reverb tail would stretch the decay it is read over.
+        let text = "return { model = synth.STRING, harmonics = 0.2, timbre = 0.8, morph = 0.9 }";
+        let doc = super::super::instrument_doc::load(text).unwrap();
+        let sent = InstrumentDoc {
+            reverb: 1.0,
+            delay_send: 1.0,
+            ..doc.clone()
+        };
+        let (dry, wet) = (measure(&doc, C4_HZ), measure(&sent, C4_HZ));
+        assert_eq!(wet.rms, dry.rms);
+        assert_eq!(wet.peak, dry.peak);
+        assert_eq!(wet.span_ms, dry.span_ms);
+    }
+
+    #[test]
     fn the_pitch_detector_reads_a_tone_to_within_a_cent() {
         for hz in [65.41, 261.63, 1046.5] {
             let got = pitch_hz(&sine(hz, 16_000)).unwrap();
@@ -297,7 +397,11 @@ mod tests {
             if m.one_shot {
                 format!(" over its {:.0} ms decay", m.span_ms)
             } else {
-                format!(", released at {RELEASE_MS} ms of {SUSTAINED_MS}")
+                let swell = swell_ms(doc);
+                format!(
+                    ", loudest at {swell} ms, released {RELEASE_MS} ms later, \
+                     read over {SUSTAINED_MS} ms"
+                )
             },
             db(m.peak),
             if m.peak >= 1.0 { "  CLIPS" } else { "" },

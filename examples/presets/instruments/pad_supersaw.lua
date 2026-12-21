@@ -3,6 +3,7 @@
 return {
   freq = 220,
   volume = 0.7,
+  reverb = 0.35,
   parts = {
     {
       model = synth.SWARM,

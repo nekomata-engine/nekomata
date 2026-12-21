@@ -3,6 +3,7 @@
 return {
   freq = 220,
   volume = 0.9,
+  reverb = 0.4,
   parts = {
     {
       model = synth.STRING_MACHINE,

@@ -3,6 +3,7 @@
 return {
   freq = 220,
   volume = 0.76,
+  reverb = 0.3,
   parts = {
     {
       model = synth.VA_VCF,

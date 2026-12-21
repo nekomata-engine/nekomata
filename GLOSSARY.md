@@ -473,12 +473,12 @@ details, no specs.
   **song cell** names a **chain** or is empty. Every track plays the same
   row at the same time, and play goes down the rows, steered by their
   **row markers**, stopping after the last. Holds the tempo every track
-  plays at. (ADR 0028, ADR 0035)
+  plays at. (ADR 0028, ADR 0036)
   _Avoid_: arrangement, tune, sequence.
 - **Row** — one line of a **song**: its index, one **song cell** per
   **track** and its **row markers**. It lasts as long as its longest
   **chain**, in beats; a row of empty song cells lasts no time.
-  (ADR 0035)
+  (ADR 0036)
   _Avoid_: pattern (PICO-8's word for it; see **Pattern**), frame.
 - **Song cell** — one **track**'s place on a **row**, naming a **chain**
   or empty. An empty song cell is silence for its row. Always "song
@@ -487,7 +487,7 @@ details, no specs.
 - **Row marker** — a mark on a **row** that steers play at the row's
   end: **loop start**, **loop back** or **stop**. A row can carry any of
   them. Several loop start and loop back pairs divide a **song** into
-  sections. (ADR 0035)
+  sections. (ADR 0036)
   _Avoid_: pattern flag, loop point.
 - **Loop start** — the **row marker** a **loop back** returns to.
   _Avoid_: loop begin, loop point.

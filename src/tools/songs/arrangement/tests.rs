@@ -702,6 +702,90 @@ fn the_overview_follows_the_playhead_from_the_row_the_song_plays_from() {
     crate::song_registry::stop_all();
 }
 
+/// Rows 0 to 3 each play a one-beat chain on track 1, at 60 bpm: row 1
+/// has a loop start, row 2 a loop back; row 3 is a section of its own.
+const SECTIONS: &str = "\
+return {
+  bpm = 60,
+  instruments = { bass = require(\"instruments.bass\") },
+  phrases = { n = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\" } } },
+  chains = { a = { \"n\" }, b = { \"n\" }, c = { \"n\" }, d = { \"n\" } },
+  rows = {
+    { \"a\" }, { \"b\", loop_start = true }, { \"c\", loop_back = true },
+    { \"d\", loop_start = true, loop_back = true },
+  },
+}
+";
+
+#[test]
+fn shift_space_plays_from_the_cursors_row_and_the_cursor_follows_a_loop_back() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    // The cursor on track 2, which plays nothing: it follows the song's row.
+    keys(
+        &mut state,
+        &[arrow(2, 1), Arrange::Play { from_cursor: true }],
+    );
+    assert_eq!(state.toast, None);
+    let handle = state.playing.unwrap();
+    assert_eq!(
+        crate::song_registry::row(handle),
+        Some(2),
+        "from the cursor's row"
+    );
+    render(BEAT / 2);
+    state.sync(0.0);
+    assert_eq!((state.arr.row, state.overview_playhead()), (2, Some(0.0)));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(state.arr.row, 1, "back to the loop start");
+    assert_eq!(state.overview_playhead(), Some(1.0));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!((state.arr.row, state.overview_playhead()), (2, Some(2.0)));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(
+        (state.arr.row, state.overview_playhead()),
+        (1, Some(1.0)),
+        "round again"
+    );
+    crate::song_registry::stop_all();
+}
+
+#[test]
+fn shift_space_below_the_songs_last_row_says_so_as_song_play_would() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    keys(
+        &mut state,
+        &[arrow(5, 0), Arrange::Play { from_cursor: true }],
+    );
+    assert_eq!(state.playing, None);
+    assert_eq!(
+        state.toast.as_deref(),
+        Some("can't play: row 5 is past the song's 4 rows (0 to 3)")
+    );
+}
+
+#[test]
+fn the_cursor_and_the_overview_follow_a_jump() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    keys(&mut state, &[Arrange::Play { from_cursor: false }]);
+    render(BEAT / 2);
+    state.sync(0.0);
+    assert!(!state.overview().unwrap().holds_row(3));
+    crate::song_registry::jump(state.playing.unwrap(), 3).unwrap();
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(state.arr.row, 3);
+    let layout = state.overview().unwrap();
+    assert_eq!(layout.rows[0].row, 3, "laid out afresh from the jump's row");
+    assert_eq!(state.overview_playhead(), Some(0.0));
+    crate::song_registry::stop_all();
+}
+
 #[test]
 fn the_clear_unused_field_and_toast_count_what_goes() {
     let unused = |chains: usize, phrases: usize| song_doc::Unused {

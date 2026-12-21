@@ -247,17 +247,12 @@ pub fn play(handle: SongHandle) -> bool {
     SONG_REGISTRY.lock().unwrap().play(handle, 0)
 }
 
-/// Starts a song from row `row` (from 0): each track with a chain there
+/// Starts a song from row `row` (from 0), as `song.play` does and the
+/// song editor plays from its cursor's row: each track with a chain there
 /// starts on it, the others are silent for the row (see
-/// [`SongPlayer::starting_at`]). A playing song plays on. False as for
-/// [`play`]. The song editor plays from its cursor's row with it.
-#[cfg(desktop)]
-pub fn play_from(handle: SongHandle, row: usize) -> bool {
-    SONG_REGISTRY.lock().unwrap().play(handle, row)
-}
-
-/// [`play_from`] for `song.play`: an error for a row the song doesn't
-/// have, naming its row count. Ok(false) as [`play`]'s false.
+/// [`SongPlayer::starting_at`]). A playing song plays on. An error for a
+/// row the song doesn't have, naming its row count; Ok(false) as
+/// [`play`]'s false.
 pub fn play_row(handle: SongHandle, row: usize) -> Result<bool, String> {
     let mut registry = SONG_REGISTRY.lock().unwrap();
     if let Some(compiled) = registry.songs.get(&handle.id()) {
@@ -398,7 +393,7 @@ pub(crate) mod tests {
         spec.rows.push(vec![None, Some("c1".into())]);
         let s = add(compile(spec).unwrap());
         let row_entry = |t| position(s, t).map(|p| (p.row, p.entry));
-        assert!(play_from(s, 1));
+        assert_eq!(play_row(s, 1), Ok(true));
         assert_eq!((row_entry(0), row_entry(1)), (None, Some((1, 0))));
         let _ = run(STEP / 2);
         assert_eq!((row_entry(0), row_entry(1)), (None, Some((1, 0))));

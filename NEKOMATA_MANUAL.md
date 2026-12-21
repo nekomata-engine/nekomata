@@ -1772,14 +1772,23 @@ gone: `song.compile` refuses a song that still has it, naming
 `loop = true` becomes `loop_back = true` on the last row, and `loop = false`
 just goes, since a song with no markers stops after its last row. A file
 whose `loop` it rewrites into a marker is written as the song editor writes
-it. Running it again changes nothing.
+it. Running it again changes nothing in the files.
+
+A song file with no `loop` at all used to loop, as `loop` defaulted to true,
+and now stops after its last row. Migrate can't tell a song written that way
+from one meant to stop, so it leaves those files as they are and names each
+song file that has no `loop` and no row marker. Give the row to loop back
+from `loop_back = true` in each one that should loop.
 
 A row whose chains differ in length plays differently now: its shorter
 chains repeat and are cut off where the longest one ends, where before each
 track wrapped on its own length. Migrate leaves those notes alone, since
-there's no exact translation, and lists each such row with the song, the
-row and the tracks playing the shorter chains (rows and tracks counted from
-1). Listen to each one.
+there's no exact translation, and lists each such row of every song file,
+with the song, the row (from 0, as the song grid numbers it) and the tracks
+playing the shorter chains (`T1` to `T8` as 1 to 8). A song file that
+doesn't open or compile is named with the reason, its rows unchecked. These
+warnings come every time migrate runs, until you change the rows. Listen to
+each one.
 
 A song written in game code (a `song.compile` table) isn't migrated: delete
 its `loop = true` and add `loop_back = true` to its last row's table.

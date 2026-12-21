@@ -2381,6 +2381,12 @@ mod tests {
         assert_methods_declared_in_meta(&[("util.camera_follow()", "CameraFollow")], 2);
     }
 
+    /// Every state machine method has a stub in `meta/nekomata.lua`.
+    #[test]
+    fn every_state_machine_method_is_declared_in_meta_nekomata_lua() {
+        assert_methods_declared_in_meta(&[("util.state_machine({})", "StateMachine")], 4);
+    }
+
     /// Every timer and cooldown method has a stub in `meta/nekomata.lua`.
     #[test]
     fn every_timer_and_cooldown_method_is_declared_in_meta_nekomata_lua() {
@@ -2556,6 +2562,311 @@ mod tests {
             ),
         ];
         assert_errors_at_game_line(cases);
+    }
+
+    /// A change exits the old state, sets the owner's field, then enters
+    /// the new one, telling each side where the owner comes from and
+    /// goes to, and handing `enter` the change's extra arguments.
+    #[test]
+    fn state_machine_change_exits_the_old_state_then_enters_the_new_one() {
+        run_util_lua(
+            "change order",
+            r#"
+            local log = {}
+            local m = util.state_machine({
+              idle = {
+                enter = function(o, from) log[#log + 1] = "enter idle from " .. tostring(from) .. " at " .. tostring(o.state) end,
+                exit = function(o, to) log[#log + 1] = "exit idle to " .. to .. " at " .. o.state end,
+              },
+              hurt = {
+                enter = function(o, from, dmg, dir) log[#log + 1] = "enter hurt from " .. from .. " " .. dmg .. " " .. dir end,
+              },
+            })
+            local p = {}
+            m:change(p, "idle")
+            m:change(p, "hurt", 3, "left")
+            local got = table.concat(log, "; ")
+            local want = "enter idle from nil at idle; exit idle to hurt at idle; enter hurt from idle 3 left"
+            assert(got == want, "got: " .. got)
+            assert(p.state == "hurt", "the field holds the new state")
+            assert(m:current(p) == "hurt", "current reads it")
+            assert(m:current({}) == nil, "no state before the first change")
+            "#,
+        );
+    }
+
+    /// Changing to the state the owner is already in runs neither its
+    /// exit nor its enter, so calling `change` every frame is safe.
+    #[test]
+    fn state_machine_change_to_the_current_state_does_nothing() {
+        run_util_lua(
+            "same state",
+            r#"
+            local calls = 0
+            local m = util.state_machine({
+              run = {
+                enter = function() calls = calls + 1 end,
+                exit = function() calls = calls + 100 end,
+              },
+            })
+            local p = {}
+            m:change(p, "run")
+            m:change(p, "run")
+            m:change(p, "run", "extra")
+            assert(calls == 1, "entered once, never exited; got " .. calls)
+            "#,
+        );
+    }
+
+    /// `update` and `draw` hand the owner and every extra argument to the
+    /// state's own; a name `update` returns changes state, and `draw`'s
+    /// return is ignored.
+    #[test]
+    fn state_machine_update_passes_its_arguments_and_changes_to_a_returned_name() {
+        run_util_lua(
+            "update",
+            r#"
+            local seen, drawn, entered = nil, nil, 0
+            local m = util.state_machine({
+              ground = {
+                update = function(o, dt, jump)
+                  seen = { o = o, dt = dt, jump = jump }
+                  if jump then return "air" end
+                end,
+                draw = function(o, scale) drawn = scale; return "air" end,
+              },
+              air = { enter = function(_, from) entered = entered + 1; assert(from == "ground") end },
+            })
+            local p = {}
+            m:change(p, "ground")
+            m:update(p, 0.5, false)
+            assert(seen.o == p and seen.dt == 0.5 and seen.jump == false, "update got owner, dt, jump")
+            assert(p.state == "ground", "a nil return stays")
+            m:draw(p, 2)
+            assert(drawn == 2, "draw got its argument")
+            assert(p.state == "ground", "draw's return never changes state")
+            m:update(p, 0.5, true)
+            assert(p.state == "air" and entered == 1, "a returned name changes state")
+            m:update(p, 0.5)
+            m:draw(p)
+            assert(p.state == "air", "a state without update or draw stays put")
+            "#,
+        );
+    }
+
+    /// An enter that returns a name changes again, without the first
+    /// change's arguments, until a state settles.
+    #[test]
+    fn state_machine_enter_returning_a_name_changes_again_until_a_state_settles() {
+        run_util_lua(
+            "chain",
+            r#"
+            local log = {}
+            local m = util.state_machine({
+              pick = {
+                enter = function(o, _, speed)
+                  log[#log + 1] = "pick " .. speed
+                  if speed > 0 then return "walk" end
+                  return "idle"
+                end,
+                exit = function(_, to) log[#log + 1] = "exit pick to " .. to end,
+              },
+              walk = { enter = function(_, from, extra) log[#log + 1] = "walk from " .. from .. " " .. tostring(extra) end },
+              idle = {},
+            })
+            local p = {}
+            m:change(p, "pick", 3)
+            local got = table.concat(log, "; ")
+            assert(got == "pick 3; exit pick to walk; walk from pick nil", "got: " .. got)
+            assert(p.state == "walk", "settled on walk")
+            "#,
+        );
+    }
+
+    /// Two machines can run on one owner, each keeping its state in the
+    /// field it was built with, and each callback gets the owner itself.
+    #[test]
+    fn state_machine_two_machines_share_an_owner_through_their_own_fields() {
+        run_util_lua(
+            "two machines",
+            r#"
+            local move = util.state_machine({
+              idle = { update = function(o) if o.vx ~= 0 then return "run" end end },
+              run = {},
+            }, { field = "move" })
+            local life = util.state_machine({
+              alive = { update = function(o) if o.hp <= 0 then return "dying" end end },
+              dying = { enter = function(o) o.vx = 0 end },
+            }, { field = "life" })
+            local p = { vx = 2, hp = 0 }
+            move:change(p, "idle")
+            life:change(p, "alive")
+            move:update(p)
+            life:update(p)
+            assert(p.move == "run" and p.life == "dying", "each field holds its machine's state")
+            assert(p.state == nil, "neither machine touches the default field")
+            assert(move:current(p) == "run" and life:current(p) == "dying", "current reads each field")
+            assert(p.vx == 0, "dying's enter got the owner")
+            "#,
+        );
+    }
+
+    /// The guard against a change from inside an exit is per owner: an
+    /// exit may change another owner, even one with an exit of its own,
+    /// and the guard on the first owner still holds afterwards. An exit
+    /// that raises leaves no guard behind, so the owner can change again.
+    #[test]
+    fn state_machine_exit_guard_is_per_owner_and_never_left_behind() {
+        run_util_lua(
+            "exit guard",
+            r#"
+            local other = {}
+            local m
+            m = util.state_machine({
+              a = { exit = function(o)
+                m:change(other, "y")
+                local ok, err = pcall(m.change, m, o, "z")
+                o.inner = ok and "changed" or tostring(err)
+              end },
+              x = { exit = function() end },
+              b = {}, y = {}, z = {},
+            })
+            local p = {}
+            m:change(other, "x")
+            m:change(p, "a")
+            m:change(p, "b")
+            assert(other.state == "y", "an exit may change another owner")
+            assert(p.state == "b", "the outer change finished; got " .. tostring(p.state))
+            assert(p.inner:find("can't change state from inside an exit (a.exit, changing to b)", 1, true),
+              "the guard held after the other owner's exit: " .. p.inner)
+
+            local bad = util.state_machine({
+              a = { exit = function() error("boom") end },
+              b = {},
+            })
+            local q = {}
+            bad:change(q, "a")
+            local ok, err = pcall(bad.change, bad, q, "b")
+            assert(not ok and tostring(err):find("boom"), "the exit's own error comes through: " .. tostring(err))
+            assert(q.state == "a", "a failed exit leaves the owner where it was")
+            bad.states.a.exit = nil
+            bad:change(q, "b")
+            assert(q.state == "b", "no guard left behind")
+            "#,
+        );
+    }
+
+    /// Every mistake raises at the game's own line, naming the call and
+    /// the state; an unknown name lists the states the machine has.
+    #[test]
+    fn state_machine_mistakes_raise_at_the_calling_line() {
+        let m = "local m = util.state_machine({ ground = {}, air = {} });";
+        let r = "local r = util.state_machine({ \
+                 ground = { update = function(_, v) return v end }, \
+                 pick = { enter = function(_, _, v) return v end }, \
+                 }, { field = 'move' });";
+        let cases: Vec<(String, &str)> = vec![
+            (
+                format!("{m} m:change({{}}, 'jump')"),
+                r#"util.state_machine:change: no state named "jump" (have: air, ground)"#,
+            ),
+            (
+                format!("{m} m:update({{}}, 1)"),
+                r#"util.state_machine:update: the owner has no state in field "state" yet: call change first"#,
+            ),
+            (
+                format!("{r} r:draw({{}})"),
+                r#"util.state_machine:draw: the owner has no state in field "move" yet: call change first"#,
+            ),
+            (
+                format!("{m} m:update({{ state = 'jump' }})"),
+                r#"util.state_machine:update: no state named "jump" (have: air, ground)"#,
+            ),
+            (
+                format!("{m} m:draw({{ state = 'jump' }})"),
+                r#"util.state_machine:draw: no state named "jump" (have: air, ground)"#,
+            ),
+            (
+                format!("{r} local p = {{}}; r:change(p, 'ground'); r:update(p, 'grnd')"),
+                r#"util.state_machine:update: ground.update returned "grnd", not a state name (have: ground, pick)"#,
+            ),
+            (
+                format!("{r} local p = {{}}; r:change(p, 'ground'); r:update(p, true)"),
+                r#"util.state_machine:update: ground.update returned true, not a state name (have: ground, pick)"#,
+            ),
+            (
+                format!("{r} r:change({{}}, 'pick', 7)"),
+                r#"util.state_machine:change: pick.enter returned 7, not a state name (have: ground, pick)"#,
+            ),
+            (
+                "local c = util.state_machine({ ping = { enter = function() return 'pong' end }, \
+                 pong = { enter = function() return 'ping' end } }); c:change({}, 'ping')"
+                    .into(),
+                r#"util.state_machine:change: more than 16 changes in a row from "ping" (an enter keeps returning another state)"#,
+            ),
+            (
+                // The change inside the exit raises at its own line in the
+                // game, which is line 1 here too.
+                "local e; e = util.state_machine({ a = { exit = function(o) e:change(o, 'c') end }, \
+                 b = {}, c = {} }); local p = {}; e:change(p, 'a'); e:change(p, 'b')"
+                    .into(),
+                "util.state_machine:change: can't change state from inside an exit (a.exit, changing to b)",
+            ),
+            (
+                "util.state_machine()".into(),
+                "util.state_machine: states must be a table of states by name, got nil",
+            ),
+            (
+                "util.state_machine({ [1] = {} })".into(),
+                "util.state_machine: state names must be strings, got number",
+            ),
+            (
+                "util.state_machine({ idle = true })".into(),
+                r#"util.state_machine: state "idle" must be a table, got boolean"#,
+            ),
+            (
+                "util.state_machine({ idle = { udpate = function() end } })".into(),
+                "util.state_machine: idle.udpate is not a state callback (enter, exit, update, draw)",
+            ),
+            (
+                "util.state_machine({ idle = { update = 1 } })".into(),
+                "util.state_machine: idle.update must be a function, got number",
+            ),
+            (
+                "util.state_machine({}, 'move')".into(),
+                "util.state_machine: opts must be a table, got string",
+            ),
+            (
+                "util.state_machine({}, { field = 1 })".into(),
+                "util.state_machine: opts.field must be a string, got number",
+            ),
+            (
+                "util.state_machine({}, { feild = 'move' })".into(),
+                "util.state_machine: opts.feild is not an option (field)",
+            ),
+            (
+                format!("{m} m:change(nil, 'air')"),
+                "util.state_machine:change: owner must be a table, got nil",
+            ),
+            (
+                format!("{m} m:update('p')"),
+                "util.state_machine:update: owner must be a table, got string",
+            ),
+            (
+                format!("{m} m:draw(1)"),
+                "util.state_machine:draw: owner must be a table, got number",
+            ),
+            (
+                format!("{m} m:current(true)"),
+                "util.state_machine:current: owner must be a table, got boolean",
+            ),
+            (
+                format!("{m} m.change({{}}, 'air')"),
+                "util.state_machine:change: call it with a colon, machine:change(...)",
+            ),
+        ];
+        let cases: Vec<(&str, &str)> = cases.iter().map(|(s, e)| (s.as_str(), *e)).collect();
+        assert_errors_at_game_line(&cases);
     }
 
     #[test]

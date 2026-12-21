@@ -472,6 +472,14 @@ cd:update(dt)                   -- true on the one call it expires
 cd:ready()                      -- true when expired (or never reset)
 cd:reset(duration?)             -- start cooling down
 
+-- Util -- state machines (build in module code, never in State)
+
+m = util.state_machine(states, {field=}?) -- states: { name = { enter=, exit=, update=, draw= } }
+m:change(owner, name, ...)      -- exit old, set owner.state, enter new (with ...)
+m:update(owner, ...)            -- state's update; a returned name changes state
+m:draw(owner, ...)              -- state's draw
+m:current(owner)                -- the state's name, or nil
+
 -- Animation
 
 anim.frame(a, t)        -- sprite index showing at t seconds
@@ -2842,6 +2850,85 @@ end
 - `duration` and `dt` must be `0` or more. A bad argument raises an error at
   your call site, such as `util.timer: duration must be 0 or more, got -1`.
 
+**State machines:**
+
+`util.state_machine(states)` returns a **state machine** (ADR 0034): a table of
+**states** by name that every object running it shares. Each object, its
+*owner*, keeps only the name of the state it's in, in `owner.state`. A state is
+a table of optional callbacks, each given the owner first:
+
+```lua
+-- player.lua
+local Player = {}
+Player.__index = Player
+
+local machine = util.state_machine({
+  grounded = {
+    update = function(p, dt)
+      if input.pressed(input.BTN1) then p.vy = -250 end
+      if p.vy < 0 then return "airborne" end -- a returned name changes state
+    end,
+  },
+  airborne = {
+    enter = function(p, from) p.jumps = p.jumps + 1 end,
+    update = function(p, dt)
+      p.vy = p.vy + 600 * dt
+      p.y = p.y + p.vy * dt
+      if p.y >= 100 then return "grounded" end
+    end,
+    exit = function(p, to) p.y, p.vy = 100, 0 end,
+  },
+})
+
+function Player.new()
+  local p = setmetatable({ y = 100, vy = 0, jumps = 0 }, Player)
+  machine:change(p, "grounded")
+  return p
+end
+
+function Player:update(dt) machine:update(self, dt) end
+function Player:bounce() -- a change from outside, too
+  self.vy = -150
+  machine:change(self, "airborne")
+end
+
+return Player
+```
+
+- **Build the machine in module code**, as above, never in `_init` or `State`.
+  A save rebuilds it with the edited states; the player in `State` still
+  names its state, so the edited `update` runs on the next frame (see
+  [Closures stored in `State` go stale](#closures-stored-in-state-go-stale)).
+- `machine:change(owner, name, ...)` runs the old state's `exit(owner, to)`,
+  sets the owner's field, then runs the new state's `enter(owner, from, ...)`
+  with the extra arguments. `from` is `nil` on the owner's first change.
+  Changing to the state the owner is in does nothing, so a change on every
+  frame is safe.
+- `machine:update(owner, ...)` and `machine:draw(owner, ...)` run the state's
+  `update` and `draw` with the owner and every extra argument, usually `dt`.
+  A state name `update` returns changes state; so does one `enter` returns,
+  which lets a state pick another on entry (`return p.vx == 0 and "idle" or
+  "walk"`). More than 16 changes in a row raise, so a cycle of `enter`s shows
+  an error instead of hanging.
+- `machine:current(owner)` is the owner's state name, or `nil` before its first
+  change. Read it instead of spelling the field.
+- `util.state_machine(states, { field = "move" })` keeps the state in
+  `owner.move`. Give two machines on one owner different fields, and each gets
+  the owner itself: a `move` machine (idle, run, airborne) and a `life` machine
+  (alive, hurt, dying) on the same player.
+- A state holds behaviour only: a key other than `enter`, `exit`, `update` or
+  `draw` raises, so a misspelled `udpate` is caught at once. Put data per state
+  in a table of your own keyed by name (`ANIM_FOR[machine:current(p)]`).
+- Mistakes raise at your call site, naming the state: an unknown name (`no
+  state named "jump" (have: airborne, grounded)`), a returned value that isn't
+  one, `update` or `draw` before the owner's first `change`, and a `change` of
+  the same owner from inside an `exit`. A save that renames the state an owner
+  is in raises on the next frame; press F5 to start over.
+- [`examples/state_machine/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/state_machine)
+  runs a player on two machines;
+  [`examples/scene_switching/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scene_switching)
+  switches scenes with one.
+
 ### `anim`
 
 Plays **animations**: named lists of **animation frames**, each a sprite index
@@ -3421,8 +3508,9 @@ over with the new `_init`.
 A function stored in `State` is the version from before the save: live reload
 replaces the code in your files, not the values in `State`. Store a key and look
 the behaviour up by it each frame, so the lookup always finds the current code.
-[`examples/scene_switching/`](https://github.com/nekomata-engine/nekomata/tree/main/examples/scene_switching)
-keeps the current scene's name in `State`, not the scene table:
+A [state machine](#util) does this for you: the owner keeps its state's name,
+and the machine looks the state up on every call. By hand, keep the current
+scene's name in `State`, not the scene table:
 
 ```lua
 local SCENES = {

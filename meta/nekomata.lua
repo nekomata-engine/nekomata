@@ -1887,6 +1887,78 @@ function Cooldown:ready() end
 ---@param duration? number  seconds, 0 or more
 function Cooldown:reset(duration) end
 
+---One state of a state machine: optional callbacks, each given the
+---owner first. `update` and `enter` may return a state name to change to.
+---@class Nekomata.MachineState
+---@field enter? fun(owner: table, from: string|nil, ...: any): string|nil  runs on entering; `from` is the previous state, nil on the first change
+---@field exit? fun(owner: table, to: string)  runs on leaving, before the owner's field changes; can't change state
+---@field update? fun(owner: table, ...: any): string|nil  runs from `machine:update`
+---@field draw? fun(owner: table, ...: any)  runs from `machine:draw`
+
+---A state machine (ADR 0034): a table of states by name, shared by every
+---owner that runs it. Each owner keeps only its state's name, in one
+---field. Build it once in module code, never in `_init` or `State`, so a
+---live reload rebuilds it and the edited states run on the next frame.
+---```lua
+----- player.lua
+---local machine = util.state_machine({
+---  grounded = {
+---    update = function(p, dt)
+---      if not p.on_ground then return "airborne" end
+---    end,
+---  },
+---  airborne = {
+---    enter = function(p, from) p.jumps = p.jumps + 1 end,
+---    update = function(p, dt)
+---      if p.on_ground then return "grounded" end
+---    end,
+---  },
+---})
+---function Player.new() local p = setmetatable({ jumps = 0 }, Player); machine:change(p, "grounded"); return p end
+---function Player:update(dt) machine:update(self, dt) end
+---```
+---@class Nekomata.StateMachine
+---@field states table<string, Nekomata.MachineState>  the states it was built from
+local StateMachine = {}
+
+---@class Nekomata.StateMachineOpts
+---@field field? string  the owner field holding its state's name; default "state". Give two machines on one owner different fields.
+
+---Returns a state machine for `states`, a table of states by name. A
+---state may hold only `enter`, `exit`, `update` and `draw`; any other key
+---raises, so a misspelled callback is caught at once.
+---@param states table<string, Nekomata.MachineState>
+---@param opts? Nekomata.StateMachineOpts
+---@return Nekomata.StateMachine
+function util.state_machine(states, opts) end
+
+---Changes `owner` to the state named `name`: the old state's `exit`, then
+---the owner's field, then the new state's `enter` with `...`. Changing to
+---the state it's in does nothing. A name the new state's `enter` returns
+---changes again, up to 16 changes in a row. Raises on an unknown name,
+---and when called from an `exit` for the same owner.
+---@param owner table
+---@param name string
+---@param ... any  passed to the new state's `enter`
+function StateMachine:change(owner, name, ...) end
+
+---Runs the owner's state's `update` with `owner` and `...`. A state name
+---it returns changes `owner` to that state. Raises when the owner has no
+---state yet, or one the machine doesn't have (a reload renamed it).
+---@param owner table
+---@param ... any  passed to the state's `update`, usually `dt`
+function StateMachine:update(owner, ...) end
+
+---Runs the owner's state's `draw` with `owner` and `...`.
+---@param owner table
+---@param ... any  passed to the state's `draw`
+function StateMachine:draw(owner, ...) end
+
+---The name of `owner`'s state, or nil before its first change.
+---@param owner table
+---@return string|nil
+function StateMachine:current(owner) end
+
 ---Placement on one axis: at the start (left or top), centred (rounded
 ---down to a whole pixel), or at the end (right or bottom).
 ---@alias Nekomata.LayoutPlace "start"|"center"|"end"

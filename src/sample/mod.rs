@@ -29,7 +29,7 @@ pub(crate) mod bank;
 mod controls;
 pub(crate) mod voice;
 
-pub(crate) use controls::{PlayMode, SampleControlOpts};
+pub(crate) use controls::{PlayMode, SampleControlOpts, SampleControls};
 pub(crate) mod wav;
 
 #[cfg(test)]

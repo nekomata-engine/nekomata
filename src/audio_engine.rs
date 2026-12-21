@@ -47,8 +47,7 @@ use crate::plaits::{
 };
 use crate::sample::voice::{ROOT_NOTE, SampleVoice, StretchOffsets};
 use crate::sample::{
-    Fraction, MAX_SLICES, PlayMode, SampleControlOpts, SampleId, SampleName, SampleSettings,
-    SampleSlots,
+    PlayMode, SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots,
 };
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
@@ -166,15 +165,10 @@ pub struct PartOpts {
     /// the stem of a file under `sfx/`). The reader refuses it beside a
     /// `model`.
     pub(crate) sample: Option<SampleName>,
-    /// A sample part's play mode and stretch (`play_mode`, `start`,
-    /// `loop_start`, `length`).
+    /// A sample part's play mode, stretch, slices and degrade
+    /// (`play_mode`, `start`, `loop_start`, `length`, `slices`,
+    /// `degrade`).
     pub(crate) sample_controls: SampleControlOpts,
-    /// How many equal slices a sample part cuts its sample into (the
-    /// `slices` key), `1..=MAX_SLICES`; unset is 1, off.
-    pub(crate) slices: Option<u8>,
-    /// How far a sample part lowers its sample's rate; the reader refuses
-    /// it on a model part.
-    pub(crate) degrade: Option<f32>,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -306,20 +300,6 @@ impl InstrumentOpts {
     }
 }
 
-/// A part's `slices` key: a whole number from 1 to [`MAX_SLICES`].
-fn read_slices(opts: &mlua::Table) -> mlua::Result<Option<u8>> {
-    let Some(n) = opts.get::<Option<f64>>("slices")? else {
-        return Ok(None);
-    };
-    if n.fract() == 0.0 && (1.0..=f64::from(MAX_SLICES)).contains(&n) {
-        Ok(Some(n as u8))
-    } else {
-        Err(mlua::Error::runtime(format!(
-            "`slices` must be a whole number from 1 to {MAX_SLICES}, not {n}"
-        )))
-    }
-}
-
 /// `pan` clamped to `-1.0..=1.0`, a NaN centred.
 fn clamp_pan(pan: f32) -> f32 {
     if pan.is_nan() {
@@ -351,6 +331,13 @@ fn pan_gains(pan: f32) -> (f32, f32) {
     )
 }
 
+/// Whether a part's source shapes its own loudness over a note: a sample
+/// (`sample`), which ends when it runs out, or a model that does
+/// ([`plaits::shapes_own_decay`](crate::plaits::shapes_own_decay)).
+pub(crate) fn part_shapes_own_decay(sample: bool, model: Model, speaks_words: bool) -> bool {
+    sample || crate::plaits::shapes_own_decay(model, speaks_words)
+}
+
 impl PartOpts {
     /// Reads one part's keys from a `synth.*` options table (see
     /// [`InstrumentOpts::from_lua_table`]).
@@ -374,8 +361,8 @@ impl PartOpts {
                 "a part plays a `model` or a `sample`, not both",
             ));
         }
-        let degrade = opts.get::<Option<f32>>("degrade")?;
-        if degrade.is_some() && sample.is_none() {
+        let sample_controls = SampleControlOpts::from_lua_table(opts)?;
+        if sample_controls.degrade.is_some() && sample.is_none() {
             return Err(mlua::Error::runtime(
                 "`degrade` belongs to sample parts: a part playing a model has none",
             ));
@@ -387,7 +374,6 @@ impl PartOpts {
                 "unknown synth model {m}: use a model constant such as synth.VA"
             )));
         }
-        let slices = read_slices(opts)?;
         let shape = opts.get::<Option<i32>>("shape")?;
         if let Some(s) = shape
             && ModShape::from_lua_value(s).is_none()
@@ -421,9 +407,7 @@ impl PartOpts {
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             sample,
-            sample_controls: SampleControlOpts::from_lua_table(opts)?,
-            slices,
-            degrade,
+            sample_controls,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -465,11 +449,7 @@ impl PartOpts {
             mods,
             slide_ms,
             model: self.model_settings(self.model()),
-            sample: self.sample.map(|name| SampleSettings {
-                slices: self.slices.unwrap_or(1),
-                degrade: Fraction::new(unit(self.degrade, 0.0)),
-                ..self.sample_controls.settings(name)
-            }),
+            sample: self.sample.map(|name| self.sample_controls.settings(name)),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -522,10 +502,7 @@ impl PartOpts {
     /// ([`ModelSettings::shapes_own_decay`]): a drum, say, the speech
     /// model speaking a word, or a sample, which ends when it runs out.
     fn shapes_own_decay(&self) -> bool {
-        let model = self.model();
-        self.sample.is_some()
-            || model.shapes_own_decay()
-            || (model == Model::Speech && self.words.is_some())
+        part_shapes_own_decay(self.sample.is_some(), self.model(), self.words.is_some())
     }
 
     /// Whether the part runs through a low-pass gate: asked for, and not a
@@ -2710,6 +2687,7 @@ pub(crate) mod voice_budget;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sample::Fraction;
 
     /// Slots holding just a level envelope at full amount.
     fn level(shape: ModShape, env: EnvSpec) -> ModSlots {

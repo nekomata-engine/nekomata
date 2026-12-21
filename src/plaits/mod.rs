@@ -157,8 +157,15 @@ impl ModelSettings {
     /// that always does ([`Model::shapes_own_decay`]), or the speech model
     /// speaking a word, which replays the recording's own loudness.
     pub fn shapes_own_decay(&self) -> bool {
-        self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some())
+        shapes_own_decay(self.model, self.words.is_some())
     }
+}
+
+/// Whether `model` shapes its own loudness over a note: one that always
+/// does ([`Model::shapes_own_decay`]), or the speech model speaking words
+/// (`speaks_words`), which replays the recording's own loudness.
+pub fn shapes_own_decay(model: Model, speaks_words: bool) -> bool {
+    model.shapes_own_decay() || (model == Model::Speech && speaks_words)
 }
 
 /// A part's model controls, read once per block.

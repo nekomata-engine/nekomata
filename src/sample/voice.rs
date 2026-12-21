@@ -53,6 +53,11 @@ pub(crate) struct SampleVoice {
     /// The sample playing; `None` for a part that plays none, or one that
     /// has run out.
     data: Option<&'static SampleData>,
+    /// The part's sample, playing or not, so a song's `SLI` can cue one
+    /// of its slices; `None` for a part that has none.
+    sample: Option<&'static SampleData>,
+    /// How many slices the part cuts its sample into, 1 for none.
+    slices: u8,
     /// Where it is, in frames from the sample's first; `None` before the
     /// first frame, whose stretch picks where it starts.
     pos: Option<f64>,
@@ -69,6 +74,9 @@ pub(crate) struct SampleVoice {
     /// file's rate over the mixer's.
     rate_ratio: f32,
     play_mode: PlayMode,
+    /// The part's own play mode, which a song's `PLY` moves `play_mode`
+    /// from until the next note.
+    home_mode: PlayMode,
     start: f32,
     loop_start: f32,
     length: f32,
@@ -85,6 +93,8 @@ impl SampleVoice {
     pub(crate) const fn silent() -> Self {
         Self {
             data: None,
+            sample: None,
+            slices: 1,
             pos: None,
             reversed: false,
             region_begin: 0,
@@ -92,6 +102,7 @@ impl SampleVoice {
             follows_note: true,
             rate_ratio: 1.0,
             play_mode: PlayMode::Forward,
+            home_mode: PlayMode::Forward,
             start: 0.0,
             loop_start: 0.0,
             length: 1.0,
@@ -104,32 +115,72 @@ impl SampleVoice {
     /// About to play `data` as `settings` say, for the voice's `note` (a
     /// fractional MIDI note). A sliced part plays the slice the note
     /// picks, the nearest note's; one above the last slice, or below the
-    /// first, plays nothing.
+    /// first, plays nothing until a song's `SLI` cues one.
     pub(crate) fn start(data: &'static SampleData, settings: &SampleSettings, note: f32) -> Self {
-        let frames = data.frames();
-        let slices = usize::from(settings.slices.max(1));
-        let (region_begin, region_end) = if slices == 1 {
-            (0, frames)
-        } else {
-            let slice = note.round() as i32 - SLICE_BASE_NOTE;
-            match usize::try_from(slice) {
-                Ok(k) if k < slices => (frames * k / slices, frames * (k + 1) / slices),
-                _ => return Self::silent(),
-            }
-        };
-        Self {
-            data: Some(data),
+        let slices = settings.slices.max(1);
+        let mut voice = Self {
+            sample: Some(data),
+            slices,
             reversed: settings.play_mode.starts_reversed(),
-            region_begin,
-            region_end,
+            region_begin: 0,
+            region_end: data.frames(),
             follows_note: slices == 1,
             rate_ratio: data.rate() as f32 / SAMPLE_RATE as f32,
             play_mode: settings.play_mode,
+            home_mode: settings.play_mode,
             start: settings.start.get(),
             loop_start: settings.loop_start.get(),
             length: settings.length.get(),
             degrade: settings.degrade.get(),
             ..Self::silent()
+        };
+        if slices == 1 {
+            voice.data = Some(data);
+        } else {
+            let slice = note.round() as i32 - SLICE_BASE_NOTE;
+            if let Ok(k) = usize::try_from(slice) {
+                voice.cue(k);
+            }
+        }
+        voice
+    }
+
+    /// Plays slice `k` from the start of its stretch, if the part is
+    /// sliced and has a slice `k`. Whether it does.
+    fn cue(&mut self, k: usize) -> bool {
+        let slices = usize::from(self.slices);
+        let Some(data) = self.sample.filter(|_| slices > 1 && k < slices) else {
+            return false;
+        };
+        let frames = data.frames();
+        *self = Self {
+            data: Some(data),
+            pos: None,
+            reversed: self.play_mode.starts_reversed(),
+            region_begin: frames * k / slices,
+            region_end: frames * (k + 1) / slices,
+            held: (0.0, 0.0),
+            hold_left: 0.0,
+            ..*self
+        };
+        true
+    }
+
+    /// A song's `SLI`: plays slice `slice` (from 0) from the start of its
+    /// stretch, if the part is sliced and has that slice; otherwise
+    /// changes nothing. Whether it cued one.
+    pub(crate) fn cue_slice(&mut self, slice: f32) -> bool {
+        slice.is_finite() && slice >= 0.0 && self.cue(slice as usize)
+    }
+
+    /// A song's `PLY`: plays on in `mode` from where it is, in the
+    /// direction the mode starts in, or with `None` in the part's own
+    /// mode. The same mode changes nothing.
+    pub(crate) fn set_play_mode(&mut self, mode: Option<PlayMode>) {
+        let mode = mode.unwrap_or(self.home_mode);
+        if mode != self.play_mode {
+            self.play_mode = mode;
+            self.reversed = mode.starts_reversed();
         }
     }
 
@@ -307,6 +358,67 @@ mod tests {
 
     fn still() -> StretchOffsets {
         StretchOffsets::default()
+    }
+
+    /// The next `n` frames `voice` plays at its recorded speed.
+    fn next(voice: &mut SampleVoice, n: usize) -> Vec<usize> {
+        (0..n)
+            .map_while(|_| voice.next_frame(ROOT_NOTE, still(), 0.0))
+            .map(|(l, _)| (l * 32768.0 / 8.0).round() as usize)
+            .collect()
+    }
+
+    #[test]
+    fn a_cued_slice_plays_from_its_start() {
+        let sliced = SampleSettings {
+            slices: 5,
+            ..mode(PlayMode::Forward, 0.0, 0.0, 1.0)
+        };
+        let mut voice = SampleVoice::start(ramp(10), &sliced, SLICE_BASE_NOTE as f32);
+        assert_eq!(next(&mut voice, 1), [0], "the note picks slice 0");
+        assert!(voice.cue_slice(3.0));
+        assert_eq!(next(&mut voice, 9), [6, 7], "slice 3, to its end");
+        assert!(voice.cue_slice(1.0), "a slice cues a part that ran out");
+        assert_eq!(next(&mut voice, 9), [2, 3]);
+        assert!(!voice.cue_slice(5.0), "there is no slice 5");
+        assert!(!voice.cue_slice(f32::NAN));
+    }
+
+    #[test]
+    fn a_cue_finds_a_slice_where_the_note_found_none() {
+        let sliced = SampleSettings {
+            slices: 2,
+            ..mode(PlayMode::Forward, 0.0, 0.0, 1.0)
+        };
+        let mut voice = SampleVoice::start(ramp(10), &sliced, 99.0);
+        assert!(!voice.is_playing(), "the note is past the last slice");
+        assert!(voice.cue_slice(1.0));
+        assert_eq!(next(&mut voice, 9), [5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn an_unsliced_part_takes_no_cue() {
+        let mut voice =
+            SampleVoice::start(ramp(10), &mode(PlayMode::Forward, 0.0, 0.0, 1.0), ROOT_NOTE);
+        next(&mut voice, 2);
+        assert!(!voice.cue_slice(0.0));
+        assert_eq!(next(&mut voice, 2), [2, 3], "it plays on");
+    }
+
+    #[test]
+    fn a_new_play_mode_plays_on_from_where_the_part_is() {
+        let mut voice =
+            SampleVoice::start(ramp(10), &mode(PlayMode::Forward, 0.0, 0.0, 1.0), ROOT_NOTE);
+        assert_eq!(next(&mut voice, 4), [0, 1, 2, 3]);
+        voice.set_play_mode(Some(PlayMode::Reverse));
+        assert_eq!(next(&mut voice, 9), [4, 3, 2, 1, 0], "back from here");
+
+        let mut voice =
+            SampleVoice::start(ramp(10), &mode(PlayMode::Forward, 0.0, 0.0, 1.0), ROOT_NOTE);
+        voice.set_play_mode(Some(PlayMode::ForwardLoop));
+        assert_eq!(next(&mut voice, 12), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1]);
+        voice.set_play_mode(None);
+        assert_eq!(next(&mut voice, 20).len(), 8, "its own mode ends it");
     }
 
     #[test]

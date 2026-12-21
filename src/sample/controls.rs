@@ -45,6 +45,19 @@ impl PlayMode {
             .map(|(_, _, m)| *m)
     }
 
+    /// The mode in words, for the song editor's Step panel.
+    #[cfg(any(desktop, test))]
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::Forward => "forward, once",
+            Self::Reverse => "reverse, once",
+            Self::ForwardLoop => "forward loop",
+            Self::ReverseLoop => "reverse loop",
+            Self::PingPong => "ping-pong",
+            Self::ReversePingPong => "reverse ping-pong",
+        }
+    }
+
     /// Whether it starts at the stretch's end, playing backwards.
     pub(crate) fn starts_reversed(self) -> bool {
         matches!(

@@ -47,7 +47,8 @@ use crate::plaits::{
 };
 use crate::sample::voice::{ROOT_NOTE, SampleVoice, StretchOffsets};
 use crate::sample::{
-    Fraction, MAX_SLICES, SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots,
+    Fraction, MAX_SLICES, PlayMode, SampleControlOpts, SampleId, SampleName, SampleSettings,
+    SampleSlots,
 };
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
@@ -816,11 +817,13 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
-/// One of a playing voice's continuous sound controls a song can move
-/// (ADR 0024): a part's six (the model's three, then the tone's three),
-/// set on every part, then the voice's own pan offset (ADR 0031) and its
-/// two send levels (ADR 0027). A game moves the pan alone
-/// (`synth.set_pan`).
+/// One of a playing voice's sound controls a song can move (ADR 0024):
+/// a part's ten continuous ones (the model's three, the tone's three,
+/// then a sample's four, ADR 0033), set on every part, then a sample
+/// part's two choices, its slice and play mode, then the voice's own pan
+/// offset (ADR 0031) and its two send levels (ADR 0027). A model part
+/// ignores the sample's controls and a sample part the model's. A game
+/// moves the pan alone (`synth.set_pan`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundControl {
     Harmonics,
@@ -829,6 +832,21 @@ pub enum SoundControl {
     Cutoff,
     Resonance,
     Aux,
+    /// Where a sample part's stretch starts, `0.0..=1.0` (a song's `STA`).
+    Start,
+    /// Where its loop starts (`LOP`).
+    LoopStart,
+    /// How long its stretch is (`LEN`).
+    Length,
+    /// How far it lowers its sample's rate (`DEG`).
+    Degrade,
+    /// The slice a sliced sample part plays, from 0, cued from its start
+    /// (`SLI`); a slice past its last, or an unsliced part, keeps playing
+    /// what it plays. `None` changes nothing: a cue isn't undone.
+    Slice,
+    /// A sample part's play mode, numbered as [`PlayMode::LUA_CONSTS`]
+    /// (`PLY`); `None` puts back the part's own.
+    PlayMode,
     /// How far the voice sits from its instrument's pan, `-1.0..=1.0`.
     Pan,
     /// How much of the voice feeds the reverb send, `0.0..=1.0`, in place
@@ -841,27 +859,37 @@ pub enum SoundControl {
 
 impl SoundControl {
     /// Every control, in declaration order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::Harmonics,
         Self::Timbre,
         Self::Morph,
         Self::Cutoff,
         Self::Resonance,
         Self::Aux,
+        Self::Start,
+        Self::LoopStart,
+        Self::Length,
+        Self::Degrade,
+        Self::Slice,
+        Self::PlayMode,
         Self::Pan,
         Self::ReverbSend,
         Self::DelaySend,
     ];
 
-    /// The controls each part holds, in declaration order:
+    /// The continuous controls each part holds, in declaration order:
     /// [`PartVoice::sound`]'s, which [`index`](Self::index) reads.
-    const PART: [Self; 6] = [
+    const PART: [Self; 10] = [
         Self::Harmonics,
         Self::Timbre,
         Self::Morph,
         Self::Cutoff,
         Self::Resonance,
         Self::Aux,
+        Self::Start,
+        Self::LoopStart,
+        Self::Length,
+        Self::Degrade,
     ];
 
     /// The control's place in [`ALL`](Self::ALL), and for a part's
@@ -871,20 +899,24 @@ impl SoundControl {
     }
 
     /// The value a step command's byte sets: `0x00..=0xFF` over
-    /// `0.0..=1.0` for a part's controls and the send levels; for pan `0x80` is the centre,
-    /// `0x00` hard left and `0xFF` hard right, as on the M8.
+    /// `0.0..=1.0` for a part's continuous controls and the send levels;
+    /// for pan `0x80` is the centre, `0x00` hard left and `0xFF` hard
+    /// right, as on the M8; the slice and play mode take the byte as
+    /// their number.
     pub fn value_of_byte(self, value: u8) -> f32 {
         match self {
             Self::Pan if value >= 0x80 => f32::from(value - 0x80) / 127.0,
             Self::Pan => f32::from(value) / 128.0 - 1.0,
+            Self::Slice | Self::PlayMode => f32::from(value),
             _ => f32::from(value) / 255.0,
         }
     }
 
     /// The note-on value `part` gives this control, for a part's own
-    /// ([`PART`](Self::PART)); the voice's own controls aren't a part's,
-    /// so they read 0.
+    /// ([`PART`](Self::PART)); a model part's sample controls, and the
+    /// controls that aren't a part's ramps, read 0.
     fn home(self, part: &Part) -> f32 {
+        let sample = |f: fn(&SampleSettings) -> f32| part.sample.as_ref().map_or(0.0, f);
         match self {
             Self::Harmonics => part.model.harmonics,
             Self::Timbre => part.model.timbre,
@@ -892,6 +924,12 @@ impl SoundControl {
             Self::Cutoff => part.tone.cutoff,
             Self::Resonance => part.tone.resonance,
             Self::Aux => part.tone.aux,
+            Self::Start => sample(|s| s.start.get()),
+            Self::LoopStart => sample(|s| s.loop_start.get()),
+            Self::Length => sample(|s| s.length.get()),
+            Self::Degrade => sample(|s| s.degrade.get()),
+            // Choices, not ramps: `PartVoice::set_sound` sets them.
+            Self::Slice | Self::PlayMode => 0.0,
             // The voice's own, not a part's: `Voice::from_patch` starts it
             // on the instrument's pan and send levels.
             Self::Pan | Self::ReverbSend | Self::DelaySend => 0.0,
@@ -979,8 +1017,9 @@ pub enum Event {
         glide_ms: f32,
     },
     /// Set the base of one sound control on every part of this voice to
-    /// `value` (`0.0..=1.0`), or with `None` back to the part's own value
-    /// from its note-on (ADR 0024); the voice's own pan offset and send
+    /// `value` (`0.0..=1.0`; a slice or play mode by its number), or with
+    /// `None` back to the part's own value from its note-on (ADR 0024);
+    /// the voice's own pan offset and send
     /// levels likewise, `None` putting back no offset and the
     /// instrument's levels. It ramps over [`VOLUME_RAMP_MS`] on a
     /// voice that has sounded, and lands at once on one that hasn't; the
@@ -1348,6 +1387,7 @@ impl PartVoice {
         let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
         semis += mods.offset(ModDest::Pitch);
         let ramp = |control: SoundControl| self.sound[control.index()];
+        let moved = |control, dest| mods.offset(dest) + ramp(control).moved_by();
         let offsets = ToneOffsets {
             cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
             resonance: mods.offset(ModDest::Resonance) + ramp(SoundControl::Resonance).moved_by(),
@@ -1363,15 +1403,14 @@ impl PartVoice {
             };
             let note = base + semis;
             let stereo = self.sample.is_stereo();
+            // A sample command moves the base the modulators add to.
             let stretch = StretchOffsets {
-                start: mods.offset(ModDest::Start),
-                loop_start: mods.offset(ModDest::LoopStart),
-                length: mods.offset(ModDest::Length),
+                start: moved(SoundControl::Start, ModDest::Start),
+                loop_start: moved(SoundControl::LoopStart, ModDest::LoopStart),
+                length: moved(SoundControl::Length, ModDest::Length),
             };
-            match self
-                .sample
-                .next_frame(note, stretch, mods.offset(ModDest::Degrade))
-            {
+            let degrade = moved(SoundControl::Degrade, ModDest::Degrade);
+            match self.sample.next_frame(note, stretch, degrade) {
                 // AUX does nothing on a sample part: it has no aux output.
                 Some((l, r)) if stereo => self.tone.next_frame(
                     l,
@@ -1405,6 +1444,36 @@ impl PartVoice {
             self.active = false;
         }
         (left * g, right * g)
+    }
+
+    /// Moves the part's `control` to `value` over `samples` (`None`: the
+    /// note-on's). A slice cue restarts a sliced sample part on that
+    /// slice, a part that ran out included, while its voice lives; a play
+    /// mode that doesn't exist is ignored.
+    fn set_sound(&mut self, control: SoundControl, value: Option<f32>, samples: u32) {
+        match control {
+            SoundControl::Slice => {
+                if let Some(slice) = value
+                    && self.sample.cue_slice(slice)
+                    && !self.mods.is_done()
+                {
+                    self.active = true;
+                }
+            }
+            SoundControl::PlayMode => match value {
+                None => self.sample.set_play_mode(None),
+                Some(v) => {
+                    if let Some(mode) = PlayMode::from_lua_value(v as i32) {
+                        self.sample.set_play_mode(Some(mode));
+                    }
+                }
+            },
+            _ => {
+                if let Some(ramp) = self.sound.get_mut(control.index()) {
+                    ramp.set(value, samples);
+                }
+            }
+        }
     }
 
     /// The model's next sample through the part's tone, at `base_hz` bent
@@ -1621,7 +1690,7 @@ impl Voice {
             _ => {}
         }
         for part in &mut self.parts {
-            part.sound[control.index()].set(value, samples);
+            part.set_sound(control, value, samples);
         }
     }
 

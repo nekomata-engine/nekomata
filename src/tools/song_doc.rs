@@ -341,6 +341,21 @@ fn trim_rows(song: &mut Song) {
 /// song with no rows passes: the editor writes one empty row.
 pub(crate) fn compile_problem(song: &Song) -> Option<String> {
     use crate::song::{EntrySpec, SongSpec};
+    // A value past its type's range, which `song.compile` refuses as it
+    // parses the step's command (ADR 0033's `PLY`).
+    for p in &song.phrases {
+        for (i, s) in p.steps.iter().enumerate() {
+            for (key, cmd) in s.step.cmds().keyed() {
+                if let Some(problem) = cmd.value_problem() {
+                    return Some(format!(
+                        "phrase '{}': step {}: {key} \"{cmd}\": {problem}",
+                        p.name,
+                        i + 1
+                    ));
+                }
+            }
+        }
+    }
     let instruments: std::collections::BTreeMap<_, _> = song
         .instruments
         .iter()
@@ -1756,6 +1771,32 @@ return {
             let err = load(&text).unwrap_err();
             assert!(err.contains(&format!("{key} \"PSL05\"")), "{key}: {err}");
         }
+    }
+
+    #[test]
+    fn a_ply_past_the_last_play_mode_is_refused() {
+        let text = SONG.replace("cmd = \"PSL05\"", "cmd2 = \"PLY06\"");
+        let err = load(&text).unwrap_err();
+        assert!(err.contains("cmd2 \"PLY06\": PLY takes 00 to 05"), "{err}");
+
+        let mut doc = doc(SONG);
+        let before = doc.song().clone();
+        let ply = |value| Command::SetCmd {
+            phrase: "01".into(),
+            at: 0,
+            column: 1,
+            cmd: Some(StepCommand {
+                kind: CommandType::Ply,
+                value,
+            }),
+        };
+        assert_eq!(
+            doc.apply(ply(6)),
+            Err("phrase '01': step 1: cmd2 \"PLY06\": PLY takes 00 to 05, one per play mode, not 06".into())
+        );
+        assert_eq!(doc.song(), &before);
+        edit(&mut doc, ply(5));
+        assert_eq!(compile_problem(doc.song()), None);
     }
 
     #[test]

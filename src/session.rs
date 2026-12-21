@@ -5775,9 +5775,9 @@ mod tests {
             crate::api::engine::parse_steps(&tbl, "phrase 'lead'").unwrap()
         }
 
-        /// Whether ADR 0023's table (with ADR 0030's and ADR 0031's rows)
-        /// allows `name` on a note, a tie and a rest, written out by hand
-        /// from the ADRs.
+        /// Whether ADR 0023's table (with ADR 0030's, ADR 0031's and ADR
+        /// 0033's rows) allows `name` on a note, a tie and a rest, written
+        /// out by hand from the ADRs.
         fn allowed(name: &str) -> [bool; 3] {
             match name {
                 "ARP" | "ARC" => [true, true, false],
@@ -5789,7 +5789,8 @@ mod tests {
                 "HAR" | "TBR" | "MOR" | "CUT" | "RES" | "AUX" | "PAN" | "SRV" | "SDL" => {
                     [true, true, true]
                 }
-                other => panic!("{other} isn't in ADR 0023's, ADR 0030's or ADR 0031's table"),
+                "STA" | "LOP" | "LEN" | "DEG" | "SLI" | "PLY" => [true, true, true],
+                other => panic!("{other} isn't in ADR 0023's, 0030's, 0031's or 0033's table"),
             }
         }
 
@@ -5797,15 +5798,17 @@ mod tests {
         fn every_command_compiles_on_the_kinds_of_step_that_allow_it() {
             assert_eq!(
                 COMMANDS.len(),
-                23,
-                "ADR 0023 lists 20 types, ADR 0030 two more, ADR 0031 one"
+                29,
+                "ADR 0023 lists 20 types, ADR 0030 two more, ADR 0031 one, ADR 0033 six"
             );
             for info in COMMANDS {
                 let [note, tie, rest] = allowed(info.name);
                 for (token, ok) in [("E4", note), ("&", tie), ("-", rest)] {
                     for key in ["cmd", "cmd2", "cmd3"] {
+                        // PLY's highest value is its last play mode, 05.
+                        let value = 0xA0.min(info.kind.max_value());
                         let track = format!(
-                            r#"{{ "C4", {{ note = "{token}", {key} = "{}A0" }} }}"#,
+                            r#"{{ "C4", {{ note = "{token}", {key} = "{}{value:02X}" }} }}"#,
                             info.name
                         );
                         if ok {

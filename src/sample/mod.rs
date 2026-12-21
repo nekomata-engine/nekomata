@@ -33,6 +33,8 @@ pub(crate) use controls::{PlayMode, SampleControlOpts};
 pub(crate) mod wav;
 
 #[cfg(test)]
+mod command_tests;
+#[cfg(test)]
 mod mixer_tests;
 #[cfg(test)]
 mod slice_tests;

@@ -1603,6 +1603,8 @@ synth.sfx({ freq = 261.63, parts = {
   ```lua
   synth.sfx({ sample = "voice", freq = 261.63, degrade = 0.6 })
   ```
+- In a song, the [step commands](#step-commands) `STA`, `LOP`, `LEN`,
+  `DEG`, `SLI` and `PLY` set these controls from a step.
 - A part names a `model` or a `sample`, not both. One naming a file the
   project lacks, or one that isn't a sample, is an error where the
   instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),
@@ -2647,6 +2649,9 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `PVX` | `xy` | `PVB` at 4× the speed and 4× the depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
+| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample's start, loop start, length, degrade | ✓ | ✓ | ✓ |
+| `SLI` | `xx` | Cue slice xx of a sliced sample, from its start | ✓ | ✓ | ✓ |
+| `PLY` | `xx` | Set a sample's play mode, 00 to 05 | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
 | `PAN` | `xx` | Move the voice from its instrument's pan: 00 hard left, 80 none, FF hard right | ✓ | ✓ | ✓ |
 | `SRV` `SDL` | `xx` | Set how much of the voice feeds the reverb, the delay | ✓ | ✓ | ✓ |
@@ -2654,9 +2659,9 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 The rules for every command:
 
 - **The kind of step decides what's allowed.** ✓ marks where each type may
-  go. An unknown type, anything but two upper-case hex digits, or a type the
-  kind of step doesn't allow is an error naming the phrase and step, so it
-  shows up while you develop.
+  go. An unknown type, anything but two upper-case hex digits, a type the
+  kind of step doesn't allow, or a `PLY` past `05` is an error naming the
+  phrase and step, so it shows up while you develop.
 - **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
   `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
   never an error.
@@ -2776,13 +2781,30 @@ Each command:
 - **`CUT` `RES` `AUX` `xx`** — set the filter's cutoff and resonance and the
   aux mix the same way. A part without a filter has no cutoff or resonance
   to move.
+- **`STA` `LOP` `LEN` `DEG` `xx`** — set a [sample](#samples) part's
+  `start`, `loop_start`, `length` and `degrade` to xx/FF the same way, as the
+  M8's sampler commands do. `STA80` on a note starts the sample half way in;
+  on a tie it moves the stretch the held note plays.
+- **`SLI xx`** — cue slice xx of a sliced sample part (`SLI00` is the first,
+  the one C0 picks): it plays that slice from the start of its stretch, in
+  place of the one the note picked, or on a tie in place of the slice the
+  held note plays, even one that has run out. A slice past the part's last,
+  or a part without `slices`, plays on as it was.
+- **`PLY xx`** — set a sample part's play mode, numbered as the
+  `play_mode` constants: `00` forward, `01` reverse, `02` forward loop, `03`
+  reverse loop, `04` ping-pong, `05` reverse ping-pong. On a tie the held
+  note plays on from where it is, in the new mode's direction.
+
+  `HAR`, `TBR`, `MOR` and `AUX` do nothing on a sample part, and the six
+  sample commands nothing on a model part; on an instrument layering both,
+  each moves the parts it applies to.
 
 - **`PAN xx`** — move the voice left or right of its instrument's
   [pan](#pan): `00` hard left, `80` no move, `FF` hard right, as on the M8.
   Unlike the others it *adds* to the instrument's value (clamped), so an
   instrument set a little right stays a little right of where `PAN` puts it.
 
-  The six part sound commands *set* the control, they don't add to it, and
+  The part sound commands *set* the control, they don't add to it, and
   the part's modulators still move it from the new value. On a note the value
   holds for the note and the ties after it; on a tie it changes the held
   note from that step on, gliding there over about 5 ms so it doesn't

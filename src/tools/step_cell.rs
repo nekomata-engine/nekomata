@@ -561,9 +561,17 @@ mod tests {
     }
 
     #[test]
-    fn s_narrows_to_the_send_commands_on_any_step() {
+    fn s_narrows_to_the_send_and_sample_commands_on_any_step() {
+        use CommandType::*;
         for step in [Step::note(60, 1.0), Step::TIE, Step::REST] {
-            assert_eq!(typed_types("S", step), [CommandType::Srv, CommandType::Sdl]);
+            assert_eq!(typed_types("S", step), [Sta, Sli, Srv, Sdl]);
+            for (typed, picked) in [("ST", Sta), ("SL", Sli)] {
+                assert_eq!(
+                    type_letter(Some(&typed[..1]), step, typed.as_bytes()[1]),
+                    Letter::Picked(picked)
+                );
+            }
+            assert_eq!(typed_types("SD", step), [Sdl]);
             assert_eq!(
                 type_letter(Some("S"), step, b'R'),
                 Letter::Picked(CommandType::Srv)
@@ -572,6 +580,16 @@ mod tests {
                 type_letter(Some("S"), step, b'D'),
                 Letter::Picked(CommandType::Sdl)
             );
+        }
+    }
+
+    #[test]
+    fn the_picker_offers_every_sample_command_on_any_step() {
+        use CommandType::*;
+        for step in [Step::note(60, 1.0), Step::TIE, Step::REST] {
+            assert_eq!(typed_types("L", step), [Lop, Len]);
+            assert_eq!(typed_types("DE", step), [Del, Deg]);
+            assert_eq!(typed_types("PL", step), [Ply]);
         }
     }
 

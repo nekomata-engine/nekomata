@@ -13,6 +13,12 @@ Accepted — implemented on branch `feat/sfx-synth`. The engine lives in
 paths (`render_wav`, `synth_pools` + FIFO cache, `SynthLoops` stream
 feeder) are gone; file `.wav` sfx stay on `Sound` / `VoicePool`.
 
+Amended by ADR 0033: file `.wav` sound effects no longer stay on raylib
+`Sound` / `VoicePool`. A `.wav` file plays only as a **sample** part in this
+callback mixer, the `sfx` namespace is gone (every `sfx.*` call raises an
+error naming `synth.sfx` and `nekomata migrate`), and the raylib sound pools
+are removed.
+
 ## Context
 
 ADR 0001 added fire-and-forget synthesis (`sfx.oscillator` / `sfx.synth`)

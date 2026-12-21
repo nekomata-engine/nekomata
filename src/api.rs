@@ -1,4 +1,4 @@
-//! Static Lua API: installs the `gfx`, `input`, `sfx`, and `nekomata` tables
+//! Static Lua API: installs the `gfx`, `input`, `synth`, and `nekomata` tables
 //! with constants. The per-frame closures (gfx.clear, input.pressed, etc.)
 //! live in the game loop because they need to borrow frame-local state.
 
@@ -84,6 +84,20 @@ return function(_, key)
   error("pattern." .. tostring(key) .. " is gone: songs replaced patterns (ADR 0028); "
     .. "use `song` (song.compile, song.play), and run `nekomata migrate` in the "
     .. "project to turn its pattern files into song files", 2)
+end
+"##;
+
+/// Lua source of `sfx`'s `__index`: file sound effects are sample
+/// instruments played with `synth.sfx` (ADR 0033), so reading any `sfx`
+/// function (`sfx.play`, `sfx.stop`, ...) raises at the game's line, naming
+/// `synth.sfx` and `nekomata migrate`.
+const RETIRED_SFX_INDEX_LUA: &str = r##"
+local error, tostring = error, tostring
+return function(_, key)
+  error("sfx." .. tostring(key) .. " is gone: a sound effect from a file is an "
+    .. "instrument with a sample part (ADR 0033), played with synth.sfx, and "
+    .. "synth.stop / synth.is_playing take the id it returns; run `nekomata migrate` "
+    .. "in the project to write those instruments and rewrite sfx.play calls", 2)
 end
 "##;
 
@@ -367,9 +381,9 @@ pub fn text_arg(value: &LuaValue) -> String {
     }
 }
 
-/// Installs the Lua-facing globals: `gfx`, `input`, `sfx`, `nekomata`. Each is a
+/// Installs the Lua-facing globals: `gfx`, `input`, `synth`, `nekomata`. Each is a
 /// table with any constants it owns. Per-frame function members (e.g.
-/// gfx.clear, sfx.play) are registered inside `lua.scope` blocks in the main
+/// gfx.clear) are registered inside `lua.scope` blocks in the main
 /// loop so their closures can borrow the current frame's draw handle, audio
 /// device, etc.
 /// Build target the running binary was compiled for, exposed as
@@ -513,7 +527,16 @@ pub fn setup_api(lua: &Lua, dev: bool, vm: LuaVm) -> LuaResult<()> {
     )?;
     lua.globals().set("input", input)?;
 
+    // File sound effects are sample instruments (ADR 0033): reading any
+    // `sfx` function raises at the game's line, saying how to move on.
+    let retired_sfx: LuaFunction = lua
+        .load(RETIRED_SFX_INDEX_LUA)
+        .set_name("=nekomata/sfx.lua")
+        .eval()?;
     let sfx = lua.create_table()?;
+    let retired = lua.create_table()?;
+    retired.set("__index", retired_sfx)?;
+    sfx.set_metatable(Some(retired))?;
     lua.globals().set("sfx", sfx)?;
 
     let music = lua.create_table()?;
@@ -871,7 +894,6 @@ mod tests {
 
         let gfx: LuaTable = lua.globals().get("gfx").unwrap();
         let input: LuaTable = lua.globals().get("input").unwrap();
-        let sfx: LuaTable = lua.globals().get("sfx").unwrap();
         let music: LuaTable = lua.globals().get("music").unwrap();
         let synth: LuaTable = lua.globals().get("synth").unwrap();
         let neko: LuaTable = lua.globals().get("neko").unwrap();
@@ -893,11 +915,10 @@ mod tests {
 
         // synth exposes its constants at static-setup time, but its
         // play/stop closures live in the session loop (per-frame scope), as do
-        // sfx's and music's, so those are nil here.
+        // music's, so those are nil here.
         assert_eq!(synth.get::<i32>("VA").unwrap(), 0);
         assert_eq!(synth.get::<i32>("ADSR").unwrap(), 1);
         assert!(synth.get::<LuaValue>("play").unwrap().is_nil());
-        assert!(sfx.get::<LuaValue>("play").unwrap().is_nil());
         assert!(music.get::<LuaValue>("play").unwrap().is_nil());
         assert!(music.get::<LuaValue>("loop").unwrap().is_nil());
         assert!(music.get::<LuaValue>("stop").unwrap().is_nil());
@@ -1519,19 +1540,6 @@ mod tests {
                 scope.create_function(|_, ()| Ok("keyboard"))?,
             )?;
 
-            let sfx: LuaTable = lua.globals().get("sfx")?;
-            sfx.set("play", scope.create_function(|_, _n: LuaString| Ok(()))?)?;
-            sfx.set(
-                "play_ex",
-                scope.create_function(|_, _a: (LuaString, f32, f32, f32)| Ok(()))?,
-            )?;
-            sfx.set("stop", scope.create_function(|_, _n: LuaString| Ok(()))?)?;
-            sfx.set("stop_all", scope.create_function(|_, ()| Ok(()))?)?;
-            sfx.set(
-                "is_playing",
-                scope.create_function(|_, _n: LuaString| Ok(false))?,
-            )?;
-
             let music: LuaTable = lua.globals().get("music")?;
             music.set("play", scope.create_function(|_, _n: LuaString| Ok(()))?)?;
             music.set("loop", scope.create_function(|_, _n: LuaString| Ok(()))?)?;
@@ -1605,11 +1613,6 @@ mod tests {
                 input.set_mouse_visible(false)
                 input.set_mouse_visible(true)
                 assert(type(input.mouse_visible()) == "boolean")
-                sfx.play("missing")
-                sfx.play_ex("missing", 0.8, 1.2, -0.5)
-                sfx.stop("missing")
-                sfx.stop_all()
-                assert(sfx.is_playing("missing") == false)
                 music.play("missing")
                 music.loop("missing")
                 music.stop()

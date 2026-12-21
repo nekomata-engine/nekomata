@@ -16,11 +16,13 @@
 //!
 //! - its source: `model`, `harmonics`, `timbre`, `morph` and, for
 //!   `synth.SIX_OP`, `dx7` (a shipped voice's name or a voice's hex
-//!   digits);
+//!   digits); or for a sample part (ADR 0033) `sample` alone, the stem
+//!   of a file under `sfx/`;
 //! - its placement: `transpose`, `detune` when not zero, `pin` when set,
 //!   `delay` when not zero;
 //! - a model's tone: `filter` with `cutoff` and `resonance` when it has a
-//!   filter, `amp`, `aux`, and `low_pass_gate = true` with `gate_decay`
+//!   filter, `amp`, `aux` (not on a sample part, which has no aux
+//!   output), and `low_pass_gate = true` with `gate_decay`
 //!   and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
@@ -492,8 +494,12 @@ pub(crate) struct InstrumentDoc {
 /// apply (the flat envelope beside `mods`) are kept, but not saved.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PartDoc {
-    /// The Plaits model the part plays.
+    /// The Plaits model the part plays, unless it plays a sample.
     pub model: Model,
+    /// The sample the part plays in place of its model (ADR 0033): the
+    /// stem of a `.wav` file under `sfx/`. A sample part saves no model
+    /// or model controls, and no aux (it has no aux output).
+    pub sample: Option<String>,
     pub harmonics: f32,
     pub timbre: f32,
     pub morph: f32,
@@ -1087,6 +1093,22 @@ impl PartDoc {
 }
 
 impl PartDoc {
+    /// The part the reader plays for `{ sample = "<stem>" }` alone: the
+    /// sample at full level while held, with no envelope, filter or gate.
+    pub(crate) fn bare_sample(stem: &str) -> Self {
+        let o = PartOpts {
+            // Only past `MAX_SAMPLE_NAMES` stems does this fail; the part
+            // still names its sample below.
+            sample: crate::sample::SampleName::intern(stem).ok(),
+            ..PartOpts::default()
+        };
+        PartDoc {
+            sample: Some(stem.to_string()),
+            default_envelope: true,
+            ..PartDoc::from_opts(o, o.resolve())
+        }
+    }
+
     /// A part as the reader read it (`o`) and resolved it (`r`).
     fn from_opts(o: PartOpts, r: Part) -> Self {
         let (shape, env) = o.envelope();
@@ -1095,6 +1117,7 @@ impl PartDoc {
         let gate = o.gate_settings();
         PartDoc {
             model,
+            sample: o.sample.map(|name| name.stem().to_string()),
             harmonics: controls.harmonics,
             timbre: controls.timbre,
             morph: controls.morph,
@@ -1131,8 +1154,9 @@ impl PartDoc {
     /// the file gave it none and something other than an envelope shapes
     /// its level.
     fn plays_default_envelope(&self) -> bool {
-        let shapes_own =
-            self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some());
+        let shapes_own = self.sample.is_some()
+            || self.model.shapes_own_decay()
+            || (self.model == Model::Speech && self.words.is_some());
         self.default_envelope && self.mods.is_none() && (shapes_own || self.low_pass_gate)
     }
 
@@ -1145,6 +1169,9 @@ impl PartDoc {
 
     /// The fields naming what the part plays.
     fn source(&self) -> Vec<(&'static str, Value)> {
+        if let Some(stem) = &self.sample {
+            return vec![("sample", Value::Str(stem.clone()))];
+        }
         let model = self.model;
         let mut fields = vec![
             ("model", id_constant(Model::LUA_CONSTS, model as i32)),
@@ -1184,7 +1211,9 @@ impl PartDoc {
             fields.push(("resonance", Value::Num(self.resonance)));
         }
         fields.push(("amp", Value::Num(self.amp)));
-        fields.push(("aux", Value::Num(self.aux)));
+        if self.sample.is_none() {
+            fields.push(("aux", Value::Num(self.aux)));
+        }
         if self.low_pass_gate {
             fields.push(("low_pass_gate", Value::Bool(true)));
             fields.push(("gate_decay", Value::Num(self.gate_decay)));
@@ -1478,7 +1507,7 @@ fn part_key(key: &str) -> Option<Kind> {
         "filter" => Constant(|v| FilterType::from_i32(v).is_some(), "filter type"),
         "shape" => Constant(|v| ModShape::from_lua_value(v).is_some(), "shape"),
         "low_pass_gate" => Flag,
-        "dx7" => Text,
+        "dx7" | "sample" => Text,
         "mods" => Mods,
         "words" => Words,
         "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay" | "cutoff"
@@ -1865,6 +1894,12 @@ pub(crate) enum Command {
     /// mix, low-pass gate and modulators, and for `synth.SIX_OP` a shipped
     /// DX7 voice. Placement, filter, amp and the other part stay.
     SetModel(Model),
+    /// Makes the selected part play the sample `sfx/<stem>.wav` in place
+    /// of a model ([`model_init::apply_sample`](super::model_init::apply_sample)):
+    /// from a model it starts as a bare sample part, keeping placement,
+    /// filter, amp and the other part; from another sample only the
+    /// sample changes.
+    SetSample(String),
     /// The DX7 voice the selected part plays when its model is
     /// `synth.SIX_OP`.
     SetDx7(dx7::Dx7VoiceId),
@@ -2205,6 +2240,7 @@ fn change(doc: &mut Document, edit: Command) {
             p.set_at(at, field, scale.value_at(n, snap));
         }
         Command::SetModel(model) => super::model_init::apply(p.part_mut(at.part), model),
+        Command::SetSample(stem) => super::model_init::apply_sample(p.part_mut(at.part), &stem),
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
         Command::AddWord(word) => {
             let words = p.part_mut(at.part).words.get_or_insert_with(Vec::new);
@@ -2413,7 +2449,8 @@ fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     // Drawn last: a small seed's first draws are small.
     let models = Model::ALL;
     let model = models[(rng.next_f32() * models.len() as f32) as usize % models.len()];
-    if !locks.contains(&Lock::Model) {
+    // A sample part keeps playing its sample: the file is the author's.
+    if !locks.contains(&Lock::Model) && p.part(at.part).sample.is_none() {
         p.part_mut(at.part).model = model;
     }
 }
@@ -4372,6 +4409,154 @@ return {
             assert_eq!(Field::Pan.format(-0.25), "L25");
             assert_eq!(Field::Pan.format(0.5), "R50");
             assert_eq!(Field::Pan.format(0.004), "C", "rounds to the centre");
+        }
+    }
+
+    /// Sample parts (ADR 0033): a part playing a `.wav` file under `sfx/`.
+    mod sample_parts {
+        use super::*;
+
+        /// A one-part sample instrument exactly as the editor writes it.
+        const SAMPLE_FILE: &str = "\
+-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  sample = \"kick\",
+  freq = 261.63,
+  volume = 0.8,
+  amp = 1,
+}
+";
+
+        #[test]
+        fn an_editor_written_sample_instrument_saves_to_identical_text() {
+            let doc = load(SAMPLE_FILE).unwrap();
+            assert_eq!(doc.first.sample.as_deref(), Some("kick"));
+            assert_eq!(save(&doc), SAMPLE_FILE);
+        }
+
+        #[test]
+        fn picking_a_sample_writes_it_in_place_of_the_model_and_its_controls() {
+            let saved = edit(AHD_FILE, &[Command::SetSample("kick".into())]);
+            assert!(saved.contains("  sample = \"kick\",\n"), "{saved}");
+            for gone in ["model =", "harmonics =", "timbre =", "morph =", "aux ="] {
+                assert!(!saved.contains(gone), "{gone} in {saved}");
+            }
+            let doc = load(&saved).unwrap();
+            assert_eq!(doc.first.sample.as_deref(), Some("kick"));
+            assert_eq!(save(&doc), saved, "it opens again unchanged");
+        }
+
+        #[test]
+        fn a_picked_sample_plays_through_the_game_reader() {
+            let doc = document(AHD_FILE, &[Command::SetSample("kick".into())]);
+            let part = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
+            let played = part.sample.expect("a sample part").name;
+            assert_eq!(played.stem(), "kick");
+        }
+
+        #[test]
+        fn a_picked_sample_plays_its_own_length_with_no_level_envelope() {
+            let doc = document(TWO_PART_FILE, &[Command::SetSample("kick".into())]);
+            let part = &doc.patch().first;
+            assert!(part.plays_default_envelope(), "{:?}", part.mods);
+            assert!(!part.low_pass_gate, "a sample part has no low-pass gate");
+            let saved = save(doc.patch());
+            assert!(
+                !saved.contains("mods = {\n        { shape = synth.ADSR"),
+                "{saved}"
+            );
+        }
+
+        #[test]
+        fn picking_a_sample_keeps_placement_filter_level_and_the_other_part() {
+            let before = load(TWO_PART_FILE).unwrap();
+            let kept = |p: &PartDoc| {
+                (
+                    (p.transpose, p.detune, p.pin, p.delay),
+                    (p.filter, p.cutoff, p.resonance, p.amp),
+                )
+            };
+            for part in [0, 1] {
+                let doc = document(
+                    TWO_PART_FILE,
+                    &[
+                        Command::SelectPart(part),
+                        Command::SetSample("snare".into()),
+                    ],
+                );
+                let (was, now) = (before.part(part), doc.patch().part(part));
+                assert_eq!(kept(now), kept(was), "part {part}");
+                assert_eq!(now.sample.as_deref(), Some("snare"));
+                assert_eq!(doc.patch().part(1 - part), before.part(1 - part));
+            }
+        }
+
+        #[test]
+        fn a_part_switches_from_a_model_to_a_sample_and_back() {
+            let doc = document(
+                AHD_FILE,
+                &[
+                    Command::SetSample("kick".into()),
+                    Command::SetModel(Model::Fm2),
+                ],
+            );
+            assert_eq!(doc.patch().first.sample, None);
+            let saved = save(doc.patch());
+            assert!(saved.contains("  model = synth.FM2,\n"), "{saved}");
+            assert!(!saved.contains("sample ="), "{saved}");
+            // The model's own init, as from any other source.
+            let from_va = document(AHD_FILE, &[Command::SetModel(Model::Fm2)]);
+            assert_eq!(saved, save(from_va.patch()));
+        }
+
+        #[test]
+        fn one_undo_takes_back_each_source_change_and_redo_is_picking_again() {
+            for part in [0, 1] {
+                let commands = [
+                    Command::SelectPart(part),
+                    Command::SetSample("kick".into()),
+                    Command::Undo,
+                ];
+                assert_eq!(edit(TWO_PART_FILE, &commands), TWO_PART_FILE, "part {part}");
+            }
+            let sampled = edit(AHD_FILE, &[Command::SetSample("kick".into())]);
+            let back = edit(
+                AHD_FILE,
+                &[
+                    Command::SetSample("kick".into()),
+                    Command::SetModel(Model::Fm2),
+                    Command::Undo,
+                ],
+            );
+            assert_eq!(back, sampled, "undo goes back to the sample");
+        }
+
+        #[test]
+        fn picking_another_sample_keeps_the_part_s_envelope() {
+            let commands = [
+                Command::SetSample("kick".into()),
+                Command::SetShape(ModShape::Ahd),
+                Command::Set(Field::Decay, 300.0),
+                Command::SetSample("snare".into()),
+            ];
+            let saved = edit(AHD_FILE, &commands);
+            assert!(saved.contains("  sample = \"snare\",\n"), "{saved}");
+            assert!(saved.contains("  decay = 300,\n"), "{saved}");
+        }
+
+        #[test]
+        fn randomize_keeps_a_sample_part_playing_its_sample() {
+            for seed in 0..32 {
+                let doc = document(SAMPLE_FILE, &[Command::Randomize(seed)]);
+                assert_eq!(doc.patch().first.sample.as_deref(), Some("kick"), "{seed}");
+            }
+        }
+
+        #[test]
+        fn a_sample_beside_a_model_opens_read_only_with_the_reader_s_reason() {
+            let reason = load("return { model = synth.VA, sample = \"kick\" }").unwrap_err();
+            assert!(reason.contains("not both"), "{reason}");
         }
     }
 }

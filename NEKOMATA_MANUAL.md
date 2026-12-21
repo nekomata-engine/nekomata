@@ -3798,12 +3798,27 @@ The editor shows one part at a time. The row under the file name picks it:
   voice into the selected `SIX_OP` part: a single-voice file sets it at once,
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
+- **SAMPLE ...**, last in the model list, opens a second list: the project's
+  `sfx/*.wav` files by name. Picking one makes the part play that
+  [sample](#samples) in place of a model, writing `sample = "<name>"` to the
+  file. From a model, the part starts with no envelope, modulators or gate,
+  so the first note plays the file as recorded; its transpose, detune, pin,
+  delay, filter and amp stay, as they do for a model. From another sample,
+  only the file changes. The model button then reads **SAMPLE** and the
+  file's name, and the screen draws the file's waveform (a stereo file in two
+  lanes, left over right) where a model's controls go. A sample part has no
+  harmonics, timbre, morph or aux, so its OSC bank and aux knob are gone, and
+  Randomize leaves its sample. Picking a model from the list makes it a model
+  part again; one **Ctrl+Z** undoes either change. Adding, saving or removing
+  a file in `sfx/` updates the list and the waveform while the window is
+  open, and Play and the piano play the file as it is now.
 - A `SPEECH` part lists its words beside its **WORDS** button, which opens a
   list over the screen: pick one of the part's words to remove it, or one of
   the project's word files (`words/*.lua`) to add it, linked as
   `require("words.<name>")`. With no words left, the part speaks its vowels.
 
-The screen shows the part: its model's name and controls;
+The screen shows the part: its model's name and controls (or its sample's
+name and waveform);
 its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
@@ -3813,9 +3828,10 @@ selected bank. The banks a part has depend on what it plays:
   [`delay_send`](#delay) levels, shared by both parts. At `0` the file
   writes neither field, so a dry instrument's file doesn't change.
   Randomize and Mutate leave them;
-- **OSC**: the model's harmonics, timbre and morph;
+- **OSC**: the model's harmonics, timbre and morph (none on a sample part);
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
-- **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
+- **TONE**: the filter's cutoff and resonance when it has one, amp and aux
+  (amp alone on a sample part, after the filter's);
   **GATE** (with the gate on): its decay and colour;
 - **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with

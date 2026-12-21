@@ -2,7 +2,7 @@
 //! the layout is tested without a window. Top to bottom in the editing
 //! area right of the file list:
 //!
-//! - the name row: the file name, Delete, Undo and Revert;
+//! - the name row: the file name, Play, Delete, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
 //! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
@@ -136,6 +136,16 @@ pub(crate) fn knob_center(slot: usize) -> Vector2 {
 /// Delete, on the name row left of Undo.
 pub(crate) fn delete_button() -> Rectangle {
     Rectangle::new(EDIT_X + EDIT_W - 450.0, ROW_Y - 6.0, 110.0, SIDE_H)
+}
+
+/// Play, on the name row left of Delete, as far from it as Delete is from
+/// Undo.
+pub(crate) fn play_button() -> Rectangle {
+    let delete = delete_button();
+    Rectangle {
+        x: delete.x - 10.0 - delete.width,
+        ..delete
+    }
 }
 
 /// The factory preset button, which opens the factory preset picker,
@@ -289,6 +299,14 @@ mod tests {
         width: EDIT_W,
         height: PIANO_HINT_Y - PART_Y,
     };
+
+    #[test]
+    fn play_sits_left_of_delete_on_the_name_row() {
+        let (play, delete) = (play_button(), delete_button());
+        assert_eq!((play.y, play.height), (delete.y, delete.height));
+        assert!(play.x + play.width < delete.x, "{play:?} {delete:?}");
+        assert!(play.x > EDIT_X, "the name keeps the row's start");
+    }
 
     #[test]
     fn every_control_fits_the_editing_area() {

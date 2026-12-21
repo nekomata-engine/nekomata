@@ -351,7 +351,8 @@ details, no specs.
   `instruments/` folder holding one **instrument**, named after the file,
   linked as `require("instruments.<name>")`. Carries no **bus**: the game
   picks the bus where it plays the instrument. Its frequency is the
-  instrument's base pitch, which a **song**'s notes override.
+  pitch `synth.sfx` and `synth.music` play it at; a **song** step plays
+  it at the step's note instead.
   `nekomata migrate` turns the patch files of before instruments into
   instrument files.
   _Avoid_: patch file (retired, ADR 0021).

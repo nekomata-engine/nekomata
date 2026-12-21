@@ -21,11 +21,17 @@
 //! - Each file carries a marker naming the instrument file it came from.
 //!   A bounce overwrites a file with the marker; one without (a
 //!   hand-made sound of the same name) is skipped unless forced.
-//! - An instrument that can't be read, or makes no sound, is skipped with
-//!   the reason; the others are still bounced.
+//! - A sample part (ADR 0033) plays its file from the project's `sfx/`.
+//!   An instrument playing the very file its bounce would write
+//!   (`instruments/jump.lua` playing `sfx/jump.wav`) is never bounced,
+//!   forced or not.
+//! - An instrument that can't be read, plays a sample that can't be,
+//!   or makes no sound, is skipped with the reason; the others are still
+//!   bounced.
 
 use super::instrument_doc::{self, InstrumentDoc, holds_a_part};
 use crate::audio_engine::{AudioEngine, Bus, Event};
+use crate::sample::{SampleId, SampleName, register, wav};
 use crate::synth::SAMPLE_RATE;
 use std::path::{Path, PathBuf};
 
@@ -264,11 +270,21 @@ fn bounce_one(
     }
     let sfx = dir.join("sfx");
     let path = sfx.join(format!("{name}.wav"));
+    // Its bounce would overwrite the very sample it plays, forced or not.
+    if doc.parts().any(|p| p.sample.as_deref() == Some(name)) {
+        return Outcome::Skipped(Skip::Failed(format!(
+            "it plays sfx/{name}.wav, the file its bounce would write"
+        )));
+    }
     // A file there that can't be read is no bounce's either.
     if !opts.force && path.exists() && !std::fs::read(&path).is_ok_and(|b| is_bounce(&b)) {
         return Outcome::Skipped(Skip::HandMade);
     }
-    let Some((channels, samples)) = bounce_samples(&doc, opts.hold_ms, sends) else {
+    let samples = match load_samples(&sfx, &doc) {
+        Ok(samples) => samples,
+        Err(why) => return Outcome::Skipped(Skip::Failed(why)),
+    };
+    let Some((channels, samples)) = bounce_samples(&doc, &samples, opts.hold_ms, sends) else {
         return Outcome::Skipped(Skip::Silent);
     };
     let marker = format!("{MARKER}instruments/{name}.lua");
@@ -285,6 +301,27 @@ fn bounce_one(
         },
         Err(why) => Outcome::Skipped(Skip::Failed(why)),
     }
+}
+
+/// The samples `doc`'s sample parts play, read from the project's `sfx`
+/// folder, or the first that can't be, named as the game names it. A
+/// file already registered (the tools window's own, or an earlier
+/// bounce's) keeps its id: registering the same audio twice doesn't copy
+/// it.
+fn load_samples(sfx: &Path, doc: &InstrumentDoc) -> Result<Vec<(SampleName, SampleId)>, String> {
+    doc.parts()
+        .filter_map(|p| p.sample.as_deref())
+        .map(|stem| {
+            let name = SampleName::intern(stem)?;
+            let Ok(bytes) = std::fs::read(sfx.join(format!("{stem}.wav"))) else {
+                return Err(format!("sample \"{stem}\": there is no {}", name.file()));
+            };
+            let id = wav::read(bytes)
+                .and_then(register)
+                .map_err(|why| format!("sample \"{stem}\": {} {why}", name.file()))?;
+            Ok((name, id))
+        })
+        .collect()
 }
 
 /// The level a bounce ends below: -60 dBFS, linear.
@@ -314,6 +351,7 @@ fn frames(ms: usize) -> usize {
 /// when it never rises above [`FLOOR`].
 fn bounce_samples(
     doc: &InstrumentDoc,
+    samples: &[(SampleName, SampleId)],
     hold_ms: usize,
     sends: Option<crate::sends::Sends>,
 ) -> Option<(u16, Vec<f32>)> {
@@ -326,6 +364,9 @@ fn bounce_samples(
     }
     let id = instrument.id;
     let mut engine = AudioEngine::offline(sends);
+    for &(name, id) in samples {
+        engine.set_sample(name, Some(id));
+    }
     engine.post(Event::NoteOn(instrument));
     let mut release = holds_a_part(doc).then(|| frames(hold_ms));
     let max = frames(MAX_MS);
@@ -917,5 +958,100 @@ mod tests {
             got.len() / MS,
             want / MS
         );
+    }
+
+    /// Sample instruments (ADR 0033): a part playing a file under `sfx/`.
+    mod samples {
+        use super::*;
+        use crate::sample::test_support::wav16;
+
+        /// A project with `instruments/<name>.lua` holding `text` for each
+        /// instrument, and `sfx/<stem>.wav` holding `wav` for each sample.
+        fn project(instruments: &[(&str, &str)], samples: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("instruments")).unwrap();
+            std::fs::create_dir_all(dir.path().join("sfx")).unwrap();
+            for (name, text) in instruments {
+                let path = dir.path().join(format!("instruments/{name}.lua"));
+                std::fs::write(path, text).unwrap();
+            }
+            for (stem, wav) in samples {
+                std::fs::write(dir.path().join(format!("sfx/{stem}.wav")), wav).unwrap();
+            }
+            dir
+        }
+
+        /// A tenth of a second of a half-scale square wave at 48 kHz.
+        fn tone() -> Vec<u8> {
+            let values: Vec<i16> = (0..4800)
+                .map(|i| if i / 50 % 2 == 0 { 16384 } else { -16384 })
+                .collect();
+            wav16(48_000, 1, &values)
+        }
+
+        fn outcome(dir: &Path, opts: &Options) -> Outcome {
+            let mut report = bounce_project(dir, opts).unwrap();
+            assert_eq!(report.instruments.len(), 1);
+            report.instruments.remove(0).1
+        }
+
+        fn forced() -> Options {
+            Options {
+                force: true,
+                ..Options::default()
+            }
+        }
+
+        #[test]
+        fn a_sample_instrument_bounces_its_sample_not_silence() {
+            let dir = project(
+                &[("hit", "return { sample = \"tone\", freq = 261.63 }\n")],
+                &[("tone", tone())],
+            );
+            let Outcome::Written { path, ms, .. } = outcome(dir.path(), &all()) else {
+                panic!("not written");
+            };
+            let wav = read_wav(&path);
+            let peak = wav.samples[0].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.1, "peak {peak}");
+            assert!((90..700).contains(&ms), "{ms} ms");
+        }
+
+        #[test]
+        fn a_sample_instrument_never_overwrites_the_sample_it_plays() {
+            for opts in [all(), forced()] {
+                let dir = project(
+                    &[("jump", "return { sample = \"jump\", freq = 261.63 }\n")],
+                    &[("jump", tone())],
+                );
+                let Outcome::Skipped(Skip::Failed(why)) = outcome(dir.path(), &opts) else {
+                    panic!("bounced over its own sample ({opts:?})");
+                };
+                assert!(why.contains("sfx/jump.wav"), "{why}");
+                let kept = std::fs::read(dir.path().join("sfx/jump.wav")).unwrap();
+                assert_eq!(kept, tone(), "{opts:?}");
+            }
+        }
+
+        #[test]
+        fn either_part_playing_the_bounce_s_own_file_is_refused() {
+            let text = "return { parts = { { model = synth.VA }, { sample = \"jump\" } } }\n";
+            let dir = project(&[("jump", text)], &[("jump", tone())]);
+            assert!(matches!(
+                outcome(dir.path(), &forced()),
+                Outcome::Skipped(Skip::Failed(_))
+            ));
+            let kept = std::fs::read(dir.path().join("sfx/jump.wav")).unwrap();
+            assert_eq!(kept, tone());
+        }
+
+        #[test]
+        fn a_sample_instrument_without_its_file_is_skipped_naming_it() {
+            let dir = project(&[("hit", "return { sample = \"gone\" }\n")], &[]);
+            let Outcome::Skipped(Skip::Failed(why)) = outcome(dir.path(), &all()) else {
+                panic!("bounced without its sample");
+            };
+            assert_eq!(why, "sample \"gone\": there is no sfx/gone.wav");
+        }
     }
 }

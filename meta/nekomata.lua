@@ -468,6 +468,8 @@ function sfx.is_playing(name) end
 ---- PITCH:     the pitch, by `amount` semitones
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
 ---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
+---- DEGRADE:   a sample part's `degrade`, by `amount` (`-1..1`); nothing on
+---  a model part
 ---
 ---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
 ---note-on and swings the destination by up to `amount` either way (aimed
@@ -595,6 +597,7 @@ function sfx.is_playing(name) end
 ---@field CUTOFF    integer  5
 ---@field RESONANCE integer  6
 ---@field AUX       integer  7
+---@field DEGRADE   integer  8
 ---@field LFO_TRIANGLE  integer  0
 ---@field LFO_SINE      integer  1
 ---@field LFO_RAMP_UP   integer  2
@@ -653,6 +656,7 @@ synth.MORPH = 4
 synth.CUTOFF = 5
 synth.RESONANCE = 6
 synth.AUX = 7
+synth.DEGRADE = 8
 synth.LFO_TRIANGLE = 0
 synth.LFO_SINE = 1
 synth.LFO_RAMP_UP = 2
@@ -701,6 +705,7 @@ synth.NOTCH = 3
 ---@class Nekomata.SynthPart
 ---@field model?     integer  a `synth.*` model (default VA)
 ---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model: once, from start to end, at its recorded speed on C4, ending when it runs out; not beside `model`
+---@field degrade?   number   a sample part's lo-fi crunch `0..1` (default 0, off): lowers its sample rate, holding each frame for up to 64 mixer samples, with no interpolation above 0; an error on a model part
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
@@ -776,7 +781,7 @@ synth.NOTCH = 3
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope or an LFO aimed at a
 ---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
----  `CUTOFF/RESONANCE/AUX` destination (default LEVEL) and `amount`
+---  `CUTOFF/RESONANCE/AUX/DEGRADE` destination (default LEVEL) and `amount`
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat

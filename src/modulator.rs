@@ -396,6 +396,9 @@ pub enum ModDest {
     Resonance,
     /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
     Aux,
+    /// A sample part's degrade, as [`ModDest::Harmonics`]. A model part
+    /// has none, so a modulator aimed here moves nothing on one.
+    Degrade,
 }
 
 impl ModDest {
@@ -409,6 +412,7 @@ impl ModDest {
         ("CUTOFF", 5, ModDest::Cutoff),
         ("RESONANCE", 6, ModDest::Resonance),
         ("AUX", 7, ModDest::Aux),
+        ("DEGRADE", 8, ModDest::Degrade),
     ];
 
     /// How many destinations there are.
@@ -434,7 +438,8 @@ impl ModDest {
             | ModDest::Morph
             | ModDest::Cutoff
             | ModDest::Resonance
-            | ModDest::Aux => (-1.0, 1.0),
+            | ModDest::Aux
+            | ModDest::Degrade => (-1.0, 1.0),
         }
     }
 }

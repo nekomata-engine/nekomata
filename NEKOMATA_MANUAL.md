@@ -1527,6 +1527,18 @@ synth.sfx({ freq = 261.63, parts = {
   The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
   model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
   nothing.
+- `degrade` (number `0..1`, default `0`, off) lowers the sample's rate for a
+  lo-fi crunch, as the M8's DEGRADE does: above `0` the part holds each frame
+  it reads for longer and stops interpolating between frames. Each step of
+  `1/6` doubles the hold, from one mixer sample at `0` to 64 at `1` (750 Hz),
+  so `0.5` holds each frame for 8. It keeps the sample's speed and pitch:
+  only the rate it is read at drops. A modulator aimed at `synth.DEGRADE`
+  moves it. Only a sample part has it: a `degrade` on a model part is an
+  error.
+
+  ```lua
+  synth.sfx({ sample = "voice", freq = 261.63, degrade = 0.6 })
+  ```
 - A part names a `model` or a `sample`, not both. One naming a file the
   project lacks, or one that isn't a sample, is an error where the
   instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),
@@ -1824,7 +1836,9 @@ Each entry's fields are optional:
 - `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
   `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
-  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`.
+  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
+  [sample](#samples) part's `synth.DEGRADE` (which moves nothing on a model
+  part).
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in

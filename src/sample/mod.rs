@@ -192,6 +192,10 @@ pub(crate) fn file_of(stem: &str) -> String {
 pub(crate) struct SampleSettings {
     /// The sample the part plays.
     pub(crate) name: SampleName,
+    /// How far the part lowers its sample's rate, `0.0..=1.0`: 0 plays it
+    /// as recorded, above 0 each frame is held for longer
+    /// ([`voice::hold_samples`]) and read without interpolation.
+    pub(crate) degrade: f32,
 }
 
 /// Which sample each [`SampleName`] plays now, in one mixer: written by

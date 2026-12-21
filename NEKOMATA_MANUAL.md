@@ -3485,8 +3485,8 @@ Switch tools by clicking the tab buttons, left to right:
 | Saves   | [Saves](#saves)                         |
 | Sends   | [Sends](#sends)                         |
 
-No key switches tabs: the number keys are the tabs' own, such as the piano's
-sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
+No key switches tabs: the number keys are left to the tabs, such as the
+piano's sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
 Song (a file, animation or phrase name, a knob's exact value, an animation
 event name, or a step volume or command), Escape cancels the typing. Escape
 otherwise quits the tools window, except in Song away from the song grid,

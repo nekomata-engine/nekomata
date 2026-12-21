@@ -294,8 +294,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         state.sends.poll();
 
         // While a tab takes typed text, Escape cancels the typing instead
-        // of quitting. The Songs tab takes Escape to go up a level from its chain pane
-        // and phrase screen.
+        // of quitting. The Songs tab takes Escape to go up a level from its
+        // chain pane and phrase screen.
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing())
             || (state.active == Tool::Sends && state.sends.is_typing())
@@ -659,9 +659,8 @@ fn apply_theme(rl: &mut RaylibHandle) {
 
 /// The tab bar, left to right: each tool and its label. The longest
 /// names are cut (`Instr`, `Anim`), so all eight end before the header's
-/// volume knob. Only a click switches tabs: the number keys are the
-/// tabs' own (the piano's sharps, the song editor's search). The music tabs come first: the
-/// jukebox, the instruments and the songs that play them.
+/// volume knob. Only a click switches tabs. The music tabs come first:
+/// the jukebox, the instruments and the songs that play them.
 const TABS: [(Tool, &str); 8] = [
     (Tool::Jukebox, "Jukebox"),
     (Tool::Instruments, "Instr"),
@@ -835,8 +834,7 @@ mod tab_bar_tests {
 
     #[test]
     fn the_sends_tab_is_last_and_plays_no_audio() {
-        assert_eq!(TABS.last().map(|(tool, _)| *tool), Some(Tool::Sends));
-        assert_eq!(TABS[7].1, "Sends");
+        assert_eq!(TABS.last(), Some(&(Tool::Sends, "Sends")));
         assert!(!Tool::Sends.plays_audio());
     }
 

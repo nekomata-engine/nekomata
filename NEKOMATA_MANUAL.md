@@ -4109,6 +4109,16 @@ running game recolors as you work.
   `11` … `ff`, double-click to type a value, right-click to take the channel
   back to the source color's.
 - **Reset to source color** shows the slot's source color again.
+- The cell preview shows one cell of the sprite sheet twice, side by side:
+  **before** in the source palette and **after** with your palette changes,
+  both with the cell's [cell edits](#sheet-editor). After follows every change
+  as you make it. Off-palette pixels (a color in no slot, or a deleted slot's)
+  are crossed out in red: they draw as painted and follow no recolor. The
+  arrows step to the previous or next cell that draws something, wrapping at
+  the ends, with the cell's sprite index between them. Click a pixel in
+  either image to select the slot it draws in now; an off-palette pixel
+  selects nothing. Without a `sprites.png` that draws something, the preview
+  says so.
 - Each drag, typed value or button press is one undo step (**Ctrl+Z**) and
   saves the file whole when it ends. Without the file the tab opens on the
   source palette, and the first change creates it.

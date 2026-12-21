@@ -1,9 +1,10 @@
 //! The palette editor tab (ADR 0035): a swatch for every slot of the
-//! project's **palette**, each beside its **source slot**'s color, and the
+//! project's **palette**, each beside its **source slot**'s color, the
 //! selected slot's hex field, R, G and B **encoders** and "Reset to
-//! source color". Every finished change is saved to `palette/edits.lua`
-//! at once, and the running game recolors on its live reload;
-//! `palette.png` is never written. The document lives in
+//! source color", and one cell of the sheet before and after the palette
+//! edits ([`palette_preview`]). Every finished change is saved to
+//! `palette/edits.lua` at once, and the running game recolors on its live
+//! reload; `palette.png` is never written. The document lives in
 //! [`palette_doc`](super::palette_doc); this module only turns input into
 //! its commands and draws it.
 //!
@@ -15,6 +16,7 @@
 
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::palette_doc::{Channel, Command, PaletteEditor, format_hex, parse_hex};
+use super::palette_preview::{self, Preview};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
 use sola_raylib::prelude::*;
 use std::path::Path;
@@ -47,9 +49,16 @@ const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 const GRID_TOP: f32 = PANEL_Y + 60.0;
 const GRID_BOTTOM: f32 = HINT_Y - 16.0;
 const GRID_LEFT: f32 = PANEL_X + 16.0;
-const GRID_RIGHT: f32 = SIDE_X - 24.0;
+const GRID_RIGHT: f32 = ART_X - 24.0;
 const CELL_PAD: f32 = 6.0;
 const LABEL_H: f32 = SMALL + 6.0;
+
+/// The cell preview, between the grid and the selected slot's controls.
+const ART_X: f32 = SIDE_X - 24.0 - palette_preview::WIDTH;
+const ART_POS: Vector2 = Vector2::new(ART_X, GRID_TOP);
+// The preview fits between the grid and the controls.
+const _: () = assert!(GRID_RIGHT > GRID_LEFT + 200.0);
+const _: () = assert!(GRID_TOP + palette_preview::HEIGHT < GRID_BOTTOM);
 
 /// The selected slot's controls.
 const SIDE_W: f32 = 360.0;
@@ -79,10 +88,11 @@ pub(super) struct State {
     selected: i32,
     encoders: Encoders<Channel>,
     entry: Option<TextEntry<Field>>,
+    preview: Preview,
 }
 
 impl State {
-    pub(super) fn new(project: Option<&Path>) -> Self {
+    pub(super) fn new(project: Option<&Path>, sprite_size: i32) -> Self {
         let (editor, warnings) = PaletteEditor::open(project);
         for warning in &warnings {
             crate::msg::warn!("{warning}");
@@ -93,7 +103,14 @@ impl State {
             selected: 1,
             encoders: Encoders::new(),
             entry: None,
+            preview: Preview::new(sprite_size),
         }
+    }
+
+    /// **Live reload**: the sprite sheet or its cell edits changed (or
+    /// first loaded), so the preview re-reads them.
+    pub(super) fn sheet_reloaded(&mut self, vfs: &dyn crate::vfs::VirtualFs) {
+        self.preview.set_sheet(palette_preview::Sheet::read(vfs));
     }
 
     /// What the tab's encoders ask of the tools window: see [`encoder::Grip`].
@@ -301,7 +318,9 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
     {
         let mouse = rl.get_mouse_position();
-        if let Some(slot) = slot_at(mouse, state.slots() as usize) {
+        if let Some(slot) = slot_at(mouse, state.slots() as usize)
+            .or_else(|| palette_preview::slot_at(&state.preview, ART_POS, mouse))
+        {
             state.selected = slot;
         } else if hex_rect().check_collision_point_rec(mouse) {
             toast = state.start_typing(Field::Hex);
@@ -322,6 +341,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     };
     let centred = |s: &str, x: f32| x - font.measure_text(s, SMALL, 0.0).x / 2.0;
 
+    let doc = state.editor.doc();
+    state.preview.update(doc.source(), &doc.text());
+    palette_preview::draw(d, font, &mut state.preview, ART_POS);
     let doc = state.editor.doc();
     let palette = doc.palette();
     let count = palette.len();
@@ -396,13 +418,19 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
             );
         }
         if labelled(count) {
-            let mut label = match COLOR_NAMES.get(slot as usize - 1) {
-                Some(name) if pico8 && cols_for(count) == 4 => format!("{slot}  {name}"),
-                _ => slot.to_string(),
-            };
-            if duplicate {
-                label.push_str("  dup");
-            }
+            // The longest label that fits the cell.
+            let dup = if duplicate { "  dup" } else { "" };
+            let named = COLOR_NAMES
+                .get(slot as usize - 1)
+                .filter(|_| pico8 && cols_for(count) == 4)
+                .map(|name| format!("{slot}  {name}{dup}"));
+            let room = cell.width - 2.0 * CELL_PAD;
+            let fits = |s: &String| font.measure_text(s, SMALL, 0.0).x <= room;
+            let label = named
+                .into_iter()
+                .chain([format!("{slot}{dup}")])
+                .find(fits)
+                .unwrap_or_else(|| slot.to_string());
             let color = if duplicate {
                 theme::DANGER
             } else {

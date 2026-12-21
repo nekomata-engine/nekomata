@@ -54,6 +54,9 @@ Latest release: **v3.0.0**.
   make a great 2D game.
 - **Constraints to inspire creativity.** 320x180 default resolution, 16x16
   default sprite grid, a single `sprites.png` for textures.
+- **Works with coding agents.** Every project carries guidance for coding
+  agents, and you choose whether they coach you or write the code. See
+  [Working with Coding Agents](#working-with-coding-agents).
 
 Synth sound effects, songs and sprite animations are authored in the
 built-in [tools window](#tools); bring your own sprite editor, map editor and
@@ -73,7 +76,8 @@ nekomata dev
 
 `init` writes a starter project: `main.lua` with `_init` / `_update` /
 `_draw` stubs, Lua LSP support, a copy of these docs and guidance for coding
-agents. [Project Layout](#project-layout) lists every file.
+agents (see [Working with Coding Agents](#working-with-coding-agents)).
+[Project Layout](#project-layout) lists every file.
 
 Edit `main.lua`, save, and the running game picks up the change without
 restarting or losing state. Drawing "Hello, Nekomata!" looks like:
@@ -92,8 +96,7 @@ the latest. Then run `nekomata refresh` inside a project to refresh the LSP type
 stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md`,
 `NEKOMATA_AGENTS.md`). It creates `AGENTS.md` and `CLAUDE.md` when they're
 missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
-When an `AGENTS.md` or `CLAUDE.md` of your own doesn't lead to
-`NEKOMATA_AGENTS.md`, it (and `nekomata init`) says which line to add.
+See [Working with Coding Agents](#working-with-coding-agents) for those files.
 
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
@@ -136,6 +139,14 @@ what a folder structure could look like for a multi-file project:
 ```
 my_game/
   main.lua           -- required: your game's entry point
+  .luarc.json        -- written by init, updated by refresh: Lua LSP settings
+  .gitignore         -- written by init
+  meta/
+    nekomata.lua     -- written by init, updated by refresh: API type stubs
+  NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
+  NEKOMATA_AGENTS.md -- written by init, updated by refresh: guidance for coding agents
+  AGENTS.md          -- written by init, then yours: your notes for agents (see Working with Coding Agents)
+  CLAUDE.md          -- written by init, then yours: points Claude Code at AGENTS.md
   sprites.png        -- optional: 16×16 sprite sheet (PNG with alpha)
   sprites/
     edits.lua        -- optional: the sheet editor's cell edits (see Sheet editor)
@@ -175,13 +186,9 @@ Run with:
 - `nekomata init path/to/new_game` bootstraps a project: `main.lua` (with
   `_init` / `_update` / `_draw` stubs), `.luarc.json` and `meta/nekomata.lua`
   (the API type stubs) for Lua LSP support, `.gitignore`, `NEKOMATA_MANUAL.md`
-  (a copy of these docs), guidance for coding agents, and empty `sfx/`,
+  (a copy of these docs), guidance for coding agents (see
+  [Working with Coding Agents](#working-with-coding-agents)), and empty `sfx/`,
   `music/`, `data/`, `images/` folders.
-  The agent guidance is `NEKOMATA_AGENTS.md`, reached from `AGENTS.md` (and
-  `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game
-  and a `Mode:` line choosing whether agents coach you (`Mode: coach`: hints,
-  no edits to your files) or write the code (`Mode: code`). The first agent
-  session asks and writes the line; change it any time.
   Run it again in an existing project to add the files it lacks; it never
   overwrites one.
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
@@ -226,6 +233,62 @@ file onto it and Nekomata runs it like `nekomata run`.
 
 You can also run Nekomata commands without a path to have them run in the current
 directory, like `nekomata dev` or `nekomata export`.
+
+## Working with Coding Agents
+
+Every project carries guidance for coding agents, so an agent that opens the
+folder already knows the engine's API, the live reload rules and the project
+files, and where in this manual to read more. Any agent that reads `AGENTS.md`
+picks it up.
+
+### The agent files
+
+`nekomata init` writes three files, and `nekomata refresh` creates any that are
+missing:
+
+- `NEKOMATA_AGENTS.md` is the engine's guidance for your engine version.
+  `refresh` rewrites it, so don't edit it.
+- `AGENTS.md` is yours: notes on your game (what it is, its scenes and
+  modules, its art direction, the conventions it keeps) and its `Mode:` line.
+  Nekomata never rewrites it. It sends agents to `NEKOMATA_AGENTS.md` first.
+- `CLAUDE.md` holds one line, `@AGENTS.md`, so Claude Code reads the same
+  notes.
+
+If the project already had an `AGENTS.md` or `CLAUDE.md`, `init` and `refresh`
+leave it alone and print the line to add when it doesn't lead to
+`NEKOMATA_AGENTS.md`: `Read NEKOMATA_AGENTS.md first.` in `AGENTS.md`, or
+`@AGENTS.md` in `CLAUDE.md`.
+
+### Working mode
+
+A `Mode:` line in `AGENTS.md` sets how agents help:
+
+- `Mode: coach`: the agent lays out the approach in steps, names the engine
+  functions to use and the manual sections to read, and leaves your files for
+  you to change. Its snippets stay at a few lines. Asked to review your code, it
+  points at bugs by line. Coach mode suits learning: you write every line of
+  the game yourself, with someone to ask.
+- `Mode: code`: the agent writes and edits the game's code.
+
+A new project has no `Mode:` line, so the first agent session asks which you
+want and writes your answer into `AGENTS.md`. Ask for the other mode for one
+task ("just hints for this one") and it holds for that task; say "from now
+on…" and the agent rewrites the line. You can also edit the line yourself.
+
+### How agents check their work
+
+- `nekomata check` after each change runs `_config`, `_init` and 60 frames
+  without a window, and fails on the first script error. It holds no buttons
+  and draws nothing, so it shows the game runs, not that it plays right.
+- To reach code behind a button press, the agent runs `nekomata dev` and sends
+  keys through the operating system: `xdotool` on X11, `ydotool` on Wayland,
+  `osascript` on macOS, `SendKeys` from PowerShell on Windows. The keys go to
+  the focused window, and an unfocused game pauses (`pause_on_focus_lost` in
+  `_config`), so the game window needs focus.
+- While you play, the agent reads `nekomata dev`'s terminal output: reloads,
+  `print` lines and Lua errors all land there.
+- With `lua-language-server` installed, it lints the project against
+  `meta/nekomata.lua`.
 
 ## Lua API
 

@@ -330,8 +330,8 @@ details, no specs.
   no link).
 - **Song overview** — the strip along the bottom of the **song editor**'s
   arrangement screen: the **song** in time order, a lane per **track**,
-  so steps that start together line up whatever **row** each track is
-  on. It follows the playhead; a click moves the song grid's cursor
+  so steps that start together line up, with each **row**'s start and
+  the loops its **row markers** make marked across the lanes. It follows the playhead; a click moves the song grid's cursor
   there. (ADR 0028)
 - **Step cell** — one step as the **phrase screen** shows it: note,
   **step volume** and three **command columns**
@@ -464,26 +464,44 @@ details, no specs.
   time in audio samples, so notes start exactly on step boundaries
   whatever the frame rate, and songs keep time while frames stall (ADR
   0017).
-- **Track** — one of a **song**'s up to 8 columns: it plays the **chain**
-  in its **song cell** on each **row**, phrase by phrase, moving down its
-  own column at its own pace. Each **step** plays the **instrument** the
-  phrase gives it. Distinct from the "music track" (streamed file)
-  concept.
+- **Track** — one of a **song**'s up to 8 columns: on each **row** it
+  plays the **chain** in its **song cell**, repeating it to fill the row,
+  or is silent where the cell is empty. Each **step** plays the
+  **instrument** the phrase gives it. Distinct from the "music track"
+  (streamed file) concept.
 - **Song** — a piece of synth music: **rows** by **tracks**, where each
-  **song cell** names a **chain** or is empty. Each track moves down its own column at
-  its own pace, so tracks need not be on the same row; a track loops back
-  to its first row at an empty one, or falls silent there in a one-shot
-  song. Holds the tempo every track plays at. (ADR 0028)
+  **song cell** names a **chain** or is empty. Every track plays the same
+  row at the same time, and play goes down the rows, steered by their
+  **row markers**, stopping after the last. Holds the tempo every track
+  plays at. (ADR 0028, ADR 0036)
   _Avoid_: arrangement, tune, sequence.
-- **Row** — one line of a **song**: its index and one **song cell** per
-  **track**. (ADR 0028)
+- **Row** — one line of a **song**: its index, one **song cell** per
+  **track** and its **row markers**. It lasts as long as its longest
+  **chain**, in beats; a row of empty song cells lasts no time.
+  (ADR 0036)
+  _Avoid_: pattern (PICO-8's word for it; see **Pattern**), frame.
 - **Song cell** — one **track**'s place on a **row**, naming a **chain**
-  or empty. Always "song cell", since the phrase screen has cells too.
+  or empty. An empty song cell is silence for its row. Always "song
+  cell", since the phrase screen has cells too.
   _Avoid_: song entry, a bare "cell", slot.
+- **Row marker** — a mark on a **row** that steers play at the row's
+  end: **loop start**, **loop back** or **stop**. A row can carry any of
+  them. Several loop start and loop back pairs divide a **song** into
+  sections. (ADR 0036)
+  _Avoid_: pattern flag, loop point.
+- **Loop start** — the **row marker** a **loop back** returns to.
+  _Avoid_: loop begin, loop point.
+- **Loop back** — the **row marker** that sends play to the nearest
+  **loop start** at or above its **row**, or to row 0 without one.
+  _Avoid_: loop end, loop point.
+- **Stop** (row marker) — the **row marker** that ends the **song** at
+  its **row**'s end. Distinct from `song.stop`, which ends it at once.
+  _Avoid_: end mark.
 - **Chain** — an ordered list of 1 to 16 **chain entries**: the unit a
   **song cell** plays, so a run of **phrases** can be reused and
   transposed as one. Once a chain entry's phrase ends, the track plays
-  the next; after the last, it moves to its next **row**. Chains and
+  the next; after the last, it starts the chain again until its **row**
+  ends. Chains and
   phrases are named with 1 to 8 of lowercase `a-z`, digits and `_`.
   (ADR 0028)
   _Avoid_: phrase list, pattern list.

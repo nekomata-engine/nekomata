@@ -412,6 +412,14 @@ impl State {
             .map_or_else(Vec::new, ProjectSamples::poll)
     }
 
+    /// The stem of every `.wav` file under the project's `sfx/`, sorted:
+    /// the jukebox's list.
+    pub(super) fn sample_stems(&self) -> Vec<String> {
+        self.samples
+            .as_ref()
+            .map_or_else(Vec::new, ProjectSamples::stems)
+    }
+
     /// Imports the `.syx` file at `path` into the selected part: a single
     /// voice at once, a bank into the DX7 picker. Returns the toast.
     fn import_syx(&mut self, path: &Path) -> String {

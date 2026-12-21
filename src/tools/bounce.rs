@@ -1,6 +1,7 @@
 //! **Bounce**: printing each **instrument file** of a project, played at
 //! one note, to a WAV file in `sfx/`: `instruments/<name>.lua` becomes
-//! `sfx/<name>.wav`, where `sfx.play("<name>")` and the jukebox find it.
+//! `sfx/<name>.wav`, where a sample part (`sample = "<name>"`) and the
+//! jukebox find it.
 //! `nekomata bounce` and the instrument editor's Bounce and Bounce all
 //! buttons all call [`bounce_project`].
 //!
@@ -880,22 +881,10 @@ mod tests {
         bounce_project(dir.path(), &all()).unwrap();
         let bytes = std::fs::read(dir.path().join("sfx/pad.wav")).unwrap();
         let frames = read_wav(&dir.path().join("sfx/pad.wav")).samples[0].len();
-        // Decoding needs no audio device: what `sfx.play` loads it with.
-        let wave = unsafe {
-            sola_raylib::ffi::LoadWaveFromMemory(
-                c".wav".as_ptr(),
-                bytes.as_ptr(),
-                bytes.len() as i32,
-            )
-        };
-        let got = (
-            wave.frameCount as usize,
-            wave.sampleRate,
-            wave.sampleSize,
-            wave.channels,
-        );
-        unsafe { sola_raylib::ffi::UnloadWave(wave) };
-        assert_eq!(got, (frames, 48_000, 16, 1));
+        // What a sample part plays it with.
+        let sample = crate::sample::wav::read(bytes).unwrap();
+        let got = (sample.frames(), sample.rate(), sample.is_stereo());
+        assert_eq!(got, (frames, 48_000, false));
     }
 
     #[test]

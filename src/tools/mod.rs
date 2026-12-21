@@ -42,7 +42,7 @@ pub(super) mod theme;
 mod timeline;
 mod waveform;
 
-use crate::assets::{MusicLibrary, SfxLibrary};
+use crate::assets::MusicLibrary;
 use crate::vfs::{FsBacked, VirtualFs};
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
@@ -195,10 +195,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     if let Some(a) = audio {
         audition::attach_mixer(a);
     }
-    let mut sfx = match (&audio, &vfs) {
-        (Some(a), Some(v)) => SfxLibrary::load(a, v),
-        _ => SfxLibrary::empty(),
-    };
     let mut music_lib: MusicLibrary<'_> = match (&audio, &vfs) {
         (Some(a), Some(v)) => MusicLibrary::load(a, v),
         _ => MusicLibrary::empty(),
@@ -221,7 +217,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
     let mut state = State {
         active: Tool::Jukebox,
-        jukebox: jukebox::State::new(&sfx, music_lib.track_names()),
+        jukebox: jukebox::State::new(Vec::new(), audio.is_some(), music_lib.track_names()),
         sheet_editor: sheet_editor::State::new(
             project_config.sprite_size,
             project_dir.as_deref(),
@@ -241,6 +237,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         pressed_tab: None,
         toast: None,
     };
+    let stems = state.instruments.sample_stems();
+    state.jukebox.refresh_names(stems);
 
     // Track palette.png mtime so the ColorPalette tool live-reloads
     // when the user edits / drops in / removes the file mid-session.
@@ -278,13 +276,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
 
         if let (Some(a), Some(v)) = (&audio, &vfs)
-            && sfx.reload_if_changed(a, v)
-        {
-            state.jukebox.refresh_names(&sfx);
-            crate::msg::info!("jukebox reloaded sfx ({} sound(s))", sfx.len());
-        }
-
-        if let (Some(a), Some(v)) = (&audio, &vfs)
             && music_lib.reload_if_changed(a, v)
         {
             state.jukebox.refresh_music_names(music_lib.track_names());
@@ -294,6 +285,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // shows.
         let changed = state.instruments.poll_samples();
         if !changed.is_empty() {
+            state
+                .jukebox
+                .refresh_names(state.instruments.sample_stems());
             crate::msg::info!("tools reloaded {}", changed.join(", "));
         }
 
@@ -354,7 +348,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         let tex = sprites.texture();
         match state.active {
-            Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &sfx, &mut music_lib),
+            Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &mut music_lib),
             Tool::SheetEditor => {
                 if let Some(msg) =
                     sheet_editor::handle_input(&mut rl, &mut state.sheet_editor, tex, dt)
@@ -467,7 +461,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                         &mut d_rt,
                         &font,
                         &mut state.jukebox,
-                        &sfx,
                         &mut music_lib,
                         project_path,
                         sfx_dir_display.as_deref(),
@@ -531,7 +524,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // Auto-play on selection change (covers mouse click into the
         // list_view which we can't intercept until after the draw returns).
         if state.active == Tool::Jukebox {
-            jukebox::auto_play(&mut state.jukebox, &sfx);
+            jukebox::auto_play(&mut state.jukebox);
         }
         if state.active == Tool::Instruments {
             instruments::after_draw(&mut state.instruments);

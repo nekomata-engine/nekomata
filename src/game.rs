@@ -14,13 +14,12 @@
 use crate::api::engine::{
     InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
     register_input_api, register_music_api, register_nekomata_measure_text, register_quit_api,
-    register_save_api, register_sfx_api, register_song_api, register_sprite_batch_api,
-    register_synth_api,
+    register_save_api, register_song_api, register_sprite_batch_api, register_synth_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
 use crate::assets::{
-    MusicLibrary, SfxLibrary, clear_user_modules, compile_changed_lua, install_require,
-    load_script, set_chunk_dialect,
+    MusicLibrary, clear_user_modules, compile_changed_lua, install_require, load_script,
+    set_chunk_dialect,
 };
 use crate::config::Config;
 use crate::effect::Effects;
@@ -66,7 +65,6 @@ pub(crate) struct EngineLink {
     pub(crate) user_font: Option<&'static Font>,
     pub(crate) input: InputBridge,
     pub(crate) game_id: crate::game_id::GameId,
-    pub(crate) sfx: Rc<std::cell::RefCell<SfxLibrary<'static>>>,
     pub(crate) music: Rc<std::cell::RefCell<MusicLibrary<'static>>>,
     pub(crate) shader: Rc<std::cell::RefCell<ShaderManager>>,
     pub(crate) effects: Rc<std::cell::RefCell<Effects>>,
@@ -98,7 +96,6 @@ impl EngineLink {
             user_font: None,
             input: InputBridge::new(),
             game_id,
-            sfx: Rc::new(std::cell::RefCell::new(SfxLibrary::empty())),
             music: Rc::new(std::cell::RefCell::new(MusicLibrary::empty())),
             shader: Rc::new(std::cell::RefCell::new(ShaderManager::new())),
             effects: Rc::new(std::cell::RefCell::new(Effects::new())),
@@ -694,8 +691,8 @@ impl Callbacks {
 /// Registers the engine APIs that close over `link`'s handles, and
 /// mirrors the configured game size into `neko.GAME_W` / `GAME_H` /
 /// `SPRITE_SIZE` (the api setup seeded defaults). Per-frame `gfx.*`
-/// closures aren't here; they re-register via `lua.scope`. `sfx.*` and
-/// `music.*` are here so `_init` and every callback can call them.
+/// closures aren't here; they re-register via `lua.scope`. `music.*`
+/// and `synth.*` are here so `_init` and every callback can call them.
 fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate::Result<()> {
     fn ctx(what: &'static str) -> impl FnOnce(LuaError) -> crate::Error {
         move |e| crate::Error::Cli(format!("registering {what}: {e}"))
@@ -705,7 +702,6 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     }
     register_input_api(lua, &link.input).map_err(ctx("input.* API"))?;
     register_save_api(lua, link.game_id.clone()).map_err(ctx("neko.save / neko.load"))?;
-    register_sfx_api(lua, &link.sfx).map_err(ctx("sfx.* API"))?;
     register_music_api(lua, &link.music).map_err(ctx("music.* API"))?;
     register_synth_api(lua, &link.samples).map_err(ctx("synth.* API"))?;
     register_song_api(lua, &link.samples).map_err(ctx("song API"))?;
@@ -2103,7 +2099,6 @@ mod tests {
                 "main.lua",
                 r#"
                 function _init()
-                  sfx.play("jump")
                   Apis = {}
                   for _, t in ipairs({
                     "gfx", "input", "sfx", "music", "synth", "song", "effect",

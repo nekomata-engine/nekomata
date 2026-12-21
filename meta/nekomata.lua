@@ -404,47 +404,10 @@ function gfx.shader_set(name) end
 ---@param value number|number[]                           float, or {x, y} / {x, y, z} / {x, y, z, w}
 function gfx.shader_uniform(name, value) end
 
----@class Nekomata.Sfx
-sfx = {}
-
----Plays a sound effect by name. Names are file stems from the `sfx/`
----directory next to the game's main .lua (e.g. `sfx/jump.wav` → "jump").
----Unknown names silently no-op. Each sfx has a pool of 8 voices that
----overlap; the 9th simultaneous play steals the oldest.
----Callable from any callback, `_init` included.
----@param name string  file stem of a `.wav` under `sfx/`
-function sfx.play(name) end
-
----Plays a sound effect with per-call volume, pitch, and pan. Useful
----for varied one-shot effects (random pitch on every step, panned
----positional cues, attenuated UI clicks) without committing extra
----`.wav` files.
----@param name   string  file stem of a `.wav` under `sfx/`
----@param volume number  `0..1` multiplier on the pause-menu sfx volume; `1.0` = identity
----@param pitch  number  pitch multiplier; `1.0` = identity, `0.5` = octave down, `2.0` = octave up
----@param pan    number  stereo pan; `-1` left, `0` center, `1` right
-function sfx.play_ex(name, volume, pitch, pan) end
-
----Stops every playing voice of a sound effect. Unknown or idle names
----silently no-op. Only touches `.wav` sound effects, never synth voices or
----music.
----@param name string  file stem of a `.wav` under `sfx/`
-function sfx.stop(name) end
-
----Stops every playing voice of every loaded sound effect. Synth voices
----and music keep playing.
-function sfx.stop_all() end
-
----Returns true if any voice of the named sound effect is currently
----playing. False for unknown or idle names.
----@param name string  file stem of a `.wav` under `sfx/`
----@return boolean
-function sfx.is_playing(name) end
-
----Synthesized-sound API, generated and mixed on the audio thread
----(low-latency, immune to frame stalls). A voice can fire a one-shot effect
----or sustain like a music tone, so it lives in its own `synth` namespace
----rather than under `sfx`. Start a voice with `synth.sfx(opts)` (rides the
+---Sound API, generated and mixed on the audio thread (low-latency, immune to
+---frame stalls). A voice can fire a one-shot effect or sustain like a music
+---tone. A sound effect from a `.wav` file is an instrument with a sample part
+---(`{ sample = "jump" }` plays `sfx/jump.wav`). Start a voice with `synth.sfx(opts)` (rides the
 ---pause-menu SFX slider) or `synth.music(opts)` (rides the MUSIC slider) so a
 ---player's volume sliders attenuate the right sounds; both take the same
 ---`opts` and return a voice id.
@@ -759,8 +722,8 @@ synth.NOTCH = 3
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
----Use this for sound effects (jumps, coins, lasers); the voice rides the
----pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
+---Use this for sound effects (jumps, coins, lasers, and `.wav` files through
+---a sample part); the voice rides the pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
 ---keep the id for held notes, sirens, charge-ups. Up to 32 voices play at once

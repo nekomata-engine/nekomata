@@ -65,8 +65,9 @@ end
   [menu items](NEKOMATA_MANUAL.md#neko).
 - **Easy save data.** One function saves and loads your game state as a Lua
   table. [More](NEKOMATA_MANUAL.md#neko)
-- **Sound without samples.** Synthesise sound effects and sequence music in
-  code, or play your own files. [More](NEKOMATA_MANUAL.md#synth)
+- **Sound in code.** Synthesise sound effects and sequence music in code,
+  and play your own `.wav` files as samples through the same mixer.
+  [More](NEKOMATA_MANUAL.md#synth)
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
   [More](NEKOMATA_MANUAL.md#effects-hitstop-screen-shake-flash-slow-mo)
 - **Dev tools.** Synth instrument and song editors, an animation editor, a

@@ -7,14 +7,16 @@ function _config()
   return { name = "Web smoke test" }
 end
 
+local TONE = require("instruments.tone")
+
 function _init()
-  State = { frames = 0 }
+  State = { frames = 0, tone = nil }
 end
 
 function _update(_dt)
   State.frames = State.frames + 1
-  if not sfx.is_playing("tone") then
-    sfx.play("tone")
+  if not (State.tone and synth.is_playing(State.tone)) then
+    State.tone = synth.sfx(TONE)
   end
 end
 

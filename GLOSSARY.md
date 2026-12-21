@@ -535,7 +535,7 @@ details, no specs.
   **modulators** stay baked from note-on.
 - **Modulator** — one of a **part**'s four slots (ADR 0021), evaluated
   per sample in the callback: an **envelope**
-  or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph) with an
+  or an **LFO** aimed at one parameter (level, pitch, harmonics, timbre, morph, pan) with an
   amount. Level modulators scale the gain (multiplicative), the others
   add an offset. A part's flat envelope and **slide** are two modulators: the
   envelope aimed at the level, the slide (a ramp that then holds) at the
@@ -591,14 +591,16 @@ details, no specs.
 - **Send** — one of the synth's two shared processors, **reverb** or
   **delay**, that every synth voice feeds by its own level. There is one of
   each for the whole synth, and both return in stereo over the dry mix.
-  They hear each voice before its **pan**, so a panned voice's tail comes
-  back from both sides. Only synth voices reach them: sampled sound
+  They hear each voice after its **pan**: the delay's echoes come back
+  from the voice's side, while the reverb's room spreads every voice
+  across both sides. Only synth voices reach them: sampled sound
   effects and streamed music don't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
 - **Pan** — where a synth **voice** sits between left and right, from −1
-  to 1 with 0 in the centre. An **instrument** carries one pan, shared by
-  its **parts**; a game can offset a **voice** from it, to place a sound
+  to 1 with 0 in the centre. An **instrument** carries one pan for the
+  whole sound; each **part** can sit to one side of it, to spread the
+  sound wide, and a game can offset a **voice** from it, to place a sound
   where it happens on screen. A sound effect played from a file has its
   own pan, outside the synth.
   _Avoid_: balance, stereo position, width (a send's spread).

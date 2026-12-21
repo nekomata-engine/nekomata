@@ -382,13 +382,20 @@ mod tests {
             text,
             sprite_size: 2,
         };
-        compose(source, &Palette::pico8(), None, Some(cells))
+        let palettes = crate::art::Palettes::new(Palette::pico8(), None);
+        compose(source, &palettes, Some(cells))
     }
 
     /// The sheet the game composes from the document's saved text.
     fn game_sheet(doc: &SheetDoc) -> Vec<Color> {
         let out = composed(&write(doc.edits()));
-        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        // The `x` pixel's off-palette warning is the source's, not the file's.
+        let file: Vec<_> = out
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with(crate::cell_edits::FILE))
+            .collect();
+        assert!(file.is_empty(), "{file:?}");
         out.pixels
     }
 

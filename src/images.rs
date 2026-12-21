@@ -12,7 +12,8 @@
 //!   edits** (ADR 0035), and, in **dev mode**, reloads only the images
 //!   that changed, or every image when a palette file changed.
 
-use crate::assets::{PaletteFiles, PaletteStamp, palette_stamp};
+use crate::art::Palettes;
+use crate::assets::{PaletteStamp, palette_stamp};
 use crate::vfs::VirtualFs;
 use sola_raylib::prelude::*;
 use std::cell::RefCell;
@@ -89,23 +90,22 @@ impl ImageIndex {
     }
 }
 
-/// Decodes a PNG, composes it with the `palette` files when there are
-/// palette edits (logging its warnings), and uploads it as a
+/// Decodes a PNG, composes it with the `palettes` (logging its
+/// warnings), and uploads it as a
 /// point-filtered texture, the same filtering the sprite sheet uses.
 fn load_texture(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
-    palette: &PaletteFiles,
+    palettes: &Palettes,
     name: &str,
     bytes: &[u8],
 ) -> Option<Texture2D> {
     let mut image = Image::load_image_from_mem(".png", bytes)
         .map_err(|e| crate::msg::err!("failed to decode images/{name}.png: {e}"))
         .ok()?;
-    if palette.edits.is_some() {
-        for warning in palette.compose_into(&format!("images/{name}.png"), &mut image, None) {
-            crate::msg::warn!("{warning}");
-        }
+    let file = format!("images/{name}.png");
+    for warning in crate::assets::compose_image(palettes, &file, &mut image, None) {
+        crate::msg::warn!("{warning}");
     }
     let texture = rl
         .load_texture_from_image(thread, &image)
@@ -124,12 +124,12 @@ pub struct ImageTextures {
 
 impl ImageTextures {
     pub fn load(rl: &mut RaylibHandle, thread: &RaylibThread, vfs: &dyn VirtualFs) -> Self {
-        let palette = PaletteFiles::read(vfs).0;
+        let palettes = crate::assets::read_palettes(vfs);
         let textures = vfs
             .image_names()
             .into_iter()
             .filter_map(|name| {
-                let texture = load_texture(rl, thread, &palette, &name, &vfs.read_image(&name)?)?;
+                let texture = load_texture(rl, thread, &palettes, &name, &vfs.read_image(&name)?)?;
                 Some((name, texture))
             })
             .collect();
@@ -159,7 +159,7 @@ impl ImageTextures {
             self.manifest.clear();
             self.palette = palette_stamp;
         }
-        let palette = PaletteFiles::read(vfs).0;
+        let palettes = crate::assets::read_palettes(vfs);
         self.textures.retain(|name, _| manifest.contains_key(name));
         for (name, mtime) in &manifest {
             if self.manifest.get(name) == Some(mtime) {
@@ -167,7 +167,7 @@ impl ImageTextures {
             }
             match vfs
                 .read_image(name)
-                .and_then(|bytes| load_texture(rl, thread, &palette, name, &bytes))
+                .and_then(|bytes| load_texture(rl, thread, &palettes, name, &bytes))
             {
                 Some(texture) => {
                     self.textures.insert(name.clone(), texture);

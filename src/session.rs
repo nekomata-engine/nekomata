@@ -312,12 +312,12 @@ fn end_rt_blend() {
 /// logs a warning and falls back (to Pico-8's colors, or to the source
 /// palette), never a hard failure at session start.
 pub(crate) fn load_palette_from_vfs(vfs: &dyn VirtualFs) {
-    let (files, warning) = crate::assets::PaletteFiles::read(vfs);
-    let (palette, warnings) = files.palette();
-    for warning in warning.into_iter().chain(warnings) {
+    let palettes = crate::assets::read_palettes(vfs);
+    for warning in &palettes.warnings {
         crate::msg::warn!("{warning}");
     }
-    if vfs.read_palette().is_some() || files.edits.is_some() {
+    let palette = palettes.into_palette();
+    if palette.colors() != crate::palette::Palette::pico8().colors() {
         let n = palette.len();
         crate::msg::info!(
             "loaded the palette ({n} color{})",

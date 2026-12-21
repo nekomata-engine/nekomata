@@ -190,10 +190,5 @@ fn hex_color(value: &mlua::Value) -> Option<(u8, u8, u8)> {
     let mlua::Value::String(s) = value else {
         return None;
     };
-    let s = s.to_str().ok()?;
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let channel = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
-    Some((channel(0)?, channel(2)?, channel(4)?))
+    crate::palette::hex_rgb(&s.to_str().ok()?)
 }

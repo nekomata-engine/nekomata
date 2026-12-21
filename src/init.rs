@@ -15,45 +15,87 @@ const GITIGNORE: &str = include_str!("../templates/init/gitignore");
 const META_NEKOMATA_LUA: &str = include_str!("../meta/nekomata.lua");
 // The full user manual. `README.md` is only the repo's short front page.
 const MANUAL_MD: &str = include_str!("../NEKOMATA_MANUAL.md");
+// Agent guidance: the engine's part, and the two stubs that lead to it. The
+// sources drop the special casing (`agents.md`, not `AGENTS.md`) so agents
+// working in the engine repo don't load them as the repo's own memory.
+const NEKOMATA_AGENTS_MD: &str = include_str!("../templates/init/nekomata_agents.md");
+const AGENTS_MD: &str = include_str!("../templates/init/agents.md");
+const CLAUDE_MD: &str = include_str!("../templates/init/claude.md");
+// Where they land in a project, and the import that makes CLAUDE.md read
+// AGENTS.md.
+const GUIDANCE: &str = "NEKOMATA_AGENTS.md";
+const AGENTS: &str = "AGENTS.md";
+const CLAUDE: &str = "CLAUDE.md";
+const CLAUDE_IMPORT: &str = "@AGENTS.md";
 
-/// One template file written at init time. `engine_managed` flags the
-/// files that `nekomata refresh` should keep in sync with the engine
-/// version; the rest are written once at init and left alone.
+/// Who owns a template file once `init` has written it, which decides what
+/// `nekomata refresh` does with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    /// The developer's from the start (`main.lua`, `.gitignore`): `refresh`
+    /// never touches it, even when it's missing.
+    User,
+    /// The developer's to edit, but every project should have one
+    /// (`AGENTS.md`, `CLAUDE.md`): `refresh` creates it when missing and
+    /// never overwrites it.
+    Seeded,
+    /// The engine's, matching its version (the manual, `meta/nekomata.lua`,
+    /// `.luarc.json`, `NEKOMATA_AGENTS.md`): `refresh` creates it when
+    /// missing and overwrites it when it differs.
+    Engine,
+}
+
+/// One template file written at init time.
 pub(crate) struct TemplateFile {
     pub rel: &'static str,
     pub contents: String,
-    pub engine_managed: bool,
+    pub ownership: Ownership,
 }
 
 /// Single source of truth for the file list `init` writes and `refresh`
 /// re-syncs. Adding a new file here automatically picks it up in both
-/// commands; flip `engine_managed` to control whether `refresh` owns it.
+/// commands; its `ownership` decides what `refresh` does with it.
 pub(crate) fn template_files() -> Vec<TemplateFile> {
     vec![
         TemplateFile {
             rel: "main.lua",
             contents: MAIN_LUA.to_string(),
-            engine_managed: false,
+            ownership: Ownership::User,
         },
         TemplateFile {
             rel: ".luarc.json",
             contents: LUARC_JSON.to_string(),
-            engine_managed: true,
+            ownership: Ownership::Engine,
         },
         TemplateFile {
             rel: ".gitignore",
             contents: GITIGNORE.to_string(),
-            engine_managed: false,
+            ownership: Ownership::User,
         },
         TemplateFile {
             rel: "NEKOMATA_MANUAL.md",
-            contents: stamp_manual(MANUAL_MD),
-            engine_managed: true,
+            contents: stamp_markdown(MANUAL_MD),
+            ownership: Ownership::Engine,
         },
         TemplateFile {
             rel: "meta/nekomata.lua",
             contents: stamp_meta_lua(META_NEKOMATA_LUA),
-            engine_managed: true,
+            ownership: Ownership::Engine,
+        },
+        TemplateFile {
+            rel: GUIDANCE,
+            contents: stamp_markdown(NEKOMATA_AGENTS_MD),
+            ownership: Ownership::Engine,
+        },
+        TemplateFile {
+            rel: AGENTS,
+            contents: AGENTS_MD.to_string(),
+            ownership: Ownership::Seeded,
+        },
+        TemplateFile {
+            rel: CLAUDE,
+            contents: CLAUDE_MD.to_string(),
+            ownership: Ownership::Seeded,
         },
     ]
 }
@@ -94,6 +136,9 @@ pub fn run(path: &str) -> Result<()> {
         }
     }
 
+    for hint in unlinked_guidance(dir) {
+        crate::msg::warn!("{hint}");
+    }
     crate::msg::info!(
         "initialized at {} ({created} created, {skipped} skipped)",
         dir.display()
@@ -107,6 +152,31 @@ pub fn run(path: &str) -> Result<()> {
         crate::msg::info!("  next: {next}");
     }
     Ok(())
+}
+
+/// One hint per existing `AGENTS.md` / `CLAUDE.md` that never leads an agent
+/// to `NEKOMATA_AGENTS.md`: a project that had its own before `init` or
+/// `refresh` seeded them. The files are the developer's, so the hint says
+/// what to add and nothing edits them. A `CLAUDE.md` that mentions
+/// `@AGENTS.md` (Claude Code's import) leads there through `AGENTS.md`.
+pub(crate) fn unlinked_guidance(dir: &Path) -> Vec<String> {
+    // A missing file needs no hint: `init` and `refresh` create it.
+    let mentions_any = |rel: &str, markers: &[&str]| {
+        fs::read_to_string(dir.join(rel))
+            .map_or(true, |text| markers.iter().any(|m| text.contains(m)))
+    };
+    let mut hints = Vec::new();
+    if !mentions_any(AGENTS, &[GUIDANCE]) {
+        hints.push(format!(
+            "{AGENTS} doesn't mention {GUIDANCE}; add a line such as `Read {GUIDANCE} first.`"
+        ));
+    }
+    if !mentions_any(CLAUDE, &[GUIDANCE, CLAUDE_IMPORT]) {
+        hints.push(format!(
+            "{CLAUDE} doesn't lead to {GUIDANCE}; add a `{CLAUDE_IMPORT}` line"
+        ));
+    }
+    hints
 }
 
 /// Injects a version stamp on line 2 of the meta file (after `---@meta`).
@@ -124,10 +194,11 @@ fn stamp_meta_lua(source: &str) -> String {
     }
 }
 
-/// Stamps the manual (`NEKOMATA_MANUAL.md`) with an HTML comment so it doesn't render. Sits
+/// Stamps an engine-managed Markdown file (`NEKOMATA_MANUAL.md`,
+/// `NEKOMATA_AGENTS.md`) with an HTML comment so it doesn't render. Sits
 /// above the title so anyone opening the file sees the version
 /// immediately.
-fn stamp_manual(source: &str) -> String {
+fn stamp_markdown(source: &str) -> String {
     format!(
         "<!-- Generated by nekomata {}. Run `nekomata refresh` to update. -->\n\n{source}",
         env!("CARGO_PKG_VERSION"),
@@ -151,12 +222,134 @@ mod tests {
     }
 
     #[test]
+    fn writes_agent_guidance_that_claude_md_and_agents_md_lead_to() {
+        let dir = tempdir().unwrap();
+        run(dir.path().to_str().unwrap()).unwrap();
+        let guidance = fs::read_to_string(dir.path().join("NEKOMATA_AGENTS.md")).unwrap();
+        assert!(guidance.starts_with("<!-- Generated by nekomata"));
+        assert!(guidance.contains(env!("CARGO_PKG_VERSION")));
+        let agents = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        assert!(agents.contains("NEKOMATA_AGENTS.md"));
+        let claude = fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
+        assert!(claude.lines().any(|l| l.trim() == "@AGENTS.md"));
+    }
+
+    /// The headings `NEKOMATA_AGENTS.md` quotes as code spans (`` `### gfx` ``,
+    /// or ``` ``#### Custom palettes (`palette.png`)`` ``` when the heading
+    /// holds a backtick itself).
+    fn quoted_headings(doc: &str) -> Vec<String> {
+        let mut headings = Vec::new();
+        let mut rest = doc;
+        while let Some(start) = rest.find('`') {
+            let ticks = rest[start..].chars().take_while(|&c| c == '`').count();
+            let fence = &rest[start..start + ticks];
+            let body_start = start + ticks;
+            let Some(len) = rest[body_start..].find(fence) else {
+                break;
+            };
+            let span = rest[body_start..body_start + len].trim();
+            // A heading has a title after its hashes; a bare `###` in the
+            // prose names a level, not a section.
+            if span.starts_with('#') && span.trim_start_matches('#').starts_with(' ') {
+                headings.push(span.to_string());
+            }
+            rest = &rest[body_start + len + ticks..];
+        }
+        headings
+    }
+
+    #[test]
+    fn every_manual_heading_the_agent_guidance_names_is_in_the_manual() {
+        let headings = quoted_headings(NEKOMATA_AGENTS_MD);
+        assert!(
+            headings.contains(&"#### Custom palettes (`palette.png`)".to_string()),
+            "{headings:?}"
+        );
+        assert!(headings.len() >= 8, "{headings:?}");
+        for heading in headings {
+            assert!(
+                MANUAL_MD.lines().any(|l| l.trim_end() == heading),
+                "NEKOMATA_AGENTS.md names {heading:?}, which isn't a manual heading"
+            );
+        }
+    }
+
+    /// The developer's working mode is a `Mode:` line in AGENTS.md; a fresh
+    /// one has none, so the first session asks (and records the answer).
+    #[test]
+    fn a_fresh_agents_md_leaves_the_working_mode_for_the_first_session_to_ask() {
+        assert!(
+            !AGENTS_MD.lines().any(|l| l.starts_with("Mode:")),
+            "the seeded AGENTS.md must not pick a mode for the developer"
+        );
+        assert!(AGENTS_MD.contains("`Mode: coach`") && AGENTS_MD.contains("`Mode: code`"));
+        let mode = NEKOMATA_AGENTS_MD
+            .split("\n## ")
+            .find(|s| s.starts_with("Working mode"))
+            .expect("NEKOMATA_AGENTS.md has a Working mode section");
+        for needle in ["Mode: coach", "Mode: code", "no `Mode:` line", "AGENTS.md"] {
+            assert!(
+                mode.contains(needle),
+                "Working mode section lacks {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_agent_guidance_has_no_repo_relative_links() {
+        // It lives in a game project, not the engine repo.
+        for relative in ["src=\"/", "src=\"./", "](/", "](./", "](../"] {
+            assert!(
+                !NEKOMATA_AGENTS_MD.contains(relative),
+                "NEKOMATA_AGENTS.md has a repo-relative link ({relative:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn hints_at_an_agents_md_or_claude_md_that_doesnt_lead_to_the_guidance() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("AGENTS.md"), "Our own notes.\n").unwrap();
+        fs::write(dir.path().join("CLAUDE.md"), "Be terse.\n").unwrap();
+        let hints = unlinked_guidance(dir.path());
+        assert_eq!(hints.len(), 2, "{hints:?}");
+        assert!(hints[0].starts_with("AGENTS.md"), "{hints:?}");
+        assert!(hints[1].starts_with("CLAUDE.md"), "{hints:?}");
+        assert!(hints.iter().all(|h| h.contains("NEKOMATA_AGENTS.md")));
+    }
+
+    #[test]
+    fn a_claude_md_importing_agents_md_or_naming_the_guidance_needs_no_hint() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("AGENTS.md"), "See NEKOMATA_AGENTS.md.\n").unwrap();
+        fs::write(dir.path().join("CLAUDE.md"), "Be terse.\n\n@AGENTS.md\n").unwrap();
+        assert!(unlinked_guidance(dir.path()).is_empty());
+        fs::write(dir.path().join("CLAUDE.md"), "Read NEKOMATA_AGENTS.md.\n").unwrap();
+        assert!(unlinked_guidance(dir.path()).is_empty());
+        fs::write(dir.path().join("CLAUDE.md"), "Notes are in @AGENTS.md.\n").unwrap();
+        assert!(unlinked_guidance(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_fresh_project_needs_no_guidance_hint() {
+        let dir = tempdir().unwrap();
+        run(dir.path().to_str().unwrap()).unwrap();
+        assert!(unlinked_guidance(dir.path()).is_empty());
+    }
+
+    #[test]
     fn does_not_clobber_existing_files() {
         let dir = tempdir().unwrap();
         let main = dir.path().join("main.lua");
         fs::write(&main, b"-- user content").unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        fs::write(&agents, b"Our notes. See NEKOMATA_AGENTS.md.\n").unwrap();
         run(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(fs::read(&main).unwrap(), b"-- user content");
+        assert_eq!(
+            fs::read(&agents).unwrap(),
+            b"Our notes. See NEKOMATA_AGENTS.md.\n"
+        );
     }
 
     #[test]
@@ -198,7 +391,7 @@ mod tests {
 
     #[test]
     fn manual_stamp_is_html_comment_at_top() {
-        let stamped = stamp_manual("# Title\n\nbody\n");
+        let stamped = stamp_markdown("# Title\n\nbody\n");
         let first = stamped.lines().next().unwrap();
         assert!(first.starts_with("<!-- Generated by nekomata"));
         assert!(first.contains(env!("CARGO_PKG_VERSION")));

@@ -1,5 +1,7 @@
 //! `nekomata refresh`: re-sync engine-managed files (`NEKOMATA_MANUAL.md`,
-//! `meta/nekomata.lua`, `.luarc.json`) from the running engine version.
+//! `meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_AGENTS.md`) from the running
+//! engine version, and create the seeded `AGENTS.md` / `CLAUDE.md` when
+//! missing (never overwritten; see `init::Ownership`).
 //!
 //! Interactive by default — for each file that would change, prompts
 //! `[y/N/a/q]` (yes / no / yes-to-all / quit). Pass `--yes` to
@@ -9,7 +11,7 @@
 //! what would change before accepting, use `git diff` after running
 //! with `--yes` (or revert via `git restore`).
 
-use crate::init::{self, TemplateFile};
+use crate::init::{self, Ownership, TemplateFile};
 use crate::{Error, Result, msg};
 use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
@@ -31,7 +33,7 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
 
     let files: Vec<TemplateFile> = init::template_files()
         .into_iter()
-        .filter(|t| t.engine_managed)
+        .filter(|t| t.ownership != Ownership::User)
         .collect();
 
     let mut tally = Tally::default();
@@ -73,6 +75,10 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
                     tally.skipped += 1;
                 }
             }
+            Action::Differs(_) if tf.ownership == Ownership::Seeded => {
+                msg::info!("{}: kept (yours to edit)", tf.rel);
+                tally.kept += 1;
+            }
             Action::Differs(_) => {
                 if dry_run {
                     msg::info!("{}: would overwrite", tf.rel);
@@ -103,18 +109,23 @@ pub fn run(path: &str, yes: bool, dry_run: bool) -> Result<()> {
         }
     }
 
+    for hint in init::unlinked_guidance(dir) {
+        msg::warn!("{hint}");
+    }
     if dry_run {
         msg::info!(
-            "dry-run: {} would change, {} unchanged",
+            "dry-run: {} would change, {} unchanged, {} kept",
             tally.pending,
-            tally.unchanged
+            tally.unchanged,
+            tally.kept
         );
     } else {
         msg::info!(
-            "{} updated, {} created, {} unchanged, {} skipped",
+            "{} updated, {} created, {} unchanged, {} kept, {} skipped",
             tally.written,
             tally.created,
             tally.unchanged,
+            tally.kept,
             tally.skipped
         );
     }
@@ -126,6 +137,8 @@ struct Tally {
     written: usize,
     created: usize,
     unchanged: usize,
+    /// Seeded files that exist: the developer's, left as they are.
+    kept: usize,
     skipped: usize,
     pending: usize,
 }
@@ -278,7 +291,7 @@ mod tests {
         crate::init::run(dir.path().to_str().unwrap()).unwrap();
         let before: Vec<_> = init::template_files()
             .into_iter()
-            .filter(|t| t.engine_managed)
+            .filter(|t| t.ownership == Ownership::Engine)
             .map(|t| (t.rel, fs::read_to_string(dir.path().join(t.rel)).unwrap()))
             .collect();
         run(dir.path().to_str().unwrap(), false, true).unwrap();
@@ -318,6 +331,24 @@ mod tests {
         assert!(dir.path().join("NEKOMATA_MANUAL.md").is_file());
         assert!(dir.path().join("meta/nekomata.lua").is_file());
         assert!(dir.path().join(".luarc.json").is_file());
+    }
+
+    #[test]
+    fn yes_creates_missing_agent_stubs_and_keeps_edited_ones() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("main.lua"), "-- mine\n").unwrap();
+        // A project from before the stubs existed, whose developer has
+        // already written an AGENTS.md of their own.
+        let agents = dir.path().join("AGENTS.md");
+        fs::write(&agents, "Our notes. See NEKOMATA_AGENTS.md.\n").unwrap();
+        run(dir.path().to_str().unwrap(), true, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(&agents).unwrap(),
+            "Our notes. See NEKOMATA_AGENTS.md.\n"
+        );
+        let claude = fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap();
+        assert!(claude.lines().any(|l| l.trim() == "@AGENTS.md"));
+        assert!(dir.path().join("NEKOMATA_AGENTS.md").is_file());
     }
 
     #[test]

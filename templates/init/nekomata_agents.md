@@ -1,0 +1,101 @@
+# Working on a Nekomata game
+
+This project is a game for Nekomata, a 2D pixel-art engine scripted in Lua 5.5.
+`nekomata refresh` rewrites this file for the installed engine version; this
+game's own notes live in `AGENTS.md`.
+
+## Working mode
+
+The developer picks how you help, recorded in `AGENTS.md` as a line starting
+with `Mode:` (mentions inside comments don't count):
+
+- `Mode: code`: you write and edit the game's code.
+- `Mode: coach`: you coach. Lay out the approach in steps, name the engine
+  functions with their signatures from `meta/nekomata.lua`, give the manual
+  headings to read, and end on the developer's next step. Snippets stay at a
+  few lines showing one call or pattern. Read files freely; leave the project's
+  files for the developer to change. Reviewing their code, point at bugs and
+  rule breaks by line.
+
+When `AGENTS.md` has no `Mode:` line, your first reply asks which mode they
+want, coach or code, before anything else. Then write their answer into
+`AGENTS.md` as that line (in coach mode too: it is the one edit coaching
+makes), say you did, and carry on with their request in that mode.
+
+A request for the other mode ("write this one", "just hints for this") holds
+for that task only. "From now on…" rewrites the `Mode:` line; confirm the change.
+
+## Looking things up
+
+- **Signatures**: `meta/nekomata.lua` is the typed index of every engine table
+  (`gfx`, `input`, `sfx`, `synth`, `song`, `music`, `effect`, `neko`, `util`,
+  `anim`). Search it by name.
+- **Behaviour**: `NEKOMATA_MANUAL.md`, read one section at a time, never whole:
+  it runs to thousands of lines. List its headings with
+  `grep -n '^#' NEKOMATA_MANUAL.md` and read only the line range of the section
+  you need. The engine API is under `## Lua API`, one `###` section per table.
+
+## Callbacks and live reload
+
+The engine calls globals the game defines: `_config()` once before the window
+opens (returns the config table), `_init()` at start and on reset (F5),
+`_update(dt)` then `_draw(dt)` every frame. See the manual's `### Callbacks`.
+
+`nekomata dev` re-runs every file on save and keeps the game running, so:
+
+- Mutable state lives in `State`, a global set up in `_init`. That covers caches
+  and counters inside modules too: a module-level `local` re-binds on every save.
+- A file's top level only declares: locals, functions, `require`s, data reads.
+  Actions (playing a sound or song, setting a shader) go in `_init` or a callback.
+- A field added to `State` mid-session is set up where it's used
+  (`State.x = State.x or 0`), since `_init` runs again only on reset.
+- `State` holds keys (a scene name), and code looks the function up by key: a
+  function stored in `State` keeps its old code across reloads.
+
+The full rules: the manual's `### Writing Reload-Friendly Scripts`.
+
+## Lua style
+
+Two-space indent, `snake_case` for locals, functions and fields,
+`SCREAMING_SNAKE_CASE` for file-scope constants, `Capitalized` for cross-frame
+globals (`State`, `Player = require("player")`) and for module and class tables,
+local or global (`local Enemy = {}` … `return Enemy`). Everything else is
+`local`: lua-language-server's `lowercase-global` lint flags a lowercase global
+as a missing `local`.
+
+## Engine constraints
+
+- The game draws at a fixed logical resolution, 320×180 unless `_config` sets
+  `game_width` / `game_height`, and the window scales it. Lay out with
+  `neko.GAME_W` / `neko.GAME_H`. See `#### Window sizing and scaling`.
+- Sprites are `neko.SPRITE_SIZE` cells of `sprites.png` (16 px unless `_config`
+  sets `sprite_size`), drawn by index with `gfx.spr`.
+- Colours are palette entries, the `gfx.COLOR_*` constants: the Pico-8 palette,
+  or a `palette.png` at the project root. See ``#### Custom palettes (`palette.png`)``.
+- Hitstop, screen shake, flash and slow-mo are `effect.*` calls. See
+  `### Effects: hitstop, screen shake, flash, slow-mo`.
+- Pico-8 habits translate through `### Coming from Pico-8?`.
+- Feel, pacing and art direction are this game's choices, recorded in `AGENTS.md`.
+
+## Project files
+
+Layout and asset folders: the manual's `## Project Layout`. Commands
+(`nekomata --help` has them all): `dev` runs with live reload, `run` without,
+`refresh` updates the engine's files after an engine update, `migrate` brings
+older project files up to date, `export` packages the game.
+
+Files the tools window writes (`instruments/`, `songs/`, `animations/`,
+`sends.lua`) are plain Lua, editable by hand: read their section under
+`## Tools` first, and edit them while the tools window is closed, since it
+saves its own copy. `nekomata bounce` renders an instrument to `sfx/<name>.wav`
+to check it.
+
+## Checking your work
+
+- Run `nekomata dev` in the background and read its terminal output: reloads,
+  `print` lines and Lua errors all land there. A save that doesn't compile is
+  skipped and its error printed, so a clean reload line is the signal the edit
+  took. `print(neko.dump(t))` prints a table.
+- With `lua-language-server` installed,
+  `lua-language-server --check=. --checklevel=Information` lints the project
+  against `meta/nekomata.lua` (`lowercase-global` reports at Information).

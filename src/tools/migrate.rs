@@ -42,6 +42,10 @@
 //! pattern files stay (migrate deletes nothing of the project's), and the
 //! Lua files still calling `pattern.*`, which fails now, are listed for
 //! the user to move to `song`.
+//!
+//! It also lists the song files whose phrases use `HOP`, which ends the
+//! phrase now (ADR 0035) and so can't write the jump within a phrase
+//! those files were written for; they are left as they are.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
@@ -511,6 +515,10 @@ pub(crate) struct Report {
     /// Lua files still calling `pattern.*`, relative to the project, with
     /// the lines that do.
     pub pattern_callers: Vec<(PathBuf, Vec<usize>)>,
+    /// Song files whose phrases use `HOP`, which now ends the phrase
+    /// (ADR 0035), relative to the project, with those phrases' names.
+    /// Migrate can't rewrite them: the user checks them by ear.
+    pub hop_songs: Vec<(PathBuf, Vec<String>)>,
 }
 
 /// Migrates the project at `dir` (see the module doc).
@@ -580,7 +588,42 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
     }
     move_step_slides(dir, &mut report)?;
     write_songs(dir, &mut report)?;
+    report.hop_songs = hop_songs(dir);
     Ok(report)
+}
+
+/// The song files under `dir`'s `songs/` whose phrases use `HOP`, with
+/// those phrases' names: a song file written before ADR 0035 played its
+/// `HOP`s as a jump within the phrase, which the new `HOP` can't write.
+/// A file that doesn't read is left to the song editor to report.
+fn hop_songs(dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    use crate::step_command::CommandType;
+    let mut files = Vec::new();
+    collect_lua_files(&dir.join("songs"), &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let song = super::song_doc::read(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let phrases: Vec<String> = song
+                .phrases
+                .iter()
+                .filter(|phrase| {
+                    phrase.steps.iter().any(|s| {
+                        s.step
+                            .cmds()
+                            .0
+                            .iter()
+                            .flatten()
+                            .any(|c| c.kind == CommandType::Hop)
+                    })
+                })
+                .map(|phrase| phrase.name.clone())
+                .collect();
+            let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+            (!phrases.is_empty()).then_some((rel, phrases))
+        })
+        .collect()
 }
 
 /// The move from patterns to songs (ADR 0028): each pattern file gets a
@@ -1141,8 +1184,29 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
              songs; delete patterns/ then."
         );
     }
+    for (path, phrases) in &report.hop_songs {
+        let (noun, verb) = if phrases.len() == 1 {
+            ("phrase", "uses")
+        } else {
+            ("phrases", "use")
+        };
+        eprintln!(
+            "{}: {noun} {} {verb} HOP, which now ends the phrase; check how it plays",
+            path.display(),
+            phrases.join(", ")
+        );
+    }
+    if !report.hop_songs.is_empty() {
+        eprintln!(
+            "A HOP no longer jumps within its phrase: HOPxx plays the next phrase from its \
+             step xx, and HOPFF stops the track (see NEKOMATA_MANUAL.md, \
+             \"Migrating from the in-phrase HOP\")."
+        );
+    }
+    // Warnings, not changes.
     let changed = Report {
         pattern_callers: Vec::new(),
+        hop_songs: Vec::new(),
         ..report.clone()
     };
     if changed == Report::default() {
@@ -2110,6 +2174,30 @@ return {
         // C4 skips to E4, whose `HOPFF` went past the end: nowhere.
         assert!(song.contains(r#""C4", "E4", "F4""#), "{song}");
         assert!(!song.contains("HOP"), "{song}");
+    }
+
+    #[test]
+    fn song_files_whose_phrases_hop_are_listed_and_left_as_they_are() {
+        let hopping = r#"return {
+  bpm = 120,
+  loop = true,
+  instruments = { keys = require("instruments.keys") },
+  phrases = {
+    a = { steps_per_beat = 4, instrument = "keys", steps = { "C4", { note = "-", cmd2 = "HOP00" } } },
+    b = { steps_per_beat = 4, instrument = "keys", steps = { "C4" } },
+  },
+  chains = { ab = { "a", "b" } },
+  rows = { { "ab" } },
+}
+"#;
+        let plain = hopping.replace(r#"cmd2 = "HOP00""#, r#"cmd = "DEL01""#);
+        let dir = project(&[("songs/hops.lua", hopping), ("songs/plain.lua", &plain)]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(
+            report.hop_songs,
+            [(PathBuf::from("songs/hops.lua"), vec!["a".to_string()])]
+        );
+        assert_eq!(read(&dir, "songs/hops.lua").as_deref(), Some(hopping));
     }
 
     #[test]

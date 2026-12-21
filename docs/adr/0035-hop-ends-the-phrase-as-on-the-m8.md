@@ -58,7 +58,8 @@ phrase's step xx.
 
 - A song file written with the old `HOP` plays differently: there is no
   way to write an in-phrase loop with the new one, so no migration
-  rewrites it.
+  rewrites it. `nekomata migrate` lists each song file whose phrases use
+  `HOP`, with those phrases, for the user to check by ear.
 - `nekomata migrate` writes a pattern's `HOP`s out as the steps they
   played, drops every `HOP` from the phrases it writes, and leaves a
   pattern without a song, with the reason, where a `HOP` kept a one-shot

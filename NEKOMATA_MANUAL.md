@@ -200,11 +200,13 @@ Run with:
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
-  turns its patterns' step slides into `PSL` glides, and writes a song file
-  for each pattern file. See
+  turns its patterns' step slides into `PSL` glides, writes a song file
+  for each pattern file, and lists the song files whose phrases use the
+  `HOP` that used to jump within a phrase. See
   [Migrating from patches](#migrating-from-patches),
-  [Migrating from the step slide](#migrating-from-the-step-slide) and
-  [Migrating from patterns](#migrating-from-patterns).
+  [Migrating from the step slide](#migrating-from-the-step-slide),
+  [Migrating from patterns](#migrating-from-patterns) and
+  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -1727,6 +1729,21 @@ local _, _, step = song.position(Tune, 0) -- the first track's step
 becomes a song the same way migrate writes one: one row, a phrase and a
 one-phrase chain per track. Once nothing calls `pattern.*`, delete
 `patterns/`.
+
+#### Migrating from the in-phrase HOP
+
+A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
+step 2 of the same phrase, and a track that looped that way stayed in it.
+Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
+phrase from its step xx, and `HOPFF` stops the track (see
+[Step commands](#step-commands)). A song file written before plays
+differently wherever a phrase `HOP`s.
+
+`nekomata migrate` can't rewrite those `HOP`s, since nothing writes a loop
+within a phrase now. It lists each song file whose phrases use `HOP`, with
+those phrases, and changes nothing in them. Listen to each one. To repeat
+part of a phrase, split it at the `HOP`'s target into phrases of its own
+and repeat the part in the chain, or let a looping song repeat it.
 
 #### Modulators
 

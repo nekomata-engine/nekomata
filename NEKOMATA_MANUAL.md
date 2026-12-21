@@ -1527,6 +1527,17 @@ synth.sfx({ freq = 261.63, parts = {
   The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
   model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
   nothing.
+- `slices` (a whole number, `1..128`, default `1`, off) cuts the sample
+  into that many equal **slices**, and the note picks one: C0 the first, C#0
+  the second, and so on up. A slice plays from its own start to its own end
+  at the sample's recorded speed, whatever the note; `transpose`, `detune`
+  and `pin` still move its pitch. A note above the last slice, or below C0,
+  plays nothing.
+
+  ```lua
+  -- A drum loop of four hits: C0 to D#0 play them in turn.
+  synth.sfx({ sample = "break", slices = 4, freq = 16.35 })
+  ```
 - A part names a `model` or a `sample`, not both. One naming a file the
   project lacks, or one that isn't a sample, is an error where the
   instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),

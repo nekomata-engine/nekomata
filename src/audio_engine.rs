@@ -45,8 +45,8 @@ use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
-use crate::sample::voice::SampleVoice;
-use crate::sample::{SampleId, SampleName, SampleSettings, SampleSlots};
+use crate::sample::voice::{ROOT_NOTE, SampleVoice};
+use crate::sample::{MAX_SLICES, SampleId, SampleName, SampleSettings, SampleSlots};
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
@@ -163,6 +163,9 @@ pub struct PartOpts {
     /// the stem of a file under `sfx/`). The reader refuses it beside a
     /// `model`.
     pub(crate) sample: Option<SampleName>,
+    /// How many equal slices a sample part cuts its sample into (the
+    /// `slices` key), `1..=MAX_SLICES`; unset is 1, off.
+    pub(crate) slices: Option<u8>,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -294,6 +297,20 @@ impl InstrumentOpts {
     }
 }
 
+/// A part's `slices` key: a whole number from 1 to [`MAX_SLICES`].
+fn read_slices(opts: &mlua::Table) -> mlua::Result<Option<u8>> {
+    let Some(n) = opts.get::<Option<f64>>("slices")? else {
+        return Ok(None);
+    };
+    if n.fract() == 0.0 && (1.0..=f64::from(MAX_SLICES)).contains(&n) {
+        Ok(Some(n as u8))
+    } else {
+        Err(mlua::Error::runtime(format!(
+            "`slices` must be a whole number from 1 to {MAX_SLICES}, not {n}"
+        )))
+    }
+}
+
 /// `pan` clamped to `-1.0..=1.0`, a NaN centred.
 fn clamp_pan(pan: f32) -> f32 {
     if pan.is_nan() {
@@ -355,6 +372,7 @@ impl PartOpts {
                 "unknown synth model {m}: use a model constant such as synth.VA"
             )));
         }
+        let slices = read_slices(opts)?;
         let shape = opts.get::<Option<i32>>("shape")?;
         if let Some(s) = shape
             && ModShape::from_lua_value(s).is_none()
@@ -388,6 +406,7 @@ impl PartOpts {
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             sample,
+            slices,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -429,7 +448,10 @@ impl PartOpts {
             mods,
             slide_ms,
             model: self.model_settings(self.model()),
-            sample: self.sample.map(|name| SampleSettings { name }),
+            sample: self.sample.map(|name| SampleSettings {
+                name,
+                slices: self.slices.unwrap_or(1),
+            }),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -1235,15 +1257,16 @@ impl PartVoice {
         }
     }
 
-    /// A part about to play `p`, its synced LFOs at `tempo_bpm`, a sample
-    /// part's sample found in `samples` (one with none there stays
-    /// silent). Owns the ms→samples delay conversion.
-    fn from_part(p: &Part, tempo_bpm: f32, samples: &SampleSlots) -> Self {
+    /// A part about to play `p` for a note of `freq_hz`, its synced LFOs
+    /// at `tempo_bpm`, a sample part's sample found in `samples` (one with
+    /// none there, or a slice the note doesn't pick, stays silent). Owns
+    /// the ms→samples delay conversion.
+    fn from_part(p: &Part, freq_hz: f32, tempo_bpm: f32, samples: &SampleSlots) -> Self {
         let delay = (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32;
         let sample = p.sample.map(|s| {
-            samples
-                .get(s.name)
-                .map_or(SampleVoice::silent(), |data| SampleVoice::start(data, &s))
+            samples.get(s.name).map_or(SampleVoice::silent(), |data| {
+                SampleVoice::start(data, &s, hz_to_note(freq_hz))
+            })
         });
         Self {
             active: sample.is_none_or(|s| s.is_playing()),
@@ -1315,7 +1338,13 @@ impl PartVoice {
         };
         let mut ran_out = false;
         let (left, right) = if self.sample.is_playing() {
-            let note = hz_to_note(base_hz) + semis;
+            // A slice plays at the sample's own pitch: the note picked it.
+            let base = if self.sample.follows_note() || self.pin_hz.is_some() {
+                hz_to_note(base_hz)
+            } else {
+                ROOT_NOTE
+            };
+            let note = base + semis;
             let stereo = self.sample.is_stereo();
             match self.sample.next_frame(note) {
                 // AUX does nothing on a sample part: it has no aux output.
@@ -1482,7 +1511,7 @@ impl Voice {
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
-                    PartVoice::from_part(&part, p.tempo_bpm, samples)
+                    PartVoice::from_part(&part, p.freq_hz, p.tempo_bpm, samples)
                 })
             }),
         }

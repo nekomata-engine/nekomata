@@ -634,8 +634,9 @@ details, no specs.
   sample: forward or in reverse, once, looping, or ping-pong. A part that
   plays once ends when its sample runs out.
   _Avoid_: effect, FX, direction.
-- **Slice** (ADR 0033) — one of the equal pieces a **sample** part cuts its
-  sample into; the note picks which one plays, at the sample's own pitch.
+- **Slice** (ADR 0033) — one of the equal pieces (up to 128) a **sample**
+  part cuts its sample into; the note picks which one plays, from C0 up, at
+  the sample's own pitch.
   _Avoid_: effect, FX, chop, region.
 - **Degrade** (ADR 0033) — a **sample** part's lowering of its sample
   rate, for a lo-fi crunch.

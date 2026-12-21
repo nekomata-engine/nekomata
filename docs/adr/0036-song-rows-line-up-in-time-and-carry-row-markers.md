@@ -7,7 +7,9 @@ Date: 2026-12-21
 Accepted. Amends ADR 0028: its free-running **tracks** give way to rows
 that every track plays together, and the loop and stop marks on rows it
 turned down come back as **row markers**. Its phrases, chains, single
-song tempo, song files and two-screen editor stand. Not built yet.
+song tempo, song files and two-screen editor stand. Amends ADR 0035
+too: where play goes after a `HOP` at a chain's end, and how far
+`HOPFF` stops a track. Not built yet.
 
 ## Context
 
@@ -63,6 +65,21 @@ song stops. Several loop start and loop back pairs divide a song into
 sections. In a song file the markers are keys on the row's table, next to
 its cells: `{ "bass", false, "kick", loop_start = true }`. The song's
 `loop` field is gone.
+
+**`HOP` keeps ADR 0035's meaning within a chain** (the phrase ends, and
+the next one starts at step xx), but works inside the row:
+
+- **A `HOP` in a chain's last entry restarts the chain** from its first
+  entry, at step xx, as the chain repeats to fill its row. The track
+  moves to the next row only when the row ends.
+- **`HOPFF` silences its track until the row ends.** On the next row the
+  track plays whatever chain is there. A track stopping never ends the
+  song: only row markers and the last row do. `HOPFF` is how a chain
+  plays once and then rests for the rest of its row.
+- **A row's length counts `HOP`s.** A chain's length is the beats of one
+  pass through it from step 0, following its `HOP`s and ending at a
+  `HOPFF`. It's known at compile time. Later passes that start at step
+  xx are cut off at the row's end like any repeat.
 
 **A game moves between sections on the beat:**
 

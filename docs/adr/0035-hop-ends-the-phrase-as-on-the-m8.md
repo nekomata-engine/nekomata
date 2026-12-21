@@ -5,6 +5,9 @@ Date: 2026-12-21
 ## Status
 
 Accepted. Amends ADR 0023's `HOP` for songs (ADR 0028).
+Amended by ADR 0036: rows line up in time, so a `HOP` at a chain's end
+restarts the chain within its row, and `HOPFF` silences its track only
+until the row ends.
 
 ## Context
 

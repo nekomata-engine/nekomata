@@ -3650,6 +3650,7 @@ destination, LFO shape and rate (**HZ** or a beat division).
   are one octave and **Q**–**U** the next, with the sharps on the row above
   (**S**, **D**, **G**, **H**, **J** and **2**, **3**, **5**, **6**, **7**).
   `[` and `]` shift the octave. An ADSR note sustains while its key is held.
+  Opening another tab lets go of every held note, as if its key came up.
 - **Ctrl+Z** or **Undo** takes back one change; **Revert to saved** puts back
   the instrument as it was when you opened it.
 - **Presets**, left of the knobs, opens the **factory presets**: instrument

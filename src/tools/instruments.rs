@@ -569,6 +569,18 @@ fn play_clickable(state: &State) -> bool {
     state.picker.is_none() && state.renaming.is_none() && playable(state).is_ok()
 }
 
+/// The tools window is leaving the tab: every voice Play, Space or a
+/// piano key holds goes into its release, since the key or button that
+/// would let go of it comes up where this tab no longer hears it.
+pub(super) fn leave(state: &mut State) {
+    state.play_by_mouse = false;
+    state.auto_release = None;
+    state.release_play();
+    for (_, id) in state.piano_voices.drain(..) {
+        audition::note_off(id);
+    }
+}
+
 /// The piano keys: a press plays the instrument at the key's note, a
 /// release ends its sustained voice. `[` and `]` shift the octave. Ctrl
 /// leaves the keys to shortcuts (Ctrl+Z).
@@ -1601,6 +1613,24 @@ mod tests {
         assert!(first.is_some() && state.held_voice != first);
         state.release_play();
         assert!(!auditioning(), "the first voice was released too");
+    }
+
+    #[test]
+    fn leaving_the_tab_releases_every_voice_it_holds() {
+        let (_dir, mut state, _guard) = playable_project();
+        state.play_by_mouse = true;
+        state.press_play();
+        state.auto_release = Some(AUTO_RELEASE_SECS);
+        assert_eq!(play_key(&mut state, KeyboardKey::KEY_Z, 60), None);
+        assert!(state.held_voice.is_some() && !state.piano_voices.is_empty());
+        assert!(auditioning(), "Play and the piano key sound");
+
+        leave(&mut state);
+        assert_eq!(state.held_voice, None, "Play holds nothing on return");
+        assert!(state.piano_voices.is_empty(), "nor do the piano keys");
+        assert!(!state.play_by_mouse);
+        assert_eq!(state.auto_release, None);
+        assert!(!auditioning(), "both voices were released");
     }
 
     #[test]

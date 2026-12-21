@@ -974,14 +974,32 @@ song = {}
 ---`synth.DRUM`, default AHD); `synth.ADSR` sustains across rests so ties
 ---ring out.
 ---@param data Nekomata.SongData
----@return integer handle  pass to `song.play` / `song.stop` / `song.position`
+---@return integer handle  pass to `song.play` / `song.jump` / `song.stop` / `song.row` / `song.position`
 function song.compile(data) end
 
----Starts a compiled song from its first row; a playing song
----plays on. No-op on an unknown handle. At most 8 songs play at once:
----playing another while 8 play does nothing and logs a warning.
+---Starts a compiled song at once from `row` (0-based, default 0); a
+---playing song plays on. Raises on a row the song doesn't have. No-op on
+---an unknown handle. At most 8 songs play at once: playing another while
+---8 play does nothing and logs a warning.
 ---@param handle integer  a handle from `song.compile`
-function song.play(handle) end
+---@param row? integer  the row to start at, 0-based; default 0
+function song.play(handle, row) end
+
+---Moves a playing song to `row` (0-based) when its playing row ends, on
+---the beat: the jump wins over that row's `loop_back` and `stop`, and
+---`row`'s own markers apply after it. A second jump before then replaces
+---the first. Raises on a row the song doesn't have; no-op on a song that
+---isn't playing.
+---@param handle integer  a handle from `song.compile`
+---@param row integer  the row to play next, 0-based
+function song.jump(handle, row) end
+
+---The row a song is on, 0-based, the same for every track: nothing for an
+---unknown handle or a song that has ended. Safe to poll every frame for
+---syncing to a section.
+---@param handle integer  a handle from `song.compile`
+---@return integer? row
+function song.row(handle) end
 
 ---Stops one song, releases its voices and forgets its handle. No-op on an
 ---unknown handle.

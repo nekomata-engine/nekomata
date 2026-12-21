@@ -97,6 +97,21 @@ impl SongRegistry {
         true
     }
 
+    /// Queues a jump to `row` for a playing song. Nothing for an unknown
+    /// handle or a song not playing; an error for a row it doesn't have.
+    fn jump(&mut self, handle: SongHandle, row: usize) -> Result<(), String> {
+        let id = handle.id();
+        let Some(compiled) = self.songs.get(&id) else {
+            return Ok(());
+        };
+        check_row(&compiled.song, row)?;
+        if let Some(live) = &compiled.live {
+            let slot = live.slot;
+            self.post(Event::SongJump { slot, id, row });
+        }
+        Ok(())
+    }
+
     fn stop(&mut self, handle: SongHandle) -> bool {
         let id = handle.id();
         let Some(compiled) = self.songs.remove(&id) else {
@@ -207,6 +222,19 @@ impl SongRegistry {
     }
 }
 
+/// An error unless `song` has row `row` (from 0), naming its row count.
+fn check_row(song: &Song, row: usize) -> Result<(), String> {
+    let rows = song.markers.len();
+    if row < rows {
+        return Ok(());
+    }
+    let span = match rows {
+        0 => String::new(),
+        n => format!(" (0 to {})", n - 1),
+    };
+    Err(format!("row {row} is past the song's {rows} rows{span}"))
+}
+
 /// Registers a compiled song and returns its handle. It doesn't play until
 /// [`play`].
 pub fn add(song: Song) -> SongHandle {
@@ -226,6 +254,25 @@ pub fn play(handle: SongHandle) -> bool {
 #[cfg(desktop)]
 pub fn play_from(handle: SongHandle, row: usize) -> bool {
     SONG_REGISTRY.lock().unwrap().play(handle, row)
+}
+
+/// [`play_from`] for `song.play`: an error for a row the song doesn't
+/// have, naming its row count. Ok(false) as [`play`]'s false.
+pub fn play_row(handle: SongHandle, row: usize) -> Result<bool, String> {
+    let mut registry = SONG_REGISTRY.lock().unwrap();
+    if let Some(compiled) = registry.songs.get(&handle.id()) {
+        check_row(&compiled.song, row)?;
+    }
+    Ok(registry.play(handle, row))
+}
+
+/// Moves a playing song to row `row` (from 0) when its playing row ends,
+/// in place of that row's loop back and stop markers; `row`'s own markers
+/// apply after it. A second jump before then replaces the first. Nothing
+/// for an unknown handle or a song not playing; an error for a row the
+/// song doesn't have, naming its row count.
+pub fn jump(handle: SongHandle, row: usize) -> Result<(), String> {
+    SONG_REGISTRY.lock().unwrap().jump(handle, row)
 }
 
 /// Stops a song and forgets its handle. The mixer releases its voices.

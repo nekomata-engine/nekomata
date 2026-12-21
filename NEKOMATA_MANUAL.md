@@ -363,9 +363,11 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 -- Song (rows of chains of phrases, up to 8 tracks, Music bus)
 
 song.compile(data)            -- returns handle; data: bpm, instruments, phrases, chains, rows (+ loop_start, loop_back, stop)
-song.play(handle)
+song.play(handle, row?)       -- from 0-based row (default 0), at once
+song.jump(handle, row)        -- to 0-based row at the playing row's end
 song.stop(handle)
 song.stop_all()
+song.row(handle)              -- 0-based row; nothing once ended
 song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, nil when silent; nothing once ended
 
 -- Input -- actions
@@ -2383,17 +2385,29 @@ end
   - `chains` maps a name to a list of entries, each a phrase's name or
     `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
     shifts every note of the phrase, up or down.
-  - `rows` is a list of rows, each a list of up to 8 cells, left to right:
+  - `rows` is a list of rows, each a list of up to 8 cells, left to right
+    (`song.play`, `song.jump`, `song.row` and `song.position` count them
+    from 0):
     a chain's name, or `false` (or `""`) for an empty cell, and the row
     markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
     Another key on a row, a marker that isn't a boolean, or a loop whose
     rows hold no chain is an error naming the row.
-- `song.play(handle)` — starts the song from its first row; a
-  playing song plays on. At most 8 songs play at once: playing another
-  while 8 play does nothing and logs a warning.
+- `song.play(handle, row)` — starts the song at once from row `row`,
+  0-based, or from its first row without one; a playing song plays on.
+  At most 8 songs play at once: playing another while 8 play does nothing
+  and logs a warning.
+- `song.jump(handle, row)` — moves a playing song to row `row`, 0-based,
+  when the row it's on ends, so a game changes section on the beat. The
+  jump wins over that row's `loop_back` and `stop`, and after it the
+  target row's own markers apply. A second jump before the row ends
+  replaces the first. On a song that isn't playing it does nothing.
+  Both `song.play` and `song.jump` raise an error on a row the song
+  doesn't have (`song.jump: row 4 is past the song's 3 rows (0 to 2)`).
 - `song.stop(handle)` — stops one song and releases its voices.
 - `song.stop_all()` — stops every song. Live reload and reset already call
   it, and every handle is dead afterwards, so recompile (as above).
+- `song.row(handle)` — the row the song is on, 0-based, the same for
+  every track: nothing once it has ended. Poll it to sync to a section.
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
   cells from the left) is: the song's row, the entry of that row's chain,
   and the step of that entry's phrase, all 0-based: the step that last

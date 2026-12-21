@@ -124,6 +124,12 @@ sample memory. Removing the Jukebox tab is #381.
   are migrated, then fixed by hand where migrate lists a call.
 - The settings' Sfx volume slider now scales file sounds as synth sound
   effects, since they are.
+- Sharing the bundle's bytes with the audio thread proved awkward (a
+  bundle hands out a copy of a file, and the mixer needs bytes that live
+  for the run), so the memory fallback is taken: each sample keeps one
+  copy of its file as read, a 16-bit file played from it in place, any
+  other converted to 16-bit once. Samples are never freed during a run,
+  so a live reload adds the changed file beside the old one.
 - **The 32-voice budget, measured** (#389). The voice budget check
   (`just bench-voices`, `bench-web`, `bench-android`) now renders 32 voices
   of two parts of each model, every voice feeding both sends, in 480-frame

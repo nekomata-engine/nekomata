@@ -700,6 +700,7 @@ synth.NOTCH = 3
 ---and where it sits against the note. See `synth.sfx` for the sound fields.
 ---@class Nekomata.SynthPart
 ---@field model?     integer  a `synth.*` model (default VA)
+---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model: once, from start to end, at its recorded speed on C4, ending when it runs out; not beside `model`
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)

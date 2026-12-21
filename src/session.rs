@@ -890,6 +890,9 @@ impl Boot {
             images: Rc::default(),
             // The mixer keeps what the spaces post until it is attached.
             spaces: crate::spaces::Spaces::shared(vfs.as_ref(), crate::audio_engine::engine()),
+            // `Game::build` reads the samples; the mixer holds them until
+            // it is attached.
+            samples: crate::sample::bank::SampleBank::shared(crate::audio_engine::engine()),
         };
         Ok((
             Self {
@@ -1294,6 +1297,10 @@ impl Session {
                 "reloaded sfx ({} sound(s))",
                 self.game.link().sfx.borrow().len()
             );
+        }
+
+        for file in self.game.reload_samples() {
+            crate::msg::info!("reloaded {file}");
         }
 
         if let Some(a) = self.audio
@@ -5589,7 +5596,7 @@ mod tests {
             lua.globals()
                 .set("song", lua.create_table().unwrap())
                 .unwrap();
-            register_song_api(&lua).unwrap();
+            register_song_api(&lua, &crate::sample::bank::SampleBank::headless()).unwrap();
             let src = format!(
                 "return song.compile({{ instruments = {{ lead = {{}} }},
                    phrases = {{ lead = {{ instrument = 'lead', steps = {steps} }} }},
@@ -5699,7 +5706,7 @@ mod tests {
             lua.globals()
                 .set("song", lua.create_table().unwrap())
                 .unwrap();
-            register_song_api(&lua).unwrap();
+            register_song_api(&lua, &crate::sample::bank::SampleBank::headless()).unwrap();
             let src = format!(
                 "return song.compile({{ instruments = {{ lead = {{}} }},
                    phrases = {{ lead = {{ instrument = 'lead', steps = {steps} }} }},

@@ -567,8 +567,10 @@ details, no specs.
   `AttachAudioMixedProcessor` synthesizes + sums all synth voices into the
   master mix every device buffer. The game thread never touches a voice;
   it only posts events. Keeps synth low-latency and immune to frame
-  stalls (ADR 0002). Distinct from file `.wav` sfx, which stay on raylib
-  `Sound` / voice pools.
+  stalls (ADR 0002). It plays **sample** parts too (ADR 0033): a `.wav`
+  file played as an instrument's part keeps the song's timing and reaches
+  the **sends**. `sfx.play` still plays files on raylib `Sound` / voice
+  pools, outside it.
 - **Event ring** — the lock-free single-producer/single-consumer queue
   carrying note-on / note-off / stop-all events from the game thread to
   the callback mixer. Full ring drops events rather than blocking the
@@ -669,8 +671,9 @@ details, no specs.
   each for the whole synth, and both return in stereo over the dry mix.
   They hear each voice after its **pan**: the delay's echoes come back
   from the voice's side, while the reverb's room spreads every voice
-  across both sides. Only synth voices reach them: sampled sound
-  effects and streamed music don't.
+  across both sides. Only synth voices reach them, **sample** parts
+  included (ADR 0033): `sfx.play` sound effects and streamed music
+  don't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
 - **Pan** — where a synth **voice** sits between left and right, from −1

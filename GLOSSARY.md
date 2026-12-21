@@ -94,10 +94,19 @@ details, no specs.
   colors unless the **project** supplies its own.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
   always true white.
-- **Sprite sheet** — the **project**'s image cut into a grid of equal
-  square cells, each addressed by a 1-based **sprite index**. There is
-  only ever one.
-  _Avoid_: "multiple sprite sheets" (those are **images**).
+- **Sprite sheet** — the **project**'s **source image** with its **cell
+  edits** applied, cut into a grid of equal square cells, each addressed
+  by a 1-based **sprite index**. There is only ever one.
+  _Avoid_: "multiple sprite sheets" (those are **images**), tile (for
+  a cell), tileset.
+- **Source image** — `sprites.png`, the pixels of the **sprite sheet**
+  before any **cell edit**. Only external tools paint it; the engine
+  never writes it.
+- **Cell edit** — the change made to one cell of the **sprite sheet** on
+  top of its **source image** pixels: a flip, quarter turns and **palette
+  slot** remaps, or empty (the cell draws nothing). A cell without one
+  shows its source pixels unchanged.
+  _Avoid_: sidecar, override, patch.
 - **Image** — a **project** image file addressed by name, drawn whole or
   by a source rectangle; never cut into a grid or addressed by **sprite
   index**.
@@ -276,7 +285,7 @@ details, no specs.
 
 - **Tools window** — the in-engine developer workbench, separate from any
   running **session**. Its tabs: jukebox, **instrument editor**,
-  **song editor**, color palette, tilepicker, **animation editor**,
+  **song editor**, color palette, **sheet editor**, **animation editor**,
   save inspector and the **sends** tab. **Desktop-only**.
 - **Encoder** — a round dial in a **tools window** editor that sets one
   value: dragged up or down, wheeled, or turned by the arrows; a
@@ -368,12 +377,17 @@ details, no specs.
   as the game will play them. It reads and writes **animation files**.
   It never paints pixels.
   _Avoid_: sprite editor, graphics editor, pixel editor.
+- **Sheet editor** — the **tools window** tab that shows the **sprite
+  sheet**, copies a cell's **sprite index** or a source rectangle for
+  drawing, and writes **cell edits**. It never paints pixels.
+  _Avoid_: tilepicker, tile picker, sprite editor, pixel editor.
 - **Animation file** — a **module** under the **project**'s
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation
   editor**: plain data only, rewritten whole on save.
 - **Editor file** — an **instrument file**, **song file**, **animation
-  file** or a **space**'s file (`sends.lua`, `sends/<name>.lua`): a
+  file**, a **space**'s file (`sends.lua`, `sends/<name>.lua`) or the
+  **sprite sheet**'s **cell edits** (`sprites/edits.lua`): a
   **module** a **tools window** editor owns, holding plain data that the
   editor rewrites whole. Its name is letters, digits, `_` and `-`, so a
   game can name it: `require` links the first three, and a space is

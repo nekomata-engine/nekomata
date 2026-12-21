@@ -591,8 +591,9 @@ details, no specs.
 - **Send** — one of the synth's two shared processors, **reverb** or
   **delay**, that every synth voice feeds by its own level. There is one of
   each for the whole synth, and both return in stereo over the dry mix.
-  They hear each voice before its **pan**, so a panned voice's tail comes
-  back from both sides. Only synth voices reach them: sampled sound
+  They hear each voice after its **pan**: the delay's echoes come back
+  from the voice's side, while the reverb's room spreads every voice
+  across both sides. Only synth voices reach them: sampled sound
   effects and streamed music don't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.

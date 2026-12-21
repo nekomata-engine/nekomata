@@ -589,7 +589,8 @@ details, no specs.
 - **Aux output** (ADR 0021) — a **model**'s second output, a
   variant of its main sound. A **part** crossfades between the two (`aux`).
 - **Send** — one of the synth's two shared processors, **reverb** or
-  **delay**, that every synth voice feeds by its own level. There is one of
+  **delay**, that every synth voice feeds by its own level: its
+  **instrument**'s, or a step's `SRV` or `SDL`. There is one of
   each for the whole synth, and both return in stereo over the dry mix.
   They hear each voice before its **pan**, so a panned voice's tail comes
   back from both sides. Only synth voices reach them: sampled sound

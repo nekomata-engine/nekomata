@@ -7,6 +7,7 @@ Date: 2026-12-17
 Accepted. Amended by ADR 0030: a step has three command columns,
 which add `ARC` and `PVX`.
 Amended by ADR 0031: a `PAN` sound command.
+Amended by ADR 0027 (#310): the `SRV` and `SDL` send commands.
 
 ## Context
 
@@ -43,6 +44,7 @@ The commands are:
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph (ADR 0024) | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix (ADR 0024) | ✓ | ✓ | ✓ |
 | `PAN` | `xx` | Move the voice from its instrument's pan, 80 none (ADR 0031) | ✓ | ✓ | ✓ |
+| `SRV` `SDL` | `xx` | Set the voice's reverb and delay send levels, in place of its instrument's (ADR 0027) | ✓ | ✓ | ✓ |
 
 On a rest, a sound command shapes the release tail of the voice the rest
 released.
@@ -78,8 +80,10 @@ released.
   without a repeat command, but the value on a step no longer says what
   plays there.
 - **The rest of the M8 list.** Grooves, scales, tables, randomise and
-  repeat, song control and the mixer and send commands have nothing to
-  act on in nekomata. `PVX` and `ARC` need a second column.
+  repeat, song control and the mixer commands have nothing to act on in
+  nekomata. `PVX` and `ARC` need a second column. The M8's send commands
+  had nothing to act on until the sends (ADR 0027): `SRV` and `SDL` joined
+  then, and its chorus send (`SCH`) has no send to set.
 
 ## Consequences
 

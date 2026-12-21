@@ -3611,8 +3611,8 @@ destination, LFO shape and rate (**HZ** or a beat division).
   press it. This holds for every knob in the tools window.
 - **Play**, left of **Delete**, or **Space** plays the instrument at its
   `freq`, as `synth.sfx` plays it: every part, through the same reader as the
-  game (an ADSR instrument sustains while Play or Space is held). It plays through
-  the reverb and the delay at the instrument's SEND levels, set as the
+  game (an ADSR instrument sustains while Play or Space is held). It plays
+  through the reverb and the delay at the instrument's SEND levels, set as the
   project's [`sends.lua`](#sends-settings) sets them, so their tails ring on
   after the note.
 - The piano plays the instrument at its keys' notes, not at its `freq`, and

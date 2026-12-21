@@ -121,7 +121,7 @@ pub(super) struct State {
     /// Whether the mouse, not Space, pressed Play: its release lets go.
     play_by_mouse: bool,
     /// Counts down to releasing `held_voice` when Randomize or Mutate, not
-    /// Space, played it.
+    /// Play or Space, played it.
     auto_release: Option<f32>,
     can_play: bool,
     encoders: Encoders<Field>,
@@ -286,8 +286,18 @@ impl State {
     /// until [`release_play`](Self::release_play); a toast says why
     /// nothing played.
     fn press_play(&mut self) {
-        if let Some(msg) = play(self) {
-            self.toast = Some(msg);
+        let doc = match playable(self) {
+            Ok(doc) => doc,
+            Err(msg) => {
+                self.toast = Some(msg);
+                return;
+            }
+        };
+        self.release_play();
+        self.auto_release = None;
+        let id = audition::note_on(&doc);
+        if doc.sustains() {
+            self.held_voice = Some(id);
         }
     }
 
@@ -417,6 +427,9 @@ impl State {
 }
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
+    // First, so a rename or picker opened while Play is held can't keep
+    // the voice from letting go.
+    play_release_input(rl, state);
     if rl.is_file_dropped() {
         let dropped = rl.load_dropped_files();
         if let Some(path) = crate::launcher::dropped_paths(&dropped).first() {
@@ -459,9 +472,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         *t -= dt;
         if *t <= 0.0 {
             state.auto_release = None;
-            if let Some(id) = state.held_voice.take() {
-                audition::note_off(id);
-            }
+            state.release_play();
         }
     }
     play_input(rl, state, typing);
@@ -524,18 +535,22 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     }
 }
 
-/// Play and its shortcut Space: a press plays the open instrument at its
-/// `freq`, and a sustained voice holds until the key or the mouse button
-/// comes up. The button presses on mouse-down, not on raygui's click (a
-/// release), so it can hold; a release anywhere lets go.
-fn play_input(rl: &RaylibHandle, state: &mut State, typing: bool) {
-    let left = MouseButton::MOUSE_BUTTON_LEFT;
-    if rl.is_key_released(KeyboardKey::KEY_SPACE)
-        || (state.play_by_mouse && rl.is_mouse_button_released(left))
-    {
+/// Lets go of the voice Play or Space holds once Space or the mouse
+/// button that pressed Play is up, wherever the pointer is.
+fn play_release_input(rl: &RaylibHandle, state: &mut State) {
+    let mouse_up = !rl.is_mouse_button_down(MouseButton::MOUSE_BUTTON_LEFT);
+    if rl.is_key_released(KeyboardKey::KEY_SPACE) || (state.play_by_mouse && mouse_up) {
         state.play_by_mouse = false;
         state.release_play();
     }
+}
+
+/// Play and its shortcut Space: a press plays the open instrument at its
+/// `freq`, and a sustained voice holds until [`play_release_input`] lets
+/// go. The button presses on mouse-down, not on raygui's click (a
+/// release), so it can hold.
+fn play_input(rl: &RaylibHandle, state: &mut State, typing: bool) {
+    let left = MouseButton::MOUSE_BUTTON_LEFT;
     if !typing && rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
         state.press_play();
     }
@@ -772,25 +787,6 @@ fn play_key(state: &mut State, key: KeyboardKey, midi: i32) -> Option<String> {
     None
 }
 
-/// Plays the opened instrument at its `freq`; a sustained (ADSR) voice is
-/// held until Play or Space comes up, or Randomize and Mutate
-/// auto-release it. Returns a toast when there is nothing to play.
-fn play(state: &mut State) -> Option<String> {
-    let doc = match playable(state) {
-        Ok(doc) => doc,
-        Err(msg) => return Some(msg),
-    };
-    if let Some(id) = state.held_voice.take() {
-        audition::note_off(id);
-    }
-    state.auto_release = None;
-    let id = audition::note_on(&doc);
-    if doc.sustains() {
-        state.held_voice = Some(id);
-    }
-    None
-}
-
 /// Runs the commands the raygui controls produced during [`draw`], and
 /// picks up a mouse selection made in the list.
 pub(super) fn after_draw(state: &mut State) {
@@ -817,9 +813,7 @@ pub(super) fn after_draw(state: &mut State) {
         // Randomize and Mutate play what they rolled; other edits are silent.
         let audition = matches!(command, Command::Randomize(_) | Command::Mutate(_));
         if state.run(command) && audition {
-            if let Some(msg) = play(state) {
-                state.toast = Some(msg);
-            }
+            state.press_play();
             if state.held_voice.is_some() {
                 state.auto_release = Some(AUTO_RELEASE_SECS);
             }
@@ -1423,11 +1417,16 @@ fn draw_picker(
 }
 
 /// Play, left of Delete: drawn for its look only, as [`play_input`]
-/// reads its press. Disabled when it can't play.
+/// reads its press. Disabled when the instrument can't play; locked, as
+/// Delete is, under a picker or a rename.
 fn draw_play(d: &mut RaylibDrawHandle, state: &State) {
-    enabled(d, play_clickable(state), |d| {
+    if state.picker.is_some() || state.renaming.is_some() {
+        d.gui_lock();
+    }
+    enabled(d, playable(state).is_ok(), |d| {
         d.gui_button(play_button(), "Play");
     });
+    d.gui_unlock();
 }
 
 /// Delete, left of Undo: drawn for a read-only file too, which can be
@@ -1580,7 +1579,7 @@ mod tests {
 
         state.release_play();
         assert_eq!(state.held_voice, None, "the held voice is released");
-        stop_auditions();
+        assert!(!auditioning(), "and falls silent");
     }
 
     #[test]
@@ -1602,7 +1601,7 @@ mod tests {
         state.press_play();
         assert!(first.is_some() && state.held_voice != first);
         state.release_play();
-        stop_auditions();
+        assert!(!auditioning(), "the first voice was released too");
     }
 
     #[test]

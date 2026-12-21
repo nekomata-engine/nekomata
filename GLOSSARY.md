@@ -99,8 +99,22 @@ details, no specs.
   ratio.
 - **Letterbox** — the bars around the scaled **render target** where the
   window has no game content.
-- **Palette** — the ordered list of colors a game draws with; Pico-8's 16
-  colors unless the **project** supplies its own.
+- **Palette** — the ordered list of colors a game draws with: the
+  **source palette** with its **palette edits** applied. Sprites and
+  **images** follow it: a pixel painted in a **source slot**'s color
+  draws in that slot's color now.
+- **Source palette** — `palette.png`, or Pico-8's 16 colors without one:
+  the colors the **source image** and **images** are painted in. Only
+  external tools change it; the engine never writes it.
+- **Source slot** — a slot of the **source palette**. A source pixel
+  belongs to the source slot whose color it matches exactly.
+- **Palette edits** — the **palette editor**'s changes on top of the
+  **source palette**: which **source slots** the **palette** keeps, in
+  what order, each one's color, and slots added with no source pixels.
+  Without any, the palette is the source palette.
+  _Avoid_: palette override, palette patch.
+- **Off-palette pixel** — a source pixel whose color matches no kept
+  **source slot**. It draws as painted and follows no recolor.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
   always true white.
 - **Sprite sheet** — the **project**'s **source image** with its **cell

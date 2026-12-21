@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 const AASSET_MODE_STREAMING: c_int = 2;
 
 /// Logcat tag for every engine message.
-const LOG_TAG: &str = "nekomata";
+const LOG_TAG: &CStr = c"nekomata";
 
 /// Logcat priorities, as `android/log.h` numbers them.
 #[derive(Clone, Copy, Debug)]
@@ -54,10 +54,18 @@ pub fn log(priority: LogPriority, message: &str) {
         let end = e.nul_position();
         CString::new(&message[..end]).expect("cut before the first NUL")
     });
-    let tag = CString::new(LOG_TAG).expect("tag has no NUL");
     // SAFETY: both pointers are valid NUL-terminated strings for the call.
     unsafe {
-        __android_log_write(priority as c_int, tag.as_ptr(), text.as_ptr());
+        __android_log_write(priority as c_int, LOG_TAG.as_ptr(), text.as_ptr());
+    }
+}
+
+/// Writes a fixed `message` to logcat without allocating, for the audio
+/// thread (see `perf_hint`).
+pub fn log_static(priority: LogPriority, message: &CStr) {
+    // SAFETY: both pointers are valid NUL-terminated strings for the call.
+    unsafe {
+        __android_log_write(priority as c_int, LOG_TAG.as_ptr(), message.as_ptr());
     }
 }
 

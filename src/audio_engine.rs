@@ -2460,6 +2460,8 @@ impl AudioEngine {
 
 /// The master mixed processor. raylib invokes this on the audio thread with
 /// the interleaved f32 stereo buffer (`frames * 2` samples); we add in place.
+/// On Android each burst is timed for the audio thread's performance hint
+/// (`android::perf_hint`).
 ///
 /// # Safety
 /// Invoked by raylib on the audio thread only; `buffer` is valid for
@@ -2467,7 +2469,17 @@ impl AudioEngine {
 pub unsafe extern "C" fn mix(buffer: *mut std::ffi::c_void, frames: u32) {
     let buf = unsafe { std::slice::from_raw_parts_mut(buffer as *mut f32, frames as usize * 2) };
     // SAFETY: raylib calls this on the single audio thread (sole consumer).
-    unsafe { ENGINE.render(buf, frames as usize) };
+    #[cfg(not(android))]
+    unsafe {
+        ENGINE.render(buf, frames as usize)
+    };
+    // On Android the burst is timed for the audio thread's performance
+    // hint (ADR 0021).
+    // SAFETY: as above: the single audio thread.
+    #[cfg(android)]
+    unsafe {
+        crate::android::perf_hint::time_burst(frames, || ENGINE.render(buf, frames as usize))
+    };
 }
 
 /// Attaches [`mix`] to the master mix, once. Idempotent.
@@ -2478,6 +2490,8 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
     if !ENGINE.attached.swap(true, Ordering::AcqRel) {
         // SAFETY: the mixer isn't attached yet, so it can't be running.
         unsafe { ENGINE.install_part_renderers() };
+        #[cfg(android)]
+        crate::android::perf_hint::prepare();
         unsafe { audio.attach_audio_mixed_processor(mix) };
     }
 }

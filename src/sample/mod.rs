@@ -181,11 +181,6 @@ impl SampleName {
     pub(crate) fn stem(self) -> &'static str {
         NAMES.get(usize::from(self.0)).map_or("", String::as_str)
     }
-
-    /// The sample's file, relative to the project root.
-    pub(crate) fn file(self) -> String {
-        file_of(self.stem())
-    }
 }
 
 /// The file of the sample `stem`, relative to the project root.

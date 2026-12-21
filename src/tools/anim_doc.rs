@@ -306,8 +306,9 @@ pub(crate) enum Command {
         animation: usize,
         name: String,
     },
-    /// Inserts a copy of animation `animation` right after it, named
-    /// `<name>_copy`, or `<name>_copy_<n>` with the lowest free `n` from 2.
+    /// Inserts a copy of animation `animation` right after it, named by
+    /// [`copy_name`](super::editor_file::copy_name): `walk_copy`, then
+    /// `walk_copy_2`; a copy of `walk_copy` is `walk_copy_2` too.
     DuplicateAnimation {
         animation: usize,
     },
@@ -485,16 +486,6 @@ fn frames_mut(doc: &mut Document, animation: usize) -> Option<&mut Vec<Animation
         .map(|named| &mut named.animation.frames)
 }
 
-/// The name a copy of animation `name` gets: `<name>_copy`, or
-/// `<name>_copy_<n>` with the lowest `n` from 2 no animation in `file` has.
-fn copy_name(file: &AnimFile, name: &str) -> String {
-    let taken = |candidate: &str| file.animations.iter().any(|n| n.name == candidate);
-    std::iter::once(format!("{name}_copy"))
-        .chain((2..).map(|n| format!("{name}_copy_{n}")))
-        .find(|candidate| !taken(candidate))
-        .expect("some number is free")
-}
-
 /// Applies an edit inside the open gesture.
 fn change(doc: &mut Document, edit: Command) {
     match edit {
@@ -591,7 +582,10 @@ fn change(doc: &mut Document, edit: Command) {
             let Some(original) = doc.file.animations.get(animation) else {
                 return;
             };
-            let name = copy_name(&doc.file, &original.name);
+            let animations = &doc.file.animations;
+            let name = super::editor_file::copy_name(&original.name, |candidate| {
+                animations.iter().any(|n| n.name == candidate)
+            });
             let copy = NamedAnimation {
                 name,
                 animation: original.animation.clone(),
@@ -1180,6 +1174,15 @@ return {
             .map(|n| n.name)
             .collect();
         assert_eq!(names, ["walk", "walk_copy_2", "walk_copy", "attack"]);
+        // A copy of `walk_copy` counts up instead of stacking `_copy`.
+        let of_a_copy = edit(PLAYER_FILE, &[dup(0), dup(1)]);
+        let names: Vec<String> = load(&of_a_copy)
+            .unwrap()
+            .animations
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names, ["walk", "walk_copy", "walk_copy_2", "attack"]);
         assert_eq!(edit(PLAYER_FILE, &[dup(9)]), PLAYER_FILE);
     }
 

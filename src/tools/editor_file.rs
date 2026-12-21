@@ -196,6 +196,26 @@ pub(crate) fn next_free_name(stem: &str, existing: &[String]) -> String {
         .expect("some number is free")
 }
 
+/// The name a copy of `name` gets: `<stem>_copy`, or `<stem>_copy_<n>`
+/// with the lowest `n` from 2 that `taken` refuses, where the stem is
+/// `name` less a trailing `_copy` or `_copy_<n>`, so a copy of a copy
+/// counts up instead of stacking. The instrument editor's Dup and the
+/// animation editor's Duplicate animation both name copies this way.
+pub(crate) fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let stem = name
+        .strip_suffix("_copy")
+        .or_else(|| {
+            let (rest, number) = name.rsplit_once('_')?;
+            let rest = rest.strip_suffix("_copy")?;
+            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(rest)
+        })
+        .unwrap_or(name);
+    std::iter::once(format!("{stem}_copy"))
+        .chain((2..).map(|n| format!("{stem}_copy_{n}")))
+        .find(|candidate| !taken(candidate))
+        .expect("some number is free")
+}
+
 /// What running a command did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -1070,6 +1090,46 @@ mod tests {
             project_file(&dir, "instruments/fx_coin_2.lua").unwrap(),
             coin.text
         );
+    }
+
+    #[test]
+    fn a_copy_is_named_copy_then_counts_up_from_2() {
+        let taken = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
+        assert_eq!(copy_name("kick", taken(&[])), "kick_copy");
+        assert_eq!(copy_name("kick", taken(&["kick_copy"])), "kick_copy_2");
+        assert_eq!(
+            copy_name("kick", taken(&["kick_copy", "kick_copy_2"])),
+            "kick_copy_3"
+        );
+        // The lowest free number, not one past the highest.
+        assert_eq!(
+            copy_name("kick", taken(&["kick_copy", "kick_copy_3"])),
+            "kick_copy_2"
+        );
+    }
+
+    #[test]
+    fn a_copy_of_a_copy_counts_up_instead_of_stacking() {
+        let taken = |names: &'static [&'static str]| move |n: &str| names.contains(&n);
+        assert_eq!(copy_name("kick_copy", taken(&["kick_copy"])), "kick_copy_2");
+        assert_eq!(
+            copy_name("kick_copy_2", taken(&["kick_copy", "kick_copy_2"])),
+            "kick_copy_3"
+        );
+        // Removed only when trailing, and only `_copy` or `_copy_<digits>`.
+        assert_eq!(copy_name("copy_kick", taken(&[])), "copy_kick_copy");
+        assert_eq!(copy_name("kick_copyx", taken(&[])), "kick_copyx_copy");
+        assert_eq!(copy_name("kick_copy_a", taken(&[])), "kick_copy_a_copy");
+        assert_eq!(copy_name("kick_2", taken(&[])), "kick_2_copy");
+    }
+
+    #[test]
+    fn a_copy_name_is_free_under_the_callers_taken_test() {
+        let names = ["Kick_Copy".to_string()];
+        let any_case = |n: &str| names.iter().any(|e| e.eq_ignore_ascii_case(n));
+        assert_eq!(copy_name("kick", any_case), "kick_copy_2");
+        let exact = |n: &str| names.iter().any(|e| e == n);
+        assert_eq!(copy_name("kick", exact), "kick_copy");
     }
 
     use crate::tools::anim_doc::{self, AnimationKind};

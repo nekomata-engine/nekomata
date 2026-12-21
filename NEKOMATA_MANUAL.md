@@ -4034,7 +4034,9 @@ the game does.
   removes the selected block.
 - Double-click a block or its flag to type its animation event name.
 - Click a row's **loop** / **once** to switch its mode. Its **ren**, **dup** and
-  **del** rename, duplicate and delete the animation.
+  **del** rename, duplicate and delete the animation. A duplicate of `walk` is
+  `walk_copy`, then `walk_copy_2`; a duplicate of `walk_copy` is `walk_copy_2`
+  too.
 - The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
 - **Ctrl+Z** undoes one change.
 

@@ -493,6 +493,11 @@ details, no specs.
   through the same `song.compile` entry point as step strings.
 - **Voice pool** — the fixed set of simultaneously-playable copies of one
   sound. When all are busy, the oldest is stolen for the next play.
+- **Voice budget** — the most synth sound a game can rely on playing
+  without dropouts: 16 **voices** of two **parts** each, of any **model**,
+  on every target (desktop, web and Android). A target that can't play the
+  dearest model at the full budget is a bug in the engine, not a smaller
+  budget for that target.
 - **File-stem sound** — an sfx whose identity is the filename (without
   extension) of a `.wav` under `sfx/`. Rebuilt from disk on live reload.
 - **Music** — streamed file playback only (ogg/mp3/wav/flac under

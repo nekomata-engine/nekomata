@@ -143,3 +143,26 @@ expensive (2-op FM) about 22%. Without flush-to-zero the decaying models
 (string, modal, drums, particle, chord) run 3–7× slower, and 32 string
 parts need more than the whole core. Wasm has no flush-to-zero mode.
 Each part needs about 27 KB of state and work buffer.
+
+## Amendment, 2026-12-21 (the budget on slow cores)
+
+- **The budget holds on slow cores.** On a Galaxy S23 a game playing 16
+  voices of two ADDITIVE parts lost a tenth of its audio to underruns,
+  while `just bench-android` passed: the bench ran on a fast core, and
+  pinned to the phone's in-order Cortex-A510 cores the same mix needed
+  127% of real time (#376). The **voice budget** (16 voices of two parts,
+  any model) is still promised on every target. A target that can't play
+  the dearest model at the full budget is an engine bug to fix, not a
+  smaller budget for that target.
+- **How Android is measured.** Besides the fast-core run, the Android
+  bench renders the budget pinned to the phone's slowest cores, in the
+  192-frame (4 ms) buffers a low-latency AAudio stream asks for. That run
+  passes when the mean buffer takes at most 0.8 of real time and the
+  99th-percentile buffer at most 1.0: there is no performance hint and no
+  fast core to fall back on in the phones it stands for.
+- **Considered and rejected.** A smaller `MAX_VOICES` on Android: a game
+  that plays clean on desktop would steal voices on a phone. Pinning the
+  audio thread to the fast cores with `sched_setaffinity`: it fights the
+  scheduler and some vendors' cpusets refuse it. A larger AAudio buffer
+  helps a late burst, not a mix that needs more than real time, and adds
+  latency to every game.

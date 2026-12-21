@@ -16,7 +16,7 @@ use crate::api::draw_fns;
 use crate::api::engine::InputBridge;
 use crate::api::engine::{SprBatchExArgs, sprite_batch};
 use crate::api::{fallible, record_err};
-use crate::assets::{MusicLibrary, SfxLibrary, SheetImages, SpriteSheet};
+use crate::assets::{MusicLibrary, SheetImages, SpriteSheet};
 use crate::camera::Camera;
 #[cfg(desktop)]
 use crate::capture::{Recorder, save_screenshot};
@@ -850,19 +850,14 @@ impl Boot {
         // library that the engine drives every frame.
         let audio = audio_device();
 
-        // Per-channel volumes are applied to the libraries below.
-        // Master volume stays at raylib's default (1.0) so the channel
-        // settings are the source of truth.
-        let (mut sfx, mut music) = match audio {
-            Some(a) => (
-                SfxLibrary::load(a, vfs.as_ref()),
-                MusicLibrary::load(a, vfs.as_ref()),
-            ),
-            None => (SfxLibrary::empty(), MusicLibrary::empty()),
+        // Per-channel volumes are applied to the music library and the
+        // mixer's buses below. Master volume stays at raylib's default
+        // (1.0) so the channel settings are the source of truth.
+        let mut music = match audio {
+            Some(a) => MusicLibrary::load(a, vfs.as_ref()),
+            None => MusicLibrary::empty(),
         };
-        sfx.set_volume(settings.sfx_volume);
         music.set_volume(settings.music_volume);
-        let sfx = Rc::new(std::cell::RefCell::new(sfx));
         let music = Rc::new(std::cell::RefCell::new(music));
 
         // Attach the synth mixer's master processor once the device is up
@@ -879,7 +874,6 @@ impl Boot {
             user_font: Some(user_font),
             input: input_bridge,
             game_id,
-            sfx,
             music,
             shader: Rc::new(std::cell::RefCell::new(ShaderManager::new())),
             effects: Rc::new(std::cell::RefCell::new(Effects::new())),
@@ -1285,20 +1279,6 @@ impl Session {
             crate::msg::info!("reloaded {file}");
         }
 
-        if let Some(a) = self.audio
-            && self
-                .game
-                .link()
-                .sfx
-                .borrow_mut()
-                .reload_if_changed(a, self.vfs.as_ref())
-        {
-            crate::msg::info!(
-                "reloaded sfx ({} sound(s))",
-                self.game.link().sfx.borrow().len()
-            );
-        }
-
         for file in self.game.reload_samples() {
             crate::msg::info!("reloaded {file}");
         }
@@ -1449,7 +1429,6 @@ impl Session {
             self.settings.music_volume = m;
             self.settings.sfx_volume = s;
             self.game.link().music.borrow_mut().set_volume(m);
-            self.game.link().sfx.borrow_mut().set_volume(s);
             crate::audio_engine::engine().set_sfx_volume(s);
             crate::audio_engine::engine().set_music_volume(m);
             self.write_settings();
@@ -1515,7 +1494,6 @@ impl Session {
             PauseAction::SetSfxVolume(v) => {
                 let v = v.clamp(0.0, 1.0);
                 self.settings.sfx_volume = v;
-                self.game.link().sfx.borrow_mut().set_volume(v);
                 crate::audio_engine::engine().set_sfx_volume(v);
                 self.write_settings();
             }
@@ -4162,6 +4140,64 @@ mod tests {
         crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
     }
 
+    /// The examples that played `.wav` files with `sfx` play them as sample
+    /// instruments (ADR 0033): each of their instrument files plays its
+    /// file, and the sound example keeps the ids it stops and checks.
+    #[test]
+    fn the_sound_effect_examples_play_their_wav_files_as_sample_instruments() {
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        for (dir, stems) in [
+            ("dialog", &["click"][..]),
+            (
+                "notetris",
+                &[
+                    "clear", "drop", "gameover", "hold", "levelup", "lock", "rotate", "tetris",
+                ][..],
+            ),
+            ("snake", &["eat", "explosion"][..]),
+            ("sound", &["explosion", "jump"][..]),
+        ] {
+            let mut game = load_example(&format!("examples/{dir}/main.lua"));
+            for stem in stems {
+                let plays: bool = game
+                    .frame()
+                    .lua
+                    .load(format!(
+                        "local i = require('instruments.{stem}')\n\
+                         return i.sample == '{stem}' and synth.is_playing(synth.sfx(i))"
+                    ))
+                    .eval()
+                    .unwrap_or_else(|e| panic!("{dir}/{stem}: {e}"));
+                assert!(plays, "{dir}'s {stem} plays sfx/{stem}.wav");
+            }
+        }
+
+        let mut sound = load_example("examples/sound/main.lua");
+        let press = |game: &mut Game, button: &str| -> (u32, bool, u32) {
+            game.frame()
+                .lua
+                .load(format!(
+                    "input.pressed = function(b) return b == input.{button} end\n\
+                     input.held = function() return false end\n\
+                     _update(1 / 60)\n\
+                     return #State.voices, State.explosion ~= nil \
+                       and synth.is_playing(State.explosion), State.explosion or 0"
+                ))
+                .eval()
+                .unwrap_or_else(|e| panic!("{button}: {e}"))
+        };
+        let (voices, playing, explosion) = press(&mut sound, "BTN2");
+        assert_eq!(voices, 1, "the explosion's id is kept");
+        assert!(playing && explosion != 0, "the explosion plays");
+        let (voices, _, _) = press(&mut sound, "LEFT");
+        assert_eq!(voices, 7, "a burst of six jumps at random pitches");
+        // RIGHT and DOWN stop kept ids with synth.stop, and run cleanly.
+        press(&mut sound, "RIGHT");
+        press(&mut sound, "DOWN");
+        crate::audio_engine::engine().post(crate::audio_engine::Event::StopAll);
+        crate::song_registry::stop_all();
+    }
+
     /// Songs replaced patterns (ADR 0028): calling any `pattern` function
     /// raises at the game's line, naming `song` and `nekomata migrate`.
     #[test]
@@ -4186,6 +4222,37 @@ mod tests {
             assert!(
                 err.contains("main.lua:2:")
                     && err.contains("`song`")
+                    && err.contains("nekomata migrate"),
+                "{call}: {err}"
+            );
+        }
+    }
+
+    /// File sound effects are sample instruments (ADR 0033): calling any
+    /// `sfx` function raises at the game's line, naming `synth.sfx` and
+    /// `nekomata migrate`.
+    #[test]
+    fn calling_any_sfx_function_says_to_use_synth_sfx_and_migrate() {
+        let vfs = project(&[("main.lua", "")]);
+        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
+        for call in [
+            "sfx.play('jump')",
+            "sfx.play_ex('jump', 1, 1, 0)",
+            "sfx.stop('jump')",
+            "sfx.stop_all()",
+            "sfx.is_playing('jump')",
+        ] {
+            let err = game
+                .frame()
+                .lua
+                .load(format!("local _ = 0\nreturn {call}"))
+                .set_name("=main.lua")
+                .eval::<mlua::Value>()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("main.lua:2:")
+                    && err.contains("synth.sfx")
                     && err.contains("nekomata migrate"),
                 "{call}: {err}"
             );
@@ -4666,26 +4733,6 @@ mod tests {
             "got: {get_err}"
         );
         assert_eq!(bare, "nil", "a missing value still sets the row to nil");
-    }
-
-    #[test]
-    fn sfx_is_callable_inside_init() {
-        let vfs = project(&[(
-            "main.lua",
-            r#"
-            function _init()
-              sfx.play("jump")
-              sfx.play_ex("jump", 0.5, 1.0, 0.0)
-              Playing = sfx.is_playing("jump")
-              sfx.stop("jump")
-              sfx.stop_all()
-            end
-            "#,
-        )]);
-        let mut game = build_game_for(&vfs, false, headless_link).unwrap();
-        assert!(game.last_error().is_none(), "{:?}", game.last_error());
-        let playing: bool = game.frame().lua.load("return Playing").eval().unwrap();
-        assert!(!playing, "nothing plays without an audio device");
     }
 
     /// **Live reload**'s script step, against an on-disk **project**:

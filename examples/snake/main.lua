@@ -12,7 +12,7 @@ function _config()
 end
 
 local function die()
-  sfx.play("explosion")
+  synth.sfx(require("instruments.explosion"))
   State.alive = false
   if State.score > State.high_score then
     State.high_score = State.score
@@ -89,7 +89,7 @@ local function step()
   table.insert(State.snake, 1, new_head)
   if new_head.x == State.food.x and new_head.y == State.food.y then
     State.score = State.score + 1
-    sfx.play("eat")
+    synth.sfx(require("instruments.eat"))
     place_food()
   else
     table.remove(State.snake)

@@ -1,7 +1,8 @@
 //! Android (ADR 0009). Android loads the engine as `libnekomata.so` from
 //! a NativeActivity; `entry` holds its C `main` and the Android-only
 //! FFI (asset manager, data path, logcat), with the crash report and
-//! immersive mode beside it.
+//! immersive mode beside it. `perf_hint` asks the system for a core
+//! fast enough for the audio thread.
 //!
 //! The desktop build compiles this module too, for [`apk_layout`]: the
 //! APK and template paths that `nekomata export --target android` writes
@@ -18,6 +19,10 @@ mod crash_report;
 mod entry;
 #[cfg(android)]
 mod immersive;
+// Its session bookkeeping is plain Rust over a stand-in for the NDK
+// calls, so the host's `cargo test` runs its tests too.
+#[cfg(any(android, test))]
+pub mod perf_hint;
 
 #[cfg(android)]
-pub use entry::{LogPriority, data_path, log};
+pub use entry::{LogPriority, data_path, log, log_static};

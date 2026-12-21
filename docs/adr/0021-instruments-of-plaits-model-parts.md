@@ -160,6 +160,11 @@ Each part needs about 27 KB of state and work buffer.
   passes when the mean buffer takes at most 0.8 of real time and the
   99th-percentile buffer at most 1.0: there is no performance hint and no
   fast core to fall back on in the phones it stands for.
+- **A fast core for the audio thread.** On API 33 and up the audio thread
+  opens an `APerformanceHint` session on its first burst, with the burst's
+  duration as the target, and reports each burst's work time, so the
+  scheduler moves it to a core that keeps up (#432). The calls are looked
+  up at runtime: below API 33 the game plays as before.
 - **Considered and rejected.** A smaller `MAX_VOICES` on Android: a game
   that plays clean on desktop would steal voices on a phone. Pinning the
   audio thread to the fast cores with `sched_setaffinity`: it fights the

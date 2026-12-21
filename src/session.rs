@@ -3870,6 +3870,57 @@ mod tests {
         crate::song_registry::stop_all();
     }
 
+    /// The sections example plays its intro once, loops the calm row, and
+    /// moves to combat and then the outro only when the playing row ends;
+    /// the outro stops the song, and calm starts it again.
+    #[test]
+    fn the_sections_example_switches_sections_when_the_row_ends() {
+        use crate::audio_engine::engine;
+        let _guard = crate::audio_engine::lock_engine_for_test();
+        engine().install_part_renderers_for_test();
+        crate::song_registry::stop_all();
+        let mut game = load_example("examples/sections/main.lua");
+        // One bar at the song's 120 bpm, in samples.
+        const BAR: usize = 2 * crate::synth::SAMPLE_RATE as usize;
+        let mut seen = Vec::new();
+        // Renders `bars` bars, then presses `button` (if any) in one
+        // `_update` and notes the section and what's pending.
+        let mut step = |game: &mut Game, bars: f64, button: &str| {
+            let _ = crate::song_registry::tests::run((bars * BAR as f64) as usize);
+            let lua = &game.frame().lua;
+            let note: String = lua
+                .load(format!(
+                    "input.pressed = function(b) return b == {button} end
+                     _update()
+                     input.pressed = function() return false end
+                     local row = song.row(Song)
+                     return tostring(row) .. ' ' .. tostring(State.pending)"
+                ))
+                .eval()
+                .unwrap();
+            seen.push(note);
+        };
+        game.frame().lua.load("_update()").exec().unwrap(); // starts the intro
+        step(&mut game, 0.25, "nil");
+        step(&mut game, 1.0, "nil"); // the intro has played once
+        step(&mut game, 2.0, "input.BTN2"); // still calm: combat waits
+        step(&mut game, 2.0, "nil"); // calm's two bars are up
+        step(&mut game, 1.0, "nil"); // the combat loop's second row
+        step(&mut game, 1.0, "input.BTN3"); // back on its first: end waits
+        step(&mut game, 1.0, "nil"); // the outro
+        step(&mut game, 1.0, "nil"); // it has stopped the song
+        step(&mut game, 0.0, "input.BTN1"); // calm starts it again
+        assert_eq!(
+            seen,
+            [
+                "0 nil", "1 nil", "1 combat", "2 nil", "3 nil", "2 outro", "4 nil", "nil nil",
+                "1 nil",
+            ]
+        );
+        crate::song_registry::stop_all();
+        let _ = engine().render_for_test(512);
+    }
+
     /// The band example's three spaces read without a warning, and each
     /// BTN3 press switches to the next: cave, hall, then the default again.
     #[test]

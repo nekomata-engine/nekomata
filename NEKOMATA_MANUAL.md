@@ -2353,6 +2353,8 @@ it (or to row 0 without one), and `stop = true` ends the song. Without a
 marker play goes on to the next row, and after the last row the song
 stops. Several loop start and loop back pairs divide a song into
 sections: an intro, a loop, an ending.
+[`examples/sections`](https://github.com/nekomata-engine/nekomata/tree/main/examples/sections)
+plays a level song in sections and switches between them with `song.jump`.
 
 ```lua
 rows = {

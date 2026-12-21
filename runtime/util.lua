@@ -500,6 +500,207 @@ function util.cooldown(duration)
   return setmetatable({ duration = duration, left = 0 }, Cooldown)
 end
 
+-- State machines (ADR 0034). A machine is built once, in module code,
+-- from a table of states by name, and holds no per-object data: each
+-- owner keeps only the name of its state, in one string field. Saving
+-- the module rebuilds the machine, and an owner kept in `State` still
+-- names a state in it, so the edited state runs on the next frame.
+
+local Machine = {}
+Machine.__index = Machine
+
+-- Every helper below takes `level`: how many calls up the game is from
+-- the helper itself (1 is the helper). The public methods pass 3 to the
+-- helper they call (the helper, the method, the game), and each helper
+-- passes `level + 1` on, so an error lands on the game's line.
+
+-- Raises "util.state_machine:<fn_name>: <message>", or
+-- "util.state_machine: <message>" when `fn_name` is nil, at `level`
+-- counted from the caller of this function (1 is that caller).
+local function raise(fn_name, level, fmt, ...)
+  local prefix = fn_name and ("util.state_machine:" .. fn_name .. ": ") or "util.state_machine: "
+  error(prefix .. string.format(fmt, ...), level + 1)
+end
+
+-- The most changes one call makes: an enter that returns a name changes
+-- again, and a cycle of enters raises here instead of hanging the game.
+local MAX_CHAIN = 16
+
+-- Raises at `level` unless the method was called with a colon on a
+-- machine, and `owner` is a table.
+local function check_call(self, owner, fn_name, level)
+  if getmetatable(self) ~= Machine then
+    raise(fn_name, level, "call it with a colon, machine:%s(...)", fn_name)
+  end
+  if type(owner) ~= "table" then
+    raise(fn_name, level, "owner must be a table, got %s", type(owner))
+  end
+end
+
+-- The machine's state names, sorted and joined for an error message.
+local function state_names(self)
+  local names = {}
+  for k in pairs(self.states) do names[#names + 1] = tostring(k) end
+  table.sort(names)
+  return table.concat(names, ", ")
+end
+
+-- Raises "no state named ..." at `level`, listing the machine's states.
+local function unknown(self, name, fn_name, level)
+  raise(fn_name, level, "no state named %q (have: %s)", tostring(name), state_names(self))
+end
+
+-- The state table `owner` is in, by the name in its field. Raises when
+-- the owner has no state yet, or names one the machine doesn't have.
+---@return table
+local function current(self, owner, fn_name, level)
+  local name = owner[self.field]
+  if name == nil then
+    raise(fn_name, level, "the owner has no state in field %q yet: call change first", self.field)
+  end
+  local s = self.states[name]
+  if s == nil then unknown(self, name, fn_name, level + 1) end
+  ---@cast s -nil
+  return s
+end
+
+-- Raises at `level` unless `value`, which `<state>.<callback>`
+-- returned, is nil or the name of a state.
+local function check_returned(self, value, state, callback, fn_name, level)
+  if value == nil or (type(value) == "string" and self.states[value] ~= nil) then return end
+  local shown = type(value) == "string" and string.format("%q", value) or tostring(value)
+  raise(fn_name, level, "%s.%s returned %s, not a state name (have: %s)",
+    tostring(state), callback, shown, state_names(self))
+end
+
+-- One step of a change: the old state's exit, then the field, then the
+-- new state's enter with `...`. Returns what enter returned. An old
+-- state that has left the machine (a reload renamed it) has no exit to
+-- run, so a change still moves the owner on.
+local function step(self, owner, name, fn_name, level, ...)
+  local new = self.states[name]
+  if new == nil then unknown(self, name, fn_name, level + 1) end
+  ---@cast new -nil
+  local from = owner[self.field]
+  if name == from then return nil end
+  local old = from ~= nil and self.states[from] or nil
+  if old and old.exit then
+    -- A change the exit starts would run the same exit again: the
+    -- guard names the owner, so an exit can still change another one.
+    -- It stays set if the exit raises, which stops the game anyway.
+    self.exiting, self.exiting_from, self.exiting_to = owner, from, name
+    old.exit(owner, name)
+    self.exiting, self.exiting_from, self.exiting_to = nil, nil, nil
+  end
+  owner[self.field] = name
+  if not new.enter then return nil end
+  local next_name = new.enter(owner, from, ...)
+  check_returned(self, next_name, name, "enter", fn_name, level + 1)
+  return next_name
+end
+
+-- Changes `owner` to state `name`. An enter that returns a name changes
+-- again, without the extra arguments, until a state settles.
+local function change(self, owner, name, fn_name, level, ...)
+  if self.exiting == owner then
+    raise(fn_name, level, "can't change state from inside an exit (%s.exit, changing to %s)",
+      tostring(self.exiting_from), tostring(self.exiting_to))
+  end
+  local next_name = step(self, owner, name, fn_name, level + 1, ...)
+  local changes = 1
+  while next_name ~= nil do
+    changes = changes + 1
+    if changes > MAX_CHAIN then
+      raise(fn_name, level, "more than %d changes in a row (an enter keeps returning another state)", MAX_CHAIN)
+    end
+    next_name = step(self, owner, next_name, fn_name, level + 1)
+  end
+end
+
+--- Changes `owner` to the state named `name`, passing `...` to its enter.
+function Machine:change(owner, name, ...)
+  check_call(self, owner, "change", 3)
+  change(self, owner, name, "change", 3, ...)
+end
+
+--- Runs the current state's update with `owner` and `...`. A state name
+--- it returns changes `owner` to that state.
+function Machine:update(owner, ...)
+  check_call(self, owner, "update", 3)
+  local s = current(self, owner, "update", 3)
+  if not s.update then return end
+  local name = owner[self.field]
+  local next_name = s.update(owner, ...)
+  check_returned(self, next_name, name, "update", "update", 3)
+  if next_name ~= nil then change(self, owner, next_name, "update", 3) end
+end
+
+--- Runs the current state's draw with `owner` and `...`.
+function Machine:draw(owner, ...)
+  check_call(self, owner, "draw", 3)
+  local s = current(self, owner, "draw", 3)
+  if s.draw then s.draw(owner, ...) end
+end
+
+--- The name of `owner`'s state, or nil before its first change.
+function Machine:current(owner)
+  check_call(self, owner, "current", 3)
+  return owner[self.field]
+end
+
+local CALLBACKS = { enter = true, exit = true, update = true, draw = true }
+
+-- Raises at the game's line (level 3: this helper, the constructor, the
+-- game) unless `states` is a table of state tables by name, each holding
+-- only callbacks.
+local function check_states(states)
+  if type(states) ~= "table" then
+    raise(nil, 3, "states must be a table of states by name, got %s", type(states))
+  end
+  for name, s in pairs(states) do
+    if type(name) ~= "string" then
+      raise(nil, 3, "state names must be strings, got %s", type(name))
+    end
+    if type(s) ~= "table" then
+      raise(nil, 3, "state %q must be a table, got %s", name, type(s))
+    end
+    for key, cb in pairs(s) do
+      if not CALLBACKS[key] then
+        raise(nil, 3, "%s.%s is not a state callback (enter, exit, update, draw)", name, tostring(key))
+      end
+      if type(cb) ~= "function" then
+        raise(nil, 3, "%s.%s must be a function, got %s", name, key, type(cb))
+      end
+    end
+  end
+end
+
+-- The field `opts` names, or "state". Raises at the game's line.
+local function read_field(opts)
+  if opts == nil then return "state" end
+  if type(opts) ~= "table" then
+    raise(nil, 3, "opts must be a table, got %s", type(opts))
+  end
+  for key in pairs(opts) do
+    if key ~= "field" then
+      raise(nil, 3, "opts.%s is not an option (field)", tostring(key))
+    end
+  end
+  if opts.field == nil then return "state" end
+  if type(opts.field) ~= "string" then
+    raise(nil, 3, "opts.field must be a string, got %s", type(opts.field))
+  end
+  return opts.field
+end
+
+--- Returns a state machine for `states`, a table of states by name.
+--- `opts.field` names the owner field that holds its state ("state").
+function util.state_machine(states, opts)
+  check_states(states)
+  local field = read_field(opts)
+  return setmetatable({ states = states, field = field }, Machine)
+end
+
 -- Layout: pure arithmetic over rects. Each helper returns a list of
 -- new `{x, y, w, h}` tables and draws nothing. Positions stay whole
 -- pixels when the inputs are whole: centring rounds down, and a grid

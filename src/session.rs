@@ -5000,6 +5000,79 @@ mod tests {
             assert_eq!(dev.eval::<i32>("return State.fires"), 1);
         }
 
+        /// A player class whose module builds a state machine, with
+        /// `walk`'s update adding `step` to the player's count.
+        fn walker(step: i32, state: &str) -> String {
+            format!(
+                r#"
+                local machine = util.state_machine({{
+                  {state} = {{ update = function(p) p.steps = p.steps + {step} end }},
+                }})
+                local Player = {{}}
+                Player.__index = Player
+                function Player.new()
+                  local p = setmetatable({{ steps = 0 }}, Player)
+                  machine:change(p, "{state}")
+                  return p
+                end
+                function Player:update() machine:update(self) end
+                return Player
+                "#
+            )
+        }
+
+        const WALKER_MAIN: &str = r#"
+            local Player = require("player")
+            function _init() State = { p = Player.new() } end
+            function _update() State.p:update() end
+        "#;
+
+        /// The player in `State` keeps its state's name, and the machine
+        /// the saved module rebuilt runs the edited update on the next
+        /// frame, without a reset.
+        #[test]
+        fn a_state_machine_runs_its_edited_state_after_a_reload() {
+            let mut dev = Dev::start(&[
+                ("main.lua", WALKER_MAIN),
+                ("player.lua", &walker(1, "walk")),
+            ]);
+            dev.update();
+
+            dev.save("player.lua", &walker(10, "walk"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            assert_eq!(
+                dev.eval::<(i32, String)>("return State.p.steps, State.p.state"),
+                (1, "walk".into())
+            );
+            dev.update();
+            assert_eq!(dev.eval::<i32>("return State.p.steps"), 11);
+        }
+
+        /// Renaming the state the player is in raises on the next frame,
+        /// naming the old state and the ones the machine has now.
+        #[test]
+        fn a_state_renamed_by_a_reload_raises_on_the_next_update() {
+            let mut dev = Dev::start(&[
+                ("main.lua", WALKER_MAIN),
+                ("player.lua", &walker(1, "walk")),
+            ]);
+            dev.update();
+
+            dev.save("player.lua", &walker(1, "stroll"));
+
+            assert_eq!(dev.reload(), ScriptReload::Reloaded);
+            let err: String = dev.eval(
+                "local ok, err = pcall(function() State.p:update() end)
+                 assert(not ok, 'expected an error')
+                 return tostring(err)",
+            );
+            assert!(
+                err.contains(r#"util.state_machine:update: no state named "walk" (have: stroll)"#),
+                "{err}"
+            );
+        }
+
         #[test]
         fn a_re_saved_animation_file_changes_the_playing_sprite_without_a_reset() {
             let mut dev = Dev::start(&[

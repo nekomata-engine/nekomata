@@ -657,6 +657,16 @@ synth.CUTOFF = 5
 synth.RESONANCE = 6
 synth.AUX = 7
 synth.DEGRADE = 8
+synth.START = 9
+synth.LOOP_START = 10
+synth.LENGTH = 11
+---A sample part's play modes (`play_mode`).
+synth.FORWARD = 0
+synth.REVERSE = 1
+synth.FORWARD_LOOP = 2
+synth.REVERSE_LOOP = 3
+synth.PING_PONG = 4
+synth.REVERSE_PING_PONG = 5
 synth.LFO_TRIANGLE = 0
 synth.LFO_SINE = 1
 synth.LFO_RAMP_UP = 2
@@ -704,7 +714,11 @@ synth.NOTCH = 3
 ---and where it sits against the note. See `synth.sfx` for the sound fields.
 ---@class Nekomata.SynthPart
 ---@field model?     integer  a `synth.*` model (default VA)
----@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model: once, from start to end, at its recorded speed on C4, ending when it runs out; not beside `model`
+---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model, at its recorded speed on C4, in its `play_mode` over the stretch `start`, `loop_start` and `length` choose; not beside `model`
+---@field play_mode? integer  a sample part's `synth.FORWARD/REVERSE/FORWARD_LOOP/REVERSE_LOOP/PING_PONG/REVERSE_PING_PONG` (default FORWARD): a looping mode loops until the level modulator releases the part, one that doesn't ends the part at the stretch's end
+---@field start?     number   where a sample part's stretch starts, `0..1` of the sample (default 0)
+---@field loop_start? number  where a looping mode's loop starts, `0..1` of the sample (default 0); one before `start` loops from `start`
+---@field length?    number   how long the stretch is from `start`, `0..1` of the sample (default 1); it stops at the sample's end
 ---@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
 ---@field degrade?   number   a sample part's lo-fi crunch `0..1` (default 0, off): lowers its sample rate, holding each frame for up to 64 mixer samples, with no interpolation above 0; an error on a model part
 ---@field harmonics? number   model control `0..1` (default 0.5)
@@ -782,7 +796,8 @@ synth.NOTCH = 3
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope or an LFO aimed at a
 ---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
----  `CUTOFF/RESONANCE/AUX/DEGRADE` destination (default LEVEL) and `amount`
+---  `CUTOFF/RESONANCE/AUX` destination, or a sample part's
+---  `DEGRADE/START/LOOP_START/LENGTH` (default LEVEL), and `amount`
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat

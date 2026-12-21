@@ -45,8 +45,10 @@ use crate::plaits::{
     Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
     PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
-use crate::sample::voice::{ROOT_NOTE, SampleVoice};
-use crate::sample::{MAX_SLICES, SampleId, SampleName, SampleSettings, SampleSlots};
+use crate::sample::voice::{ROOT_NOTE, SampleVoice, StretchOffsets};
+use crate::sample::{
+    Fraction, MAX_SLICES, SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots,
+};
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
@@ -163,6 +165,9 @@ pub struct PartOpts {
     /// the stem of a file under `sfx/`). The reader refuses it beside a
     /// `model`.
     pub(crate) sample: Option<SampleName>,
+    /// A sample part's play mode and stretch (`play_mode`, `start`,
+    /// `loop_start`, `length`).
+    pub(crate) sample_controls: SampleControlOpts,
     /// How many equal slices a sample part cuts its sample into (the
     /// `slices` key), `1..=MAX_SLICES`; unset is 1, off.
     pub(crate) slices: Option<u8>,
@@ -415,6 +420,7 @@ impl PartOpts {
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
             sample,
+            sample_controls: SampleControlOpts::from_lua_table(opts)?,
             slices,
             degrade,
             dx7,
@@ -459,9 +465,9 @@ impl PartOpts {
             slide_ms,
             model: self.model_settings(self.model()),
             sample: self.sample.map(|name| SampleSettings {
-                name,
                 slices: self.slices.unwrap_or(1),
-                degrade: unit(self.degrade, 0.0),
+                degrade: Fraction::new(unit(self.degrade, 0.0)),
+                ..self.sample_controls.settings(name)
             }),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
@@ -1357,7 +1363,15 @@ impl PartVoice {
             };
             let note = base + semis;
             let stereo = self.sample.is_stereo();
-            match self.sample.next_frame(note, mods.offset(ModDest::Degrade)) {
+            let stretch = StretchOffsets {
+                start: mods.offset(ModDest::Start),
+                loop_start: mods.offset(ModDest::LoopStart),
+                length: mods.offset(ModDest::Length),
+            };
+            match self
+                .sample
+                .next_frame(note, stretch, mods.offset(ModDest::Degrade))
+            {
                 // AUX does nothing on a sample part: it has no aux output.
                 Some((l, r)) if stereo => self.tone.next_frame(
                     l,
@@ -2727,8 +2741,8 @@ mod tests {
     }
 
     // Build a fresh engine (not the global) so tests don't share state.
-    fn fresh() -> AudioEngine {
-        let e = AudioEngine::new();
+    fn fresh() -> Box<AudioEngine> {
+        let e = Box::new(AudioEngine::new());
         // SAFETY: nothing renders this engine yet.
         unsafe { e.install_part_renderers() };
         e
@@ -2899,7 +2913,7 @@ mod tests {
 
     /// A looping one-track song of `steps` at 60 bpm, one step a beat,
     /// playing on its own engine as song 1.
-    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
+    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> Box<AudioEngine> {
         let e = fresh();
         start_song(
             &e,
@@ -3034,7 +3048,7 @@ mod tests {
         bpm: f32,
         steps_per_beat: f32,
         looping: bool,
-    ) -> AudioEngine {
+    ) -> Box<AudioEngine> {
         let patch = InstrumentOpts {
             volume: Some(0.3),
             ..PartOpts {
@@ -3487,11 +3501,18 @@ mod tests {
             let part = read(table).unwrap().parts[0].unwrap().resolve();
             part.sample.unwrap().degrade
         };
-        assert_eq!(degrade("return { sample = 'kick' }"), 0.0, "off by default");
-        assert_eq!(degrade("return { sample = 'kick', degrade = 0.25 }"), 0.25);
+        assert_eq!(
+            degrade("return { sample = 'kick' }"),
+            Fraction::new(0.0),
+            "off by default"
+        );
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 0.25 }"),
+            Fraction::new(0.25)
+        );
         assert_eq!(
             degrade("return { sample = 'kick', degrade = 3 }"),
-            1.0,
+            Fraction::new(1.0),
             "clamped"
         );
     }
@@ -5059,7 +5080,7 @@ mod tests {
         let (low_alone, high_alone) = (
             render_tone(low),
             render_ms(
-                &{
+                &*{
                     let e = fresh();
                     let mut up = toned_va(1, high);
                     first(&mut up).transpose = 12.0;
@@ -6389,7 +6410,7 @@ mod tests {
         mods: &[ModSpec],
         set: Option<Option<f32>>,
         ms: usize,
-    ) -> (AudioEngine, Vec<f32>) {
+    ) -> (Box<AudioEngine>, Vec<f32>) {
         let e = fresh();
         let tone = ToneSettings {
             aux,
@@ -7302,7 +7323,7 @@ mod tests {
 
         /// An engine whose delay returns one plain echo 10 ms on, at half
         /// the voices' feed on each side: no feedback, centred, full level.
-        fn one_echo_engine() -> AudioEngine {
+        fn one_echo_engine() -> Box<AudioEngine> {
             let e = fresh();
             e.post(Event::SetSends(crate::sends::Sends {
                 delay: DelaySettings {

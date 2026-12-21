@@ -399,6 +399,13 @@ pub enum ModDest {
     /// A sample part's degrade, as [`ModDest::Harmonics`]. A model part
     /// has none, so a modulator aimed here moves nothing on one.
     Degrade,
+    /// A sample part's start, as a fraction of its sample: offset by
+    /// `amount * contour` (amount `-1..=1`), the sum clamped to `0..=1`.
+    Start,
+    /// A sample part's loop start, as [`ModDest::Start`].
+    LoopStart,
+    /// A sample part's length, as [`ModDest::Start`].
+    Length,
 }
 
 impl ModDest {
@@ -413,6 +420,9 @@ impl ModDest {
         ("RESONANCE", 6, ModDest::Resonance),
         ("AUX", 7, ModDest::Aux),
         ("DEGRADE", 8, ModDest::Degrade),
+        ("START", 9, ModDest::Start),
+        ("LOOP_START", 10, ModDest::LoopStart),
+        ("LENGTH", 11, ModDest::Length),
     ];
 
     /// How many destinations there are.
@@ -439,7 +449,10 @@ impl ModDest {
             | ModDest::Cutoff
             | ModDest::Resonance
             | ModDest::Aux
-            | ModDest::Degrade => (-1.0, 1.0),
+            | ModDest::Degrade
+            | ModDest::Start
+            | ModDest::LoopStart
+            | ModDest::Length => (-1.0, 1.0),
         }
     }
 }

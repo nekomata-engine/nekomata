@@ -404,8 +404,7 @@ impl State {
     }
 
     /// Whether the tab takes typed text: a phrase name, a step volume, a
-    /// command or a knob's value. `Esc` cancels it, and the number keys
-    /// type.
+    /// command or a knob's value. `Esc` cancels it.
     pub fn is_typing(&self) -> bool {
         self.naming.is_some()
             || self.typing.is_some()

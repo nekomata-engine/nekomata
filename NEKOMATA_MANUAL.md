@@ -3482,28 +3482,25 @@ instrument, song and animation files under `instruments/`, `songs/` and
 `animations/`.
 Without a path the tools open with empty state.
 
-Switch tools via the tab buttons or with the number keys, which match the tab
-bar left to right:
+Switch tools by clicking the tab buttons, left to right:
 
-| Key | Tab      | Section                                 |
-| --- | -------- | --------------------------------------- |
-| 1   | Jukebox  | [Jukebox](#jukebox)                     |
-| 2   | Instr    | [Instrument editor](#instrument-editor) |
-| 3   | Song     | [Songs](#songs)                         |
-| 4   | Palette  | [Palette](#palette)                     |
-| 5   | Tiles    | [Tiles](#tiles)                         |
-| 6   | Anim     | [Animation editor](#animation-editor)   |
-| 7   | Saves    | [Saves](#saves)                         |
-| 8   | Sends    | [Sends](#sends)                         |
+| Tab     | Section                                 |
+| ------- | --------------------------------------- |
+| Jukebox | [Jukebox](#jukebox)                     |
+| Instr   | [Instrument editor](#instrument-editor) |
+| Song    | [Songs](#songs)                         |
+| Palette | [Palette](#palette)                     |
+| Tiles   | [Tiles](#tiles)                         |
+| Anim    | [Animation editor](#animation-editor)   |
+| Saves   | [Saves](#saves)                         |
+| Sends   | [Sends](#sends)                         |
 
-The number keys don't switch tabs from Instr or Song, where they are the
-piano's sharps: click a tab button to leave those two. They also don't
-switch tabs while text is being typed in Instr, Anim, Sends or Song (a file,
-animation or phrase name, a knob's exact value, an animation event name, or a
-step volume or command); there Escape cancels the
-typing. Escape otherwise
-quits the tools window, except in Song away from the song grid, where it goes
-up a level.
+No key switches tabs: the number keys are left to the tabs, such as the
+piano's sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
+Song (a file, animation or phrase name, a knob's exact value, an animation
+event name, or a step volume or command), Escape cancels the typing. Escape
+otherwise quits the tools window, except in Song away from the song grid,
+where it goes up a level.
 
 The Jukebox, Instr and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never
@@ -3785,8 +3782,7 @@ several matches a list opens below, sorted by name, four at a time; `Up` /
 `Down` choose, `Enter` picks, `Backspace` takes a letter back and `Esc`
 cancels, leaving the cell as it was. Nothing changes until `Enter`, and a
 letter that matches no name is ignored. While the cursor is on a song cell or
-a phrase, the number keys type into the search; they never switch tabs on the
-Song tab.
+a phrase, the number keys type into the search.
 
 There is one clipboard for song cells and one for chain entries; `Ctrl+V`
 pastes the one for where the cursor is.

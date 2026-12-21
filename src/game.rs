@@ -1,4 +1,5 @@
-//! The **Game**: a **project** running in a **session**. It owns the
+//! The **Game**: a **project** running in a **session**, or under a
+//! **check**. It owns the
 //! game's Lua state, the **lifecycle callbacks** bound from it, the
 //! settings `_config` gave it at start, the engine link its APIs close
 //! over, its last script error, and when its files last changed, for
@@ -6,7 +7,8 @@
 //!
 //! Building a game needs no window and no audio device of its own: the
 //! caller hands in the engine link (the session opens the window behind
-//! it; tests use `EngineLink::headless`), so everything here is tested
+//! it; tests and `nekomata check` use `EngineLink::headless`), so
+//! everything here is tested
 //! without a window.
 
 use crate::api::engine::{
@@ -54,7 +56,8 @@ fn read_config(lua: &Lua, last_error: &mut Option<String>) -> Config {
 /// Engine-owned handles the Lua API closures share with the **session**.
 /// Built once, from the project's `_config`, by whoever drives
 /// [`Game::build`]: the session opens the window and audio device behind
-/// them; tests use `EngineLink::headless`. They outlive any one game Lua
+/// them; tests and `nekomata check` use `EngineLink::headless`. They
+/// outlive any one game Lua
 /// state, so the same link can be handed to a fresh VM.
 #[derive(Clone)]
 pub(crate) struct EngineLink {
@@ -314,8 +317,9 @@ impl Game {
 /// What a frame does to the game ahead of `_update`, with no window: the
 /// session and `nekomata check` both step a game through these.
 impl Game {
-    /// Mirrors the frame clock into `neko.elapsed`, the seconds since the
-    /// session started, before `_update` sees the frame. Best-effort: a
+    /// Mirrors the frame clock into `neko.elapsed`: `elapsed`, the
+    /// seconds the caller's frames have covered (since the session or the
+    /// check started), set before `_update` sees the frame. Best-effort: a
     /// game that has clobbered `neko` keeps running.
     pub(crate) fn set_elapsed(&self, elapsed: f64) {
         if let Ok(neko) = self.lua.globals().get::<LuaTable>("neko") {

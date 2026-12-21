@@ -594,8 +594,8 @@ fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs:
         }
         std::rc::Rc::new(game)
     };
-    // A `luajit` bundle hands off like a source project. Fused mode
-    // never does: it runs on the runtime it was fused onto.
+    // Bundles and source projects both hand off. Fused mode never
+    // does: it runs on the runtime it was fused onto.
     #[cfg(desktop)]
     jit_handoff::maybe_hand_off(&vfs)?;
     Ok(vfs)

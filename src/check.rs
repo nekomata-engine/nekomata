@@ -8,12 +8,13 @@
 //! `_update` runs, then `_draw` runs against stand-ins for the drawing
 //! functions that check their arguments and draw nothing. No button is
 //! ever pressed.
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::prelude::*;
 
-use crate::api::draw_fns::{Headless, UPDATE_FNS};
+use crate::api::draw_fns::{PIXEL_READS, StandIns};
 use crate::config::Config;
 use crate::game::{EngineLink, Game};
 use crate::vfs::VirtualFs;
@@ -52,7 +53,7 @@ enum Failure {
     Build(crate::Error),
 }
 
-/// How long a check may run before it fails as a hang.
+/// How long one phase of a check may run before it fails as a hang.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 /// How many Lua instructions run between looks at the deadline.
@@ -95,22 +96,23 @@ fn check(vfs: &Rc<dyn VirtualFs>, frames: u32) -> Result<Outcome, Failure> {
     check_within(vfs, frames, DEADLINE)
 }
 
-/// [`check`], failing as a hang once `deadline` has passed.
+/// [`check`], failing as a hang when a phase runs past `deadline`.
 fn check_within(
     vfs: &Rc<dyn VirtualFs>,
     frames: u32,
     deadline: Duration,
 ) -> Result<Outcome, Failure> {
     let lua_vm = crate::config::declared_lua_vm(vfs);
+    let deadline = Deadline::new(deadline);
     let mut game = Game::build_with(vfs, true, lua_vm, headless_link, |lua| {
-        arm_deadline(lua, deadline)
+        arm_deadline(lua, deadline.clone())
     })
     .map_err(Failure::Build)?;
-    failed(&game, 0)?;
-    if quit(&game) {
+    fail_on_error(&game, 0)?;
+    if quit_requested(&game) {
         return Ok(Outcome::Quit { frame: 0 });
     }
-    let stand_ins = Headless::new(game.frame().lua).map_err(engine_error)?;
+    let stand_ins = StandIns::new(game.frame().lua).map_err(engine_error)?;
     let mut elapsed = 0.0;
     for n in 1..=frames {
         elapsed += f64::from(DT);
@@ -118,20 +120,22 @@ fn check_within(
         let update_dt = game.advance_effects(DT);
         let frame = game.frame();
         if let (Some(update), Some(dt)) = (frame.callbacks.update.as_ref(), update_dt) {
-            let result = with_fns(frame.lua, stand_ins.fns(Some(UPDATE_FNS)), || {
+            deadline.restart();
+            let result = with_fns(frame.lua, stand_ins.fns(Some(PIXEL_READS)), || {
                 update.call::<()>(dt)
             });
             crate::api::record_err(frame.last_error, "_update", result);
         }
-        failed(&game, n)?;
+        fail_on_error(&game, n)?;
         let frame = game.frame();
         if let Some(draw) = frame.callbacks.draw.as_ref() {
             stand_ins.reset_camera();
+            deadline.restart();
             let result = with_fns(frame.lua, stand_ins.fns(None), || draw.call::<()>(DT));
             crate::api::record_err(frame.last_error, "_draw", result);
         }
-        failed(&game, n)?;
-        if quit(&game) {
+        fail_on_error(&game, n)?;
+        if quit_requested(&game) {
             return Ok(Outcome::Quit { frame: n });
         }
     }
@@ -164,36 +168,87 @@ fn engine_error(e: LuaError) -> Failure {
     Failure::Build(crate::Error::Cli(format!("setting up the check: {e}")))
 }
 
-/// Makes any Lua code running once `within` has passed raise
-/// `check timed out after <within> s`, so a game stuck in a loop fails
-/// the check instead of hanging it. LuaJIT calls no hooks from compiled
-/// code, so its compiler is turned off: a check is about errors, not
-/// speed.
-fn arm_deadline(lua: &Lua, within: Duration) -> LuaResult<()> {
+/// How long each phase of a check may run: the build (initial load,
+/// `_config` and `_init`), then each `_update` and each `_draw`. Past it,
+/// the game fails as a hang.
+struct Deadline {
+    within: Duration,
+    at: Cell<Instant>,
+}
+
+impl Deadline {
+    fn new(within: Duration) -> Rc<Self> {
+        Rc::new(Self {
+            within,
+            at: Cell::new(Instant::now() + within),
+        })
+    }
+
+    /// Starts the next phase's time.
+    fn restart(&self) {
+        self.at.set(Instant::now() + self.within);
+    }
+
+    fn passed(&self) -> bool {
+        Instant::now() >= self.at.get()
+    }
+
+    fn message(&self) -> String {
+        format!("check timed out after {} s", self.within.as_secs_f64())
+    }
+}
+
+/// Makes Lua code still running once `deadline` passes raise `check timed
+/// out after <within> s`, so a game stuck in a loop fails the check
+/// instead of hanging it. From then on every instruction of the game's
+/// raises it, so a `pcall` round the stuck code can't swallow it: the
+/// first instruction back outside the `pcall` raises again. The engine's
+/// own chunks still run, so the build can finish and report the error. LuaJIT calls no hooks from
+/// compiled code, so its compiler is turned off: a check is about errors,
+/// not speed.
+fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
     if cfg!(luajit) {
         lua.load("jit.off()").exec()?;
     }
-    let deadline = Instant::now() + within;
-    let message = format!("check timed out after {} s", within.as_secs_f64());
     lua.set_hook(
         LuaHookTriggers::new().every_nth_instruction(DEADLINE_EVERY),
-        move |_, _| {
-            if Instant::now() >= deadline {
-                Err(LuaError::runtime(&message))
-            } else {
-                Ok(LuaVmState::Continue)
+        move |lua, _| {
+            if !deadline.passed() {
+                return Ok(LuaVmState::Continue);
             }
+            let message = deadline.message();
+            let raise = message.clone();
+            lua.set_hook(
+                LuaHookTriggers::new().every_nth_instruction(1),
+                move |_, debug| {
+                    if is_engine_chunk(debug.source().source.as_deref().unwrap_or("")) {
+                        Ok(LuaVmState::Continue)
+                    } else {
+                        Err(LuaError::runtime(&raise))
+                    }
+                },
+            )?;
+            Err(LuaError::runtime(message))
         },
     )
 }
 
+/// Whether `source` (a chunk name) is one of the engine's own: the Lua
+/// shipped in `runtime/` and the validators `wrap` builds, all named
+/// `nekomata/...`.
+fn is_engine_chunk(source: &str) -> bool {
+    source
+        .trim_start_matches(['=', '@'])
+        .starts_with("nekomata/")
+}
+
 /// Whether the game called `neko.quit()`.
-fn quit(game: &Game) -> bool {
+fn quit_requested(game: &Game) -> bool {
     game.link().quit_requested.get()
 }
 
 /// The game's error so far, as a failure in `frame`.
-fn failed(game: &Game, frame: u32) -> Result<(), Failure> {
+fn fail_on_error(game: &Game, frame: u32) -> Result<(), Failure> {
     match game.last_error() {
         Some(err) => Err(Failure::Script {
             error: err.to_string(),
@@ -265,7 +320,7 @@ mod tests {
         let vfs = project(
             "function _draw()\n\
              \x20 gfx.clear(gfx.COLOR_BLACK)\n\
-             \x20 local px, py = gfx.camera(10, 5)\n\
+             \x20 gfx.camera(10, 5)\n\
              \x20 gfx.spr(1, 10, 10)\n\
              \x20 gfx.rect_fill(0, 0, 4, 4, gfx.COLOR_RED)\n\
              \x20 gfx.text('hi', 2, 2, gfx.COLOR_WHITE)\n\
@@ -344,6 +399,20 @@ mod tests {
     }
 
     #[test]
+    fn the_deadline_is_per_callback_so_a_long_check_of_a_slow_game_passes() {
+        // Each `_update` takes ~20 ms; 20 frames take longer than the
+        // 200 ms deadline, but no one callback does.
+        let vfs = project(
+            "function _update()\n\
+             \x20 local t = os.clock()\n\
+             \x20 while os.clock() - t < 0.02 do end\n\
+             end\n",
+        );
+        let outcome = check_within(&vfs, 20, Duration::from_millis(200));
+        assert_eq!(outcome.unwrap(), Outcome::Ran { frames: 20 });
+    }
+
+    #[test]
     fn a_game_that_hangs_fails_once_the_deadline_passes() {
         for (phase, main) in [
             ("initial load", "while true do end"),
@@ -355,6 +424,10 @@ mod tests {
             (
                 "_draw",
                 "function _draw() repeat gfx.clear(0) until false end",
+            ),
+            (
+                "_update",
+                "function _update() while true do pcall(function() while true do end end) end end",
             ),
         ] {
             let started = std::time::Instant::now();
@@ -370,6 +443,8 @@ mod tests {
 
     #[test]
     fn every_check_starts_without_a_save_and_keeps_off_the_games_own() {
+        // The examples test saves under the same id: hold the lock it holds.
+        let _audio = crate::audio_engine::lock_engine_for_test();
         let main = "function _config() return { game_id = 'com.nekomata.check-test-game' } end\n\
                     function _init()\n\
                     \x20 assert(neko.load() == nil, 'a save survived')\n\

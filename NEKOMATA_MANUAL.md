@@ -185,11 +185,12 @@ Run with:
   non-zero on its first script error: `_config`, `_init`, then 60 frames
   (`--frames N` for more) of `_update` and `_draw` at a fixed 1/60 s. The
   error prints as in `nekomata dev`, followed by the frame it happened in.
-  Nothing is drawn and no button is pressed, so a clean check means the game
-  runs, not that it plays right. The game runs as under `nekomata dev`
-  (`neko.IS_DEV` is true), on a save of its own that starts empty, so your
-  saved game is never touched. A check that runs over 10 seconds fails as a
-  hang. Takes a `.neko` bundle too.
+  Nothing is drawn (`gfx.get_px` and `gfx.get_spr_px` read nil) and no
+  button is pressed, so a clean check means the game runs, not that it plays
+  right. The game runs as under `nekomata dev` (`neko.IS_DEV` is true), on a
+  save of its own that starts empty, so your saved game is never touched.
+  Loading the game and `_init`, or any one `_update` or `_draw`, running over
+  10 seconds fails as a hang. Takes a `.neko` bundle too.
 - Pass `--fullscreen` to `nekomata dev` or `nekomata run` (or to an exported
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.

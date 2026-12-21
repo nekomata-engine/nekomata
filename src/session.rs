@@ -2191,12 +2191,7 @@ impl Session {
                     let set_camera =
                         scope.create_function(|_, (x, y): (Option<f64>, Option<f64>)| {
                             let mut cam = camera.get();
-                            let prev = match (x, y) {
-                                (Some(x), Some(y)) => cam.set(x, y),
-                                // `gfx_camera_binding` lets only both or
-                                // neither through.
-                                _ => cam.reset(),
-                            };
+                            let prev = cam.apply(x, y);
                             camera.set(cam);
                             translation.replace(cam.offset());
                             Ok(prev)
@@ -3325,7 +3320,7 @@ mod tests {
     }
 
     #[test]
-    fn run_draw_binds_every_draw_time_function() {
+    fn every_draw_time_function_is_bound_for_draw() {
         let mut names = run_draw_installs();
         names.sort();
         let mut expected: Vec<String> = draw_fns::DRAW_FNS

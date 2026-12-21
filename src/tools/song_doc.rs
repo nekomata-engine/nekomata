@@ -344,8 +344,6 @@ pub(crate) fn read(text: &str) -> Result<Song, String> {
         return Err("it doesn't return a table".into());
     };
     let mut song = new_song();
-    // The retired `loop`, read until `nekomata migrate` retires it.
-    let mut looping = false;
     for (key, value) in entries {
         let Data::Str(key) = key else {
             return Err(format!(
@@ -359,12 +357,7 @@ pub(crate) fn read(text: &str) -> Result<Song, String> {
                     .filter(|v| *v > 0.0)
                     .ok_or("`bpm` must be a positive number")?
             }
-            "loop" => {
-                let Data::Bool(on) = value else {
-                    return Err(format!("`loop` is a {}, not a boolean", kind(&value)));
-                };
-                looping = on;
-            }
+            "loop" => return Err(crate::song::LOOP_IS_GONE.into()),
             "instruments" => song.instruments = read_links(value)?,
             "phrases" => song.phrases = read_phrases(value)?,
             "chains" => song.chains = read_chains(value)?,
@@ -378,30 +371,7 @@ pub(crate) fn read(text: &str) -> Result<Song, String> {
         }
     }
     trim_rows(&mut song);
-    if looping {
-        loop_back_at_the_end(&mut song);
-    }
     Ok(song)
-}
-
-/// The retired `loop = true` as `song.compile` reads it: a loop back on
-/// the last row, unless the loop it closes holds no chain.
-fn loop_back_at_the_end(song: &mut Song) {
-    let Some(last) = song.rows.len().checked_sub(1) else {
-        return;
-    };
-    let start = (0..=last)
-        .rev()
-        .find(|r| song.markers_at(*r).loop_start)
-        .unwrap_or(0);
-    if song.rows[start..=last]
-        .iter()
-        .flatten()
-        .any(Option::is_some)
-    {
-        song.markers.resize(song.rows.len(), RowMarkers::default());
-        song.markers[last].loop_back = true;
-    }
 }
 
 /// Drops the trailing empty rows that carry no row marker: the grid
@@ -425,6 +395,13 @@ fn trim_rows(song: &mut Song) {
 /// links stand for their instruments, so no instrument file is read. A
 /// song with no rows passes: the editor writes one empty row.
 pub(crate) fn compile_problem(song: &Song) -> Option<String> {
+    compiled(song).err()
+}
+
+/// `song` as `song.compile` compiles it, its links standing for default
+/// instruments (no instrument file is read), or why it refuses it. A song
+/// with no rows compiles as one empty row.
+pub(crate) fn compiled(song: &Song) -> Result<crate::song::Song, String> {
     use crate::song::{EntrySpec, SongSpec};
     let instruments: std::collections::BTreeMap<_, _> = song
         .instruments
@@ -463,14 +440,13 @@ pub(crate) fn compile_problem(song: &Song) -> Option<String> {
     };
     let spec = SongSpec {
         bpm: song.bpm,
-        looping: false,
         instruments,
         phrases,
         chains,
         rows,
         markers: song.markers.clone(),
     };
-    crate::song::compile(spec).err().map(|e| e.message)
+    crate::song::compile(spec).map_err(|e| e.message)
 }
 
 /// A song's **unused** chains and phrases, by name, in the song's order.
@@ -1722,12 +1698,14 @@ pub(crate) fn audition_spec(
     let spec = phrase_spec(p);
     Ok(SongSpec {
         bpm: song.bpm,
-        looping: true,
         instruments,
         phrases: BTreeMap::from([(phrase.to_string(), spec)]),
         chains: BTreeMap::from([(phrase.to_string(), vec![EntrySpec::from(phrase)])]),
         rows: vec![vec![Some(phrase.to_string())]],
-        markers: Vec::new(),
+        markers: vec![RowMarkers {
+            loop_back: true,
+            ..RowMarkers::default()
+        }],
     })
 }
 
@@ -1786,7 +1764,6 @@ pub(crate) fn arrangement_spec(
     }
     Ok(SongSpec {
         bpm: song.bpm,
-        looping: false,
         instruments,
         phrases,
         chains,
@@ -2381,7 +2358,7 @@ return {
         .unwrap();
         assert_eq!(asked.get_mut().as_slice(), ["bass", "lead"]);
         assert_eq!(spec.bpm, 112.0);
-        assert!(spec.looping);
+        assert!(spec.markers[0].loop_back, "it loops");
         assert_eq!(spec.rows, [[Some("01".to_string())]]);
         assert_eq!(spec.chains["01"], [EntrySpec::from("01")]);
         let p = &spec.phrases["01"];
@@ -2943,22 +2920,16 @@ return {
     }
 
     #[test]
-    fn a_file_with_loop_reads_as_a_loop_back_on_its_last_row() {
-        let looping = SONG.replace("  bpm = 112,\n", "  bpm = 112,\n  loop = true,\n");
-        let song = load(&looping).unwrap();
-        assert_eq!(marks(&Document::new(song.clone())), ["", "]"]);
-        assert_eq!(
-            save(&song),
-            SONG.replace(
-                "{ false, \"tail\" }",
-                "{ false, \"tail\", loop_back = true }"
-            )
-        );
-        let once = SONG.replace("  bpm = 112,\n", "  bpm = 112,\n  loop = false,\n");
-        assert_eq!(save(&load(&once).unwrap()), SONG);
-        // A new song's one empty row has no chain to loop.
-        let empty = save(&new_song()).replace("  bpm = 120,\n", "  bpm = 120,\n  loop = true,\n");
-        assert_eq!(load(&empty).unwrap(), new_song());
+    fn a_file_with_loop_opens_read_only_naming_nekomata_migrate() {
+        for value in ["true", "false"] {
+            let text = SONG.replace(
+                "  bpm = 112,\n",
+                &format!("  bpm = 112,\n  loop = {value},\n"),
+            );
+            let why = load(&text).unwrap_err();
+            assert!(why.starts_with("`loop` is gone"), "{why}");
+            assert!(why.contains("nekomata migrate"), "{why}");
+        }
     }
 
     #[test]

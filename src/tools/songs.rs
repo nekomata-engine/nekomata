@@ -2725,7 +2725,7 @@ mod tests {
                 "local s = require('songs.tune')
                  return song.compile({ bpm = s.bpm, instruments = s.instruments,
                    phrases = { ['01'] = s.phrases['01'] }, chains = { ['01'] = { '01' } },
-                   rows = { { '01' } } })",
+                   rows = { { '01', loop_back = true } } })",
             )
             .eval()
             .unwrap();

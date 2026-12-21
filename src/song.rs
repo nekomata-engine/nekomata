@@ -102,6 +102,12 @@ impl From<&str> for EntrySpec {
     }
 }
 
+/// Why a song that still has the retired `loop` field is refused
+/// (ADR 0036): `song.compile`'s error, and the reason the song editor
+/// opens such a file read-only.
+pub const LOOP_IS_GONE: &str = "`loop` is gone (ADR 0036): a row's `loop_back = true` loops \
+     the song; run `nekomata migrate` in the project to move its song files";
+
 /// A row's **row markers** (ADR 0036), each acting at the row's end.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RowMarkers {
@@ -117,9 +123,6 @@ pub struct RowMarkers {
 #[derive(Debug, Clone)]
 pub struct SongSpec {
     pub bpm: f32,
-    /// The retired `loop` field: a loop back on the last row. Goes with
-    /// `nekomata migrate`'s song step (ADR 0036).
-    pub looping: bool,
     pub instruments: BTreeMap<String, InstrumentOpts>,
     pub phrases: BTreeMap<String, PhraseSpec>,
     /// Each chain's entries, in order.
@@ -463,19 +466,13 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
     let markers = (0..rows.len())
         .map(|r| spec.markers.get(r).copied().unwrap_or_default())
         .collect();
-    let mut song = Song {
+    let song = Song {
         bpm: spec.bpm,
         phrases,
         chains,
         rows,
         markers,
     };
-    // The retired `loop`, unless it loops rows that play nothing: a new
-    // song's one empty row plays nothing and stops.
-    let last = song.rows.len() - 1;
-    if spec.looping && (song.loop_start_for(last)..=last).any(|r| song.row_leader(r).is_some()) {
-        song.markers[last].loop_back = true;
-    }
     // A loop of rows that take no time would spin forever.
     for (r, m) in song.markers.iter().enumerate() {
         let start = song.loop_start_for(r);
@@ -514,15 +511,15 @@ pub(crate) mod tests {
 
     /// A one-row song: track `t` plays chain `c<t>`, whose one phrase
     /// `p<t>` plays `steps` at `steps_per_beat`, on instrument `blip`.
+    /// `looping` puts a loop back on the row.
     pub(crate) fn one_row(bpm: f32, looping: bool, tracks: &[(&str, f32)]) -> SongSpec {
         let mut spec = SongSpec {
             bpm,
-            looping,
             instruments: BTreeMap::from([("blip".to_string(), blip())]),
             phrases: BTreeMap::new(),
             chains: BTreeMap::new(),
             rows: vec![vec![]],
-            markers: Vec::new(),
+            markers: looping_markers(looping, 1),
         };
         for (t, (steps, steps_per_beat)) in tracks.iter().enumerate() {
             spec.phrases.insert(
@@ -539,6 +536,17 @@ pub(crate) mod tests {
             spec.rows[0].push(Some(format!("c{t}")));
         }
         spec
+    }
+
+    /// The markers of a song of `rows` rows: a loop back on the last when
+    /// `looping`, else none.
+    pub(crate) fn looping_markers(looping: bool, rows: usize) -> Vec<RowMarkers> {
+        if !looping {
+            return Vec::new();
+        }
+        let mut markers = vec![RowMarkers::default(); rows];
+        markers[rows - 1].loop_back = true;
+        markers
     }
 
     fn error_of(spec: SongSpec) -> String {
@@ -802,22 +810,6 @@ pub(crate) mod tests {
         };
         let song = compile(rows_of(spec, &[true; 3], &[(1, both)])).unwrap();
         assert_eq!(song.row_after(1), Some(1));
-    }
-
-    #[test]
-    fn the_retired_loop_field_is_a_loop_back_on_the_last_row() {
-        let looping = compile(rows_of(
-            one_row(120.0, true, &[("C4", 1.0)]),
-            &[true; 3],
-            &[],
-        ));
-        assert_eq!(looping.unwrap().row_after(2), Some(0));
-        let once = compile(rows_of(
-            one_row(120.0, false, &[("C4", 1.0)]),
-            &[true; 3],
-            &[],
-        ));
-        assert_eq!(once.unwrap().row_after(2), None);
     }
 
     #[test]

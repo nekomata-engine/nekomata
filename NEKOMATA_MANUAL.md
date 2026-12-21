@@ -203,12 +203,14 @@ Run with:
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
   turns its patterns' step slides into `PSL` glides, writes a song file
-  for each pattern file, and lists the song files whose phrases use the
-  `HOP` that used to jump within a phrase. See
+  for each pattern file, lists the song files whose phrases use the
+  `HOP` that used to jump within a phrase, and turns a song file's `loop`
+  into a loop back marker. See
   [Migrating from patches](#migrating-from-patches),
   [Migrating from the step slide](#migrating-from-the-step-slide),
-  [Migrating from patterns](#migrating-from-patterns) and
-  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop).
+  [Migrating from patterns](#migrating-from-patterns),
+  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop) and
+  [Migrating from `loop`](#migrating-from-loop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -1698,7 +1700,8 @@ Songs replace patterns (ADR 0028). `nekomata migrate` writes a song file
 `songs/<name>.lua` for each pattern file `patterns/<name>.lua`, which plays
 it as the pattern did, sample for sample:
 
-- the song has one row, and the pattern's `bpm` and `loop`;
+- the song has one row and the pattern's `bpm`, and a looping pattern's
+  row has a loop back (`loop_back = true`);
 - each track becomes a phrase of the same name, at the pattern's
   `steps_per_beat`, starting on the track's instrument, in a chain of the
   same name holding just that phrase; the row's cells keep the pattern's
@@ -1756,6 +1759,38 @@ within a phrase now. It lists each song file whose phrases use `HOP`, with
 those phrases, and changes nothing in them. Listen to each one. To repeat
 part of a phrase, split it at the `HOP`'s target into phrases of its own
 and repeat the part in the chain, or let a looping song repeat it.
+
+#### Migrating from `loop`
+
+A song used to say whether it looped with one field, `loop`, and each track
+moved down its own column at its own pace, starting over on its own. Now
+rows line up in time and carry [row markers](#song), so the `loop` field is
+gone: `song.compile` refuses a song that still has it, naming
+`nekomata migrate`, and the song editor opens such a file read-only.
+
+`nekomata migrate` rewrites each song file in `songs/` that has `loop`:
+`loop = true` becomes `loop_back = true` on the last row, and `loop = false`
+just goes, since a song with no markers stops after its last row. A file
+whose `loop` it rewrites into a marker is written as the song editor writes
+it. Running it again changes nothing.
+
+A row whose chains differ in length plays differently now: its shorter
+chains repeat and are cut off where the longest one ends, where before each
+track wrapped on its own length. Migrate leaves those notes alone, since
+there's no exact translation, and lists each such row with the song, the
+row and the tracks playing the shorter chains (rows and tracks counted from
+1). Listen to each one.
+
+A song written in game code (a `song.compile` table) isn't migrated: delete
+its `loop = true` and add `loop_back = true` to its last row's table.
+
+```lua
+-- Before
+rows = { { "bass", "lead" } }, loop = true,
+
+-- After
+rows = { { "bass", "lead", loop_back = true } },
+```
 
 #### Modulators
 
@@ -2315,15 +2350,12 @@ rows = {
 },
 ```
 
-`loop = true` is the older way to say a loop back on the last row, and
-`loop = false` a song that stops after it; `nekomata migrate` will
-rewrite it. Until then, a song that writes neither `loop` nor any row
-marker loops, as it always has.
+A song that still has the older `loop` field is an error; see
+[Migrating from `loop`](#migrating-from-loop).
 
 ```lua
 local TUNE = {
   bpm = 100,
-  loop = true,
   instruments = {
     bass = { model = synth.VA, morph = 1, decay = 120 },
     lead = { model = synth.VA, shape = synth.ADSR, volume = 0.35 },
@@ -2345,9 +2377,10 @@ local TUNE = {
   },
   rows = {
     -- Row 1 lasts track 1's four beats, track 2's two-beat chain playing
-    -- twice under it; on row 2 track 1 rests for two beats.
+    -- twice under it; on row 2 track 1 rests for two beats, then the
+    -- song loops back to row 1.
     { "01", "02" },
-    { false, "02" },
+    { false, "02", loop_back = true },
   },
 }
 
@@ -2373,7 +2406,7 @@ end
   than 8 tracks is an error that names what is wrong and where (`phrase
   '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
   track 2: unknown chain '04'`).
-  - `bpm` beats per minute (default `120`); `loop` (see above).
+  - `bpm` beats per minute (default `120`).
   - `instruments` maps a name to an instrument: the same fields as
     `synth.sfx` opts, often `require("instruments.<name>")` of an
     instrument file.
@@ -2392,6 +2425,8 @@ end
     markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
     Another key on a row, a marker that isn't a boolean, or a loop whose
     rows hold no chain is an error naming the row.
+  - A song that still has the retired `loop` field is an error naming
+    `nekomata migrate` (see [Migrating from `loop`](#migrating-from-loop)).
 - `song.play(handle, row)` — starts the song at once from row `row`,
   0-based, or from its first row without one; a playing song plays on.
   At most 8 songs play at once: playing another while 8 play does nothing
@@ -3988,9 +4023,9 @@ pastes the one for where the cursor is.
 A row's markers stay with it: rows added or deleted above it move it and its
 markers together. Each marker change is one `Ctrl+Z`. An empty row takes no
 time, so adding one changes nothing you hear. The editor writes the markers as
-keys on the row, `{ "verse", false, "drums", loop_back = true }`, and never
-writes `loop`; a song file that still has `loop = true` opens with a loop back
-on its last row.
+keys on the row, `{ "verse", false, "drums", loop_back = true }`. A song file
+that still has the retired `loop` opens read-only until `nekomata migrate`
+rewrites it (see [Migrating from `loop`](#migrating-from-loop)).
 
 A clone is named after the original: its first characters, `_` and the lowest
 free number, 8 characters in all, so `abcdefgh` clones to `abcde_01` (then

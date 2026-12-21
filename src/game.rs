@@ -1346,6 +1346,15 @@ mod tests {
                     r#"D.rows[2] = { loop_start = true }; D.rows[3] = { loop_back = true }"#,
                     "song.compile: row 3: the loop back to row 2 plays no chain",
                 ),
+                (
+                    r#"D.loop = true"#,
+                    "song.compile: `loop` is gone (ADR 0036): a row's `loop_back = true` loops \
+                     the song; run `nekomata migrate` in the project to move its song files",
+                ),
+                (
+                    r#"D.loop = false"#,
+                    "song.compile: `loop` is gone (ADR 0036)",
+                ),
             ] {
                 let err = error_of(edit);
                 assert!(err.contains(want), "{edit}: {err}");
@@ -1403,7 +1412,7 @@ mod tests {
                 &mut game,
                 r#"
                 D.chains["01"][2] = { phrase = "01", transpose = 12 }
-                D.rows[2] = { "01", false, "02" }
+                D.rows[2] = { "01", false, "02", loop_back = true }
                 "#,
             )
             .unwrap();
@@ -1476,9 +1485,8 @@ mod tests {
 
         #[test]
         fn a_song_stops_after_its_last_row() {
-            // A marker anywhere, and `loop` no longer defaults to true.
             assert_eq!(
-                rows_played(&[r#""a", loop_start = true"#, r#""a""#], 3),
+                rows_played(&[r#""a""#, r#""a""#], 3),
                 [Some(0), Some(1), None]
             );
         }
@@ -1531,31 +1539,13 @@ mod tests {
         }
 
         #[test]
-        fn the_retired_loop_field_still_loops_the_whole_song_or_stops_it() {
-            let _guard = lock_engine_for_test();
-            let mut game = game();
-            for (edit, after) in [
-                ("D.loop = true", Some(0)),
-                ("D.loop = false", None),
-                ("", Some(0)), // no `loop` and no marker: as before
-                ("D.rows[1].stop = false", None),
-            ] {
-                let tune = compile(&mut game, edit).unwrap();
-                let compiled =
-                    crate::song_registry::compiled(crate::song::SongHandle::new(tune)).unwrap();
-                assert_eq!(compiled.row_after(0), after, "{edit}");
-            }
-            crate::song_registry::stop_all();
-        }
-
-        #[test]
         fn position_on_an_empty_song_cell_gives_the_row_and_nothing_once_stopped() {
             let _guard = lock_engine_for_test();
             engine().install_part_renderers_for_test();
             crate::song_registry::stop_all();
             let mut game = game();
             // Row 1 lasts three beats; row 2 leaves track 2 empty.
-            let tune = compile(&mut game, r#"D.loop = false; D.rows[2] = { "01" }"#).unwrap();
+            let tune = compile(&mut game, r#"D.rows[2] = { "01" }"#).unwrap();
             play(&mut game, tune);
             let _ = crate::song_registry::tests::run(3 * 48_000 + 100);
             assert_eq!(position(&mut game, tune, 0), [1, 0, 0]);
@@ -1600,11 +1590,9 @@ mod tests {
             let mut game = game();
             let rows: Vec<String> = rows.iter().map(|r| format!("{{ {r} }}")).collect();
             let lua = &game.frame().lua;
-            // A marker key, so the retired `loop` doesn't default to true.
             lua.load(format!(
                 r#"
                 local rows = {{ {} }}
-                rows[1].stop = rows[1].stop or false
                 S = song.compile({{
                   bpm = 60,
                   instruments = {{ lead = {{ shape = synth.ADSR }} }},

@@ -932,7 +932,6 @@ song = {}
 ---A song's data, the shape a song file holds.
 ---@class Nekomata.SongData
 ---@field bpm? number  beats per minute (default 120)
----@field loop? boolean  retired: `true` is a loop back on the last row, `false` stops after it; with neither `loop` nor any row marker the song loops
 ---@field instruments table<string, Nekomata.SynthOpts>  instruments by name, each often `require("instruments.<name>")`
 ---@field phrases table<string, Nekomata.Phrase>  phrases by name (1 to 8 of `a-z`, `0-9`, `_`, as chain names)
 ---@field chains table<string, Nekomata.ChainEntry[]>  chains by name: the 1 to 16 chain entries each plays
@@ -945,6 +944,8 @@ song = {}
 ---key on a row, a row marker that isn't a boolean, or a loop whose rows
 ---hold no chain raises an error naming what is wrong and where (the phrase
 ---and step, the chain and entry, the row and track).
+---A song that still has the retired `loop` field raises an error naming
+---`nekomata migrate`: a row's `loop_back = true` says it now.
 ---
 ---A phrase's `steps` is a **step string**, comma-separated tokens, one
 ---per step: a scientific-pitch note (`"A3"`, `"C#4"`, `"Db4"`), a rest

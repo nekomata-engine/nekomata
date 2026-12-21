@@ -2716,12 +2716,11 @@ mod tests {
         use crate::song::{PhraseSpec, SongSpec};
         let mut spec = SongSpec {
             bpm,
-            looping,
             instruments: Default::default(),
             phrases: Default::default(),
             chains: Default::default(),
             rows: vec![vec![]],
-            markers: Vec::new(),
+            markers: crate::song::tests::looping_markers(looping, 1),
         };
         for (t, (steps, instrument)) in tracks.into_iter().enumerate() {
             spec.instruments.insert(format!("i{t}"), instrument);

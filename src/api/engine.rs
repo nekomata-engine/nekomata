@@ -776,6 +776,10 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
             })
             .collect()
     }
+    // `loop` went with ADR 0036: a loop back marker on a row says it now.
+    if !data.get::<LuaValue>("loop")?.is_nil() {
+        return Err(fail(crate::song::LOOP_IS_GONE.into()));
+    }
     /// A step string or a token array of steps.
     fn steps(value: LuaValue, place: &str) -> LuaResult<Vec<crate::pattern::Step>> {
         match value {
@@ -882,7 +886,6 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
     let mut rows = Vec::new();
     let mut markers = Vec::new();
     // Whether any row writes a row marker key, true or false.
-    let mut marked = false;
     if let Some(rows_tbl) = data.get::<Option<LuaTable>>("rows")? {
         for (r, row) in rows_tbl.sequence_values::<LuaValue>().enumerate() {
             let not_a_list = || fail(format!("row {} must be a list of chain names", r + 1));
@@ -923,7 +926,6 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
                     )));
                 };
                 *mark = on;
-                marked = true;
             }
             let mut cells = Vec::with_capacity(width);
             for t in 1..=width {
@@ -938,12 +940,8 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
             markers.push(marks);
         }
     }
-    // Until `nekomata migrate` retires `loop`, a song without it or any
-    // row marker key loops as before (ADR 0036).
-
     Ok(SongSpec {
         bpm: data.get::<Option<f32>>("bpm")?.unwrap_or(120.0),
-        looping: data.get::<Option<bool>>("loop")?.unwrap_or(!marked),
         instruments,
         phrases,
         chains,

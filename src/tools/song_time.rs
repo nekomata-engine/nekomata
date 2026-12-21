@@ -404,7 +404,6 @@ mod tests {
     const TWO_RATES: &str = "\
 return {
   bpm = 120,
-  loop = false,
   instruments = { bass = require(\"instruments.bass\") },
   phrases = {
     a = { steps_per_beat = 4, instrument = \"bass\", steps = { \"C4\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\", \"-\" } },
@@ -521,7 +520,6 @@ return {
     const TEMPOS: &str = "\
 return {
   bpm = 120,
-  loop = true,
   instruments = { bass = require(\"instruments.bass\") },
   phrases = {
     p = { steps_per_beat = 2, instrument = \"bass\", steps = {
@@ -530,7 +528,7 @@ return {
     q = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", { note = \"-\", cmd = \"TPOF0\" } } },
   },
   chains = { p = { \"p\" }, q = { \"q\" } },
-  rows = { { \"p\", \"q\" } },
+  rows = { { \"p\", \"q\", loop_back = true } },
 }
 ";
 
@@ -580,7 +578,6 @@ return {
     const HOPS: &str = "\
 return {
   bpm = 120,
-  loop = false,
   instruments = { bass = require(\"instruments.bass\") },
   phrases = {
     a = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\", { note = \"-\", cmd = \"HOP02\" }, \"-\", \"-\" } },

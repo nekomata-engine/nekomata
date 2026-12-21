@@ -413,6 +413,7 @@ mod tests {
                     .collect()
             })
             .collect();
+        spec.markers = crate::song::tests::looping_markers(looping, rows.len());
         compile(spec).unwrap()
     }
 

@@ -712,10 +712,10 @@ fn read_rows(value: Data) -> Result<(Rows, Vec<RowMarkers>), String> {
                 continue;
             };
             let Some(marker) = Marker::of_key(&key) else {
-                return Err(unknown_row_key(r + 1, &key));
+                return Err(unknown_row_key(r, &key));
             };
             let Data::Bool(on) = value else {
-                return Err(marker_not_a_bool(r + 1, &key, kind(&value)));
+                return Err(marker_not_a_bool(r, &key, kind(&value)));
             };
             *marker.of(&mut marks) = on;
         }
@@ -2868,12 +2868,12 @@ return {
         let text = SONG.replace("{ false, \"tail\" }", "{ false, \"tail\", stop = 1 }");
         assert_eq!(
             load(&text).unwrap_err(),
-            "row 2: `stop` must be true or false, got a number"
+            "row 1: `stop` must be true or false, got a number"
         );
         let text = SONG.replace("{ false, \"tail\" }", "{ false, \"tail\", fade = true }");
         assert_eq!(
             load(&text).unwrap_err(),
-            "row 2: unknown key `fade`; a row holds chain names and `loop_start`, \
+            "row 1: unknown key `fade`; a row holds chain names and `loop_start`, \
              `loop_back`, `stop`"
         );
     }
@@ -2898,7 +2898,7 @@ return {
         let before = doc.clone();
         assert_eq!(
             doc.apply(toggle(2, Marker::LoopBack)),
-            Err("row 3: the loop back to row 3 plays no chain".into())
+            Err("row 2: the loop back to row 2 plays no chain".into())
         );
         assert_eq!(doc, before, "nothing changed, the undo history included");
     }

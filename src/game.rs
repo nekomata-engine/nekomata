@@ -1336,15 +1336,15 @@ mod tests {
                 ),
                 (
                     r#"D.rows[2] = { "01", loop_back = "yes" }"#,
-                    "song.compile: row 2: `loop_back` must be true or false, got a string",
+                    "song.compile: row 1: `loop_back` must be true or false, got a string",
                 ),
                 (
                     r#"D.rows[2] = { "01", loop_end = true }"#,
-                    "song.compile: row 2: unknown key `loop_end`",
+                    "song.compile: row 1: unknown key `loop_end`",
                 ),
                 (
                     r#"D.rows[2] = { loop_start = true }; D.rows[3] = { loop_back = true }"#,
-                    "song.compile: row 3: the loop back to row 2 plays no chain",
+                    "song.compile: row 2: the loop back to row 1 plays no chain",
                 ),
                 (
                     r#"D.loop = true"#,

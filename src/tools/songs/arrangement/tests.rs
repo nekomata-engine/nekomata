@@ -879,7 +879,7 @@ fn a_marker_toggle_that_leaves_a_loop_with_no_chain_is_refused_and_logged() {
     let lines = logged(|| state.arrange(Arrange::Marker(Marker::LoopBack)));
     assert_eq!(
         lines,
-        ["songs: row 3: the loop back to row 3 plays no chain"]
+        ["songs: row 2: the loop back to row 2 plays no chain"]
     );
     assert_eq!(on_disk(&dir), before);
     assert_eq!(marks(&state, 2), "[");

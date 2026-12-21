@@ -906,11 +906,11 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
                     _ => return Err(not_a_list()),
                 };
                 let Some(marker) = crate::song::Marker::of_key(&key) else {
-                    return Err(fail(crate::song::unknown_row_key(r + 1, &key)));
+                    return Err(fail(crate::song::unknown_row_key(r, &key)));
                 };
                 let LuaValue::Boolean(on) = value else {
                     return Err(fail(crate::song::marker_not_a_bool(
-                        r + 1,
+                        r,
                         &key,
                         value.type_name(),
                     )));

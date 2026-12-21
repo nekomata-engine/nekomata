@@ -197,7 +197,7 @@ impl Marker {
     }
 }
 
-/// The refusal of a key on row `row` (from 1) that is neither a song cell nor
+/// The refusal of a key on row `row` (from 0) that is neither a song cell nor
 /// a [`Marker`]'s: `song.compile`'s, and the song editor's.
 pub fn unknown_row_key(row: usize, key: &str) -> String {
     format!(
@@ -206,7 +206,7 @@ pub fn unknown_row_key(row: usize, key: &str) -> String {
     )
 }
 
-/// The refusal of marker key `key` on row `row` (from 1) holding a `got`
+/// The refusal of marker key `key` on row `row` (from 0) holding a `got`
 /// in place of true or false.
 pub fn marker_not_a_bool(row: usize, key: &str, got: &str) -> String {
     format!("row {row}: `{key}` must be true or false, got a {got}")
@@ -452,7 +452,9 @@ fn transposed(
 }
 
 /// Compiles `spec`, checking everything: each error names what is wrong and
-/// where (rows, tracks and entries counted from 1, as written in Lua).
+/// where (rows, tracks and entries counted from 1, as written in Lua,
+/// but for the row-marker errors, whose rows count from 0 as `song.play`
+/// and the song grid do).
 pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
     if !positive(spec.bpm) {
         return Err(error("bpm must be positive".into()));
@@ -605,9 +607,8 @@ pub fn compile(spec: SongSpec) -> Result<Song, ParseError> {
             && loop_is_empty(&song.markers, r, |r| song.row_leader(r).is_some())
         {
             return Err(error(format!(
-                "row {}: the loop back to row {} plays no chain",
-                r + 1,
-                song.loop_start_for(r) + 1
+                "row {r}: the loop back to row {} plays no chain",
+                song.loop_start_for(r)
             )));
         }
     }
@@ -952,7 +953,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             error_of(spec.clone()),
-            "row 3: the loop back to row 2 plays no chain"
+            "row 2: the loop back to row 1 plays no chain"
         );
         let mut stopped = spec;
         stopped.markers[2].stop = true;

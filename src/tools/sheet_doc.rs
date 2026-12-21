@@ -39,14 +39,28 @@ pub(crate) enum Command {
     Undo,
 }
 
+impl Command {
+    /// The cell the command edits; `None` for [`Command::Undo`].
+    fn cell(self) -> Option<CellPos> {
+        match self {
+            Command::FlipX(c)
+            | Command::FlipY(c)
+            | Command::TurnCw(c)
+            | Command::TurnCcw(c)
+            | Command::Clear(c)
+            | Command::Reset(c)
+            | Command::Recolor { cell: c, .. } => Some(c),
+            Command::Undo => None,
+        }
+    }
+}
+
 /// What a recolored slot draws as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Recolor {
-    /// Another palette slot.
+    /// A palette slot: the slot itself takes its recolor away.
     Slot(i32),
     Transparent,
-    /// Itself: the slot's remap or transparency goes.
-    Itself,
 }
 
 /// The first lines of every cell edits file the tab writes.
@@ -69,14 +83,18 @@ pub(crate) struct SheetDoc {
 
 impl SheetDoc {
     /// Opens the cell edits file's `text`, or no cell edits when there's
-    /// no file, with the reader's warnings. A file that isn't plain data
-    /// shows its edits but opens read-only, so a save never loses it.
+    /// no file, with the reader's warnings. A file that isn't plain data,
+    /// or has an entry the reader skips, shows its edits but opens
+    /// read-only, so a save never loses anything.
     pub(crate) fn open(text: Option<&str>) -> (Self, Vec<String>) {
         let Some(text) = text else {
             return (Self::new(CellEdits::new(), None), Vec::new());
         };
-        let read_only = super::restricted_loader::read_plain(text).err();
         let (edits, warnings) = crate::cell_edits::read(text);
+        // A file the reader skips part of would lose that part on save.
+        let read_only = super::restricted_loader::read_plain(text)
+            .err()
+            .or_else(|| warnings.first().cloned());
         let edits = edits
             .into_iter()
             .filter_map(|(pos, edit)| Some((pos, normal(edit)?)))
@@ -117,15 +135,8 @@ impl SheetDoc {
     }
 
     fn apply(&mut self, command: Command) -> Result<(), String> {
-        let cell = match command {
-            Command::FlipX(c)
-            | Command::FlipY(c)
-            | Command::TurnCw(c)
-            | Command::TurnCcw(c)
-            | Command::Clear(c)
-            | Command::Reset(c)
-            | Command::Recolor { cell: c, .. } => c,
-            Command::Undo => return Ok(()),
+        let Some(cell) = command.cell() else {
+            return Ok(());
         };
         let mut edit = self.edits.get(&cell).cloned().unwrap_or_default();
         let empty_before = edit.empty;
@@ -134,12 +145,7 @@ impl SheetDoc {
                 self.edits.remove(&cell);
                 return Ok(());
             }
-            Command::Clear(_) => {
-                edit = CellEdit {
-                    empty: true,
-                    ..CellEdit::default()
-                };
-            }
+            Command::Clear(_) => edit = CellEdit::empty(),
             _ if empty_before => {
                 return Err("the cell is clear; reset it first".into());
             }
@@ -165,7 +171,7 @@ impl SheetDoc {
                     Recolor::Transparent => {
                         edit.transparent.insert(slot);
                     }
-                    Recolor::Slot(_) | Recolor::Itself => {}
+                    Recolor::Slot(_) => {}
                 }
             }
             Command::Undo => {}
@@ -295,21 +301,23 @@ impl SheetEditor {
     }
 
     /// Runs `command` on the document and saves the file when it changed
-    /// the cell edits. The error is the toast: a refusal, or a failed
-    /// write.
-    pub(crate) fn run(&mut self, command: Command) -> Result<(), String> {
+    /// the cell edits: whether it did. The error is the toast: a refusal,
+    /// or a failed write.
+    pub(crate) fn run(&mut self, command: Command) -> Result<bool, String> {
         if !self.doc.run(command)? {
-            return Ok(());
+            return Ok(false);
         }
         let Some((path, seen)) = &mut self.file else {
-            return Ok(());
+            return Ok(true);
         };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let written = std::fs::write(&*path, write(self.doc.edits()));
         *seen = Fingerprint::of(path);
-        written.map_err(|e| format!("couldn't save {}: {e}", crate::cell_edits::FILE))
+        written
+            .map(|()| true)
+            .map_err(|e| format!("couldn't save {}: {e}", crate::cell_edits::FILE))
     }
 
     /// **Live reload**: when something else wrote (or removed) the file
@@ -503,7 +511,7 @@ mod tests {
         // Back to themselves: no cell edit left.
         run(
             &mut doc,
-            &[recolor(9, Recolor::Itself), recolor(12, Recolor::Slot(12))],
+            &[recolor(9, Recolor::Slot(9)), recolor(12, Recolor::Slot(12))],
         );
         assert!(doc.edits().is_empty(), "{:?}", doc.edits());
     }
@@ -532,7 +540,7 @@ mod tests {
         let recolor = Command::Recolor {
             cell: A,
             slot: 9,
-            to: Recolor::Itself,
+            to: Recolor::Slot(9),
         };
         assert_eq!(doc.run(recolor), Ok(false));
         assert!(!doc.can_undo());
@@ -568,6 +576,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_file_text_is_every_cell_edit_in_reading_order() {
+        let mut doc = doc();
+        let recolor = |cell, slot, to| Command::Recolor { cell, slot, to };
+        let below = CellPos { row: 1, col: 0 };
+        run(
+            &mut doc,
+            &[
+                Command::Clear(below),
+                recolor(B, 9, Recolor::Slot(3)),
+                recolor(B, 1, Recolor::Transparent),
+                Command::TurnCw(B),
+                Command::FlipX(A),
+            ],
+        );
+        assert_eq!(
+            write(doc.edits()),
+            "\
+-- Cell edits written by the nekomata sheet editor (ADR 0033).
+-- Hand edits that aren't plain data are lost when the tools save.
+return {
+  [\"0,0\"] = { flip_x = true },
+  [\"1,0\"] = { turns = 1, remap = { [9] = 3 }, transparent = { 1 } },
+  [\"0,1\"] = { empty = true },
+}
+"
+        );
+    }
+
+    #[test]
+    fn a_file_with_an_entry_the_reader_skips_opens_read_only() {
+        // Saving would drop the skipped entry, so the editor never does.
+        let text = r#"return { ["0,0"] = { flip_x = true }, ["1,0"] = { spin = 1 } }"#;
+        let (mut doc, warnings) = SheetDoc::open(Some(text));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            doc.read_only().is_some_and(|r| r.contains("spin")),
+            "{:?}",
+            doc.read_only()
+        );
+        assert!(doc.run(Command::FlipX(B)).is_err());
+    }
+
     mod editor {
         use super::*;
         use std::fs;
@@ -596,6 +647,10 @@ mod tests {
             editor.run(Command::FlipX(A)).unwrap();
             assert_eq!(editor.poll(), None);
             fs::write(edits_file(&dir), r#"return { ["1,0"] = { turns = 3 } }"#).unwrap();
+            crate::vfs::touch(
+                &edits_file(&dir),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(5),
+            );
             assert_eq!(editor.poll(), Some(Vec::new()));
             assert!(editor.doc().edit(A).is_none());
             assert_eq!(editor.doc().edit(B).map(|e| e.turns), Some(3));

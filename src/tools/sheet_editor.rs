@@ -3,8 +3,8 @@
 //! LMB picks a single cell and copies its `spr` index; RMB drag selects
 //! a cell-aligned rect and copies `sx,sy,sw,sh` ready for `sspr`. With
 //! one cell picked, F / Shift+F flip it, T / Shift+T turn it, the palette
-//! strip recolors a slot of it, Delete clears it and Shift+Delete resets
-//! it; Ctrl+Z undoes one. G shows the source image instead of the
+//! strip recolors a slot of it, Delete or Backspace clears it and Shift
+//! with either resets it; Ctrl+Z undoes one. G shows the source image instead of the
 //! composed sheet. The viewport itself (zoom, pan, grid, hit-testing,
 //! and its keys WASD, Q/E, R, B, 0, Space) is the shared [`SheetView`];
 //! the cell edits file is [`SheetEditor`]'s.
@@ -33,8 +33,15 @@ const STRIP_Y: f32 = HINT_Y - 34.0;
 const SWATCH: f32 = 22.0;
 const SWATCH_GAP: f32 = 4.0;
 
+/// 2× the game-canvas font size for desktop-sized tools text. See
+/// jukebox::draw for the rationale.
+const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
+
+/// What the view shows with G down.
+const SHOWING_SOURCE: &str = "showing sprites.png, before its cell edits";
+
 /// A finalized pick on the sprite sheet. `spr_idx` is `Some` only when
-/// the selection covers exactly one sprite_size×sprite_size cell. Multi-tile
+/// the selection covers exactly one sprite_size×sprite_size cell. Multi-cell
 /// drag rects leave it `None` because no single `spr` index maps to them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Selection {
@@ -72,16 +79,19 @@ pub(super) struct State {
     recoloring: Option<i32>,
     /// Show the source image rather than the composed sheet.
     show_source: bool,
+    /// An edit was saved since [`State::take_changed`] last asked.
+    changed: bool,
+    /// What opening the cell edits file found, for the first toast.
+    opened: Option<String>,
 }
 
 impl State {
     /// The tab for the project in `project` (none: nothing to save to),
     /// cut into `sprite_size` cells, its strip showing `palette`.
     pub fn new(sprite_size: i32, project: Option<&Path>, palette: Palette) -> Self {
+        // The sheet's own load logs the reader's warnings; the tab only
+        // toasts the first.
         let (editor, warnings) = SheetEditor::open(project);
-        for warning in warnings {
-            crate::msg::warn!("{warning}");
-        }
         Self {
             view: SheetView::new(
                 Rectangle::new(VIEW_X, VIEW_Y, VIEW_W, VIEW_H),
@@ -93,6 +103,8 @@ impl State {
             palette,
             recoloring: None,
             show_source: false,
+            changed: false,
+            opened: warnings.into_iter().next(),
         }
     }
 
@@ -103,12 +115,13 @@ impl State {
     }
 
     /// **Live reload** of the cell edits file: the toast when something
-    /// else wrote it and the tab reopened it.
+    /// else wrote it and the tab reopened it, or the first problem the
+    /// file had when the tab opened it.
     pub fn poll(&mut self) -> Option<String> {
-        let warnings = self.editor.poll()?;
-        for warning in &warnings {
-            crate::msg::warn!("{warning}");
+        if let Some(opened) = self.opened.take() {
+            return Some(opened);
         }
+        let warnings = self.editor.poll()?;
         Some(match warnings.first() {
             Some(first) => first.clone(),
             None => format!("reloaded {}", crate::cell_edits::FILE),
@@ -129,7 +142,19 @@ impl State {
     /// Runs `command` on the cell edits; the toast when it was refused or
     /// didn't save.
     fn run(&mut self, command: Command) -> Option<String> {
-        self.editor.run(command).err()
+        match self.editor.run(command) {
+            Ok(changed) => {
+                self.changed |= changed;
+                None
+            }
+            Err(toast) => Some(toast),
+        }
+    }
+
+    /// Whether an edit was saved since the last ask, so the sheet should
+    /// load again now rather than wait for the file's mtime to move.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     /// The sheet was reloaded and is now `sheet_w`×`sheet_h`. Zoom
@@ -204,7 +229,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State) -> Option<String> {
     if rl.is_key_pressed(KeyboardKey::KEY_G) {
         state.show_source = !state.show_source;
         return Some(if state.show_source {
-            "showing sprites.png, before its cell edits".to_owned()
+            SHOWING_SOURCE.to_owned()
         } else {
             "showing the sprite sheet".to_owned()
         });
@@ -258,11 +283,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State) -> Option<String> {
             (Some(slot), Swatch::Slot(to)) => Command::Recolor {
                 cell,
                 slot,
-                to: if to == slot {
-                    Recolor::Itself
-                } else {
-                    Recolor::Slot(to)
-                },
+                to: Recolor::Slot(to),
             },
             (Some(slot), Swatch::Transparent) => Command::Recolor {
                 cell,
@@ -302,7 +323,7 @@ fn pick_input(
         SheetEvent::ClickedOff => {
             // Click landed inside the viewport but off the sheet.
             // Treat it as "clear the active selection" so the yellow
-            // box doesn't linger over a tile the user already noted.
+            // box doesn't linger over a cell the user already noted.
             state.selection = None;
             None
         }
@@ -330,9 +351,6 @@ pub(super) fn draw(
     source: Option<&Texture2D>,
     sprites_path: Option<&Path>,
 ) {
-    // 2× the game-canvas font size for desktop-sized tools text. See
-    // jukebox::draw for the rationale.
-    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let view = &state.view;
     let texture = if state.show_source { source } else { sheet };
 
@@ -369,7 +387,7 @@ pub(super) fn draw(
             second.push_str(&edit_readout(state.editor.doc().edit(cell)));
         }
         if state.show_source {
-            second.push_str("  |  showing sprites.png, before its cell edits (G)");
+            second.push_str(&format!("  |  {SHOWING_SOURCE} (G)"));
         }
         if let Some(reason) = state.editor.doc().read_only() {
             second.push_str(&format!("  |  read-only: {reason}"));
@@ -435,7 +453,6 @@ pub(super) fn draw(
 /// The palette strip: a swatch per slot, then the transparent one (a
 /// checkerboard). The slot picked to recolor is outlined.
 fn draw_strip(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
-    const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
     let mut end = STRIP_X;
     for (swatch, rect) in swatches(state.palette.len() as i32) {
         match swatch {
@@ -481,12 +498,18 @@ fn edit_readout(edit: Option<&CellEdit>) -> String {
     if edit.empty {
         return "edit: clear".to_owned();
     }
+    // As the file has it: a horizontal flip turned twice is a vertical one.
     let mut parts = Vec::new();
-    if edit.flip_x {
-        parts.push("flip".to_owned());
-    }
-    if edit.turns != 0 {
-        parts.push(format!("turn {}", edit.turns * 90));
+    match (edit.flip_x, edit.turns) {
+        (true, 2) => parts.push("flip top to bottom".to_owned()),
+        (flip_x, turns) => {
+            if flip_x {
+                parts.push("flip left to right".to_owned());
+            }
+            if turns != 0 {
+                parts.push(format!("turn {}", u32::from(turns) * 90));
+            }
+        }
     }
     for (from, to) in &edit.remap {
         parts.push(format!("{from}->{to}"));
@@ -497,9 +520,9 @@ fn edit_readout(edit: Option<&CellEdit>) -> String {
     format!("edit: {}", parts.join(", "))
 }
 
-/// Format the current selection for the header readout. Single-tile
+/// Format the current selection for the header readout. Single-cell
 /// selections show both the `spr` index and the `sspr` source rect so
-/// the user can grab either; multi-tile rects show only the source rect.
+/// the user can grab either; multi-cell rects show only the source rect.
 fn selection_readout(sel: Option<Selection>) -> String {
     match sel {
         None => "selection: (LMB cell, RMB drag rect)".to_owned(),
@@ -624,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_tile_renumbers_when_the_sheet_width_changes() {
+    fn a_kept_cell_renumbers_when_the_sheet_width_changes() {
         // Cell (1,1) is spr 10 on an 8-wide sheet, spr 6 on a 4-wide one.
         let mut state = State::new(16, None, Palette::pico8());
         state.selection = Some(Selection::from_cells(
@@ -645,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_readout_single_tile_shows_spr_and_sspr() {
+    fn selection_readout_single_cell_shows_spr_and_sspr() {
         let s = selection_readout(Some(Selection {
             sx: 16,
             sy: 0,
@@ -658,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_readout_multi_tile_shows_only_sspr() {
+    fn selection_readout_multi_cell_shows_only_sspr() {
         let s = selection_readout(Some(Selection {
             sx: 0,
             sy: 16,
@@ -667,8 +690,8 @@ mod tests {
             spr_idx: None,
         }));
         assert!(s.contains("sspr 0,16,48,32"), "got: {s}");
-        // The "spr N = sspr ..." form is for single-tile picks; the
-        // multi-tile readout must omit both the spr index and the
+        // The "spr N = sspr ..." form is for single-cell picks; the
+        // multi-cell readout must omit both the spr index and the
         // equals sign.
         assert!(!s.contains(" = "), "should not show a spr index: {s}");
         assert!(s.starts_with("selected: sspr"), "got: {s}");

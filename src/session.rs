@@ -732,7 +732,7 @@ impl Boot {
         // stick there.
         let icon_sheet = config
             .icon
-            .and_then(|n| Some((n, SheetImages::read(vfs.as_ref(), config.sprite_size)?)));
+            .and_then(|n| Some((n, SheetImages::read(vfs.as_ref(), config.sprite_size)?.0)));
         match icon_sheet {
             Some((n, sheet)) => {
                 crate::icon::apply_from_sheet(&mut rl, &sheet.composed, n, config.sprite_size)

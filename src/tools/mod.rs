@@ -294,6 +294,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         // Every tab that shows the sheet hears its new size, so a
         // selection the new sheet lacks is dropped.
+        // An edit the Sheet tab saved shows at once, even within one
+        // mtime tick.
+        if state.sheet_editor.take_changed() {
+            sprites.reload_now();
+        }
         if let Some(v) = vfs.as_ref()
             && let Some((w, h)) = sprites.poll(&mut rl, &thread, v)
         {

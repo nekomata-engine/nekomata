@@ -92,6 +92,12 @@ impl LiveSheet {
         self.textures.as_ref().map(|(_, source)| source)
     }
 
+    /// Loads the sheet again on the next [`Self::poll`], whatever its
+    /// files' mtimes say.
+    pub fn reload_now(&mut self) {
+        self.watch = ReloadWatch::new(None);
+    }
+
     /// Loads the sheet if any of its files changed on disk. Returns its
     /// new size when this call swapped the textures. A failed load keeps
     /// the old textures and is retried.
@@ -105,11 +111,16 @@ impl LiveSheet {
         if !self.watch.should_load(crate::assets::sheet_stamp(vfs), now) {
             return None;
         }
-        let loaded = crate::assets::SheetImages::read(vfs, self.sprite_size).and_then(|sheet| {
-            let (composed, _) = crate::assets::texture_and_pixels(rl, thread, &sheet.composed)?;
-            let (source, _) = crate::assets::texture_and_pixels(rl, thread, &sheet.source)?;
-            Some((composed, source))
-        });
+        let loaded = crate::assets::SheetImages::read(vfs, self.sprite_size).and_then(
+            |(sheet, warnings)| {
+                for warning in warnings {
+                    crate::msg::warn!("{warning}");
+                }
+                let composed = crate::assets::sheet_texture(rl, thread, &sheet.composed)?;
+                let source = crate::assets::sheet_texture(rl, thread, &sheet.source)?;
+                Some((composed, source))
+            },
+        );
         let Some(textures) = loaded else {
             self.watch.failed(now);
             return None;

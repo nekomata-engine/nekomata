@@ -33,6 +33,16 @@ pub(crate) struct CellEdit {
     pub(crate) empty: bool,
 }
 
+impl CellEdit {
+    /// The edit of a cell that draws nothing.
+    pub(crate) fn empty() -> Self {
+        CellEdit {
+            empty: true,
+            ..CellEdit::default()
+        }
+    }
+}
+
 /// Every cell edit of the sheet, by cell.
 pub(crate) type CellEdits = std::collections::BTreeMap<CellPos, CellEdit>;
 
@@ -200,15 +210,22 @@ fn read_into(text: &str, edits: &mut CellEdits, warnings: &mut Vec<String>) -> R
     Ok(())
 }
 
-/// The cell a key names: the string `"col,row"`, both 0-based.
+/// The cell a key names: the string `"col,row"`, both 0-based, in plain
+/// digits as the sheet editor writes them, so no two keys name one cell.
 fn cell_pos(key: &mlua::Value) -> Option<CellPos> {
     let mlua::Value::String(s) = key else {
         return None;
     };
     let s = s.to_str().ok()?;
     let (col, row) = s.split_once(',')?;
-    let (col, row) = (col.trim().parse().ok()?, row.trim().parse().ok()?);
-    (col >= 0 && row >= 0).then_some(CellPos { col, row })
+    let number = |part: &str| {
+        let n: i32 = part.parse().ok()?;
+        (n >= 0 && n.to_string() == part).then_some(n)
+    };
+    Some(CellPos {
+        col: number(col)?,
+        row: number(row)?,
+    })
 }
 
 /// One entry's value as a cell edit, or why it isn't one.
@@ -233,11 +250,7 @@ fn read_edit(value: &mlua::Value) -> Result<CellEdit, String> {
             _ => return Err(format!("has an unknown key `{name}`")),
         }
     }
-    let only_empty = CellEdit {
-        empty: true,
-        ..CellEdit::default()
-    };
-    if edit.empty && edit != only_empty {
+    if edit.empty && edit != CellEdit::empty() {
         return Err("is `empty` and sets other keys".into());
     }
     Ok(edit)
@@ -522,5 +535,19 @@ mod tests {
             assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
             assert!(warnings[0].starts_with(FILE), "{warnings:?}");
         }
+    }
+
+    #[test]
+    fn a_cell_key_must_be_written_as_the_editor_writes_it() {
+        // Padded or signed keys would name a cell twice; only "col,row"
+        // in plain digits does.
+        let (pixels, warnings) = composed(
+            &["rg", "bk"],
+            Some(
+                r#"return { [" 0,0"] = { flip_x = true }, ["+0,0"] = { flip_y = true }, ["00,0"] = { turns = 1 } }"#,
+            ),
+        );
+        assert_eq!(pixels, sheet(&["rg", "bk"]).0);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 }

@@ -343,40 +343,44 @@ fn sprite_sheet_size_warning(width: i32, height: i32) -> Option<String> {
     })
 }
 
-/// The **sprite sheet** as images: the **source image** (`sprites.png`)
-/// as decoded, and the sheet composed from it and the **cell edits**
-/// (`sprites/edits.lua`, ADR 0033), slots resolved through the project's
-/// palette. Each problem the edits file has is logged as a warning.
+/// The **sprite sheet** as images: the sheet composed from the **source
+/// image** (`sprites.png`) and the **cell edits** (`sprites/edits.lua`,
+/// ADR 0033), slots resolved through the project's palette, and on
+/// desktop (for the sheet editor) the source image as decoded.
 pub(crate) struct SheetImages {
-    pub source: Image,
     pub composed: Image,
+    #[cfg(desktop)]
+    pub source: Image,
 }
 
 impl SheetImages {
     /// Reads and composes the project's sheet, cut into `sprite_size`
-    /// cells. `None` when there's no `sprites.png` or it doesn't decode.
-    pub fn read(vfs: &dyn VirtualFs, sprite_size: i32) -> Option<Self> {
+    /// cells, with a warning for each problem the sheet or its edits file
+    /// has; the caller logs them, or not. `None` when there's no
+    /// `sprites.png` or it doesn't decode.
+    pub fn read(vfs: &dyn VirtualFs, sprite_size: i32) -> Option<(Self, Vec<String>)> {
         let bytes = vfs.read_sprites()?;
         let mut source = Image::load_image_from_mem(".png", &bytes)
             .map_err(|e| crate::msg::err!("failed to decode sprites.png: {e}"))
             .ok()?;
         source.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        let mut warnings: Vec<String> = sprite_sheet_size_warning(source.width, source.height)
+            .into_iter()
+            .collect();
         let edits = vfs
             .read_file(crate::cell_edits::FILE)
             .map(|b| String::from_utf8_lossy(&b).into_owned());
         let mut composed = source.clone();
         if let Some(text) = edits {
             let pixels = source.get_image_data();
-            let (sheet, warnings) = crate::cell_edits::compose(
+            let (sheet, edit_warnings) = crate::cell_edits::compose(
                 &pixels,
                 source.width,
                 sprite_size,
                 Some(&text),
                 &project_palette(vfs),
             );
-            for warning in warnings {
-                crate::msg::warn!("{warning}");
-            }
+            warnings.extend(edit_warnings);
             let width = source.width.max(1) as usize;
             for (i, (was, now)) in pixels.iter().zip(&sheet).enumerate() {
                 if was != now {
@@ -384,7 +388,12 @@ impl SheetImages {
                 }
             }
         }
-        Some(Self { source, composed })
+        let sheet = Self {
+            composed,
+            #[cfg(desktop)]
+            source,
+        };
+        Some((sheet, warnings))
     }
 }
 
@@ -415,24 +424,19 @@ pub(crate) struct SheetStamp {
     palette: Option<SystemTime>,
 }
 
-/// Uploads `image` as a GPU texture and keeps a CPU-side pixel snapshot
-/// of it for `gfx.get_spr_px` reads, so the two always match.
-pub(crate) fn texture_and_pixels(
+/// Uploads a sheet `image` as a GPU texture.
+pub(crate) fn sheet_texture(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
     image: &Image,
-) -> Option<(Texture2D, crate::pixels::Pixels)> {
-    if let Some(warning) = sprite_sheet_size_warning(image.width, image.height) {
-        crate::msg::warn!("{warning}");
-    }
-    let pixels = crate::pixels::Pixels::from_image(image);
+) -> Option<Texture2D> {
     let texture = rl
         .load_texture_from_image(thread, image)
         .map_err(|e| crate::msg::err!("failed to upload sprite texture: {e}"))
         .ok()?;
     // Pin POINT so the pixel-art intent doesn't ride on a default.
     texture.set_texture_filter(thread, TextureFilter::TEXTURE_FILTER_POINT);
-    Some((texture, pixels))
+    Some(texture)
 }
 
 /// Owns the composed sprite sheet's texture, its CPU-side mirror used by
@@ -467,10 +471,17 @@ impl SpriteSheet {
         vfs: &dyn VirtualFs,
         sprite_size: i32,
     ) -> (Option<Texture2D>, Option<crate::pixels::Pixels>) {
-        match SheetImages::read(vfs, sprite_size)
-            .and_then(|sheet| texture_and_pixels(rl, thread, &sheet.composed))
-        {
-            Some((t, p)) => (Some(t), Some(p)),
+        let Some((sheet, warnings)) = SheetImages::read(vfs, sprite_size) else {
+            return (None, None);
+        };
+        for warning in warnings {
+            crate::msg::warn!("{warning}");
+        }
+        // The CPU mirror for `gfx.get_spr_px` comes from the same image
+        // as the texture, so the two always match.
+        let pixels = crate::pixels::Pixels::from_image(&sheet.composed);
+        match sheet_texture(rl, thread, &sheet.composed) {
+            Some(texture) => (Some(texture), Some(pixels)),
             None => (None, None),
         }
     }

@@ -3967,7 +3967,8 @@ program's file: reset a cell and its original pixels are back.
   transparent. Click a slot, then the same slot, to undo its recolor. Pixels
   that match no palette color are left alone.
 - **Delete** or **Backspace** clears the picked cell, so it draws nothing.
-  **Shift+Delete** resets it: its cell edit goes and its source pixels are back.
+  **Shift** with either resets it: its cell edit goes and its source pixels
+  are back.
 - **Ctrl+Z** undoes the last edit.
 - **G** switches the view between the sheet and `sprites.png` as painted.
 - Edited cells are outlined. The header shows the sheet pixel coords under the
@@ -3975,7 +3976,8 @@ program's file: reset a cell and its original pixels are back.
 
 Cell edits are keyed by cell position, `"col,row"` counted from 0, so
 widening `sprites.png` keeps each edit on its art. An edit for a cell that is no
-longer on the sheet is skipped with a warning.
+longer on the sheet is skipped with a warning. A file with an entry the engine
+can't read opens read-only, so a save never drops that entry: fix it by hand.
 
 ```lua
 -- sprites/edits.lua, as the sheet editor writes it

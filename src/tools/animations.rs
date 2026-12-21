@@ -264,8 +264,7 @@ impl State {
     }
 
     /// True while an animation event's or an animation's name is being
-    /// typed: the tools window then leaves letter and number keys (and
-    /// Escape) to this tab.
+    /// typed: the tools window then leaves Escape to this tab.
     pub(super) fn is_typing(&self) -> bool {
         self.entry.is_some() || self.naming.is_some()
     }

@@ -308,8 +308,7 @@ impl State {
     }
 
     /// True while a rename or an encoder value is being typed, or a
-    /// picker is open: the tools window then leaves letter and number
-    /// keys (and Escape) to this tab.
+    /// picker is open: the tools window then leaves Escape to this tab.
     pub(super) fn is_typing(&self) -> bool {
         self.renaming.is_some() || self.entry.is_some() || self.picker.is_some()
     }

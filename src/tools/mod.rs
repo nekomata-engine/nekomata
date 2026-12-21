@@ -293,9 +293,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // also re-reads the project's changed space files.
         state.sends.poll();
 
-        // While a tab takes typed text, its keys are its own: no tab
-        // shortcuts, and Escape cancels the typing instead of quitting.
-        // The Songs tab takes Escape to go up a level from its chain pane
+        // While a tab takes typed text, Escape cancels the typing instead
+        // of quitting. The Songs tab takes Escape to go up a level from its chain pane
         // and phrase screen.
         let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
             || (state.active == Tool::Animations && state.animations.is_typing())
@@ -303,18 +302,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             || (state.active == Tool::Songs && state.songs.is_typing());
         let quits = !typing && !(state.active == Tool::Songs && state.songs.takes_escape());
         rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
-
-        // Global tab shortcuts. Applied before per-tool input so switching
-        // takes effect on the same frame. The Instruments tab keeps the number
-        // keys: they are its piano's sharps, as they are the Songs tab's.
-        if !typing && !matches!(state.active, Tool::Instruments | Tool::Songs) {
-            // Number key N opens the Nth tab.
-            for (key, (tool, _)) in TAB_KEYS.into_iter().zip(TABS) {
-                if rl.is_key_pressed(key) {
-                    state.active = tool;
-                }
-            }
-        }
 
         if state.active.plays_audio() {
             state.master_volume.update(&rl, audio);
@@ -670,20 +657,20 @@ fn apply_theme(rl: &mut RaylibHandle) {
     rl.gui_set_style(GuiControl::STATUSBAR, P::TEXT_COLOR_NORMAL, c(theme::TEXT));
 }
 
-/// The tab bar, left to right: each tool and its label, with the number
-/// key that switches to it. The labels go without a space before the key,
-/// and the longest names are cut (`Instr`, `Anim`), so all eight end
-/// before the header's volume knob. The music tabs come first: the
+/// The tab bar, left to right: each tool and its label. The longest
+/// names are cut (`Instr`, `Anim`), so all eight end before the header's
+/// volume knob. Only a click switches tabs: the number keys are the
+/// tabs' own (the piano's sharps, the song editor's search). The music tabs come first: the
 /// jukebox, the instruments and the songs that play them.
 const TABS: [(Tool, &str); 8] = [
-    (Tool::Jukebox, "Jukebox[1]"),
-    (Tool::Instruments, "Instr[2]"),
-    (Tool::Songs, "Song[3]"),
-    (Tool::ColorPalette, "Palette[4]"),
-    (Tool::TilePicker, "Tiles[5]"),
-    (Tool::Animations, "Anim[6]"),
-    (Tool::SaveInspector, "Saves[7]"),
-    (Tool::Sends, "Sends[8]"),
+    (Tool::Jukebox, "Jukebox"),
+    (Tool::Instruments, "Instr"),
+    (Tool::Songs, "Song"),
+    (Tool::ColorPalette, "Palette"),
+    (Tool::TilePicker, "Tiles"),
+    (Tool::Animations, "Anim"),
+    (Tool::SaveInspector, "Saves"),
+    (Tool::Sends, "Sends"),
 ];
 
 /// A mouse offset that puts the pointer far off the canvas, where no
@@ -723,18 +710,6 @@ fn window_point(p: Vector2, dst: Rectangle) -> Vector2 {
         dst.y + p.y * dst.height / CANVAS_H,
     )
 }
-
-/// The number keys that open the tabs, in [`TABS`] order.
-const TAB_KEYS: [KeyboardKey; 8] = [
-    KeyboardKey::KEY_ONE,
-    KeyboardKey::KEY_TWO,
-    KeyboardKey::KEY_THREE,
-    KeyboardKey::KEY_FOUR,
-    KeyboardKey::KEY_FIVE,
-    KeyboardKey::KEY_SIX,
-    KeyboardKey::KEY_SEVEN,
-    KeyboardKey::KEY_EIGHT,
-];
 
 const TAB_X: f32 = 20.0;
 const TAB_Y: f32 = 20.0;
@@ -859,33 +834,22 @@ mod tab_bar_tests {
     }
 
     #[test]
-    fn each_tab_label_names_the_number_key_that_opens_it() {
-        assert_eq!(TAB_KEYS.len(), TABS.len());
-        for (i, (_, label)) in TABS.iter().enumerate() {
-            assert!(label.ends_with(&format!("[{}]", i + 1)), "{label}");
-        }
-    }
-
-    #[test]
-    fn the_sends_tab_opens_with_the_eight_key() {
-        let at = TABS.iter().position(|(tool, _)| *tool == Tool::Sends);
-        assert_eq!(at, Some(7));
-        assert_eq!(TABS[7].1, "Sends[8]");
-        assert_eq!(TAB_KEYS[7], KeyboardKey::KEY_EIGHT);
+    fn the_sends_tab_is_last_and_plays_no_audio() {
+        assert_eq!(TABS.last().map(|(tool, _)| *tool), Some(Tool::Sends));
+        assert_eq!(TABS[7].1, "Sends");
         assert!(!Tool::Sends.plays_audio());
     }
 
     #[test]
-    fn the_songs_tab_opens_with_the_three_key_and_plays_audio() {
+    fn the_songs_tab_is_third_and_plays_audio() {
         let at = TABS.iter().position(|(tool, _)| *tool == Tool::Songs);
         assert_eq!(at, Some(2));
-        assert_eq!(TABS[2].1, "Song[3]");
-        assert_eq!(TAB_KEYS[2], KeyboardKey::KEY_THREE);
+        assert_eq!(TABS[2].1, "Song");
         assert!(Tool::Songs.plays_audio());
     }
 
     #[test]
-    fn every_tool_has_one_tab_and_every_tab_a_number_key() {
+    fn every_tool_has_one_tab() {
         let tools = [
             Tool::Jukebox,
             Tool::TilePicker,
@@ -901,17 +865,13 @@ mod tab_bar_tests {
             assert_eq!(tabs, 1, "{tool:?}");
         }
         assert_eq!(TABS.len(), tools.len());
-        let keys = [
-            KeyboardKey::KEY_ONE,
-            KeyboardKey::KEY_TWO,
-            KeyboardKey::KEY_THREE,
-            KeyboardKey::KEY_FOUR,
-            KeyboardKey::KEY_FIVE,
-            KeyboardKey::KEY_SIX,
-            KeyboardKey::KEY_SEVEN,
-            KeyboardKey::KEY_EIGHT,
-        ];
-        assert_eq!(TAB_KEYS, keys, "1 to 8, with no gap");
+    }
+
+    #[test]
+    fn no_tab_label_names_a_key() {
+        for (_, label) in TABS {
+            assert!(!label.contains('['), "{label}");
+        }
     }
 
     #[test]

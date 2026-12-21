@@ -24,6 +24,7 @@ mod model_init;
 mod piano;
 mod pitch;
 mod restricted_loader;
+mod samples;
 mod save_inspector;
 mod scope;
 mod sends;
@@ -39,6 +40,7 @@ mod step_cell;
 mod step_doc;
 pub(super) mod theme;
 mod timeline;
+mod waveform;
 
 use crate::assets::{MusicLibrary, SfxLibrary};
 use crate::vfs::{FsBacked, VirtualFs};
@@ -288,6 +290,13 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             state.jukebox.refresh_music_names(music_lib.track_names());
             crate::msg::info!("jukebox reloaded music ({} track(s))", music_lib.len());
         }
+        // Every tab plays sample parts, so their files reload whichever
+        // shows.
+        let changed = state.instruments.poll_samples();
+        if !changed.is_empty() {
+            crate::msg::info!("tools reloaded {}", changed.join(", "));
+        }
+
         // raylib's music streams need an update each frame to refill the
         // audio buffer, even when the jukebox tab isn't active.
         music_lib.update();

@@ -1,5 +1,6 @@
 //! The instrument screen: the display at the top of the editing area,
-//! showing the selected part. Its source (its model's name and controls),
+//! showing the selected part. Its source (its model's name and controls,
+//! or its sample's name and waveform, a lane per channel),
 //! its envelope or selected modulator, its pitch curve and placement, and
 //! the live output trace, each in its field's colour, with each rolled
 //! field's padlock on its own drawing.
@@ -8,6 +9,7 @@ use super::super::instrument_banks::Element;
 use super::super::instrument_doc::{Document, Field, Lock, PartDoc};
 use super::super::scope;
 use super::super::theme;
+use super::super::waveform::Waveform;
 use super::layout::SCREEN;
 use crate::modulator::{LFO_SYNC_CONSTS, LfoRate, ModDest, ModKind, ModShape};
 use crate::plaits::{FilterType, Model, dx7};
@@ -82,10 +84,12 @@ const LOCK_ROWS: [(Rectangle, &[Lock]); 3] = [
 ];
 
 /// Every padlock and where it sits: a row in the top right corner of its
-/// drawing.
-pub(super) fn lock_spots() -> Vec<(Lock, Rectangle)> {
+/// drawing. A `sample` part has none on its source: Randomize and Mutate
+/// keep its sample, and it has no model controls.
+pub(super) fn lock_spots(sample: bool) -> Vec<(Lock, Rectangle)> {
     LOCK_ROWS
         .iter()
+        .filter(|(r, _)| !(sample && *r == SOURCE_BOX))
         .flat_map(|(r, locks)| {
             let x0 = r.x + r.width - locks.len() as f32 * LOCK_STEP;
             locks.iter().enumerate().map(move |(i, lock)| {
@@ -96,9 +100,10 @@ pub(super) fn lock_spots() -> Vec<(Lock, Rectangle)> {
         .collect()
 }
 
-/// The padlock under `point`, if any.
-pub(super) fn lock_at(point: Vector2) -> Option<Lock> {
-    lock_spots()
+/// The padlock under `point` on a part that plays a `sample` or not, if
+/// any.
+pub(super) fn lock_at(point: Vector2, sample: bool) -> Option<Lock> {
+    lock_spots(sample)
         .into_iter()
         .find(|(_, r)| r.check_collision_point_rec(point))
         .map(|(lock, _)| lock)
@@ -117,13 +122,15 @@ fn lock_color(lock: Lock) -> Color {
 /// envelope or selected modulator, its pitch curve and the live output
 /// trace, each in its field's colour, and the padlocks. `outlined` is the
 /// drawing the showing bank drives; `shown` is the field being turned,
-/// whose name and value appear while it turns.
+/// whose name and value appear while it turns. `wave` is a sample part's
+/// [`Waveform`] across [`WAVE_COLUMNS`], or why it has none.
 pub(super) fn draw(
     d: &mut RaylibDrawHandle,
     font: &Font,
     doc: &Document,
     outlined: Element,
     shown: Option<Field>,
+    wave: Option<Result<&Waveform, String>>,
 ) {
     let patch = doc.patch();
     let at = doc.at();
@@ -131,7 +138,10 @@ pub(super) fn draw(
     d.draw_rectangle_rounded(SCREEN, 0.06, 8, Color::BLACK);
     d.draw_rectangle_rounded_lines_ex(SCREEN, 0.06, 8, 2.0, theme::BORDER);
 
-    draw_model(d, font, part, SOURCE_BOX);
+    match (&part.sample, wave) {
+        (Some(stem), Some(wave)) => draw_sample(d, font, part, stem, wave, SOURCE_BOX),
+        _ => draw_model(d, font, part, SOURCE_BOX),
+    }
     match part.mods {
         None => draw_envelope(d, patch.volume, part, ENV_BOX),
         Some(_) => draw_modulator(d, font, part, at.slot, ENV_BOX),
@@ -147,7 +157,7 @@ pub(super) fn draw(
     let r = Rectangle::new(r.x - 6.0, r.y - 6.0, r.width + 12.0, r.height + 12.0);
     d.draw_rectangle_rounded_lines_ex(r, 0.08, 6, 2.0, theme::TEXT);
 
-    for (lock, r) in lock_spots() {
+    for (lock, r) in lock_spots(part.sample.is_some()) {
         // A black backing keeps the padlock readable over the drawing.
         d.draw_rectangle_rec(r, Color::BLACK);
         draw_padlock(d, r, lock_color(lock), doc.is_locked(lock));
@@ -207,6 +217,67 @@ fn draw_model(d: &mut RaylibDrawHandle, font: &Font, part: &PartDoc, r: Rectangl
         notes.push("gate".into());
     }
     text(d, &notes.join("  "), r.y + 40.0, theme::TEXT_DIM);
+}
+
+/// How many columns a sample's waveform is drawn across: one per pixel of
+/// the source drawing.
+pub(super) const WAVE_COLUMNS: usize = SOURCE_BOX.width as usize;
+
+/// A sample part's source: the sample's stem and what else shapes its
+/// sound (the filter), over its waveform, one lane per channel, in the
+/// amp's colour. A file that can't be drawn says why instead.
+fn draw_sample(
+    d: &mut RaylibDrawHandle,
+    font: &Font,
+    part: &PartDoc,
+    stem: &str,
+    wave: Result<&Waveform, String>,
+    r: Rectangle,
+) {
+    let mut title = format!("SAMPLE {stem}");
+    if let Some(filter) = part.filter {
+        title.push_str("  ");
+        title.push_str(filter_name(filter));
+    }
+    d.draw_text_ex(
+        font,
+        &title,
+        Vector2::new(r.x, r.y),
+        SMALL,
+        0.0,
+        theme::TEXT,
+    );
+    let area = Rectangle::new(r.x, r.y + 22.0, r.width, r.height - 22.0);
+    let wave = match wave {
+        Ok(wave) => wave,
+        Err(why) => {
+            let at = Vector2::new(area.x, area.y + 4.0);
+            d.draw_text_ex(font, &why, at, SMALL, 0.0, theme::DANGER);
+            return;
+        }
+    };
+    let lanes = wave.lanes.len().max(1);
+    let lane_h = area.height / lanes as f32;
+    for (i, lane) in wave.lanes.iter().enumerate() {
+        let mid = area.y + lane_h * (i as f32 + 0.5);
+        let half = lane_h / 2.0 - 1.0;
+        d.draw_line_v(
+            Vector2::new(area.x, mid),
+            Vector2::new(area.x + area.width, mid),
+            theme::SURFACE_HIGH,
+        );
+        for (x, &(low, high)) in lane.iter().enumerate() {
+            let x = area.x + x as f32 + 0.5;
+            let top = mid - high.clamp(-1.0, 1.0) * half;
+            let bottom = mid - low.clamp(-1.0, 1.0) * half;
+            // At least a pixel, so silence still shows as a line.
+            d.draw_line_v(
+                Vector2::new(x, top),
+                Vector2::new(x, bottom.max(top + 1.0)),
+                Field::Amp.color(),
+            );
+        }
+    }
 }
 
 /// A filter type's name as its combo box shows it.
@@ -516,7 +587,7 @@ mod tests {
 
     #[test]
     fn every_lock_sits_once_on_its_own_drawing() {
-        let spots = lock_spots();
+        let spots = lock_spots(false);
         for lock in every_lock() {
             let mine: Vec<Rectangle> = spots
                 .iter()
@@ -534,7 +605,7 @@ mod tests {
 
     #[test]
     fn padlocks_do_not_overlap() {
-        let spots = lock_spots();
+        let spots = lock_spots(false);
         for (i, (a, ra)) in spots.iter().enumerate() {
             for (b, rb) in &spots[i + 1..] {
                 assert!(!ra.check_collision_recs(rb), "{a:?} overlaps {b:?}");
@@ -544,13 +615,24 @@ mod tests {
 
     #[test]
     fn a_click_on_a_padlock_finds_its_lock() {
-        for (lock, r) in lock_spots() {
+        for (lock, r) in lock_spots(false) {
             let centre = Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
-            assert_eq!(lock_at(centre), Some(lock));
+            assert_eq!(lock_at(centre, false), Some(lock));
         }
         let source_bottom_left =
             Vector2::new(SOURCE_BOX.x + 4.0, SOURCE_BOX.y + SOURCE_BOX.height - 4.0);
-        assert_eq!(lock_at(source_bottom_left), None);
+        assert_eq!(lock_at(source_bottom_left, false), None);
+    }
+
+    #[test]
+    fn a_sample_part_has_no_padlock_on_its_source() {
+        let spots = lock_spots(true);
+        assert!(spots.iter().all(|(_, r)| !inside(*r, SOURCE_BOX)));
+        for (lock, r) in lock_spots(false) {
+            let centre = Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+            let on_source = inside(r, SOURCE_BOX);
+            assert_eq!(lock_at(centre, true).is_none(), on_source, "{lock:?}");
+        }
     }
 
     #[test]

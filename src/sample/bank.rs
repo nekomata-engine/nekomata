@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+#[cfg(desktop)]
+use super::{SampleData, get};
 use super::{SampleId, SampleName, file_of, register, wav};
 use crate::audio_engine::{AudioEngine, InstrumentOpts};
 use crate::vfs::VirtualFs;
@@ -125,6 +127,19 @@ impl SampleBank {
             self.mixer.set_sample(name, sample.as_ref().ok().copied());
         }
         self.files.insert(stem.to_string(), sample);
+    }
+
+    /// Every file under `sfx/` by stem, sorted, with its audio or why it
+    /// can't be a sample: what the instrument editor lists and draws.
+    #[cfg(desktop)]
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&str, Result<&'static SampleData, &str>)> {
+        self.files.iter().map(|(stem, sample)| {
+            let data = match sample {
+                Ok(id) => get(*id).ok_or("isn't registered"),
+                Err(why) => Err(why.as_str()),
+            };
+            (stem.as_str(), data)
+        })
     }
 
     /// Drops the sample `stem`, whose file is gone.

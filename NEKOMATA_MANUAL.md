@@ -3932,17 +3932,22 @@ switched to. Click SPACE to open the Sends tab.
 - **Chain pane** (right): the chain under the cursor, one line per **chain
   entry** (its phrase and transpose), up to 16, then an empty line for
   adding one.
-- **Song overview** (bottom): the whole song in time order, one lane per
-  track, so steps that start together sit one above the other whatever row
-  each track is on. Each chain entry's phrase is a block in its chain's
-  colour, as long as its steps last at its own steps per beat, with its notes
-  marked when there is room; the cursor's song cell is outlined. It runs
-  until the last track reaches its first empty row; with a loop back, a
-  track that gets there sooner starts over from the first row. The ruler gives the
-  play time at each bar, counting every `TPO` the song plays on the way.
-  While the song plays, a line marks the playhead and the overview turns a
-  page to keep it in sight; played from the cursor's row, the overview starts
-  at that row. Click a place to move the song grid's cursor, the chain pane
+- **Song overview** (bottom): the song in time order, one lane per track,
+  its rows lined up across the lanes as they play: each row as long as its
+  longest chain, a line marking where it starts. Each chain entry's phrase is
+  a block in its chain's colour, as long as its steps last at its own steps
+  per beat, with its notes marked when there is room; the cursor's song cell
+  is outlined. A shorter chain repeats to fill its row and is cut off at the
+  row's end, an empty song cell leaves its lane blank for the row, and an
+  all-empty row takes no time. A `HOP` is followed: a chain whose last entry
+  hops starts over at that step, and after a `HOPFF` the lane is blank until
+  the row ends. The overview follows the row markers: it ends at a stop or
+  after the last row, and follows a loop back to its loop start once,
+  bracketing the loop along the foot of the ruler. The ruler gives the play
+  time at each bar, counting every `TPO` the song plays on the way. While the
+  song plays, a line marks the playhead and the overview turns a page to keep
+  it in sight, following a loop back and a `song.jump`; played from the
+  cursor's row, the overview starts at that row. Click a place to move the song grid's cursor, the chain pane
   and the phrase screen to the step playing there; the mouse wheel scrolls a
   song too long to fit.
 
@@ -4014,8 +4019,9 @@ it dropped.
 
 `Space` plays the whole song, as `song.play` would, from the top, or with
 `Shift+Space` from the cursor's row: each track with a chain on that row starts
-there, and the others stay silent. Each track's row is lit as it plays, and
-the song grid's cursor follows its track's playhead. Opening a chain or a
+there, and the others stay silent, as `song.play(handle, row)` plays it. Each
+track's row is lit as it plays, and the song grid's cursor follows the row
+the song is on, back to a loop start at a loop back. Opening a chain or a
 phrase doesn't place it in the song, and `Space` on the chain pane or the
 phrase screen plays just that chain or phrase, looping, so a song can be
 written from the bottom up.

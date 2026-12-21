@@ -3,10 +3,10 @@
 //! empty) with the **chain pane** beside it (the chain under the cursor,
 //! one line per **chain entry**), the song's `bpm` and CLEAR UNUSED
 //! above, and the **song overview** along the bottom: the song in time
-//! order, a lane per track, laid out by [`TimeLayout`]. The grid's
-//! row-number column shows each row's **row markers** (ADR 0036): `[`
-//! loop start, `]` loop back and `■` stop, each in its own slot a click
-//! toggles. The keys are in the tab's module docs ([`super`]).
+//! order, its rows lined up across a lane per track, laid out by
+//! [`TimeLayout`]. The grid's row-number column shows each row's **row
+//! markers** (ADR 0036): `[` loop start, `]` loop back and `■` stop,
+//! each in its own slot a click toggles. The keys are in the tab's module docs ([`super`]).
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
@@ -997,7 +997,11 @@ impl State {
         match crate::song::compile(spec) {
             Ok(compiled) => {
                 let handle = crate::song_registry::add(compiled);
-                crate::song_registry::play_from(handle, from);
+                // As `song.play(handle, from)` plays it.
+                if let Err(e) = crate::song_registry::play_row(handle, from) {
+                    crate::song_registry::stop(handle);
+                    return Some(format!("can't play: {e}"));
+                }
                 self.playing = Some(handle);
                 self.plays = Some(plays);
                 None
@@ -1031,23 +1035,32 @@ impl State {
         }
     }
 
-    /// While the song plays, the song grid's cursor follows the cursor
-    /// track's playhead, and the phrase screen (with Follow on) the chain
+    /// While the song plays, the song grid's cursor follows the song's
+    /// row (through loop backs and jumps), and the phrase screen (with Follow on) the chain
     /// entry its track plays.
     pub(super) fn follow_playhead(&mut self) {
         if self.plays != Some(Plays::Song) {
             self.arr.playhead = None;
             return;
         }
+        let row = self.playing.and_then(crate::song_registry::row);
+        // A jump to a row the overview doesn't hold lays it out afresh
+        // from there.
+        if let Some(row) = row
+            && self.overview().is_some_and(|layout| !layout.holds_row(row))
+        {
+            self.arr.played_from = row;
+            self.arr.playhead = None;
+        }
         let positions: Vec<Option<TrackPosition>> =
             (0..MAX_TRACKS).map(|t| self.track_position(t)).collect();
         self.arr.playhead = self
             .overview()
-            .and_then(|layout| layout.playhead(&positions, self.arr.playhead));
+            .and_then(|layout| layout.playhead(row, &positions, self.arr.playhead));
         match self.screen {
             Screen::Grid if self.arr.search.is_none() && self.arr.anchor.is_none() => {
-                if let Some(p) = self.track_position(self.arr.track) {
-                    self.arr.row = p.row;
+                if let Some(row) = row {
+                    self.arr.row = row;
                     self.clamp_arrangement();
                 }
             }
@@ -1430,7 +1443,7 @@ const HINTS: [&str; 4] = [
     "a-z 0-9 _ (8 at most)  enter: rename everywhere  esc: cancel",
     "type: narrow  up/down: choose  enter: pick  backspace: delete  esc: cancel",
     "enter: open/new  ins: copy  del: remove  ctrl+arrows: pick  ctrl+r: rename  esc: song",
-    "enter: open/new  type: search  del: clear  ins/ctrl+del: add/delete row  ctrl+l/b/e: [ ] stop",
+    "enter: open  type: find  del: clear  ins/ctrl+del: row  ctrl+l/b/e: [ ] stop  shift+space: play here",
 ];
 
 /// The hint line for what the keys do now.
@@ -1772,10 +1785,11 @@ fn chain_color(name: &str) -> Color {
     Color::color_from_hsv(hue as f32, 0.35, 0.45)
 }
 
-/// The song overview: the song in time order, a lane per track, so the
-/// steps that start together line up whatever row each track is on. Each
-/// chain entry's phrase is a block in its chain's colour, its notes
-/// marked when there's room; the cursor's song cell is outlined and,
+/// The song overview: the song in time order, a lane per track, its rows
+/// lined up across the lanes, each row's start marked and each loop
+/// bracketed along the ruler's foot. Each chain entry's phrase is a block
+/// in its chain's colour, its notes marked when there's room, cut off
+/// where its row ends; the cursor's song cell is outlined and,
 /// while the song plays, the playhead drawn, the view turning a page to
 /// keep it in sight. The ruler gives the play time at each bar, at the
 /// tempos `TPO`s set on the way.
@@ -1844,6 +1858,28 @@ fn draw_overview(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, song:
         }
     }
     let shown = first - 1e-9..first + visible;
+    // Each row's start, a line down the lanes; an all-empty row's falls
+    // on the next one's.
+    for time in &layout.rows {
+        if shown.contains(&time.start) {
+            d.draw_rectangle_rec(
+                Rectangle::new(x_of(time.start), LANES_Y, 1.0, OVERVIEW_H - RULER_H),
+                theme::BORDER,
+            );
+        }
+    }
+    // Each loop, bracketed along the foot of the ruler.
+    for looped in &layout.loops {
+        if looped.end <= shown.start || looped.start >= shown.end {
+            continue;
+        }
+        let (x, end) = (x_of(looped.start), x_of(looped.end));
+        let y = LANES_Y - 3.0;
+        d.draw_rectangle_rec(Rectangle::new(x, y, end - x, 1.0), theme::ACCENT);
+        for at in [x, end - 1.0] {
+            d.draw_rectangle_rec(Rectangle::new(at, y - 3.0, 1.0, 4.0), theme::ACCENT);
+        }
+    }
     for (track, spans) in layout.tracks.iter().enumerate() {
         let y = LANES_Y + track as f32 * LANE_H;
         for span in spans {

@@ -42,11 +42,11 @@
 //!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` and `Alt+Up/Down` work as on the grid
 //!   (pasting cut short at line 16).
 //! - **Song overview** (bottom): the song in time order from the row it
-//!   plays from (the top while nothing plays), a lane per track, so steps
-//!   that start together line up whatever row each track is on
-//!   ([`song_time`](super::song_time)). The ruler gives the play time at
-//!   each bar; while the song plays the playhead is drawn and the view
-//!   follows it. A click moves the song grid's cursor, the chain pane and
+//!   plays from (the top while nothing plays), a lane per track, its rows
+//!   lined up in time across the lanes, each row's start marked and each
+//!   loop bracketed ([`song_time`](super::song_time)). The ruler gives the
+//!   play time at each bar; while the song plays the playhead is drawn and
+//!   the view follows it, through a loop back and a jump. A click moves the song grid's cursor, the chain pane and
 //!   the phrase screen to the step playing there; the wheel scrolls it.
 //!
 //! On a song cell and a chain entry's phrase, `Ctrl+Left/Right` step
@@ -59,7 +59,7 @@
 //! (song cells' phrases too), and `Ctrl+R` renames the chain or phrase
 //! everywhere it's named. `Space` plays the song from the top on the grid
 //! (`Shift+Space` from the cursor's row) and the chain alone on the chain
-//! pane; while the song plays the grid's cursor follows the playhead. A
+//! pane; while the song plays the grid's cursor follows the song's row. A
 //! refused action changes nothing and logs one line.
 //!
 //! # Phrase screen

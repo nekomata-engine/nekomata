@@ -1,0 +1,126 @@
+# 33. Samples are parts, and replace file sound effects
+
+Date: 2026-12-21
+
+## Status
+
+Accepted. Decided in the design Q&A on #302. Amends ADR 0002 (file
+`.wav` sound effects no longer stay on raylib `Sound`) and ADR 0021 (a
+part's source is a model or a sample; DEGRADE comes in for sample parts).
+
+## Context
+
+A song track plays instruments, and an instrument's parts are Plaits
+models (ADR 0021). Recorded sound (a drum hit, a vocal chop) can only play
+through `sfx.play`, on raylib `Sound` pools outside the callback mixer.
+It doesn't keep the song's timing, and it doesn't reach the sends (ADR
+0027) or the stereo dry mix's pan (ADR 0031).
+
+The reference is the Dirtywave M8's Sampler instrument: one sample as the
+source, then the same filter, amp, modulators and sends as the synth
+instruments, plus sample controls (SLICE, PLAY, START, LOOP ST., LEN,
+DETUNE, DEGRADE), each with a step command.
+
+## Decision
+
+**A sample is a part's source, in place of a model, and it is the only
+way a `.wav` file plays.**
+
+- **A sample part.** A part names a sample (`sample = "kick"`, the file
+  stem of `sfx/kick.wav`) instead of a model, and keeps its placement,
+  filter, level, pan, four modulators and the instrument's send levels.
+  One sample part is the M8's Sampler; two parts can layer a sample with a
+  synth part. Songs, chains and phrases don't change.
+- **Played in the callback mixer**, as a voice like any other:
+  sample-accurate on the song clock, through the sends and the pan.
+- **`sfx` goes.** Every `sfx.*` call fails with a message that names
+  `nekomata migrate`. A sound effect from a file is an instrument with a
+  sample part, played with `synth.sfx`. `synth` gains
+  `synth.is_playing(id)`. There is no stop or check by instrument or by
+  file: a game keeps the ids it needs.
+- **Migration.** `nekomata migrate` writes `instruments/<stem>.lua` for
+  each `sfx/<stem>.wav` (one sample part, forward once, at its recorded
+  pitch, ending with the sample) and rewrites `sfx.play("x")` and
+  `sfx.play_ex("x", volume, pitch, pan)` calls with a literal name into
+  `synth.sfx(require("instruments.x"))`, the pitch ratio becoming a
+  transpose. It leaves `sfx.stop`, `sfx.stop_all`, `sfx.is_playing` and
+  calls with a computed name as they are, and lists each with its file
+  and line.
+- **32 voices.** File sounds lose their own pools (8 voices per file) and
+  share the synth's, so `MAX_VOICES` goes from 16 to 32, measured on web
+  and Android with the per-model benchmark before release.
+- **Files.** Samples stay mono or stereo PCM `.wav` files under `sfx/`,
+  carried by the bundle as today. Stereo stays stereo: pan balances it and
+  the filter runs per channel. A missing or unreadable file fails when
+  the instrument is checked, naming the file; live reload sends a changed
+  file to the mixer for voices started after it.
+- **Memory.** A 16-bit sample plays straight from the WAV bytes already in
+  memory (the bundle on every shipped target), with no decoded copy beside
+  them; 8-bit, 24-bit and float files are converted to 16-bit once at
+  load. If sharing the bundle's bytes with the audio thread proves
+  awkward, one 16-bit copy per sample is the fallback. A sample plays at
+  its own rate with linear interpolation. No cap on sample memory in V1.
+- **Pitch.** C4 plays a sample at its recorded speed; the part's transpose
+  and detune move that root.
+- **Play modes.** Forward, reverse, forward loop, reverse loop and
+  ping-pong starting forward or in reverse. A looping mode loops until the
+  level modulator releases it; a mode that doesn't loop ends the part when
+  the sample runs out, even if an envelope still holds.
+- **Start, loop start and length** are 0–1 fractions of the sample, and
+  modulators can aim at them.
+- **Slices.** `slices = N` cuts the sample into N equal slices (1 is off).
+  Notes from the lowest note upward pick a slice, which plays at the
+  sample's own pitch.
+- **Degrade** lowers the sample rate; above 0 it also turns interpolation
+  off.
+- **Step commands**, named after the M8's: `STA`, `LOP`, `LEN`, `DEG`
+  (xx/FF), `SLI` (cue slice xx) and `PLY` (set the play mode). `HAR`,
+  `TBR`, `MOR` and `AUX` do nothing on a sample part, as these do nothing
+  on a model part; every other command works on both.
+- **No word for sample processing.** Slice, play mode, start, loop start,
+  length and degrade are a sample part's controls, as harmonics and timbre
+  are a model's. **Effect** stays hitstop, shake, flash and slow-mo.
+- **The instrument editor** offers Sample beside the models, listing the
+  `sfx/` files, shows the sample controls in place of harmonics, timbre and
+  morph, and draws the waveform with the start, loop, length and slice
+  points.
+
+## Out of scope for V1
+
+The M8's OSC and REPITCH play modes, slice points from WAV cue markers,
+the sample editor (record, crop, normalise, auto-slice), degrade on model
+parts, bit-depth reduction, compressed sample formats, and a cap on
+sample memory. Removing the Jukebox tab is #381.
+
+## Considered options
+
+- **Keep `sfx.play` on raylib beside sample parts.** No breaking change,
+  but two ways to play one file, which behave differently (only one keeps
+  time and reaches the sends) and decode it twice.
+- **Move `sfx.play` into the mixer and keep its API.** One sound path
+  without breaking games, but two ways to describe a played file: a name
+  with per-call volume, pitch and pan, or an instrument.
+- **A separate sampler instrument kind**, as the M8 has. It needs its own
+  file shape and editor, and can't layer a sample with a synth part.
+- **Samples named by a phrase step, with no instrument.** No filter,
+  modulators or send level unless the step carries them.
+- **Streaming samples from disk**, as the M8 streams from its SD card.
+  Every shipped target already holds the bundle in memory, and the
+  audio thread can't read files; a feeder thread with per-voice buffers
+  and preloaded heads would fight slices, reverse and modulated starts.
+- **Decoding to 32-bit float at 48 kHz.** Simpler playback for double the
+  memory or more.
+- **Summing stereo to mono at load.** Half the filter cost, but loses the
+  stereo image now that the dry mix is stereo.
+- **Stopping by instrument** (`synth.stop(instrument)`), so migrate could
+  rewrite `sfx.stop(name)`. Turned down: a game keeps its ids.
+
+## Consequences
+
+- The glossary entries that say file sounds stay on raylib or miss the
+  sends (**Callback mixer**, **Send**, the sound-effect entries) change
+  when this is built.
+- `examples/dialog`, `notetris`, `sound` and `snake` call `sfx.play`; they
+  are migrated, then fixed by hand where migrate lists a call.
+- The settings' Sfx volume slider now scales file sounds as synth sound
+  effects, since they are.

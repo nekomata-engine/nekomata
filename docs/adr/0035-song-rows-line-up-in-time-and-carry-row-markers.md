@@ -130,8 +130,13 @@ its cells: `{ "bass", false, "kick", loop_start = true }`. The song's
   edit. Inserting or deleting a row is one undoable edit too. The song
   overview draws rows aligned in time across lanes, marks section
   boundaries and brackets the loop span. Play-from-row is
-  `song.play(handle, row)`. Which keys set the markers is still open:
-  a plain letter on a song cell starts a name search.
+  `song.play(handle, row)`. On the song grid `Ctrl+L` toggles loop
+  start on the cursor's row, `Ctrl+B` loop back and `Ctrl+E` stop, and a
+  click on a marker's slot in the row-number column toggles it too. A
+  plain letter is taken: on a song cell it starts a name search. `Ctrl+S`
+  was passed over because the editor saves on its own, so a habitual
+  press would add a stop marker without anyone noticing, and `Ctrl+[` /
+  `Ctrl+]` because many keyboard layouts type brackets with AltGr.
 - **The PICO-8 behaviour this follows was taken from memory**, not checked
   against the PICO-8 or Picotron manuals, since `www.lexaloffle.com` was
   out of reach when this was decided. Where nekomata differs (row length

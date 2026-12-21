@@ -57,6 +57,15 @@ details, no specs.
 - **Cooldown** — a game-owned countdown that gates something that
   repeats (an action, or a hit landing): ready until the game resets it, then ready again once its duration has
   passed. Lives in the game's state like a **timer**.
+- **State machine** — a named set of **states** shared by every object
+  that runs it. Each object keeps only the name of the state it is in,
+  and is in exactly one state of a machine at a time; one object can run
+  several machines at once, one per concern (movement, health).
+  _Avoid_: FSM, scene manager, gamestate.
+- **State** (of a **state machine**) — one named behaviour of a **state
+  machine**: what happens as an object enters it, runs in it, is drawn
+  in it, and leaves it. Never the game's `State` table, which holds all
+  game data; say "machine state" where the two could be confused.
 
 ## Graphics
 

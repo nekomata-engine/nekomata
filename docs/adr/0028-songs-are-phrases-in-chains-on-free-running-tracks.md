@@ -11,7 +11,9 @@ chains and rows, a step can change its phrase's instrument, `TPO` sets
 the song's tempo, `nekomata migrate` turns pattern files into songs
 (#319, #320, #321, #322, #326), and patterns are gone: `pattern.*`
 calls fail naming `song` and `nekomata migrate`, and the Patterns tab
-is removed (#327).
+is removed (#327). Amended by ADR 0035: rows line up in time, an empty
+song cell is silence for its row, and rows carry loop start, loop back
+and stop **row markers** in place of free-running tracks and `loop`.
 
 ## Context
 

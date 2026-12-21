@@ -294,7 +294,7 @@ details, no specs.
 
 - **Tools window** — the in-engine developer workbench, separate from any
   running **session**. Its tabs: jukebox, **instrument editor**,
-  **song editor**, color palette, **sheet editor**, **animation editor**,
+  **song editor**, **palette editor**, **sheet editor**, **animation editor**,
   save inspector and the **sends** tab. **Desktop-only**.
 - **Encoder** — a round dial in a **tools window** editor that sets one
   value: dragged up or down, wheeled, or turned by the arrows; a
@@ -397,6 +397,11 @@ details, no specs.
   sheet**, copies a cell's **sprite index** or a source rectangle for
   drawing, and writes **cell edits**. It never paints pixels.
   _Avoid_: tilepicker, tile picker, sprite editor, pixel editor.
+- **Palette editor** — the **tools window** tab that shows the
+  **palette** and changes it: a **palette slot**'s color, the order and
+  number of slots, or a whole palette imported from another program.
+  It never paints pixels.
+  _Avoid_: palette tool, color palette, ColorPalette.
 - **Animation file** — a **module** under the **project**'s
   `animations/` folder holding one character's or object's named
   **animations**, named after the file. Owned by the **animation

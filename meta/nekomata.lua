@@ -807,6 +807,14 @@ function synth.music(opts) end
 ---@param id integer  an id returned by `synth.sfx` or `synth.music`
 function synth.stop(id) end
 
+---Whether the voice with this `id` still sounds: true from the call that
+---started it until it runs out, is stolen, or a `synth.stop` has released it
+---to silence (the release tail still counts). False for an unknown id. There
+---is no check by instrument: keep the ids you need.
+---@param id integer  an id returned by `synth.sfx` or `synth.music`
+---@return boolean
+function synth.is_playing(id) end
+
 ---Releases every active synth voice.
 function synth.stop_all() end
 

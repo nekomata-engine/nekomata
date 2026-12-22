@@ -525,6 +525,8 @@ pub fn main() -> ExitCode {
 /// runs both, in 480-frame buffers; arguments:
 ///
 /// - `--frames N`: the voice budget's buffer size;
+/// - `--slow-core`: the voice budget passes or fails on the slow-core
+///   budget (ADR 0021) instead;
 /// - `--report-only`: the voice budget is reported against the slow-core
 ///   budget and never fails the run;
 /// - `--voices-only`: skip the Plaits benchmark;
@@ -548,6 +550,7 @@ pub fn synth_bench() -> std::process::ExitCode {
                     return ExitCode::from(2);
                 }
             },
+            "--slow-core" => gate = Gate::SlowCore,
             "--report-only" => gate = Gate::ReportSlowCore,
             "--voices-only" => plaits_bench = false,
             "--model" => match args
@@ -563,7 +566,7 @@ pub fn synth_bench() -> std::process::ExitCode {
             other => {
                 eprintln!(
                     "unknown argument {other}; usage: \
-                     nekomata-synth-bench [--frames N] [--report-only] [--voices-only] [--model NAME]"
+                     nekomata-synth-bench [--frames N] [--slow-core | --report-only] [--voices-only] [--model NAME]"
                 );
                 return ExitCode::from(2);
             }

@@ -5,10 +5,11 @@
 # from a shell there. No app, no window, no audio device: render cost is
 # the proxy for dropout-free playback. Exits non-zero when the mixer is
 # over its voice budget in 480-frame buffers, wherever the scheduler runs
-# it. Then two report-only voice budget runs in 192-frame (4 ms) buffers,
-# a low-latency AAudio burst: one pinned with taskset to the CPUs with the
-# lowest max frequency, one unpinned; lines over the slow-core budget
-# (ADR 0021) are marked but don't change the exit status. Usage:
+# it, or over the slow-core budget (ADR 0021) pinned with taskset to the
+# CPUs with the lowest max frequency, in 192-frame (4 ms) buffers, a
+# low-latency AAudio burst. Then a report-only run in the same buffers,
+# unpinned: lines over the slow-core budget are marked but don't change
+# the exit status. Usage:
 #
 #   scripts/bench_android.sh
 #
@@ -79,9 +80,9 @@ if [ "$lowest" -ge 1000 ]; then max="max $((lowest / 1000)) MHz"
 elif [ "$lowest" -gt 0 ]; then max="max $lowest kHz"
 else max="no cpufreq"; fi
 echo
-echo "[bench-android] Slow cores (report only, ADR 0021): CPUs $slow (mask $mask), \
+echo "[bench-android] Slow cores (the slow-core gate, ADR 0021): CPUs $slow (mask $mask), \
 $max, 192-frame buffers; $where"
-run_on_device "taskset $mask $remote --frames 192 --report-only --voices-only" || true
+run_on_device "taskset $mask $remote --frames 192 --slow-core --voices-only" || status=$?
 
 # Unpinned in the same short buffers: a per-burst cost shows apart from
 # core placement (#377).

@@ -393,21 +393,62 @@ fn a_slow_core_line_is_over_on_its_mean_or_its_p99() {
     assert!(cost(0.5, 1.01).over_slow_core_budget());
 }
 
+#[cfg(test)]
+#[test]
+fn the_slow_core_gate_fails_on_any_line_over_or_a_decay_that_never_ends() {
+    let cost = |mean, p99| Cost {
+        mean,
+        p99,
+        max: p99,
+        seconds: 1.0,
+    };
+    let within = [cost(0.8, 1.0), cost(0.3, 0.4)];
+    assert!(within_slow_core_budget(within.iter(), true));
+    let one_over = [cost(0.3, 0.4), cost(0.79, 1.02)];
+    assert!(!within_slow_core_budget(one_over.iter(), true));
+    assert!(!within_slow_core_budget(within.iter(), false));
+}
+
 /// What a voice budget run's results decide.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "synth-bench"),
+    expect(
+        dead_code,
+        reason = "only nekomata-synth-bench runs the slow-core gates"
+    )
+)]
 pub(crate) enum Gate {
     /// The run passes or fails on [`BUDGET`].
     Budget,
-    /// Report only: lines over the slow-core budget (mean
-    /// [`SLOW_MEAN_BUDGET`], p99 [`SLOW_P99_BUDGET`]) are marked, and the
+    /// The run passes or fails on the slow-core budget (mean
+    /// [`SLOW_MEAN_BUDGET`], p99 [`SLOW_P99_BUDGET`]): a line over it is
+    /// marked, and fails the run.
+    SlowCore,
+    /// Report only: lines over the slow-core budget are marked, and the
     /// run always passes.
     ReportSlowCore,
+}
+
+impl Gate {
+    /// Whether lines over the slow-core budget are marked.
+    fn marks_slow_core(self) -> bool {
+        matches!(self, Gate::SlowCore | Gate::ReportSlowCore)
+    }
+}
+
+/// Whether every one of `costs` is within the slow-core budget and the
+/// decaying voices fell `silent`: [`Gate::SlowCore`]'s pass.
+fn within_slow_core_budget<'a>(mut costs: impl Iterator<Item = &'a Cost>, silent: bool) -> bool {
+    silent && !costs.any(Cost::over_slow_core_budget)
 }
 
 /// Runs both scenarios in buffers of `frames` frames, prints their cost,
 /// and says whether the run passes: under [`Gate::Budget`], whether the
 /// mixer stays within [`BUDGET`] in each and the decaying voices fall
-/// silent; under [`Gate::ReportSlowCore`], always. With `only`, runs just
+/// silent; under [`Gate::SlowCore`], whether every line is within the
+/// slow-core budget and the decaying voices fall silent; under
+/// [`Gate::ReportSlowCore`], always. With `only`, runs just
 /// that model's busiest scenario, and passes when it is within the budget
 /// its gate names.
 pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
@@ -419,6 +460,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         );
         return match gate {
             Gate::Budget => cost.mean < BUDGET,
+            Gate::SlowCore => within_slow_core_budget([&cost].into_iter(), true),
             Gate::ReportSlowCore => true,
         };
     }
@@ -431,6 +473,11 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     let (decay, tail, silent) = decaying_cost(frames);
     let budget = match gate {
         Gate::Budget => format!("budget {:.0}% mean", BUDGET * 100.0),
+        Gate::SlowCore => format!(
+            "slow-core budget {:.0}% mean, {:.0}% p99, lines over it marked OVER",
+            SLOW_MEAN_BUDGET * 100.0,
+            SLOW_P99_BUDGET * 100.0,
+        ),
         Gate::ReportSlowCore => format!(
             "report only, lines over the slow-core budget ({:.0}% mean, {:.0}% p99) marked OVER",
             SLOW_MEAN_BUDGET * 100.0,
@@ -443,7 +490,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         frames as f64 * 1000.0 / SAMPLE_RATE as f64,
     );
     let print = |cost: &Cost, what: &str| {
-        let over = gate == Gate::ReportSlowCore && cost.over_slow_core_budget();
+        let over = gate.marks_slow_core() && cost.over_slow_core_budget();
         println!("{}{}", cost.line(what), if over { "  OVER" } else { "" });
     };
     for (model, cost) in &busy {
@@ -454,11 +501,30 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     }
     print(&decay, "16 decaying voices, longest send tails");
     print(&tail, "  their last quarter (the quiet tail)");
-    if gate == Gate::ReportSlowCore {
-        if !silent {
-            println!("the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+    match gate {
+        Gate::Budget => {}
+        Gate::SlowCore => {
+            if !silent {
+                println!("FAILED: the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+            }
+            let lines = busy.iter().map(|(_, c)| c).chain([&decay, &tail]);
+            let within = within_slow_core_budget(lines, silent);
+            if !within {
+                println!(
+                    "OVER BUDGET: a line marked OVER is past the slow-core budget \
+                     ({:.0}% mean, {:.0}% p99)",
+                    SLOW_MEAN_BUDGET * 100.0,
+                    SLOW_P99_BUDGET * 100.0,
+                );
+            }
+            return within;
         }
-        return true;
+        Gate::ReportSlowCore => {
+            if !silent {
+                println!("the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+            }
+            return true;
+        }
     }
     let worst = busy
         .iter()

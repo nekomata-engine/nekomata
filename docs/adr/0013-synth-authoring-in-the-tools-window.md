@@ -6,6 +6,15 @@ Date: 2026-12-13
 
 Accepted. Amended by ADR 0028: songs take the M8's Song → Chain →
 Phrase structure for nekomata's own reasons, without PICO-8's model.
+Option 3 is no longer turned down: since ADR 0028's phrases in chains
+and ADR 0036's rows that line up in time and carry loop start, loop
+back and stop markers, pikutracker provides it as its own **Nekomata
+Export** ([pikutracker's ADR
+0040](https://github.com/adamico/pikutracker/blob/main/docs/adr/0040-nekomata-export-writes-each-chain-row-as-a-nekomata-row.md)).
+It writes each pikutracker chain row as one nekomata row of one-entry
+chains, phrase loops as `HOP` and the whole song as one song file plus
+a tune list. The engine doesn't change for it, and the tools window
+stays nekomata's own authoring path, for the reasons below.
 
 ## Context
 

@@ -45,6 +45,10 @@ tag_pattern = "v[0-9].*"
 topo_order = false
 sort_commits = "oldest"
 commit_parsers = [
+  # STRING's branch-free three-string loop (4ef83e5) and its revert
+  # (7eebfa5) cancel out: neither is a change to report.
+  { sha = "4ef83e521876a5258dd48c7ce24dd34398b977e7", skip = true },
+  { sha = "7eebfa53d627c7339f88c847dee95d7f63876f03", skip = true },
   { message = "^chore\\(release\\): v?[0-9]", skip = true },
   # Drop diverge-scoped tracker bookkeeping (e.g. `docs(diverge): ...`), any type.
   { message = "^[a-z]+\\(diverge\\)", skip = true },

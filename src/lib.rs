@@ -534,53 +534,79 @@ pub fn main() -> ExitCode {
 ///   the model `NAME` (`synth.NAME`), for profiling one model (#379).
 #[cfg(feature = "synth-bench")]
 pub fn synth_bench() -> std::process::ExitCode {
-    use audio_engine::voice_budget::{self, Gate};
+    use audio_engine::voice_budget;
     use std::process::ExitCode;
-    let mut frames = voice_budget::BUFFER_FRAMES;
-    let mut gate = Gate::Budget;
-    let mut plaits_bench = true;
-    let mut only = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--frames" => match args.next().and_then(|n| n.parse().ok()) {
-                Some(n) if n > 0 => frames = n,
-                _ => {
-                    eprintln!("--frames needs a positive number of frames");
-                    return ExitCode::from(2);
-                }
-            },
-            "--slow-core" => gate = Gate::SlowCore,
-            "--report-only" => gate = Gate::ReportSlowCore,
-            "--voices-only" => plaits_bench = false,
-            "--model" => match args
-                .next()
-                .and_then(|n| plaits::Model::ALL.iter().find(|m| m.lua_name() == n))
-            {
-                Some(&m) => only = Some(m),
-                None => {
-                    eprintln!("--model needs a model's name, such as ADDITIVE");
-                    return ExitCode::from(2);
-                }
-            },
-            other => {
-                eprintln!(
-                    "unknown argument {other}; usage: \
-                     nekomata-synth-bench [--frames N] [--slow-core | --report-only] [--voices-only] [--model NAME]"
-                );
-                return ExitCode::from(2);
-            }
+    let args = match parse_synth_bench_args(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
         }
-    }
-    if plaits_bench {
+    };
+    if args.plaits_bench {
         plaits::bench::report();
         println!();
     }
-    if voice_budget::report(frames, gate, only) {
+    if voice_budget::report(args.frames, args.gate, args.only) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// What `nekomata-synth-bench`'s arguments ask for ([`synth_bench`]).
+#[cfg(any(test, feature = "synth-bench"))]
+struct SynthBenchArgs {
+    frames: usize,
+    gate: audio_engine::voice_budget::Gate,
+    plaits_bench: bool,
+    only: Option<plaits::Model>,
+}
+
+/// Parses `nekomata-synth-bench`'s arguments (without the program name),
+/// or says what is wrong with them.
+#[cfg(any(test, feature = "synth-bench"))]
+fn parse_synth_bench_args(
+    mut args: impl Iterator<Item = String>,
+) -> std::result::Result<SynthBenchArgs, String> {
+    use audio_engine::voice_budget::{self, Gate};
+    const USAGE: &str = "usage: nekomata-synth-bench [--frames N] [--slow-core | --report-only] \
+                         [--voices-only] [--model NAME]";
+    let mut parsed = SynthBenchArgs {
+        frames: voice_budget::BUFFER_FRAMES,
+        gate: Gate::Budget,
+        plaits_bench: true,
+        only: None,
+    };
+    let set_gate = |gate: &mut Gate, to: Gate| {
+        if *gate != Gate::Budget && *gate != to {
+            return Err(format!(
+                "--slow-core and --report-only exclude each other; {USAGE}"
+            ));
+        }
+        *gate = to;
+        Ok(())
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--frames" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) if n > 0 => parsed.frames = n,
+                _ => return Err("--frames needs a positive number of frames".into()),
+            },
+            "--slow-core" => set_gate(&mut parsed.gate, Gate::SlowCore)?,
+            "--report-only" => set_gate(&mut parsed.gate, Gate::ReportSlowCore)?,
+            "--voices-only" => parsed.plaits_bench = false,
+            "--model" => match args
+                .next()
+                .and_then(|n| plaits::Model::ALL.iter().find(|m| m.lua_name() == n))
+            {
+                Some(&m) => parsed.only = Some(m),
+                None => return Err("--model needs a model's name, such as ADDITIVE".into()),
+            },
+            other => return Err(format!("unknown argument {other}; {USAGE}")),
+        }
+    }
+    Ok(parsed)
 }
 
 /// Whether a fused game was launched with `--fullscreen`. `args` includes
@@ -727,6 +753,36 @@ fn run_templates_cmd(cmd: TemplatesCmd) -> Result<()> {
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+
+    fn synth_bench_args(args: &[&str]) -> Result<SynthBenchArgs, String> {
+        parse_synth_bench_args(args.iter().map(|a| a.to_string()))
+    }
+
+    #[test]
+    fn synth_bench_takes_one_gate() {
+        use audio_engine::voice_budget::Gate;
+        assert!(synth_bench_args(&[]).is_ok_and(|a| a.gate == Gate::Budget));
+        assert!(synth_bench_args(&["--slow-core"]).is_ok_and(|a| a.gate == Gate::SlowCore));
+        assert!(
+            synth_bench_args(&["--report-only", "--frames", "192"])
+                .is_ok_and(|a| a.gate == Gate::ReportSlowCore && a.frames == 192)
+        );
+    }
+
+    #[test]
+    fn synth_bench_refuses_slow_core_with_report_only() {
+        for args in [
+            ["--slow-core", "--report-only"],
+            ["--report-only", "--slow-core"],
+        ] {
+            let err = synth_bench_args(&args).err();
+            assert!(
+                err.as_deref()
+                    .is_some_and(|e| e.contains("--slow-core | --report-only")),
+                "{args:?}: {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn no_arguments_parses_to_no_command() {

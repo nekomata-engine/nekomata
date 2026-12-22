@@ -147,6 +147,24 @@ impl SongPlayer {
         self.row.is_none()
     }
 
+    /// How many of the next [`tick`](Self::tick)s sound nothing and move
+    /// nothing, so the mixer can render that many samples at once and
+    /// still start every step on its sample. A song only acts on a sample
+    /// where a track's clock starts a tick: a step, one of its ticks, a
+    /// phrase's or a row's end, a `TPO`.
+    pub fn quiet_samples(&self) -> u64 {
+        if self.row.is_none() {
+            return u64::MAX;
+        }
+        self.tracks
+            .iter()
+            .flatten()
+            .filter(|t| t.entry.is_some())
+            .map(|t| t.player.quiet_samples())
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     /// Advances one output sample on every track, sending what to sound to
     /// `emit`; `next_voice` hands out fresh voice ids. True when a position
     /// moved: a step started on a track, a track fell silent (which a
@@ -300,6 +318,43 @@ mod tests {
             );
         }
         out
+    }
+
+    /// Plays `song` for `samples` samples, checking that every tick
+    /// [`SongPlayer::quiet_samples`] calls quiet sounds and moves nothing,
+    /// and that it counts down to each tick that does: what lets the mixer
+    /// render the samples between steps a block at a time.
+    fn assert_quiet_holds(song: &Song, samples: u64) {
+        let mut player = SongPlayer::new(3, song);
+        let mut voices = 0;
+        let mut acted = 0;
+        let mut quiet = 0u64;
+        for sample in 0..samples {
+            let promised = player.quiet_samples();
+            // Ended (or every track silent): quiet for good.
+            if quiet > 0 && quiet != u64::MAX {
+                assert_eq!(promised, quiet - 1, "counts down, sample {sample}");
+            }
+            quiet = promised;
+            let mut emitted = 0;
+            let moved = player.tick(
+                song,
+                &mut || {
+                    voices += 1;
+                    voices
+                },
+                &mut |_| emitted += 1,
+            );
+            if promised > 0 {
+                assert!(
+                    emitted == 0 && !moved,
+                    "sample {sample} was to be quiet for {promised} more"
+                );
+            } else {
+                acted += 1;
+            }
+        }
+        assert!(acted > 0, "the song played something");
     }
 
     fn at(onsets: &[(u64, f32)], note: &str) -> Vec<u64> {
@@ -554,6 +609,30 @@ mod tests {
             assert!(e4.contains(&start), "a pass at {start}: {e4:?}");
         }
         assert_eq!(at(&played, "C4").len(), 3, "the intro plays once");
+    }
+
+    #[test]
+    fn a_song_is_quiet_between_the_samples_it_acts_on() {
+        assert_quiet_holds(&rows_of(&[&["long", "short"], &["next"]]), 5 * STEP);
+        let triplets = arranged_at(
+            70.0,
+            true,
+            &[
+                ("tri", "E4,E4,E4", 3.0),
+                ("eig", "C2,C2", 2.0),
+                ("six", "G5", 4.0),
+            ],
+            &[("a", &[("tri", 0.0), ("eig", 0.0)]), ("b", &[("six", 0.0)])],
+            &[&["a", "b"]],
+        );
+        assert_quiet_holds(&triplets, 41_143 * 6);
+        let one_shot = compile(one_row(
+            60.0,
+            false,
+            &[("C4, D4", 1.0), ("E4, F4, G4, A4", 1.0)],
+        ))
+        .unwrap();
+        assert_quiet_holds(&one_shot, 6 * STEP);
     }
 
     #[test]
@@ -1016,6 +1095,17 @@ mod tests {
         }
 
         #[test]
+        fn a_song_retimed_by_a_tpo_is_quiet_between_its_ticks() {
+            let song = song(
+                60.0,
+                false,
+                &[("C4,C4,C4,C4", 1.0), ("E4,E4,E4,E4,E4,E4,E4,E4", 2.0)],
+                &[(0, 1, "TPO78")],
+            );
+            assert_quiet_holds(&song, 4 * STEP);
+        }
+
+        #[test]
         fn a_tpo_on_one_track_sets_the_tempo_of_every_track_from_its_step() {
             let song = song(
                 60.0,
@@ -1158,6 +1248,14 @@ mod tests {
                 &[&["ab"]],
             );
             with(song, 0, 1, hop)
+        }
+
+        #[test]
+        fn a_song_with_hops_is_quiet_between_its_ticks() {
+            for hop in ["HOP02", "HOP04", "HOPFF"] {
+                assert_quiet_holds(&a_then_b(false, hop), 6 * STEP);
+                assert_quiet_holds(&a_then_b(true, hop), 6 * STEP);
+            }
         }
 
         #[test]

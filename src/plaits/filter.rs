@@ -136,6 +136,27 @@ impl Svf {
         self.process(input).lp
     }
 
+    /// [`Svf::low_pass`] without the flush, so the state's chain from one
+    /// sample to the next is shorter: the caller calls
+    /// [`Svf::flush_denormals`] once per block instead. A tail falls from
+    /// the flush threshold to subnormal far slower than one block.
+    #[inline]
+    pub(super) fn low_pass_unflushed(&mut self, input: f32) -> f32 {
+        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
+        let bp = self.g * hp + self.state_1;
+        self.state_1 = self.g * hp + bp;
+        let lp = self.g * bp + self.state_2;
+        self.state_2 = self.g * bp + lp;
+        lp
+    }
+
+    /// Flushes a state decayed below hearing to zero, for a filter run
+    /// with [`Svf::low_pass_unflushed`].
+    pub(super) fn flush_denormals(&mut self) {
+        self.state_1 = flush_denormal(self.state_1);
+        self.state_2 = flush_denormal(self.state_2);
+    }
+
     #[inline]
     pub(super) fn band_pass(&mut self, input: f32) -> f32 {
         self.process(input).bp
@@ -300,5 +321,26 @@ impl Limiter {
             *s = x * gain * 0.8;
         }
         self.peak = flush_denormal(self.peak);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_flushed_svf_tail_falls_to_exact_silence_without_subnormals() {
+        let mut svf = Svf::new();
+        svf.set_f_q(Approximation::Fast, 0.01, 0.5);
+        let mut last = 1.0f32;
+        for block in 0..20_000 {
+            for i in 0..24 {
+                let input = if block == 0 && i == 0 { 1.0 } else { 0.0 };
+                last = svf.low_pass_unflushed(input);
+                assert!(!last.is_subnormal(), "block {block}: subnormal output");
+            }
+            svf.flush_denormals();
+        }
+        assert_eq!(last, 0.0);
     }
 }

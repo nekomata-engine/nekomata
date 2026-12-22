@@ -54,6 +54,9 @@ Latest release: **v3.0.0**.
   make a great 2D game.
 - **Constraints to inspire creativity.** 320x180 default resolution, 16x16
   default sprite grid, a single `sprites.png` for textures.
+- **Works with coding agents.** Every project carries guidance for coding
+  agents, and you choose whether they coach you or write the code. See
+  [Working with Coding Agents](#working-with-coding-agents).
 
 Synth sound effects, songs and sprite animations are authored in the
 built-in [tools window](#tools); bring your own sprite editor, map editor and
@@ -73,7 +76,8 @@ nekomata dev
 
 `init` writes a starter project: `main.lua` with `_init` / `_update` /
 `_draw` stubs, Lua LSP support, a copy of these docs and guidance for coding
-agents. [Project Layout](#project-layout) lists every file.
+agents (see [Working with Coding Agents](#working-with-coding-agents)).
+[Project Layout](#project-layout) lists every file.
 
 Edit `main.lua`, save, and the running game picks up the change without
 restarting or losing state. Drawing "Hello, Nekomata!" looks like:
@@ -92,8 +96,7 @@ the latest. Then run `nekomata refresh` inside a project to refresh the LSP type
 stubs and embedded docs (`meta/nekomata.lua`, `.luarc.json`, `NEKOMATA_MANUAL.md`,
 `NEKOMATA_AGENTS.md`). It creates `AGENTS.md` and `CLAUDE.md` when they're
 missing but never overwrites them, and it won't touch `main.lua` or `.gitignore`.
-When an `AGENTS.md` or `CLAUDE.md` of your own doesn't lead to
-`NEKOMATA_AGENTS.md`, it (and `nekomata init`) says which line to add.
+See [Working with Coding Agents](#working-with-coding-agents) for those files.
 
 `nekomata update` keeps the binary it replaced next to the new one, in the same
 folder, named after its version: `nekomata.v2.0.0.bak`
@@ -136,6 +139,14 @@ what a folder structure could look like for a multi-file project:
 ```
 my_game/
   main.lua           -- required: your game's entry point
+  .luarc.json        -- written by init, updated by refresh: Lua LSP settings
+  .gitignore         -- written by init
+  meta/
+    nekomata.lua     -- written by init, updated by refresh: API type stubs
+  NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
+  NEKOMATA_AGENTS.md -- written by init, updated by refresh: guidance for coding agents
+  AGENTS.md          -- written by init, then yours: your notes for agents (see Working with Coding Agents)
+  CLAUDE.md          -- written by init, then yours: points Claude Code at AGENTS.md
   sprites.png        -- optional: 16×16 sprite sheet (PNG with alpha)
   sprites/
     edits.lua        -- optional: the sheet editor's cell edits (see Sheet editor)
@@ -175,13 +186,9 @@ Run with:
 - `nekomata init path/to/new_game` bootstraps a project: `main.lua` (with
   `_init` / `_update` / `_draw` stubs), `.luarc.json` and `meta/nekomata.lua`
   (the API type stubs) for Lua LSP support, `.gitignore`, `NEKOMATA_MANUAL.md`
-  (a copy of these docs), guidance for coding agents, and empty `sfx/`,
+  (a copy of these docs), guidance for coding agents (see
+  [Working with Coding Agents](#working-with-coding-agents)), and empty `sfx/`,
   `music/`, `data/`, `images/` folders.
-  The agent guidance is `NEKOMATA_AGENTS.md`, reached from `AGENTS.md` (and
-  `CLAUDE.md`, which imports it): `AGENTS.md` is yours, for notes on your game
-  and a `Mode:` line choosing whether agents coach you (`Mode: coach`: hints,
-  no edits to your files) or write the code (`Mode: code`). The first agent
-  session asks and writes the line; change it any time.
   Run it again in an existing project to add the files it lacks; it never
   overwrites one.
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
@@ -207,12 +214,14 @@ Run with:
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
   turns its patterns' step slides into `PSL` glides, writes a song file
-  for each pattern file, and lists the song files whose phrases use the
-  `HOP` that used to jump within a phrase. See
+  for each pattern file, lists the song files whose phrases use the
+  `HOP` that used to jump within a phrase, and turns a song file's `loop`
+  into a loop back marker. See
   [Migrating from patches](#migrating-from-patches),
   [Migrating from the step slide](#migrating-from-the-step-slide),
-  [Migrating from patterns](#migrating-from-patterns) and
-  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop).
+  [Migrating from patterns](#migrating-from-patterns),
+  [Migrating from the in-phrase HOP](#migrating-from-the-in-phrase-hop) and
+  [Migrating from `loop`](#migrating-from-loop).
 - `nekomata bounce [path] [instrument]` bounces instruments to WAV files: each
   `instruments/<name>.lua` becomes `sfx/<name>.wav`. See
   [Bouncing instruments](#bouncing-instruments).
@@ -226,6 +235,62 @@ file onto it and Nekomata runs it like `nekomata run`.
 
 You can also run Nekomata commands without a path to have them run in the current
 directory, like `nekomata dev` or `nekomata export`.
+
+## Working with Coding Agents
+
+Every project carries guidance for coding agents, so an agent that opens the
+folder already knows the engine's API, the live reload rules and the project
+files, and where in this manual to read more. Any agent that reads `AGENTS.md`
+picks it up.
+
+### The agent files
+
+`nekomata init` writes three files, and `nekomata refresh` creates any that are
+missing:
+
+- `NEKOMATA_AGENTS.md` is the engine's guidance for your engine version.
+  `refresh` rewrites it, so don't edit it.
+- `AGENTS.md` is yours: notes on your game (what it is, its scenes and
+  modules, its art direction, the conventions it keeps) and its `Mode:` line.
+  Nekomata never rewrites it. It sends agents to `NEKOMATA_AGENTS.md` first.
+- `CLAUDE.md` holds one line, `@AGENTS.md`, so Claude Code reads the same
+  notes.
+
+If the project already had an `AGENTS.md` or `CLAUDE.md`, `init` and `refresh`
+leave it alone and print the line to add when it doesn't lead to
+`NEKOMATA_AGENTS.md`: `Read NEKOMATA_AGENTS.md first.` in `AGENTS.md`, or
+`@AGENTS.md` in `CLAUDE.md`.
+
+### Working mode
+
+A `Mode:` line in `AGENTS.md` sets how agents help:
+
+- `Mode: coach`: the agent lays out the approach in steps, names the engine
+  functions to use and the manual sections to read, and leaves your files for
+  you to change. Its snippets stay at a few lines. Asked to review your code, it
+  points at bugs by line. Coach mode suits learning: you write every line of
+  the game yourself, with someone to ask.
+- `Mode: code`: the agent writes and edits the game's code.
+
+A new project has no `Mode:` line, so the first agent session asks which you
+want and writes your answer into `AGENTS.md`. Ask for the other mode for one
+task ("just hints for this one") and it holds for that task; say "from now
+on…" and the agent rewrites the line. You can also edit the line yourself.
+
+### How agents check their work
+
+- `nekomata check` after each change runs `_config`, `_init` and 60 frames
+  without a window, and fails on the first script error. It holds no buttons
+  and draws nothing, so it shows the game runs, not that it plays right.
+- To reach code behind a button press, the agent runs `nekomata dev` and sends
+  keys through the operating system: `xdotool` on X11, `ydotool` on Wayland,
+  `osascript` on macOS, `SendKeys` from PowerShell on Windows. The keys go to
+  the focused window, and an unfocused game pauses (`pause_on_focus_lost` in
+  `_config`), so the game window needs focus.
+- While you play, the agent reads `nekomata dev`'s terminal output: reloads,
+  `print` lines and Lua errors all land there.
+- With `lua-language-server` installed, it lints the project against
+  `meta/nekomata.lua`.
 
 ## Lua API
 
@@ -359,11 +424,13 @@ synth.AHD, synth.ADSR, synth.DRUM                                -- shape
 
 -- Song (rows of chains of phrases, up to 8 tracks, Music bus)
 
-song.compile(data)            -- returns handle; data: bpm, loop, instruments, phrases, chains, rows
-song.play(handle)
+song.compile(data)            -- returns handle; data: bpm, instruments, phrases, chains, rows (+ loop_start, loop_back, stop)
+song.play(handle, row?)       -- from 0-based row (default 0), at once
+song.jump(handle, row)        -- to 0-based row at the playing row's end
 song.stop(handle)
 song.stop_all()
-song.position(handle, track)  -- track 0-7: its 0-based row, entry, step; nothing when silent
+song.row(handle)              -- 0-based row; nothing unless playing
+song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, nil when silent; nothing unless playing
 
 -- Input -- actions
 
@@ -1820,13 +1887,17 @@ Songs replace patterns (ADR 0028). `nekomata migrate` writes a song file
 `songs/<name>.lua` for each pattern file `patterns/<name>.lua`, which plays
 it as the pattern did, sample for sample:
 
-- the song has one row, and the pattern's `bpm` and `loop`;
+- the song has one row and the pattern's `bpm`, and a looping pattern's
+  row has a loop back (`loop_back = true`);
 - each track becomes a phrase of the same name, at the pattern's
   `steps_per_beat`, starting on the track's instrument, in a chain of the
   same name holding just that phrase; the row's cells keep the pattern's
   track order, so the rightmost track's `TPO` still wins a tie;
 - each instrument file the pattern links is linked once, under its file's
-  name.
+  name;
+- in a one-shot pattern, the shorter tracks' phrases get rests up to the
+  longest track's length, so they fall silent where the pattern's track ran
+  out instead of repeating to fill the row.
 
 A looping pattern starts every track over each time its longest track does,
 where a phrase wraps on its own length; and a pattern's `HOP` sent its track
@@ -1869,7 +1940,7 @@ one-phrase chain per track. Once nothing calls `pattern.*`, delete
 A `HOP` used to jump within its own phrase: `HOP02` sent the track back to
 step 2 of the same phrase, and a track that looped that way stayed in it.
 Now a `HOP` works as on the M8: it ends the phrase, `HOPxx` plays the next
-phrase from its step xx, and `HOPFF` stops the track (see
+phrase from its step xx, and `HOPFF` silences the track until its row ends (see
 [Step commands](#step-commands)). A song file written before plays
 differently wherever a phrase `HOP`s.
 
@@ -1910,6 +1981,47 @@ naming a sound with no instrument file, and any other use of the table
 (`sfx["play"]`, `local s = sfx`). Move those by hand: keep the id
 `synth.sfx` returns, and pass it to `synth.stop(id)` or
 `synth.is_playing(id)`. Running migrate again changes nothing.
+
+#### Migrating from `loop`
+
+A song used to say whether it looped with one field, `loop`, and each track
+moved down its own column at its own pace, starting over on its own. Now
+rows line up in time and carry [row markers](#song), so the `loop` field is
+gone: `song.compile` refuses a song that still has it, naming
+`nekomata migrate`, and the song editor opens such a file read-only.
+
+`nekomata migrate` rewrites each song file in `songs/` that has `loop`:
+`loop = true` becomes `loop_back = true` on the last row, and `loop = false`
+just goes, since a song with no markers stops after its last row. A file
+whose `loop` it rewrites into a marker is written as the song editor writes
+it. Running it again changes nothing in the files.
+
+A song file with no `loop` at all used to loop, as `loop` defaulted to true,
+and now stops after its last row. Migrate can't tell a song written that way
+from one meant to stop, so it leaves those files as they are and names each
+song file that has no `loop` and no row marker. Give the row to loop back
+from `loop_back = true` in each one that should loop.
+
+A row whose chains differ in length plays differently now: its shorter
+chains repeat and are cut off where the longest one ends, where before each
+track wrapped on its own length. Migrate leaves those notes alone, since
+there's no exact translation, and lists each such row of every song file,
+with the song, the row (from 0, as the song grid numbers it) and the tracks
+playing the shorter chains (`T1` to `T8` as 1 to 8). A song file that
+doesn't open or compile is named with the reason, its rows unchecked. These
+warnings come every time migrate runs, until you change the rows. Listen to
+each one.
+
+A song written in game code (a `song.compile` table) isn't migrated: delete
+its `loop = true` and add `loop_back = true` to its last row's table.
+
+```lua
+-- Before
+rows = { { "bass", "lead" } }, loop = true,
+
+-- After
+rows = { { "bass", "lead", loop_back = true } },
+```
 
 #### Modulators
 
@@ -2447,19 +2559,38 @@ slider), keep time with the audio rather than the frame rate, and pause with
 the pause menu. The tools window's [Song tab](#songs) writes song files you
 `require`.
 
-Each track runs free down its own column. It plays its chain's entries in
-turn, each phrase transposed by its entry's `transpose`; once the chain
-ends, it moves down to its own next row. No track waits for another, so
-with chains of different lengths the tracks are on different rows at the
-same moment. At its first empty row a track goes back to its first row,
-or falls silent if the song doesn't `loop`; a song without `loop` has
-ended once every track is silent (its handle goes). A track with no chain
-on the first row stays silent.
+Rows line up in time (ADR 0036): every track plays the same row at the
+same time. A track plays its chain's entries in turn, each phrase
+transposed by its entry's `transpose`. A row lasts as long as its longest
+chain, in beats; a shorter chain starts again to fill the row and is cut
+off where the row ends. An empty song cell is silence for its row, so a
+track can come in late or drop out for a few rows, and a row of empty song
+cells takes no time.
+
+Each row can carry **row markers**, keys on its table beside its song cells,
+acting at the row's end: `loop_start = true` marks where a loop goes back
+to, `loop_back = true` sends play to the nearest loop start at or above
+it (or to row 0 without one), and `stop = true` ends the song. Without a
+marker play goes on to the next row, and after the last row the song
+stops. Several loop start and loop back pairs divide a song into
+sections: an intro, a loop, an ending.
+[`examples/sections`](https://github.com/nekomata-engine/nekomata/tree/main/examples/sections)
+plays a level song in sections and switches between them with `song.jump`.
+
+```lua
+rows = {
+  { "intro", "pad" },                       -- plays once
+  { "verse", "drums", loop_start = true },
+  { "chorus", "drums", loop_back = true },  -- back to the verse
+},
+```
+
+A song that still has the older `loop` field is an error; see
+[Migrating from `loop`](#migrating-from-loop).
 
 ```lua
 local TUNE = {
   bpm = 100,
-  loop = true,
   instruments = {
     bass = { model = synth.VA, morph = 1, decay = 120 },
     lead = { model = synth.VA, shape = synth.ADSR, volume = 0.35 },
@@ -2480,10 +2611,11 @@ local TUNE = {
     ["02"] = { "02" },
   },
   rows = {
-    -- Track 2 plays both rows (two beats each) while track 1 plays row 1;
-    -- track 1's empty cell on row 2 sends it back to row 1.
+    -- Row 1 lasts track 1's four beats, track 2's two-beat chain playing
+    -- twice under it; on row 2 track 1 rests for two beats, then the
+    -- song loops back to row 1.
     { "01", "02" },
-    { false, "02" },
+    { false, "02", loop_back = true },
   },
 }
 
@@ -2509,7 +2641,7 @@ end
   than 8 tracks is an error that names what is wrong and where (`phrase
   '02': step 3: ...`, `chain '01': entry 2: unknown phrase '03'`, `row 1,
   track 2: unknown chain '04'`).
-  - `bpm` beats per minute (default `120`); `loop` (default `true`).
+  - `bpm` beats per minute (default `120`).
   - `instruments` maps a name to an instrument: the same fields as
     `synth.sfx` opts, often `require("instruments.<name>")` of an
     instrument file.
@@ -2521,25 +2653,48 @@ end
   - `chains` maps a name to a list of entries, each a phrase's name or
     `{ phrase = name, transpose = semitones }`; `transpose` (default `0`)
     shifts every note of the phrase, up or down.
-  - `rows` is a list of rows, each a list of up to 8 cells, left to right:
-    a chain's name, or `false` (or `""`) for an empty cell.
-- `song.play(handle)` — starts the song from the start of every track; a
-  playing song plays on. At most 8 songs play at once: playing another
-  while 8 play does nothing and logs a warning.
+  - `rows` is a list of rows, each a list of up to 8 song cells, left to right
+    (`song.play`, `song.jump`, `song.row` and `song.position` count them
+    from 0):
+    a chain's name, or `false` (or `""`) for an empty one, and the row
+    markers `loop_start`, `loop_back` and `stop`, each `true` or `false`.
+    Another key on a row, a marker that isn't a boolean, or a loop whose
+    rows hold no chain is an error naming the row.
+  - A song that still has the retired `loop` field is an error naming
+    `nekomata migrate` (see [Migrating from `loop`](#migrating-from-loop)).
+- `song.play(handle, row)` — starts the song at once from row `row`,
+  0-based, or from its first row without one; a playing song plays on.
+  At most 8 songs play at once: playing another while 8 play does nothing
+  and logs a warning.
+- `song.jump(handle, row)` — moves a playing song to row `row`, 0-based,
+  when the row it's on ends, so a game changes section on the beat. The
+  jump wins over that row's `loop_back` and `stop`, and after it the
+  target row's own markers apply. A second jump before the row ends
+  replaces the first. On a song that isn't playing it does nothing.
+  Both `song.play` and `song.jump` raise an error on a row the song
+  doesn't have (`song.jump: row 4 is past the song's 3 rows (0 to 2)`).
 - `song.stop(handle)` — stops one song and releases its voices.
 - `song.stop_all()` — stops every song. Live reload and reset already call
   it, and every handle is dead afterwards, so recompile (as above).
+- `song.row(handle)` — the row the song is on, 0-based, the same for
+  every track: nothing before it plays and once it has ended. Poll it to
+  sync to a section.
 - `song.position(handle, track)` — where track `track` (0 to 7, a row's
-  cells from the left) is: its row, the entry of that row's chain, and the
-  step of that entry's phrase, all 0-based: the step that last started,
-  even when a `DEL` holds back what it plays or a `HOP` started the phrase
-  part-way in. Nothing for an empty cell, a silent track or a dead handle. Safe to poll each
-  frame to sync visuals.
+  song cells from the left) is: the song's row, the entry of that row's chain,
+  and the step of that entry's phrase, all 0-based: the step that last
+  started, even when a `DEL` holds back what it plays or a `HOP` started
+  the phrase part-way in. Every track reports the same row. A track silent
+  on its row (an empty song cell, or after a `HOPFF`) gives `row, nil, nil`;
+  a song not yet played, one that has ended, or a dead handle gives
+  nothing. Safe to poll
+  each frame to sync visuals.
 
 Each track plays its phrase at the phrase's `steps_per_beat` against the
 song's `bpm`: a phrase at 2 steps a beat plays half-time against one at 4,
 and one at 3 plays triplets. Every track starts on the same sample and
-keeps time on its own, so the tracks meet exactly on every beat.
+keeps time on its own, so the tracks meet exactly on every beat, and every
+track starts the next row on the same sample. Once a song has ended, at a
+`stop` or after its last row, its handle goes.
 A chain whose phrases step at different rates stays on the beat too: each
 phrase starts exactly where the one before it ended. A `TPO` step command
 in any phrase sets the whole song's tempo, on every track, from its step on
@@ -2646,7 +2801,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `KIL` | `xx` | Stop the voice dead after xx ticks | ✓ | ✓ | ✓ |
 | `OFF` | `xx` | Release the voice after xx ticks | ✓ | ✓ | ✗ |
 | `CHA` | `xx` | The step plays with chance xx/FF; otherwise the track holds | ✓ | ✗ | ✗ |
-| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` stops the track | ✓ | ✓ | ✓ |
+| `HOP` | `xx` | After this step, end the phrase: the next phrase starts at step xx. `FF` silences the track until its row ends | ✓ | ✓ | ✓ |
 | `TPO` | `xx` | Song tempo in bpm | ✓ | ✓ | ✓ |
 | `PIT` | `xx` | Transpose this note by xx semitones, signed | ✓ | ✗ | ✗ |
 | `PSL` | `xx` | Glide into this note over xx ticks | ✓ | ✗ | ✗ |
@@ -2725,15 +2880,17 @@ Each command:
   playback, so a looping hi-hat line with a few `CHA` steps varies by itself,
   and a game's music doesn't repeat exactly. There is no seed.
 - **`HOP xx`** — as on the M8: after this step, the phrase ends, and the
-  track plays its next phrase (the chain's next entry, else its next row's
-  chain) from step xx (0-based) instead of from step 0. The other tracks
-  play on where they are. Use it to cut a phrase short (an odd-length bar,
-  a fill) or to start the next phrase part-way in. Where the next phrase
-  has no step xx, it starts from step 0. **`HOPFF`** stops the track: its
-  note is released and it plays nothing more until the song is played
-  again, even in a looping song. At the end of a one-shot song, where
-  there is no next phrase, a `HOP` silences the track as running out
-  would. A `CHA` step the dice skip doesn't `HOP`.
+  track plays its next phrase (the chain's next entry, or in the chain's
+  last entry the chain again, as it repeats to fill its row) from step xx
+  (0-based) instead of from step 0. The other tracks play on where they
+  are. Use it to cut a phrase short (an odd-length bar, a fill) or to start
+  the next phrase part-way in. Where the next phrase has no step xx, it
+  starts from step 0. **`HOPFF`** silences the track until its row ends:
+  its note is released, and on the next row it plays whatever chain is
+  there, so a chain can play once and rest for the rest of its row. A
+  row's length counts `HOP`s: a chain lasts one pass from step 0,
+  following its `HOP`s and ending at a `HOPFF`. A `CHA` step the dice
+  skip doesn't `HOP`.
 - **`TPO xx`** — sets the song's tempo to xx bpm (hex: `TPO78` is 120 bpm,
   `TPOFF` 255), on every track, from the start of its step: a track
   part-way through a step plays the rest of it at the new tempo, and each
@@ -4085,8 +4242,8 @@ switched to. Click SPACE to open the Sends tab.
 #### Arrangement screen
 
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
-  screen), LOOP (click to turn it on or off), what is playing (for the
-  song, its play time and the tempo it is playing at) and CLEAR UNUSED.
+  screen), what is playing (for the song, its play time and the tempo it
+  is playing at) and CLEAR UNUSED.
   CLEAR UNUSED counts the chains no song cell names and the phrases no
   placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
   them all; one `Ctrl+Z` puts them back. The song plays the same after.
@@ -4096,21 +4253,32 @@ switched to. Click SPACE to open the Sends tab.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),
   each naming a chain or empty, and above each track the row it is playing.
   There is no row limit: the grid scrolls past the last filled row, and the
-  empty rows after it aren't written.
+  empty rows after it aren't written. Beside each row's number are its
+  [row markers](#song): `[` loop start, `]` loop back, `■` stop, each in
+  a slot of its own. Click a slot to turn its marker on or off on that row,
+  or use `Ctrl+L`, `Ctrl+B` and `Ctrl+E` on the cursor's row. A song with
+  no markers stops after its last row; for a song that loops, put a loop
+  back on its last row.
 - **Chain pane** (right): the chain under the cursor, one line per **chain
   entry** (its phrase and transpose), up to 16, then an empty line for
   adding one.
-- **Song overview** (bottom): the whole song in time order, one lane per
-  track, so steps that start together sit one above the other whatever row
-  each track is on. Each chain entry's phrase is a block in its chain's
-  colour, as long as its steps last at its own steps per beat, with its notes
-  marked when there is room; the cursor's song cell is outlined. It runs
-  until the last track reaches its first empty row; with LOOP on, a track
-  that gets there sooner starts over from the first row. The ruler gives the
-  play time at each bar, counting every `TPO` the song plays on the way.
-  While the song plays, a line marks the playhead and the overview turns a
-  page to keep it in sight; played from the cursor's row, the overview starts
-  at that row. Click a place to move the song grid's cursor, the chain pane
+- **Song overview** (bottom): the song in time order, one lane per track,
+  its rows lined up across the lanes as they play: each row as long as its
+  longest chain, a line marking where it starts. Each chain entry's phrase is
+  a block in its chain's colour, as long as its steps last at its own steps
+  per beat, with its notes marked when there is room; the cursor's song cell
+  is outlined. A shorter chain repeats to fill its row and is cut off at the
+  row's end, an empty song cell leaves its lane blank for the row, and an
+  all-empty row takes no time. A `HOP` is followed: a chain whose last entry
+  hops starts over at that step, and after a `HOPFF` the lane is blank until
+  the row ends. The overview follows the row markers: it ends at a stop or
+  after the last row, and follows a loop back to its loop start once, so
+  the loop's first repeat shows, bracketing each pass along the foot of the
+  ruler. The ruler gives the play
+  time at each bar, counting every `TPO` the song plays on the way. While the
+  song plays, a line marks the playhead and the overview turns a page to keep
+  it in sight, following a loop back and a `song.jump`; played from the
+  cursor's row, the overview starts at that row. Click a place to move the song grid's cursor, the chain pane
   and the phrase screen to the step playing there; the mouse wheel scrolls a
   song too long to fit.
 
@@ -4122,10 +4290,12 @@ switched to. Click SPACE to open the Sends tab.
 | `Ctrl+Left/Right`, `Ctrl+Up/Down` | pick the chain by name, by 1 / by 5                          | pick the phrase by 1 / by 5, or move the transpose by 1 / 12 semitones |
 | letters, digits, `_`        | search the chains by name                                         | search the phrases by name (phrase column)              |
 | `Delete`                    | clear the song cells in place; nothing shifts                     | remove the chain entries, closing the gap               |
-| `Insert`                    |                                                                   | copy the chain entry, transpose included, pushing the rest down |
+| `Insert`                    | add an empty row at the cursor, pushing the rows below down       | copy the chain entry, transpose included, pushing the rest down |
+| `Ctrl+Delete`               | delete the selection's rows, moving the rows below up             |                                                         |
+| `Ctrl+L` / `Ctrl+B` / `Ctrl+E` | turn loop start / loop back / stop on or off on the cursor's row |                                                      |
 | `Shift+arrows`              | select a rectangle of song cells                                  | select chain entries (Up/Down)                          |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy, cut (clearing in place), paste (overwriting down and right, cut short at track 8) | copy, cut (closing the gap), paste (overwriting down, cut short at line 16) |
-| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass           | move the chain entries a place, swapping likewise       |
+| `Alt+Up` / `Alt+Down`       | move the song cells a row, swapping with what they pass (across all 8 tracks, the rows' markers move too) | move the chain entries a place, swapping likewise       |
 | `Ctrl+D`                    | clone each distinct chain the song cells name                     | clone the chain entries' phrases                        |
 | `Ctrl+Shift+D`              | deep clone: the chains and each distinct phrase they play         | as `Ctrl+D`                                             |
 | `Ctrl+R`                    | rename the chain everywhere                                       | rename the phrase everywhere                            |
@@ -4151,6 +4321,13 @@ a phrase, the number keys type into the search.
 There is one clipboard for song cells and one for chain entries; `Ctrl+V`
 pastes the one for where the cursor is.
 
+A row's markers stay with it: rows added or deleted above it move it and its
+markers together. Each marker change is one `Ctrl+Z`. An empty row takes no
+time, so adding one changes nothing you hear. The editor writes the markers as
+keys on the row, `{ "verse", false, "drums", loop_back = true }`. A song file
+that still has the retired `loop` opens read-only until `nekomata migrate`
+rewrites it (see [Migrating from `loop`](#migrating-from-loop)).
+
 A clone is named after the original: its first characters, `_` and the lowest
 free number, 8 characters in all, so `abcdefgh` clones to `abcde_01` (then
 `abcde_02`, ..., `abcd_100`, up to `a_999999`), `lead` to `lead_01`, and a
@@ -4166,15 +4343,16 @@ The editor never leaves a song that `song.compile` refuses. An action it
 refuses changes nothing, shows nothing, and writes one line to the log: a
 clone or rename on an empty song cell, a clone on the phrase screen, removing
 or cutting a chain's last chain entry, a 17th chain entry, a clone with no
-free name left, a rename to a name in use or one outside the rules, and a move
-past either end. The phrase screen's refusals are logged the same way. A
+free name left, a rename to a name in use or one outside the rules, a move
+past either end, and a marker that would leave a loop with no chain in it. The phrase screen's refusals are logged the same way. A
 paste cut short logs how many song cells or chain entries
 it dropped.
 
 `Space` plays the whole song, as `song.play` would, from the top, or with
 `Shift+Space` from the cursor's row: each track with a chain on that row starts
-there, and the others stay silent. Each track's row is lit as it plays, and
-the song grid's cursor follows its track's playhead. Opening a chain or a
+there, and the others stay silent, as `song.play(handle, row)` plays it. Each
+track's row is lit as it plays, and the song grid's cursor follows the row
+the song is on, back to a loop start at a loop back. Opening a chain or a
 phrase doesn't place it in the song, and `Space` on the chain pane or the
 phrase screen plays just that chain or phrase, looping, so a song can be
 written from the bottom up.

@@ -1036,6 +1036,9 @@ pub enum Event {
     },
     /// Stop song `id` in `slot` and release its voices.
     SongStop { slot: usize, id: u64 },
+    /// Send song `id` in `slot` to `row` at its playing row's end
+    /// ([`SongPlayer::jump`]).
+    SongJump { slot: usize, id: u64, row: usize },
 }
 
 /// One audio-thread-owned voice: a sounding instrument. Inactive voices are
@@ -1830,20 +1833,41 @@ impl SongSlot {
     };
 }
 
-/// A silent track's packed position: every position bit set.
+/// A silent track's packed position: every position bit set. A slot no
+/// song has played in holds it with tag 0, which no song's [`id_tag`] is.
 const SILENT: u64 = (1 << 48) - 1;
 
+/// The 16 bits [`pack_position`] keeps of song `id`: 1 to 0xFFFF, never
+/// 0, so no song reads a slot no song has played in as its own.
+fn id_tag(id: u64) -> u64 {
+    id % 0xFFFF + 1
+}
+
 /// Packs a song's id and one track's position into one atomic word, so a
-/// reader never pairs one song's id with another's position: the id's low
-/// 16 bits, then the row and the entry (12 bits each, at most 0xFFE) and
-/// the step (24 bits); [`SILENT`] for a silent track.
+/// reader never pairs one song's id with another's position: the id's
+/// [`id_tag`] (16 bits), then the row and the entry (12 bits each, at most
+/// 0xFFE) and the step (24 bits); [`SILENT`] for a silent track.
 fn pack_position(id: u64, at: Option<TrackPosition>) -> u64 {
     let position = at.map_or(SILENT, |at| {
         ((at.row.min(0xFFE) as u64) << 36)
             | ((at.entry.min(0xFFE) as u64) << 24)
             | at.step.min(0xFF_FFFF) as u64
     });
-    ((id & 0xFFFF) << 48) | position
+    (id_tag(id) << 48) | position
+}
+
+/// What [`pack_position`] packed for song `id`: `None` when the word holds
+/// another song's, `Some(None)` for a silent track.
+fn unpack_position(packed: u64, id: u64) -> Option<Option<TrackPosition>> {
+    if packed >> 48 != id_tag(id) {
+        return None;
+    }
+    let position = packed & SILENT;
+    Some((position != SILENT).then_some(TrackPosition {
+        row: (position >> 36) as usize & 0xFFF,
+        entry: (position >> 24) as usize & 0xFFF,
+        step: position as usize & 0xFF_FFFF,
+    }))
 }
 
 /// The engine: event ring, voice array and song slots. A single
@@ -1879,7 +1903,11 @@ pub struct AudioEngine {
     /// Per slot, each track's position in the playing song, packed by
     /// [`pack_position`]. Written audio, read game.
     song_positions: [[AtomicU64; MAX_TRACKS]; MAX_SONGS],
-    /// Per slot, the id of a one-shot song that ended there, until the game
+    /// Per slot, the row the playing song is on, packed as a position
+    /// whose entry and step are 0 ([`pack_position`]), [`SILENT`] once it
+    /// has ended. Written audio, read game.
+    song_rows: [AtomicU64; MAX_SONGS],
+    /// Per slot, the id of a song that ended there, until the game
     /// thread takes it; 0 for none. Written audio, read game.
     song_ended: [AtomicU64; MAX_SONGS],
     /// While true, music sequencing pauses: every song's clock
@@ -1935,6 +1963,7 @@ impl AudioEngine {
             seq: UnsafeCell::new(0),
             songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
             song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
+            song_rows: [const { AtomicU64::new(SILENT) }; MAX_SONGS],
             song_ended: [const { AtomicU64::new(0) }; MAX_SONGS],
             sequencing_paused: AtomicBool::new(false),
             applied: AtomicUsize::new(0),
@@ -2055,20 +2084,25 @@ impl AudioEngine {
             .get(slot)?
             .get(track)?
             .load(Ordering::Acquire);
-        if packed >> 48 != id & 0xFFFF {
-            return None;
-        }
-        let position = packed & SILENT;
-        Some((position != SILENT).then_some(TrackPosition {
-            row: (position >> 36) as usize & 0xFFF,
-            entry: (position >> 24) as usize & 0xFFF,
-            step: position as usize & 0xFF_FFFF,
-        }))
+        unpack_position(packed, id)
+    }
+
+    /// The row song `id` in `slot` is on, once the mixer has the song:
+    /// `Some(None)` once it has ended. `None` until then.
+    pub fn song_row(&self, slot: usize, id: u64) -> Option<Option<usize>> {
+        let packed = self.song_rows.get(slot)?.load(Ordering::Acquire);
+        unpack_position(packed, id).map(|at| at.map(|at| at.row))
     }
 
     /// Publishes where each track of `player`, playing in song slot `slot`,
-    /// is. Audio-thread only.
+    /// is, and its row. Audio-thread only.
     fn report_positions(&self, slot: usize, player: &SongPlayer) {
+        let row = player.row().map(|row| TrackPosition {
+            row,
+            entry: 0,
+            step: 0,
+        });
+        self.song_rows[slot].store(pack_position(player.id(), row), Ordering::Release);
         for (track, at) in self.song_positions[slot].iter().enumerate() {
             at.store(
                 pack_position(player.id(), player.position(track)),
@@ -2077,7 +2111,7 @@ impl AudioEngine {
         }
     }
 
-    /// Takes the id of a one-shot song that ended in `slot`. The mixer has
+    /// Takes the id of a song that ended in `slot`. The mixer has
     /// let go of it.
     pub fn take_song_ended(&self, slot: usize) -> Option<u64> {
         let id = self.song_ended.get(slot)?.swap(0, Ordering::AcqRel);
@@ -2224,7 +2258,7 @@ impl AudioEngine {
     }
 
     /// Advances every playing song one sample, sounding the steps that start
-    /// on it. A one-shot song that ends releases its voices and leaves its
+    /// on it. A song that ends releases its voices and leaves its
     /// slot. Audio-thread only.
     ///
     /// # Safety
@@ -2286,6 +2320,16 @@ impl AudioEngine {
                 {
                     *s = SongSlot::FREE;
                     apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: id });
+                }
+            }
+            Event::SongJump { slot, id, row } => {
+                // SAFETY: as for `SongStop`; the mixer is the player's
+                // only user while it plays.
+                if let Some(s) = songs.get_mut(slot)
+                    && let Some(player) = unsafe { s.player.as_mut() }
+                    && player.id() == id
+                {
+                    player.jump(row);
                 }
             }
             Event::ClearSends => {
@@ -2660,6 +2704,8 @@ impl AudioEngine {
 
 /// The master mixed processor. raylib invokes this on the audio thread with
 /// the interleaved f32 stereo buffer (`frames * 2` samples); we add in place.
+/// On Android each burst is timed for the audio thread's performance hint
+/// (`android::perf_hint`).
 ///
 /// # Safety
 /// Invoked by raylib on the audio thread only; `buffer` is valid for
@@ -2667,7 +2713,17 @@ impl AudioEngine {
 pub unsafe extern "C" fn mix(buffer: *mut std::ffi::c_void, frames: u32) {
     let buf = unsafe { std::slice::from_raw_parts_mut(buffer as *mut f32, frames as usize * 2) };
     // SAFETY: raylib calls this on the single audio thread (sole consumer).
-    unsafe { ENGINE.render(buf, frames as usize) };
+    #[cfg(not(android))]
+    unsafe {
+        ENGINE.render(buf, frames as usize)
+    };
+    // On Android the burst is timed for the audio thread's performance
+    // hint (ADR 0021).
+    // SAFETY: as above: the single audio thread.
+    #[cfg(android)]
+    unsafe {
+        crate::android::perf_hint::time_burst(frames, || ENGINE.render(buf, frames as usize))
+    };
 }
 
 /// Attaches [`mix`] to the master mix, once. Idempotent.
@@ -2678,6 +2734,8 @@ pub unsafe fn attach(audio: &sola_raylib::prelude::RaylibAudio) {
     if !ENGINE.attached.swap(true, Ordering::AcqRel) {
         // SAFETY: the mixer isn't attached yet, so it can't be running.
         unsafe { ENGINE.install_part_renderers() };
+        #[cfg(android)]
+        crate::android::perf_hint::prepare();
         unsafe { audio.attach_audio_mixed_processor(mix) };
     }
 }
@@ -2927,11 +2985,11 @@ mod tests {
         use crate::song::{PhraseSpec, SongSpec};
         let mut spec = SongSpec {
             bpm,
-            looping,
             instruments: Default::default(),
             phrases: Default::default(),
             chains: Default::default(),
             rows: vec![vec![]],
+            markers: crate::song::tests::looping_markers(looping, 1),
         };
         for (t, (steps, instrument)) in tracks.into_iter().enumerate() {
             spec.instruments.insert(format!("i{t}"), instrument);
@@ -2957,6 +3015,44 @@ mod tests {
         let song = Box::into_raw(Box::new(song));
         let player = Box::into_raw(Box::new(SongPlayer::new(id, unsafe { &*song })));
         e.post(Event::SongStart { slot, player, song });
+    }
+
+    #[test]
+    fn a_slot_no_song_has_played_in_holds_no_songs_position() {
+        let e = fresh();
+        let first = crate::song::SongHandle::FIRST_ID;
+        // Ids whose low 16 bits are 0, the first song's among them.
+        for id in [first, first + 0x1_0000, 0x7_0000_0000] {
+            assert_eq!(e.song_row(0, id), None, "song {id:#x}'s row");
+            assert_eq!(e.song_position(0, id, 0), None, "song {id:#x}'s track");
+        }
+    }
+
+    #[test]
+    fn a_song_whose_id_bits_wrap_to_0_reports_its_position() {
+        let e = fresh();
+        let id = crate::song::SongHandle::FIRST_ID + 0x1_0000;
+        let patch = psl_patch(true);
+        let steps = ["C4", "D4"]
+            .map(|n| crate::pattern::parse_note_token(n).unwrap())
+            .to_vec();
+        start_song(
+            &e,
+            0,
+            id,
+            one_row_song(vec![(steps, patch)], 60.0, 1.0, true),
+        );
+        let _ = e.render_for_test(48_000 + 100);
+        assert_eq!(e.song_row(0, id), Some(Some(0)));
+        assert_eq!(
+            e.song_position(0, id, 0),
+            Some(Some(TrackPosition {
+                row: 0,
+                entry: 0,
+                step: 1
+            }))
+        );
+        assert_eq!(e.song_row(0, id + 1), None, "another song's");
     }
 
     /// A looping one-track song of `steps` at 60 bpm, one step a beat,

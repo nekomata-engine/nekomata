@@ -9,7 +9,14 @@ that every track plays together, and the loop and stop marks on rows it
 turned down come back as **row markers**. Its phrases, chains, single
 song tempo, song files and two-screen editor stand. Amends ADR 0035
 too: where play goes after a `HOP` at a chain's end, and how far
-`HOPFF` stops a track. Not built yet.
+`HOPFF` stops a track. Built: rows line up in time and carry loop
+start, loop back and stop markers (#421); `song.play` takes a row,
+`song.jump` changes section at the row's end and `song.row` reports the
+row (#422); the song editor sets the markers on a row and its LOOP field
+goes (#423); `nekomata migrate` turns a song's `loop` into a loop back
+and `song.compile` refuses `loop` (#424); the song overview lines its
+rows up in time and brackets loops, and the editor's cursor follows
+loop backs and jumps (#425).
 
 ## Context
 
@@ -138,9 +145,13 @@ the next one starts at step xx), but works inside the row:
   chains differ in length plays differently now: the shorter ones repeat
   and are cut off at the longest one's end, where before each wrapped on
   its own length. Migrate reports the song, row and tracks affected and
-  leaves the notes alone, since there's no exact translation. Every song
-  in `examples/` is one row of chains of equal length, so none of them
-  changes. `song.compile` refuses a song that still has `loop` and names
+  leaves the notes alone, since there's no exact translation. A song
+  file with no `loop` used to loop and now stops: migrate can't tell
+  whether that was meant, so it names such files and leaves them be.
+  A one-shot pattern's song pads its shorter tracks with rests to the
+  longest track's length, so they fall silent as they did instead of
+  repeating. Every song in `examples/` is one row of chains of equal
+  length, so none of them changes. `song.compile` refuses a song that still has `loop` and names
   `nekomata migrate`, as `pattern.*` does.
 - **The editor.** The row-number column shows the markers (`[` loop
   start, `]` loop back, `■` stop), and each marker toggle is one undoable

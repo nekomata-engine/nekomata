@@ -201,6 +201,16 @@ details, no specs.
   document.
   _Avoid_: README (that's the repo's front page, which points into the
   manual).
+- **Agent guidance** — the engine's instructions for coding agents
+  working on a **project**: how its API, **live reload** and project
+  files work. Like the **manual**, every project carries the copy for
+  its engine version; the game's own notes for agents are the
+  developer's, kept apart from it.
+  _Avoid_: AI features, AI instructions.
+- **Working mode** — how coding agents help on a **project**, as its
+  developer chose: **coach** (the agent explains and points to the
+  functions and **manual** sections to use, and leaves the developer's
+  files alone) or **code** (the agent writes the game's code).
 
 ## Persistence
 

@@ -20,7 +20,7 @@ fn play(mixer: &AudioEngine, instrument: &str, steps: &str, frames: usize) -> Fr
     let steps: mlua::Table = lua.load(format!("return {steps}")).eval().unwrap();
     let spec = SongSpec {
         bpm: 120.0,
-        looping: false,
+        markers: Vec::new(),
         instruments: [("kit".to_string(), opts)].into(),
         phrases: [(
             "p".to_string(),

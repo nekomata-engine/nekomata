@@ -43,8 +43,9 @@ nekomata dev
 ```
 
 `init` writes a `main.lua` with `_init` / `_update` / `_draw` stubs, Lua LSP
-setup, and `NEKOMATA_MANUAL.md`, the manual for your engine version. Edit
-`main.lua`, save, and the change shows up straight away:
+setup, `NEKOMATA_MANUAL.md`, the manual for your engine version, and
+guidance for coding agents. Edit `main.lua`, save, and the change shows up
+straight away:
 
 ```lua
 function _draw(_dt)
@@ -73,6 +74,9 @@ end
 - **Dev tools.** Synth instrument and song editors, an animation editor, a
   jukebox, sprite sheet editor, save inspector and colour palette.
   [More](NEKOMATA_MANUAL.md#tools)
+- **Works with coding agents.** Every project carries guidance for coding
+  agents, and you choose whether they coach you through the code or write it.
+  [More](NEKOMATA_MANUAL.md#working-with-coding-agents)
 - **Small, fixed API.** You can't do everything, but you've got what you need
   for a great 2D game.
 - **Constraints that spark ideas.** 320×180 by default, a 16×16 sprite grid,

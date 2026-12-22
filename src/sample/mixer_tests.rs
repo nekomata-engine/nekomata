@@ -274,7 +274,7 @@ fn a_song_phrase_plays_a_sample_part_on_its_step() {
     // sample 6000.
     let spec = SongSpec {
         bpm: 120.0,
-        looping: false,
+        markers: Vec::new(),
         instruments: [("kit".to_string(), opts)].into(),
         phrases: [(
             "p".to_string(),

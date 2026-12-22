@@ -99,6 +99,13 @@ to check it.
   the error if any of it fails (`--frames N` runs longer). It presses no
   buttons and draws nothing, so it shows the game runs, not that it plays
   right: code behind a button press or a later level isn't reached.
+- To reach code behind input, run `nekomata dev` in the background and send
+  keys through the operating system (`xdotool` on X11, `ydotool` on Wayland,
+  `osascript` on macOS, `SendKeys` from PowerShell on Windows). The keys are
+  the game's bindings: `input.mapping_for(input.BTN1)` names one. Keys reach
+  only the focused window, and an unfocused game stops calling `_update`
+  unless `_config` sets `pause_on_focus_lost = false`, so focus the game
+  window first.
 - While the developer plays, run `nekomata dev` in the background and read its
   terminal output: reloads, `print` lines and Lua errors all land there. A save
   that doesn't compile is skipped and its error printed, so a clean reload line

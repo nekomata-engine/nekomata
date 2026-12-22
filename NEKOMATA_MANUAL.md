@@ -558,7 +558,8 @@ p = anim.player(set)    -- animation player over a table of animations by name
 p:play(name, restart?)  -- no-op if already playing, unless restart
 p:update(dt)            -- advance by dt * p.speed; returns events crossed
 p:spr()                 -- sprite index showing now
-p:done()                -- true once a "once" animation has ended
+p:done(name?)           -- true once a "once" animation (named: that one) has ended
+p:playing(name?)        -- true from a play until a "once" animation ends
 ```
 
 ### Compound assignment operators
@@ -3256,8 +3257,15 @@ end
   events from the one you left. It raises the `anim.events` error if one update
   spans more than 10 000 cycles of a `loop` with events.
 - `p:spr()` — the sprite index showing now.
-- `p:done()` — true once a `once` animation has reached its end (it holds its
-  last frame). Always false for a `loop`.
+- `p:done(name?)` — true once a `once` animation has reached its end (it holds
+  its last frame). Always false for a `loop`. Given `name`, true only when
+  `name` is the current animation (`p.name`): `p:done("attack")` is
+  `p.name == "attack" and p:done()`.
+- `p:playing(name?)` — true from a `play` until a `once` animation reaches its
+  end, and false before the first `play`; a `loop` plays on, and `speed = 0`
+  does not end it. Given `name`, true only when `name` is the current
+  animation, so `not p:playing("bonk")` lets a bonk finish before anything else
+  plays. Both raise the `play` error for a name `set` doesn't have.
 - `p.speed` — clock multiplier, default 1. Set it from the character's velocity
   to speed a walk cycle up, or to 0 to freeze it.
 

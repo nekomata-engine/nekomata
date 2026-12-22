@@ -363,6 +363,61 @@ fn done_is_true_only_once_a_once_animation_reaches_its_end() {
 }
 
 #[test]
+fn done_with_a_name_is_true_only_once_that_animation_reaches_its_end() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      eq(p:done("hit"), false, "nothing playing")
+      p:play("hit")
+      eq(p:done("hit"), false, "at its start")
+      p:update(0.1)
+      eq(p:done("hit"), true, "at its end")
+      p:update(5)
+      eq(p:done("hit"), true, "long after its end")
+      eq(p:done("idle"), false, "another animation's name")
+      eq(p:done(nil), true, "nil is the same as no name")
+      p:play("walk")
+      eq(p:done("hit"), false, "no longer the current animation")
+      p:update(100)
+      eq(p:done("walk"), false, "a loop is never done")
+    "#,
+    );
+}
+
+#[test]
+fn playing_is_true_from_a_play_until_a_once_animation_reaches_its_end() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      eq(p:playing(), false, "nothing playing")
+      eq(p:playing("hit"), false, "nothing playing, named")
+      p:play("hit")
+      eq(p:playing(), true, "at its start")
+      eq(p:playing("hit"), true, "at its start, named")
+      eq(p:playing("idle"), false, "another animation's name")
+      p.speed = 0
+      p:update(10)
+      eq(p:playing("hit"), true, "frozen by speed 0")
+      p.speed = 1
+      p:update(0.099)
+      eq(p:playing("hit"), true, "just before its end")
+      p:update(0.001)
+      eq(p:playing("hit"), false, "at its end")
+      eq(p:playing(), false, "holding its last frame is not playing")
+      p:update(5)
+      eq(p:playing("hit"), false, "long after its end")
+      p:play("hit", true)
+      eq(p:playing("hit"), true, "restarted")
+      p:play("walk")
+      p:update(100)
+      eq(p:playing("walk"), true, "a loop plays on")
+      eq(p:playing(nil), true, "nil is the same as no name")
+      eq(p:playing("hit"), false, "no longer the current animation")
+    "#,
+    );
+}
+
+#[test]
 fn a_player_before_its_first_play_shows_nothing() {
     run_player(
         r#"
@@ -383,6 +438,24 @@ fn playing_an_unknown_animation_raises_an_error_listing_the_known_ones() {
       err = tostring(err)
       assert(err:find('"wlak"', 1, true), err)
       assert(err:find("hit, idle, walk", 1, true), err)
+    "#,
+    );
+}
+
+#[test]
+fn asking_done_or_playing_of_an_unknown_animation_raises_an_error_at_the_caller() {
+    run_player(
+        r#"
+      local p = anim.player(SET)
+      p:play("hit")
+      for _, method in ipairs({ "done", "playing" }) do
+        local ok, err = pcall(function() p[method](p, "hti") end)
+        assert(not ok, method .. ": expected an error")
+        err = tostring(err)
+        assert(err:find('"hti"', 1, true), err)
+        assert(err:find("hit, idle, walk", 1, true), err)
+        assert(err:find("anim_test", 1, true), method .. ": raised at the caller: " .. err)
+      end
     "#,
     );
 }

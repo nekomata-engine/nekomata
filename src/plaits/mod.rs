@@ -435,7 +435,7 @@ fn apply_gain(channel: &mut [f32], gain: f32, limiter: &mut Limiter) {
 }
 
 /// Plays one part's model: renders it a block ahead and hands the samples
-/// to the mixer one at a time. Owns the part's [`WorkBuffer`], so it is
+/// to the mixer a run at a time. Owns the part's [`WorkBuffer`], so it is
 /// about 16 KB: the mixer allocates one per part when it starts and reuses
 /// them for every note.
 pub struct PartRenderer {
@@ -502,9 +502,37 @@ impl PartRenderer {
 
     /// The next sample of the main and aux outputs. At the start of each
     /// block it reads the controls from `controls` and whether the note is
-    /// held from `gate`; between block starts both are ignored.
+    /// held from `gate`; between block starts both are ignored. The mixer
+    /// reads a run at a time ([`take`](Self::take)).
+    #[cfg(any(test, feature = "synth-bench"))]
     #[inline]
     pub fn next_sample(&mut self, gate: bool, controls: impl FnOnce() -> Controls) -> (f32, f32) {
+        let (out, aux) = self.take(1, gate, controls);
+        (out[0], aux[0])
+    }
+
+    /// How many samples [`take`](Self::take) can hand out before the next
+    /// block starts: a whole block when one starts next.
+    #[inline]
+    pub fn block_left(&self) -> usize {
+        if self.pos >= BLOCK_SIZE {
+            BLOCK_SIZE
+        } else {
+            BLOCK_SIZE - self.pos
+        }
+    }
+
+    /// The next `n` samples of the main and aux outputs, `n` at most
+    /// [`block_left`](Self::block_left). When a block starts next it
+    /// renders it first, reading the controls from `controls` and whether
+    /// the note is held from `gate`; otherwise both are ignored.
+    #[inline]
+    pub fn take(
+        &mut self,
+        n: usize,
+        gate: bool,
+        controls: impl FnOnce() -> Controls,
+    ) -> (&[f32], &[f32]) {
         if self.pos >= BLOCK_SIZE {
             let trigger = match (gate, self.gate_was_high) {
                 (true, false) => trigger::RISING_EDGE | trigger::HIGH,
@@ -526,8 +554,9 @@ impl PartRenderer {
             self.pos = 0;
         }
         let i = self.pos;
-        self.pos += 1;
-        (self.out[i], self.aux[i])
+        let end = (i + n).min(BLOCK_SIZE);
+        self.pos = end;
+        (&self.out[i..end], &self.aux[i..end])
     }
 }
 

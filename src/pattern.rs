@@ -312,6 +312,12 @@ impl PatternClock {
         self.exact_start(self.next_tick)
     }
 
+    /// How many of the next [`tick`](Self::tick)s start nothing: `0`
+    /// when the next one starts a tick.
+    pub fn quiet_samples(&self) -> u64 {
+        self.tick_start(self.next_tick).saturating_sub(self.elapsed)
+    }
+
     /// Sets the tempo from sample `at` (exact, unrounded), between ticks:
     /// what's left of the tick under way then lasts as long as the new
     /// tempo says, and every tick after it runs at `bpm`. How a song's

@@ -2113,7 +2113,7 @@ mod tests {
                 "meta/nekomata.lua is missing `{stub}...)`"
             );
         }
-        assert_eq!(stubs.len(), 7, "{stubs:?}");
+        assert_eq!(stubs.len(), 8, "{stubs:?}");
     }
 
     /// Runs a Lua chunk against the util harness with the `feq` and

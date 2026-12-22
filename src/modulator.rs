@@ -1,6 +1,12 @@
 //! Modulators for the callback mixer. Pure DSP (no heap, no locks, no
 //! panic), ticked per sample on the audio thread.
 //!
+//! A part's [`Modulators`] advance their contours a block of
+//! [`MOD_BLOCK`] samples at a time and ramp what they give linearly
+//! across it, so a contour costs once a block, not once a sample. A gate
+//! change starts a new block at that sample, so a note-off still releases
+//! on the sample it lands on.
+//!
 //! A part has [`MOD_SLOTS`] modulator slots ([`ModSlots`], resolved and
 //! `Copy`, so a note-on carries them). Each slot aims a contour at one part
 //! parameter ([`ModDest`]) with an amount. At note-on the slots become a
@@ -33,7 +39,7 @@
 //! infinite hold is a ramp that stays up.
 //!
 //! Times are authored in ms and converted to sample counts at construction, so
-//! `tick` does only integer compares and a couple of multiplies.
+//! a contour does only integer compares and a couple of multiplies.
 
 use crate::synth::SAMPLE_RATE;
 
@@ -177,12 +183,54 @@ impl Envelope {
     /// (note-off) moves into Release from wherever it is; AHD/DRUM self-
     /// terminate regardless, ADSR waits in Sustain until the gate drops.
     pub fn tick(&mut self, gate: bool) -> f32 {
-        // A gate drop before Release cuts to release from the last level.
+        self.follow_gate(gate);
+        let gain = self.gain();
+        self.level = gain;
+        self.advance();
+        gain
+    }
+
+    /// Advances `n` samples as `n` [`tick`](Self::tick)s with `gate` would,
+    /// a stage at a time, and returns the gain the next tick would give,
+    /// which becomes [`current_gain`](Self::current_gain).
+    fn skip(&mut self, gate: bool, mut n: u32) -> f32 {
+        self.follow_gate(gate);
+        while n > 0 {
+            let len = match self.stage {
+                Stage::Attack => self.attack,
+                Stage::Hold if self.hold != ENDLESS => self.hold,
+                Stage::Decay => self.decay,
+                Stage::Release => self.release,
+                Stage::Hold | Stage::Sustain | Stage::Done => {
+                    self.t = self.t.saturating_add(n);
+                    break;
+                }
+            };
+            // Ticks until `advance` moves on: a zero-length stage still
+            // plays one sample.
+            let left = len.saturating_sub(self.t).max(1);
+            if n < left {
+                self.t += n;
+                break;
+            }
+            n -= left;
+            self.t += left - 1;
+            self.advance();
+        }
+        self.level = self.gain();
+        self.level
+    }
+
+    /// A gate drop before Release cuts to release from the last level.
+    fn follow_gate(&mut self, gate: bool) {
         if !gate && !matches!(self.stage, Stage::Release | Stage::Done) {
             self.enter_release();
         }
+    }
 
-        let gain = match self.stage {
+    /// The gain at the current sample, without advancing.
+    fn gain(&self) -> f32 {
+        match self.stage {
             Stage::Attack => ramp_up(self.t, self.attack),
             Stage::Hold => 1.0,
             Stage::Decay => {
@@ -208,11 +256,7 @@ impl Envelope {
                 self.release_from * lin
             }
             Stage::Done => 0.0,
-        };
-
-        self.level = gain;
-        self.advance();
-        gain
+        }
     }
 
     /// Moves to the next stage when the current one's duration elapses.
@@ -617,14 +661,15 @@ impl Lfo {
         }
     }
 
-    /// The contour for this sample, `-1..=1`, then advances.
-    fn tick(&mut self) -> f32 {
-        let c = self.shape.at(self.phase as f32);
-        self.phase += self.step;
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
-        }
-        c
+    /// The contour at the current sample, `-1..=1`.
+    fn value(&self) -> f32 {
+        self.shape.at(self.phase as f32)
+    }
+
+    /// Advances `n` samples.
+    fn skip(&mut self, n: u32) {
+        self.phase += self.step * f64::from(n);
+        self.phase -= self.phase.floor();
     }
 }
 
@@ -768,14 +813,16 @@ impl Modulator {
         }
     }
 
-    /// The contour for this sample, then advances: an envelope's `0..=1`
-    /// or an LFO's `-1..=1`, but `0..=1` for an LFO aimed at the level,
-    /// so it dips from full.
-    fn tick(&mut self, gate: bool) -> f32 {
+    /// Advances `n` samples with the note's `gate`, and returns the
+    /// contour at the sample it reaches: an envelope's `0..=1` or an LFO's
+    /// `-1..=1`, but `0..=1` for an LFO aimed at the level, so it dips
+    /// from full.
+    fn skip(&mut self, gate: bool, n: u32) -> f32 {
         match &mut self.contour {
-            Contour::Envelope(env) => env.tick(gate || !self.follows_gate),
+            Contour::Envelope(env) => env.skip(gate || !self.follows_gate, n),
             Contour::Lfo(lfo) => {
-                let c = lfo.tick();
+                lfo.skip(n);
+                let c = lfo.value();
                 if self.dest == ModDest::Level {
                     0.5 + 0.5 * c
                 } else {
@@ -786,19 +833,38 @@ impl Modulator {
     }
 }
 
+/// Samples a block of the modulators lasts: their contours advance once a
+/// block, and what they give ramps across it. Plaits' block, so the
+/// controls it reads at a block's start move as often as they can.
+pub const MOD_BLOCK: u32 = crate::plaits::BLOCK_SIZE as u32;
+
+/// The level and the summed offsets at one sample, indexed by
+/// [`ModDest::index`]; the level stands where [`ModDest::Level`]'s offset
+/// would.
+type Contours = [f32; ModDest::COUNT];
+
 /// What a part's modulators say for one sample.
 #[derive(Debug, Clone, Copy)]
 pub struct ModValues {
     /// The part's level, `0..=1`.
     pub level: f32,
-    offsets: [f32; ModDest::COUNT],
+    /// The block's values at its start, and how far each moves a sample.
+    from: Contours,
+    step: Contours,
+    /// Samples into the block.
+    at: f32,
 }
 
 impl ModValues {
     /// The summed offset for `dest` (semitones for pitch); `0` for
     /// [`ModDest::Level`], which [`level`](Self::level) carries.
     pub fn offset(&self, dest: ModDest) -> f32 {
-        self.offsets[dest.index()]
+        if dest == ModDest::Level {
+            0.0
+        } else {
+            let i = dest.index();
+            self.from[i] + self.step[i] * self.at
+        }
     }
 }
 
@@ -810,22 +876,90 @@ const UNSHAPED_RELEASE_MS: f32 = 5.0;
 /// ends once a level envelope at full amount has run out (its level is
 /// then zero for good). A part with no such envelope plays until note-off,
 /// then fades out over [`UNSHAPED_RELEASE_MS`].
+///
+/// They run a block of [`MOD_BLOCK`] samples at a time: at a block's start
+/// the contours jump to its end, and each sample of the block ramps from
+/// the values at its start to those at its end.
 #[derive(Debug, Clone, Copy)]
 pub struct Modulators {
+    /// The contours, at the end of the current block.
+    run: Running,
+    /// The contours as the current block began, so a gate change partway
+    /// through it can play up to that sample and start a new block there.
+    began: Running,
+    /// The gate the current block plays with.
+    gate: bool,
+    /// Samples of the current block played.
+    played: u32,
+    /// The values at the current block's start and end.
+    from: Contours,
+    to: Contours,
+    /// How far each value moves a sample across the block.
+    step: Contours,
+    /// The level from the most recent tick.
+    level: f32,
+    /// Whether the part was silent for good as the current block began.
+    done: bool,
+}
+
+/// A part's running contours.
+#[derive(Debug, Clone, Copy)]
+struct Running {
     slots: [Option<Modulator>; MOD_SLOTS],
     /// The note-off fade of a part no level envelope ends.
     fade: Option<Envelope>,
-    /// The level from the most recent tick.
-    level: f32,
+}
+
+impl Running {
+    /// Advances every contour `n` samples with the note's `gate`, and
+    /// returns the values at the sample it reaches.
+    fn skip(&mut self, gate: bool, n: u32) -> Contours {
+        let mut v = [0.0; ModDest::COUNT];
+        v[ModDest::Level.index()] = 1.0;
+        for m in self.slots.iter_mut().flatten() {
+            let c = m.skip(gate, n);
+            if m.dest == ModDest::Level {
+                v[ModDest::Level.index()] *= 1.0 - m.amount + m.amount * c;
+            } else {
+                v[m.dest.index()] += m.amount * c;
+            }
+        }
+        if let Some(fade) = &mut self.fade {
+            v[ModDest::Level.index()] *= fade.skip(gate, n);
+        }
+        v
+    }
+
+    /// True once the part is silent for good.
+    fn is_done(&self) -> bool {
+        match &self.fade {
+            Some(fade) => fade.is_done(),
+            None => self
+                .slots
+                .iter()
+                .flatten()
+                .any(|m| m.ends_part() && m.is_done()),
+        }
+    }
 }
 
 impl Modulators {
     /// Finished modulators for an inactive voice slot.
     pub const fn silent() -> Self {
-        Self {
+        let run = Running {
             slots: [None; MOD_SLOTS],
             fade: Some(Envelope::silent()),
+        };
+        Self {
+            run,
+            began: run,
+            gate: false,
+            played: MOD_BLOCK,
+            from: [0.0; ModDest::COUNT],
+            to: [0.0; ModDest::COUNT],
+            step: [0.0; ModDest::COUNT],
             level: 0.0,
+            done: true,
         }
     }
 
@@ -857,31 +991,62 @@ impl Modulators {
             });
         }
         let ends_itself = running.iter().flatten().any(Modulator::ends_part);
-        Self {
+        let mut run = Running {
             slots: running,
             fade: (!ends_itself)
                 .then(|| Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.0, 1.0, UNSHAPED_RELEASE_MS)),
+        };
+        // The values at the note-on: the first block ramps from them.
+        let to = run.skip(true, 0);
+        Self {
+            run,
+            began: run,
+            gate: true,
+            played: MOD_BLOCK,
+            from: to,
+            to,
+            step: [0.0; ModDest::COUNT],
             level: 0.0,
+            done: false,
         }
     }
 
-    /// Advances every slot one sample; `gate` is whether the note is held.
+    /// Advances one sample; `gate` is whether the note is held.
+    #[inline]
     pub fn tick(&mut self, gate: bool) -> ModValues {
-        let mut level = 1.0;
-        let mut offsets = [0.0; ModDest::COUNT];
-        for m in self.slots.iter_mut().flatten() {
-            let c = m.tick(gate);
-            if m.dest == ModDest::Level {
-                level *= 1.0 - m.amount + m.amount * c;
-            } else {
-                offsets[m.dest.index()] += m.amount * c;
-            }
+        if self.played == MOD_BLOCK || gate != self.gate {
+            self.start_block(gate);
         }
-        if let Some(fade) = &mut self.fade {
-            level *= fade.tick(gate);
+        let at = self.played as f32;
+        self.played += 1;
+        let l = ModDest::Level.index();
+        self.level = self.from[l] + self.step[l] * at;
+        ModValues {
+            level: self.level,
+            from: self.from,
+            step: self.step,
+            at,
         }
-        self.level = level;
-        ModValues { level, offsets }
+    }
+
+    /// Starts a block at this sample with `gate`. After a whole block the
+    /// contours are already here; a gate change partway through one plays
+    /// the contours from the block's start up to this sample first.
+    fn start_block(&mut self, gate: bool) {
+        if self.played < MOD_BLOCK {
+            self.run = self.began;
+            self.to = self.run.skip(self.gate, self.played);
+        }
+        self.from = self.to;
+        self.done = self.run.is_done();
+        self.began = self.run;
+        self.to = self.run.skip(gate, MOD_BLOCK);
+        let per_sample = 1.0 / MOD_BLOCK as f32;
+        for ((step, to), from) in self.step.iter_mut().zip(&self.to).zip(&self.from) {
+            *step = (to - from) * per_sample;
+        }
+        self.gate = gate;
+        self.played = 0;
     }
 
     /// The level from the most recent tick (`0` before the first); the
@@ -890,16 +1055,10 @@ impl Modulators {
         self.level
     }
 
-    /// True once the part is silent for good.
+    /// True once the part is silent for good: checked as each block
+    /// starts.
     pub fn is_done(&self) -> bool {
-        match &self.fade {
-            Some(fade) => fade.is_done(),
-            None => self
-                .slots
-                .iter()
-                .flatten()
-                .any(|m| m.ends_part() && m.is_done()),
-        }
+        self.done
     }
 }
 
@@ -1047,7 +1206,9 @@ mod tests {
     #[test]
     fn each_lfo_shape_traces_its_contour_through_a_cycle() {
         // A 1 Hz LFO at the pitch, amount 1: its offset at each eighth of
-        // the cycle, and again a cycle later.
+        // the cycle, and again a cycle later. Read a block past each
+        // eighth, since a jump (the square's, a ramp's wrap) ramps across
+        // the block it lands in.
         let eighths = |shape| {
             let mut slots = ModSlots::default();
             slots.push(ModSpec::lfo(shape, LfoRate::Hz(1.0), ModDest::Pitch, 1.0));
@@ -1055,7 +1216,7 @@ mod tests {
             let mut out = Vec::new();
             for i in 0..SAMPLE_RATE * 2 {
                 let v = mods.tick(true).offset(ModDest::Pitch);
-                if i % (SAMPLE_RATE / 8) == 0 {
+                if i % (SAMPLE_RATE / 8) == MOD_BLOCK {
                     out.push(v);
                 }
             }
@@ -1089,6 +1250,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn skipping_samples_lands_where_ticking_them_does() {
+        let envs = [
+            Envelope::new(ModShape::Ahd, 1.0, 0.5, 2.0, 0.0, 0.0),
+            Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.3, 0.6, 0.2),
+            Envelope::new(ModShape::Drum, 0.1, 0.0, 1.0, 0.0, 0.0),
+            Envelope::new(ModShape::Ahd, 0.2, f32::INFINITY, 1.0, 0.0, 0.0),
+            Envelope::new(ModShape::Adsr, 0.0, 0.0, 0.0, 1.0, 0.0),
+        ];
+        for env in envs {
+            for n in 0..40 {
+                for gate_off in [None, Some(0), Some(n / 2)] {
+                    let (mut ticked, mut skipped) = (env, env);
+                    // Up to the gate drop with the gate held, then the rest
+                    // with it dropped.
+                    let split = gate_off.unwrap_or(n).min(n);
+                    for _ in 0..split {
+                        ticked.tick(true);
+                    }
+                    skipped.skip(true, split);
+                    let at = split;
+                    let mut got = skipped.gain();
+                    if at < n {
+                        for _ in at..n {
+                            ticked.tick(gate_off.is_none());
+                        }
+                        got = skipped.skip(gate_off.is_none(), n - at);
+                    }
+                    let want = ticked.gain();
+                    let state = |e: &Envelope| (e.stage, e.t);
+                    assert_eq!(state(&skipped), state(&ticked), "{env:?} after {n}");
+                    // A gate drop releases from the gain at its sample, where
+                    // a tick releases from the one before.
+                    if gate_off.is_none() {
+                        assert_eq!(got, want, "{env:?} after {n}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_level_follows_its_envelope_and_a_note_off_releases_on_its_sample() {
+        let env = EnvSpec {
+            attack_ms: 2.0,
+            hold_ms: 1.0,
+            decay_ms: 3.0,
+            sustain: 0.5,
+            release_ms: 2.0,
+        };
+        let mut slots = ModSlots::default();
+        slots.push(ModSpec::envelope(ModShape::Adsr, env, ModDest::Level, 1.0));
+        let mut mods = Modulators::new(&slots, DEFAULT_TEMPO_BPM);
+        let mut reference = Envelope::new(ModShape::Adsr, 2.0, 1.0, 3.0, 0.5, 2.0);
+        // Mid-block, so the note-off starts a block of its own.
+        let off = 30 * MOD_BLOCK + 5;
+        for i in 0..off + ms(3) {
+            let gate = i < off;
+            let got = mods.tick(gate).level;
+            let want = reference.tick(gate);
+            assert!((got - want).abs() < 0.01, "sample {i}: {got}, want {want}");
+            if i == off {
+                assert_eq!(got, 0.5, "the release starts from the sustain");
+            }
+            if i == off + 1 {
+                assert!(got < 0.5, "and falls from the note-off's sample");
+            }
+        }
+        assert!(mods.is_done());
     }
 
     #[test]

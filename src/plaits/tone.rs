@@ -7,7 +7,7 @@
 //! a [`PartTone`] is the per-part state the mixer keeps, small and
 //! allocation-free. With the gate and filter off a part costs a crossfade
 //! and a multiply. A stereo **sample** runs through
-//! [`PartTone::next_frame`], the filter on each side.
+//! [`PartTone::render_frames`], the filter on each side.
 //!
 //! The filter is stmlib's state-variable filter, as Plaits' own models use
 //! it; the cutoff and resonance scales are nekomata's.
@@ -101,13 +101,12 @@ impl Default for ToneSettings {
     }
 }
 
-/// How far a part's modulators move its tone controls this sample, each
+/// How far a part's modulators move its filter at a block's start, each
 /// added to the setting and clamped to `0.0..=1.0`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToneOffsets {
     pub cutoff: f32,
     pub resonance: f32,
-    pub aux: f32,
 }
 
 /// One part's tone state on the audio thread.
@@ -165,68 +164,112 @@ impl PartTone {
             .set_f_q(Approximation::Fast, hz / SAMPLE_RATE as f32, q);
     }
 
-    /// The part's next sample from its model's main and aux outputs, with
-    /// its controls moved by `offsets`. The aux crossfade follows them every
-    /// sample; the filter reads them at the start of each block, when the
-    /// low-pass gate, if on, also reads the note (a fractional MIDI note)
-    /// from `note`.
+    /// The part's next samples, into `dst`, from its model's main and aux
+    /// outputs `out` and `aux`, all as long as `dst` and none past the end
+    /// of the block under way. `aux_offsets` moves the aux crossfade on
+    /// each sample. At the start of a block the filter reads its cutoff and
+    /// resonance offsets from `filter_offsets`, and the low-pass gate, if
+    /// on, the note (a fractional MIDI note) from `note`.
     #[inline]
-    pub fn next_sample(
+    pub fn render(
         &mut self,
-        out: f32,
-        aux: f32,
-        offsets: ToneOffsets,
+        out: &[f32],
+        aux: &[f32],
+        aux_offsets: &[f32],
+        filter_offsets: impl FnOnce() -> ToneOffsets,
         note: impl FnOnce() -> f32,
-    ) -> f32 {
+        dst: &mut [f32],
+    ) {
+        let n = dst.len();
+        debug_assert!(self.pos + n <= BLOCK_SIZE, "a run stays in its block");
+        let (out, aux, aux_offsets) = (&out[..n], &aux[..n], &aux_offsets[..n]);
         let t = self.settings;
         let block_start = self.pos == 0;
-        self.pos = (self.pos + 1) % BLOCK_SIZE;
-        let fade = moved(t.aux, offsets.aux);
-        let s = out + (aux - out) * fade;
-        let s = match t.low_pass_gate {
-            None => s,
-            Some(gate) => {
-                if block_start {
-                    self.gate.start_block(gate, note());
-                }
-                self.gate.process(s)
-            }
-        };
-        if block_start && t.filter.is_some() {
-            self.set_filter(
-                moved(t.cutoff, offsets.cutoff),
-                moved(t.resonance, offsets.resonance),
-            );
+        self.pos = (self.pos + n) % BLOCK_SIZE;
+        for (((d, &o), &a), &offset) in dst.iter_mut().zip(out).zip(aux).zip(aux_offsets) {
+            let fade = moved(t.aux, offset);
+            *d = o + (a - o) * fade;
         }
-        let s = match self.settings.filter {
-            None => s,
-            Some(mode) => filtered(&mut self.filter, mode, s),
-        };
-        s * self.settings.amp
+        if let Some(gate) = t.low_pass_gate {
+            if block_start {
+                self.gate.start_block(gate, note());
+            }
+            for d in dst.iter_mut() {
+                *d = self.gate.process(*d);
+            }
+        }
+        if let Some(mode) = t.filter {
+            if block_start {
+                let offsets = filter_offsets();
+                self.set_filter(
+                    moved(t.cutoff, offsets.cutoff),
+                    moved(t.resonance, offsets.resonance),
+                );
+            }
+            let filter = &mut self.filter;
+            match mode {
+                FilterType::LowPass => dst.iter_mut().for_each(|d| *d = filter.process(*d).lp),
+                FilterType::HighPass => dst.iter_mut().for_each(|d| *d = filter.process(*d).hp),
+                FilterType::BandPass => dst.iter_mut().for_each(|d| *d = filter.process(*d).bp),
+                FilterType::Notch => dst.iter_mut().for_each(|d| {
+                    let bp = filter.process(*d).bp;
+                    *d -= filter.r() * bp;
+                }),
+            }
+        }
+        for d in dst.iter_mut() {
+            *d *= t.amp;
+        }
     }
 
-    /// A stereo sample's next frame, `left` and `right`, through the
-    /// filter (one per side, set alike) and the amp, with its controls
-    /// moved by `offsets`. A sample has no aux output, and no low-pass
+    /// Samples into the block under way still to come: the most a run
+    /// through [`render`](Self::render) or
+    /// [`render_frames`](Self::render_frames) may take.
+    #[inline]
+    pub fn block_left(&self) -> usize {
+        BLOCK_SIZE - self.pos
+    }
+
+    /// A stereo sample's next frames, `left` and `right`, into `dst_left`
+    /// and `dst_right`, all as long as `dst_left` and none past the end of
+    /// the block under way, through the filter (one per side, set alike)
+    /// and the amp. At the start of a block the filter reads its offsets
+    /// from `filter_offsets`. A sample has no aux output, and no low-pass
     /// gate.
     #[inline]
-    pub fn next_frame(&mut self, left: f32, right: f32, offsets: ToneOffsets) -> (f32, f32) {
+    pub fn render_frames(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+        filter_offsets: impl FnOnce() -> ToneOffsets,
+        dst_left: &mut [f32],
+        dst_right: &mut [f32],
+    ) {
+        let n = dst_left.len();
+        debug_assert!(self.pos + n <= BLOCK_SIZE, "a run stays in its block");
         let t = self.settings;
         let block_start = self.pos == 0;
-        self.pos = (self.pos + 1) % BLOCK_SIZE;
+        self.pos = (self.pos + n) % BLOCK_SIZE;
+        let frames = left[..n].iter().zip(&right[..n]);
+        let dst = dst_left[..n].iter_mut().zip(&mut dst_right[..n]);
         let Some(mode) = t.filter else {
-            return (left * t.amp, right * t.amp);
+            for ((dl, dr), (&l, &r)) in dst.zip(frames) {
+                *dl = l * t.amp;
+                *dr = r * t.amp;
+            }
+            return;
         };
         if block_start {
+            let offsets = filter_offsets();
             self.set_filter(
                 moved(t.cutoff, offsets.cutoff),
                 moved(t.resonance, offsets.resonance),
             );
         }
-        (
-            filtered(&mut self.filter, mode, left) * t.amp,
-            filtered(&mut self.filter_right, mode, right) * t.amp,
-        )
+        for ((dl, dr), (&l, &r)) in dst.zip(frames) {
+            *dl = filtered(&mut self.filter, mode, l) * t.amp;
+            *dr = filtered(&mut self.filter_right, mode, r) * t.amp;
+        }
     }
 }
 

@@ -1761,10 +1761,20 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Text at monogram's own size, for the song overview's small print.
+/// Text at monogram's own size, for the song overview's small print,
+/// snapped to whole pixels: at a font pixel per screen pixel, a glyph
+/// drawn half a pixel off samples its neighbours in the font atlas and
+/// comes out mangled (a ruler label at a bar's fractional x).
 fn tiny(d: &mut RaylibDrawHandle, font: &Font, s: &str, x: f32, y: f32, color: Color) {
     let size = crate::font::MONOGRAM_SIZE as f32;
-    d.draw_text_ex(font, s, Vector2::new(x, y), size, 0.0, color);
+    d.draw_text_ex(
+        font,
+        s,
+        Vector2::new(x.round(), y.round()),
+        size,
+        0.0,
+        color,
+    );
 }
 
 /// A chain's colour in the song overview, the same wherever it plays.

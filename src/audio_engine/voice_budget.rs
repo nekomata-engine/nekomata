@@ -365,7 +365,7 @@ fn the_decaying_scenario_strikes_every_voice_that_fade_to_silence() {
 #[ignore = "benchmark; run with `just bench-voices`"]
 fn bench_voice_budget() {
     assert!(
-        report(BUFFER_FRAMES, Gate::Budget),
+        report(BUFFER_FRAMES, Gate::Budget, None),
         "the mixer is over its voice budget"
     );
 }
@@ -407,8 +407,21 @@ pub(crate) enum Gate {
 /// Runs both scenarios in buffers of `frames` frames, prints their cost,
 /// and says whether the run passes: under [`Gate::Budget`], whether the
 /// mixer stays within [`BUDGET`] in each and the decaying voices fall
-/// silent; under [`Gate::ReportSlowCore`], always.
-pub(crate) fn report(frames: usize, gate: Gate) -> bool {
+/// silent; under [`Gate::ReportSlowCore`], always. With `only`, runs just
+/// that model's busiest scenario, and passes when it is within the budget
+/// its gate names.
+pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
+    if let Some(model) = only {
+        let cost = busiest_cost(model, frames);
+        println!(
+            "{}",
+            cost.line(&format!("16 voices x 2 parts of {}", model.lua_name()))
+        );
+        return match gate {
+            Gate::Budget => cost.mean < BUDGET,
+            Gate::ReportSlowCore => true,
+        };
+    }
     // Every model: which is dearest in the mixer differs from one part
     // alone (modulated controls cost some models more) and by platform.
     let busy: Vec<(Model, Cost)> = Model::ALL

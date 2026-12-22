@@ -55,7 +55,12 @@ impl Diffuser {
     ) {
         const KAP: f32 = 0.625;
         const KLP: f32 = 0.75;
-        let buffer = work.get_u16_mut(self.buffer);
+        // A fixed-size memory, so the masked reads and writes need no
+        // bounds checks.
+        let buffer: &mut [u16; SIZE as usize] = work
+            .get_u16_mut(self.buffer)
+            .try_into()
+            .expect("the diffuser's memory is SIZE words");
         let mut lp = self.lp_decay;
         for x in in_out.iter_mut() {
             self.write_ptr -= 1;
@@ -67,7 +72,7 @@ impl Diffuser {
             } else {
                 self.lfo.value()
             };
-            let mut c = Context::new(&mut *buffer, &LINES, self.write_ptr);
+            let mut c = Context::new(&mut buffer[..], &LINES, self.write_ptr);
             c.read_in(*x, 1.0);
             c.read_tail(AP1, KAP);
             c.write_all_pass(AP1, -KAP);

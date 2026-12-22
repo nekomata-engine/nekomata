@@ -165,7 +165,7 @@ my_game/
     main_menu.lua    -- optional: require "scenes.main_menu" - source code can be in folders
   images/            -- optional: .png images of any size, file stems become image names
     title.png
-  sfx/               -- optional: .wav files, file stems become sfx names
+  sfx/               -- optional: .wav files, file stems become sample names (see Samples)
     jump.wav
     coin.wav
   music/             -- optional: .ogg/.mp3/.wav/.flac, file stems become track names
@@ -302,7 +302,7 @@ names, and table fields. `SCREAMING_SNAKE_CASE` for file-scope constants
 (`local TICK = 0.12`, `gfx.COLOR_*`). Cross-frame globals are **`Capitalized`**.
 The canonical game-state container is `State`, set inside `_init`. Module
 imports kept as globals are `Player = require("player")`. Engine API (`gfx`,
-`input`, `sfx`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
+`input`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
 lowercase. A lint flags lowercase globals as a missing `local`: see
 [Catching stray globals](#catching-stray-globals).
 
@@ -387,23 +387,19 @@ gfx.COLOR_TRUE_WHITE
 
 -- Sound
 
-sfx.play(name)
-sfx.play_ex(name, volume, pitch, pan)
-sfx.stop(name)
-sfx.stop_all()
-sfx.is_playing(name)
 music.play(name)
 music.loop(name)
 music.stop()
 music.play_ex(name, volume, pitch, pan, loop)
 music.mutate(volume, pitch, pan)
 
--- Synth (generated tones, no .wav)
+-- Synth (generated tones, and .wav files as samples)
 
 synth.sfx(opts)   -- start a voice on the SFX bus, returns id
 synth.music(opts) -- start a voice on the Music bus, returns id
 synth.stop(id)
 synth.stop_all()
+synth.is_playing(id) -- true while the voice still sounds
 synth.set_freq(id, hz)
 synth.set_volume(id, vol)
 synth.set_pan(id, pan) -- move a voice left (-1) or right (1) of its instrument's pan
@@ -1463,38 +1459,13 @@ exposed; the sticks and triggers come through `input.stick` and
 covers gamepad input; if you need finer-grained control than that, you've likely
 outgrown Nekomata. Fork the engine or use Love2D!
 
-### `sfx`
-
-- `sfx.play(name)` — play `sfx/<name>.wav`. Unknown names silently no-op. Each
-  sfx has a pool of 8 voices that overlap; the 9th simultaneous play steals the
-  oldest.
-- `sfx.play_ex(name, volume, pitch, pan)` — fire-and-forget with per-call
-  params. Useful for varied one-shot effects without needing to commit extra
-  `.wav` files. All three params required:
-  - `volume` (number) — `0..1` multiplier on the pause-menu sfx volume. `1.0` is
-    identity. Clamped.
-  - `pitch` (number) — pitch multiplier. `1.0` is identity, `0.5` is an octave
-    down, `2.0` is an octave up. Useful with `math.random` for varied footsteps
-    / coin pickups from a single .wav.
-  - `pan` (number) — stereo pan, `-1..1`. `-1` left, `0` center, `1` right.
-    Clamped.
-- `sfx.stop(name)` — stop every playing voice of `name`. Unknown or idle names
-  silently no-op.
-- `sfx.stop_all()` — stop every voice of every loaded sfx.
-- `sfx.is_playing(name)` — `true` if any voice of `name` is currently playing,
-  `false` for unknown or idle names.
-
-  These only act on `.wav` sound effects. Synth voices (`synth.sfx`,
-  `synth.music`) and music tracks keep playing; stop those with `synth.stop` /
-  `synth.stop_all` and `music.stop`.
-
 ### `synth`
 
-Tones generated and mixed on the audio thread, with no `.wav` files. Lives in
-its own `synth` namespace (not `sfx`) because a voice can sustain like music as
-readily as it fires a one-shot effect; `examples/jumper.lua` uses it for both a
-bass riff and a sustained pad chord progression. The synth runs independently of
-the `.wav`-backed `sfx.play` pool. See also `examples/presets`, which plays every
+Sound generated and mixed on the audio thread: tones from the models, and
+`.wav` files under `sfx/` played as [samples](#samples). A voice can sustain
+like music as readily as it fires a one-shot effect; `examples/jumper.lua` uses
+it for both a bass riff and a sustained pad chord progression, and
+`examples/sound` plays `.wav` sound effects. See also `examples/presets`, which plays every
 factory preset and a short demo song per genre. The tools window's [instrument editor](#instrument-editor) shapes
 a voice's opts by ear and saves them as an instrument file you `require`.
 
@@ -1544,6 +1515,11 @@ of which bus it plays on):
 - `synth.stop(id)` releases the voice with this `id` into its envelope release.
   A no-op if no live voice matches; self-terminating one-shots do not need it.
 - `synth.stop_all()` releases every active synth voice (both buses).
+- `synth.is_playing(id)` is `true` while the voice with this `id` still
+  sounds: from the `synth.sfx` or `synth.music` call that started it until it
+  runs out, is stolen by a newer note, or a `synth.stop` has released it to
+  silence (its release tail still counts). `false` for an unknown id. There is
+  no check by instrument: keep the ids you need.
 - `synth.set_freq(id, hz)` moves a sounding voice to a new pitch at once,
   click-free (continuous oscillator phase). Call it every frame for portamento,
   vibrato, or sirens.
@@ -1558,8 +1534,10 @@ of which bus it plays on):
 - `synth.space(name)` switches the reverb and the delay to another
   [space](#spaces); `synth.space()` goes back to the default.
 
-Up to 16 voices play at once across both buses; a 17th note-on steals the
-quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
+Up to 32 voices play at once across both buses; a 33rd note-on steals the
+quietest, always a whole instrument. 16 voices of any instruments play without
+dropouts on every target, phones included; keep the voices past 16 for light
+sounds, such as samples and short hits. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
 
 #### Instruments
@@ -1610,6 +1588,99 @@ moves every unpinned part, keeping its `transpose` and `detune`. A `slide_ms`
 beside `parts` timed the retired step slide, and is an error now (see
 [Migrating from the step slide](#migrating-from-the-step-slide)); a part's own
 `slide_ms` is its slide's window.
+
+#### Samples
+
+A part can play a recording, a **sample**, in place of a model: `sample =
+"kick"` plays `sfx/kick.wav`. It plays in the synth's mixer like any part, so
+it starts on its song step to the sample, and feeds the reverb and delay by
+its instrument's `reverb` and `delay_send`.
+
+```lua
+-- A kick, played as a sound effect at its recorded speed.
+synth.sfx({ sample = "kick", freq = 261.63 })
+-- A sample layered with a model: a snare under a burst of noise.
+synth.sfx({ freq = 261.63, parts = {
+  { sample = "snare", filter = synth.HIGHPASS, cutoff = 0.4 },
+  { model = synth.PARTICLE, harmonics = 0, timbre = 1, decay = 40, amp = 0.3 },
+} })
+```
+
+- A sample is a mono or stereo `.wav` file under `sfx/`: 8, 16, 24 or 32-bit
+  PCM, or 32 or 64-bit float. A stereo file stays stereo: `pan` balances it,
+  and the part's filter runs on each side.
+- C4 (261.63 Hz) plays it at the speed it was recorded. Other notes, and the
+  part's `transpose`, `detune` and `pin`, play it faster or slower, which
+  moves its pitch with its length. `synth.sfx`'s `freq` defaults to 440 Hz
+  (A4), nine semitones up, so a sound effect names its `freq`.
+- It plays a stretch of the sample in its **play mode**. `start` is where the
+  stretch starts and `length` how long it is, each a fraction `0..1` of the
+  whole sample (defaults 0 and 1); a stretch running past the sample's end
+  stops there. `play_mode` is one of:
+  - `synth.FORWARD` (the default): from the start to the end, once.
+  - `synth.REVERSE`: from the end back to the start, once.
+  - `synth.FORWARD_LOOP`: from the start to the end, then from `loop_start`
+    to the end over and over.
+  - `synth.REVERSE_LOOP`: from the end back to `loop_start`, over and over.
+  - `synth.PING_PONG`: from the start to the end, then back and forth
+    between the end and `loop_start`.
+  - `synth.REVERSE_PING_PONG`: from the end back to `loop_start`, then back
+    and forth.
+
+  `loop_start` is a fraction of the whole sample too (default 0); one before
+  `start` loops from `start`. A `start`, `loop_start` or `length` outside
+  `0..1`, or an unknown `play_mode`, is an error where the instrument plays or
+  compiles.
+- A mode that plays once ends the part at the stretch's end, even while its
+  envelope holds. A looping mode loops until the level modulator releases the
+  part: hold it with an ADSR and `synth.stop` the voice, or let an AHD run
+  out. Without an envelope of its own the part plays at full level while the
+  note is held and fades over a second after a note-off.
+  The filter, `amp`, modulators, `delay`, `pan` and send levels work as on a
+  model part; `harmonics`, `timbre`, `morph`, `aux` and the low-pass gate do
+  nothing.
+- Modulators can aim at `synth.START`, `synth.LOOP_START` and
+  `synth.LENGTH`, moving each by up to the whole sample (`amount` `-1..1`);
+  the sum stays within `0..1`. An LFO on `LOOP_START` sweeps the loop
+  through the sample while it plays.
+
+  ```lua
+  -- A held pad from a vocal: one pass, then the last third looping.
+  local id = synth.music({ sample = "aah", freq = 261.63, shape = synth.ADSR,
+    release = 300, play_mode = synth.FORWARD_LOOP, loop_start = 0.66 })
+  ```
+- `slices` (a whole number, `1..128`, default `1`, off) cuts the sample
+  into that many equal **slices**, and the note picks one: C0 the first, C#0
+  the second, and so on up. A slice plays from its own start to its own end
+  at the sample's recorded speed, whatever the note; `transpose`, `detune`
+  and `pin` still move its pitch. A note above the last slice, or below C0,
+  plays nothing. On a sliced part, `start`, `loop_start` and `length` are
+  fractions of the slice, and it plays in the part's `play_mode`.
+
+  ```lua
+  -- A drum loop of four hits: C0 to D#0 play them in turn.
+  synth.sfx({ sample = "break", slices = 4, freq = 16.35 })
+  ```
+- `degrade` (number `0..1`, default `0`, off) lowers the sample's rate for a
+  lo-fi crunch, as the M8's DEGRADE does: above `0` the part holds each frame
+  it reads for longer and stops interpolating between frames. Each step of
+  `1/6` doubles the hold, from one mixer sample at `0` to 64 at `1` (750 Hz),
+  so `0.5` holds each frame for 8. It keeps the sample's speed and pitch:
+  only the rate it is read at drops. A modulator aimed at `synth.DEGRADE`
+  moves it. Only a sample part has it: a `degrade` on a model part is an
+  error.
+
+  ```lua
+  synth.sfx({ sample = "voice", freq = 261.63, degrade = 0.6 })
+  ```
+- In a song, the [step commands](#step-commands) `STA`, `LOP`, `LEN`,
+  `DEG`, `SLI` and `PLY` set these controls from a step.
+- A part names a `model` or a `sample`, not both. One naming a file the
+  project lacks, or one that isn't a sample, is an error where the
+  instrument plays (`synth.sfx`, `synth.music`) or compiles (`song.compile`),
+  naming the file.
+- Saving a sample in dev mode reloads it: notes played after the save play
+  the new file, while those already playing finish on the old one.
 
 #### Reverb
 
@@ -1671,7 +1742,7 @@ loudness as it moves, so a hard-panned one is a little louder on its side
 so a panned voice's tail still comes back from both sides. A game moves a
 playing voice with `synth.set_pan`, and a song with the `PAN` step command.
 A dry bounce stays centred (the game pans the sound effect when it plays it);
-a wet one keeps the pan. Sampled sound effects pan with `sfx.play_ex`.
+a wet one keeps the pan. A sample part pans like any other part.
 
 #### Sends settings
 
@@ -1882,6 +1953,38 @@ those phrases, and changes nothing in them. Listen to each one. To repeat
 part of a phrase, split it at the `HOP`'s target into phrases of its own
 and repeat the part in the chain, or let a looping song repeat it.
 
+#### Migrating from file sound effects
+
+A `.wav` file under `sfx/` is a [sample](#samples), played by an instrument
+with a sample part (ADR 0033). The `sfx` namespace is gone: every `sfx.*`
+call raises an error naming `synth.sfx` and `nekomata migrate`. `nekomata
+migrate` writes
+`instruments/<name>.lua` for each `sfx/<name>.wav` that has none: one sample
+part played once, with `freq = 261.63` (C4) so `synth.sfx` plays it at its
+recorded speed. Then, in every `.lua` file:
+
+- `sfx.play("jump")` becomes `synth.sfx(require("instruments.jump"))`.
+- `sfx.play_ex("jump", volume, pitch, pan)` becomes the same call with the
+  volume, pan and pitch laid over the instrument. The pitch ratio becomes a
+  `transpose` in semitones (`12 * math.log(pitch, 2)`, worked out when the
+  pitch is a number), and the defaults (1, 1, 0) are dropped:
+
+  ```lua
+  synth.sfx(setmetatable({ volume = 0.5, transpose = 12 },
+    { __index = require("instruments.jump") }))
+  ```
+
+A wav whose name `require` can't find (one with a `.`, a space or a letter
+outside ASCII, such as `hit.big.wav`) gets no instrument: migrate lists it,
+so rename it to letters, digits, `_` and `-` and run migrate again.
+
+It lists the uses of `sfx` it leaves, with their file and line: `sfx.stop`,
+`sfx.stop_all`, `sfx.is_playing`, a `sfx.play` whose name is computed, one
+naming a sound with no instrument file, and any other use of the table
+(`sfx["play"]`, `local s = sfx`). Move those by hand: keep the id
+`synth.sfx` returns, and pass it to `synth.stop(id)` or
+`synth.is_playing(id)`. Running migrate again changes nothing.
+
 #### Migrating from `loop`
 
 A song used to say whether it looped with one field, `loop`, and each track
@@ -1949,12 +2052,15 @@ Each entry's fields are optional:
 - `shape`: `synth.AHD` (default), `synth.ADSR` or `synth.DRUM`.
 - `dest`: what it moves, one of `synth.LEVEL` (default), `synth.PITCH`,
   `synth.HARMONICS`, `synth.TIMBRE`, `synth.MORPH`, or a [tone](#tone)
-  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`.
+  control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
+  [sample](#samples) part's `synth.DEGRADE`, `synth.START`,
+  `synth.LOOP_START` or `synth.LENGTH` (which move nothing on a model
+  part).
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
-  semitones (`+` up, `-` down). For the model and tone controls, `-1..1`,
-  added to the control and kept within `0..1`. The filter follows its
+  semitones (`+` up, `-` down). For the model, tone and sample controls,
+  `-1..1`, added to the control and kept within `0..1`. The filter follows its
   modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
   every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with
@@ -2706,6 +2812,9 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `PVX` | `xy` | `PVB` at 4× the speed and 4× the depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
+| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample's start, loop start, length, degrade | ✓ | ✓ | ✓ |
+| `SLI` | `xx` | Cue slice xx of a sliced sample, from its start | ✓ | ✓ | ✓ |
+| `PLY` | `xx` | Set a sample's play mode, 00 to 05 | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
 | `PAN` | `xx` | Move the voice from its instrument's pan: 00 hard left, 80 none, FF hard right | ✓ | ✓ | ✓ |
 | `SRV` `SDL` | `xx` | Set how much of the voice feeds the reverb, the delay | ✓ | ✓ | ✓ |
@@ -2713,9 +2822,9 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 The rules for every command:
 
 - **The kind of step decides what's allowed.** ✓ marks where each type may
-  go. An unknown type, anything but two upper-case hex digits, or a type the
-  kind of step doesn't allow is an error naming the phrase and step, so it
-  shows up while you develop.
+  go. An unknown type, anything but two upper-case hex digits, a type the
+  kind of step doesn't allow, or a `PLY` past `05` is an error naming the
+  phrase and step, so it shows up while you develop.
 - **A value that does nothing does nothing.** `DEL00`, `PSL00`, `TPO00`,
   `ARP00`, `RET00` and `PIT00` play as if the command weren't there; they're
   never an error.
@@ -2837,13 +2946,30 @@ Each command:
 - **`CUT` `RES` `AUX` `xx`** — set the filter's cutoff and resonance and the
   aux mix the same way. A part without a filter has no cutoff or resonance
   to move.
+- **`STA` `LOP` `LEN` `DEG` `xx`** — set a [sample](#samples) part's
+  `start`, `loop_start`, `length` and `degrade` to xx/FF the same way, as the
+  M8's sampler commands do. `STA80` on a note starts the sample half way in;
+  on a tie it moves the stretch the held note plays.
+- **`SLI xx`** — cue slice xx of a sliced sample part (`SLI00` is the first,
+  the one C0 picks): it plays that slice from the start of its stretch, in
+  place of the one the note picked, or on a tie in place of the slice the
+  held note plays, even one that has run out. A slice past the part's last,
+  or a part without `slices`, plays on as it was.
+- **`PLY xx`** — set a sample part's play mode, numbered as the
+  `play_mode` constants: `00` forward, `01` reverse, `02` forward loop, `03`
+  reverse loop, `04` ping-pong, `05` reverse ping-pong. On a tie the held
+  note plays on from where it is, in the new mode's direction.
+
+  `HAR`, `TBR`, `MOR` and `AUX` do nothing on a sample part, and the six
+  sample commands nothing on a model part; on an instrument layering both,
+  each moves the parts it applies to.
 
 - **`PAN xx`** — move the voice left or right of its instrument's
   [pan](#pan): `00` hard left, `80` no move, `FF` hard right, as on the M8.
   Unlike the others it *adds* to the instrument's value (clamped), so an
   instrument set a little right stays a little right of where `PAN` puts it.
 
-  The six part sound commands *set* the control, they don't add to it, and
+  The part sound commands *set* the control, they don't add to it, and
   the part's modulators still move it from the new value. On a note the value
   holds for the note and the ties after it; on a tie it changes the held
   note from that step on, gliding there over about 5 ms so it doesn't
@@ -2872,13 +2998,15 @@ the old one first.
 - `music.stop()` — stop whatever's playing. No-op if nothing is.
 - `music.play_ex(name, volume, pitch, pan, loop)` — play with explicit initial
   params. `loop` is a boolean (`true` to loop forever, `false` to play once).
-  The other params follow `sfx.play_ex`. The chosen volume / pitch / pan become
+  `volume` is a `0..1` multiplier on the pause-menu music volume, `pitch` a
+  speed multiplier (`1.0` as recorded, `2.0` an octave up) and `pan` `-1..1`
+  (left to right). The chosen volume / pitch / pan become
   the initial values that subsequent `music.mutate` calls modulate from.
 - `music.mutate(volume, pitch, pan)` — modulate the **currently playing**
   track's params in place. Replace semantics: each call sets the absolute
   values, no stacking. No-op when nothing is playing. Use this for ducking music
   under dialogue, pitch-warping during hitstun, and fade-outs on death. Volume /
-  pitch / pan ranges match `sfx.play_ex`. The engine doesn't expose getters by
+  pitch / pan ranges match `music.play_ex`. The engine doesn't expose getters by
   design. Track values in your own game state if you want to tween (see
   `examples/music`).
 
@@ -2890,9 +3018,9 @@ Recognized extensions: `.ogg`, `.mp3`, `.wav`, `.flac`. **OGG is recommended for
 music as they're small and cross-platform.**
 
 The file stem is the name; `music/intro.ogg` is `music.play("intro")`. Music
-lives in a separate directory from sfx because the formats and lifetimes differ
-— sfx is loaded fully into memory and one-shotted, music is decoded
-incrementally on the audio thread.
+lives in a separate directory from `sfx/` because the formats and lifetimes
+differ: a sample is loaded fully into memory and played by the synth's mixer,
+music is decoded incrementally on the audio thread.
 
 ### `util`
 
@@ -3227,6 +3355,7 @@ clock:
 
 ```lua
 local Anims = require("animations.hero")
+local STEP = require("instruments.step") -- plays sfx/step.wav
 
 function _init()
   State = { anim = anim.player(Anims), x = 60 }
@@ -3235,7 +3364,7 @@ end
 function _update(dt)
   State.anim:play(moving and "walk" or "idle") -- no-op if already playing
   for _, e in ipairs(State.anim:update(dt)) do
-    if e == "step" then sfx.play("step") end
+    if e == "step" then synth.sfx(STEP) end
   end
 end
 
@@ -3712,12 +3841,13 @@ save: a jingle plays again, or a second copy of a song starts under the first.
 
 ```lua
 local LEVELS = neko.read_json("levels.json") -- a read: fine at the top
+local START = require("instruments.start") -- a read too
 
--- Don't: `sfx.play("start")` here would play on every save.
+-- Don't: `synth.sfx(START)` here would play on every save.
 
 function _init()
   State = { level = 1 }
-  sfx.play("start") -- an action: runs once, and again on reset
+  synth.sfx(START) -- an action: runs once, and again on reset
   gfx.shader_set("crt")
 end
 ```
@@ -3804,11 +3934,11 @@ What a reset leaves alone:
 
 - `neko.elapsed` keeps counting from session start. Track your own counter in
   `State`, set in `_init`, for a per-run timer.
-- Music and sfx already playing. Stop them in `_init` if you want silence on
+- Music and sound effects already playing. Stop them in `_init` if you want silence on
   reset.
 - On-disk state: save data, pause-menu volumes, the fullscreen setting, and
   keyboard / gamepad remaps.
-- Loaded assets (`sprites.png`, images, sfx, music).
+- Loaded assets (`sprites.png`, images, samples, music).
 - The window, and every other [`_config`](#_config) setting: changes apply on
   the next restart.
 
@@ -3877,8 +4007,9 @@ the file now at its place in the list opens.
 
 ### Jukebox
 
-Lists every `.wav` in `<project>/sfx/` and lets you audition them. Selected
-sounds play automatically on selection change (Pico-8 SFX editor style), so you
+Lists every `.wav` in `<project>/sfx/` and lets you audition them, each played
+once at its recorded speed as a [sample](#samples). Selected sounds play
+automatically on selection change (Pico-8 SFX editor style), so you
 can just arrow through the list to hear each one.
 
 - **up** / **down** or **W** / **S** to select.
@@ -3927,12 +4058,32 @@ The editor shows one part at a time. The row under the file name picks it:
   voice into the selected `SIX_OP` part: a single-voice file sets it at once,
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
+- **SAMPLE ...**, last in the model list, opens a second list: the project's
+  `sfx/*.wav` files by name. Picking one makes the part play that
+  [sample](#samples) in place of a model, writing `sample = "<name>"` to the
+  file. From a model, the part starts with no envelope, modulators or gate,
+  so the first note plays the file as recorded; its transpose, detune, pin,
+  delay, filter and amp stay, as they do for a model. From another sample,
+  only the file changes. The model button then reads **SAMPLE** and the
+  file's name, and the screen draws the file's waveform (a stereo file in two
+  lanes, left over right) where a model's controls go. A sample part has no
+  harmonics, timbre, morph or aux: its **SAMPLE** bank takes the OSC bank's
+  place and degrade the aux knob's, and Randomize leaves its sample. Beside
+  the model button, the play mode box picks its [play mode](#samples)
+  (FORWARD, REVERSE, FORWARD LOOP, REVERSE LOOP, PING PONG or REVERSE PING
+  PONG). Lines on the waveform mark the slice points, and in each slice the
+  start (green), loop start (yellow) and the end of the length (orange),
+  moving as their knobs turn. Picking a model from the list makes it a model
+  part again; one **Ctrl+Z** undoes either change. Adding, saving or removing
+  a file in `sfx/` updates the list and the waveform while the window is
+  open, and Play and the piano play the file as it is now.
 - A `SPEECH` part lists its words beside its **WORDS** button, which opens a
   list over the screen: pick one of the part's words to remove it, or one of
   the project's word files (`words/*.lua`) to add it, linked as
   `require("words.<name>")`. With no words left, the part speaks its vowels.
 
-The screen shows the part: its model's name and controls;
+The screen shows the part: its model's name and controls (or its sample's
+name and waveform);
 its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
@@ -3943,8 +4094,12 @@ selected bank. The banks a part has depend on what it plays:
   writes neither field, so a dry instrument's file doesn't change.
   Randomize and Mutate leave them;
 - **OSC**: the model's harmonics, timbre and morph;
+- **SAMPLE**, on a sample part in place of OSC: its `start`, `loop_start`,
+  `length` and `slices` (off at 1). The file writes each only when it isn't
+  its default, as it does the play mode;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
-- **TONE**: the filter's cutoff and resonance when it has one, amp and aux;
+- **TONE**: the filter's cutoff and resonance when it has one, amp and aux
+  (amp and `degrade` on a sample part, after the filter's);
   **GATE** (with the gate on): its decay and colour;
 - **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with
@@ -3960,7 +4115,10 @@ remove the selected one, and its kind (AHD, ADSR, DRUM or LFO). Switching to
 MODS starts the list with the modulators the flat envelope and slide play as.
 The last row holds the part's filter type (OFF or a filter), **GATE** for the
 low-pass gate and **PIN** for a fixed pitch, then the selected modulator's
-destination, LFO shape and rate (**HZ** or a beat division).
+destination, LFO shape and rate (**HZ** or a beat division). A sample part's
+destinations are its sample controls (DEGRADE, START, LOOP_START, LENGTH) in
+place of a model's HARMONICS, TIMBRE, MORPH and AUX, and a new envelope on it
+aims at START.
 
 - **Tab** cycles the banks; **F1**–**F4** select a knob.
 - **Up** / **Down** turn the selected knob, **Left** / **Right** turn it by fine
@@ -4035,9 +4193,10 @@ instrument says why in a toast.
 
 A **bounce** prints an instrument, played at one note, to a WAV file:
 `instruments/<name>.lua` becomes `sfx/<name>.wav`. From there it's an ordinary
-file-based sound effect: `sfx.play("<name>")` plays it and the jukebox lists
-it. Bounce a sound to freeze it (later edits to the instrument don't change the
-file), to play it as a sample instead of synthesizing it, or to take it into
+[sample](#samples): a part with `sample = "<name>"` plays it and the jukebox
+lists it. Bounce a sound to freeze it (later edits to the instrument don't
+change the file), to play it as a sample instead of synthesizing it, or to
+take it into
 another program.
 
 ```sh
@@ -4063,7 +4222,13 @@ nekomata bounce --note 48 --wet        # all at C3, with the reverb and delay
 - Each bounced file is marked as a bounce of its instrument file, so bouncing
   again overwrites it. A sound in `sfx/` of the same name that a bounce didn't
   write is skipped and left as it is; `--force` overwrites it.
-- An instrument file that can't be read, or that makes no sound, is skipped
+- A sample part plays its file from `sfx/`. An instrument playing the very
+  file its bounce would write (`instruments/jump.lua` playing
+  `sfx/jump.wav`, as [`nekomata migrate`](#migrating-from-file-sound-effects)
+  writes them) is never
+  bounced, even with `--force`, so the recording is never overwritten.
+- An instrument file that can't be read, that plays a sample that can't be,
+  or that makes no sound, is skipped
   with the reason, and the others are still bounced. `nekomata bounce` exits
   with an error when any instrument was skipped.
 

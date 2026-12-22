@@ -1,13 +1,13 @@
-//! The Lua engine bindings: the `input`, `sfx`, `music`, `synth`,
-//! `song`, `effect`, save, image and other APIs whose closures share
-//! engine handles (input snapshot, audio libraries, effects, image
+//! The Lua engine bindings: the `input`, `music`, `synth`, `song`,
+//! `effect`, save, image and other APIs whose closures share engine
+//! handles (input snapshot, music library, sample bank, effects, image
 //! index). They are registered once per game Lua state, outside any
 //! frame, so `_init` and every callback can call them. The `_draw`-time
 //! drawing closures live in the session, which re-registers them against
 //! the render target each frame.
 
 use super::{caught, fallible, fallible_at_caller, wrap};
-use crate::assets::{MusicLibrary, SfxLibrary};
+use crate::assets::MusicLibrary;
 use crate::effect::Effects;
 use crate::images::ImageIndex;
 use crate::input;
@@ -413,67 +413,6 @@ pub(crate) fn register_effect_api(
     Ok(())
 }
 
-/// Installs `sfx.play` / `play_ex` / `stop` / `stop_all` / `is_playing`
-/// against a shared `SfxLibrary`.
-/// The closures borrow the library on each call, so they work from
-/// `_init`, `_update`, `_draw` or any other callback, and see the sounds
-/// a live reload swaps in.
-pub(crate) fn register_sfx_api(
-    lua: &Lua,
-    sfx: &Rc<std::cell::RefCell<SfxLibrary<'static>>>,
-) -> LuaResult<()> {
-    let sfx_tbl: LuaTable = lua.globals().get("sfx")?;
-
-    let s = Rc::clone(sfx);
-    let play = lua.create_function(move |_, name: LuaString| {
-        s.borrow().play(&name.to_string_lossy());
-        Ok(())
-    })?;
-    sfx_tbl.set("play", wrap(lua, play, "sfx.play", &["string"])?)?;
-
-    let s = Rc::clone(sfx);
-    let play_ex = lua.create_function(
-        move |_, (name, volume, pitch, pan): (LuaString, f32, f32, f32)| {
-            s.borrow()
-                .play_with(&name.to_string_lossy(), volume, pitch, pan);
-            Ok(())
-        },
-    )?;
-    sfx_tbl.set(
-        "play_ex",
-        wrap(
-            lua,
-            play_ex,
-            "sfx.play_ex",
-            &["string", "number", "number", "number"],
-        )?,
-    )?;
-
-    let s = Rc::clone(sfx);
-    let stop = lua.create_function(move |_, name: LuaString| {
-        s.borrow().stop(&name.to_string_lossy());
-        Ok(())
-    })?;
-    sfx_tbl.set("stop", wrap(lua, stop, "sfx.stop", &["string"])?)?;
-
-    let s = Rc::clone(sfx);
-    let stop_all = lua.create_function(move |_, ()| {
-        s.borrow().stop_all();
-        Ok(())
-    })?;
-    sfx_tbl.set("stop_all", wrap(lua, stop_all, "sfx.stop_all", &[])?)?;
-
-    let s = Rc::clone(sfx);
-    let is_playing = lua.create_function(move |_, name: LuaString| {
-        Ok(s.borrow().is_playing(&name.to_string_lossy()))
-    })?;
-    sfx_tbl.set(
-        "is_playing",
-        wrap(lua, is_playing, "sfx.is_playing", &["string"])?,
-    )?;
-    Ok(())
-}
-
 /// Installs `music.play` / `music.loop` / `music.stop` once at session
 /// startup against a shared `MusicLibrary`. The closures `borrow_mut`
 /// the library on each call, so they can be invoked from `_init` (e.g.
@@ -548,32 +487,39 @@ pub(crate) fn register_music_api(
 /// (rides the Music slider); both take the same options and return a voice id
 /// (AHD/DRUM one-shot, ADSR sustains until stop). The id-based controls are
 /// bus-agnostic: `synth.stop(id)`, `synth.stop_all()`, `synth.set_freq`,
-/// `synth.set_volume`, `synth.set_pan`.
-pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
-    use crate::audio_engine::{Bus, Event, engine};
+/// `synth.set_volume`, `synth.set_pan`, `synth.is_playing(id)`. An
+/// instrument's sample parts are checked against `samples` before it
+/// plays.
+pub(crate) fn register_synth_api(
+    lua: &Lua,
+    samples: &crate::sample::bank::SharedSamples,
+) -> LuaResult<()> {
+    use crate::audio_engine::{Bus, Event, InstrumentOpts, engine};
 
     let synth_tbl: LuaTable = lua.globals().get("synth")?;
+    let starts = Rc::new(std::cell::RefCell::new(Starts::default()));
 
-    let sfx = lua.create_function(|_, opts: LuaTable| {
-        caught(
-            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
-                let id = engine().next_id();
-                engine().post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
-                id
-            }),
-        )
+    // The instrument `opts` describes, its samples checked.
+    let read = {
+        let samples = samples.clone();
+        move |opts: &LuaTable| {
+            let opts = InstrumentOpts::from_lua_table(opts)?;
+            samples.borrow().check(&opts).map_err(LuaError::runtime)?;
+            Ok::<_, LuaError>(opts)
+        }
+    };
+
+    let s = Rc::clone(&starts);
+    let read_sfx = read.clone();
+    let sfx = lua.create_function(move |_, opts: LuaTable| {
+        caught(read_sfx(&opts).map(|opts| s.borrow_mut().start(opts, Bus::Sfx)))
     })?;
     let sfx = fallible_at_caller(lua, sfx)?;
     synth_tbl.set("sfx", wrap(lua, sfx, "synth.sfx", &["table"])?)?;
 
-    let music = lua.create_function(|_, opts: LuaTable| {
-        caught(
-            crate::audio_engine::InstrumentOpts::from_lua_table(&opts).map(|opts| {
-                let id = engine().next_id();
-                engine().post(Event::NoteOn(opts.resolve(id, Bus::Music)));
-                id
-            }),
-        )
+    let s = Rc::clone(&starts);
+    let music = lua.create_function(move |_, opts: LuaTable| {
+        caught(read(&opts).map(|opts| s.borrow_mut().start(opts, Bus::Music)))
     })?;
     let music = fallible_at_caller(lua, music)?;
     synth_tbl.set("music", wrap(lua, music, "synth.music", &["table"])?)?;
@@ -583,6 +529,13 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
         Ok(())
     })?;
     synth_tbl.set("stop", wrap(lua, stop, "synth.stop", &["u32"])?)?;
+
+    let is_playing =
+        lua.create_function(move |_, id: u32| Ok(starts.borrow_mut().is_playing(id)))?;
+    synth_tbl.set(
+        "is_playing",
+        wrap(lua, is_playing, "synth.is_playing", &["u32"])?,
+    )?;
 
     let stop_all = lua.create_function(|_, ()| {
         engine().post(Event::StopAll);
@@ -632,6 +585,54 @@ pub(crate) fn register_synth_api(lua: &Lua) -> LuaResult<()> {
     )?;
 
     Ok(())
+}
+
+/// The voices a game started with `synth.sfx` / `synth.music` whose
+/// note-on the mixer hasn't applied yet, oldest first: each id with its
+/// event's sequence number. Until the mixer has a note-on its voice
+/// doesn't show in [`AudioEngine::is_sounding`], yet it plays from the
+/// call.
+///
+/// [`AudioEngine::is_sounding`]: crate::audio_engine::AudioEngine::is_sounding
+#[derive(Default)]
+struct Starts(std::collections::VecDeque<(u32, usize)>);
+
+impl Starts {
+    /// Starts `opts` on `bus` and returns its voice id. A note-on the full
+    /// ring dropped never plays, so it isn't kept.
+    fn start(
+        &mut self,
+        opts: crate::audio_engine::InstrumentOpts,
+        bus: crate::audio_engine::Bus,
+    ) -> u32 {
+        use crate::audio_engine::{Event, engine};
+        let id = engine().next_id();
+        self.forget_applied();
+        if let Some(seq) = engine().post_counted(Event::NoteOn(opts.resolve(id, bus))) {
+            self.0.push_back((id, seq));
+        }
+        id
+    }
+
+    /// Whether voice `id` sounds: waiting for the mixer, or in a voice slot.
+    fn is_playing(&mut self, id: u32) -> bool {
+        self.forget_applied();
+        self.0.iter().any(|&(waiting, _)| waiting == id)
+            || crate::audio_engine::engine().is_sounding(id)
+    }
+
+    /// Drops the note-ons the mixer has applied: their voices show in the
+    /// voice slots now. Sequence numbers rise, so they leave from the front.
+    fn forget_applied(&mut self) {
+        let engine = crate::audio_engine::engine();
+        while self
+            .0
+            .front()
+            .is_some_and(|&(_, seq)| engine.has_applied(seq))
+        {
+            self.0.pop_front();
+        }
+    }
 }
 
 /// Parses a phrase's token array of steps, each error starting with
@@ -745,9 +746,13 @@ pub(crate) fn parse_steps(
 }
 
 /// Reads `song.compile`'s data table into a [`crate::song::SongSpec`]:
-/// steps and instruments parse here, names resolve in
-/// [`crate::song::compile`]. Each error names its place.
-fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
+/// steps and instruments parse here, each instrument's samples checked
+/// against `samples`, and names resolve in [`crate::song::compile`]. Each
+/// error names its place.
+fn read_song(
+    data: &LuaTable,
+    samples: &crate::sample::bank::SampleBank,
+) -> LuaResult<crate::song::SongSpec> {
     use crate::song::{PhraseSpec, SongSpec};
     use std::collections::BTreeMap;
 
@@ -809,6 +814,9 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
             return Err(fail(format!("instrument '{name}' must be a table")));
         };
         let opts = crate::audio_engine::InstrumentOpts::from_lua_table(&t)
+            .map_err(|e| fail(format!("instrument '{name}': {e}")))?;
+        samples
+            .check(&opts)
             .map_err(|e| fail(format!("instrument '{name}': {e}")))?;
         instruments.insert(name, opts);
     }
@@ -942,8 +950,9 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 
 /// Installs the `song` namespace (ADR 0028):
 ///
-/// - `song.compile(data) -> handle` checks a song's data and returns a
-///   handle for playback. Raises on anything that can't play, naming it.
+/// - `song.compile(data) -> handle` checks a song's data, its
+///   instruments' samples against `samples`, and returns a handle for
+///   playback. Raises on anything that can't play, naming it.
 /// - `song.play(handle, row?)` starts a compiled song at `row` (from 0,
 ///   default 0); a playing song plays on.
 /// - `song.jump(handle, row)` moves a playing song to `row` at its
@@ -955,11 +964,15 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 /// - `song.position(handle, track) -> row, entry, step` where one track
 ///   is, safe to poll every frame: `row, nil, nil` for a track silent on
 ///   the song's row, nothing before the song plays and once it has ended.
-pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
+pub(crate) fn register_song_api(
+    lua: &Lua,
+    samples: &crate::sample::bank::SharedSamples,
+) -> LuaResult<()> {
     let song_tbl: LuaTable = lua.globals().get("song")?;
 
-    let compile = lua.create_function(|_, data: LuaTable| {
-        caught(read_song(&data).and_then(|spec| {
+    let samples = samples.clone();
+    let compile = lua.create_function(move |_, data: LuaTable| {
+        caught(read_song(&data, &samples.borrow()).and_then(|spec| {
             crate::song::compile(spec)
                 .map(|song| crate::song_registry::add(song).id())
                 .map_err(|e| LuaError::RuntimeError(format!("song.compile: {e}")))

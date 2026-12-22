@@ -440,9 +440,32 @@ pub enum ModDest {
     Resonance,
     /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
     Aux,
+    /// A sample part's degrade, as [`ModDest::Harmonics`]. A model part
+    /// has none, so a modulator aimed here moves nothing on one.
+    Degrade,
+    /// A sample part's start, as a fraction of its sample: offset by
+    /// `amount * contour` (amount `-1..=1`), the sum clamped to `0..=1`.
+    Start,
+    /// A sample part's loop start, as [`ModDest::Start`].
+    LoopStart,
+    /// A sample part's length, as [`ModDest::Start`].
+    Length,
 }
 
 impl ModDest {
+    /// Whether a modulator aimed here moves anything on a sample part
+    /// (`sample_part`) or a model part: a sample part has no model
+    /// controls and no aux output, a model part no sample controls.
+    #[cfg(desktop)]
+    pub(crate) fn moves(self, sample_part: bool) -> bool {
+        use ModDest::*;
+        if sample_part {
+            !matches!(self, Harmonics | Timbre | Morph | Aux)
+        } else {
+            !matches!(self, Degrade | Start | LoopStart | Length)
+        }
+    }
+
     /// Every destination: (Lua name, Lua value, variant).
     pub const LUA_CONSTS: &'static [(&'static str, i32, ModDest)] = &[
         ("LEVEL", 0, ModDest::Level),
@@ -453,6 +476,10 @@ impl ModDest {
         ("CUTOFF", 5, ModDest::Cutoff),
         ("RESONANCE", 6, ModDest::Resonance),
         ("AUX", 7, ModDest::Aux),
+        ("DEGRADE", 8, ModDest::Degrade),
+        ("START", 9, ModDest::Start),
+        ("LOOP_START", 10, ModDest::LoopStart),
+        ("LENGTH", 11, ModDest::Length),
     ];
 
     /// How many destinations there are.
@@ -478,7 +505,11 @@ impl ModDest {
             | ModDest::Morph
             | ModDest::Cutoff
             | ModDest::Resonance
-            | ModDest::Aux => (-1.0, 1.0),
+            | ModDest::Aux
+            | ModDest::Degrade
+            | ModDest::Start
+            | ModDest::LoopStart
+            | ModDest::Length => (-1.0, 1.0),
         }
     }
 }

@@ -14,13 +14,12 @@
 use crate::api::engine::{
     InputBridge, register_effect_api, register_fullscreen_api, register_image_api,
     register_input_api, register_music_api, register_nekomata_measure_text, register_quit_api,
-    register_save_api, register_sfx_api, register_song_api, register_sprite_batch_api,
-    register_synth_api,
+    register_save_api, register_song_api, register_sprite_batch_api, register_synth_api,
 };
 use crate::api::{record_err, register_data_api, register_shader_api, setup_api};
 use crate::assets::{
-    MusicLibrary, SfxLibrary, clear_user_modules, compile_changed_lua, install_require,
-    load_script, set_chunk_dialect,
+    MusicLibrary, clear_user_modules, compile_changed_lua, install_require, load_script,
+    set_chunk_dialect,
 };
 use crate::config::Config;
 use crate::effect::Effects;
@@ -66,7 +65,6 @@ pub(crate) struct EngineLink {
     pub(crate) user_font: Option<&'static Font>,
     pub(crate) input: InputBridge,
     pub(crate) game_id: crate::game_id::GameId,
-    pub(crate) sfx: Rc<std::cell::RefCell<SfxLibrary<'static>>>,
     pub(crate) music: Rc<std::cell::RefCell<MusicLibrary<'static>>>,
     pub(crate) shader: Rc<std::cell::RefCell<ShaderManager>>,
     pub(crate) effects: Rc<std::cell::RefCell<Effects>>,
@@ -82,6 +80,10 @@ pub(crate) struct EngineLink {
     /// The project's **spaces**, behind `synth.space`. [`Game::build`]
     /// starts the game in the default space.
     pub(crate) spaces: crate::spaces::SharedSpaces,
+    /// The project's **samples**, which sample parts play. [`Game::build`]
+    /// reads them from the project; [`Game::reload_samples`] reads the
+    /// changed ones again.
+    pub(crate) samples: crate::sample::bank::SharedSamples,
 }
 
 impl EngineLink {
@@ -94,7 +96,6 @@ impl EngineLink {
             user_font: None,
             input: InputBridge::new(),
             game_id,
-            sfx: Rc::new(std::cell::RefCell::new(SfxLibrary::empty())),
             music: Rc::new(std::cell::RefCell::new(MusicLibrary::empty())),
             shader: Rc::new(std::cell::RefCell::new(ShaderManager::new())),
             effects: Rc::new(std::cell::RefCell::new(Effects::new())),
@@ -104,6 +105,7 @@ impl EngineLink {
             quit_requested: Rc::new(std::cell::Cell::new(false)),
             images: Rc::default(),
             spaces: crate::spaces::Spaces::headless(),
+            samples: crate::sample::bank::SampleBank::headless(),
         }
     }
 }
@@ -251,6 +253,7 @@ impl Game {
         // the order they are posted.
         link.spaces.borrow_mut().select_default();
         link.images.borrow_mut().rescan(vfs);
+        link.samples.borrow_mut().load(vfs.as_ref());
         link.menu_items
             .borrow_mut()
             .append(&mut staged_menu_items.borrow_mut());
@@ -280,6 +283,16 @@ impl Game {
         let mut images = self.link.images.borrow_mut();
         images.rescan(&self.vfs);
         images.len()
+    }
+
+    /// **Live reload** of the project's samples: reads again each file
+    /// under `sfx/` saved since it was read, so notes played from now on
+    /// play it. Returns the files that changed.
+    pub(crate) fn reload_samples(&self) -> Vec<String> {
+        self.link
+            .samples
+            .borrow_mut()
+            .reload_if_changed(self.vfs.as_ref())
     }
 
     /// Whether **live reload** is on: the game was built in dev mode from
@@ -678,8 +691,8 @@ impl Callbacks {
 /// Registers the engine APIs that close over `link`'s handles, and
 /// mirrors the configured game size into `neko.GAME_W` / `GAME_H` /
 /// `SPRITE_SIZE` (the api setup seeded defaults). Per-frame `gfx.*`
-/// closures aren't here; they re-register via `lua.scope`. `sfx.*` and
-/// `music.*` are here so `_init` and every callback can call them.
+/// closures aren't here; they re-register via `lua.scope`. `music.*`
+/// and `synth.*` are here so `_init` and every callback can call them.
 fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate::Result<()> {
     fn ctx(what: &'static str) -> impl FnOnce(LuaError) -> crate::Error {
         move |e| crate::Error::Cli(format!("registering {what}: {e}"))
@@ -689,10 +702,9 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     }
     register_input_api(lua, &link.input).map_err(ctx("input.* API"))?;
     register_save_api(lua, link.game_id.clone()).map_err(ctx("neko.save / neko.load"))?;
-    register_sfx_api(lua, &link.sfx).map_err(ctx("sfx.* API"))?;
     register_music_api(lua, &link.music).map_err(ctx("music.* API"))?;
-    register_synth_api(lua).map_err(ctx("synth.* API"))?;
-    register_song_api(lua).map_err(ctx("song API"))?;
+    register_synth_api(lua, &link.samples).map_err(ctx("synth.* API"))?;
+    register_song_api(lua, &link.samples).map_err(ctx("song API"))?;
     register_shader_api(lua, &link.shader).map_err(ctx("gfx.shader_* API"))?;
     register_effect_api(lua, &link.effects).map_err(ctx("effect.* API"))?;
     crate::menu_items::register_api(lua, &link.menu_items).map_err(ctx("neko.menu_item"))?;
@@ -1216,6 +1228,113 @@ mod tests {
         assert_eq!((has, w, h), (true, 24, 16));
     }
 
+    /// A part naming a sample the project lacks, or a file that can't be
+    /// a sample, fails where the instrument is played or compiled, naming
+    /// the file.
+    #[test]
+    fn a_sample_part_naming_a_missing_or_unplayable_file_fails_naming_it() {
+        use crate::sample::test_support::wav16;
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("main.lua", b"".to_vec());
+        bundle.insert("sfx/six.wav", wav16(48_000, 6, &[0; 6]));
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::BundleBacked::new(bundle));
+        let mut game = build(&vfs);
+        let mut err = |src: &str| {
+            game.frame()
+                .lua
+                .load(src)
+                .set_name("=main.lua")
+                .exec()
+                .unwrap_err()
+                .to_string()
+        };
+        let missing = err("synth.sfx({ sample = 'kick' })");
+        assert!(
+            missing.contains("main.lua:1:") && missing.contains("there is no sfx/kick.wav"),
+            "{missing}"
+        );
+        let music = err("synth.music({ parts = { { model = synth.VA }, { sample = 'kick' } } })");
+        assert!(music.contains("sfx/kick.wav"), "{music}");
+        let six = err("synth.sfx({ sample = 'six' })");
+        assert!(
+            six.contains("sfx/six.wav") && six.contains("6 channels"),
+            "{six}"
+        );
+        let song = err("song.compile({ instruments = { kit = { sample = 'kick' } },
+               phrases = { p = { instrument = 'kit', steps = 'C4' } },
+               chains = { c = { 'p' } }, rows = { { 'c' } } })");
+        assert!(
+            song.contains("instrument 'kit'") && song.contains("sfx/kick.wav"),
+            "{song}"
+        );
+        let both = err("synth.sfx({ sample = 'six', model = synth.VA })");
+        assert!(both.contains("`model` or a `sample`"), "{both}");
+    }
+
+    /// **Live reload** reads a changed sample again and hands it to the
+    /// mixer, so a note played after it plays the new file.
+    #[cfg(desktop)]
+    #[test]
+    fn a_changed_sample_reaches_notes_played_after_a_reload() {
+        use crate::audio_engine::{Bus, Event, InstrumentOpts};
+        use crate::sample::test_support::wav16;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        std::fs::create_dir(dir.path().join("sfx")).unwrap();
+        let file = dir.path().join("sfx/hit.wav");
+        std::fs::write(&file, wav16(48_000, 1, &[8192; 4800])).unwrap();
+        crate::vfs::touch(&file, SystemTime::UNIX_EPOCH);
+        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::FsBacked::from_script_path(
+            &dir.path().join("main.lua"),
+        ));
+        let mixer = crate::spaces::test_support::test_mixer();
+        let link = EngineLink {
+            samples: crate::sample::bank::SampleBank::shared(mixer),
+            ..headless_link(&Config::default()).unwrap()
+        };
+        let mut game = Game::build(
+            &vfs,
+            true,
+            crate::config::declared_lua_vm(&vfs),
+            move |_| Ok(link),
+        )
+        .unwrap();
+        let heard = |game: &mut Game, id: u32| {
+            let table: mlua::Table = game
+                .frame()
+                .lua
+                .load("return { sample = 'hit', freq = 261.6256 }")
+                .eval()
+                .unwrap();
+            let opts = InstrumentOpts::from_lua_table(&table).unwrap();
+            mixer.post(Event::NoteOn(opts.resolve(id, Bus::Sfx)));
+            let level = mixer.render_for_test(10)[18].atanh();
+            mixer.post(Event::Kill { id });
+            mixer.render_for_test(4800);
+            level
+        };
+        let before = heard(&mut game, 1);
+        assert!((before - 0.25).abs() < 1e-3, "{before}");
+        assert_eq!(
+            game.reload_samples(),
+            Vec::<String>::new(),
+            "nothing changed"
+        );
+
+        std::fs::write(&file, wav16(48_000, 1, &[16384; 4800])).unwrap();
+        crate::vfs::touch(
+            &file,
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(game.reload_samples(), vec!["sfx/hit.wav".to_string()]);
+        let after = heard(&mut game, 2);
+        assert!((after - 0.5).abs() < 1e-3, "the new file plays: {after}");
+
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(game.reload_samples(), vec!["sfx/hit.wav".to_string()]);
+        assert_eq!(heard(&mut game, 3), 0.0, "a removed file plays nothing");
+    }
+
     /// A valid `w`x`h` PNG, all transparent.
     #[cfg(desktop)]
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -1229,6 +1348,109 @@ mod tests {
             .unwrap();
         writer.finish().unwrap();
         out
+    }
+
+    /// `synth.is_playing`: whether a voice the game started still sounds.
+    mod is_playing {
+        use super::*;
+        use crate::audio_engine::{Event, engine, lock_engine_for_test};
+
+        /// A game, on an engine whose voices have all fallen silent: an
+        /// earlier test's release tail would take a slot.
+        fn game() -> Game {
+            crate::song_registry::stop_all();
+            engine().post(Event::StopAll);
+            for _ in 0..100 {
+                if engine().active_owners().is_empty() {
+                    break;
+                }
+                let _ = engine().render_for_test(4_800);
+            }
+            assert_eq!(
+                engine().active_owners(),
+                Vec::<u64>::new(),
+                "voices still ring"
+            );
+            build(&project(&[("main.lua", "function _init() end")]))
+        }
+
+        fn start(game: &mut Game, call: &str) -> u32 {
+            game.frame()
+                .lua
+                .load(format!("return {call}"))
+                .eval()
+                .unwrap()
+        }
+
+        fn is_playing(game: &mut Game, id: u32) -> bool {
+            game.frame()
+                .lua
+                .load(format!("return synth.is_playing({id})"))
+                .eval()
+                .unwrap()
+        }
+
+        #[test]
+        fn a_one_shot_plays_from_the_call_until_it_runs_out() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let id = start(
+                &mut game,
+                "synth.sfx({ attack = 0, hold = 10, decay = 10 })",
+            );
+            assert!(is_playing(&mut game, id), "before the mixer has it");
+            let _ = engine().render_for_test(240);
+            assert!(is_playing(&mut game, id), "5 ms in");
+            let _ = engine().render_for_test(4_800);
+            assert!(!is_playing(&mut game, id), "100 ms in, it has run out");
+        }
+
+        #[test]
+        fn a_held_voice_plays_until_its_stop_has_released_it() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let id = start(
+                &mut game,
+                "synth.music({ shape = synth.ADSR, sustain = 1, release = 10 })",
+            );
+            let _ = engine().render_for_test(48_000);
+            assert!(is_playing(&mut game, id), "held for a second");
+            game.frame()
+                .lua
+                .load(format!("synth.stop({id})"))
+                .exec()
+                .unwrap();
+            let _ = engine().render_for_test(4_800);
+            assert!(!is_playing(&mut game, id), "stopped and released");
+        }
+
+        #[test]
+        fn a_stolen_voice_no_longer_plays() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            let held = "synth.sfx({ shape = synth.ADSR, attack = 0, sustain = 1 })";
+            let first = start(&mut game, held);
+            for _ in 1..crate::audio_engine::MAX_VOICES {
+                start(&mut game, held);
+            }
+            // Every voice at its sustain level: the next note steals the oldest.
+            let _ = engine().render_for_test(4_800);
+            assert!(is_playing(&mut game, first), "every slot plays");
+            let last = start(&mut game, held);
+            let _ = engine().render_for_test(64);
+            assert!(!is_playing(&mut game, first), "the oldest was stolen");
+            assert!(is_playing(&mut game, last));
+            engine().post(Event::StopAll);
+            let _ = engine().render_for_test(4_800);
+        }
+
+        #[test]
+        fn an_unknown_id_is_not_playing() {
+            let _guard = lock_engine_for_test();
+            let mut game = game();
+            assert!(!is_playing(&mut game, 4_000_000_000));
+            assert!(!is_playing(&mut game, 0));
+        }
     }
 
     /// The `song` namespace as a game sees it (ADR 0028).
@@ -2209,7 +2431,6 @@ mod tests {
                 "main.lua",
                 r#"
                 function _init()
-                  sfx.play("jump")
                   Apis = {}
                   for _, t in ipairs({
                     "gfx", "input", "sfx", "music", "synth", "song", "effect",

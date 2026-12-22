@@ -7,7 +7,6 @@ use crate::preprocess::preprocess;
 use crate::vfs::VirtualFs;
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -70,9 +69,6 @@ fn prepare_chunk(lua: &Lua, bytes: &[u8], chunk_name: &str) -> LuaResult<Vec<u8>
         incomplete_input: false,
     })
 }
-
-/// Per-sfx voice pool size. Overflow steals round-robin.
-const SFX_VOICES_PER_SOUND: usize = 8;
 
 /// Executes the VFS's script on the given Lua VM. Redefines the
 /// `_init` / `_update` / `_draw` globals each call; used for both initial
@@ -619,283 +615,6 @@ impl SpriteSheet {
     }
 }
 
-/// Decodes `bytes` into a `Wave` and builds a voice pool from it: one
-/// loaded sound plus `want - 1` sound aliases. `label` names the sound in
-/// error messages.
-fn load_pool<'a>(
-    audio: &'a RaylibAudio,
-    label: &str,
-    bytes: &[u8],
-    want: usize,
-) -> Option<VoicePool<'a>> {
-    let wave = audio
-        .new_wave_from_memory(".wav", bytes)
-        .map_err(|e| crate::msg::err!("failed to decode {label}: {e}"))
-        .ok()?;
-    let base = audio
-        .new_sound_from_wave(&wave)
-        .map_err(|e| crate::msg::err!("failed to create {label}: {e}"))
-        .ok()?;
-    Some(VoicePool::new(label, base, want))
-}
-
-/// One playable slot. The pool's first voice owns the decoded samples; the
-/// rest are raylib sound aliases, which share those samples and only carry
-/// their own playback state.
-trait Voice {
-    fn is_playing(&self) -> bool;
-    fn play(&self);
-    fn stop(&self);
-    fn set_volume(&self, v: f32);
-    fn set_pitch(&self, p: f32);
-    fn set_pan(&self, p: f32);
-}
-
-macro_rules! impl_voice {
-    ($t:ty) => {
-        impl Voice for $t {
-            fn is_playing(&self) -> bool {
-                <$t>::is_playing(self)
-            }
-            fn play(&self) {
-                <$t>::play(self)
-            }
-            fn stop(&self) {
-                <$t>::stop(self)
-            }
-            fn set_volume(&self, v: f32) {
-                <$t>::set_volume(self, v)
-            }
-            fn set_pitch(&self, p: f32) {
-                <$t>::set_pitch(self, p)
-            }
-            fn set_pan(&self, p: f32) {
-                <$t>::set_pan(self, p)
-            }
-        }
-    };
-}
-
-impl_voice!(Sound<'_>);
-impl_voice!(SoundAlias<'_, '_>);
-
-/// Picks the voice for a new play: the first idle one, or, when every
-/// voice is busy, the next one in round-robin order (voice stealing).
-fn pick_voice<'v, I>(voices: I, next_steal: &Cell<usize>) -> Option<&'v dyn Voice>
-where
-    I: Iterator<Item = &'v dyn Voice> + Clone,
-{
-    if let Some(idle) = voices.clone().find(|v| !v.is_playing()) {
-        return Some(idle);
-    }
-    let len = voices.clone().count();
-    if len == 0 {
-        return None;
-    }
-    let idx = next_steal.get() % len;
-    next_steal.set(idx + 1);
-    voices.into_iter().nth(idx)
-}
-
-/// Stops every voice in a pool.
-fn stop_voices<'v>(voices: impl Iterator<Item = &'v dyn Voice>) {
-    for voice in voices {
-        voice.stop();
-    }
-}
-
-/// True if any voice in a pool is playing.
-fn any_voice_playing<'v>(mut voices: impl Iterator<Item = &'v dyn Voice>) -> bool {
-    voices.any(|v| v.is_playing())
-}
-
-pub struct VoicePool<'a> {
-    /// Declared before `base` so the aliases drop first: they point into
-    /// `base`'s sample buffer.
-    aliases: Vec<SoundAlias<'a, 'a>>,
-    base: Box<Sound<'a>>,
-    next_steal: Cell<usize>,
-}
-
-impl<'a> VoicePool<'a> {
-    fn new(label: &str, base: Sound<'a>, want: usize) -> Self {
-        let base = Box::new(base);
-        let mut aliases = Vec::with_capacity(want.saturating_sub(1));
-        for i in 1..want {
-            match base.alias() {
-                Ok(a) => {
-                    // SAFETY: `base` is boxed, so its sample buffer has a
-                    // stable address for as long as the pool lives, and the
-                    // field order above guarantees the aliases drop first.
-                    aliases.push(unsafe {
-                        std::mem::transmute::<SoundAlias<'_, 'a>, SoundAlias<'a, 'a>>(a)
-                    });
-                }
-                Err(e) => {
-                    crate::msg::err!("{label}: only allocated {i}/{want} voices: {e}");
-                    break;
-                }
-            }
-        }
-        Self {
-            aliases,
-            base,
-            next_steal: Cell::new(0),
-        }
-    }
-
-    fn voices(&self) -> impl Iterator<Item = &dyn Voice> + Clone {
-        std::iter::once(&*self.base as &dyn Voice)
-            .chain(self.aliases.iter().map(|a| a as &dyn Voice))
-    }
-
-    fn play(&self, volume: f32, pitch: f32, pan: f32) {
-        let Some(voice) = pick_voice(self.voices(), &self.next_steal) else {
-            return;
-        };
-        voice.set_volume(volume);
-        voice.set_pitch(pitch);
-        voice.set_pan(pan);
-        voice.play();
-    }
-
-    fn set_volume(&self, v: f32) {
-        for voice in self.voices() {
-            voice.set_volume(v);
-        }
-    }
-
-    fn stop(&self) {
-        stop_voices(self.voices());
-    }
-
-    fn is_playing(&self) -> bool {
-        any_voice_playing(self.voices())
-    }
-}
-
-/// Owns the loaded sounds + a manifest of their mtimes. `reload_if_changed`
-/// rebuilds the whole library whenever the vfs's sfx manifest differs
-/// from the one we loaded with. The lifetime is tied to `RaylibAudio`.
-pub struct SfxLibrary<'a> {
-    pools: HashMap<String, VoicePool<'a>>,
-    manifest: HashMap<String, SystemTime>,
-    /// Per-library output volume in `0.0..=1.0`. Applied to every loaded
-    /// sound and re-applied across live reloads so user-selected levels
-    /// survive sfx file edits.
-    volume: f32,
-}
-
-impl<'a> SfxLibrary<'a> {
-    pub fn empty() -> Self {
-        Self {
-            pools: HashMap::new(),
-            manifest: HashMap::new(),
-            volume: 1.0,
-        }
-    }
-
-    pub fn load(audio: &'a RaylibAudio, vfs: &dyn VirtualFs) -> Self {
-        let mut pools = HashMap::new();
-        for stem in vfs.sfx_stems() {
-            if let Some(bytes) = vfs.read_sfx(&stem)
-                && let Some(pool) = load_pool(
-                    audio,
-                    &format!("sfx '{stem}'"),
-                    &bytes,
-                    SFX_VOICES_PER_SOUND,
-                )
-            {
-                pools.insert(stem, pool);
-            }
-        }
-        Self {
-            pools,
-            manifest: vfs.sfx_manifest(),
-            volume: 1.0,
-        }
-    }
-
-    /// Returns true if the library was reloaded this call. Preserves the
-    /// caller-set volume so the user's pause-menu choice survives a
-    /// live reload of a changed sfx file.
-    pub fn reload_if_changed(&mut self, audio: &'a RaylibAudio, vfs: &dyn VirtualFs) -> bool {
-        let new_manifest = vfs.sfx_manifest();
-        if new_manifest == self.manifest {
-            return false;
-        }
-        let prior = self.volume;
-        *self = Self::load(audio, vfs);
-        self.set_volume(prior);
-        true
-    }
-
-    pub fn play(&self, name: &str) {
-        if let Some(pool) = self.pools.get(name) {
-            pool.play(self.volume, 1.0, 0.0);
-        }
-    }
-
-    /// Fire-and-forget play with per-call volume / pitch / pan. Volume
-    /// multiplies the library-level volume (pause-menu setting); pitch
-    /// is a raw multiplier (`1.0` = identity); pan is `-1..1` with
-    /// `-1` left, `0` center, `1` right this is same range raylib uses.
-    pub fn play_with(&self, name: &str, volume: f32, pitch: f32, pan: f32) {
-        let v = volume.clamp(0.0, 1.0) * self.volume;
-        let (pitch, pan) = (pitch.max(0.01), pan.clamp(-1.0, 1.0));
-        if let Some(pool) = self.pools.get(name) {
-            pool.play(v, pitch, pan);
-        }
-    }
-
-    /// Stops every voice of `name`. No-op if the sfx isn't loaded or
-    /// nothing is currently playing. Only touches the sfx bus; synth and
-    /// seq voices live elsewhere.
-    pub fn stop(&self, name: &str) {
-        if let Some(pool) = self.pools.get(name) {
-            pool.stop();
-        }
-    }
-
-    /// Stops every voice of every loaded sfx.
-    pub fn stop_all(&self) {
-        for pool in self.pools.values() {
-            pool.stop();
-        }
-    }
-
-    /// True if any voice of `name` is currently playing.
-    pub fn is_playing(&self, name: &str) -> bool {
-        self.pools.get(name).is_some_and(|pool| pool.is_playing())
-    }
-
-    pub fn len(&self) -> usize {
-        self.pools.len()
-    }
-
-    #[cfg(desktop)]
-    pub fn sorted_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.pools.keys().cloned().collect();
-        names.sort();
-        names
-    }
-
-    #[cfg(desktop)]
-    pub fn contains(&self, name: &str) -> bool {
-        self.pools.contains_key(name)
-    }
-
-    /// Sets the output volume for every loaded sfx. Stored on the
-    /// library so a fresh `reload_if_changed` can re-apply it.
-    pub fn set_volume(&mut self, v: f32) {
-        let v = v.clamp(0.0, 1.0);
-        self.volume = v;
-        for pool in self.pools.values() {
-            pool.set_volume(v);
-        }
-    }
-}
-
 /// How often the music feeder thread refills the playing stream. Well
 /// under raylib's stream buffer length, like a 60 Hz main loop was.
 #[cfg(desktop)]
@@ -1070,7 +789,7 @@ impl<'a> MusicLibrary<'a> {
     }
 
     /// Plays `name` once. If another track is playing it stops first.
-    /// Unknown names silently no-op, matching `sfx.play`. Resets game-
+    /// Unknown names silently no-op. Resets game-
     /// side modulators (`mutate`) to identity so playback starts fresh.
     pub fn play(&mut self, name: &str) {
         self.reset_game_modulators();
@@ -1123,7 +842,7 @@ impl<'a> MusicLibrary<'a> {
     }
 
     /// Pauses current track.
-    /// No current track and unknown names silently no-op, matching `sfx.play`.
+    /// No current track and unknown names silently no-op.
     pub fn pause(&mut self) {
         let _fed = lock_feed(&self.feed);
         let Some(name) = self.current.as_deref() else {
@@ -1135,7 +854,7 @@ impl<'a> MusicLibrary<'a> {
         track.pause_stream();
     }
     /// Resumes current track.
-    /// No current track and unknown names silently no-op, matching `sfx.play`.
+    /// No current track and unknown names silently no-op.
     pub fn resume(&mut self) {
         let _fed = lock_feed(&self.feed);
         let Some(name) = self.current.as_deref() else {
@@ -1261,38 +980,6 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    /// Stand-in for a raylib sound: records plays and stops so pool logic
-    /// can be tested without an audio device.
-    #[derive(Default)]
-    struct FakeVoice {
-        playing: Cell<bool>,
-        plays: Cell<u32>,
-    }
-
-    impl Voice for FakeVoice {
-        fn is_playing(&self) -> bool {
-            self.playing.get()
-        }
-        fn play(&self) {
-            self.playing.set(true);
-            self.plays.set(self.plays.get() + 1);
-        }
-        fn stop(&self) {
-            self.playing.set(false);
-        }
-        fn set_volume(&self, _v: f32) {}
-        fn set_pitch(&self, _p: f32) {}
-        fn set_pan(&self, _p: f32) {}
-    }
-
-    fn fakes(n: usize) -> Vec<FakeVoice> {
-        (0..n).map(|_| FakeVoice::default()).collect()
-    }
-
-    fn as_voices(f: &[FakeVoice]) -> impl Iterator<Item = &dyn Voice> + Clone {
-        f.iter().map(|v| v as &dyn Voice)
-    }
-
     /// The feeder holds only a weak reference, so dropping the library
     /// that owns the feed ends the thread instead of leaking one per
     /// music live reload.
@@ -1303,55 +990,6 @@ mod tests {
         let handle = spawn_feeder(&feed).expect("feeder thread starts");
         drop(feed);
         handle.join().expect("feeder thread exits cleanly");
-    }
-
-    #[test]
-    fn overlapping_plays_layer_on_idle_voices_first() {
-        let voices = fakes(3);
-        let steal = Cell::new(0);
-        for _ in 0..3 {
-            pick_voice(as_voices(&voices), &steal).unwrap().play();
-        }
-        assert!(voices.iter().all(|v| v.plays.get() == 1));
-    }
-
-    #[test]
-    fn full_pool_steals_round_robin() {
-        let voices = fakes(2);
-        let steal = Cell::new(0);
-        for _ in 0..6 {
-            pick_voice(as_voices(&voices), &steal).unwrap().play();
-        }
-        // Two idle picks, then four steals alternating between the voices.
-        assert_eq!(voices[0].plays.get(), 3);
-        assert_eq!(voices[1].plays.get(), 3);
-    }
-
-    #[test]
-    fn stop_silences_every_playing_voice() {
-        let voices = fakes(3);
-        let steal = Cell::new(0);
-        for _ in 0..5 {
-            pick_voice(as_voices(&voices), &steal).unwrap().play();
-        }
-        assert!(any_voice_playing(as_voices(&voices)));
-        stop_voices(as_voices(&voices));
-        assert!(voices.iter().all(|v| !v.is_playing()));
-        assert!(!any_voice_playing(as_voices(&voices)));
-    }
-
-    #[test]
-    fn is_playing_is_true_while_any_one_voice_plays() {
-        let voices = fakes(3);
-        assert!(!any_voice_playing(as_voices(&voices)));
-        voices[2].play();
-        assert!(any_voice_playing(as_voices(&voices)));
-    }
-
-    #[test]
-    fn empty_pool_picks_nothing() {
-        let voices = fakes(0);
-        assert!(pick_voice(as_voices(&voices), &Cell::new(0)).is_none());
     }
 
     /// A `w`-pixel-wide PNG of `pixels` (RGBA).
@@ -1793,23 +1431,6 @@ mod tests {
             err.to_string().contains("nope"),
             "expected module name in error, got: {err}"
         );
-    }
-
-    #[test]
-    fn sfx_library_default_volume_is_unity() {
-        let lib = SfxLibrary::empty();
-        assert_eq!(lib.volume, 1.0);
-    }
-
-    #[test]
-    fn sfx_library_set_volume_clamps_and_stores() {
-        let mut lib = SfxLibrary::empty();
-        lib.set_volume(0.4);
-        assert!((lib.volume - 0.4).abs() < 1e-6);
-        lib.set_volume(2.0);
-        assert_eq!(lib.volume, 1.0);
-        lib.set_volume(-0.5);
-        assert_eq!(lib.volume, 0.0);
     }
 
     #[test]

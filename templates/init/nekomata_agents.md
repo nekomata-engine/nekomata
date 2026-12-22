@@ -28,8 +28,9 @@ for that task only. "From now on…" rewrites the `Mode:` line; confirm the chan
 ## Looking things up
 
 - **Signatures**: `meta/nekomata.lua` is the typed index of every engine table
-  (`gfx`, `input`, `sfx`, `synth`, `song`, `music`, `effect`, `neko`, `util`,
-  `anim`). Search it by name.
+  (`gfx`, `input`, `synth`, `song`, `music`, `effect`, `neko`, `util`,
+  `anim`). Search it by name. A `.wav` under `sfx/` plays through an
+  instrument with a sample part (`synth.sfx({ sample = "jump", freq = 261.63 })`).
 - **Behaviour**: `NEKOMATA_MANUAL.md`, read one section at a time, never whole:
   it runs to thousands of lines. List its headings with
   `grep -n '^#' NEKOMATA_MANUAL.md` and read only the line range of the section

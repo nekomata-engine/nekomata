@@ -404,47 +404,10 @@ function gfx.shader_set(name) end
 ---@param value number|number[]                           float, or {x, y} / {x, y, z} / {x, y, z, w}
 function gfx.shader_uniform(name, value) end
 
----@class Nekomata.Sfx
-sfx = {}
-
----Plays a sound effect by name. Names are file stems from the `sfx/`
----directory next to the game's main .lua (e.g. `sfx/jump.wav` → "jump").
----Unknown names silently no-op. Each sfx has a pool of 8 voices that
----overlap; the 9th simultaneous play steals the oldest.
----Callable from any callback, `_init` included.
----@param name string  file stem of a `.wav` under `sfx/`
-function sfx.play(name) end
-
----Plays a sound effect with per-call volume, pitch, and pan. Useful
----for varied one-shot effects (random pitch on every step, panned
----positional cues, attenuated UI clicks) without committing extra
----`.wav` files.
----@param name   string  file stem of a `.wav` under `sfx/`
----@param volume number  `0..1` multiplier on the pause-menu sfx volume; `1.0` = identity
----@param pitch  number  pitch multiplier; `1.0` = identity, `0.5` = octave down, `2.0` = octave up
----@param pan    number  stereo pan; `-1` left, `0` center, `1` right
-function sfx.play_ex(name, volume, pitch, pan) end
-
----Stops every playing voice of a sound effect. Unknown or idle names
----silently no-op. Only touches `.wav` sound effects, never synth voices or
----music.
----@param name string  file stem of a `.wav` under `sfx/`
-function sfx.stop(name) end
-
----Stops every playing voice of every loaded sound effect. Synth voices
----and music keep playing.
-function sfx.stop_all() end
-
----Returns true if any voice of the named sound effect is currently
----playing. False for unknown or idle names.
----@param name string  file stem of a `.wav` under `sfx/`
----@return boolean
-function sfx.is_playing(name) end
-
----Synthesized-sound API, generated and mixed on the audio thread
----(low-latency, immune to frame stalls). A voice can fire a one-shot effect
----or sustain like a music tone, so it lives in its own `synth` namespace
----rather than under `sfx`. Start a voice with `synth.sfx(opts)` (rides the
+---Sound API, generated and mixed on the audio thread (low-latency, immune to
+---frame stalls). A voice can fire a one-shot effect or sustain like a music
+---tone. A sound effect from a `.wav` file is an instrument with a sample part
+---(`{ sample = "jump" }` plays `sfx/jump.wav`). Start a voice with `synth.sfx(opts)` (rides the
 ---pause-menu SFX slider) or `synth.music(opts)` (rides the MUSIC slider) so a
 ---player's volume sliders attenuate the right sounds; both take the same
 ---`opts` and return a voice id.
@@ -468,6 +431,8 @@ function sfx.is_playing(name) end
 ---- PITCH:     the pitch, by `amount` semitones
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
 ---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
+---- DEGRADE:   a sample part's `degrade`, by `amount` (`-1..1`); nothing on
+---  a model part
 ---
 ---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
 ---note-on and swings the destination by up to `amount` either way (aimed
@@ -595,6 +560,7 @@ function sfx.is_playing(name) end
 ---@field CUTOFF    integer  5
 ---@field RESONANCE integer  6
 ---@field AUX       integer  7
+---@field DEGRADE   integer  8
 ---@field LFO_TRIANGLE  integer  0
 ---@field LFO_SINE      integer  1
 ---@field LFO_RAMP_UP   integer  2
@@ -653,6 +619,17 @@ synth.MORPH = 4
 synth.CUTOFF = 5
 synth.RESONANCE = 6
 synth.AUX = 7
+synth.DEGRADE = 8
+synth.START = 9
+synth.LOOP_START = 10
+synth.LENGTH = 11
+---A sample part's play modes (`play_mode`).
+synth.FORWARD = 0
+synth.REVERSE = 1
+synth.FORWARD_LOOP = 2
+synth.REVERSE_LOOP = 3
+synth.PING_PONG = 4
+synth.REVERSE_PING_PONG = 5
 synth.LFO_TRIANGLE = 0
 synth.LFO_SINE = 1
 synth.LFO_RAMP_UP = 2
@@ -700,6 +677,13 @@ synth.NOTCH = 3
 ---and where it sits against the note. See `synth.sfx` for the sound fields.
 ---@class Nekomata.SynthPart
 ---@field model?     integer  a `synth.*` model (default VA)
+---@field sample?    string   play `sfx/<sample>.wav` (mono or stereo, PCM or float) in place of a model, at its recorded speed on C4, in its `play_mode` over the stretch `start`, `loop_start` and `length` choose; not beside `model`
+---@field play_mode? integer  a sample part's `synth.FORWARD/REVERSE/FORWARD_LOOP/REVERSE_LOOP/PING_PONG/REVERSE_PING_PONG` (default FORWARD): a looping mode loops until the level modulator releases the part, one that doesn't ends the part at the stretch's end
+---@field start?     number   where a sample part's stretch starts, `0..1` of the sample (default 0)
+---@field loop_start? number  where a looping mode's loop starts, `0..1` of the sample (default 0); one before `start` loops from `start`
+---@field length?    number   how long the stretch is from `start`, `0..1` of the sample (default 1); it stops at the sample's end
+---@field slices?    integer  cut the sample into this many equal slices, `1..128` (default 1, off): C0 plays the first, each note up the next, at the sample's recorded speed (transpose, detune and pin still move it); notes above the last slice play nothing
+---@field degrade?   number   a sample part's lo-fi crunch `0..1` (default 0, off): lowers its sample rate, holding each frame for up to 64 mixer samples, with no interpolation above 0; an error on a model part
 ---@field harmonics? number   model control `0..1` (default 0.5)
 ---@field timbre?    number   model control `0..1` (default 0.5)
 ---@field morph?     number   model control `0..1` (default 0.5)
@@ -738,12 +722,12 @@ synth.NOTCH = 3
 ---@field parts?  Nekomata.SynthPart[]  one or two parts; more is an error
 
 ---Starts a synthesized voice **on the sfx volume bus** and returns its **id**.
----Use this for sound effects (jumps, coins, lasers); the voice rides the
----pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
+---Use this for sound effects (jumps, coins, lasers, and `.wav` files through
+---a sample part); the voice rides the pause-menu SFX slider. Callable from `_init`, `_update`, or `_draw`. A
 ---self-terminating shape (`AHD` / `DRUM`) plays a fire-and-forget one-shot, so
 ---ignore the id. An `ADSR` voice sustains until you call `synth.stop(id)`, so
----keep the id for held notes, sirens, charge-ups. Up to 16 voices play at once
----(shared across both buses); a 17th steals the quietest. A voice plays one
+---keep the id for held notes, sirens, charge-ups. Up to 32 voices play at once
+---(shared across both buses); a 33rd steals the quietest. A voice plays one
 ---instrument: up to two parts listed under `parts`, each placed by
 ---`transpose`, `detune`, `pin` and `delay`; `synth.stop` releases both and
 ---cancels a part still waiting out its delay.
@@ -775,7 +759,8 @@ synth.NOTCH = 3
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope or an LFO aimed at a
 ---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
----  `CUTOFF/RESONANCE/AUX` destination (default LEVEL) and `amount`
+---  `CUTOFF/RESONANCE/AUX` destination, or a sample part's
+---  `DEGRADE/START/LOOP_START/LENGTH` (default LEVEL), and `amount`
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and
 ---  either `rate` in Hz (default 1) or `sync`, a `synth.SYNC_*` beat
@@ -806,6 +791,14 @@ function synth.music(opts) end
 ---don't need this.
 ---@param id integer  an id returned by `synth.sfx` or `synth.music`
 function synth.stop(id) end
+
+---Whether the voice with this `id` still sounds: true from the call that
+---started it until it runs out, is stolen, or a `synth.stop` has released it
+---to silence (the release tail still counts). False for an unknown id. There
+---is no check by instrument: keep the ids you need.
+---@param id integer  an id returned by `synth.sfx` or `synth.music`
+---@return boolean
+function synth.is_playing(id) end
 
 ---Releases every active synth voice.
 function synth.stop_all() end

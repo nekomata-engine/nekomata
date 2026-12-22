@@ -68,6 +68,7 @@ use crate::step_command::StepKind;
 use std::path::{Path, PathBuf};
 
 mod pattern_file;
+mod sfx;
 
 /// Where a waveform's sound lands: a model, its controls and output, a
 /// pin (noise), and how much louder the instrument plays to match.
@@ -560,6 +561,8 @@ pub(crate) struct Report {
     /// (ADR 0035), relative to the project, with those phrases' names.
     /// Migrate can't rewrite them: the user checks them by ear.
     pub hop_songs: Vec<(PathBuf, Vec<String>)>,
+    /// The move from file sound effects to sample instruments (ADR 0033).
+    pub sfx: sfx::SfxReport,
     /// Song files whose retired `loop` field went (ADR 0036): `true`
     /// became a loop back on the last row. Relative to the project.
     pub looped_songs: Vec<PathBuf>,
@@ -649,6 +652,10 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
     retire_song_loops(dir, &mut report)?;
     check_songs(dir, &mut report);
     report.hop_songs = hop_songs(dir);
+    let mut lua_files = Vec::new();
+    collect_lua_files(dir, &mut lua_files);
+    lua_files.sort();
+    report.sfx = sfx::migrate(dir, &lua_files)?;
     Ok(report)
 }
 
@@ -1387,6 +1394,25 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
              \"Migrating from the in-phrase HOP\")."
         );
     }
+    for stem in &report.sfx.instruments {
+        println!("sfx/{stem}.wav -> instruments/{stem}.lua");
+    }
+    for path in &report.sfx.rewritten {
+        println!("sfx.play -> synth.sfx: {}", path.display());
+    }
+    for (path, why) in &report.sfx.wavs_left {
+        eprintln!("{}: {why}", path.display());
+    }
+    for (path, line, why) in &report.sfx.left {
+        eprintln!("{}:{line}: {why}", path.display());
+    }
+    if !report.sfx.left.is_empty() {
+        eprintln!(
+            "Play each sound effect as its instrument: `synth.sfx(require(\"instruments.<name>\"))` \
+             returns an id for `synth.stop(id)` and `synth.is_playing(id)` (see \
+             NEKOMATA_MANUAL.md, \"Migrating from file sound effects\")."
+        );
+    }
     for (path, rows) in &report.uneven_rows {
         for UnevenRow { row, tracks } in rows {
             let tracks: Vec<String> = tracks.iter().map(usize::to_string).collect();
@@ -1431,6 +1457,11 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
         uneven_rows: Vec::new(),
         stopping_songs: Vec::new(),
         unchecked_songs: Vec::new(),
+        sfx: sfx::SfxReport {
+            left: Vec::new(),
+            wavs_left: Vec::new(),
+            ..report.sfx.clone()
+        },
         ..report.clone()
     };
     if changed == Report::default() {

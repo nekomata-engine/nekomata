@@ -16,6 +16,14 @@ local scoring = require("scoring")
 local effects = require("effects")
 local draw = require("draw")
 
+-- One instrument per sound effect, each playing its sfx/<name>.wav.
+local SFX = {}
+for _, name in ipairs({
+  "clear", "drop", "gameover", "hold", "levelup", "lock", "rotate", "tetris",
+}) do
+  SFX[name] = require("instruments." .. name)
+end
+
 local POPUP_LABELS = { "single", "double", "triple", "tetris" }
 
 function _config()
@@ -28,7 +36,7 @@ local function spawn(key)
   State.hold_used = false
   if board.collides(State.board, State.piece, 0, 0) then
     State.alive = false
-    sfx.play("gameover")
+    synth.sfx(SFX.gameover)
     effect.screen_shake(0.25, 1)
     neko.save({ high_score = State.high_score })
   end
@@ -55,7 +63,7 @@ local function commit_piece()
     local prev_level = State.level
     State.level = scoring.level_for_lines(State.lines)
     if State.level > prev_level then
-      sfx.play("levelup")
+      synth.sfx(SFX.levelup)
     end
 
     local cy = cfg.BOARD_Y + (rows[1] - 1) * cfg.CELL
@@ -63,7 +71,7 @@ local function commit_piece()
     effects.add_popup(State.fx, "+" .. gain, cx, cy - 4, gfx.COLOR_YELLOW)
     effects.add_popup(State.fx, POPUP_LABELS[n], cx, cy + 6, gfx.COLOR_WHITE)
 
-    sfx.play(n == 4 and "tetris" or "clear")
+    synth.sfx(n == 4 and SFX.tetris or SFX.clear)
     if n == 4 then
       effect.screen_shake(0.1, 1)
       local sum_y = 0
@@ -73,7 +81,7 @@ local function commit_piece()
       effects.trigger_pulse(State.fx, (sum_y / n) / neko.GAME_H, 0.5, 1.0)
     end
   else
-    sfx.play("lock")
+    synth.sfx(SFX.lock)
     spawn_next()
   end
 end
@@ -123,7 +131,7 @@ local function do_hold()
     spawn_next()
   end
   State.hold_used = true
-  sfx.play("hold")
+  synth.sfx(SFX.hold)
 end
 
 local function try_move(dx, dy)
@@ -143,7 +151,7 @@ local function try_rotate(dir)
     if not board.collides(State.board, State.piece, kx, 0, rot) then
       State.piece.grid = rot
       State.piece.x = State.piece.x + kx
-      sfx.play("rotate")
+      synth.sfx(SFX.rotate)
       return true
     end
   end
@@ -155,7 +163,7 @@ local function hard_drop()
   State.piece.y = State.piece.y + d
   State.score = State.score + d * 2
   commit_piece()
-  sfx.play("drop")
+  synth.sfx(SFX.drop)
 end
 
 local function step_gravity()

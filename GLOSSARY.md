@@ -456,12 +456,15 @@ details, no specs.
 
 ## Audio
 
-- **Sound effect (sfx)** — a short, fire-and-forget audio cue, either
-  file-based or synthesized. Triggered by `sfx.play` and friends. Rides
-  the **sfx bus**. Overlapping file plays are served by a **voice pool**.
+- **Sound effect (sfx)** — a short, fire-and-forget audio cue: an
+  **instrument** played with `synth.sfx`, synthesized by its **models** or
+  playing a **sample** (a sound effect from a file is an instrument with a
+  sample part, ADR 0033). Rides the **sfx bus**. The `sfx` namespace that
+  played `.wav` files on raylib is gone: its calls raise an error naming
+  `synth.sfx` and `nekomata migrate`.
 - **Bus** — the volume role a sounding voice belongs to, governed by one
   pause-menu slider: the **sfx bus** or the **music bus**. Orthogonal to
-  the trigger namespace (`sfx` / `music` / `song`) — a voice declares its
+  the trigger namespace (`synth` / `music` / `song`) — a voice declares its
   bus independently of how it was triggered. Direct synth calls
   (`synth.sfx` / `synth.music`) choose their bus at the call site;
   songs always ride the music bus.
@@ -571,15 +574,16 @@ details, no specs.
   (not octave, unlike step strings' scientific pitch). Stateful: octave
   and default duration carry forward. When implemented, will compile
   through the same `song.compile` entry point as step strings.
-- **Voice pool** — the fixed set of simultaneously-playable copies of one
-  sound. When all are busy, the oldest is stolen for the next play.
 - **Voice budget** — the most synth sound a game can rely on playing
   without dropouts: 16 **voices** of two **parts** each, of any **model**,
   on every target (desktop, web and Android). A target that can't play the
   dearest model at the full budget is a bug in the engine, not a smaller
   budget for that target.
-- **File-stem sound** — an sfx whose identity is the filename (without
-  extension) of a `.wav` under `sfx/`. Rebuilt from disk on live reload.
+- **Voice limit** — the most **voices** that sound at once: 32
+  (`MAX_VOICES`). Past it a new note **steals** the quietest voice. Higher
+  than the **voice budget**: the voices past the budget are room for cheap
+  sounds, such as **samples** and short decays, beside a song, and aren't
+  promised dropout-free for the dearest **model** on a slow core.
 - **Music** — streamed file playback only (ogg/mp3/wav/flac under
   `music/`), one track at a time, on the **music bus**. The trigger
   namespace `music` is file-streaming exclusively; synth-composed songs
@@ -587,19 +591,16 @@ details, no specs.
 - **Synthesized sound (synth sound)** — audio generated at runtime by an
   **instrument**'s **models** and **modulators** rather than loaded from a
   file. Synthesized and
-  mixed entirely on the audio thread by the **callback mixer**; has no
-  source file and is unaffected by sfx-file live reload. File-based sfx
-  (`sfx.play`) and synthesized voices (`synth.*`) use separate voice
-  pools and run through different audio paths: file sounds live on raylib
-  `Sound` objects with per-file 8-voice pools; synth voices live in the
-  callback mixer with a shared 16-voice pool. They don't interact.
+  mixed entirely on the audio thread by the **callback mixer**, in its
+  shared voices (up to the **voice limit**), beside the **sample** parts that play `.wav` files.
 - **Callback mixer** — the audio-thread engine (`src/audio_engine.rs`) for
   synth sound. A single `'static` processor attached via raylib's
   `AttachAudioMixedProcessor` synthesizes + sums all synth voices into the
   master mix every device buffer. The game thread never touches a voice;
   it only posts events. Keeps synth low-latency and immune to frame
-  stalls (ADR 0002). Distinct from file `.wav` sfx, which stay on raylib
-  `Sound` / voice pools.
+  stalls (ADR 0002). It plays **sample** parts too (ADR 0033), the only
+  way a `.wav` sound effect plays: it keeps the song's timing and reaches
+  the **sends**. Only streamed **music** plays outside it, on raylib.
 - **Event ring** — the lock-free single-producer/single-consumer queue
   carrying note-on / note-off / stop-all events from the game thread to
   the callback mixer. Full ring drops events rather than blocking the
@@ -609,8 +610,8 @@ details, no specs.
   owned by the audio thread.
   A **one-shot** voice self-terminates (an AHD / DRUM envelope runs to
   zero on its own); a **sustained** voice (ADSR) holds until the game
-  calls `synth.stop(id)`. Up to 16 voices play at once; a new note past
-  the cap **steals** the quietest voice.
+  calls `synth.stop(id)`. Up to the **voice limit** (32) play at once; a new
+  note past it **steals** the quietest voice.
 - **Voice id** — the integer returned by `synth.sfx` or `synth.music`,
   used to address a later `synth.stop`. Unique per call (never reused).
 - **Note-on / note-off** — the start and end triggers of a voice's
@@ -663,8 +664,9 @@ details, no specs.
   sample: forward or in reverse, once, looping, or ping-pong. A part that
   plays once ends when its sample runs out.
   _Avoid_: effect, FX, direction.
-- **Slice** (ADR 0033) — one of the equal pieces a **sample** part cuts its
-  sample into; the note picks which one plays, at the sample's own pitch.
+- **Slice** (ADR 0033) — one of the equal pieces (up to 128) a **sample**
+  part cuts its sample into; the note picks which one plays, from C0 up, at
+  the sample's own pitch.
   _Avoid_: effect, FX, chop, region.
 - **Degrade** (ADR 0033) — a **sample** part's lowering of its sample
   rate, for a lo-fi crunch.
@@ -700,8 +702,8 @@ details, no specs.
   each for the whole synth, and both return in stereo over the dry mix.
   They hear each voice after its **pan**: the delay's echoes come back
   from the voice's side, while the reverb's room spreads every voice
-  across both sides. Only synth voices reach them: sampled sound
-  effects and streamed music don't.
+  across both sides. Only synth voices reach them, **sample** parts
+  included (ADR 0033): streamed music doesn't.
   _Avoid_: effect (hitstop, shake, flash or slow-mo), FX, insert, bus
   effect.
 - **Pan** — where a synth **voice** sits between left and right, from −1

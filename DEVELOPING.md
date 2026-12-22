@@ -20,7 +20,7 @@ Pull requests will be renamed to follow
 - `SCREAMING_SNAKE_CASE` for compile-time-ish constants (file-scope
   `local TICK = 0.12`, `local MAX_BULLETS = 12`, the engine's `gfx.COLOR_*`
   table). Distinguishes "tunable knob" from "runtime variable."
-- Engine API is lowercase (`gfx`, `input`, `sfx`, `music`, `nekomata`). It's
+- Engine API is lowercase (`gfx`, `input`, `synth`, `music`, `nekomata`). It's
   declared in `meta/nekomata.lua` so the LSP treats it as predefined; reads in user
   code don't trip `lowercase-global`.
 - **Cross-frame globals are `Capitalized`.** This includes the canonical
@@ -169,7 +169,7 @@ See `justfile` for the full list of recipes.
 
 Every Rust callback exposed to user Lua (anything registered with
 `lua.create_function` or `scope.create_function` and assigned onto `gfx`,
-`input`, `sfx`, `music`, `nekomata`, `effect`, etc.) MUST go through the `wrap`
+`input`, `synth`, `music`, `nekomata`, `effect`, etc.) MUST go through the `wrap`
 helper in `src/api.rs` before being attached to its public table.
 
 Pattern:
@@ -294,9 +294,12 @@ and no audio device:
   delay) costs fed and ringing out.
 - `just bench-voices`: the voice budget check. It renders the mixer one
   480-frame buffer (10 ms at 48 kHz) at a time, as the audio callback does,
-  with 16 voices of two parts of each model in turn (filtered, three
-  envelopes and an LFO each, a new note stealing a voice every 60 ms), then
-  16 voices of string, modal and drums struck once and fading to silence.
+  with the voice budget, 16 voices of two parts, of each model in turn
+  (filtered, three envelopes and an LFO each, a new note stealing a voice
+  every 60 ms), then 16 voices of two parts looping a stereo sample
+  (filtered, LFOs on the loop's length and start), then 16 voices of
+  string, modal and drums struck once and fading to silence. The voice
+  limit, 32, is higher; the voices past the budget aren't measured.
   Every voice sends half its sound to the reverb and half to the delay: the
   busy voices play in the default space, the decaying ones in the space with
   the longest tails (the reverb's longest decay, the delay's longest time

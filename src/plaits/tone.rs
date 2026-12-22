@@ -6,7 +6,8 @@
 //! A part's settings arrive in a [`ToneSettings`], carried by the note-on;
 //! a [`PartTone`] is the per-part state the mixer keeps, small and
 //! allocation-free. With the gate and filter off a part costs a crossfade
-//! and a multiply.
+//! and a multiply. A stereo **sample** runs through
+//! [`PartTone::render_frames`], the filter on each side.
 //!
 //! The filter is stmlib's state-variable filter, as Plaits' own models use
 //! it; the cutoff and resonance scales are nekomata's.
@@ -113,6 +114,9 @@ pub struct ToneOffsets {
 pub struct PartTone {
     settings: ToneSettings,
     filter: Svf,
+    /// The filter on a stereo sample's right side; `filter` takes the
+    /// left.
+    filter_right: Svf,
     /// The cutoff and resonance the filter is set to, so a block whose
     /// modulated values haven't moved skips resetting it.
     filter_set: (f32, f32),
@@ -129,6 +133,7 @@ impl PartTone {
         Self {
             settings: ToneSettings::DEFAULT,
             filter: Svf::new(),
+            filter_right: Svf::new(),
             filter_set: (f32::NAN, f32::NAN),
             gate: LowPassGate::struck(),
             pos: 0,
@@ -154,6 +159,8 @@ impl PartTone {
         let hz = CUTOFF_MIN_HZ * semitones_to_ratio(120.0 * cutoff);
         let q = Q_MIN * semitones_to_ratio(64.0 * resonance);
         self.filter
+            .set_f_q(Approximation::Fast, hz / SAMPLE_RATE as f32, q);
+        self.filter_right
             .set_f_q(Approximation::Fast, hz / SAMPLE_RATE as f32, q);
     }
 
@@ -213,6 +220,68 @@ impl PartTone {
         for d in dst.iter_mut() {
             *d *= t.amp;
         }
+    }
+
+    /// Samples into the block under way still to come: the most a run
+    /// through [`render`](Self::render) or
+    /// [`render_frames`](Self::render_frames) may take.
+    #[inline]
+    pub fn block_left(&self) -> usize {
+        BLOCK_SIZE - self.pos
+    }
+
+    /// A stereo sample's next frames, `left` and `right`, into `dst_left`
+    /// and `dst_right`, all as long as `dst_left` and none past the end of
+    /// the block under way, through the filter (one per side, set alike)
+    /// and the amp. At the start of a block the filter reads its offsets
+    /// from `filter_offsets`. A sample has no aux output, and no low-pass
+    /// gate.
+    #[inline]
+    pub fn render_frames(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+        filter_offsets: impl FnOnce() -> ToneOffsets,
+        dst_left: &mut [f32],
+        dst_right: &mut [f32],
+    ) {
+        let n = dst_left.len();
+        debug_assert!(self.pos + n <= BLOCK_SIZE, "a run stays in its block");
+        let t = self.settings;
+        let block_start = self.pos == 0;
+        self.pos = (self.pos + n) % BLOCK_SIZE;
+        let frames = left[..n].iter().zip(&right[..n]);
+        let dst = dst_left[..n].iter_mut().zip(&mut dst_right[..n]);
+        let Some(mode) = t.filter else {
+            for ((dl, dr), (&l, &r)) in dst.zip(frames) {
+                *dl = l * t.amp;
+                *dr = r * t.amp;
+            }
+            return;
+        };
+        if block_start {
+            let offsets = filter_offsets();
+            self.set_filter(
+                moved(t.cutoff, offsets.cutoff),
+                moved(t.resonance, offsets.resonance),
+            );
+        }
+        for ((dl, dr), (&l, &r)) in dst.zip(frames) {
+            *dl = filtered(&mut self.filter, mode, l) * t.amp;
+            *dr = filtered(&mut self.filter_right, mode, r) * t.amp;
+        }
+    }
+}
+
+/// `s` through `filter` in `mode`.
+#[inline]
+fn filtered(filter: &mut Svf, mode: FilterType, s: f32) -> f32 {
+    let f = filter.process(s);
+    match mode {
+        FilterType::LowPass => f.lp,
+        FilterType::HighPass => f.hp,
+        FilterType::BandPass => f.bp,
+        FilterType::Notch => s - filter.r() * f.bp,
     }
 }
 

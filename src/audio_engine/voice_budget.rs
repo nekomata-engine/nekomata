@@ -1,17 +1,25 @@
 //! The voice budget check (`just bench-voices`): whether the mixer renders
-//! ADR 0021's budget, 16 voices of two parts, faster than real time with a
-//! safe margin. It renders the engine as the audio callback does, one
-//! buffer at a time, and times each buffer against the buffer's duration.
+//! its budget, [`VOICE_BUDGET`] voices of two parts (ADR 0021), faster than
+//! real time with a safe margin. The budget is what every target promises
+//! dropout-free; the voice limit, `MAX_VOICES` (ADR 0033), is higher, and
+//! the voices past the budget aren't promised for the dearest model on a
+//! slow core. It renders the engine as the audio callback does, one buffer
+//! at a time, and times each buffer against the buffer's duration.
 //!
-//! Two scenarios:
+//! Three scenarios:
 //!
-//! - **Busiest**: 16 voices, each two parts of the most expensive model
-//!   (every model is run; the dearest one counts), each part filtered and moved by four
-//!   modulators, with a new note stealing a voice every 60 ms.
-//! - **Decaying**: 16 voices of the self-decaying models (string, modal,
-//!   bass drum, snare, hi-hat), two parts each, struck once and left to
-//!   fade to silence: the denormal guards' test, since wasm has no
-//!   flush-to-zero mode.
+//! - **Busiest**: the budget's voices, each two parts of the most
+//!   expensive model (every model is run; the dearest one counts), each
+//!   part filtered and moved by four modulators, with a new note stealing
+//!   a voice every 60 ms.
+//! - **Sampled**: the budget's voices, each two parts looping a stereo
+//!   **sample** (ADR 0033) at another rate than the mixer's, filtered and
+//!   moved by four modulators, one of them the loop's length, the dearest
+//!   way a sample plays; a new note steals a voice every 60 ms.
+//! - **Decaying**: the budget's voices of the self-decaying models
+//!   (string, modal, bass drum, snare, hi-hat), two parts each, struck once
+//!   and left to fade to silence: the denormal guards' test, since wasm
+//!   has no flush-to-zero mode.
 //!
 //! Every voice feeds both sends (ADR 0027): the busiest scenario plays
 //! in the default space, the decaying one in the space with the longest
@@ -25,11 +33,22 @@
 
 use std::time::Instant;
 
-use super::{AudioEngine, Bus, Event, Instrument, InstrumentOpts, MAX_VOICES};
+use super::{AudioEngine, Bus, Event, Instrument, InstrumentOpts};
 use crate::modulator::{LfoShape, ModDest, ModShape};
 use crate::plaits::{DELAY_MAX_TIME_MS, DelaySettings, FilterType, Model, ReverbSettings};
+use crate::sample::{PlayMode, SampleData, SampleName, register};
 use crate::sends::Sends;
 use crate::synth::SAMPLE_RATE;
+
+/// The voice budget (ADR 0021): how many voices of two parts, of any
+/// model, every target plays without dropouts, slow phone cores included.
+/// Fewer than the voice limit, `MAX_VOICES`.
+pub(crate) const VOICE_BUDGET: usize = 16;
+
+/// The sampled scenario's sample: its name, its rate (not the mixer's, so
+/// the voices resample it) and its length, a second.
+const SAMPLE_STEM: &str = "voice_budget_loop";
+const SAMPLE_RATE_HZ: u32 = 44_100;
 
 /// Frames per audio callback by default: 10 ms at 48 kHz, miniaudio's
 /// default low-latency period, which raylib's device uses.
@@ -97,6 +116,9 @@ fn instrument(id: u32, src: &str) -> Instrument {
     for (name, v) in FilterType::LUA_CONSTS.iter().chain(Model::LUA_CONSTS) {
         synth.set(*name, *v).unwrap();
     }
+    for (name, v, _) in PlayMode::LUA_CONSTS {
+        synth.set(*name, *v).unwrap();
+    }
     lua.globals().set("synth", synth).unwrap();
     let tbl: mlua::Table = lua.load(src).eval().unwrap();
     InstrumentOpts::from_lua_table(&tbl)
@@ -135,6 +157,66 @@ fn busiest(id: u32, model: Model) -> Instrument {
             part(", transpose = 7, detune = 8"),
         ),
     )
+}
+
+/// The sampled instrument: two parts looping the [`SAMPLE_STEM`] sample, a
+/// fifth apart, each through a resonant filter, with four modulators:
+/// envelopes on the level and cutoff, an LFO on the loop's length and one
+/// on its start, held until stolen.
+fn sampled(id: u32) -> Instrument {
+    let part = |extra: &str| {
+        format!(
+            "{{ sample = '{SAMPLE_STEM}', play_mode = synth.FORWARD_LOOP,
+                loop_start = 0.2, length = 0.6,
+                filter = synth.LOWPASS, cutoff = 0.7, resonance = 0.5,
+                mods = {{
+                  {{ shape = synth.ADSR, dest = synth.LEVEL, attack = 5, decay = 80, sustain = 0.8, release = 200 }},
+                  {{ shape = synth.ADSR, dest = synth.CUTOFF, amount = -0.3, attack = 2, decay = 400, sustain = 0.5 }},
+                  {{ lfo = synth.LFO_SINE, rate = 5, dest = synth.LENGTH, amount = 0.2 }},
+                  {{ lfo = synth.LFO_SINE, rate = 3, dest = synth.START, amount = 0.1 }},
+                }}{extra} }}",
+        )
+    };
+    instrument(
+        id,
+        &format!(
+            "return {{ freq = {}, volume = 0.1, {SENT} parts = {{ {}, {} }} }}",
+            note_hz(id),
+            part(""),
+            part(", transpose = 7, detune = 8"),
+        ),
+    )
+}
+
+/// The sampled scenario's sample, a second of stereo: a chord on the left
+/// and another on the right, so the two sides differ and never fall
+/// silent.
+fn loop_sample() -> SampleData {
+    let frames = SAMPLE_RATE_HZ as usize;
+    let tone = |i: usize, hz: [f32; 3]| {
+        let t = i as f32 / SAMPLE_RATE_HZ as f32;
+        let s: f32 = hz
+            .iter()
+            .map(|f| (std::f32::consts::TAU * f * t).sin())
+            .sum();
+        ((s / 3.0) * 16_000.0) as i16
+    };
+    let bytes: Vec<u8> = (0..frames)
+        .flat_map(|i| {
+            [
+                tone(i, [220.0, 277.2, 329.6]),
+                tone(i, [246.9, 311.1, 370.0]),
+            ]
+        })
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    SampleData::new(bytes.into_boxed_slice(), 0, frames, false, SAMPLE_RATE_HZ)
+}
+
+/// Gives `e` the sampled scenario's sample, under [`SAMPLE_STEM`].
+fn install_sample(e: &AudioEngine) {
+    let id = register(loop_sample()).unwrap();
+    e.set_sample(SampleName::intern(SAMPLE_STEM).unwrap(), Some(id));
 }
 
 /// The `n`th decaying voice: two parts of one of [`DECAYING`], the second
@@ -220,10 +302,38 @@ fn any_voice_active(e: &AudioEngine) -> bool {
     unsafe { &*e.voices.get() }.iter().any(|v| v.active)
 }
 
-/// Starts the busiest scenario: 16 voices of `model`.
-fn start_busiest(e: &AudioEngine, model: Model) {
-    for id in 1..=MAX_VOICES as u32 {
-        e.post(Event::NoteOn(busiest(id, model)));
+/// A held scenario: what each voice plays, by voice id.
+#[derive(Clone, Copy)]
+enum Held {
+    /// The busiest scenario, of a model.
+    Busiest(Model),
+    /// The sampled scenario.
+    Sampled,
+}
+
+impl Held {
+    /// The instrument voice `id` plays.
+    fn instrument(self, id: u32) -> Instrument {
+        match self {
+            Self::Busiest(model) => busiest(id, model),
+            Self::Sampled => sampled(id),
+        }
+    }
+
+    /// A fresh engine set up for it.
+    fn engine(self) -> Box<AudioEngine> {
+        let e = engine();
+        if let Self::Sampled = self {
+            install_sample(&e);
+        }
+        e
+    }
+
+    /// Starts it on `e`: [`VOICE_BUDGET`] voices.
+    fn start(self, e: &AudioEngine) {
+        for id in 1..=VOICE_BUDGET as u32 {
+            e.post(Event::NoteOn(self.instrument(id)));
+        }
     }
 }
 
@@ -248,24 +358,25 @@ fn longest_space() -> Sends {
     }
 }
 
-/// Starts the decaying scenario: 16 struck voices, in [`longest_space`].
+/// Starts the decaying scenario: [`VOICE_BUDGET`] struck voices, in
+/// [`longest_space`].
 fn start_decaying(e: &AudioEngine) {
     e.post(Event::SetSends(longest_space()));
-    for id in 1..=MAX_VOICES as u32 {
+    for id in 1..=VOICE_BUDGET as u32 {
         e.post(Event::NoteOn(decaying(id)));
     }
 }
 
-/// The busiest scenario's render cost over [`BUSY_SECONDS`], in buffers
-/// of `frames` frames.
-fn busiest_cost(model: Model, frames: usize) -> Cost {
-    let e = engine();
+/// A held scenario's render cost over [`BUSY_SECONDS`], in buffers of
+/// `frames` frames.
+fn held_cost(held: Held, frames: usize) -> Cost {
+    let e = held.engine();
     let mut buf = vec![0.0f32; frames * 2];
     // Built before timing: reading Lua isn't the mixer's work.
     let notes: Vec<Instrument> = (1..=64)
-        .map(|n| busiest(MAX_VOICES as u32 + n, model))
+        .map(|n| held.instrument(VOICE_BUDGET as u32 + n))
         .collect();
-    start_busiest(&e, model);
+    held.start(&e);
     let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / frames;
     let retrigger = (RETRIGGER_FRAMES / frames).max(1);
     let times: Vec<f64> = (0..buffers)
@@ -305,13 +416,43 @@ fn decaying_cost(frames: usize) -> (Cost, Cost, bool) {
 
 #[cfg(test)]
 #[test]
-fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
-    let e = engine();
-    start_busiest(&e, Model::Fm2);
+fn the_busiest_scenario_sounds_every_voice_of_two_parts_of_its_model() {
+    assert_sounds_every_voice_of_two_parts(Held::Busiest(Model::Fm2));
+}
+
+#[cfg(test)]
+#[test]
+fn the_sampled_scenario_loops_a_stereo_sample_in_every_voice_of_two_parts() {
+    assert_sounds_every_voice_of_two_parts(Held::Sampled);
+    let e = Held::Sampled.engine();
+    Held::Sampled.start(&e);
+    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    // Past the sample's second: the loop keeps it sounding.
+    for _ in 0..2 * SAMPLE_RATE as usize / BUFFER_FRAMES {
+        render_buffer(&e, &mut buf);
+    }
+    let voices = unsafe { &*e.voices.get() };
+    assert_eq!(
+        voices.iter().filter(|v| v.active).count(),
+        VOICE_BUDGET,
+        "every voice still loops"
+    );
+    assert!(
+        buf.chunks(2).any(|f| (f[0] - f[1]).abs() > 1e-3),
+        "in stereo"
+    );
+}
+
+/// Asserts `held` sounds [`VOICE_BUDGET`] voices of two parts, feeding both
+/// sends.
+#[cfg(test)]
+fn assert_sounds_every_voice_of_two_parts(held: Held) {
+    let e = held.engine();
+    held.start(&e);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     render_buffer(&e, &mut buf);
     let held = e.held_parts();
-    assert_eq!(held.len(), MAX_VOICES, "every voice holds a note");
+    assert_eq!(held.len(), VOICE_BUDGET, "every voice holds a note");
     assert!(
         held.iter().all(|(_, _, parts)| parts.len() == 2),
         "every voice sounds both parts: {held:?}"
@@ -333,13 +474,13 @@ fn the_busiest_scenario_sounds_sixteen_voices_of_two_parts_of_its_model() {
 
 #[cfg(test)]
 #[test]
-fn the_decaying_scenario_strikes_sixteen_voices_that_fade_to_silence() {
+fn the_decaying_scenario_strikes_every_voice_that_fade_to_silence() {
     let e = engine();
     start_decaying(&e);
     let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
     render_buffer(&e, &mut buf);
     let voices = unsafe { &*e.voices.get() };
-    assert_eq!(voices.iter().filter(|v| v.active).count(), MAX_VOICES);
+    assert_eq!(voices.iter().filter(|v| v.active).count(), VOICE_BUDGET);
     assert!(buf.iter().any(|s| *s != 0.0), "the voices sound");
     let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
     for _ in 0..max_buffers {
@@ -443,7 +584,7 @@ fn within_slow_core_budget<'a>(mut costs: impl Iterator<Item = &'a Cost>, silent
     silent && !costs.any(Cost::over_slow_core_budget)
 }
 
-/// Runs both scenarios in buffers of `frames` frames, prints their cost,
+/// Runs every scenario in buffers of `frames` frames, prints their cost,
 /// and says whether the run passes: under [`Gate::Budget`], whether the
 /// mixer stays within [`BUDGET`] in each and the decaying voices fall
 /// silent; under [`Gate::SlowCore`], whether every line is within the
@@ -453,10 +594,13 @@ fn within_slow_core_budget<'a>(mut costs: impl Iterator<Item = &'a Cost>, silent
 /// its gate names.
 pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     if let Some(model) = only {
-        let cost = busiest_cost(model, frames);
+        let cost = held_cost(Held::Busiest(model), frames);
         println!(
             "{}",
-            cost.line(&format!("16 voices x 2 parts of {}", model.lua_name()))
+            cost.line(&format!(
+                "{VOICE_BUDGET} voices x 2 parts of {}",
+                model.lua_name()
+            ))
         );
         return match gate {
             Gate::Budget => cost.mean < BUDGET,
@@ -468,8 +612,9 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     // alone (modulated controls cost some models more) and by platform.
     let busy: Vec<(Model, Cost)> = Model::ALL
         .iter()
-        .map(|&m| (m, busiest_cost(m, frames)))
+        .map(|&m| (m, held_cost(Held::Busiest(m), frames)))
         .collect();
+    let sample = held_cost(Held::Sampled, frames);
     let (decay, tail, silent) = decaying_cost(frames);
     let budget = match gate {
         Gate::Budget => format!("budget {:.0}% mean", BUDGET * 100.0),
@@ -496,10 +641,17 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     for (model, cost) in &busy {
         print(
             cost,
-            &format!("16 voices x 2 parts of {}", model.lua_name()),
+            &format!("{VOICE_BUDGET} voices x 2 parts of {}", model.lua_name()),
         );
     }
-    print(&decay, "16 decaying voices, longest send tails");
+    print(
+        &sample,
+        &format!("{VOICE_BUDGET} voices x 2 stereo looping samples"),
+    );
+    print(
+        &decay,
+        &format!("{VOICE_BUDGET} decaying voices, longest send tails"),
+    );
     print(&tail, "  their last quarter (the quiet tail)");
     match gate {
         Gate::Budget => {}
@@ -507,7 +659,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
             if !silent {
                 println!("FAILED: the decaying voices still sound after {DECAY_MAX_SECONDS} s");
             }
-            let lines = busy.iter().map(|(_, c)| c).chain([&decay, &tail]);
+            let lines = busy.iter().map(|(_, c)| c).chain([&sample, &decay, &tail]);
             let within = within_slow_core_budget(lines, silent);
             if !within {
                 println!(
@@ -530,10 +682,11 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         .iter()
         .map(|(_, c)| c)
         .max_by(|a, b| a.mean.total_cmp(&b.mean));
-    let checks = worst
-        .map(|c| (c, "busiest"))
-        .into_iter()
-        .chain([(&decay, "decaying"), (&tail, "decay tail")]);
+    let checks = worst.map(|c| (c, "busiest")).into_iter().chain([
+        (&sample, "sampled"),
+        (&decay, "decaying"),
+        (&tail, "decay tail"),
+    ]);
     let mut within = silent;
     if !silent {
         println!("FAILED: the decaying voices still sound after {DECAY_MAX_SECONDS} s");

@@ -8,6 +8,7 @@
 //! (`pattern_player`).
 
 use crate::audio_engine::SoundControl;
+use crate::sample::PlayMode;
 use std::fmt;
 
 /// A step command's type. In ADR 0023's order, which [`COMMANDS`] keeps.
@@ -30,6 +31,12 @@ pub enum CommandType {
     Har,
     Tbr,
     Mor,
+    Sta,
+    Lop,
+    Len,
+    Deg,
+    Sli,
+    Ply,
     Cut,
     Res,
     Aux,
@@ -83,7 +90,7 @@ const NOTE: &[StepKind] = &[StepKind::Note];
 
 /// Every step command type, in [`CommandType`]'s order (ADR 0023's): the
 /// order the editor cycles through them.
-pub const COMMANDS: [CommandInfo; 23] = {
+pub const COMMANDS: [CommandInfo; 29] = {
     use CommandType::*;
     [
         info(Arp, "ARP", NOTE_TIE),
@@ -103,6 +110,12 @@ pub const COMMANDS: [CommandInfo; 23] = {
         info(Har, "HAR", ALL),
         info(Tbr, "TBR", ALL),
         info(Mor, "MOR", ALL),
+        info(Sta, "STA", ALL),
+        info(Lop, "LOP", ALL),
+        info(Len, "LEN", ALL),
+        info(Deg, "DEG", ALL),
+        info(Sli, "SLI", ALL),
+        info(Ply, "PLY", ALL),
         info(Cut, "CUT", ALL),
         info(Res, "RES", ALL),
         info(Aux, "AUX", ALL),
@@ -141,6 +154,12 @@ impl CommandType {
             Har => SoundControl::Harmonics,
             Tbr => SoundControl::Timbre,
             Mor => SoundControl::Morph,
+            Sta => SoundControl::Start,
+            Lop => SoundControl::LoopStart,
+            Len => SoundControl::Length,
+            Deg => SoundControl::Degrade,
+            Sli => SoundControl::Slice,
+            Ply => SoundControl::PlayMode,
             Cut => SoundControl::Cutoff,
             Res => SoundControl::Resonance,
             Aux => SoundControl::Aux,
@@ -151,6 +170,16 @@ impl CommandType {
                 return None;
             }
         })
+    }
+
+    /// The highest value the type takes: `PLY`'s is the last play mode
+    /// (ADR 0033), every other type's `FF`. A higher one is a compile
+    /// error.
+    pub fn max_value(self) -> u8 {
+        match self {
+            CommandType::Ply => (PlayMode::LUA_CONSTS.len() - 1) as u8,
+            _ => 0xFF,
+        }
     }
 }
 
@@ -184,13 +213,39 @@ impl CommandType {
 }
 
 impl StepCommand {
-    /// The command with its value moved by `by`, kept in `0x00..=0xFF`.
+    /// The command with its value moved by `by`, kept from `0x00` to its
+    /// type's [`max_value`](CommandType::max_value).
     #[cfg(desktop)]
     pub fn nudged(self, by: i32) -> Self {
+        let max = i32::from(self.kind.max_value());
         Self {
-            value: (i32::from(self.value) + by).clamp(0, 0xFF) as u8,
+            value: (i32::from(self.value) + by).clamp(0, max) as u8,
             ..self
         }
+    }
+
+    /// A command of type `kind` with `value`, lowered to the type's
+    /// [`max_value`](CommandType::max_value): the editor keeps a value
+    /// when it changes a command's type.
+    #[cfg(desktop)]
+    pub fn within(kind: CommandType, value: u8) -> Self {
+        Self {
+            kind,
+            value: value.min(kind.max_value()),
+        }
+    }
+
+    /// Why the command's value is out of its type's range, after the
+    /// command (`PLY06: ...`), or `None` when it's in range.
+    pub fn value_problem(self) -> Option<String> {
+        let max = self.kind.max_value();
+        (self.value > max).then(|| {
+            format!(
+                "{} takes 00 to {max:02X}, one per play mode, not {:02X}",
+                self.kind.info().name,
+                self.value
+            )
+        })
     }
 
     /// Reads `text` as a command in the first command column (`cmd`) of a
@@ -228,10 +283,14 @@ impl StepCommand {
             ));
         }
         let value = u8::from_str_radix(value, 16).expect("checked: two hex digits");
-        Ok(Self {
+        let cmd = Self {
             kind: info.kind,
             value,
-        })
+        };
+        match cmd.value_problem() {
+            Some(problem) => Err(format!("{key} \"{text}\": {problem}")),
+            None => Ok(cmd),
+        }
     }
 }
 
@@ -411,6 +470,15 @@ impl StepCommand {
             Har => level("the model's harmonics"),
             Tbr => level("the model's timbre"),
             Mor => level("the model's morph"),
+            Sta => level("the sample's start"),
+            Lop => level("the sample's loop start"),
+            Len => level("the sample's length"),
+            Deg => level("the sample's degrade"),
+            Sli => format!("cue slice {v}, which {} picks", slice_note(v)),
+            Ply => match PlayMode::from_lua_value(i32::from(v)) {
+                Some(mode) => format!("play {}", mode.describe()),
+                None => "there is no such play mode".into(),
+            },
             Cut => level("the filter cutoff"),
             Res => level("the filter resonance"),
             Aux => level("the aux mix"),
@@ -423,6 +491,17 @@ impl StepCommand {
             Sdl => level("the delay send"),
         }
     }
+}
+
+/// The note that picks slice `slice` of a sliced sample, by name: slice 0
+/// is C0's.
+#[cfg(any(desktop, test))]
+fn slice_note(slice: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let midi = crate::sample::SLICE_BASE_NOTE + i32::from(slice);
+    format!("{}{}", NAMES[midi.rem_euclid(12) as usize], midi / 12 - 1)
 }
 
 /// `n` to at most two decimals, without trailing zeros: 21.33, 0.25, 16.
@@ -668,6 +747,61 @@ mod tests {
             assert_eq!(sdl.kind.sound_control(), Some(SoundControl::DelaySend));
             assert_eq!(sdl.to_string(), "SDLC0");
         }
+    }
+
+    #[test]
+    fn the_sample_commands_set_a_sample_parts_controls_on_any_step() {
+        for (text, control) in [
+            ("STA40", SoundControl::Start),
+            ("LOP80", SoundControl::LoopStart),
+            ("LENC0", SoundControl::Length),
+            ("DEGFF", SoundControl::Degrade),
+            ("SLI03", SoundControl::Slice),
+            ("PLY02", SoundControl::PlayMode),
+        ] {
+            for kind in [StepKind::Note, StepKind::Tie, StepKind::Rest] {
+                let cmd = StepCommand::parse(text, kind).unwrap();
+                assert_eq!(cmd.kind.sound_control(), Some(control), "{text}");
+                assert_eq!(cmd.to_string(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_ply_past_the_last_play_mode_is_refused() {
+        assert!(StepCommand::parse("PLY05", StepKind::Note).is_ok());
+        assert_eq!(
+            StepCommand::parse_in("PLY06", StepKind::Tie, 1).unwrap_err(),
+            "cmd2 \"PLY06\": PLY takes 00 to 05, one per play mode, not 06"
+        );
+        assert!(StepCommand::parse("STAFF", StepKind::Note).is_ok());
+        assert!(StepCommand::parse("SLIFF", StepKind::Note).is_ok());
+    }
+
+    #[test]
+    fn a_ply_value_stays_a_play_mode_in_the_editor() {
+        let ply = StepCommand::parse("PLY04", StepKind::Note).unwrap();
+        assert_eq!(ply.nudged(16).to_string(), "PLY05");
+        assert_eq!(
+            StepCommand::within(CommandType::Ply, 0x80).to_string(),
+            "PLY05"
+        );
+        assert_eq!(
+            StepCommand::within(CommandType::Sta, 0x80).to_string(),
+            "STA80"
+        );
+    }
+
+    #[test]
+    fn sample_commands_explain_themselves() {
+        assert_eq!(explained("STA80"), "set the sample's start to 50%");
+        assert_eq!(explained("LOP00"), "set the sample's loop start to 0%");
+        assert_eq!(explained("LENFF"), "set the sample's length to 100%");
+        assert_eq!(explained("DEG80"), "set the sample's degrade to 50%");
+        assert_eq!(explained("SLI00"), "cue slice 0, which C0 picks");
+        assert_eq!(explained("SLI0D"), "cue slice 13, which C#1 picks");
+        assert_eq!(explained("PLY00"), "play forward, once");
+        assert_eq!(explained("PLY05"), "play reverse ping-pong");
     }
 
     fn commands(texts: [Option<&str>; COLUMNS]) -> StepCommands {

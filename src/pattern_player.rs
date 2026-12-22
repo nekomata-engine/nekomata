@@ -460,6 +460,16 @@ impl PatternPlayer {
         self.clock.next_tick_at()
     }
 
+    /// How many of the next [`tick`](Self::tick)s sound nothing and move
+    /// nothing: every one, once finished.
+    pub fn quiet_samples(&self) -> u64 {
+        if self.finished {
+            u64::MAX
+        } else {
+            self.clock.quiet_samples()
+        }
+    }
+
     /// Plays `pattern` from its step `from` (0 if `pattern` is shorter)
     /// at `bpm`, starting at exact sample `at`, `now` being the next
     /// sample [`PatternPlayer::tick`] counts: see [`PatternClock::start_at`].

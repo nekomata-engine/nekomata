@@ -39,8 +39,8 @@ use crate::modulator::{
 use crate::pattern::NoteOn;
 use crate::pattern_player::Action;
 use crate::plaits::{
-    Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings, PartRenderer,
-    PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
+    BLOCK_SIZE, Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings,
+    PartRenderer, PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
@@ -1234,79 +1234,162 @@ impl PartVoice {
         }
     }
 
-    /// Renders the part's next sample, scaled by its level, at the voice's
-    /// note `freq_hz` bent by `glide_semis`, and advances it. The model
-    /// plays through `renderer` (silent without one), then through the
-    /// part's own tone, moved by its own modulators. Silent while waiting
-    /// out its delay; clears `active` once its modulators finish.
-    fn next_sample(
+    /// Renders the part's next `out.len()` samples, scaled by its level,
+    /// adding them into `out`, and advances it. The voice plays note
+    /// `freq_hz`, bent on each sample by `glide_semis` (as long as `out`),
+    /// with its note held while `gate`. The model plays through `renderer`
+    /// (silent without one), then through the part's own tone, moved by its
+    /// own modulators. Silent while waiting out its delay; clears `active`
+    /// once its modulators finish or its sound falls silent, and returns
+    /// how many samples it played until then: all of them while it plays
+    /// on, none if it had ended already.
+    fn render(
         &mut self,
+        out: &mut [f32],
         freq_hz: f32,
-        glide_semis: f32,
+        glide_semis: &[f32],
+        gate: bool,
+        mut renderer: Option<&mut PartRenderer>,
+    ) -> usize {
+        let n = out.len();
+        if !self.active {
+            return 0;
+        }
+        let wait = (self.delay_left as usize).min(n);
+        self.delay_left -= wait as u32;
+        let mut k = wait;
+        if k < n
+            && self.model_pending
+            && let (Some(m), Some(renderer)) = (&self.model, renderer.as_deref_mut())
+        {
+            renderer.start_note(m);
+            self.model_pending = false;
+        }
+        while k < n {
+            // A run of samples ends where the model's block does: the
+            // controls step at block starts.
+            let run = match (&self.model, renderer.as_deref()) {
+                (Some(_), Some(r)) => r.block_left(),
+                _ => BLOCK_SIZE,
+            };
+            let end = n.min(k + run);
+            k += self.render_run(
+                &mut out[k..end],
+                freq_hz,
+                &glide_semis[k..end],
+                gate,
+                renderer.as_deref_mut(),
+            );
+            if !self.active {
+                return k;
+            }
+        }
+        n
+    }
+
+    /// [`render`](Self::render) for a run of samples, at most a
+    /// [`BLOCK_SIZE`], within one of the model's blocks, past the part's
+    /// delay.
+    fn render_run(
+        &mut self,
+        out: &mut [f32],
+        freq_hz: f32,
+        glide_semis: &[f32],
         gate: bool,
         renderer: Option<&mut PartRenderer>,
-    ) -> f32 {
-        if !self.active {
-            return 0.0;
-        }
-        if self.delay_left > 0 {
-            self.delay_left -= 1;
-            return 0.0;
-        }
-        // A note that ended while the part waited: it plays its length.
-        let gate = match &mut self.note_left {
-            Some(left) => {
-                let held = *left > 0;
-                *left = left.saturating_sub(1);
-                held
-            }
-            None => gate,
-        };
-        let mods = self.mods.tick(gate);
-        let g = mods.level;
-        // The model hears the note's gate, closed early once its own runs out.
-        let model_gate = gate && self.gate_left != Some(0);
-        if let Some(left) = &mut self.gate_left {
-            *left = left.saturating_sub(1);
-        }
-        let (base_hz, mut semis) = self.placed(freq_hz, glide_semis);
-        semis += mods.offset(ModDest::Pitch);
-        let raw = match (self.model, renderer) {
-            (Some(m), Some(renderer)) => {
-                if self.model_pending {
-                    renderer.start_note(&m);
-                    self.model_pending = false;
+    ) -> usize {
+        let mut level = [0.0f32; BLOCK_SIZE];
+        let mut aux_offset = [0.0f32; BLOCK_SIZE];
+        let mut model_gate = [false; BLOCK_SIZE];
+        let mut len = out.len();
+        let mut done = false;
+        // What the model and the filter read at a block's start: the
+        // controls on the run's first sample.
+        let mut controls = None;
+        let mut filter = ToneOffsets::default();
+        // Only a song's sound command starts a ramp, never mid-run.
+        let ramping = self.sound.iter().any(|ramp| ramp.left > 0);
+        for k in 0..out.len() {
+            // A note that ended while the part waited: it plays its length.
+            let gate = match &mut self.note_left {
+                Some(left) => {
+                    let held = *left > 0;
+                    *left = left.saturating_sub(1);
+                    held
                 }
+                None => gate,
+            };
+            let mods = self.mods.tick(gate);
+            level[k] = mods.level;
+            // The model hears the note's gate, closed early once its own
+            // runs out.
+            model_gate[k] = gate && self.gate_left != Some(0);
+            if let Some(left) = &mut self.gate_left {
+                *left = left.saturating_sub(1);
+            }
+            let ramp = |control: SoundControl| self.sound[control.index()];
+            if k == 0 {
+                let (base_hz, semis) = self.placed(freq_hz, glide_semis[0]);
                 // Plaits takes pitch in semitones, so the bend adds on.
+                let semis = semis + mods.offset(ModDest::Pitch);
+                let note = hz_to_note(base_hz) + semis;
                 // The base is the note-on's, unless a sound command moved it.
-                let ramp = |control: SoundControl| self.sound[control.index()];
                 let moved =
                     |control, dest| (ramp(control).value + mods.offset(dest)).clamp(0.0, 1.0);
-                let (out, aux_out) = renderer.next_sample(model_gate, || Controls {
-                    note: hz_to_note(base_hz) + semis,
+                controls = Some(Controls {
+                    note,
                     harmonics: moved(SoundControl::Harmonics, ModDest::Harmonics),
                     timbre: moved(SoundControl::Timbre, ModDest::Timbre),
                     morph: moved(SoundControl::Morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
-                let offsets = ToneOffsets {
+                filter = ToneOffsets {
                     cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
                     resonance: mods.offset(ModDest::Resonance)
                         + ramp(SoundControl::Resonance).moved_by(),
-                    aux: mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by(),
                 };
-                self.tone
-                    .next_sample(out, aux_out, offsets, || hz_to_note(base_hz) + semis)
             }
-            _ => 0.0,
-        };
-        for ramp in &mut self.sound {
-            ramp.advance();
+            aux_offset[k] = mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by();
+            if ramping {
+                for ramp in &mut self.sound {
+                    ramp.advance();
+                }
+            }
+            if self.mods.is_done() {
+                len = k + 1;
+                done = true;
+                break;
+            }
         }
-        if self.mods.is_done() || (self.ends_on_silence && self.fell_silent(raw, model_gate)) {
+        let mut raw = [0.0f32; BLOCK_SIZE];
+        let raw = &mut raw[..len];
+        if let (Some(_), Some(renderer), Some(controls)) = (&self.model, renderer, controls) {
+            let (main, aux) = renderer.take(len, model_gate[0], || controls);
+            self.tone.render(
+                main,
+                aux,
+                &aux_offset[..len],
+                || filter,
+                || controls.note,
+                raw,
+            );
+        }
+        if self.ends_on_silence {
+            for k in 0..raw.len() {
+                if self.fell_silent(raw[k], model_gate[k]) {
+                    len = k + 1;
+                    done = true;
+                    break;
+                }
+            }
+        }
+        for ((o, r), g) in out.iter_mut().zip(&raw[..len]).zip(&level[..len]) {
+            *o += r * g;
+        }
+        if done {
             self.active = false;
         }
-        raw * g
+        len
     }
 
     /// Tracks the part's sound `raw`, before its level: true once it has
@@ -1407,41 +1490,75 @@ impl Voice {
         }
     }
 
-    /// Renders the next volume-scaled sample, the sum of the parts, and
-    /// advances the voice. `renderers` are the voice slot's part renderers,
-    /// one per part. Self-clears `active` once every part has finished, so
-    /// the mixer never touches voice internals. Audio-thread only.
-    fn next_sample(&mut self, mut renderers: Option<&mut [PartRenderer]>) -> f32 {
-        let glide_semis = if self.glide_from_semitones != 0.0 {
-            self.glide_from_semitones * (1.0 - self.glide.tick(true))
+    /// Renders the voice's next samples, the sum of its parts scaled by its
+    /// volume and by `bus_vol`, adding them into `mix`'s first `n` samples
+    /// and its sends, and advances the voice. `renderers` are the voice
+    /// slot's part renderers, one per part. Self-clears `active` once every
+    /// part has finished, so the mixer never touches voice internals; the
+    /// samples after that stay as they were. Audio-thread only.
+    fn render(
+        &mut self,
+        n: usize,
+        mut renderers: Option<&mut [PartRenderer]>,
+        bus_vol: f32,
+        mix: &mut MixChunk,
+    ) {
+        // A killed voice ends with its fade.
+        let n = if self.killed {
+            n.min((self.volume_ramp_left as usize).max(1))
         } else {
-            0.0
-        } + self.pitch.next();
-        let mut raw = 0.0;
+            n
+        };
+        let mut glide = [0.0f32; MIX_CHUNK];
+        let glide = &mut glide[..n];
+        for g in glide.iter_mut() {
+            *g = if self.glide_from_semitones != 0.0 {
+                self.glide_from_semitones * (1.0 - self.glide.tick(true))
+            } else {
+                0.0
+            } + self.pitch.next();
+        }
+        let mut raw = [0.0f32; MIX_CHUNK];
+        let raw = &mut raw[..n];
+        let mut played = 0;
+        let mut playing = false;
         for (i, part) in self.parts.iter_mut().enumerate() {
             let renderer = renderers.as_deref_mut().and_then(|r| r.get_mut(i));
-            raw += part.next_sample(self.freq_hz, glide_semis, self.gate, renderer);
+            played = played.max(part.render(raw, self.freq_hz, glide, self.gate, renderer));
+            playing |= part.active;
         }
-        let s = raw * self.volume;
-        self.fresh = false;
-        if self.pan_offset.left > 0 {
-            self.pan_offset.advance();
-            self.place();
+        // The voice ends after the sample its last part did, or after its
+        // first if none still played.
+        let len = if playing { n } else { played.max(1) };
+        for k in 0..len {
+            let s = raw[k] * self.volume;
+            self.fresh = false;
+            if self.pan_offset.left > 0 {
+                self.pan_offset.advance();
+                self.place();
+            }
+            self.reverb.advance();
+            self.delay_send.advance();
+            if self.volume_ramp_left > 0 {
+                self.volume_ramp_left -= 1;
+                self.volume = if self.volume_ramp_left == 0 {
+                    self.volume_target
+                } else {
+                    self.volume + self.volume_step
+                };
+            }
+            // Scaled by its bus volume before summing, so the Sfx and Music
+            // sliders attenuate the right voices.
+            let s = s * bus_vol;
+            let (gain_l, gain_r) = self.pan_gains;
+            mix.left[k] += s * gain_l;
+            mix.right[k] += s * gain_r;
+            mix.reverb[k] += s * self.reverb.value;
+            mix.delay[k] += s * self.delay_send.value;
         }
-        self.reverb.advance();
-        self.delay_send.advance();
-        if self.volume_ramp_left > 0 {
-            self.volume_ramp_left -= 1;
-            self.volume = if self.volume_ramp_left == 0 {
-                self.volume_target
-            } else {
-                self.volume + self.volume_step
-            };
-        }
-        if self.parts.iter().all(|p| !p.active) || (self.killed && self.volume_ramp_left == 0) {
+        if !playing || (self.killed && self.volume_ramp_left == 0) {
             self.active = false;
         }
-        s
     }
 
     /// Live-updates a sounding voice; `None` fields stay put. A new volume
@@ -1629,6 +1746,52 @@ impl EventRing {
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(ev)
     }
+}
+
+/// The most samples the mixer renders at once: each voice renders a chunk
+/// before the next voice, and each part a block of its model at a time
+/// within it. A song step splits a chunk, so it still starts on its
+/// sample.
+const MIX_CHUNK: usize = 64;
+
+/// What the voices mix into over a chunk: the dry left and right, and what
+/// they feed each send.
+struct MixChunk {
+    left: [f32; MIX_CHUNK],
+    right: [f32; MIX_CHUNK],
+    reverb: [f32; MIX_CHUNK],
+    delay: [f32; MIX_CHUNK],
+}
+
+impl MixChunk {
+    const fn new() -> Self {
+        Self {
+            left: [0.0; MIX_CHUNK],
+            right: [0.0; MIX_CHUNK],
+            reverb: [0.0; MIX_CHUNK],
+            delay: [0.0; MIX_CHUNK],
+        }
+    }
+
+    /// Silences the first `n` samples, for the next chunk.
+    fn clear(&mut self, n: usize) {
+        self.left[..n].fill(0.0);
+        self.right[..n].fill(0.0);
+        self.reverb[..n].fill(0.0);
+        self.delay[..n].fill(0.0);
+    }
+}
+
+/// How many of their next ticks every playing song in `slots` sounds
+/// nothing on ([`SongPlayer::quiet_samples`]).
+fn songs_quiet(slots: &[SongSlot; MAX_SONGS]) -> u64 {
+    slots
+        .iter()
+        // SAFETY: a slot's pointers stay valid while it holds them.
+        .filter_map(|slot| unsafe { slot.player.as_ref() })
+        .map(SongPlayer::quiet_samples)
+        .min()
+        .unwrap_or(u64::MAX)
 }
 
 /// A mixer slot for one playing song. Both pointers are null when free.
@@ -1976,20 +2139,23 @@ impl AudioEngine {
         // `frames * 2` stereo samples, but clamping keeps a mismatched
         // host buffer from panicking the audio thread (RT-safety).
         let frames = frames.min(buf.len() / 2);
-        for frame in 0..frames {
-            // Steps that start on this sample sound on it.
+        let mut mix = MixChunk::new();
+        let mut frame = 0;
+        while frame < frames {
+            let mut n = (frames - frame).min(MIX_CHUNK);
             if songs_run {
+                // Steps that start on this sample sound on it. The chunk
+                // ends before the next sample a song acts on, so its steps
+                // do too; the ticks up to there sound nothing.
                 unsafe { self.tick_songs(voices, seq, songs) };
+                n = n.min(songs_quiet(songs).saturating_add(1).try_into().unwrap_or(n));
+                for _ in 1..n {
+                    unsafe { self.tick_songs(voices, seq, songs) };
+                }
             }
-            let (mut acc_l, mut acc_r) = (0.0f32, 0.0f32);
-            // What the voices feed the reverb send, post-fader and before
-            // pan (ADR 0031).
-            let mut reverb_send = 0.0f32;
-            let mut delay_send = 0.0f32;
+            mix.clear(n);
             for (i, v) in voices.iter_mut().enumerate() {
                 if v.active {
-                    // Scale each voice by its bus volume before summing, so the
-                    // Sfx and Music sliders attenuate the right voices.
                     let bus_vol = match v.bus {
                         Bus::Sfx => sfx_vol,
                         Bus::Music => music_vol,
@@ -1997,31 +2163,32 @@ impl AudioEngine {
                     let renderers = parts
                         .as_deref_mut()
                         .and_then(|p| p.get_mut(i * MAX_PARTS..(i + 1) * MAX_PARTS));
-                    let s = v.next_sample(renderers) * bus_vol;
-                    let (gain_l, gain_r) = v.pan_gains;
-                    acc_l += s * gain_l;
-                    acc_r += s * gain_r;
-                    reverb_send += s * v.reverb.value;
-                    delay_send += s * v.delay_send.value;
+                    v.render(n, renderers, bus_vol, &mut mix);
                 }
             }
-            // The sends return in stereo over the dry mix, side by side:
-            // neither feeds the other.
-            let (reverb_l, reverb_r) = reverb
-                .as_deref_mut()
-                .map_or((0.0, 0.0), |r| r.next(reverb_send));
-            let (delay_l, delay_r) = delay
-                .as_deref_mut()
-                .map_or((0.0, 0.0), |d| d.next(delay_send));
-            let (wet_l, wet_r) = (reverb_l + delay_l, reverb_r + delay_r);
-            // Soft-clip (tanh) so a dense chord can't blow past full-scale
-            // and wrap. tanh has unit slope at 0, so quiet signals pass
-            // through ~transparently; it only bends as the sum nears the
-            // rail and asymptotes to +/-1 (still a hard bound). A plain
-            // clamp instead flat-topped peaks, and with detuned voices the
-            // clip engaged periodically -> an audible cycling buzz.
-            buf[frame * 2] += (acc_l + wet_l).tanh();
-            buf[frame * 2 + 1] += (acc_r + wet_r).tanh();
+            let out = &mut buf[frame * 2..(frame + n) * 2];
+            for (k, out) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                // The sends return in stereo over the dry mix, side by
+                // side: neither feeds the other. What the voices feed them
+                // is post-fader and before pan (ADR 0031).
+                let (reverb_l, reverb_r) = reverb
+                    .as_deref_mut()
+                    .map_or((0.0, 0.0), |r| r.next(mix.reverb[k]));
+                let (delay_l, delay_r) = delay
+                    .as_deref_mut()
+                    .map_or((0.0, 0.0), |d| d.next(mix.delay[k]));
+                let (wet_l, wet_r) = (reverb_l + delay_l, reverb_r + delay_r);
+                // Soft-clip (tanh) so a dense chord can't blow past
+                // full-scale and wrap. tanh has unit slope at 0, so quiet
+                // signals pass through ~transparently; it only bends as the
+                // sum nears the rail and asymptotes to +/-1 (still a hard
+                // bound). A plain clamp instead flat-topped peaks, and with
+                // detuned voices the clip engaged periodically -> an
+                // audible cycling buzz.
+                out[0] += (mix.left[k] + wet_l).tanh();
+                out[1] += (mix.right[k] + wet_r).tanh();
+            }
+            frame += n;
         }
     }
 
@@ -2931,6 +3098,48 @@ mod tests {
             before,
             "the mixer touched the heap"
         );
+    }
+
+    #[test]
+    fn a_song_sounds_the_same_rendered_a_sample_at_a_time_as_in_long_buffers() {
+        // One-sample buffers render every sample on its own, so each step
+        // starts on its sample; long ones render chunks split at the steps.
+        // At 97 bpm and four steps a beat, with retriggers, the steps and
+        // their ticks fall all over the mixer's chunks.
+        let notes = || {
+            let n = |name| crate::pattern::parse_note_token(name).unwrap();
+            vec![
+                n("A4"),
+                with_cmd(n("E5"), "RET03"),
+                crate::pattern::Step::REST,
+                with_cmd(n("C5"), "DEL02"),
+                with_cmd(n("G4"), "CUT40"),
+                with_cmd(n("A4"), "KIL03"),
+            ]
+        };
+        let render = |frames: usize| {
+            let e = fresh();
+            start_song(
+                &e,
+                0,
+                1,
+                one_row_song(vec![(notes(), psl_patch(true))], 97.0, 4.0, true),
+            );
+            let mut out = Vec::new();
+            let mut buf = vec![0.0f32; frames * 2];
+            while out.len() < 48_000 * 2 * 2 {
+                buf.fill(0.0);
+                unsafe { e.render(&mut buf, frames) };
+                out.extend_from_slice(&buf);
+            }
+            out.truncate(48_000 * 2 * 2);
+            out
+        };
+        let one = render(1);
+        assert!(one.iter().any(|s| s.abs() > 0.01), "the song sounds");
+        for frames in [192, 4096] {
+            assert!(render(frames) == one, "in {frames}-frame buffers");
+        }
     }
 
     /// `step` with the step command `text`.

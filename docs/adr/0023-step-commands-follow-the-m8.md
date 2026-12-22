@@ -45,6 +45,9 @@ The commands are:
 | `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph (ADR 0024) | ✓ | ✓ | ✓ |
+| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample part's start, loop start, length, degrade (ADR 0033) | ✓ | ✓ | ✓ |
+| `SLI` | `xx` | Cue slice xx of a sliced sample part (ADR 0033) | ✓ | ✓ | ✓ |
+| `PLY` | `xx` | Set a sample part's play mode, 00–05 (ADR 0033) | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix (ADR 0024) | ✓ | ✓ | ✓ |
 | `PAN` | `xx` | Move the voice from its instrument's pan, 80 none (ADR 0031) | ✓ | ✓ | ✓ |
 | `SRV` `SDL` | `xx` | Set the voice's reverb and delay send levels, in place of its instrument's (ADR 0027) | ✓ | ✓ | ✓ |
@@ -67,8 +70,9 @@ released.
 - **A value that does nothing does nothing.** `PSL00`, `DEL00` and
   `TPO00` play as if the command weren't there, and a `HOP` past the
   track's end is ignored. Only a malformed command is a compile error: an
-  unknown type, anything but two hex digits, or a type the step's kind
-  doesn't allow. The editor can't type any of those.
+  unknown type, anything but two hex digits, a type the step's kind
+  doesn't allow, or a `PLY` naming no play mode (ADR 0033). The editor
+  can't type any of those.
 - `CHA` is random on every playback; there is no seed command.
 - `HOP` is allowed in a one-shot pattern, even where it keeps it playing.
 

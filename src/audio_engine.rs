@@ -18,12 +18,15 @@
 //!
 //! A voice plays one instrument: up to [`MAX_PARTS`] parts sounding from
 //! one note-on under one voice id (ADR 0021). Each part plays a Plaits
-//! model (`crate::plaits`). A model renders through its part's
+//! model (`crate::plaits`) or a **sample** (`crate::sample`, ADR 0033),
+//! which it finds in the engine's sample slots as it starts. A model
+//! renders through its part's
 //! renderer, whose work buffer is too big for the engine `static`:
 //! [`attach`] allocates them all once, before the mixer starts. Each part
 //! then runs its model's output through its own tone (aux crossfade,
 //! low-pass gate, filter, amp), which is small and lives in the part,
-//! before the parts are summed.
+//! before the parts are summed. A stereo sample stays stereo through its
+//! part's filter, and the voice's pan balances it.
 //!
 //! [`mix`] does no alloc, takes no locks, never panics: fixed ring + voice
 //! array + part renderers, f32 math, soft-clip. A post to a full ring is
@@ -42,6 +45,10 @@ use crate::plaits::{
     BLOCK_SIZE, Controls, DEFAULT_ACCENT, Delay, FilterType, GateSettings, Model, ModelSettings,
     PartRenderer, PartTone, Reverb, ToneOffsets, ToneSettings, dx7, hz_to_note, lpc_words,
 };
+use crate::sample::voice::{ROOT_NOTE, SampleVoice, StretchOffsets};
+use crate::sample::{
+    PlayMode, SampleControlOpts, SampleId, SampleName, SampleSettings, SampleSlots,
+};
 use crate::song::{MAX_TRACKS, Song};
 use crate::song_player::{SongPlayer, TrackPosition};
 use crate::synth::SAMPLE_RATE;
@@ -53,10 +60,12 @@ pub enum Bus {
     Music,
 }
 
-/// Maximum simultaneous synth voices. Beyond this the mixer steals the
-/// quietest voice. 16 is generous for chiptune-style sfx without making the
-/// per-frame voice sweep costly.
-pub const MAX_VOICES: usize = 16;
+/// The voice limit: the most synth voices that sound at once. Beyond it
+/// the mixer steals the quietest voice. 32 leaves room for sound effects
+/// from samples beside a song (ADR 0033); only the voice budget, 16 of
+/// them (ADR 0021, `voice_budget::VOICE_BUDGET`), is promised dropout-free
+/// whatever they play.
+pub const MAX_VOICES: usize = 32;
 
 /// Songs the mixer can play at once, each in its own slot. Playing
 /// another fails rather than stopping one (ADR 0028).
@@ -154,6 +163,14 @@ pub struct PartOpts {
     /// The Plaits model the part plays (`synth.VA` when unset); always a
     /// known model's number (the reader rejects others).
     pub model: Option<i32>,
+    /// The sample the part plays in place of a model (the `sample` key,
+    /// the stem of a file under `sfx/`). The reader refuses it beside a
+    /// `model`.
+    pub(crate) sample: Option<SampleName>,
+    /// A sample part's play mode, stretch, slices and degrade
+    /// (`play_mode`, `start`, `loop_start`, `length`, `slices`,
+    /// `degrade`).
+    pub(crate) sample_controls: SampleControlOpts,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
     pub morph: Option<f32>,
@@ -316,6 +333,13 @@ fn pan_gains(pan: f32) -> (f32, f32) {
     )
 }
 
+/// Whether a part's source shapes its own loudness over a note: a sample
+/// (`sample`), which ends when it runs out, or a model that does
+/// ([`plaits::shapes_own_decay`](crate::plaits::shapes_own_decay)).
+pub(crate) fn part_shapes_own_decay(sample: bool, model: Model, speaks_words: bool) -> bool {
+    sample || crate::plaits::shapes_own_decay(model, speaks_words)
+}
+
 impl PartOpts {
     /// Reads one part's keys from a `synth.*` options table (see
     /// [`InstrumentOpts::from_lua_table`]).
@@ -329,6 +353,22 @@ impl PartOpts {
             }
         }
         let model = opts.get::<Option<i32>>("model")?;
+        let sample = opts
+            .get::<Option<String>>("sample")?
+            .map(|stem| SampleName::intern(&stem))
+            .transpose()
+            .map_err(mlua::Error::runtime)?;
+        if sample.is_some() && model.is_some() {
+            return Err(mlua::Error::runtime(
+                "a part plays a `model` or a `sample`, not both",
+            ));
+        }
+        let sample_controls = SampleControlOpts::from_lua_table(opts)?;
+        if sample_controls.degrade.is_some() && sample.is_none() {
+            return Err(mlua::Error::runtime(
+                "`degrade` belongs to sample parts: a part playing a model has none",
+            ));
+        }
         if let Some(m) = model
             && Model::from_i32(m).is_none()
         {
@@ -368,6 +408,8 @@ impl PartOpts {
             gate_decay: opts.get::<Option<f32>>("gate_decay")?,
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
             model,
+            sample,
+            sample_controls,
             dx7,
             words,
             harmonics: opts.get::<Option<f32>>("harmonics")?,
@@ -409,6 +451,7 @@ impl PartOpts {
             mods,
             slide_ms,
             model: self.model_settings(self.model()),
+            sample: self.sample.map(|name| self.sample_controls.settings(name)),
             tone: ToneSettings {
                 filter: self.filter.and_then(FilterType::from_i32),
                 cutoff: unit(self.cutoff, 1.0),
@@ -457,12 +500,11 @@ impl PartOpts {
         self.model.and_then(Model::from_i32).unwrap_or(Model::Va)
     }
 
-    /// Whether the part's model shapes its own loudness over a note
-    /// ([`ModelSettings::shapes_own_decay`]): a drum, say, or the speech
-    /// model speaking a word.
+    /// Whether the part's source shapes its own loudness over a note
+    /// ([`ModelSettings::shapes_own_decay`]): a drum, say, the speech
+    /// model speaking a word, or a sample, which ends when it runs out.
     fn shapes_own_decay(&self) -> bool {
-        let model = self.model();
-        model.shapes_own_decay() || (model == Model::Speech && self.words.is_some())
+        part_shapes_own_decay(self.sample.is_some(), self.model(), self.words.is_some())
     }
 
     /// Whether the part runs through a low-pass gate: asked for, and not a
@@ -731,8 +773,11 @@ pub struct Part {
         )
     )]
     pub slide_ms: f32,
-    /// The Plaits model the part plays, and its controls.
+    /// The Plaits model the part plays, and its controls. A sample part
+    /// plays no model, so this goes unheard.
     pub model: ModelSettings,
+    /// The sample the part plays in place of its model, if any.
+    pub(crate) sample: Option<SampleSettings>,
     /// The model's filter, amp, aux crossfade and low-pass gate.
     pub tone: ToneSettings,
     /// Semitones from the note.
@@ -751,11 +796,13 @@ pub struct Part {
     pub gate_ms: Option<f32>,
 }
 
-/// One of a playing voice's continuous sound controls a song can move
-/// (ADR 0024): a part's six (the model's three, then the tone's three),
-/// set on every part, then the voice's own pan offset (ADR 0031) and its
-/// two send levels (ADR 0027). A game moves the pan alone
-/// (`synth.set_pan`).
+/// One of a playing voice's sound controls a song can move (ADR 0024):
+/// a part's ten continuous ones (the model's three, the tone's three,
+/// then a sample's four, ADR 0033), set on every part, then a sample
+/// part's two choices, its slice and play mode, then the voice's own pan
+/// offset (ADR 0031) and its two send levels (ADR 0027). A model part
+/// ignores the sample's controls and a sample part the model's. A game
+/// moves the pan alone (`synth.set_pan`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundControl {
     Harmonics,
@@ -764,6 +811,21 @@ pub enum SoundControl {
     Cutoff,
     Resonance,
     Aux,
+    /// Where a sample part's stretch starts, `0.0..=1.0` (a song's `STA`).
+    Start,
+    /// Where its loop starts (`LOP`).
+    LoopStart,
+    /// How long its stretch is (`LEN`).
+    Length,
+    /// How far it lowers its sample's rate (`DEG`).
+    Degrade,
+    /// The slice a sliced sample part plays, from 0, cued from its start
+    /// (`SLI`); a slice past its last, or an unsliced part, keeps playing
+    /// what it plays. `None` changes nothing: a cue isn't undone.
+    Slice,
+    /// A sample part's play mode, numbered as [`PlayMode::LUA_CONSTS`]
+    /// (`PLY`); `None` puts back the part's own.
+    PlayMode,
     /// How far the voice sits from its instrument's pan, `-1.0..=1.0`.
     Pan,
     /// How much of the voice feeds the reverb send, `0.0..=1.0`, in place
@@ -776,27 +838,37 @@ pub enum SoundControl {
 
 impl SoundControl {
     /// Every control, in declaration order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::Harmonics,
         Self::Timbre,
         Self::Morph,
         Self::Cutoff,
         Self::Resonance,
         Self::Aux,
+        Self::Start,
+        Self::LoopStart,
+        Self::Length,
+        Self::Degrade,
+        Self::Slice,
+        Self::PlayMode,
         Self::Pan,
         Self::ReverbSend,
         Self::DelaySend,
     ];
 
-    /// The controls each part holds, in declaration order:
+    /// The continuous controls each part holds, in declaration order:
     /// [`PartVoice::sound`]'s, which [`index`](Self::index) reads.
-    const PART: [Self; 6] = [
+    const PART: [Self; 10] = [
         Self::Harmonics,
         Self::Timbre,
         Self::Morph,
         Self::Cutoff,
         Self::Resonance,
         Self::Aux,
+        Self::Start,
+        Self::LoopStart,
+        Self::Length,
+        Self::Degrade,
     ];
 
     /// The control's place in [`ALL`](Self::ALL), and for a part's
@@ -806,20 +878,24 @@ impl SoundControl {
     }
 
     /// The value a step command's byte sets: `0x00..=0xFF` over
-    /// `0.0..=1.0` for a part's controls and the send levels; for pan `0x80` is the centre,
-    /// `0x00` hard left and `0xFF` hard right, as on the M8.
+    /// `0.0..=1.0` for a part's continuous controls and the send levels;
+    /// for pan `0x80` is the centre, `0x00` hard left and `0xFF` hard
+    /// right, as on the M8; the slice and play mode take the byte as
+    /// their number.
     pub fn value_of_byte(self, value: u8) -> f32 {
         match self {
             Self::Pan if value >= 0x80 => f32::from(value - 0x80) / 127.0,
             Self::Pan => f32::from(value) / 128.0 - 1.0,
+            Self::Slice | Self::PlayMode => f32::from(value),
             _ => f32::from(value) / 255.0,
         }
     }
 
     /// The note-on value `part` gives this control, for a part's own
-    /// ([`PART`](Self::PART)); the voice's own controls aren't a part's,
-    /// so they read 0.
+    /// ([`PART`](Self::PART)); a model part's sample controls, and the
+    /// controls that aren't a part's ramps, read 0.
     fn home(self, part: &Part) -> f32 {
+        let sample = |f: fn(&SampleSettings) -> f32| part.sample.as_ref().map_or(0.0, f);
         match self {
             Self::Harmonics => part.model.harmonics,
             Self::Timbre => part.model.timbre,
@@ -827,6 +903,12 @@ impl SoundControl {
             Self::Cutoff => part.tone.cutoff,
             Self::Resonance => part.tone.resonance,
             Self::Aux => part.tone.aux,
+            Self::Start => sample(|s| s.start.get()),
+            Self::LoopStart => sample(|s| s.loop_start.get()),
+            Self::Length => sample(|s| s.length.get()),
+            Self::Degrade => sample(|s| s.degrade.get()),
+            // Choices, not ramps: `PartVoice::set_sound` sets them.
+            Self::Slice | Self::PlayMode => 0.0,
             // The voice's own, not a part's: `Voice::from_patch` starts it
             // on the instrument's pan and send levels.
             Self::Pan | Self::ReverbSend | Self::DelaySend => 0.0,
@@ -914,8 +996,9 @@ pub enum Event {
         glide_ms: f32,
     },
     /// Set the base of one sound control on every part of this voice to
-    /// `value` (`0.0..=1.0`), or with `None` back to the part's own value
-    /// from its note-on (ADR 0024); the voice's own pan offset and send
+    /// `value` (`0.0..=1.0`; a slice or play mode by its number), or with
+    /// `None` back to the part's own value from its note-on (ADR 0024);
+    /// the voice's own pan offset and send
     /// levels likewise, `None` putting back no offset and the
     /// instrument's levels. It ramps over [`VOLUME_RAMP_MS`] on a
     /// voice that has sounded, and lands at once on one that hasn't; the
@@ -1013,6 +1096,31 @@ struct Voice {
     parts: [PartVoice; MAX_PARTS],
 }
 
+/// Where a voice's parts add their sound over a run of samples: a model
+/// and a mono sample into `mono`, a stereo sample's sides into `left` and
+/// `right`, all three as long.
+struct PartMix<'a> {
+    mono: &'a mut [f32],
+    left: &'a mut [f32],
+    right: &'a mut [f32],
+}
+
+impl PartMix<'_> {
+    /// How many samples it holds.
+    fn len(&self) -> usize {
+        self.mono.len()
+    }
+
+    /// Its samples `range`.
+    fn slice(&mut self, range: std::ops::Range<usize>) -> PartMix<'_> {
+        PartMix {
+            mono: &mut self.mono[range.clone()],
+            left: &mut self.left[range.clone()],
+            right: &mut self.right[range],
+        }
+    }
+}
+
 /// One part of a sounding voice: its model, modulators and placement
 /// against the voice's note.
 struct PartVoice {
@@ -1034,6 +1142,8 @@ struct PartVoice {
     /// Whether the renderer still has to start `model`: set by a note-on,
     /// cleared by the part's first sample.
     model_pending: bool,
+    /// Where a sample part is in its sample; silent for a model part.
+    sample: SampleVoice,
     /// What the part does to its model's sound: filter, amp, aux
     /// crossfade, low-pass gate.
     tone: PartTone,
@@ -1197,6 +1307,7 @@ impl PartVoice {
             note_left: None,
             model: None,
             model_pending: false,
+            sample: SampleVoice::silent(),
             tone: PartTone::silent(),
             mods: Modulators::silent(),
             offset_semitones: 0.0,
@@ -1209,17 +1320,25 @@ impl PartVoice {
         }
     }
 
-    /// A part about to play `p`, its synced LFOs at `tempo_bpm`. Owns the
-    /// ms→samples delay conversion.
-    fn from_part(p: &Part, tempo_bpm: f32) -> Self {
+    /// A part about to play `p` for a note of `freq_hz`, its synced LFOs
+    /// at `tempo_bpm`, a sample part's sample found in `samples` (one with
+    /// none there, or a slice the note doesn't pick, stays silent). Owns
+    /// the ms→samples delay conversion.
+    fn from_part(p: &Part, freq_hz: f32, tempo_bpm: f32, samples: &SampleSlots) -> Self {
         let delay = (p.delay_ms * SAMPLE_RATE as f32 / 1000.0) as u32;
+        let sample = p.sample.map(|s| {
+            samples.get(s.name).map_or(SampleVoice::silent(), |data| {
+                SampleVoice::start(data, &s, hz_to_note(freq_hz))
+            })
+        });
         Self {
-            active: true,
+            active: sample.is_none_or(|s| s.is_playing()),
             delay_left: delay,
             delay_total: delay,
             note_left: None,
-            model: Some(p.model),
+            model: sample.is_none().then_some(p.model),
             model_pending: true,
+            sample: sample.unwrap_or(SampleVoice::silent()),
             tone: PartTone::start(p.tone),
             mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
@@ -1234,18 +1353,19 @@ impl PartVoice {
         }
     }
 
-    /// Renders the part's next `out.len()` samples, scaled by its level,
-    /// adding them into `out`, and advances it. The voice plays note
-    /// `freq_hz`, bent on each sample by `glide_semis` (as long as `out`),
-    /// with its note held while `gate`. The model plays through `renderer`
-    /// (silent without one), then through the part's own tone, moved by its
-    /// own modulators. Silent while waiting out its delay; clears `active`
-    /// once its modulators finish or its sound falls silent, and returns
-    /// how many samples it played until then: all of them while it plays
-    /// on, none if it had ended already.
+    /// Renders the part's next `out.len()` samples, scaled by its level, adding
+    /// them into `out` (a stereo sample into its sides), and advances it. The
+    /// voice plays note `freq_hz`, bent on each sample by `glide_semis` (as
+    /// long as `out`), with its note held while `gate`. The model plays through
+    /// `renderer` (silent without one), or the sample plays at the note's
+    /// speed, then through the part's own tone, moved by its own modulators.
+    /// Silent while waiting out its delay; clears `active` once its modulators
+    /// finish, its sound falls silent or its sample runs out, and returns how
+    /// many samples it played until then: all of them while it plays on, none
+    /// if it had ended already.
     fn render(
         &mut self,
-        out: &mut [f32],
+        out: &mut PartMix<'_>,
         freq_hz: f32,
         glide_semis: &[f32],
         gate: bool,
@@ -1266,15 +1386,15 @@ impl PartVoice {
             self.model_pending = false;
         }
         while k < n {
-            // A run of samples ends where the model's block does: the
-            // controls step at block starts.
+            // A run of samples ends where the model's block does, or the
+            // sample's tone's: the controls step at block starts.
             let run = match (&self.model, renderer.as_deref()) {
                 (Some(_), Some(r)) => r.block_left(),
-                _ => BLOCK_SIZE,
+                _ => self.tone.block_left(),
             };
             let end = n.min(k + run);
             k += self.render_run(
-                &mut out[k..end],
+                &mut out.slice(k..end),
                 freq_hz,
                 &glide_semis[k..end],
                 gate,
@@ -1288,11 +1408,11 @@ impl PartVoice {
     }
 
     /// [`render`](Self::render) for a run of samples, at most a
-    /// [`BLOCK_SIZE`], within one of the model's blocks, past the part's
-    /// delay.
+    /// [`BLOCK_SIZE`], within one of the model's (or the tone's) blocks,
+    /// past the part's delay.
     fn render_run(
         &mut self,
-        out: &mut [f32],
+        out: &mut PartMix<'_>,
         freq_hz: f32,
         glide_semis: &[f32],
         gate: bool,
@@ -1307,6 +1427,12 @@ impl PartVoice {
         // controls on the run's first sample.
         let mut controls = None;
         let mut filter = ToneOffsets::default();
+        // A sample part reads its frames one at a time, at the note of
+        // each sample.
+        let sampled = self.sample.is_playing();
+        let stereo = self.sample.is_stereo();
+        let mut frames = [[0.0f32; BLOCK_SIZE]; 2];
+        let mut first_note = ROOT_NOTE;
         // Only a song's sound command starts a ramp, never mid-run.
         let ramping = self.sound.iter().any(|ramp| ramp.left > 0);
         for k in 0..out.len() {
@@ -1328,7 +1454,45 @@ impl PartVoice {
                 *left = left.saturating_sub(1);
             }
             let ramp = |control: SoundControl| self.sound[control.index()];
+            // A sound command moves the base the modulators add to.
+            let moved = |control, dest| mods.offset(dest) + ramp(control).moved_by();
             if k == 0 {
+                filter = ToneOffsets {
+                    cutoff: moved(SoundControl::Cutoff, ModDest::Cutoff),
+                    resonance: moved(SoundControl::Resonance, ModDest::Resonance),
+                };
+            }
+            aux_offset[k] = moved(SoundControl::Aux, ModDest::Aux);
+            if sampled {
+                let (base_hz, semis) = self.placed(freq_hz, glide_semis[k]);
+                // A slice plays at the sample's own pitch: the note picked it.
+                let base = if self.sample.follows_note() || self.pin_hz.is_some() {
+                    hz_to_note(base_hz)
+                } else {
+                    ROOT_NOTE
+                };
+                let note = base + semis + mods.offset(ModDest::Pitch);
+                if k == 0 {
+                    first_note = note;
+                }
+                let stretch = StretchOffsets {
+                    start: moved(SoundControl::Start, ModDest::Start),
+                    loop_start: moved(SoundControl::LoopStart, ModDest::LoopStart),
+                    length: moved(SoundControl::Length, ModDest::Length),
+                };
+                let degrade = moved(SoundControl::Degrade, ModDest::Degrade);
+                match self.sample.next_frame(note, stretch, degrade) {
+                    Some((l, r)) => {
+                        frames[0][k] = l;
+                        frames[1][k] = r;
+                    }
+                    // The run ends on the silent sample it ran out on.
+                    None => {
+                        len = k + 1;
+                        done = true;
+                    }
+                }
+            } else if k == 0 {
                 let (base_hz, semis) = self.placed(freq_hz, glide_semis[0]);
                 // Plaits takes pitch in semitones, so the bend adds on.
                 let semis = semis + mods.offset(ModDest::Pitch);
@@ -1343,27 +1507,37 @@ impl PartVoice {
                     morph: moved(SoundControl::Morph, ModDest::Morph),
                     accent: DEFAULT_ACCENT,
                 });
-                filter = ToneOffsets {
-                    cutoff: mods.offset(ModDest::Cutoff) + ramp(SoundControl::Cutoff).moved_by(),
-                    resonance: mods.offset(ModDest::Resonance)
-                        + ramp(SoundControl::Resonance).moved_by(),
-                };
             }
-            aux_offset[k] = mods.offset(ModDest::Aux) + ramp(SoundControl::Aux).moved_by();
             if ramping {
                 for ramp in &mut self.sound {
                     ramp.advance();
                 }
             }
-            if self.mods.is_done() {
+            if done || self.mods.is_done() {
                 len = k + 1;
                 done = true;
                 break;
             }
         }
-        let mut raw = [0.0f32; BLOCK_SIZE];
-        let raw = &mut raw[..len];
-        if let (Some(_), Some(renderer), Some(controls)) = (&self.model, renderer, controls) {
+        let mut raw = [[0.0f32; BLOCK_SIZE]; 2];
+        let [raw_left, raw_right] = &mut raw;
+        let (raw_left, raw_right) = (&mut raw_left[..len], &mut raw_right[..len]);
+        if sampled && stereo {
+            self.tone.render_frames(
+                &frames[0][..len],
+                &frames[1][..len],
+                || filter,
+                raw_left,
+                raw_right,
+            );
+        } else if sampled {
+            // A mono sample has no aux output: the crossfade hears it on
+            // both sides.
+            let s = &frames[0][..len];
+            self.tone
+                .render(s, s, &aux_offset[..len], || filter, || first_note, raw_left);
+        } else if let (Some(_), Some(renderer), Some(controls)) = (&self.model, renderer, controls)
+        {
             let (main, aux) = renderer.take(len, model_gate[0], || controls);
             self.tone.render(
                 main,
@@ -1371,25 +1545,67 @@ impl PartVoice {
                 &aux_offset[..len],
                 || filter,
                 || controls.note,
-                raw,
+                raw_left,
             );
         }
         if self.ends_on_silence {
-            for k in 0..raw.len() {
-                if self.fell_silent(raw[k], model_gate[k]) {
-                    len = k + 1;
-                    done = true;
-                    break;
-                }
+            let silent_at = (0..len).find(|&k| {
+                let raw = if stereo {
+                    (raw_left[k].abs() + raw_right[k].abs()) * 0.5
+                } else {
+                    raw_left[k]
+                };
+                self.fell_silent(raw, model_gate[k])
+            });
+            if let Some(k) = silent_at {
+                len = k + 1;
+                done = true;
             }
         }
-        for ((o, r), g) in out.iter_mut().zip(&raw[..len]).zip(&level[..len]) {
-            *o += r * g;
+        if sampled && stereo {
+            for k in 0..len {
+                out.left[k] += raw_left[k] * level[k];
+                out.right[k] += raw_right[k] * level[k];
+            }
+        } else {
+            for ((o, r), g) in out.mono.iter_mut().zip(&raw_left[..len]).zip(&level[..len]) {
+                *o += r * g;
+            }
         }
         if done {
             self.active = false;
         }
         len
+    }
+
+    /// Moves the part's `control` to `value` over `samples` (`None`: the
+    /// note-on's). A slice cue restarts a sliced sample part on that
+    /// slice, a part that ran out included, while its voice lives; a play
+    /// mode that doesn't exist is ignored.
+    fn set_sound(&mut self, control: SoundControl, value: Option<f32>, samples: u32) {
+        match control {
+            SoundControl::Slice => {
+                if let Some(slice) = value
+                    && self.sample.cue_slice(slice)
+                    && !self.mods.is_done()
+                {
+                    self.active = true;
+                }
+            }
+            SoundControl::PlayMode => match value {
+                None => self.sample.set_play_mode(None),
+                Some(v) => {
+                    if let Some(mode) = PlayMode::from_lua_value(v as i32) {
+                        self.sample.set_play_mode(Some(mode));
+                    }
+                }
+            },
+            _ => {
+                if let Some(ramp) = self.sound.get_mut(control.index()) {
+                    ramp.set(value, samples);
+                }
+            }
+        }
     }
 
     /// Tracks the part's sound `raw`, before its level: true once it has
@@ -1453,9 +1669,10 @@ impl Voice {
         }
     }
 
-    /// Builds a live voice from a note-on patch. `seq` is the engine's claim
+    /// Builds a live voice from a note-on patch, its sample parts playing
+    /// what `samples` holds for them now. `seq` is the engine's claim
     /// counter, for the oldest-voice steal tie-break. Owns the volume clamp.
-    fn from_patch(p: &Instrument, seq: u64) -> Self {
+    fn from_patch(p: &Instrument, seq: u64, samples: &SampleSlots) -> Self {
         Self {
             active: true,
             id: p.id,
@@ -1484,7 +1701,7 @@ impl Voice {
             seq,
             parts: p.parts.map(|part| {
                 part.map_or(PartVoice::silent(), |part| {
-                    PartVoice::from_part(&part, p.tempo_bpm)
+                    PartVoice::from_part(&part, p.freq_hz, p.tempo_bpm, samples)
                 })
             }),
         }
@@ -1492,7 +1709,9 @@ impl Voice {
 
     /// Renders the voice's next samples, the sum of its parts scaled by its
     /// volume and by `bus_vol`, adding them into `mix`'s first `n` samples
-    /// and its sends, and advances the voice. `renderers` are the voice
+    /// and its sends, and advances the voice. A model or a mono sample
+    /// sounds the same on both sides; pan balances a stereo sample, each
+    /// side keeping its own. `renderers` are the voice
     /// slot's part renderers, one per part. Self-clears `active` once every
     /// part has finished, so the mixer never touches voice internals; the
     /// samples after that stay as they were. Audio-thread only.
@@ -1518,20 +1737,34 @@ impl Voice {
                 0.0
             } + self.pitch.next();
         }
-        let mut raw = [0.0f32; MIX_CHUNK];
-        let raw = &mut raw[..n];
+        // The parts' mono sound, and a stereo sample's sides.
+        let mut raw = [[0.0f32; MIX_CHUNK]; 3];
+        let [raw, raw_left, raw_right] = &mut raw;
+        let (raw, raw_left, raw_right) = (&mut raw[..n], &mut raw_left[..n], &mut raw_right[..n]);
+        let stereo = self.parts.iter().any(|p| p.active && p.sample.is_stereo());
         let mut played = 0;
         let mut playing = false;
         for (i, part) in self.parts.iter_mut().enumerate() {
             let renderer = renderers.as_deref_mut().and_then(|r| r.get_mut(i));
-            played = played.max(part.render(raw, self.freq_hz, glide, self.gate, renderer));
+            let mut out = PartMix {
+                mono: &mut *raw,
+                left: &mut *raw_left,
+                right: &mut *raw_right,
+            };
+            let ran = part.render(&mut out, self.freq_hz, glide, self.gate, renderer);
+            played = played.max(ran);
             playing |= part.active;
         }
         // The voice ends after the sample its last part did, or after its
         // first if none still played.
         let len = if playing { n } else { played.max(1) };
         for k in 0..len {
-            let s = raw[k] * self.volume;
+            let (l, r) = if stereo {
+                (raw[k] + raw_left[k], raw[k] + raw_right[k])
+            } else {
+                (raw[k], raw[k])
+            };
+            let (l, r) = (l * self.volume, r * self.volume);
             self.fresh = false;
             if self.pan_offset.left > 0 {
                 self.pan_offset.advance();
@@ -1549,10 +1782,12 @@ impl Voice {
             }
             // Scaled by its bus volume before summing, so the Sfx and Music
             // sliders attenuate the right voices.
-            let s = s * bus_vol;
+            let (l, r) = (l * bus_vol, r * bus_vol);
             let (gain_l, gain_r) = self.pan_gains;
-            mix.left[k] += s * gain_l;
-            mix.right[k] += s * gain_r;
+            mix.left[k] += l * gain_l;
+            mix.right[k] += r * gain_r;
+            // The sends are mono: they hear both sides at once.
+            let s = (l + r) * 0.5;
             mix.reverb[k] += s * self.reverb.value;
             mix.delay[k] += s * self.delay_send.value;
         }
@@ -1600,7 +1835,7 @@ impl Voice {
             _ => {}
         }
         for part in &mut self.parts {
-            part.sound[control.index()].set(value, samples);
+            part.set_sound(control, value, samples);
         }
     }
 
@@ -1868,6 +2103,9 @@ pub struct AudioEngine {
     /// The delay send every voice feeds, in parallel with the reverb:
     /// allocated and owned the same way.
     delay: UnsafeCell<Option<Box<Delay>>>,
+    /// Which sample each sample name plays now: set by the game thread,
+    /// read as a voice starts.
+    samples: SampleSlots,
     /// Voice claim order (audio-thread-only).
     seq: UnsafeCell<u64>,
     /// The playing songs (audio-thread-only).
@@ -1900,6 +2138,10 @@ pub struct AudioEngine {
     /// tear. Applied on top of each music-bus voice's own volume in
     /// [`render`](AudioEngine::render).
     music_vol_bits: AtomicU32,
+    /// Per voice slot, the id of the voice sounding there, 0 when the slot
+    /// is free: what [`is_sounding`](AudioEngine::is_sounding) reads.
+    /// Written audio, read game.
+    voice_ids: [AtomicU32; MAX_VOICES],
     /// Source of unique voice ids handed to the game thread by
     /// [`next_id`](AudioEngine::next_id), so a one-shot can still be stopped
     /// early and two concurrent voices never collide.
@@ -1927,6 +2169,7 @@ impl AudioEngine {
             parts: UnsafeCell::new(None),
             reverb: UnsafeCell::new(None),
             delay: UnsafeCell::new(None),
+            samples: SampleSlots::new(),
             seq: UnsafeCell::new(0),
             songs: UnsafeCell::new([SongSlot::FREE; MAX_SONGS]),
             song_positions: [const { [const { AtomicU64::new(SILENT) }; MAX_TRACKS] }; MAX_SONGS],
@@ -1936,6 +2179,7 @@ impl AudioEngine {
             applied: AtomicUsize::new(0),
             sfx_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
             music_vol_bits: AtomicU32::new(0x3f80_0000), // 1.0_f32 bits
+            voice_ids: [const { AtomicU32::new(0) }; MAX_VOICES],
             next_id: AtomicU32::new(1),
             attached: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -2098,6 +2342,13 @@ impl AudioEngine {
             .store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// Makes the sample parts naming `name` play `sample` (`None`: none)
+    /// from their next note-on; voices already playing keep theirs.
+    /// Game-thread side, lock-free.
+    pub(crate) fn set_sample(&self, name: SampleName, sample: Option<SampleId>) {
+        self.samples.set(name, sample);
+    }
+
     /// Returns a fresh, never-reused voice id for the game thread.
     pub fn next_id(&self) -> u32 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
@@ -2119,8 +2370,10 @@ impl AudioEngine {
         while let Some(ev) = unsafe { self.ring.pop() } {
             let sends = (reverb.as_deref_mut(), delay.as_deref_mut());
             unsafe { self.apply(voices, seq, songs, sends, ev) };
+            self.publish_voice_ids(voices);
             // Published after the event is applied: whatever it let go of
-            // is no longer touched.
+            // is no longer touched, and the voices it started or stopped
+            // show in `voice_ids`.
             let applied = self.applied.load(Ordering::Relaxed);
             self.applied
                 .store(applied.wrapping_add(1), Ordering::Release);
@@ -2190,6 +2443,28 @@ impl AudioEngine {
             }
             frame += n;
         }
+        // The voices that ran out, and those the songs started or stole.
+        self.publish_voice_ids(voices);
+    }
+
+    /// Publishes which voice sounds in each slot. Audio-thread only.
+    fn publish_voice_ids(&self, voices: &[Voice; MAX_VOICES]) {
+        for (at, v) in self.voice_ids.iter().zip(voices) {
+            at.store(if v.active { v.id } else { 0 }, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the voice `id` sounds, as of the mixer's last buffer or
+    /// applied event: release tail included, false once it ran out, was
+    /// stolen or released to silence. A note-on the mixer hasn't applied
+    /// yet doesn't show here (see [`has_applied`](Self::has_applied)).
+    /// Lock-free.
+    pub fn is_sounding(&self, id: u32) -> bool {
+        id != 0
+            && self
+                .voice_ids
+                .iter()
+                .any(|at| at.load(Ordering::Relaxed) == id)
     }
 
     /// Advances every playing song one sample, sounding the steps that start
@@ -2212,13 +2487,13 @@ impl AudioEngine {
             let song = unsafe { &*slot.song };
             let id = player.id();
             let moved = player.tick(song, &mut || self.next_id(), &mut |action| {
-                apply_voice_event(voices, seq, action_event(action));
+                apply_voice_event(voices, seq, &self.samples, action_event(action));
             });
             if moved {
                 self.report_positions(i, player);
             }
             if player.is_finished() {
-                apply_voice_event(voices, seq, Event::StopOwner { owner: id });
+                apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: id });
                 *slot = SongSlot::FREE;
                 self.song_ended[i].store(id, Ordering::Release);
             }
@@ -2254,7 +2529,7 @@ impl AudioEngine {
                     && unsafe { s.player.as_ref() }.is_some_and(|p| p.id() == id)
                 {
                     *s = SongSlot::FREE;
-                    apply_voice_event(voices, seq, Event::StopOwner { owner: id });
+                    apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: id });
                 }
             }
             Event::SongJump { slot, id, row } => {
@@ -2283,7 +2558,7 @@ impl AudioEngine {
                     d.set_settings(sends.delay);
                 }
             }
-            ev => apply_voice_event(voices, seq, ev),
+            ev => apply_voice_event(voices, seq, &self.samples, ev),
         }
     }
 }
@@ -2339,14 +2614,20 @@ fn resolve_note(note: NoteOn, voice: u32) -> Instrument {
     patch
 }
 
-/// Applies a voice event (anything but a song event) to the voice array.
-/// Audio-thread only.
-fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event) {
+/// Applies a voice event (anything but a song event) to the voice array,
+/// a note-on's sample parts playing what `samples` holds. Audio-thread
+/// only.
+fn apply_voice_event(
+    voices: &mut [Voice; MAX_VOICES],
+    seq: &mut u64,
+    samples: &SampleSlots,
+    ev: Event,
+) {
     match ev {
         Event::NoteOn(p) => {
             *seq = seq.wrapping_add(1);
             let slot = pick_slot(voices);
-            voices[slot] = Voice::from_patch(&p, *seq);
+            voices[slot] = Voice::from_patch(&p, *seq, samples);
         }
         Event::NoteOff { id } => {
             for v in voices.iter_mut() {
@@ -2433,7 +2714,7 @@ fn apply_voice_event(voices: &mut [Voice; MAX_VOICES], seq: &mut u64, ev: Event)
                 }
                 v.note_off();
             }
-            apply_voice_event(voices, seq, Event::NoteOn(note));
+            apply_voice_event(voices, seq, samples, Event::NoteOn(note));
         }
         // Song and send events are the engine's, handled in `apply`.
         _ => {}
@@ -2553,10 +2834,10 @@ impl AudioEngine {
                 let voices = unsafe { &mut *self.voices.get() };
                 let seq = unsafe { &mut *self.seq.get() };
                 player.tick(pattern, &mut || self.next_id(), &mut |action| {
-                    apply_voice_event(voices, seq, action_event(action));
+                    apply_voice_event(voices, seq, &self.samples, action_event(action));
                 });
                 if player.is_finished() {
-                    apply_voice_event(voices, seq, Event::StopOwner { owner: 1 });
+                    apply_voice_event(voices, seq, &self.samples, Event::StopOwner { owner: 1 });
                 }
             }
             unsafe { self.render(frame, 1) };
@@ -2589,6 +2870,12 @@ impl AudioEngine {
         e.post(Event::NoteOff { id });
         out.extend(e.render_for_test(frames.saturating_sub(held)));
         out.into_iter().step_by(2).collect()
+    }
+
+    /// Test-only: how many voices are sounding, without rendering.
+    pub(crate) fn sounding_for_test(&self) -> usize {
+        let voices = unsafe { &*self.voices.get() };
+        voices.iter().filter(|v| v.active).count()
     }
 
     /// Test-only: each active, still-gated voice's owner and base pitch.
@@ -2669,6 +2956,7 @@ pub(crate) mod voice_budget;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sample::Fraction;
 
     /// Slots holding just a level envelope at full amount.
     fn level(shape: ModShape, env: EnvSpec) -> ModSlots {
@@ -2700,6 +2988,7 @@ mod tests {
             mods: level(ModShape::Ahd, EnvSpec::default_ahd()),
             slide_ms: 0.0,
             model,
+            sample: None,
             tone: ToneSettings::default(),
             transpose: 0.0,
             detune_cents: 0.0,
@@ -2768,8 +3057,8 @@ mod tests {
     }
 
     // Build a fresh engine (not the global) so tests don't share state.
-    fn fresh() -> AudioEngine {
-        let e = AudioEngine::new();
+    fn fresh() -> Box<AudioEngine> {
+        let e = Box::new(AudioEngine::new());
         // SAFETY: nothing renders this engine yet.
         unsafe { e.install_part_renderers() };
         e
@@ -2978,7 +3267,7 @@ mod tests {
 
     /// A looping one-track song of `steps` at 60 bpm, one step a beat,
     /// playing on its own engine as song 1.
-    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> AudioEngine {
+    fn playing_psl(steps: Vec<crate::pattern::Step>, patch: InstrumentOpts) -> Box<AudioEngine> {
         let e = fresh();
         start_song(
             &e,
@@ -3155,7 +3444,7 @@ mod tests {
         bpm: f32,
         steps_per_beat: f32,
         looping: bool,
-    ) -> AudioEngine {
+    ) -> Box<AudioEngine> {
         let patch = InstrumentOpts {
             volume: Some(0.3),
             ..PartOpts {
@@ -3593,6 +3882,35 @@ mod tests {
             let err = read(table).unwrap_err();
             assert!(err.contains(says), "{table}: {err}");
         }
+    }
+
+    #[test]
+    fn degrade_belongs_to_sample_parts() {
+        let err = read("return { degrade = 0.5 }").unwrap_err();
+        assert!(
+            err.contains("`degrade` belongs to sample parts"),
+            "a model part: {err}"
+        );
+        let err = read("return { model = synth.FM2, degrade = 0.5 }").unwrap_err();
+        assert!(err.contains("`degrade`"), "a named model: {err}");
+        let degrade = |table: &str| {
+            let part = read(table).unwrap().parts[0].unwrap().resolve();
+            part.sample.unwrap().degrade
+        };
+        assert_eq!(
+            degrade("return { sample = 'kick' }"),
+            Fraction::new(0.0),
+            "off by default"
+        );
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 0.25 }"),
+            Fraction::new(0.25)
+        );
+        assert_eq!(
+            degrade("return { sample = 'kick', degrade = 3 }"),
+            Fraction::new(1.0),
+            "clamped"
+        );
     }
 
     #[test]
@@ -4112,6 +4430,50 @@ mod tests {
             voices.iter().any(|v| v.active && v.id == 999),
             "new voice should have stolen a slot"
         );
+    }
+
+    #[test]
+    fn thirty_two_voices_sound_at_once_and_a_thirty_third_steals_the_quietest() {
+        let e = fresh();
+        // Voice 7 is the quietest of 32 held notes: its envelope sustains
+        // lowest (stealing reads the envelope, not the volume).
+        let held = |id: u32, sustain: f32| {
+            one_part(
+                id,
+                440.0,
+                0.8,
+                Part {
+                    mods: level(
+                        ModShape::Adsr,
+                        EnvSpec {
+                            attack_ms: 1.0,
+                            hold_ms: 0.0,
+                            decay_ms: 1.0,
+                            sustain,
+                            release_ms: 5.0,
+                        },
+                    ),
+                    ..part(square_model())
+                },
+            )
+        };
+        for id in 1..=32u32 {
+            let sustain = if id == 7 { 0.2 } else { 0.8 };
+            e.post(Event::NoteOn(held(id, sustain)));
+        }
+        render_ms(&e, 20);
+        let active = |e: &AudioEngine| -> Vec<u32> {
+            let voices = unsafe { &*e.voices.get() };
+            voices.iter().filter(|v| v.active).map(|v| v.id).collect()
+        };
+        assert_eq!(active(&e).len(), 32, "all 32 notes sound");
+
+        e.post(Event::NoteOn(held(99, 0.8)));
+        render_ms(&e, 1);
+        let ids = active(&e);
+        assert_eq!(ids.len(), 32, "{ids:?}");
+        assert!(ids.contains(&99), "the new note plays: {ids:?}");
+        assert!(!ids.contains(&7), "the quietest made way: {ids:?}");
     }
 
     #[test]
@@ -5114,7 +5476,7 @@ mod tests {
         let (low_alone, high_alone) = (
             render_tone(low),
             render_ms(
-                &{
+                &*{
                     let e = fresh();
                     let mut up = toned_va(1, high);
                     first(&mut up).transpose = 12.0;
@@ -6444,7 +6806,7 @@ mod tests {
         mods: &[ModSpec],
         set: Option<Option<f32>>,
         ms: usize,
-    ) -> (AudioEngine, Vec<f32>) {
+    ) -> (Box<AudioEngine>, Vec<f32>) {
         let e = fresh();
         let tone = ToneSettings {
             aux,
@@ -7363,7 +7725,7 @@ mod tests {
 
         /// An engine whose delay returns one plain echo 10 ms on, at half
         /// the voices' feed on each side: no feedback, centred, full level.
-        fn one_echo_engine() -> AudioEngine {
+        fn one_echo_engine() -> Box<AudioEngine> {
             let e = fresh();
             e.post(Event::SetSends(crate::sends::Sends {
                 delay: DelaySettings {

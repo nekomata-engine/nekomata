@@ -83,6 +83,7 @@ mod preprocess;
 mod project_name;
 mod render;
 mod reset_debounce;
+mod sample;
 mod save;
 mod sends;
 mod session;

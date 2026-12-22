@@ -1,8 +1,10 @@
-//! Jukebox tool: lists WAVs from `<project>/sfx/` (auto-plays on selection)
-//! and music streams from `<project>/music/` (manual play/stop).
+//! Jukebox tool: lists the project's samples, the WAVs in `<project>/sfx/`
+//! (auto-plays on selection, through the callback mixer as a sample part
+//! at its recorded speed), and music streams from `<project>/music/`
+//! (manual play/stop).
 
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
-use crate::assets::{MusicLibrary, SfxLibrary};
+use crate::assets::MusicLibrary;
 use crate::tools::theme;
 use sola_raylib::prelude::*;
 use std::path::Path;
@@ -16,7 +18,10 @@ pub(super) enum FocusList {
 }
 
 pub(super) struct State {
+    /// The project's samples by stem.
     pub names: Vec<String>,
+    /// Whether the tools window has an audio device to play samples on.
+    pub can_play: bool,
     pub scroll: i32,
     pub active: i32,
     pub focus: i32,
@@ -33,9 +38,10 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(sfx: &SfxLibrary<'_>, music_names: Vec<String>) -> Self {
+    pub fn new(names: Vec<String>, can_play: bool, music_names: Vec<String>) -> Self {
         Self {
-            names: sfx.sorted_names(),
+            names,
+            can_play,
             scroll: 0,
             active: -1,
             focus: -1,
@@ -48,8 +54,8 @@ impl State {
         }
     }
 
-    pub fn refresh_names(&mut self, sfx: &SfxLibrary<'_>) {
-        self.names = sfx.sorted_names();
+    pub fn refresh_names(&mut self, names: Vec<String>) {
+        self.names = names;
         let n = self.names.len() as i32;
         if self.active >= n {
             self.active = if n > 0 { n - 1 } else { -1 };
@@ -66,12 +72,7 @@ impl State {
     }
 }
 
-pub(super) fn handle_input(
-    rl: &RaylibHandle,
-    state: &mut State,
-    sfx: &SfxLibrary<'_>,
-    music: &mut MusicLibrary<'_>,
-) {
+pub(super) fn handle_input(rl: &RaylibHandle, state: &mut State, music: &mut MusicLibrary<'_>) {
     if rl.is_key_pressed(KeyboardKey::KEY_TAB) {
         state.focus_list = match state.focus_list {
             FocusList::Sfx => FocusList::Music,
@@ -108,7 +109,7 @@ pub(super) fn handle_input(
                 && state.active >= 0
                 && let Some(name) = state.names.get(state.active as usize)
             {
-                sfx.play(name);
+                play(state.can_play, name);
             }
         }
         FocusList::Music => {
@@ -142,14 +143,20 @@ pub(super) fn handle_input(
 
 /// Plays the active sound if the selection changed since the last call.
 /// Called after draw so mouse-click selections in list_view_ex are covered.
-pub(super) fn auto_play(state: &mut State, sfx: &SfxLibrary<'_>) {
+pub(super) fn auto_play(state: &mut State) {
     if state.active >= 0
         && state.active != state.last_played
         && let Some(name) = state.names.get(state.active as usize)
-        && sfx.contains(name)
     {
-        sfx.play(name);
+        play(state.can_play, name);
         state.last_played = state.active;
+    }
+}
+
+/// Plays sample `name` once, when there is a device to hear it on.
+fn play(can_play: bool, name: &str) {
+    if can_play && let Err(e) = super::audition::play_sample(name) {
+        crate::msg::err!("jukebox: {e}");
     }
 }
 
@@ -158,7 +165,6 @@ pub(super) fn draw(
     d: &mut RaylibDrawHandle,
     font: &Font,
     state: &mut State,
-    sfx: &SfxLibrary<'_>,
     music: &mut MusicLibrary<'_>,
     project_path: Option<&str>,
     sfx_dir: Option<&Path>,
@@ -266,9 +272,8 @@ pub(super) fn draw(
     if d.gui_button(Rectangle::new(left_x, buttons_y, 140.0, 40.0), "Play")
         && state.active >= 0
         && let Some(name) = state.names.get(state.active as usize)
-        && sfx.contains(name)
     {
-        sfx.play(name);
+        play(state.can_play, name);
     }
     if state.active >= 0
         && let Some(name) = state.names.get(state.active as usize)

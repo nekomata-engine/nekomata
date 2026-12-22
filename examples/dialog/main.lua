@@ -98,7 +98,7 @@ function _update(dt)
       if State.revealed - State.last_click >= CLICK_EVERY then
         local last_char = full_text():sub(State.revealed, State.revealed)
         if last_char:match("%S") then
-          sfx.play("click")
+          synth.sfx(require("instruments.click"))
         end
         State.last_click = State.revealed
       end

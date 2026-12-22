@@ -864,7 +864,7 @@ impl State {
         };
         let value = step.cmd(column).map_or(0, |c| c.value);
         let at = self.cursor;
-        let cmd = Some(StepCommand { kind, value });
+        let cmd = Some(StepCommand::within(kind, value));
         self.run(Command::SetCmd {
             phrase,
             at,
@@ -903,7 +903,7 @@ impl State {
                 let cmd = step.cmd(column);
                 if let Some(kind) = CommandType::cycle(cmd.map(|c| c.kind), step.kind(), coarse) {
                     let value = cmd.map_or(0, |c| c.value);
-                    let cmd = Some(StepCommand { kind, value });
+                    let cmd = Some(StepCommand::within(kind, value));
                     self.run(Command::SetCmd {
                         phrase,
                         at,
@@ -2394,6 +2394,31 @@ mod tests {
         // The step panel speaks of the column under the cursor.
         state.part = Part::Cell(CursorPart::CommandType(2));
         assert_eq!(detail_lines(&state)[3], "cmd3 TBR80");
+    }
+
+    #[test]
+    fn a_ply_stays_a_play_mode_however_it_is_written() {
+        let text = CHAINED.replace(
+            "steps = \"C4\"",
+            "steps = { { note = \"C4\", cmd = \"TBR80\" } }",
+        );
+        let (_dir, mut state) = opened(&text);
+        let cmd = |state: &State| steps(state)[0].cmds().0[0].map(|c| c.to_string());
+        // Typed over TBR80, PLY keeps the value as far as its last mode.
+        state.part = Part::Cell(CursorPart::CommandType(0));
+        state.press(Key::Letter(b'P'));
+        state.press(Key::Letter(b'L'));
+        assert_eq!(cmd(&state).as_deref(), Some("PLY05"));
+        state.part = Part::Cell(CursorPart::CommandValue(0));
+        state.press(Key::Nudge { fine: 0, coarse: 1 });
+        assert_eq!(cmd(&state).as_deref(), Some("PLY05"), "nudged, still 05");
+        state.press(Key::Hex(0));
+        state.press(Key::Hex(9));
+        assert_eq!(cmd(&state).as_deref(), Some("PLY05"), "PLY09 is refused");
+        state.press(Key::Hex(0));
+        state.press(Key::Hex(2));
+        assert_eq!(cmd(&state).as_deref(), Some("PLY02"));
+        assert_eq!(detail_lines(&state)[4], "play forward loop");
     }
 
     /// Phrase `a` with commands in its second and third columns and one

@@ -16,11 +16,16 @@
 //!
 //! - its source: `model`, `harmonics`, `timbre`, `morph` and, for
 //!   `synth.SIX_OP`, `dx7` (a shipped voice's name or a voice's hex
-//!   digits);
+//!   digits); or for a sample part (ADR 0033) `sample`, the stem of a
+//!   file under `sfx/`, then its sample controls, each only when it
+//!   isn't the reader's default: `play_mode` (not `synth.FORWARD`),
+//!   `start` and `loop_start` (not 0), `length` (not 1), `slices` (not
+//!   1) and `degrade` (not 0);
 //! - its placement: `transpose`, `detune` when not zero, `pin` when set,
 //!   `delay` when not zero;
 //! - a model's tone: `filter` with `cutoff` and `resonance` when it has a
-//!   filter, `amp`, `aux`, and `low_pass_gate = true` with `gate_decay`
+//!   filter, `amp`, `aux` (not on a sample part, which has no aux
+//!   output), and `low_pass_gate = true` with `gate_decay`
 //!   and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
@@ -47,6 +52,7 @@ use crate::modulator::{
 };
 use crate::plaits::lpc_words::{self, MAX_WORDS};
 use crate::plaits::{FilterType, Model, dx7};
+use crate::sample::{MAX_SLICES, PlayMode, SampleControls};
 use sola_raylib::prelude::Color;
 use std::path::Path;
 
@@ -101,6 +107,16 @@ pub(crate) enum Field {
     GateDecay,
     /// The low-pass gate's colour.
     GateColor,
+    /// Where a sample part's stretch starts, `0.0..=1.0` of the sample.
+    Start,
+    /// Where its loop starts.
+    LoopStart,
+    /// How long its stretch is.
+    Length,
+    /// How many equal slices it cuts its sample into, 1 (off) to 128.
+    Slices,
+    /// How far it lowers its sample's rate.
+    Degrade,
     /// How far the selected modulator moves its destination.
     ModAmount,
     /// The selected LFO's rate in Hz, when it isn't synced.
@@ -138,7 +154,7 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 32] = [
+    pub(crate) const ALL: [Field; 37] = [
         Field::Freq,
         Field::Volume,
         Field::Reverb,
@@ -164,6 +180,11 @@ impl Field {
         Field::Aux,
         Field::GateDecay,
         Field::GateColor,
+        Field::Start,
+        Field::LoopStart,
+        Field::Length,
+        Field::Slices,
+        Field::Degrade,
         Field::ModAmount,
         Field::ModRate,
         Field::ModAttack,
@@ -202,6 +223,11 @@ impl Field {
             Field::Aux => "aux",
             Field::GateDecay => "gate_decay",
             Field::GateColor => "gate_color",
+            Field::Start => "start",
+            Field::LoopStart => "loop_start",
+            Field::Length => "length",
+            Field::Slices => "slices",
+            Field::Degrade => "degrade",
             Field::ModAmount => "amount",
             Field::ModRate => "rate",
             Field::ModAttack => "attack",
@@ -238,7 +264,20 @@ impl Field {
             | Field::Aux
             | Field::GateDecay
             | Field::GateColor
+            | Field::Start
+            | Field::LoopStart
+            | Field::Length
+            | Field::Degrade
             | Field::ModSustain => UNIT,
+            // Whole slices; most loops cut into 64 or fewer.
+            Field::Slices => Scale {
+                curve: Curve::Linear {
+                    min: 1.0,
+                    max: 64.0,
+                },
+                snap: Snap::Step(1.0),
+                per_unit: 1.0,
+            },
             Field::Attack
             | Field::Hold
             | Field::Decay
@@ -319,7 +358,12 @@ impl Field {
             | Field::Aux
             | Field::GateDecay
             | Field::GateColor
+            | Field::Start
+            | Field::LoopStart
+            | Field::Length
+            | Field::Degrade
             | Field::ModSustain => (0.0, 1.0),
+            Field::Slices => (1.0, f32::from(MAX_SLICES)),
             Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
             Field::Pan => (-1.0, 1.0),
             Field::Attack
@@ -400,6 +444,8 @@ impl Field {
                 _ => "C".to_string(),
             },
             Field::ModRate => format!("{v:.2}Hz"),
+            Field::Slices if v <= 1.0 => "off".to_string(),
+            Field::Slices => format!("{v:.0}"),
             Field::Volume
             | Field::Reverb
             | Field::DelaySend
@@ -413,6 +459,10 @@ impl Field {
             | Field::Aux
             | Field::GateDecay
             | Field::GateColor
+            | Field::Start
+            | Field::LoopStart
+            | Field::Length
+            | Field::Degrade
             | Field::ModSustain => format!("{v:.2}"),
         }
     }
@@ -447,6 +497,11 @@ impl Field {
             Field::Aux => rgb(0x9c, 0xdc, 0xfe),
             Field::GateDecay => rgb(0x4e, 0xc9, 0xb0),
             Field::GateColor => rgb(0xce, 0x91, 0x78),
+            Field::Start => rgb(0x7c, 0xf0, 0x7c),
+            Field::LoopStart => rgb(0xff, 0xd8, 0x4a),
+            Field::Length => rgb(0xff, 0x7a, 0x59),
+            Field::Slices => rgb(0xb0, 0xb0, 0xff),
+            Field::Degrade => rgb(0xe0, 0x9a, 0xe0),
             Field::ModAmount => rgb(0xf0, 0xf0, 0x90),
             Field::ModRate => rgb(0x8b, 0xe9, 0xfd),
             Field::ModAttack => rgb(0x4a, 0x8c, 0xff),
@@ -492,8 +547,26 @@ pub(crate) struct InstrumentDoc {
 /// apply (the flat envelope beside `mods`) are kept, but not saved.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PartDoc {
-    /// The Plaits model the part plays.
+    /// The Plaits model the part plays, unless it plays a sample.
     pub model: Model,
+    /// The sample the part plays in place of its model (ADR 0033): the
+    /// stem of a `.wav` file under `sfx/`. A sample part saves no model
+    /// or model controls, and no aux (it has no aux output).
+    pub sample: Option<String>,
+    /// How a sample part runs through its stretch (its **play mode**).
+    pub play_mode: PlayMode,
+    /// Where a sample part's stretch starts, a fraction of the sample
+    /// (of the slice, when sliced).
+    pub start: f32,
+    /// Where its loop starts, the same way.
+    pub loop_start: f32,
+    /// How long its stretch is, the same way.
+    pub length: f32,
+    /// How many equal slices it cuts its sample into, `1` (off) to
+    /// [`MAX_SLICES`].
+    pub slices: u8,
+    /// How far it lowers its sample's rate, `0.0..=1.0`.
+    pub degrade: f32,
     pub harmonics: f32,
     pub timbre: f32,
     pub morph: f32,
@@ -581,6 +654,11 @@ impl InstrumentDoc {
             Field::Aux => p.aux,
             Field::GateDecay => p.gate_decay,
             Field::GateColor => p.gate_color,
+            Field::Start => p.start,
+            Field::LoopStart => p.loop_start,
+            Field::Length => p.length,
+            Field::Slices => f32::from(p.slices),
+            Field::Degrade => p.degrade,
             Field::ModAmount
             | Field::ModRate
             | Field::ModAttack
@@ -678,6 +756,10 @@ impl InstrumentDoc {
             p.pin = Some(v);
             return;
         }
+        if field == Field::Slices {
+            p.slices = v as u8;
+            return;
+        }
         let slot = match field {
             Field::Attack => &mut p.attack,
             Field::Hold => &mut p.hold,
@@ -698,12 +780,17 @@ impl InstrumentDoc {
             Field::Aux => &mut p.aux,
             Field::GateDecay => &mut p.gate_decay,
             Field::GateColor => &mut p.gate_color,
+            Field::Start => &mut p.start,
+            Field::LoopStart => &mut p.loop_start,
+            Field::Length => &mut p.length,
+            Field::Degrade => &mut p.degrade,
             Field::Freq
             | Field::Volume
             | Field::Reverb
             | Field::DelaySend
             | Field::Pan
-            | Field::Pin => {
+            | Field::Pin
+            | Field::Slices => {
                 unreachable!("set above")
             }
             // Set above, if the selected slot holds a modulator.
@@ -1087,14 +1174,38 @@ impl PartDoc {
 }
 
 impl PartDoc {
+    /// The part the reader plays for `{ sample = "<stem>" }` alone: the
+    /// sample at full level while held, with no envelope, filter or gate.
+    pub(crate) fn bare_sample(stem: &str) -> Self {
+        let o = PartOpts {
+            // Only past `MAX_SAMPLE_NAMES` stems does this fail; the part
+            // still names its sample below.
+            sample: crate::sample::SampleName::intern(stem).ok(),
+            ..PartOpts::default()
+        };
+        PartDoc {
+            sample: Some(stem.to_string()),
+            default_envelope: true,
+            ..PartDoc::from_opts(o, o.resolve())
+        }
+    }
+
     /// A part as the reader read it (`o`) and resolved it (`r`).
     fn from_opts(o: PartOpts, r: Part) -> Self {
         let (shape, env) = o.envelope();
         let model = r.model.model;
         let controls = o.model_settings(model);
         let gate = o.gate_settings();
+        let sample = o.sample_controls.resolve();
         PartDoc {
             model,
+            sample: o.sample.map(|name| name.stem().to_string()),
+            play_mode: sample.play_mode,
+            start: sample.start,
+            loop_start: sample.loop_start,
+            length: sample.length,
+            slices: sample.slices,
+            degrade: sample.degrade,
             harmonics: controls.harmonics,
             timbre: controls.timbre,
             morph: controls.morph,
@@ -1131,9 +1242,25 @@ impl PartDoc {
     /// the file gave it none and something other than an envelope shapes
     /// its level.
     fn plays_default_envelope(&self) -> bool {
-        let shapes_own =
-            self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some());
+        let shapes_own = crate::audio_engine::part_shapes_own_decay(
+            self.sample.is_some(),
+            self.model,
+            self.words.is_some(),
+        );
         self.default_envelope && self.mods.is_none() && (shapes_own || self.low_pass_gate)
+    }
+
+    /// The destinations its modulators can aim at, in `synth` constant
+    /// order: a sample part's sample controls but no model controls or
+    /// aux, a model part the other way round, and whatever one of its
+    /// modulators already aims at.
+    pub(crate) fn mod_dests(&self) -> Vec<ModDest> {
+        let aimed = |d: ModDest| self.mods.is_some_and(|m| m.iter().any(|m| m.dest == d));
+        ModDest::LUA_CONSTS
+            .iter()
+            .map(|(_, _, d)| *d)
+            .filter(|&d| d.moves(self.sample.is_some()) || aimed(d))
+            .collect()
     }
 
     /// Sets the flat envelope's shape: the part now has an envelope of its
@@ -1145,6 +1272,27 @@ impl PartDoc {
 
     /// The fields naming what the part plays.
     fn source(&self) -> Vec<(&'static str, Value)> {
+        if let Some(stem) = &self.sample {
+            let unset = SampleControls::DEFAULT;
+            let mut fields = vec![("sample", Value::Str(stem.clone()))];
+            if self.play_mode != unset.play_mode {
+                fields.push((
+                    "play_mode",
+                    named_constant(PlayMode::LUA_CONSTS, self.play_mode),
+                ));
+            }
+            let mut num = |key, v: f32, unset: f32| {
+                if v != unset {
+                    fields.push((key, Value::Num(v)));
+                }
+            };
+            num("start", self.start, unset.start);
+            num("loop_start", self.loop_start, unset.loop_start);
+            num("length", self.length, unset.length);
+            num("slices", f32::from(self.slices), f32::from(unset.slices));
+            num("degrade", self.degrade, unset.degrade);
+            return fields;
+        }
         let model = self.model;
         let mut fields = vec![
             ("model", id_constant(Model::LUA_CONSTS, model as i32)),
@@ -1184,7 +1332,9 @@ impl PartDoc {
             fields.push(("resonance", Value::Num(self.resonance)));
         }
         fields.push(("amp", Value::Num(self.amp)));
-        fields.push(("aux", Value::Num(self.aux)));
+        if self.sample.is_none() {
+            fields.push(("aux", Value::Num(self.aux)));
+        }
         if self.low_pass_gate {
             fields.push(("low_pass_gate", Value::Bool(true)));
             fields.push(("gate_decay", Value::Num(self.gate_decay)));
@@ -1477,13 +1627,15 @@ fn part_key(key: &str) -> Option<Kind> {
         "model" => Constant(|v| Model::from_i32(v).is_some(), "model"),
         "filter" => Constant(|v| FilterType::from_i32(v).is_some(), "filter type"),
         "shape" => Constant(|v| ModShape::from_lua_value(v).is_some(), "shape"),
+        "play_mode" => Constant(|v| PlayMode::from_lua_value(v).is_some(), "play mode"),
         "low_pass_gate" => Flag,
-        "dx7" => Text,
+        "dx7" | "sample" => Text,
         "mods" => Mods,
         "words" => Words,
         "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay" | "cutoff"
         | "resonance" | "amp" | "aux" | "gate_decay" | "gate_color" | "attack" | "hold"
-        | "decay" | "sustain" | "release" | "slide" | "slide_ms" => Number,
+        | "decay" | "sustain" | "release" | "slide" | "slide_ms" | "start" | "loop_start"
+        | "length" | "slices" | "degrade" => Number,
         _ => return None,
     })
 }
@@ -1865,6 +2017,12 @@ pub(crate) enum Command {
     /// mix, low-pass gate and modulators, and for `synth.SIX_OP` a shipped
     /// DX7 voice. Placement, filter, amp and the other part stay.
     SetModel(Model),
+    /// Makes the selected part play the sample `sfx/<stem>.wav` in place
+    /// of a model ([`model_init::apply_sample`](super::model_init::apply_sample)):
+    /// from a model it starts as a bare sample part, keeping placement,
+    /// filter, amp and the other part; from another sample only the
+    /// sample changes.
+    SetSample(String),
     /// The DX7 voice the selected part plays when its model is
     /// `synth.SIX_OP`.
     SetDx7(dx7::Dx7VoiceId),
@@ -1882,6 +2040,8 @@ pub(crate) enum Command {
     SetPinned(bool),
     /// The shape of the selected part's flat envelope.
     SetShape(ModShape),
+    /// The selected sample part's **play mode**.
+    SetPlayMode(PlayMode),
     /// Replaces the whole instrument with a factory preset's, locks or not.
     FactoryPreset(FactoryPreset),
     /// Sets every unlocked field, the model and the envelope shape, to a
@@ -2205,6 +2365,7 @@ fn change(doc: &mut Document, edit: Command) {
             p.set_at(at, field, scale.value_at(n, snap));
         }
         Command::SetModel(model) => super::model_init::apply(p.part_mut(at.part), model),
+        Command::SetSample(stem) => super::model_init::apply_sample(p.part_mut(at.part), &stem),
         Command::SetDx7(voice) => p.part_mut(at.part).dx7 = voice,
         Command::AddWord(word) => {
             let words = p.part_mut(at.part).words.get_or_insert_with(Vec::new);
@@ -2231,6 +2392,7 @@ fn change(doc: &mut Document, edit: Command) {
             part.pin = on.then(|| part.pin.unwrap_or(freq));
         }
         Command::SetShape(shape) => p.part_mut(at.part).set_shape(shape),
+        Command::SetPlayMode(mode) => p.part_mut(at.part).play_mode = mode,
         Command::UseMods(on) => {
             let part = p.part_mut(at.part);
             part.mods = on.then(|| part.mods.unwrap_or_else(|| part.flat_mods()));
@@ -2238,8 +2400,13 @@ fn change(doc: &mut Document, edit: Command) {
         Command::AddMod(choice) => {
             let part = p.part_mut(at.part);
             let flat = part.flat_mods();
+            let mut m = choice.new_modulator();
+            // Timbre does nothing on a sample part: aim at its start.
+            if part.sample.is_some() && m.dest == ModDest::Timbre {
+                m.dest = ModDest::Start;
+            }
             let mods = part.mods.get_or_insert(flat);
-            if mods.push(choice.new_modulator()) {
+            if mods.push(m) {
                 doc.at.slot = mods.count() - 1;
             }
         }
@@ -2413,7 +2580,8 @@ fn randomize(p: &mut InstrumentDoc, at: At, locks: &[Lock], seed: u32) {
     // Drawn last: a small seed's first draws are small.
     let models = Model::ALL;
     let model = models[(rng.next_f32() * models.len() as f32) as usize % models.len()];
-    if !locks.contains(&Lock::Model) {
+    // A sample part keeps playing its sample: the file is the author's.
+    if !locks.contains(&Lock::Model) && p.part(at.part).sample.is_none() {
         p.part_mut(at.part).model = model;
     }
 }
@@ -4372,6 +4540,312 @@ return {
             assert_eq!(Field::Pan.format(-0.25), "L25");
             assert_eq!(Field::Pan.format(0.5), "R50");
             assert_eq!(Field::Pan.format(0.004), "C", "rounds to the centre");
+        }
+    }
+
+    /// Sample parts (ADR 0033): a part playing a `.wav` file under `sfx/`.
+    mod sample_parts {
+        use super::*;
+
+        /// A one-part sample instrument exactly as the editor writes it.
+        const SAMPLE_FILE: &str = "\
+-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  sample = \"kick\",
+  freq = 261.63,
+  volume = 0.8,
+  amp = 1,
+}
+";
+
+        #[test]
+        fn an_editor_written_sample_instrument_saves_to_identical_text() {
+            let doc = load(SAMPLE_FILE).unwrap();
+            assert_eq!(doc.first.sample.as_deref(), Some("kick"));
+            assert_eq!(save(&doc), SAMPLE_FILE);
+        }
+
+        #[test]
+        fn picking_a_sample_writes_it_in_place_of_the_model_and_its_controls() {
+            let saved = edit(AHD_FILE, &[Command::SetSample("kick".into())]);
+            assert!(saved.contains("  sample = \"kick\",\n"), "{saved}");
+            for gone in ["model =", "harmonics =", "timbre =", "morph =", "aux ="] {
+                assert!(!saved.contains(gone), "{gone} in {saved}");
+            }
+            let doc = load(&saved).unwrap();
+            assert_eq!(doc.first.sample.as_deref(), Some("kick"));
+            assert_eq!(save(&doc), saved, "it opens again unchanged");
+        }
+
+        #[test]
+        fn a_picked_sample_plays_through_the_game_reader() {
+            let doc = document(AHD_FILE, &[Command::SetSample("kick".into())]);
+            let part = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
+            let played = part.sample.expect("a sample part").name;
+            assert_eq!(played.stem(), "kick");
+        }
+
+        #[test]
+        fn a_picked_sample_plays_its_own_length_with_no_level_envelope() {
+            let doc = document(TWO_PART_FILE, &[Command::SetSample("kick".into())]);
+            let part = &doc.patch().first;
+            assert!(part.plays_default_envelope(), "{:?}", part.mods);
+            assert!(!part.low_pass_gate, "a sample part has no low-pass gate");
+            let saved = save(doc.patch());
+            assert!(
+                !saved.contains("mods = {\n        { shape = synth.ADSR"),
+                "{saved}"
+            );
+        }
+
+        #[test]
+        fn picking_a_sample_keeps_placement_filter_level_and_the_other_part() {
+            let before = load(TWO_PART_FILE).unwrap();
+            let kept = |p: &PartDoc| {
+                (
+                    (p.transpose, p.detune, p.pin, p.delay),
+                    (p.filter, p.cutoff, p.resonance, p.amp),
+                )
+            };
+            for part in [0, 1] {
+                let doc = document(
+                    TWO_PART_FILE,
+                    &[
+                        Command::SelectPart(part),
+                        Command::SetSample("snare".into()),
+                    ],
+                );
+                let (was, now) = (before.part(part), doc.patch().part(part));
+                assert_eq!(kept(now), kept(was), "part {part}");
+                assert_eq!(now.sample.as_deref(), Some("snare"));
+                assert_eq!(doc.patch().part(1 - part), before.part(1 - part));
+            }
+        }
+
+        #[test]
+        fn a_part_switches_from_a_model_to_a_sample_and_back() {
+            let doc = document(
+                AHD_FILE,
+                &[
+                    Command::SetSample("kick".into()),
+                    Command::SetModel(Model::Fm2),
+                ],
+            );
+            assert_eq!(doc.patch().first.sample, None);
+            let saved = save(doc.patch());
+            assert!(saved.contains("  model = synth.FM2,\n"), "{saved}");
+            assert!(!saved.contains("sample ="), "{saved}");
+            // The model's own init, as from any other source.
+            let from_va = document(AHD_FILE, &[Command::SetModel(Model::Fm2)]);
+            assert_eq!(saved, save(from_va.patch()));
+        }
+
+        #[test]
+        fn one_undo_takes_back_each_source_change_and_redo_is_picking_again() {
+            for part in [0, 1] {
+                let commands = [
+                    Command::SelectPart(part),
+                    Command::SetSample("kick".into()),
+                    Command::Undo,
+                ];
+                assert_eq!(edit(TWO_PART_FILE, &commands), TWO_PART_FILE, "part {part}");
+            }
+            let sampled = edit(AHD_FILE, &[Command::SetSample("kick".into())]);
+            let back = edit(
+                AHD_FILE,
+                &[
+                    Command::SetSample("kick".into()),
+                    Command::SetModel(Model::Fm2),
+                    Command::Undo,
+                ],
+            );
+            assert_eq!(back, sampled, "undo goes back to the sample");
+        }
+
+        #[test]
+        fn picking_another_sample_keeps_the_part_s_envelope() {
+            let commands = [
+                Command::SetSample("kick".into()),
+                Command::SetShape(ModShape::Ahd),
+                Command::Set(Field::Decay, 300.0),
+                Command::SetSample("snare".into()),
+            ];
+            let saved = edit(AHD_FILE, &commands);
+            assert!(saved.contains("  sample = \"snare\",\n"), "{saved}");
+            assert!(saved.contains("  decay = 300,\n"), "{saved}");
+        }
+
+        #[test]
+        fn randomize_keeps_a_sample_part_playing_its_sample() {
+            for seed in 0..32 {
+                let doc = document(SAMPLE_FILE, &[Command::Randomize(seed)]);
+                assert_eq!(doc.patch().first.sample.as_deref(), Some("kick"), "{seed}");
+            }
+        }
+
+        #[test]
+        fn a_sample_beside_a_model_opens_read_only_with_the_reader_s_reason() {
+            let reason = load("return { model = synth.VA, sample = \"kick\" }").unwrap_err();
+            assert!(reason.contains("not both"), "{reason}");
+        }
+
+        /// A sample instrument setting every sample control, as the
+        /// editor writes it.
+        const CONTROLS_FILE: &str = "\
+-- Instrument file written by the nekomata instrument editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {
+  sample = \"loop\",
+  play_mode = synth.PING_PONG,
+  start = 0.25,
+  loop_start = 0.5,
+  length = 0.5,
+  slices = 8,
+  degrade = 0.4,
+  freq = 261.63,
+  volume = 0.8,
+  amp = 1,
+}
+";
+
+        #[test]
+        fn a_file_setting_every_sample_control_opens_and_saves_unchanged() {
+            let doc = load(CONTROLS_FILE).unwrap();
+            let p = &doc.first;
+            assert_eq!(p.play_mode, PlayMode::PingPong);
+            assert_eq!(
+                (p.start, p.loop_start, p.length, p.slices, p.degrade),
+                (0.25, 0.5, 0.5, 8, 0.4)
+            );
+            assert_eq!(save(&doc), CONTROLS_FILE);
+        }
+
+        #[test]
+        fn each_sample_control_writes_its_key_after_the_sample_and_undoes() {
+            let cases = [
+                (Field::Start, 0.25, "  start = 0.25,\n"),
+                (Field::LoopStart, 0.5, "  loop_start = 0.5,\n"),
+                (Field::Length, 0.75, "  length = 0.75,\n"),
+                (Field::Slices, 16.0, "  slices = 16,\n"),
+                (Field::Degrade, 0.3, "  degrade = 0.3,\n"),
+            ];
+            for (field, v, line) in cases {
+                let saved = edit(SAMPLE_FILE, &[Command::Set(field, v)]);
+                let after_sample = format!("  sample = \"kick\",\n{line}");
+                assert!(saved.contains(&after_sample), "{field:?}: {saved}");
+                let doc = load(&saved).unwrap();
+                assert_eq!(doc.get(field), v, "{field:?} reads back");
+                assert_eq!(save(&doc), saved, "{field:?} opens again unchanged");
+                let undone = edit(SAMPLE_FILE, &[Command::Set(field, v), Command::Undo]);
+                assert_eq!(undone, SAMPLE_FILE, "{field:?}");
+            }
+        }
+
+        #[test]
+        fn the_sample_controls_reach_the_game_reader() {
+            let commands = [
+                Command::SetPlayMode(PlayMode::ReverseLoop),
+                Command::Set(Field::Start, 0.25),
+                Command::Set(Field::LoopStart, 0.5),
+                Command::Set(Field::Length, 0.5),
+                Command::Set(Field::Slices, 4.0),
+                Command::Set(Field::Degrade, 0.5),
+            ];
+            let doc = document(SAMPLE_FILE, &commands);
+            let part = doc.patch().to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
+            let s = part.sample.expect("a sample part");
+            assert_eq!(s.play_mode, PlayMode::ReverseLoop);
+            assert_eq!(
+                (s.start.get(), s.loop_start.get(), s.length.get()),
+                (0.25, 0.5, 0.5)
+            );
+            assert_eq!((s.slices, s.degrade.get()), (4, 0.5));
+        }
+
+        #[test]
+        fn picking_a_play_mode_writes_its_constant_and_forward_writes_none() {
+            let saved = edit(SAMPLE_FILE, &[Command::SetPlayMode(PlayMode::PingPong)]);
+            assert!(
+                saved.contains("  sample = \"kick\",\n  play_mode = synth.PING_PONG,\n"),
+                "{saved}"
+            );
+            let back = edit(&saved, &[Command::SetPlayMode(PlayMode::Forward)]);
+            assert_eq!(back, SAMPLE_FILE);
+            let undone = edit(
+                SAMPLE_FILE,
+                &[Command::SetPlayMode(PlayMode::PingPong), Command::Undo],
+            );
+            assert_eq!(undone, SAMPLE_FILE);
+        }
+
+        #[test]
+        fn a_sample_part_s_modulators_aim_at_its_sample_controls_not_a_model_s() {
+            let sample = load(SAMPLE_FILE).unwrap().first.mod_dests();
+            let model = load(AHD_FILE).unwrap().first.mod_dests();
+            let sample_only = [
+                ModDest::Degrade,
+                ModDest::Start,
+                ModDest::LoopStart,
+                ModDest::Length,
+            ];
+            let model_only = [
+                ModDest::Harmonics,
+                ModDest::Timbre,
+                ModDest::Morph,
+                ModDest::Aux,
+            ];
+            for d in sample_only {
+                assert!(sample.contains(&d) && !model.contains(&d), "{d:?}");
+            }
+            for d in model_only {
+                assert!(model.contains(&d) && !sample.contains(&d), "{d:?}");
+            }
+            for d in [ModDest::Level, ModDest::Pitch, ModDest::Cutoff] {
+                assert!(sample.contains(&d) && model.contains(&d), "{d:?}");
+            }
+        }
+
+        #[test]
+        fn an_envelope_added_to_a_sample_part_aims_at_its_start() {
+            let commands = [Command::AddMod(ModChoice::Envelope(ModShape::Ahd))];
+            let saved = edit(SAMPLE_FILE, &commands);
+            assert!(saved.contains("dest = synth.START"), "{saved}");
+        }
+
+        #[test]
+        fn a_modulator_aimed_where_its_part_has_nothing_still_lists_its_aim() {
+            let file = "return { sample = \"kick\", mods = { { lfo = synth.LFO_SINE, \
+                        dest = synth.TIMBRE, amount = 0.5 } } }";
+            assert!(
+                load(file)
+                    .unwrap()
+                    .first
+                    .mod_dests()
+                    .contains(&ModDest::Timbre)
+            );
+        }
+
+        #[test]
+        fn slices_are_whole_and_stay_from_1_to_128() {
+            for (v, want) in [(3.4, 3), (0.0, 1), (500.0, 128)] {
+                let doc = document(SAMPLE_FILE, &[Command::Set(Field::Slices, v)]);
+                assert_eq!(doc.patch().first.slices, want, "{v}");
+            }
+        }
+
+        #[test]
+        fn a_model_part_saves_no_sample_controls() {
+            let commands = [
+                Command::SetSample("kick".into()),
+                Command::Set(Field::Start, 0.25),
+                Command::Set(Field::Degrade, 0.5),
+                Command::SetModel(Model::Fm2),
+            ];
+            let saved = edit(AHD_FILE, &commands);
+            for gone in ["start =", "degrade ="] {
+                assert!(!saved.contains(gone), "{gone} in {saved}");
+            }
         }
     }
 }

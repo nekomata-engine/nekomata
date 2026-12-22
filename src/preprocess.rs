@@ -159,6 +159,65 @@ pub fn namespace_lines(src: &[u8], namespace: &str) -> Vec<usize> {
     lines
 }
 
+/// What a [`CodeToken`] is.
+#[cfg(desktop)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTokenKind {
+    Name,
+    Number,
+    /// A quoted string; its span holds the quotes.
+    String,
+    /// Any other byte of code: an operator or a bracket. Whitespace and
+    /// runs of `.` are not tokens.
+    Punct,
+}
+
+/// A piece of Lua code, as a byte span of the file and the line (from 1)
+/// it starts on.
+#[cfg(desktop)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeToken {
+    pub kind: CodeTokenKind,
+    pub start: usize,
+    pub end: usize,
+    pub line: usize,
+}
+
+/// Every piece of code in Lua file `src`, in order: comments and long
+/// strings are skipped, as [`namespace_lines`] skips them. Spans index
+/// `src` as given (a BOM or `#` first line included).
+#[cfg(desktop)]
+pub fn code_tokens(src: &[u8]) -> Vec<CodeToken> {
+    let s = strip_file_prefix(src);
+    let base = src.len() - s.len();
+    let at = |piece: &[u8]| base + (piece.as_ptr() as usize - s.as_ptr() as usize);
+    let mut out = Vec::new();
+    scan_code(s, |token, line| {
+        let (kind, start, end) = match token {
+            Token::Name(t) => (CodeTokenKind::Name, at(t), at(t) + t.len()),
+            Token::Number(t) => (CodeTokenKind::Number, at(t), at(t) + t.len()),
+            Token::ShortString(t) => {
+                let open = at(t) - 1;
+                let after = at(t) + t.len();
+                let closed = src.get(after) == Some(&src[open]);
+                (CodeTokenKind::String, open, after + usize::from(closed))
+            }
+            Token::Other(rest) if rest[0].is_ascii_whitespace() => {
+                return ControlFlow::Continue(());
+            }
+            Token::Other(rest) => (CodeTokenKind::Punct, at(rest), at(rest) + 1),
+        };
+        out.push(CodeToken {
+            kind,
+            start,
+            end,
+            line,
+        });
+        ControlFlow::<()>::Continue(())
+    });
+    out
+}
+
 /// A piece of Lua code found by [`scan_code`].
 enum Token<'a> {
     Name(&'a [u8]),

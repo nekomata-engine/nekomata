@@ -68,7 +68,7 @@ mod oscillator;
 mod particle;
 mod phase_distortion;
 mod random;
-mod registry;
+pub(crate) mod registry;
 mod resources;
 mod reverb;
 mod sine_oscillator;
@@ -99,7 +99,7 @@ pub use delay::Delay;
 pub(crate) use delay::{
     DelaySettings, MAX_TIME_MS as DELAY_MAX_TIME_MS, MIN_TIME_MS as DELAY_MIN_TIME_MS,
 };
-pub(crate) use dsp::{hz_to_note, unit};
+pub(crate) use dsp::{hz_to_note, semitones_to_ratio, unit};
 use filter::Limiter;
 pub use low_pass_gate::GateSettings;
 pub use reverb::Reverb;
@@ -157,8 +157,15 @@ impl ModelSettings {
     /// that always does ([`Model::shapes_own_decay`]), or the speech model
     /// speaking a word, which replays the recording's own loudness.
     pub fn shapes_own_decay(&self) -> bool {
-        self.model.shapes_own_decay() || (self.model == Model::Speech && self.words.is_some())
+        shapes_own_decay(self.model, self.words.is_some())
     }
+}
+
+/// Whether `model` shapes its own loudness over a note: one that always
+/// does ([`Model::shapes_own_decay`]), or the speech model speaking words
+/// (`speaks_words`), which replays the recording's own loudness.
+pub fn shapes_own_decay(model: Model, speaks_words: bool) -> bool {
+    model.shapes_own_decay() || (model == Model::Speech && speaks_words)
 }
 
 /// A part's model controls, read once per block.

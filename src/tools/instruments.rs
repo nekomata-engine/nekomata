@@ -2,13 +2,20 @@
 //! files (`instruments/*.lua`), opens the selected one as a [`Document`] and
 //! edits it one part at a time ([`layout`] places the controls). The
 //! part row picks PART 1 or PART 2, adds or removes the second part, and
-//! picks the part's model, one of the Plaits models (the picker opens
-//! over the screen), for `synth.SIX_OP` its DX7 voice, and for
+//! picks the part's source, one of the Plaits models or SAMPLE (the
+//! picker opens over the screen; SAMPLE opens the samples picker, the
+//! project's `sfx/*.wav` files by stem, held by [`ProjectSamples`] and
+//! reloaded when they change), for a sample part its play mode, for
+//! `synth.SIX_OP` its DX7 voice, and for
 //! `synth.SPEECH` its words: the row lists them, and the words picker
 //! removes one or adds a word file from the project's `words/` folder.
-//! The display-only [`screen`] shows the selected part; four encoders
+//! The display-only [`screen`] shows the selected part (a sample part's
+//! waveform in place of the model controls, marked where its start, loop
+//! start, length and slices fall); four encoders
 //! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
-//! instrument, the model controls, the placement, the tone, the gate, the flat
+//! instrument, the model controls or a sample part's start, loop start,
+//! length and slices, the placement, the tone (with a sample part's
+//! degrade), the gate, the flat
 //! envelope and slide, or the selected modulator). Under them, the bank
 //! buttons; FLAT / MODS with the envelope shape or the modulator slots,
 //! add and remove, and the modulator's kind; and the filter, gate and pin
@@ -59,11 +66,13 @@ use super::instrument_doc::{
 };
 use super::piano::{self, Piano};
 use super::pitch;
+use super::samples::ProjectSamples;
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y};
 use crate::modulator::{
     DEFAULT_LFO_HZ, LFO_SYNC_CONSTS, LfoRate, LfoShape, ModDest, ModKind, ModShape,
 };
 use crate::plaits::{FilterType, Model, dx7};
+use crate::sample::PlayMode;
 use crate::tools::theme;
 use layout::*;
 use sola_raylib::prelude::*;
@@ -82,6 +91,9 @@ const AUTO_RELEASE_SECS: f32 = 0.4;
 enum Picker {
     /// The selected part's model.
     Source,
+    /// The project's `sfx/*.wav` files by stem, for the selected part to
+    /// play in place of a model.
+    Samples,
     /// The selected 6-op FM part's DX7 voice.
     Dx7,
     /// The selected speech part's words: remove one, or add one of the
@@ -95,6 +107,8 @@ enum Picker {
 #[derive(Debug, Clone, PartialEq)]
 enum Pick {
     Run(Command),
+    /// Opens the samples picker.
+    Samples,
     /// Voice `i` of the dropped bank: registered when picked.
     BankVoice(usize),
     /// The project's word file `words/<name>.lua`: read when picked.
@@ -152,6 +166,9 @@ pub(super) struct State {
     picked_word: Option<String>,
     /// The project's word files, read when the words picker opens.
     project_words: Vec<String>,
+    /// The project's samples, played by the tools window's mixer, listed
+    /// by the samples picker and drawn on the screen.
+    samples: Option<ProjectSamples>,
     /// A message for the next frame's toast.
     toast: Option<String>,
     /// The new name being typed after Ctrl+R, while a rename is in progress.
@@ -209,6 +226,7 @@ impl State {
             picked_voice: None,
             picked_word: None,
             project_words: Vec::new(),
+            samples: project_dir.map(|p| ProjectSamples::load(p, crate::audio_engine::engine())),
             toast: None,
             renaming: None,
             piano: Piano::new(),
@@ -468,6 +486,22 @@ impl State {
         }
     }
 
+    /// **Live reload** of the project's samples, whichever tab shows: the
+    /// files saved, added or removed since they were read.
+    pub(super) fn poll_samples(&mut self) -> Vec<String> {
+        self.samples
+            .as_mut()
+            .map_or_else(Vec::new, ProjectSamples::poll)
+    }
+
+    /// The stem of every `.wav` file under the project's `sfx/`, sorted:
+    /// the jukebox's list.
+    pub(super) fn sample_stems(&self) -> Vec<String> {
+        self.samples
+            .as_ref()
+            .map_or_else(Vec::new, ProjectSamples::stems)
+    }
+
     /// Imports the `.syx` file at `path` into the selected part: a single
     /// voice at once, a bank into the DX7 picker. Returns the toast.
     fn import_syx(&mut self, path: &Path) -> String {
@@ -717,7 +751,7 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, dt: f32) {
     }
     if state.picker.is_none()
         && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
-        && let Some(lock) = screen::lock_at(rl.get_mouse_position())
+        && let Some(lock) = screen::lock_at(rl.get_mouse_position(), view.sample)
     {
         state.run(Command::ToggleLock(lock));
     }
@@ -1022,7 +1056,11 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
         d.gui_lock();
     }
     draw_part_row(d, state, doc, &part);
-    screen::draw(d, font, doc, bank.element(), shown);
+    let wave = part.sample.as_deref().map(|stem| match &mut state.samples {
+        Some(samples) => samples.waveform(stem, screen::WAVE_COLUMNS),
+        None => Err("samples live in a project's sfx/ folder".into()),
+    });
+    screen::draw(d, font, doc, bank.element(), shown, wave);
 
     // Four encoders, coloured, unlabelled; a slot the bank leaves empty is
     // drawn blank.
@@ -1109,7 +1147,17 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
     // The factory preset picker opens with or without an open instrument:
     // draw_new_instrument draws it.
     if let Some(picker) = state.picker.filter(|p| *p != Picker::FactoryPresets) {
-        let entries = picker_entries(picker, &part, &state.bank_voices, &state.project_words);
+        let stems = state
+            .samples
+            .as_ref()
+            .map_or_else(Vec::new, ProjectSamples::stems);
+        let entries = picker_entries(
+            picker,
+            &part,
+            &state.bank_voices,
+            &state.project_words,
+            &stems,
+        );
         draw_picker(d, state, entries);
     }
 }
@@ -1138,9 +1186,34 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
             state.pending.push(Command::RemovePart);
         }
     });
-    if d.gui_button(source_button(), &format!("{} ...", part.model.lua_name())) {
+    let source = match &part.sample {
+        Some(stem) => format!("SAMPLE {stem} ..."),
+        None => format!("{} ...", part.model.lua_name()),
+    };
+    if d.gui_button(source_button(), &source) {
         state.picker = Some(Picker::Source);
         state.picker_scroll = 0;
+    }
+    // A sample part plays no model: no words or DX7 voice, but its play
+    // mode where they go.
+    if part.sample.is_some() {
+        let modes = PlayMode::LUA_CONSTS;
+        let mut active = modes
+            .iter()
+            .position(|(_, _, m)| *m == part.play_mode)
+            .unwrap_or(0) as i32;
+        let before = active;
+        let labels: Vec<String> = modes
+            .iter()
+            .map(|(name, _, _)| name.replace('_', " "))
+            .collect();
+        d.gui_combo_box(play_mode_combo(), &labels.join(";"), &mut active);
+        if active != before
+            && let Some(&(_, _, mode)) = modes.get(active as usize)
+        {
+            state.pending.push(Command::SetPlayMode(mode));
+        }
+        return;
     }
     if part.model == Model::Speech {
         let words: Vec<String> = part
@@ -1278,13 +1351,21 @@ fn draw_detail_row(d: &mut RaylibDrawHandle, state: &mut State, part: &PartDoc, 
     let Some(m) = part.modulator(slot) else {
         return;
     };
-    let dests = ModDest::LUA_CONSTS;
-    let mut active = dests.iter().position(|(_, _, d)| *d == m.dest).unwrap_or(0) as i32;
+    let dests = part.mod_dests();
+    let mut active = dests.iter().position(|d| *d == m.dest).unwrap_or(0) as i32;
     let before = active;
-    let labels: Vec<&str> = dests.iter().map(|(name, _, _)| *name).collect();
+    let labels: Vec<&str> = dests
+        .iter()
+        .filter_map(|d| {
+            ModDest::LUA_CONSTS
+                .iter()
+                .find(|(_, _, c)| c == d)
+                .map(|(name, _, _)| *name)
+        })
+        .collect();
     d.gui_combo_box(dest_combo(), &labels.join(";"), &mut active);
     if active != before
-        && let Some(&(_, _, dest)) = dests.get(active as usize)
+        && let Some(&dest) = dests.get(active as usize)
     {
         state.pending.push(Command::SetModDest(dest));
     }
@@ -1369,12 +1450,13 @@ fn sync_at(index: i32) -> LfoRate {
 }
 
 /// A picker's entries for `part`: their labels, what picking each does,
-/// and which one the part has now.
+/// and which one the part has now. `stems` are the project's samples.
 fn picker_entries(
     picker: Picker,
     part: &PartDoc,
     bank: &[dx7::Dx7Voice],
     project_words: &[String],
+    stems: &[String],
 ) -> (Vec<(String, Pick)>, Option<usize>) {
     match picker {
         Picker::Words => {
@@ -1396,11 +1478,29 @@ fn picker_entries(
             (entries, None)
         }
         Picker::Source => {
-            let entries = Model::ALL
+            let mut entries: Vec<(String, Pick)> = Model::ALL
                 .iter()
                 .map(|&m| (m.lua_name().to_string(), Pick::Run(Command::SetModel(m))))
                 .collect();
-            let current = Model::ALL.iter().position(|m| *m == part.model);
+            entries.push(("SAMPLE ...".into(), Pick::Samples));
+            let current = match part.sample {
+                Some(_) => Some(entries.len() - 1),
+                None => Model::ALL.iter().position(|m| *m == part.model),
+            };
+            (entries, current)
+        }
+        Picker::Samples if stems.is_empty() => {
+            (vec![("no .wav files in sfx/".into(), Pick::Heading)], None)
+        }
+        Picker::Samples => {
+            let entries = stems
+                .iter()
+                .map(|stem| (stem.clone(), Pick::Run(Command::SetSample(stem.clone()))))
+                .collect();
+            let current = part
+                .sample
+                .as_ref()
+                .and_then(|s| stems.iter().position(|stem| stem == s));
             (entries, current)
         }
         Picker::FactoryPresets => (factory_preset_entries(factory_presets::library()), None),
@@ -1477,6 +1577,12 @@ fn draw_picker(
     let picked = if active < 0 { before } else { active };
     match usize::try_from(picked).ok().and_then(|i| entries.get(i)) {
         Some((_, Pick::Run(command))) => state.pending.push(command.clone()),
+        // The source picker gives way to the samples picker.
+        Some((_, Pick::Samples)) => {
+            state.picker = Some(Picker::Samples);
+            state.picker_scroll = 0;
+            return;
+        }
         Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
         Some((_, Pick::AddWord(name))) => state.picked_word = Some(name.clone()),
         Some((_, Pick::FactoryPreset(i))) => {
@@ -2086,25 +2192,73 @@ mod tests {
         );
     }
 
+    /// A picker's entries for `part` with no bank, words or samples.
+    fn entries_for(picker: Picker, part: &PartDoc) -> (Vec<(String, Pick)>, Option<usize>) {
+        picker_entries(picker, part, &[], &[], &[])
+    }
+
     #[test]
-    fn the_source_picker_lists_every_model() {
-        let (entries, current) = picker_entries(Picker::Source, &part("return {}"), &[], &[]);
-        assert_eq!(entries.len(), Model::ALL.len());
+    fn the_source_picker_lists_every_model_then_sample() {
+        let (entries, current) = entries_for(Picker::Source, &part("return {}"));
+        assert_eq!(entries.len(), Model::ALL.len() + 1);
         assert_eq!(current, Some(0), "a part without a model plays VA");
         for (i, &model) in Model::ALL.iter().enumerate() {
             assert_eq!(entries[i].0, model.lua_name());
             assert_eq!(entries[i].1, Pick::Run(Command::SetModel(model)));
         }
+        assert_eq!(entries.last().unwrap().0, "SAMPLE ...");
+        assert_eq!(entries.last().unwrap().1, Pick::Samples);
         let chiptune = part("return { model = synth.CHIPTUNE }");
-        let (entries, current) = picker_entries(Picker::Source, &chiptune, &[], &[]);
+        let (entries, current) = entries_for(Picker::Source, &chiptune);
         assert_eq!(entries[current.unwrap()].0, "CHIPTUNE");
+        let sample = part("return { sample = \"kick\" }");
+        let (entries, current) = entries_for(Picker::Source, &sample);
+        assert_eq!(
+            current,
+            Some(entries.len() - 1),
+            "a sample part marks SAMPLE"
+        );
+    }
+
+    #[test]
+    fn the_samples_picker_lists_the_projects_sfx_files_by_stem() {
+        let stems = ["kick".to_string(), "snare".to_string()];
+        let sample = part("return { sample = \"snare\" }");
+        let (entries, current) = picker_entries(Picker::Samples, &sample, &[], &[], &stems);
+        let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(labels, ["kick", "snare"]);
+        assert_eq!(current, Some(1));
+        assert_eq!(entries[0].1, Pick::Run(Command::SetSample("kick".into())));
+        let (entries, current) = entries_for(Picker::Samples, &part("return {}"));
+        assert_eq!(current, None);
+        assert_eq!(
+            entries,
+            [("no .wav files in sfx/".to_string(), Pick::Heading)]
+        );
+    }
+
+    #[test]
+    fn a_new_tab_lists_the_projects_samples_and_draws_the_picked_one() {
+        let (dir, mut state) = project();
+        let sfx = dir.path().join("sfx");
+        std::fs::create_dir_all(&sfx).unwrap();
+        std::fs::write(
+            sfx.join("kick.wav"),
+            crate::sample::test_support::wav16(44_100, 2, &[0, 0]),
+        )
+        .unwrap();
+        let samples = state.samples.as_mut().expect("a project's samples");
+        assert!(samples.stems().is_empty(), "read when the tab opened");
+        assert_eq!(samples.poll(), ["sfx/kick.wav"]);
+        assert_eq!(samples.stems(), ["kick"]);
+        assert_eq!(samples.waveform("kick", 4).unwrap().lanes.len(), 2);
     }
 
     #[test]
     fn the_dx7_picker_lists_the_shipped_voices_then_a_dropped_bank() {
         let six_op = part("return { model = synth.SIX_OP, dx7 = \"bass\" }");
         let bank = [dx7::SHIPPED[1].1, dx7::SHIPPED[0].1];
-        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank, &[]);
+        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank, &[], &[]);
         let shipped = dx7::SHIPPED.len();
         assert_eq!(entries.len(), shipped + 2);
         assert_eq!(entries[current.unwrap()].0, "bass");
@@ -2121,7 +2275,7 @@ mod tests {
         let speech =
             part("return { model = synth.SPEECH, words = { 'a7e832cccd6cdffce6378707' } }");
         let project = ["bye".to_string(), "hello".to_string()];
-        let (entries, current) = picker_entries(Picker::Words, &speech, &[], &project);
+        let (entries, current) = picker_entries(Picker::Words, &speech, &[], &project, &[]);
         assert_eq!(current, None);
         let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(

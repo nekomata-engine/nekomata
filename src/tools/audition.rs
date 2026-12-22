@@ -5,7 +5,8 @@
 //! never reads them, and [`attach_mixer`] sets both synth buses to full.
 
 use super::instrument_doc::InstrumentDoc;
-use crate::audio_engine::{Bus, Event, engine};
+use crate::audio_engine::{Bus, Event, InstrumentOpts, PartOpts, engine};
+use crate::sample::SampleName;
 use sola_raylib::prelude::RaylibAudio;
 
 /// The owner tag on every voice the tools window starts, so they can be
@@ -32,6 +33,31 @@ pub(super) fn note_on(doc: &InstrumentDoc) -> u32 {
     engine().post(Event::NoteOn(patch));
     id
 }
+
+/// Plays the sample `stem` (the file `sfx/<stem>.wav`) once at its
+/// recorded speed, as one sample part at C4, and returns the voice id.
+/// The mixer finds the file among the samples the tools window loaded;
+/// one it doesn't hold plays nothing. Errors only when no more sample
+/// names fit in the run.
+pub(super) fn play_sample(stem: &str) -> Result<u32, String> {
+    let part = PartOpts {
+        sample: Some(SampleName::intern(stem)?),
+        ..PartOpts::default()
+    };
+    let opts = InstrumentOpts {
+        freq_hz: Some(C4_HZ),
+        parts: [Some(part), None],
+        ..InstrumentOpts::default()
+    };
+    let id = engine().next_id();
+    let mut patch = opts.resolve(id, Bus::Sfx);
+    patch.owner = AUDITION_OWNER;
+    engine().post(Event::NoteOn(patch));
+    Ok(id)
+}
+
+/// C4, the note that plays a sample at its recorded speed.
+const C4_HZ: f32 = 261.625_58;
 
 /// Releases the voice `note_on` returned.
 pub(super) fn note_off(id: u32) {
@@ -64,6 +90,39 @@ mod tests {
         engine().post(Event::StopOwner {
             owner: AUDITION_OWNER,
         });
+    }
+
+    /// The jukebox plays a file under `sfx/` as `synth.sfx` would play the
+    /// instrument `nekomata migrate` writes for it: one sample part at C4,
+    /// its recorded speed, in the callback mixer.
+    #[test]
+    fn a_sample_plays_through_the_mixer_until_it_runs_out() {
+        let _guard = lock_engine_for_test();
+        engine().post(Event::StopOwner {
+            owner: AUDITION_OWNER,
+        });
+        let _ = engine().active_owners();
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sfx")).unwrap();
+        // Half a second at 48 kHz: still sounding after a few buffers.
+        std::fs::write(
+            dir.path().join("sfx/hum.wav"),
+            crate::sample::test_support::wav16(48_000, 1, &[8000; 24_000]),
+        )
+        .unwrap();
+        let _samples = super::super::samples::ProjectSamples::load(dir.path(), engine());
+
+        let id = play_sample("hum").unwrap();
+        let _ = engine().active_owners();
+        assert!(engine().is_sounding(id), "the sample is playing");
+        for _ in 0..1_000 {
+            let _ = engine().active_owners();
+        }
+        assert!(
+            !engine().is_sounding(id),
+            "a forward sample ends with its file"
+        );
     }
 
     #[test]

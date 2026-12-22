@@ -6516,8 +6516,14 @@ mod tests {
                 want.iter().any(|s| *s != 0.0),
                 "{what}: reference is silent"
             );
+            // The modulators ramp across each block (`MOD_BLOCK`) where the
+            // reference ticks every sample: the same contour, to within
+            // 60 dB of full scale.
             for (i, (got, want)) in mono.iter().zip(&want).enumerate() {
-                assert_eq!(got, want, "{what}: sample {i} differs");
+                assert!(
+                    (got - want).abs() < 1e-3,
+                    "{what}: sample {i} is {got}, want {want}"
+                );
             }
         }
     }

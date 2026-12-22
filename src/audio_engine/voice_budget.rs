@@ -370,6 +370,17 @@ fn start_decaying(e: &AudioEngine) {
 /// A held scenario's render cost over [`BUSY_SECONDS`], in buffers of
 /// `frames` frames.
 fn held_cost(held: Held, frames: usize) -> Cost {
+    let mut times = Vec::new();
+    run_held(held, frames, |_, t| times.push(t));
+    Cost::of(&times, frames)
+}
+
+/// Runs `held` for [`BUSY_SECONDS`] in buffers of `frames` frames, handing
+/// `each` the engine and the render time of every buffer. Every
+/// [`RETRIGGER_FRAMES`] a new note takes the place of the oldest voice,
+/// killed first, so [`VOICE_BUDGET`] voices sound throughout: the voice
+/// limit is higher, so a note on its own would add a voice, not steal one.
+fn run_held(held: Held, frames: usize, mut each: impl FnMut(&AudioEngine, f64)) {
     let e = held.engine();
     let mut buf = vec![0.0f32; frames * 2];
     // Built before timing: reading Lua isn't the mixer's work.
@@ -377,17 +388,35 @@ fn held_cost(held: Held, frames: usize) -> Cost {
         .map(|n| held.instrument(VOICE_BUDGET as u32 + n))
         .collect();
     held.start(&e);
+    let mut sounding: std::collections::VecDeque<u32> = (1..=VOICE_BUDGET as u32).collect();
     let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / frames;
     let retrigger = (RETRIGGER_FRAMES / frames).max(1);
-    let times: Vec<f64> = (0..buffers)
-        .map(|b| {
-            if b > 0 && b % retrigger == 0 {
-                e.post(Event::NoteOn(notes[(b / retrigger) % notes.len()]));
+    for b in 0..buffers {
+        if b > 0 && b % retrigger == 0 {
+            let note = notes[(b / retrigger) % notes.len()];
+            if let Some(oldest) = sounding.pop_front() {
+                e.post(Event::Kill { id: oldest });
             }
-            render_buffer(&e, &mut buf)
-        })
-        .collect();
-    Cost::of(&times, frames)
+            sounding.push_back(note.id);
+            e.post(Event::NoteOn(note));
+        }
+        let t = render_buffer(&e, &mut buf);
+        each(&e, t);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_busiest_scenario_keeps_its_voice_budget_sounding_as_new_notes_come() {
+    let mut most = 0;
+    let mut last = 0;
+    run_held(Held::Busiest(Model::Fm2), BUFFER_FRAMES, |e, _| {
+        let voices = unsafe { &*e.voices.get() };
+        last = voices.iter().filter(|v| v.active).count();
+        most = most.max(last);
+    });
+    assert_eq!(most, VOICE_BUDGET, "never more than the budget");
+    assert_eq!(last, VOICE_BUDGET, "still the budget at the end");
 }
 
 /// The decaying scenario's render cost from the strike until every voice

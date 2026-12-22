@@ -323,6 +323,19 @@ don't build there), which exits non-zero over budget:
   `cpufreq/cpuinfo_max_freq`, read on the device, and one unpinned. Each
   prints the mean, p99 and slowest buffer per scenario and marks `OVER` a
   line past the slow-core budget (mean 80%, p99 100%, ADR 0021).
+  `--model NAME` (`synth.NAME`, such as `ADDITIVE`) runs only that model's
+  busiest scenario, for profiling one model. To profile on the phone, build
+  the bench as `scripts/bench_android.sh` does with
+  `CARGO_PROFILE_RELEASE_DEBUG=true RUSTFLAGS="-C force-frame-pointers=yes"`,
+  push it, and record it pinned to the slow cores with the phone's own
+  simpleperf: `taskset 7 simpleperf record -e cpu-cycles:u -f 4000
+  --call-graph fp -o out.data ./nekomata-synth-bench --frames 192
+  --report-only --voices-only --model ADDITIVE` (CPUs 0–2 on a Galaxy S23).
+  Pull `out.data` and report on the host with the NDK's
+  `simpleperf/bin/<host>/simpleperf report --symfs <dir>`, where `<dir>`
+  holds the unstripped binary at its device path. Most of the mixer
+  inlines into `AudioEngine::render`, so read it by source line
+  (`llvm-symbolizer --inlining` on the sample addresses), not by symbol.
   An emulator runs x86_64 on the host's CPU, so only a real phone (arm64)
   measures what a player hears; measure on one before a release. A headless
   emulator: `emulator -avd <name> -no-window -no-audio -no-snapshot

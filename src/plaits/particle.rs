@@ -15,8 +15,8 @@
 //! licence; see the notice in [`crate::plaits`].
 
 use super::diffuser::Diffuser;
-use super::dsp::{flush_denormal, min, note_to_frequency, semitones_to_ratio};
-use super::filter::{Approximation, Svf, tan};
+use super::dsp::{min, note_to_frequency, semitones_to_ratio};
+use super::filter::{Approximation, Svf, svf_coefficients, svf_step};
 use super::random::Random;
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer, trigger};
 
@@ -38,11 +38,10 @@ struct Tuning {
 impl Tuning {
     /// `Svf::set_f_q` for one lane, in the dirty approximation.
     fn set_f_q(&mut self, lane: usize, f: f32, resonance: f32) {
-        let g = tan(Approximation::Dirty, f);
-        let r = 1.0 / resonance;
+        let (g, r, h) = svf_coefficients(Approximation::Dirty, f, resonance);
         self.g[lane] = g;
         self.r[lane] = r;
-        self.h[lane] = 1.0 / (1.0 + r * g + g * g);
+        self.h[lane] = h;
     }
 }
 
@@ -88,16 +87,13 @@ impl BandPasses {
             let mut bp = [0.0; LANES];
             for lane in 0..LANES {
                 let t = if i >= retune_at[lane] { retuned } else { &old };
-                let (g, r, h) = (t.g[lane], t.r[lane], t.h[lane]);
-                // `Svf::process`, step for step.
-                let s1 = self.state_1[lane];
-                let s2 = self.state_2[lane];
-                let hp = (x[lane] - r * s1 - g * s1 - s2) * h;
-                let b = g * hp + s1;
-                self.state_1[lane] = flush_denormal(g * hp + b);
-                let lp = g * b + s2;
-                self.state_2[lane] = flush_denormal(g * b + lp);
-                bp[lane] = b;
+                bp[lane] = svf_step(
+                    (t.g[lane], t.r[lane], t.h[lane]),
+                    &mut self.state_1[lane],
+                    &mut self.state_2[lane],
+                    x[lane],
+                )
+                .bp;
             }
             let mut sum = 0.0;
             for b in &bp[..NUM_PARTICLES] {

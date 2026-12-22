@@ -5,7 +5,7 @@
 //! `stmlib/dsp/rsqrt.h`. Copyright 2016 Emilie Gillet. MIT licence; see the
 //! notice in [`crate::plaits`].
 
-use super::dsp::{ParameterInterpolator, interpolate, interpolate_wrap};
+use super::dsp::{ParameterInterpolator, integral_fractional, interpolate, interpolate_wrap};
 use super::resources::LUT_SINE;
 
 /// Steps per cycle in [`LUT_SINE`].
@@ -24,6 +24,32 @@ const SINE_LUT_BITS: u32 = 9;
 #[inline]
 pub(super) fn sine_no_wrap(phase: f32) -> f32 {
     interpolate(&LUT_SINE, phase, SINE_LUT_SIZE)
+}
+
+/// [`sine_no_wrap`] for `phase` in `0.0..1.0`, bit for bit. The index is
+/// masked into the table's first cycle, which `phase` keeps it in anyway,
+/// so the lookup needs no bounds check.
+#[inline]
+pub(super) fn sine_below_one(phase: f32) -> f32 {
+    let (integral, fractional) = integral_fractional(phase * SINE_LUT_SIZE);
+    let i = integral as usize & 511;
+    let a = LUT_SINE[i];
+    let b = LUT_SINE[i + 1];
+    a + (b - a) * fractional
+}
+
+/// [`sine`] for `phase` in `0.0..2.0`, bit for bit: one compare and
+/// subtract in place of its float-to-int round trip.
+#[inline]
+pub(super) fn sine_below_two(phase: f32) -> f32 {
+    sine_no_wrap(if phase >= 1.0 { phase - 1.0 } else { phase })
+}
+
+/// `phase` wrapped into `0.0..1.0`, as stmlib's `InterpolateWrap` does.
+/// Safe for `phase >= 0`.
+#[inline]
+pub(super) fn wrap_phase(phase: f32) -> f32 {
+    phase - (phase as i32) as f32
 }
 
 /// The sine at a 32-bit phase plus a phase modulation `pm` in cycles
@@ -195,5 +221,50 @@ impl FastSineOscillator {
             *o += am.next() * x;
         }
         self.end_block(&epsilon, &am, x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every phase step in `0.0..end`, and the float just above each.
+    fn phases(end: f32) -> impl Iterator<Item = f32> {
+        let steps = 1 << 16;
+        (0..steps).flat_map(move |i| {
+            let phase = end * i as f32 / steps as f32;
+            let next = f32::from_bits(phase.to_bits() + 1);
+            [phase, next].into_iter().filter(move |&p| p < end)
+        })
+    }
+
+    #[test]
+    fn a_phase_below_one_reads_the_same_sine_as_the_unwrapped_lookup() {
+        for p in phases(1.0) {
+            assert_eq!(
+                sine_below_one(p).to_bits(),
+                sine_no_wrap(p).to_bits(),
+                "phase {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_phase_below_two_reads_the_same_sine_as_the_wrapping_lookup() {
+        for p in phases(2.0) {
+            assert_eq!(sine_below_two(p).to_bits(), sine(p).to_bits(), "phase {p}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_phase_reads_the_same_sine_as_the_wrapping_lookup() {
+        for p in phases(16.0) {
+            assert!((0.0..1.0).contains(&wrap_phase(p)), "phase {p}");
+            assert_eq!(
+                sine_below_one(wrap_phase(p)).to_bits(),
+                sine(p).to_bits(),
+                "phase {p}"
+            );
+        }
     }
 }

@@ -136,25 +136,11 @@ impl Svf {
         self.process(input).lp
     }
 
-    /// [`Svf::low_pass`] without the flush, so the state's chain from one
-    /// sample to the next is shorter: the caller calls
-    /// [`Svf::flush_denormals`] once per block instead. A tail falls from
-    /// the flush threshold to subnormal far slower than one block.
+    /// Whether the state is exactly zero: fed silence, the filter then
+    /// puts out silence.
     #[inline]
-    pub(super) fn low_pass_unflushed(&mut self, input: f32) -> f32 {
-        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
-        let bp = self.g * hp + self.state_1;
-        self.state_1 = self.g * hp + bp;
-        let lp = self.g * bp + self.state_2;
-        self.state_2 = self.g * bp + lp;
-        lp
-    }
-
-    /// Flushes a state decayed below hearing to zero, for a filter run
-    /// with [`Svf::low_pass_unflushed`].
-    pub(super) fn flush_denormals(&mut self) {
-        self.state_1 = flush_denormal(self.state_1);
-        self.state_2 = flush_denormal(self.state_2);
+    pub(super) fn is_at_rest(&self) -> bool {
+        self.state_1 == 0.0 && self.state_2 == 0.0
     }
 
     #[inline]
@@ -329,18 +315,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_block_flushed_svf_tail_falls_to_exact_silence_without_subnormals() {
+    fn a_struck_svf_fed_silence_comes_to_rest_and_stays_silent() {
+        // STRING's excitation filter at a low pitch and a dark timbre.
         let mut svf = Svf::new();
-        svf.set_f_q(Approximation::Fast, 0.01, 0.5);
-        let mut last = 1.0f32;
-        for block in 0..20_000 {
-            for i in 0..24 {
-                let input = if block == 0 && i == 0 { 1.0 } else { 0.0 };
-                last = svf.low_pass_unflushed(input);
-                assert!(!last.is_subnormal(), "block {block}: subnormal output");
-            }
-            svf.flush_denormals();
-        }
-        assert_eq!(last, 0.0);
+        svf.set_f_q(Approximation::Dirty, 0.005, 0.5);
+        assert!(svf.is_at_rest());
+        svf.low_pass(1.0);
+        assert!(!svf.is_at_rest());
+        let rested = (0..48_000).position(|_| {
+            svf.low_pass(0.0);
+            svf.is_at_rest()
+        });
+        assert!(
+            rested.is_some_and(|n| n < 4_800),
+            "rests within 0.1 s: {rested:?}"
+        );
+        assert_eq!(svf.low_pass(0.0).to_bits(), 0.0f32.to_bits());
+        assert!(svf.is_at_rest());
     }
 }

@@ -23,9 +23,7 @@ impl<const N: usize> DelayLine<N> {
     /// decaying line never fills with slow subnormal values.
     #[inline]
     pub(super) fn write(&mut self, line: &mut [f32], sample: f32) {
-        // The pointer is always under `N`; wrapping it anyway lets a line
-        // of `N` floats skip the bounds check, a branch in a hot loop.
-        line[self.write_ptr % N] = flush_denormal(sample);
+        line[self.write_ptr] = flush_denormal(sample);
         self.write_ptr = (self.write_ptr + N - 1) % N;
     }
 

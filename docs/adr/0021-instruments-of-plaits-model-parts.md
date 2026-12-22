@@ -51,7 +51,11 @@ own placement, filter, amp and modulators.**
   `synth.SYNC_1_32` with triplets (settled in #250). A note-off releases ADSR modulators and every one aimed
   at the level; an AHD or DRUM modulator aimed elsewhere runs its course,
   so a patch's slide (an AHD ramp with an endless hold aimed at the pitch)
-  plays as it always has (settled in #248).
+  plays as it always has (settled in #248). Modulators step once per
+  12-sample block (0.25 ms), Plaits' block, and their level and offsets
+  ramp linearly across it; a gate change starts a new block on its
+  sample, so a note-off still releases where it lands (settled in #441,
+  for slow phone cores).
 - **One voice is one sounding instrument.** It has one voice id: stop
   releases every part and cancels parts whose delay hasn't run out, and
   stealing takes the whole instrument.

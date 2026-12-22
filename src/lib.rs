@@ -522,13 +522,46 @@ pub fn main() -> ExitCode {
 
 /// The `nekomata-synth-bench` entry: prints the Plaits per-model
 /// benchmark and the voice budget check, and fails when the mixer is over
-/// its budget. Headless: no window, no audio device.
+/// its budget. Headless: no window, no audio device. With no arguments it
+/// runs both, in 480-frame buffers; arguments:
+///
+/// - `--frames N`: the voice budget's buffer size;
+/// - `--report-only`: the voice budget is reported against the slow-core
+///   budget and never fails the run;
+/// - `--voices-only`: skip the Plaits benchmark.
 #[cfg(feature = "synth-bench")]
 pub fn synth_bench() -> std::process::ExitCode {
+    use audio_engine::voice_budget::{self, Gate};
     use std::process::ExitCode;
-    plaits::bench::report();
-    println!();
-    if audio_engine::voice_budget::report() {
+    let mut frames = voice_budget::BUFFER_FRAMES;
+    let mut gate = Gate::Budget;
+    let mut plaits_bench = true;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--frames" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) if n > 0 => frames = n,
+                _ => {
+                    eprintln!("--frames needs a positive number of frames");
+                    return ExitCode::from(2);
+                }
+            },
+            "--report-only" => gate = Gate::ReportSlowCore,
+            "--voices-only" => plaits_bench = false,
+            other => {
+                eprintln!(
+                    "unknown argument {other}; usage: \
+                     nekomata-synth-bench [--frames N] [--report-only] [--voices-only]"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if plaits_bench {
+        plaits::bench::report();
+        println!();
+    }
+    if voice_budget::report(frames, gate) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

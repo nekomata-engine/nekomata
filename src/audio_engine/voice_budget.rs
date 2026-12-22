@@ -31,9 +31,9 @@ use crate::plaits::{DELAY_MAX_TIME_MS, DelaySettings, FilterType, Model, ReverbS
 use crate::sends::Sends;
 use crate::synth::SAMPLE_RATE;
 
-/// Frames per audio callback: 10 ms at 48 kHz, miniaudio's default
-/// low-latency period, which raylib's device uses.
-const BUFFER_FRAMES: usize = 480;
+/// Frames per audio callback by default: 10 ms at 48 kHz, miniaudio's
+/// default low-latency period, which raylib's device uses.
+pub(crate) const BUFFER_FRAMES: usize = 480;
 
 /// The budget: the mean render time per buffer must stay under this share
 /// of the buffer's duration. Half leaves 2x headroom for raylib's own
@@ -41,15 +41,23 @@ const BUFFER_FRAMES: usize = 480;
 /// the page's main thread, beside the game's frame.
 const BUDGET: f64 = 0.5;
 
+/// The slow-core budget (ADR 0021, "How Android is measured"): pinned to
+/// a phone's slowest cores, the mean buffer takes at most this share of
+/// real time...
+const SLOW_MEAN_BUDGET: f64 = 0.8;
+
+/// ...and the 99th-percentile buffer at most this share.
+const SLOW_P99_BUDGET: f64 = 1.0;
+
 /// Seconds of audio the busiest scenario renders, per model.
 const BUSY_SECONDS: usize = 5;
 
 /// Longest the decaying scenario waits for its voices to fall silent.
 const DECAY_MAX_SECONDS: usize = 30;
 
-/// A new note steals a voice every this many buffers in the busiest
+/// A new note steals a voice every this many frames in the busiest
 /// scenario (60 ms), as a busy song would.
-const RETRIGGER_BUFFERS: usize = 6;
+const RETRIGGER_FRAMES: usize = 2880;
 
 /// Every voice's send levels: half to the reverb and half to the delay,
 /// so both sends work throughout, as in a game that uses them.
@@ -147,6 +155,8 @@ fn decaying(id: u32) -> Instrument {
 struct Cost {
     /// Mean render time per buffer, as a share of the buffer's duration.
     mean: f64,
+    /// The 99th-percentile buffer, as a share of the buffer's duration.
+    p99: f64,
     /// The slowest buffer, as a share of the buffer's duration.
     max: f64,
     /// Seconds of audio measured.
@@ -154,32 +164,52 @@ struct Cost {
 }
 
 impl Cost {
-    fn of(times: &[f64]) -> Self {
-        let buffer_s = BUFFER_FRAMES as f64 / SAMPLE_RATE as f64;
+    /// The cost of buffers of `frames` frames that took `times` seconds.
+    fn of(times: &[f64], frames: usize) -> Self {
+        let buffer_s = frames as f64 / SAMPLE_RATE as f64;
         let n = times.len().max(1) as f64;
         Self {
             mean: times.iter().sum::<f64>() / n / buffer_s,
+            p99: percentile(times, 0.99) / buffer_s,
             max: times.iter().cloned().fold(0.0, f64::max) / buffer_s,
             seconds: times.len() as f64 * buffer_s,
         }
     }
 
+    /// Whether this is over the slow-core budget.
+    fn over_slow_core_budget(&self) -> bool {
+        self.mean > SLOW_MEAN_BUDGET || self.p99 > SLOW_P99_BUDGET
+    }
+
     fn line(&self, what: &str) -> String {
         format!(
-            "{what:<44} {:>6.2}% of real time (slowest buffer {:>6.2}%) over {:.1} s",
+            "{what:<44} {:>6.2}% of real time (p99 {:>6.2}%, slowest buffer {:>6.2}%) over {:.1} s",
             self.mean * 100.0,
+            self.p99 * 100.0,
             self.max * 100.0,
             self.seconds,
         )
     }
 }
 
-/// Renders one callback buffer of `e` and returns how long it took, in s.
+/// The nearest-rank `q` quantile of `times` (0 when empty).
+fn percentile(times: &[f64], q: f64) -> f64 {
+    if times.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = (q * sorted.len() as f64).ceil() as usize;
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+/// Renders one callback buffer of `e` (`buf` holds it, two channels) and
+/// returns how long it took, in s.
 fn render_buffer(e: &AudioEngine, buf: &mut [f32]) -> f64 {
     buf.fill(0.0);
     let start = Instant::now();
     // SAFETY: this thread is the engine's only renderer.
-    unsafe { e.render(buf, BUFFER_FRAMES) };
+    unsafe { e.render(buf, buf.len() / 2) };
     std::hint::black_box(&buf);
     start.elapsed().as_secs_f64()
 }
@@ -226,35 +256,38 @@ fn start_decaying(e: &AudioEngine) {
     }
 }
 
-/// The busiest scenario's render cost over [`BUSY_SECONDS`].
-fn busiest_cost(model: Model) -> Cost {
+/// The busiest scenario's render cost over [`BUSY_SECONDS`], in buffers
+/// of `frames` frames.
+fn busiest_cost(model: Model, frames: usize) -> Cost {
     let e = engine();
-    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    let mut buf = vec![0.0f32; frames * 2];
     // Built before timing: reading Lua isn't the mixer's work.
     let notes: Vec<Instrument> = (1..=64)
         .map(|n| busiest(MAX_VOICES as u32 + n, model))
         .collect();
     start_busiest(&e, model);
-    let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
+    let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / frames;
+    let retrigger = (RETRIGGER_FRAMES / frames).max(1);
     let times: Vec<f64> = (0..buffers)
         .map(|b| {
-            if b > 0 && b % RETRIGGER_BUFFERS == 0 {
-                e.post(Event::NoteOn(notes[(b / RETRIGGER_BUFFERS) % notes.len()]));
+            if b > 0 && b % retrigger == 0 {
+                e.post(Event::NoteOn(notes[(b / retrigger) % notes.len()]));
             }
             render_buffer(&e, &mut buf)
         })
         .collect();
-    Cost::of(&times)
+    Cost::of(&times, frames)
 }
 
 /// The decaying scenario's render cost from the strike until every voice
 /// has fallen silent, and over the last quarter of that: the quiet tail;
-/// and whether they all did fall silent within [`DECAY_MAX_SECONDS`].
-fn decaying_cost() -> (Cost, Cost, bool) {
+/// and whether they all did fall silent within [`DECAY_MAX_SECONDS`]; in
+/// buffers of `frames` frames.
+fn decaying_cost(frames: usize) -> (Cost, Cost, bool) {
     let e = engine();
-    let mut buf = vec![0.0f32; BUFFER_FRAMES * 2];
+    let mut buf = vec![0.0f32; frames * 2];
     start_decaying(&e);
-    let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / BUFFER_FRAMES;
+    let max_buffers = DECAY_MAX_SECONDS * SAMPLE_RATE as usize / frames;
     let mut times = Vec::with_capacity(max_buffers);
     for _ in 0..max_buffers {
         times.push(render_buffer(&e, &mut buf));
@@ -263,7 +296,11 @@ fn decaying_cost() -> (Cost, Cost, bool) {
         }
     }
     let tail = &times[times.len() * 3 / 4..];
-    (Cost::of(&times), Cost::of(tail), !any_voice_active(&e))
+    (
+        Cost::of(&times, frames),
+        Cost::of(tail, frames),
+        !any_voice_active(&e),
+    )
 }
 
 #[cfg(test)]
@@ -327,36 +364,92 @@ fn the_decaying_scenario_strikes_every_voice_that_fade_to_silence() {
 #[test]
 #[ignore = "benchmark; run with `just bench-voices`"]
 fn bench_voice_budget() {
-    assert!(report(), "the mixer is over its voice budget");
+    assert!(
+        report(BUFFER_FRAMES, Gate::Budget),
+        "the mixer is over its voice budget"
+    );
 }
 
-/// Runs both scenarios, prints their cost, and says whether the mixer
-/// stays within [`BUDGET`] in each and the decaying voices fall silent.
-pub(crate) fn report() -> bool {
+#[cfg(test)]
+#[test]
+fn the_p99_is_the_nearest_rank_buffer() {
+    let times: Vec<f64> = (1..=200).map(f64::from).collect();
+    assert_eq!(percentile(&times, 0.99), 198.0);
+    assert_eq!(percentile(&[3.0, 1.0, 2.0], 0.99), 3.0);
+    assert_eq!(percentile(&[], 0.99), 0.0);
+}
+
+#[cfg(test)]
+#[test]
+fn a_slow_core_line_is_over_on_its_mean_or_its_p99() {
+    let cost = |mean, p99| Cost {
+        mean,
+        p99,
+        max: p99,
+        seconds: 1.0,
+    };
+    assert!(!cost(0.8, 1.0).over_slow_core_budget());
+    assert!(cost(0.81, 0.9).over_slow_core_budget());
+    assert!(cost(0.5, 1.01).over_slow_core_budget());
+}
+
+/// What a voice budget run's results decide.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// The run passes or fails on [`BUDGET`].
+    Budget,
+    /// Report only: lines over the slow-core budget (mean
+    /// [`SLOW_MEAN_BUDGET`], p99 [`SLOW_P99_BUDGET`]) are marked, and the
+    /// run always passes.
+    ReportSlowCore,
+}
+
+/// Runs both scenarios in buffers of `frames` frames, prints their cost,
+/// and says whether the run passes: under [`Gate::Budget`], whether the
+/// mixer stays within [`BUDGET`] in each and the decaying voices fall
+/// silent; under [`Gate::ReportSlowCore`], always.
+pub(crate) fn report(frames: usize, gate: Gate) -> bool {
     // Every model: which is dearest in the mixer differs from one part
     // alone (modulated controls cost some models more) and by platform.
-    let busy: Vec<(Model, Cost)> = Model::ALL.iter().map(|&m| (m, busiest_cost(m))).collect();
-    let (decay, tail, silent) = decaying_cost();
+    let busy: Vec<(Model, Cost)> = Model::ALL
+        .iter()
+        .map(|&m| (m, busiest_cost(m, frames)))
+        .collect();
+    let (decay, tail, silent) = decaying_cost(frames);
+    let budget = match gate {
+        Gate::Budget => format!("budget {:.0}% mean", BUDGET * 100.0),
+        Gate::ReportSlowCore => format!(
+            "report only, lines over the slow-core budget ({:.0}% mean, {:.0}% p99) marked OVER",
+            SLOW_MEAN_BUDGET * 100.0,
+            SLOW_P99_BUDGET * 100.0,
+        ),
+    };
     println!(
-        "Voice budget: render time per {BUFFER_FRAMES}-frame buffer ({:.1} ms) \
-         vs the buffer's duration; budget {:.0}%; every voice feeds the reverb and the delay",
-        BUFFER_FRAMES as f64 * 1000.0 / SAMPLE_RATE as f64,
-        BUDGET * 100.0,
+        "Voice budget: render time per {frames}-frame buffer ({:.1} ms) \
+         vs the buffer's duration; {budget}; every voice feeds the reverb and the delay",
+        frames as f64 * 1000.0 / SAMPLE_RATE as f64,
     );
+    let print = |cost: &Cost, what: &str| {
+        let over = gate == Gate::ReportSlowCore && cost.over_slow_core_budget();
+        println!("{}{}", cost.line(what), if over { "  OVER" } else { "" });
+    };
     for (model, cost) in &busy {
-        println!(
-            "{}",
-            cost.line(&format!(
-                "{MAX_VOICES} voices x 2 parts of {}",
-                model.lua_name()
-            ))
+        print(
+            cost,
+            &format!("{MAX_VOICES} voices x 2 parts of {}", model.lua_name()),
         );
     }
-    println!(
-        "{}",
-        decay.line(&format!("{MAX_VOICES} decaying voices, longest send tails"))
+    print(
+        &decay,
+        &format!("{MAX_VOICES} decaying voices, longest send tails"),
     );
-    println!("{}", tail.line("  their last quarter (the quiet tail)"));
+    print(&tail, "  their last quarter (the quiet tail)");
+    if gate == Gate::ReportSlowCore {
+        if !silent {
+            println!("the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+        }
+        return true;
+    }
     let worst = busy
         .iter()
         .map(|(_, c)| c)

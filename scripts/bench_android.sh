@@ -4,7 +4,11 @@
 # of the one connected device or emulator, pushes it with adb and runs it
 # from a shell there. No app, no window, no audio device: render cost is
 # the proxy for dropout-free playback. Exits non-zero when the mixer is
-# over its voice budget. Usage:
+# over its voice budget in 480-frame buffers, wherever the scheduler runs
+# it. Then two report-only voice budget runs in 192-frame (4 ms) buffers,
+# a low-latency AAudio burst: one pinned with taskset to the CPUs with the
+# lowest max frequency, one unpinned; lines over the slow-core budget
+# (ADR 0021) are marked but don't change the exit status. Usage:
 #
 #   scripts/bench_android.sh
 #
@@ -38,8 +42,51 @@ env \
 remote=/data/local/tmp/nekomata-synth-bench
 adb push "target/$target/release/nekomata-synth-bench" "$remote" >/dev/null
 adb shell chmod 755 "$remote"
-# adb shell doesn't pass the exit status through on every Android release.
-out="$(adb shell "$remote; echo \"exit=\$?\"" | tr -d '\r')"
-adb shell rm -f "$remote"
-printf '%s\n' "$out" | sed '$d'
-[ "$(printf '%s\n' "$out" | tail -1)" = exit=0 ]
+trap 'adb shell rm -f "$remote"' EXIT
+
+# Runs `$1` in an adb shell, prints its output and returns its exit status
+# (adb shell doesn't pass it through on every Android release).
+run_on_device() {
+  local out
+  out="$(adb shell "$1; echo \"exit=\$?\"" | tr -d '\r')"
+  printf '%s\n' "$out" | sed '$d'
+  [ "$(printf '%s\n' "$out" | tail -1)" = exit=0 ]
+}
+
+# The gate: the Plaits benchmark and the voice budget in 480-frame buffers,
+# wherever the scheduler puts a steady load (a fast core).
+status=0
+run_on_device "$remote" || status=$?
+
+# The slowest cores: the CPUs sharing the lowest cpuinfo_max_freq, read on
+# the device, since phones differ. A CPU with no cpufreq counts as 0.
+freqs="$(adb shell 'for d in /sys/devices/system/cpu/cpu[0-9]*; do
+  echo "${d##*/cpu} $(cat "$d/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)"
+done' | tr -d '\r')"
+lowest="$(printf '%s\n' "$freqs" | awk 'NR == 1 || $2 < min { min = $2 } END { print min }')"
+slow="$(printf '%s\n' "$freqs" | awk -v f="$lowest" '$2 == f { print $1 }' | sort -n | tr '\n' ' ')"
+slow="${slow% }"
+mask=0
+for cpu in $slow; do mask=$((mask | (1 << cpu))); done
+mask="$(printf '%x' "$mask")"
+all="$(printf '%s\n' "$freqs" | wc -l | tr -d ' ')"
+if [ "$(printf '%s\n' "$freqs" | awk '{ print $2 }' | sort -u | wc -l)" -eq 1 ]; then
+  where="all $all CPUs share one max frequency, so pinned to all of them"
+else
+  where="pinned to the slowest cores"
+fi
+if [ "$lowest" -ge 1000 ]; then max="max $((lowest / 1000)) MHz"
+elif [ "$lowest" -gt 0 ]; then max="max $lowest kHz"
+else max="no cpufreq"; fi
+echo
+echo "[bench-android] Slow cores (report only, ADR 0021): CPUs $slow (mask $mask), \
+$max, 192-frame buffers; $where"
+run_on_device "taskset $mask $remote --frames 192 --report-only --voices-only" || true
+
+# Unpinned in the same short buffers: a per-burst cost shows apart from
+# core placement (#377).
+echo
+echo "[bench-android] Unpinned (report only), 192-frame buffers"
+run_on_device "$remote --frames 192 --report-only --voices-only" || true
+
+exit "$status"

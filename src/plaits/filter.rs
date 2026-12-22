@@ -72,6 +72,38 @@ pub(super) const fn tan(approximation: Approximation, f: f32) -> f32 {
     }
 }
 
+/// An [`Svf`]'s coefficients `(g, r, h)` for cutoff `f` (cycles per
+/// sample) and resonance `q`. Shared with filters laid out a lane per
+/// [`Svf`] (PARTICLE's band-passes), so the maths is written once.
+#[inline(always)]
+pub(super) const fn svf_coefficients(
+    approximation: Approximation,
+    f: f32,
+    resonance: f32,
+) -> (f32, f32, f32) {
+    let g = tan(approximation, f);
+    let r = 1.0 / resonance;
+    (g, r, 1.0 / (1.0 + r * g + g * g))
+}
+
+/// One [`Svf`] step on bare coefficients ([`svf_coefficients`]) and
+/// state. The state is flushed to zero once it decays below hearing, so a
+/// silent tail never goes subnormal.
+#[inline(always)]
+pub(super) fn svf_step(
+    (g, r, h): (f32, f32, f32),
+    state_1: &mut f32,
+    state_2: &mut f32,
+    input: f32,
+) -> SvfOutputs {
+    let hp = (input - r * *state_1 - g * *state_1 - *state_2) * h;
+    let bp = g * hp + *state_1;
+    *state_1 = flush_denormal(g * hp + bp);
+    let lp = g * bp + *state_2;
+    *state_2 = flush_denormal(g * bp + lp);
+    SvfOutputs { lp, bp, hp }
+}
+
 /// The outputs of one [`Svf`] step.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SvfOutputs {
@@ -108,9 +140,7 @@ impl Svf {
     /// Sets the cutoff `f` (cycles per sample) and the resonance `q`.
     #[inline]
     pub(super) const fn set_f_q(&mut self, approximation: Approximation, f: f32, resonance: f32) {
-        self.g = tan(approximation, f);
-        self.r = 1.0 / resonance;
-        self.h = 1.0 / (1.0 + self.r * self.g + self.g * self.g);
+        (self.g, self.r, self.h) = svf_coefficients(approximation, f, resonance);
     }
 
     /// The `r` the resonance set (`1 / q`), for a notch: `in - r * bp`.
@@ -119,16 +149,15 @@ impl Svf {
         self.r
     }
 
-    /// Filters one sample. The state is flushed to zero once it decays
-    /// below hearing, so a silent tail never goes subnormal.
+    /// Filters one sample ([`svf_step`]).
     #[inline]
     pub(super) fn process(&mut self, input: f32) -> SvfOutputs {
-        let hp = (input - self.r * self.state_1 - self.g * self.state_1 - self.state_2) * self.h;
-        let bp = self.g * hp + self.state_1;
-        self.state_1 = flush_denormal(self.g * hp + bp);
-        let lp = self.g * bp + self.state_2;
-        self.state_2 = flush_denormal(self.g * bp + lp);
-        SvfOutputs { lp, bp, hp }
+        svf_step(
+            (self.g, self.r, self.h),
+            &mut self.state_1,
+            &mut self.state_2,
+            input,
+        )
     }
 
     #[inline]

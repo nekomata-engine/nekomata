@@ -8,10 +8,8 @@
 //! `plaits/dsp/oscillator/harmonic_oscillator.h`. Copyright 2016 Emilie
 //! Gillet. MIT licence; see the notice in [`crate::plaits`].
 
-use super::dsp::{
-    ParameterInterpolator, flush_denormal, integral_fractional, note_to_frequency, one_pole,
-};
-use super::resources::LUT_SINE;
+use super::dsp::{ParameterInterpolator, flush_denormal, note_to_frequency, one_pole};
+use super::sine_oscillator::{sine_below_one, wrap_phase};
 use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// Harmonics in one bank: one of Plaits' `HarmonicOscillator<12>`s.
@@ -46,26 +44,6 @@ const RAMP_STEPS: [f32; MAX_BLOCK_SIZE] = {
     steps
 };
 
-/// `sin(2 pi phase)` from [`LUT_SINE`] for `phase` in `0.0..1.0`, as
-/// [`super::sine_oscillator::sine_no_wrap`] reads it. The index is masked
-/// into the table's first cycle, which `phase` keeps it in anyway, so the
-/// lookup needs no bounds check.
-#[inline]
-fn table_sine(phase: f32) -> f32 {
-    let (integral, fractional) = integral_fractional(phase * 512.0);
-    let i = integral as usize & 511;
-    let a = LUT_SINE[i];
-    let b = LUT_SINE[i + 1];
-    a + (b - a) * fractional
-}
-
-/// `phase` wrapped into `0.0..1.0`, as stmlib's `InterpolateWrap` does.
-/// Safe for `phase >= 0`.
-#[inline]
-fn wrap(phase: f32) -> f32 {
-    phase - (phase as i32) as f32
-}
-
 /// One harmonic's level ramp across a block: sample `s` plays
 /// `start + increment * RAMP_STEPS[s]`.
 #[derive(Clone, Copy)]
@@ -75,6 +53,12 @@ struct Ramp {
 }
 
 impl Ramp {
+    /// The level at sample `s` of the block, `step` being `RAMP_STEPS[s]`.
+    #[inline(always)]
+    fn at(self, step: f32) -> f32 {
+        self.start + self.increment * step
+    }
+
     /// Moves `state` toward `target` across `size` samples (`inv_size` is
     /// `1 / size`), leaving it where the ramp ends.
     #[inline]
@@ -86,6 +70,17 @@ impl Ramp {
         *state = ramp.start + ramp.increment * size as f32;
         ramp
     }
+}
+
+/// One step of a Chebyshev recurrence, `T(n+1) = 2x T(n) - T(n-1)`:
+/// returns `T(n)` (`current`) and moves `current` and `previous` up a
+/// harmonic.
+#[inline(always)]
+fn chebyshev_step(two_x: f32, current: &mut f32, previous: &mut f32) -> f32 {
+    let harmonic = *current;
+    *current = two_x * harmonic - *previous;
+    *previous = harmonic;
+    harmonic
 }
 
 /// Plaits' three `HarmonicOscillator<12>`s, rendered together. They are
@@ -173,10 +168,10 @@ impl HarmonicOscillators {
         let mut high_current = [0.0; MAX_BLOCK_SIZE];
         for s in 0..size {
             let phase = phases[s];
-            two_x[s] = 2.0 * table_sine(phase);
+            two_x[s] = 2.0 * sine_below_one(phase);
             low_current[s] = two_x[s] * 0.5;
-            high_previous[s] = table_sine(wrap(phase * 12.0 + 0.25));
-            high_current[s] = table_sine(wrap(phase * 13.0));
+            high_previous[s] = sine_below_one(wrap_phase(phase * 12.0 + 0.25));
+            high_current[s] = sine_below_one(wrap_phase(phase * 13.0));
         }
 
         let two_x = &two_x[..size];
@@ -189,26 +184,22 @@ impl HarmonicOscillators {
             if let Some(k) = *slot {
                 let organ = organ_ramps[k];
                 for s in 0..size {
-                    let current = low_current[s];
-                    low_sum[s] += (main.start + main.increment * steps[s]) * current;
-                    aux_sum[s] += (organ.start + organ.increment * steps[s]) * current;
-                    low_current[s] = two_x[s] * current - low_previous[s];
-                    low_previous[s] = current;
+                    let current =
+                        chebyshev_step(two_x[s], &mut low_current[s], &mut low_previous[s]);
+                    low_sum[s] += main.at(steps[s]) * current;
+                    aux_sum[s] += organ.at(steps[s]) * current;
                 }
             } else {
                 for s in 0..size {
-                    let current = low_current[s];
-                    low_sum[s] += (main.start + main.increment * steps[s]) * current;
-                    low_current[s] = two_x[s] * current - low_previous[s];
-                    low_previous[s] = current;
+                    let current =
+                        chebyshev_step(two_x[s], &mut low_current[s], &mut low_previous[s]);
+                    low_sum[s] += main.at(steps[s]) * current;
                 }
             }
             let high = main_ramps[HARMONIC_BATCH_SIZE + i];
             for s in 0..size {
-                let current = high_current[s];
-                high_sum[s] += (high.start + high.increment * steps[s]) * current;
-                high_current[s] = two_x[s] * current - high_previous[s];
-                high_previous[s] = current;
+                let current = chebyshev_step(two_x[s], &mut high_current[s], &mut high_previous[s]);
+                high_sum[s] += high.at(steps[s]) * current;
             }
         }
         // Plaits writes the first bank's sum, then adds the second's.
@@ -248,9 +239,9 @@ fn update_amplitudes<const N: usize>(
         let mut gain = 1.0 - order;
         gain += gain.abs();
         peak[i] = gain * gain;
-        bump_phase[i] = wrap(0.25 + order * bumps);
+        bump_phase[i] = wrap_phase(0.25 + order * bumps);
     }
-    let bump: [f32; N] = std::array::from_fn(|i| table_sine(bump_phase[i]));
+    let bump: [f32; N] = std::array::from_fn(|i| sine_below_one(bump_phase[i]));
     for i in 0..N {
         let mut gain = peak[i] * (1.0 + bump[i]);
         gain *= gain;

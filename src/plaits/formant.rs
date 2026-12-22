@@ -16,9 +16,8 @@ use super::dsp::{
 };
 use super::filter::{Approximation, OnePole};
 use super::oscillator::MAX_FREQUENCY;
-#[cfg(test)]
-use super::sine_oscillator::sine;
-use super::sine_oscillator::sine_no_wrap;
+// Every phase this model reads a sine at is below two.
+use super::sine_oscillator::sine_below_two;
 use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 
 /// Plaits' two `GrainletOscillator`s, a phase-distorted single sine cycle
@@ -28,23 +27,36 @@ use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
 /// sample for both, with a formant each.
 struct GrainletPair {
     carrier_phase: f32,
-    formant_phase: [f32; 2],
-    next_sample: [f32; 2],
+    formants: [GrainletFormant; 2],
 
     carrier_frequency: f32,
-    formant_frequency: [f32; 2],
     carrier_shape: f32,
     carrier_bleed: f32,
+}
+
+/// One grainlet's own state in a [`GrainletPair`]: its formant sine and
+/// the sample it carries into the next block.
+#[derive(Clone, Copy)]
+struct GrainletFormant {
+    phase: f32,
+    next_sample: f32,
+    frequency: f32,
+}
+
+impl GrainletFormant {
+    const NEW: Self = Self {
+        phase: 0.0,
+        next_sample: 0.0,
+        frequency: 0.0,
+    };
 }
 
 impl GrainletPair {
     fn new() -> Self {
         Self {
             carrier_phase: 0.0,
-            formant_phase: [0.0; 2],
-            next_sample: [0.0; 2],
+            formants: [GrainletFormant::NEW; 2],
             carrier_frequency: 0.0,
-            formant_frequency: [0.0; 2],
             carrier_shape: 0.0,
             carrier_bleed: 0.0,
         }
@@ -67,7 +79,7 @@ impl GrainletPair {
         let mut carrier_frequency_modulation =
             ParameterInterpolator::new(self.carrier_frequency, carrier_frequency, size);
         let mut formant_frequency_modulation = [0, 1].map(|k| {
-            ParameterInterpolator::new(self.formant_frequency[k], formant_frequency[k], size)
+            ParameterInterpolator::new(self.formants[k].frequency, formant_frequency[k], size)
         });
         let mut carrier_shape_modulation =
             ParameterInterpolator::new(self.carrier_shape, carrier_shape, size);
@@ -79,8 +91,9 @@ impl GrainletPair {
         let held_gain = (self.carrier_bleed == carrier_bleed).then(|| 1.0 / (1.0 + carrier_bleed));
 
         let mut carrier_phase = self.carrier_phase;
-        let mut formant_phase = self.formant_phase;
-        let mut next_sample = self.next_sample;
+        // The loop keeps the two grainlets' state in side-by-side locals.
+        let mut formant_phase = self.formants.map(|f| f.phase);
+        let mut next_sample = self.formants.map(|f| f.next_sample);
         for (o, a) in out.iter_mut().zip(aux.iter_mut()) {
             let mut this_sample = next_sample;
             next_sample = [0.0; 2];
@@ -131,25 +144,15 @@ impl GrainletPair {
             *a = this_sample[1];
         }
         self.carrier_phase = carrier_phase;
-        self.formant_phase = formant_phase;
-        self.next_sample = next_sample;
+        self.formants = [0, 1].map(|k| GrainletFormant {
+            phase: formant_phase[k],
+            next_sample: next_sample[k],
+            frequency: formant_frequency_modulation[k].value(),
+        });
         self.carrier_frequency = carrier_frequency_modulation.value();
-        self.formant_frequency = [
-            formant_frequency_modulation[0].value(),
-            formant_frequency_modulation[1].value(),
-        ];
         self.carrier_shape = carrier_shape_modulation.value();
         self.carrier_bleed = carrier_bleed_modulation.value();
     }
-}
-
-/// The sine table read for `phase` in `0.0..2.0`, bit for bit what the
-/// wrapping lookup reads: one compare and subtract in place of its
-/// float-to-int round trip. Every phase this model reads a sine at is below
-/// two.
-#[inline]
-fn sine_below_two(phase: f32) -> f32 {
-    sine_no_wrap(if phase >= 1.0 { phase - 1.0 } else { phase })
 }
 
 /// The grain's window: one sine cycle bent by `shape`.
@@ -426,23 +429,6 @@ impl ModelDsp for Formant {
         self.dc_blocker[1].set_f(Approximation::Dirty, 0.3 * f0);
         for a in aux.iter_mut() {
             *a = self.dc_blocker[1].high_pass(*a);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_phase_below_two_reads_the_same_sine_as_the_wrapping_lookup() {
-        let steps = 1 << 16;
-        for i in 0..steps {
-            let phase = 2.0 * i as f32 / steps as f32;
-            let next = f32::from_bits(phase.to_bits() + 1).min(1.999_999_9);
-            for p in [phase, next] {
-                assert_eq!(sine_below_two(p).to_bits(), sine(p).to_bits(), "phase {p}");
-            }
         }
     }
 }

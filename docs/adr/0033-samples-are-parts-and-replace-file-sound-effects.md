@@ -46,9 +46,13 @@ way a `.wav` file plays.**
   transpose. It leaves `sfx.stop`, `sfx.stop_all`, `sfx.is_playing` and
   calls with a computed name as they are, and lists each with its file
   and line.
-- **32 voices.** File sounds lose their own pools (8 voices per file) and
-  share the synth's, so `MAX_VOICES` goes from 16 to 32, measured on web
-  and Android with the per-model benchmark before release.
+- **A voice limit of 32.** File sounds lose their own pools (8 voices per
+  file) and share the synth's, so the **voice limit** (`MAX_VOICES`, the
+  most voices that sound at once) goes from 16 to 32. The **voice budget**
+  stays ADR 0021's 16 voices of two parts, of any model, dropout-free on
+  every target (its amendment of 2026-12-21): the voices past it are room
+  for cheap sounds beside a song, not a promise for the dearest model on a
+  slow core.
 - **Files.** Samples stay mono or stereo PCM `.wav` files under `sfx/`,
   carried by the bundle as today. Stereo stays stereo: pan balances it and
   the filter runs per channel. A missing or unreadable file fails when
@@ -130,11 +134,12 @@ sample memory. Removing the Jukebox tab is #381.
   copy of its file as read, a 16-bit file played from it in place, any
   other converted to 16-bit once. Samples are never freed during a run,
   so a live reload adds the changed file beside the old one.
-- **The 32-voice budget, measured** (#389). The voice budget check
-  (`just bench-voices`, `bench-web`, `bench-android`) now renders 32 voices
-  of two parts of each model, every voice feeding both sends, in 480-frame
-  buffers. The busiest model's mean render time, as a share of real time,
-  against the 50% budget:
+- **32 voices, measured** (#389). Before the voice limit and the budget
+  were told apart, the voice budget check (`just bench-voices`,
+  `bench-web`, `bench-android`) rendered 32 voices of two parts of each
+  model, every voice feeding both sends, in 480-frame buffers. The busiest
+  model's mean render time, as a share of real time, against the 50%
+  budget:
 
   | Target | Dearest model, 32 voices x 2 parts | 32 decaying voices |
   | --- | --- | --- |
@@ -146,6 +151,15 @@ sample memory. Removing the Jukebox tab is #381.
   process took the cores spiked a random model past the budget, and the
   quiet runs above pass. One part's cost (`just bench-plaits`) is
   unchanged by the voice count: 0.07–0.35% of a core per model on
-  desktop. The emulator runs on the host's CPU, so a real arm64 phone,
-  and the slow-core measurement of ADR 0021's amendment, are still to do
-  before release.
+  desktop. The emulator runs on the host's CPU. On a Galaxy S23's slowest
+  cores, in 192-frame buffers (ADR 0021's amendment), 32 voices were far
+  over: ADDITIVE 248.9% of real time, 23 of 24 lines past the slow-core
+  budget (#379). That is why the budget stays at 16.
+- **The check renders the budget.** The voice budget check renders 16
+  voices, the budget, not the voice limit. It gains a sampled scenario:
+  16 voices of two parts looping a stereo sample at 44.1 kHz, filtered,
+  with LFOs on the loop's length and start, the dearest way a sample
+  plays. On desktop it costs about what a mid-priced model does (11.8% of
+  real time, beside VA's 11.2% and ADDITIVE's 27.3%, on a busy host): a
+  sample part reads its frames one at a time, where a model renders a
+  block.

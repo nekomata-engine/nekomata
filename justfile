@@ -282,7 +282,7 @@ measure-instrument file note="60":
 bench-plaits:
     cargo test --release --lib bench_plaits_models -- --ignored --nocapture --test-threads=1
 
-# Headless voice budget check: whether the mixer renders 32 voices of two parts of the most expensive model, and 32 decaying voices fading to silence, every voice feeding both sends, under half of real time per audio buffer. Fails over budget. No window. Release build.
+# Headless voice budget check: whether the mixer renders the voice budget, 16 voices of two parts of the most expensive model, 16 of two looping stereo samples, and 16 decaying voices fading to silence, every voice feeding both sends, under half of real time per audio buffer. Fails over budget. No window. Release build.
 bench-voices:
     cargo test --release --lib bench_voice_budget -- --ignored --nocapture --test-threads=1
 

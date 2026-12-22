@@ -575,10 +575,15 @@ details, no specs.
   and default duration carry forward. When implemented, will compile
   through the same `song.compile` entry point as step strings.
 - **Voice budget** — the most synth sound a game can rely on playing
-  without dropouts: 32 **voices** of two **parts** each, of any **model**,
+  without dropouts: 16 **voices** of two **parts** each, of any **model**,
   on every target (desktop, web and Android). A target that can't play the
   dearest model at the full budget is a bug in the engine, not a smaller
   budget for that target.
+- **Voice limit** — the most **voices** that sound at once: 32
+  (`MAX_VOICES`). Past it a new note **steals** the quietest voice. Higher
+  than the **voice budget**: the voices past the budget are room for cheap
+  sounds, such as **samples** and short decays, beside a song, and aren't
+  promised dropout-free for the dearest **model** on a slow core.
 - **Music** — streamed file playback only (ogg/mp3/wav/flac under
   `music/`), one track at a time, on the **music bus**. The trigger
   namespace `music` is file-streaming exclusively; synth-composed songs
@@ -587,7 +592,7 @@ details, no specs.
   **instrument**'s **models** and **modulators** rather than loaded from a
   file. Synthesized and
   mixed entirely on the audio thread by the **callback mixer**, in its
-  shared 32-voice pool, beside the **sample** parts that play `.wav` files.
+  shared voices (up to the **voice limit**), beside the **sample** parts that play `.wav` files.
 - **Callback mixer** — the audio-thread engine (`src/audio_engine.rs`) for
   synth sound. A single `'static` processor attached via raylib's
   `AttachAudioMixedProcessor` synthesizes + sums all synth voices into the
@@ -605,8 +610,8 @@ details, no specs.
   owned by the audio thread.
   A **one-shot** voice self-terminates (an AHD / DRUM envelope runs to
   zero on its own); a **sustained** voice (ADSR) holds until the game
-  calls `synth.stop(id)`. Up to 32 voices play at once; a new note past
-  the cap **steals** the quietest voice.
+  calls `synth.stop(id)`. Up to the **voice limit** (32) play at once; a new
+  note past it **steals** the quietest voice.
 - **Voice id** — the integer returned by `synth.sfx` or `synth.music`,
   used to address a later `synth.stop`. Unique per call (never reused).
 - **Note-on / note-off** — the start and end triggers of a voice's

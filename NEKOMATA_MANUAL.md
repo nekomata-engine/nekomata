@@ -1535,7 +1535,9 @@ of which bus it plays on):
   [space](#spaces); `synth.space()` goes back to the default.
 
 Up to 32 voices play at once across both buses; a 33rd note-on steals the
-quietest, always a whole instrument. The synth is paused and resumed alongside music by the pause menu, and
+quietest, always a whole instrument. 16 voices of any instruments play without
+dropouts on every target, phones included; keep the voices past 16 for light
+sounds, such as samples and short hits. The synth is paused and resumed alongside music by the pause menu, and
 `synth.stop_all` runs on game reset so a held tone never survives the wipe.
 
 #### Instruments

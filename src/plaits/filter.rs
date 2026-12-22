@@ -150,6 +150,13 @@ impl Svf {
         lp
     }
 
+    /// Whether the state is exactly zero: fed silence, the filter then
+    /// puts out silence.
+    #[inline]
+    pub(super) fn is_at_rest(&self) -> bool {
+        self.state_1 == 0.0 && self.state_2 == 0.0
+    }
+
     /// Flushes a state decayed below hearing to zero, for a filter run
     /// with [`Svf::low_pass_unflushed`].
     pub(super) fn flush_denormals(&mut self) {
@@ -342,5 +349,25 @@ mod tests {
             svf.flush_denormals();
         }
         assert_eq!(last, 0.0);
+    }
+
+    #[test]
+    fn a_struck_svf_fed_silence_comes_to_rest_and_stays_silent() {
+        // STRING's excitation filter at a low pitch and a dark timbre.
+        let mut svf = Svf::new();
+        svf.set_f_q(Approximation::Dirty, 0.005, 0.5);
+        assert!(svf.is_at_rest());
+        svf.low_pass(1.0);
+        assert!(!svf.is_at_rest());
+        let rested = (0..48_000).position(|_| {
+            svf.low_pass(0.0);
+            svf.is_at_rest()
+        });
+        assert!(
+            rested.is_some_and(|n| n < 4_800),
+            "rests within 0.1 s: {rested:?}"
+        );
+        assert_eq!(svf.low_pass(0.0).to_bits(), 0.0f32.to_bits());
+        assert!(svf.is_at_rest());
     }
 }

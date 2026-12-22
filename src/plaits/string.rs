@@ -450,6 +450,7 @@ impl StringVoice {
                 .set_f_q(Approximation::Dirty, cutoff, q);
         }
 
+        let mut excited = sustain;
         if sustain {
             let dust_f = 0.00005 + 0.99995 * density * density;
             for e in excitation.iter_mut() {
@@ -461,12 +462,17 @@ impl StringVoice {
             for e in &mut excitation[..noise_samples] {
                 *e = 2.0 * random.get_float() - 1.0;
             }
+            excited = true;
         }
-        for e in excitation.iter_mut() {
-            *e = self.excitation_filter.low_pass(*e);
-        }
-        for (a, e) in aux.iter_mut().zip(excitation.iter()) {
-            *a += *e;
+        // Between strikes the filter rests at zero and filters silence
+        // (`excitation` comes zeroed): its output would be zero, so skip it.
+        if excited || !self.excitation_filter.is_at_rest() {
+            for e in excitation.iter_mut() {
+                *e = self.excitation_filter.low_pass(*e);
+            }
+            for (a, e) in aux.iter_mut().zip(excitation.iter()) {
+                *a += *e;
+            }
         }
 
         let non_linearity = if structure < 0.24 {

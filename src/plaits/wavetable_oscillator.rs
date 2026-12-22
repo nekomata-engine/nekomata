@@ -52,25 +52,16 @@ fn interpolate_wave(table: &[i16], index_integral: i32, index_fractional: f32) -
     a + (b - a) * index_fractional
 }
 
-/// `table` read with 4-point Hermite interpolation, the first point at
-/// `index_integral`.
+/// The 4-point Hermite curve through `xm1`, `x0`, `x1` and `x2`, read `f`
+/// (`0.0..1.0`) of the way from `x0` to `x1`: Plaits'
+/// `InterpolateWaveHermite` once the four points are read.
 #[inline]
-pub(super) fn interpolate_wave_hermite(
-    table: &[i16],
-    index_integral: i32,
-    index_fractional: f32,
-) -> f32 {
-    let i = index_integral as usize;
-    let xm1 = f32::from(table[i]);
-    let x0 = f32::from(table[i + 1]);
-    let x1 = f32::from(table[i + 2]);
-    let x2 = f32::from(table[i + 3]);
+pub(super) fn hermite(xm1: f32, x0: f32, x1: f32, x2: f32, f: f32) -> f32 {
     let c = (x1 - xm1) * 0.5;
     let v = x0 - x1;
     let w = c + v;
     let a = w + v + (x2 - x0) * 0.5;
     let b_neg = w + a;
-    let f = index_fractional;
     (((a * f) - b_neg) * f + c) * f + x0
 }
 

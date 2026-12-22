@@ -269,6 +269,9 @@ impl StringVoice {
 
         let mut excitation = [0.0; MAX_BLOCK_SIZE];
         let excitation = &mut excitation[..size];
+        // Whether the excitation filter gets input this block: a held
+        // note's dust, or what is left of a strike's noise burst.
+        let struck_this_block = sustain || self.remaining_noise_samples > 0;
         if sustain {
             let dust_f = 0.00005 + 0.99995 * density * density;
             for e in excitation.iter_mut() {
@@ -281,11 +284,15 @@ impl StringVoice {
                 *e = 2.0 * random.get_float() - 1.0;
             }
         }
-        for e in excitation.iter_mut() {
-            *e = self.excitation_filter.low_pass(*e);
-        }
-        for (a, e) in aux.iter_mut().zip(excitation.iter()) {
-            *a += *e;
+        // Between strikes the filter rests at zero and filters silence
+        // (`excitation` starts zeroed): its output would be zero, so skip it.
+        if struck_this_block || !self.excitation_filter.is_at_rest() {
+            for e in excitation.iter_mut() {
+                *e = self.excitation_filter.low_pass(*e);
+            }
+            for (a, e) in aux.iter_mut().zip(excitation.iter()) {
+                *a += *e;
+            }
         }
 
         let non_linearity = if structure < 0.24 {

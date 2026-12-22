@@ -9,135 +9,257 @@
 //! Gillet. MIT licence; see the notice in [`crate::plaits`].
 
 use super::dsp::{ParameterInterpolator, flush_denormal, note_to_frequency, one_pole};
-use super::sine_oscillator::{sine, sine_no_wrap};
-use super::{BlockParams, ModelDsp, WorkAllocator, WorkBuffer};
+use super::sine_oscillator::{sine_below_one, wrap_phase};
+use super::{BlockParams, MAX_BLOCK_SIZE, ModelDsp, WorkAllocator, WorkBuffer};
 
-/// Harmonics one [`HarmonicOscillator`] renders.
+/// Harmonics in one bank: one of Plaits' `HarmonicOscillator<12>`s.
 const HARMONIC_BATCH_SIZE: usize = 12;
-const NUM_HARMONICS: usize = 36;
 
 /// Harmonics 1 to 24, for the main output.
-const INTEGER_HARMONICS: [usize; 24] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-];
+const MAIN_HARMONICS: usize = 2 * HARMONIC_BATCH_SIZE;
 
-/// A drawbar organ's harmonics, for the aux output.
+/// A drawbar organ's harmonics (from 0, the fundamental), for the aux output.
 const ORGAN_HARMONICS: [usize; 8] = [0, 1, 2, 3, 5, 7, 9, 11];
 
-/// Twelve consecutive harmonics from Chebyshev recurrences on one phase.
-/// Plaits' `HarmonicOscillator<12>`.
-struct HarmonicOscillator {
-    phase: f32,
-    frequency: f32,
-    amplitude: [f32; HARMONIC_BATCH_SIZE],
+/// For each of harmonics 1 to 12, its place in [`ORGAN_HARMONICS`], if the
+/// organ has it.
+const ORGAN_SLOTS: [Option<usize>; HARMONIC_BATCH_SIZE] = {
+    let mut slots = [None; HARMONIC_BATCH_SIZE];
+    let mut k = 0;
+    while k < ORGAN_HARMONICS.len() {
+        slots[ORGAN_HARMONICS[k]] = Some(k);
+        k += 1;
+    }
+    slots
+};
+
+/// How many steps of a level ramp each sample of a block is: 1, 2, 3...
+const RAMP_STEPS: [f32; MAX_BLOCK_SIZE] = {
+    let mut steps = [0.0; MAX_BLOCK_SIZE];
+    let mut s = 0;
+    while s < MAX_BLOCK_SIZE {
+        steps[s] = (s + 1) as f32;
+        s += 1;
+    }
+    steps
+};
+
+/// One harmonic's level ramp across a block: sample `s` plays
+/// `start + increment * RAMP_STEPS[s]`.
+#[derive(Clone, Copy)]
+struct Ramp {
+    start: f32,
+    increment: f32,
 }
 
-impl HarmonicOscillator {
+impl Ramp {
+    /// The level at sample `s` of the block, `step` being `RAMP_STEPS[s]`.
+    #[inline(always)]
+    fn at(self, step: f32) -> f32 {
+        self.start + self.increment * step
+    }
+
+    /// Moves `state` toward `target` across `size` samples (`inv_size` is
+    /// `1 / size`), leaving it where the ramp ends.
+    #[inline]
+    fn toward(state: &mut f32, target: f32, size: usize, inv_size: f32) -> Self {
+        let ramp = Self {
+            start: *state,
+            increment: (target - *state) * inv_size,
+        };
+        *state = ramp.start + ramp.increment * size as f32;
+        ramp
+    }
+}
+
+/// One step of a Chebyshev recurrence, `T(n+1) = 2x T(n) - T(n-1)`:
+/// returns `T(n)` (`current`) and moves `current` and `previous` up a
+/// harmonic.
+#[inline(always)]
+fn chebyshev_step(two_x: f32, current: &mut f32, previous: &mut f32) -> f32 {
+    let harmonic = *current;
+    *current = two_x * harmonic - *previous;
+    *previous = harmonic;
+    harmonic
+}
+
+/// Plaits' three `HarmonicOscillator<12>`s, rendered together. They are
+/// fed the same frequency from the same starting state, so they share one
+/// phase, and the main output's first bank and the aux bank share their
+/// Chebyshev recurrence (harmonics 1 to 12 of that phase): only the levels
+/// differ. The recurrences run a harmonic at a time across the block, so
+/// each step is independent from sample to sample rather than a chain of
+/// twelve within each sample, and the loops vectorise. Each harmonic's
+/// level ramps linearly across the block, computed per sample from the
+/// ramp's start rather than stepped, so it never needs a buffer.
+struct HarmonicOscillators {
+    phase: f32,
+    frequency: f32,
+    /// The main output's per-harmonic level ramps, where they got to.
+    main_level: [f32; MAIN_HARMONICS],
+    /// The organ's, one per [`ORGAN_HARMONICS`].
+    organ_level: [f32; ORGAN_HARMONICS.len()],
+}
+
+impl HarmonicOscillators {
     fn new() -> Self {
         Self {
             phase: 0.0,
             frequency: 0.0,
-            amplitude: [0.0; HARMONIC_BATCH_SIZE],
+            main_level: [0.0; MAIN_HARMONICS],
+            organ_level: [0.0; ORGAN_HARMONICS.len()],
         }
     }
 
-    /// Renders harmonics `first_harmonic_index..` at `amplitudes` into
-    /// `out`, writing it when the first is the fundamental and adding to it
-    /// otherwise.
+    /// Renders harmonics 1 to 24 at `main` into `out` and the organ's
+    /// harmonics at `organ` into `aux`.
     fn render(
         &mut self,
-        first_harmonic_index: usize,
         frequency: f32,
-        amplitudes: &[f32],
+        main: &[f32; MAIN_HARMONICS],
+        organ: &[f32; ORGAN_HARMONICS.len()],
         out: &mut [f32],
+        aux: &mut [f32],
     ) {
         let frequency = if frequency >= 0.5 { 0.5 } else { frequency };
         let size = out.len();
+        debug_assert!(size <= MAX_BLOCK_SIZE && aux.len() == size);
+        let inv_size = 1.0 / size as f32;
 
-        let mut am: [ParameterInterpolator; HARMONIC_BATCH_SIZE] = std::array::from_fn(|i| {
-            let f = (frequency * (first_harmonic_index + i) as f32).min(0.5);
-            ParameterInterpolator::new(self.amplitude[i], amplitudes[i] * (1.0 - f * 2.0), size)
+        // Plaits fades each harmonic out as it nears Nyquist.
+        let nyquist_fade = |harmonic: usize| {
+            let f = (frequency * harmonic as f32).min(0.5);
+            1.0 - f * 2.0
+        };
+        let main_ramps: [Ramp; MAIN_HARMONICS] = std::array::from_fn(|i| {
+            Ramp::toward(
+                &mut self.main_level[i],
+                main[i] * nyquist_fade(i + 1),
+                size,
+                inv_size,
+            )
         });
-        let mut fm = ParameterInterpolator::new(self.frequency, frequency, size);
+        let organ_ramps: [Ramp; ORGAN_HARMONICS.len()] = std::array::from_fn(|k| {
+            Ramp::toward(
+                &mut self.organ_level[k],
+                organ[k] * nyquist_fade(ORGAN_HARMONICS[k] + 1),
+                size,
+                inv_size,
+            )
+        });
 
-        for o in out.iter_mut() {
+        // The phase, then the first two Chebyshev terms of harmonics 1 to
+        // 12 (`low_`) and 13 to 24 (`high_`).
+        let mut fm = ParameterInterpolator::new(self.frequency, frequency, size);
+        let mut phases = [0.0; MAX_BLOCK_SIZE];
+        for phase in &mut phases[..size] {
             self.phase += fm.next();
             if self.phase >= 1.0 {
                 self.phase -= 1.0;
             }
-            let two_x = 2.0 * sine_no_wrap(self.phase);
-            let (mut previous, mut current) = if first_harmonic_index == 1 {
-                (1.0, two_x * 0.5)
-            } else {
-                let k = first_harmonic_index as f32;
-                (sine(self.phase * (k - 1.0) + 0.25), sine(self.phase * k))
-            };
-
-            let mut sum = 0.0;
-            for a in am.iter_mut() {
-                sum += a.next() * current;
-                let temp = current;
-                current = two_x * current - previous;
-                previous = temp;
-            }
-            if first_harmonic_index == 1 {
-                *o = sum;
-            } else {
-                *o += sum;
-            }
-        }
-        for (state, a) in self.amplitude.iter_mut().zip(&am) {
-            *state = a.value();
+            *phase = self.phase;
         }
         self.frequency = fm.value();
+
+        let mut two_x = [0.0; MAX_BLOCK_SIZE];
+        let mut low_previous = [1.0; MAX_BLOCK_SIZE];
+        let mut low_current = [0.0; MAX_BLOCK_SIZE];
+        let mut high_previous = [0.0; MAX_BLOCK_SIZE];
+        let mut high_current = [0.0; MAX_BLOCK_SIZE];
+        for s in 0..size {
+            let phase = phases[s];
+            two_x[s] = 2.0 * sine_below_one(phase);
+            low_current[s] = two_x[s] * 0.5;
+            high_previous[s] = sine_below_one(wrap_phase(phase * 12.0 + 0.25));
+            high_current[s] = sine_below_one(wrap_phase(phase * 13.0));
+        }
+
+        let two_x = &two_x[..size];
+        let steps = &RAMP_STEPS[..size];
+        let mut low_sum = [0.0; MAX_BLOCK_SIZE];
+        let mut aux_sum = [0.0; MAX_BLOCK_SIZE];
+        let mut high_sum = [0.0; MAX_BLOCK_SIZE];
+        for (i, slot) in ORGAN_SLOTS.iter().enumerate() {
+            let main = main_ramps[i];
+            if let Some(k) = *slot {
+                let organ = organ_ramps[k];
+                for s in 0..size {
+                    let current =
+                        chebyshev_step(two_x[s], &mut low_current[s], &mut low_previous[s]);
+                    low_sum[s] += main.at(steps[s]) * current;
+                    aux_sum[s] += organ.at(steps[s]) * current;
+                }
+            } else {
+                for s in 0..size {
+                    let current =
+                        chebyshev_step(two_x[s], &mut low_current[s], &mut low_previous[s]);
+                    low_sum[s] += main.at(steps[s]) * current;
+                }
+            }
+            let high = main_ramps[HARMONIC_BATCH_SIZE + i];
+            for s in 0..size {
+                let current = chebyshev_step(two_x[s], &mut high_current[s], &mut high_previous[s]);
+                high_sum[s] += high.at(steps[s]) * current;
+            }
+        }
+        // Plaits writes the first bank's sum, then adds the second's.
+        for s in 0..size {
+            out[s] = low_sum[s] + high_sum[s];
+            aux[s] = aux_sum[s];
+        }
     }
 }
 
 pub(super) struct Additive {
-    harmonic_oscillator: [HarmonicOscillator; NUM_HARMONICS / HARMONIC_BATCH_SIZE],
-    /// Smoothed harmonic levels: 24 for the main output, then 8 (and 4
-    /// unused) for the aux.
-    amplitudes: [f32; NUM_HARMONICS],
+    harmonic_oscillators: HarmonicOscillators,
+    /// Smoothed levels of harmonics 1 to 24, for the main output.
+    main_amplitudes: [f32; MAIN_HARMONICS],
+    /// Smoothed levels of the organ's harmonics, for the aux.
+    organ_amplitudes: [f32; ORGAN_HARMONICS.len()],
 }
 
-/// Moves the levels of `harmonic_indices` in `amplitudes` toward a peak at
-/// `centroid` of width `1 / slope` with `bumps` ripples, normalised.
-fn update_amplitudes(
+/// Moves the `N` levels in `amplitudes` toward a peak at `centroid` of
+/// width `1 / slope` with `bumps` ripples, normalised. Each stage runs
+/// across all the harmonics before the next, so the harmonics' arithmetic
+/// is independent and vectorises; only the sine table reads stay scalar.
+fn update_amplitudes<const N: usize>(
     centroid: f32,
     slope: f32,
     bumps: f32,
-    amplitudes: &mut [f32],
-    harmonic_indices: &[usize],
+    amplitudes: &mut [f32; N],
 ) {
-    let n = harmonic_indices.len() as f32 - 1.0;
+    let n = N as f32 - 1.0;
     let margin = (1.0 / slope - 1.0) / (1.0 + bumps);
     let center = centroid * (n + margin) - 0.5 * margin;
 
-    let mut sum = 0.001;
-    for (i, &j) in harmonic_indices.iter().enumerate() {
+    let mut peak = [0.0; N];
+    let mut bump_phase = [0.0; N];
+    for i in 0..N {
         let order = (i as f32 - center).abs() * slope;
         let mut gain = 1.0 - order;
         gain += gain.abs();
+        peak[i] = gain * gain;
+        bump_phase[i] = wrap_phase(0.25 + order * bumps);
+    }
+    let bump: [f32; N] = std::array::from_fn(|i| sine_below_one(bump_phase[i]));
+    for i in 0..N {
+        let mut gain = peak[i] * (1.0 + bump[i]);
         gain *= gain;
-
-        let b = 0.25 + order * bumps;
-        let bump_factor = 1.0 + sine(b);
-
-        gain *= bump_factor;
         gain *= gain;
-        gain *= gain;
-
         // Not a proper low-pass because of the normalisation, but Plaits
         // finds it the least annoying option.
-        one_pole(&mut amplitudes[j], gain, 0.001);
+        one_pole(&mut amplitudes[i], gain, 0.001);
         // A level falling toward zero would otherwise sink into subnormals.
-        amplitudes[j] = flush_denormal(amplitudes[j]);
-        sum += amplitudes[j];
+        amplitudes[i] = flush_denormal(amplitudes[i]);
     }
 
+    let mut sum = 0.001;
+    for amplitude in amplitudes.iter() {
+        sum += amplitude;
+    }
     let sum = 1.0 / sum;
-    for &j in harmonic_indices {
-        amplitudes[j] *= sum;
+    for amplitude in amplitudes.iter_mut() {
+        *amplitude *= sum;
     }
 }
 
@@ -147,8 +269,9 @@ impl ModelDsp for Additive {
 
     fn new(_work: &mut WorkAllocator) -> Self {
         Self {
-            harmonic_oscillator: std::array::from_fn(|_| HarmonicOscillator::new()),
-            amplitudes: [0.0; NUM_HARMONICS],
+            harmonic_oscillators: HarmonicOscillators::new(),
+            main_amplitudes: [0.0; MAIN_HARMONICS],
+            organ_amplitudes: [0.0; ORGAN_HARMONICS.len()],
         }
     }
 
@@ -168,23 +291,14 @@ impl ModelDsp for Additive {
         let slope = 0.01 + 1.99 * raw_slope * raw_slope * raw_slope;
         let bumps = 16.0 * raw_bumps * raw_bumps;
 
-        update_amplitudes(
-            centroid,
-            slope,
-            bumps,
-            &mut self.amplitudes,
-            &INTEGER_HARMONICS,
+        update_amplitudes(centroid, slope, bumps, &mut self.main_amplitudes);
+        update_amplitudes(centroid, slope, bumps, &mut self.organ_amplitudes);
+        self.harmonic_oscillators.render(
+            f0,
+            &self.main_amplitudes,
+            &self.organ_amplitudes,
+            out,
+            aux,
         );
-        self.harmonic_oscillator[0].render(1, f0, &self.amplitudes[0..], out);
-        self.harmonic_oscillator[1].render(13, f0, &self.amplitudes[12..], out);
-
-        update_amplitudes(
-            centroid,
-            slope,
-            bumps,
-            &mut self.amplitudes[24..],
-            &ORGAN_HARMONICS,
-        );
-        self.harmonic_oscillator[2].render(1, f0, &self.amplitudes[24..], aux);
     }
 }

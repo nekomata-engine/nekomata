@@ -290,7 +290,7 @@ bench-voices:
 bench-web:
     scripts/bench_web.sh
 
-# The Plaits benchmark and the voice budget check on the one Android device or emulator adb sees, run from an adb shell; then the voice budget in 192-frame buffers, pinned to the slowest cores and unpinned, report only. No app, no window. Needs the NDK (DEVELOPING.md "Measuring the synth on web and Android").
+# The Plaits benchmark and the voice budget check on the one Android device or emulator adb sees, run from an adb shell; then the voice budget in 192-frame buffers pinned to the slowest cores, which fails over the slow-core budget, and unpinned, report only. No app, no window. Needs the NDK (DEVELOPING.md "Measuring the synth on web and Android").
 bench-android:
     scripts/bench_android.sh
 

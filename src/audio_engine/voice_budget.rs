@@ -370,6 +370,17 @@ fn start_decaying(e: &AudioEngine) {
 /// A held scenario's render cost over [`BUSY_SECONDS`], in buffers of
 /// `frames` frames.
 fn held_cost(held: Held, frames: usize) -> Cost {
+    let mut times = Vec::new();
+    run_held(held, frames, |_, t| times.push(t));
+    Cost::of(&times, frames)
+}
+
+/// Runs `held` for [`BUSY_SECONDS`] in buffers of `frames` frames, handing
+/// `each` the engine and the render time of every buffer. Every
+/// [`RETRIGGER_FRAMES`] a new note takes the place of the oldest voice,
+/// killed first, so [`VOICE_BUDGET`] voices sound throughout: the voice
+/// limit is higher, so a note on its own would add a voice, not steal one.
+fn run_held(held: Held, frames: usize, mut each: impl FnMut(&AudioEngine, f64)) {
     let e = held.engine();
     let mut buf = vec![0.0f32; frames * 2];
     // Built before timing: reading Lua isn't the mixer's work.
@@ -377,17 +388,35 @@ fn held_cost(held: Held, frames: usize) -> Cost {
         .map(|n| held.instrument(VOICE_BUDGET as u32 + n))
         .collect();
     held.start(&e);
+    let mut sounding: std::collections::VecDeque<u32> = (1..=VOICE_BUDGET as u32).collect();
     let buffers = BUSY_SECONDS * SAMPLE_RATE as usize / frames;
     let retrigger = (RETRIGGER_FRAMES / frames).max(1);
-    let times: Vec<f64> = (0..buffers)
-        .map(|b| {
-            if b > 0 && b % retrigger == 0 {
-                e.post(Event::NoteOn(notes[(b / retrigger) % notes.len()]));
+    for b in 0..buffers {
+        if b > 0 && b % retrigger == 0 {
+            let note = notes[(b / retrigger) % notes.len()];
+            if let Some(oldest) = sounding.pop_front() {
+                e.post(Event::Kill { id: oldest });
             }
-            render_buffer(&e, &mut buf)
-        })
-        .collect();
-    Cost::of(&times, frames)
+            sounding.push_back(note.id);
+            e.post(Event::NoteOn(note));
+        }
+        let t = render_buffer(&e, &mut buf);
+        each(&e, t);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_busiest_scenario_keeps_its_voice_budget_sounding_as_new_notes_come() {
+    let mut most = 0;
+    let mut last = 0;
+    run_held(Held::Busiest(Model::Fm2), BUFFER_FRAMES, |e, _| {
+        let voices = unsafe { &*e.voices.get() };
+        last = voices.iter().filter(|v| v.active).count();
+        most = most.max(last);
+    });
+    assert_eq!(most, VOICE_BUDGET, "never more than the budget");
+    assert_eq!(last, VOICE_BUDGET, "still the budget at the end");
 }
 
 /// The decaying scenario's render cost from the strike until every voice
@@ -534,21 +563,69 @@ fn a_slow_core_line_is_over_on_its_mean_or_its_p99() {
     assert!(cost(0.5, 1.01).over_slow_core_budget());
 }
 
+#[cfg(test)]
+#[test]
+fn the_slow_core_gate_fails_on_any_line_over_or_a_decay_that_never_ends() {
+    let cost = |mean, p99| Cost {
+        mean,
+        p99,
+        max: p99,
+        seconds: 1.0,
+    };
+    let within = [cost(0.8, 1.0), cost(0.3, 0.4)];
+    assert!(within_slow_core_budget(within.iter(), true));
+    let one_over = [cost(0.3, 0.4), cost(0.79, 1.02)];
+    assert!(!within_slow_core_budget(one_over.iter(), true));
+    assert!(!within_slow_core_budget(within.iter(), false));
+}
+
 /// What a voice budget run's results decide.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Gate {
     /// The run passes or fails on [`BUDGET`].
     Budget,
-    /// Report only: lines over the slow-core budget (mean
-    /// [`SLOW_MEAN_BUDGET`], p99 [`SLOW_P99_BUDGET`]) are marked, and the
+    /// The run passes or fails on the slow-core budget (mean
+    /// [`SLOW_MEAN_BUDGET`], p99 [`SLOW_P99_BUDGET`]): a line over it is
+    /// marked, and fails the run.
+    SlowCore,
+    /// Report only: lines over the slow-core budget are marked, and the
     /// run always passes.
     ReportSlowCore,
+}
+
+impl Gate {
+    /// Whether lines over the slow-core budget are marked.
+    fn marks_slow_core(self) -> bool {
+        matches!(self, Gate::SlowCore | Gate::ReportSlowCore)
+    }
+}
+
+/// Whether every one of `costs` is within the slow-core budget and the
+/// decaying voices fell `silent`: [`Gate::SlowCore`]'s pass.
+fn within_slow_core_budget<'a>(mut costs: impl Iterator<Item = &'a Cost>, silent: bool) -> bool {
+    silent && !costs.any(Cost::over_slow_core_budget)
+}
+
+/// The slow-core budget, as the report prints it.
+fn slow_core_budget_text() -> String {
+    format!(
+        "{:.0}% mean, {:.0}% p99",
+        SLOW_MEAN_BUDGET * 100.0,
+        SLOW_P99_BUDGET * 100.0
+    )
+}
+
+/// Prints that the decaying voices still sound, after `prefix`.
+fn print_still_sounding(prefix: &str) {
+    println!("{prefix}the decaying voices still sound after {DECAY_MAX_SECONDS} s");
 }
 
 /// Runs every scenario in buffers of `frames` frames, prints their cost,
 /// and says whether the run passes: under [`Gate::Budget`], whether the
 /// mixer stays within [`BUDGET`] in each and the decaying voices fall
-/// silent; under [`Gate::ReportSlowCore`], always. With `only`, runs just
+/// silent; under [`Gate::SlowCore`], whether every line is within the
+/// slow-core budget and the decaying voices fall silent; under
+/// [`Gate::ReportSlowCore`], always. With `only`, runs just
 /// that model's busiest scenario, and passes when it is within the budget
 /// its gate names.
 pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
@@ -563,6 +640,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         );
         return match gate {
             Gate::Budget => cost.mean < BUDGET,
+            Gate::SlowCore => within_slow_core_budget([&cost].into_iter(), true),
             Gate::ReportSlowCore => true,
         };
     }
@@ -576,10 +654,13 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     let (decay, tail, silent) = decaying_cost(frames);
     let budget = match gate {
         Gate::Budget => format!("budget {:.0}% mean", BUDGET * 100.0),
+        Gate::SlowCore => format!(
+            "slow-core budget {}, lines over it marked OVER",
+            slow_core_budget_text()
+        ),
         Gate::ReportSlowCore => format!(
-            "report only, lines over the slow-core budget ({:.0}% mean, {:.0}% p99) marked OVER",
-            SLOW_MEAN_BUDGET * 100.0,
-            SLOW_P99_BUDGET * 100.0,
+            "report only, lines over the slow-core budget ({}) marked OVER",
+            slow_core_budget_text()
         ),
     };
     println!(
@@ -588,7 +669,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         frames as f64 * 1000.0 / SAMPLE_RATE as f64,
     );
     let print = |cost: &Cost, what: &str| {
-        let over = gate == Gate::ReportSlowCore && cost.over_slow_core_budget();
+        let over = gate.marks_slow_core() && cost.over_slow_core_budget();
         println!("{}{}", cost.line(what), if over { "  OVER" } else { "" });
     };
     for (model, cost) in &busy {
@@ -606,11 +687,28 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
         &format!("{VOICE_BUDGET} decaying voices, longest send tails"),
     );
     print(&tail, "  their last quarter (the quiet tail)");
-    if gate == Gate::ReportSlowCore {
-        if !silent {
-            println!("the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+    match gate {
+        Gate::Budget => {}
+        Gate::SlowCore => {
+            if !silent {
+                print_still_sounding("FAILED: ");
+            }
+            let lines = busy.iter().map(|(_, c)| c).chain([&sample, &decay, &tail]);
+            let within = within_slow_core_budget(lines, silent);
+            if !within {
+                println!(
+                    "OVER BUDGET: a line marked OVER is past the slow-core budget ({})",
+                    slow_core_budget_text()
+                );
+            }
+            return within;
         }
-        return true;
+        Gate::ReportSlowCore => {
+            if !silent {
+                print_still_sounding("");
+            }
+            return true;
+        }
     }
     let worst = busy
         .iter()
@@ -623,7 +721,7 @@ pub(crate) fn report(frames: usize, gate: Gate, only: Option<Model>) -> bool {
     ]);
     let mut within = silent;
     if !silent {
-        println!("FAILED: the decaying voices still sound after {DECAY_MAX_SECONDS} s");
+        print_still_sounding("FAILED: ");
     }
     for (cost, what) in checks {
         if cost.mean >= BUDGET {

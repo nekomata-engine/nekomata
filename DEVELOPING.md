@@ -319,13 +319,16 @@ don't build there), which exits non-zero over budget:
 - `just bench-android` builds it for the ABI of the one device or emulator
   `adb` sees, pushes it to `/data/local/tmp` and runs it from a shell there.
   That run, in 480-frame buffers on whichever core the scheduler picks (a
-  fast one), is the pass or fail. Two report-only voice budget runs follow
-  in 192-frame (4 ms) buffers, the bursts a low-latency AAudio stream asks
-  for (`nekomata-synth-bench --frames 192 --report-only --voices-only`):
-  one pinned with `taskset` to the CPUs sharing the lowest
-  `cpufreq/cpuinfo_max_freq`, read on the device, and one unpinned. Each
-  prints the mean, p99 and slowest buffer per scenario and marks `OVER` a
-  line past the slow-core budget (mean 80%, p99 100%, ADR 0021).
+  fast one), is one pass or fail. Two voice budget runs follow in
+  192-frame (4 ms) buffers, the bursts a low-latency AAudio stream asks
+  for. The first, pinned with `taskset` to the CPUs sharing the lowest
+  `cpufreq/cpuinfo_max_freq`, read on the device, is the other pass or
+  fail (`nekomata-synth-bench --frames 192 --slow-core --voices-only`):
+  any scenario past the slow-core budget (mean 80%, p99 100%, ADR 0021)
+  fails the run: each model's, the looping samples', the decay's and its
+  tail's. The second, unpinned, is report only (`--report-only` in place
+  of `--slow-core`; the two exclude each other). Each prints the mean, p99 and slowest
+  buffer per scenario and marks `OVER` a line past the slow-core budget.
   `--model NAME` (`synth.NAME`, such as `ADDITIVE`) runs only that model's
   busiest scenario, for profiling one model. To profile on the phone, build
   the bench as `scripts/bench_android.sh` does with

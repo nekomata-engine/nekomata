@@ -41,7 +41,7 @@ function _update(dt)
   -- A bonk plays to its end before the cat walks or idles again.
   if input.pressed(input.BTN1) then
     cat:play("bonk", true)
-  elseif cat.name ~= "bonk" or cat:done() then
+  elseif not cat:playing("bonk") then
     cat:play(dir ~= 0 and "walk" or "idle") -- no-op if already playing
   end
 

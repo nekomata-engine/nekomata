@@ -62,13 +62,39 @@ function Player:spr()
   return anim.frame(a, self.t)
 end
 
---- True once a `"once"` animation has reached its end.
-function Player:done()
-  local a = current(self)
-  if a == nil or a.mode ~= "once" then return false end
+-- True once the current animation `a`, a `"once"`, has reached its
+-- end. A loop never has.
+local function ended(self, a)
+  if a.mode ~= "once" then return false end
   local total_ms = 0
   for _, f in ipairs(a.frames) do total_ms = total_ms + f.ms end
   return self.t * 1000 >= total_ms
+end
+
+-- True when `name` is nil (any animation) or names the current one.
+-- Raises at the caller of the player method when `set` has no
+-- animation `name`.
+local function names_current(self, name)
+  if name == nil then return true end
+  if self.set[name] == nil then unknown(self.set, name, 3) end
+  return name == self.name
+end
+
+--- True once a `"once"` animation has reached its end. Given `name`,
+--- only when `name` is the current animation.
+function Player:done(name)
+  if not names_current(self, name) then return false end
+  local a = current(self)
+  return a ~= nil and ended(self, a)
+end
+
+--- True from a `play` until a `"once"` animation reaches its end; a
+--- loop plays on. Given `name`, only when `name` is the current
+--- animation.
+function Player:playing(name)
+  if not names_current(self, name) then return false end
+  local a = current(self)
+  return a ~= nil and not ended(self, a)
 end
 
 --- Returns a player for `set`, a table of animations by name (usually an

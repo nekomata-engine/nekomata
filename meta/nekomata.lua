@@ -1628,9 +1628,22 @@ function AnimationPlayer:update(dt) end
 function AnimationPlayer:spr() end
 
 ---True once a `"once"` animation has reached its end (it then holds its
----last frame). Always false for a `"loop"` animation.
+---last frame). Always false for a `"loop"` animation. Given `name`, true
+---only when `name` is the current animation, so `p:done("attack")` is
+---`p.name == "attack" and p:done()`. Raises the `play` error if `set`
+---has no animation `name`.
+---@param name? string
 ---@return boolean
-function AnimationPlayer:done() end
+function AnimationPlayer:done(name) end
+
+---True from a `play` until a `"once"` animation reaches its end; a
+---`"loop"` animation plays on, and `speed = 0` does not end it. False
+---before the first `play`. Given `name`, true only when `name` is the
+---current animation, so `not p:playing("attack")` holds input until an
+---attack ends. Raises the `play` error if `set` has no animation `name`.
+---@param name? string
+---@return boolean
+function AnimationPlayer:playing(name) end
 
 ---Drop-in math/geometry helpers. Pure Lua, no engine state. Source
 ---lives in `runtime/util.lua` — read it for full implementations or

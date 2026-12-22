@@ -527,7 +527,9 @@ pub fn main() -> ExitCode {
 /// - `--frames N`: the voice budget's buffer size;
 /// - `--report-only`: the voice budget is reported against the slow-core
 ///   budget and never fails the run;
-/// - `--voices-only`: skip the Plaits benchmark.
+/// - `--voices-only`: skip the Plaits benchmark;
+/// - `--model NAME`: the voice budget runs only the busiest scenario of
+///   the model `NAME` (`synth.NAME`), for profiling one model (#379).
 #[cfg(feature = "synth-bench")]
 pub fn synth_bench() -> std::process::ExitCode {
     use audio_engine::voice_budget::{self, Gate};
@@ -535,6 +537,7 @@ pub fn synth_bench() -> std::process::ExitCode {
     let mut frames = voice_budget::BUFFER_FRAMES;
     let mut gate = Gate::Budget;
     let mut plaits_bench = true;
+    let mut only = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -547,10 +550,20 @@ pub fn synth_bench() -> std::process::ExitCode {
             },
             "--report-only" => gate = Gate::ReportSlowCore,
             "--voices-only" => plaits_bench = false,
+            "--model" => match args
+                .next()
+                .and_then(|n| plaits::Model::ALL.iter().find(|m| m.lua_name() == n))
+            {
+                Some(&m) => only = Some(m),
+                None => {
+                    eprintln!("--model needs a model's name, such as ADDITIVE");
+                    return ExitCode::from(2);
+                }
+            },
             other => {
                 eprintln!(
                     "unknown argument {other}; usage: \
-                     nekomata-synth-bench [--frames N] [--report-only] [--voices-only]"
+                     nekomata-synth-bench [--frames N] [--report-only] [--voices-only] [--model NAME]"
                 );
                 return ExitCode::from(2);
             }
@@ -560,7 +573,7 @@ pub fn synth_bench() -> std::process::ExitCode {
         plaits::bench::report();
         println!();
     }
-    if voice_budget::report(frames, gate) {
+    if voice_budget::report(frames, gate, only) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

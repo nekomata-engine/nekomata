@@ -38,6 +38,11 @@ pub enum CommandType {
     Sdl,
 }
 
+/// The `HOP` value that silences a song's track until its row ends,
+/// `HOPFF` (ADR 0035, ADR 0036), where any other sends the chain's next
+/// phrase to that step.
+pub const HOP_STOP: u8 = 0xFF;
+
 /// One step command: its type and its value, `0x00..=0xFF`. A step holds
 /// up to three, one per command column ([`StepCommands`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,7 +394,7 @@ impl StepCommand {
                 0xFF => "always play".into(),
                 _ => format!("play {percent}% of the time, else hold"),
             },
-            Hop if v == 0xFF => "then stop this track".into(),
+            Hop if v == HOP_STOP => "then rest until the row ends".into(),
             Hop => format!("then play the next phrase from its step {v}"),
             Tpo => format!("set the song tempo to {v} bpm"),
             Pit => format!("transpose {}", semitones(f32::from(v as i8))),
@@ -623,7 +628,7 @@ mod tests {
             explained("HOP0A"),
             "then play the next phrase from its step 10"
         );
-        assert_eq!(explained("HOPFF"), "then stop this track");
+        assert_eq!(explained("HOPFF"), "then rest until the row ends");
         assert_eq!(explained("TPO78"), "set the song tempo to 120 bpm");
     }
 

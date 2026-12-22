@@ -357,6 +357,21 @@ impl PatternClock {
         self.step_samples = step_samples(self.bpm, steps_per_beat);
     }
 
+    /// Starts step `from` at exact sample `at` and runs at `bpm` and
+    /// `steps_per_beat` from it, `now` being the sample the next
+    /// [`PatternClock::tick`] counts: how a song starts every track of a
+    /// row on the sample its row starts, whatever each played before
+    /// (ADR 0036). Kept fractional, so it drifts no sample.
+    pub fn start_at(&mut self, bpm: f32, steps_per_beat: f32, from: u64, at: f64, now: u64) {
+        self.elapsed = now;
+        self.base_sample = at;
+        self.base_tick = from * TICKS_PER_STEP;
+        self.next_tick = self.base_tick;
+        self.bpm = bpm;
+        self.steps_per_beat = steps_per_beat;
+        self.step_samples = step_samples(bpm, steps_per_beat);
+    }
+
     /// Advances one sample. Returns the tick that starts on this sample,
     /// if one does: tick 0 is a step's start.
     pub fn tick(&mut self) -> Option<ClockTick> {

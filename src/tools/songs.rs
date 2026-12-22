@@ -13,21 +13,26 @@
 //! # Arrangement screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
-//!   `Ctrl+Shift+N`), the song's bpm as an encoder, LOOP (a click toggles
-//!   it), what plays (for the song, its play time and tempo), CLEAR UNUSED
-//!   and SPACE. CLEAR UNUSED counts the song's **unused** chains and
+//!   `Ctrl+Shift+N`), the song's bpm as an encoder, what plays (for the
+//!   song, its play time and tempo), CLEAR UNUSED and SPACE. CLEAR UNUSED counts the song's **unused** chains and
 //!   phrases (`2 ch 5 ph`, or a dimmed `none`); a click removes them all
 //!   as one edit, toasts the counts and logs their names. A phrase screen
 //!   left without its phrase shows the song's first.
 //! - **Song grid** (left): 8 tracks by rows, each **song cell** a chain's
 //!   name or empty, and each track's playing row. It scrolls past the last
-//!   filled row. `Enter` on a song cell opens its chain in the chain pane;
-//!   on an empty one it makes a new chain (`01`, `02`, ...) holding a new
-//!   phrase. `Delete` clears song cells in place, `Shift+arrows` select a
-//!   rectangle, `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut (clearing) and
-//!   paste (overwriting down and right, cut short at track 8), and
-//!   `Alt+Up` / `Alt+Down` move the song cells a row, swapping with what
-//!   they pass.
+//!   filled row. The row-number column shows each row's **row markers**
+//!   (ADR 0036): `[` loop start, `]` loop back, `■` stop. `Ctrl+L`,
+//!   `Ctrl+B` and `Ctrl+E` toggle them on the cursor's row, and a click on
+//!   a marker's slot toggles it on that row. `Enter` on a song cell opens
+//!   its chain in the chain pane; on an empty one it makes a new chain
+//!   (`01`, `02`, ...) holding a new phrase. `Delete` clears song cells in
+//!   place, `Insert` adds an empty row at the cursor and `Ctrl+Delete`
+//!   deletes the selection's rows, `Shift+arrows` select a rectangle,
+//!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` copy, cut (clearing) and paste
+//!   (overwriting down and right, cut short at track 8), and `Alt+Up` /
+//!   `Alt+Down` move the song cells a row, swapping with what they pass.
+//!   A row's markers move with it when rows are added or deleted, and
+//!   when song cells across all 8 tracks move.
 //! - **Chain pane** (right): the chain under the cursor, one line per
 //!   **chain entry** (phrase and transpose) and an empty line for a new
 //!   one; `Left` / `Right` pick the column. `Enter` opens the chain
@@ -37,11 +42,11 @@
 //!   `Ctrl+C` / `Ctrl+X` / `Ctrl+V` and `Alt+Up/Down` work as on the grid
 //!   (pasting cut short at line 16).
 //! - **Song overview** (bottom): the song in time order from the row it
-//!   plays from (the top while nothing plays), a lane per track, so steps
-//!   that start together line up whatever row each track is on
-//!   ([`song_time`](super::song_time)). The ruler gives the play time at
-//!   each bar; while the song plays the playhead is drawn and the view
-//!   follows it. A click moves the song grid's cursor, the chain pane and
+//!   plays from (the top while nothing plays), a lane per track, its rows
+//!   lined up in time across the lanes, each row's start marked and each
+//!   loop bracketed ([`song_time`](super::song_time)). The ruler gives the
+//!   play time at each bar; while the song plays the playhead is drawn and
+//!   the view follows it, through a loop back and a jump. A click moves the song grid's cursor, the chain pane and
 //!   the phrase screen to the step playing there; the wheel scrolls it.
 //!
 //! On a song cell and a chain entry's phrase, `Ctrl+Left/Right` step
@@ -54,7 +59,7 @@
 //! (song cells' phrases too), and `Ctrl+R` renames the chain or phrase
 //! everywhere it's named. `Space` plays the song from the top on the grid
 //! (`Shift+Space` from the cursor's row) and the chain alone on the chain
-//! pane; while the song plays the grid's cursor follows the playhead. A
+//! pane; while the song plays the grid's cursor follows the song's row. A
 //! refused action changes nothing and logs one line.
 //!
 //! # Phrase screen
@@ -2720,7 +2725,7 @@ mod tests {
                 "local s = require('songs.tune')
                  return song.compile({ bpm = s.bpm, instruments = s.instruments,
                    phrases = { ['01'] = s.phrases['01'] }, chains = { ['01'] = { '01' } },
-                   rows = { { '01' } } })",
+                   rows = { { '01', loop_back = true } } })",
             )
             .eval()
             .unwrap();

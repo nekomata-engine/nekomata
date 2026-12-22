@@ -373,6 +373,7 @@ examples:
     just example spr
     just example sound
     just example presets
+    just example sections
     just example jumper
     just example multifile
     just example operators

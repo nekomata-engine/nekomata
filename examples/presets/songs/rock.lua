@@ -1,7 +1,7 @@
--- Song file written by nekomata migrate from a pattern file.
+-- Song file written by the nekomata song editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
 return {
   bpm = 120,
-  loop = true,
   instruments = {
     drums_kick_beater = require("instruments.drums_kick_beater"),
     drums_snare_room = require("instruments.drums_snare_room"),
@@ -137,6 +137,6 @@ return {
     lead = { "lead" },
   },
   rows = {
-    { "kick", "snare", "hat", "crash", "bass", "rhythm", "organ", "lead" },
+    { "kick", "snare", "hat", "crash", "bass", "rhythm", "organ", "lead", loop_back = true },
   },
 }

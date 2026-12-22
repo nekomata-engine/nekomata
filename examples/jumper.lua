@@ -162,10 +162,10 @@ end
 SongStale = true
 
 -- One row of four tracks, each a chain of one phrase: the bass, then the
--- pad's three voices. Every phrase is 32 steps, so they loop together.
+-- pad's three voices. Every phrase is 32 steps, so they loop together:
+-- the row's loop back sends play back to it at its end.
 local SONG = {
   bpm = 167,
-  loop = true,
   instruments = {
     bass = {
       model = synth.VA,
@@ -188,7 +188,7 @@ local SONG = {
     pad2 = { "pad2" },
     pad3 = { "pad3" },
   },
-  rows = { { "bass", "pad1", "pad2", "pad3" } },
+  rows = { { "bass", "pad1", "pad2", "pad3", loop_back = true } },
 }
 
 local function start_song_if_stale()

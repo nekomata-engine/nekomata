@@ -1,6 +1,7 @@
 //! `nekomata migrate`: brings a project's files up to date. It moves a
 //! project from patch files to instrument files (ADR 0021), then from the
-//! step slide to `PSL` (ADR 0025), then from patterns to songs (ADR 0028). Each `patches/<name>.lua` becomes
+//! step slide to `PSL` (ADR 0025), then from patterns to songs (ADR 0028),
+//! then from a song's `loop` to row markers (ADR 0036). Each `patches/<name>.lua` becomes
 //! `instruments/<name>.lua`, every `require("patches.<name>")` in the
 //! project's Lua files links `instruments.<name>` instead, and pattern
 //! files name their tracks' sounds `instruments` instead of `patches`.
@@ -46,6 +47,16 @@
 //! It also lists the song files whose phrases use `HOP`, which ends the
 //! phrase now (ADR 0035) and so can't write the jump within a phrase
 //! those files were written for; they are left as they are.
+//!
+//! Then song files lose the `loop` field (ADR 0036): `loop = true` becomes
+//! `loop_back = true` on the last row, and `loop = false` just goes. Every
+//! song file is then checked, and none changed: rows line up in time now,
+//! so a row whose chains differ in length plays differently (the shorter
+//! ones repeat and are cut off at the longest's end), and those rows are
+//! listed by song, row (from 0) and track; a song file with no `loop` and
+//! no row marker, which used to loop and now stops, is named; and one that
+//! doesn't read or compile is named with why. These are warnings, given
+//! every run.
 
 use super::instrument_doc::{self, InstrumentDoc};
 use super::restricted_loader::{self, Data};
@@ -257,8 +268,11 @@ fn fitted_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
 /// by [`fitted_names`]), playing its
 /// steps at the pattern's `steps_per_beat` and starting on its instrument,
 /// in a chain of the same name holding just that phrase. The song takes
-/// the pattern's `bpm` and `loop`, and its columns keep the pattern's
-/// track order. Each instrument the pattern links is linked once, under
+/// the pattern's `bpm`, a looping pattern's row a loop back (ADR 0036),
+/// and its columns keep the pattern's
+/// track order. A one-shot pattern's shorter tracks are padded with rests
+/// to its longest track's length: a song's shorter chain repeats to fill
+/// its row, where the pattern's track fell silent. Each instrument the pattern links is linked once, under
 /// its file's name.
 pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
     use super::step_doc::{TOKENS_PER_LINE, file_token, key, lua_string};
@@ -295,11 +309,22 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             }
         }
     }
+    // A one-shot pattern's track falls silent once it runs out, where a
+    // song's shorter chain repeats to fill its row (ADR 0036): rests to
+    // the longest track's end keep it silent, as running out releases its
+    // note on the step after its last.
+    if !pattern.looping {
+        let longest = pattern.tracks.iter().map(|t| t.steps.len()).max();
+        for track in &mut pattern.tracks {
+            track
+                .steps
+                .resize(longest.unwrap_or(0), super::step_doc::Step::REST);
+        }
+    }
     let number = super::instrument_doc::format_number;
     let mut out =
         String::from("-- Song file written by nekomata migrate from a pattern file.\nreturn {\n");
     out.push_str(&format!("  bpm = {},\n", number(pattern.bpm)));
-    out.push_str(&format!("  loop = {},\n", pattern.looping));
     out.push_str("  instruments = {\n");
     let mut linked: Vec<&str> = Vec::new();
     for track in &pattern.tracks {
@@ -339,7 +364,11 @@ pub(crate) fn song_text(pattern_text: &str) -> Result<String, String> {
             lua_string(name)
         ));
     }
-    let cells: Vec<String> = names.iter().map(|name| lua_string(name)).collect();
+    let mut cells: Vec<String> = names.iter().map(|name| lua_string(name)).collect();
+    // A looping pattern loops its one row, unless that row plays nothing.
+    if pattern.looping && !cells.is_empty() {
+        cells.push("loop_back = true".into());
+    }
     let row = if cells.is_empty() {
         "{}".to_string()
     } else {
@@ -489,6 +518,18 @@ fn to_lua(lua: &mlua::Lua, data: &Data) -> Result<mlua::Value, String> {
     })
 }
 
+/// A song's row whose chains differ in length in beats: since ADR 0036
+/// its shorter chains repeat and are cut off at its longest's end, where
+/// each track used to wrap on its own length.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UnevenRow {
+    /// The row, from 0 as the song grid and `song.play` count it.
+    pub row: usize,
+    /// Its tracks whose chains are shorter than the row's longest, from 1
+    /// as the song grid's `T1` to `T8`.
+    pub tracks: Vec<usize>,
+}
+
 /// What [`migrate_project`] did.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Report {
@@ -519,6 +560,23 @@ pub(crate) struct Report {
     /// (ADR 0035), relative to the project, with those phrases' names.
     /// Migrate can't rewrite them: the user checks them by ear.
     pub hop_songs: Vec<(PathBuf, Vec<String>)>,
+    /// Song files whose retired `loop` field went (ADR 0036): `true`
+    /// became a loop back on the last row. Relative to the project.
+    pub looped_songs: Vec<PathBuf>,
+    /// Song files whose `loop` stays, and why.
+    pub loop_problems: Vec<(PathBuf, String)>,
+    /// Every song file's rows whose chains differ in length in beats,
+    /// which play differently now (ADR 0036), per song file. A warning,
+    /// given every run: migrate leaves the notes as they are.
+    pub uneven_rows: Vec<(PathBuf, Vec<UnevenRow>)>,
+    /// Song files that had no `loop` and have no row marker: a song file
+    /// with no `loop` looped before ADR 0036, and stops after its last row
+    /// now. A warning, given every run: migrate can't tell one written to
+    /// loop from one written to stop, so leaves them as they are.
+    pub stopping_songs: Vec<PathBuf>,
+    /// Song files whose rows couldn't be checked, as they don't read or
+    /// don't compile, and why: the song editor opens them read-only.
+    pub unchecked_songs: Vec<(PathBuf, String)>,
 }
 
 /// Migrates the project at `dir` (see the module doc).
@@ -588,8 +646,126 @@ pub(crate) fn migrate_project(dir: &Path) -> Result<Report, String> {
     }
     move_step_slides(dir, &mut report)?;
     write_songs(dir, &mut report)?;
+    retire_song_loops(dir, &mut report)?;
+    check_songs(dir, &mut report);
     report.hop_songs = hop_songs(dir);
     Ok(report)
+}
+
+/// The `loop` field's retirement (ADR 0036): each song file under `dir`'s
+/// `songs/` that still has one loses it ([`song_without_loop`]).
+fn retire_song_loops(dir: &Path, report: &mut Report) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect_lua_files(&dir.join("songs"), &mut files);
+    files.sort();
+    for path in files {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match song_without_loop(&text) {
+            Ok(None) => {}
+            Ok(Some(new)) => {
+                std::fs::write(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
+                report.looped_songs.push(rel);
+            }
+            Err(why) => report.loop_problems.push((rel, why)),
+        }
+    }
+    Ok(())
+}
+
+/// Checks every song file under `dir`'s `songs/` but those whose `loop`
+/// stays, changing none: reports its rows that play differently since
+/// ADR 0036 ([`Report::uneven_rows`]), names it if it now stops where it
+/// used to loop ([`Report::stopping_songs`]), and says why when it can't
+/// be checked ([`Report::unchecked_songs`]).
+fn check_songs(dir: &Path, report: &mut Report) {
+    let mut files = Vec::new();
+    collect_lua_files(&dir.join("songs"), &mut files);
+    files.sort();
+    for path in files {
+        let rel = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+        if report.loop_problems.iter().any(|(p, _)| *p == rel) {
+            continue;
+        }
+        let checked = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| super::song_doc::read(&text))
+            .and_then(|song| Ok((super::song_doc::compiled(&song)?, song)));
+        let (compiled, song) = match checked {
+            Ok(checked) => checked,
+            Err(why) => {
+                report.unchecked_songs.push((rel, why));
+                continue;
+            }
+        };
+        let uneven = uneven_rows(&compiled);
+        if !uneven.is_empty() {
+            report.uneven_rows.push((rel.clone(), uneven));
+        }
+        let unmarked = song
+            .markers
+            .iter()
+            .all(|m| *m == crate::song::RowMarkers::default());
+        if unmarked && !report.looped_songs.contains(&rel) {
+            report.stopping_songs.push(rel);
+        }
+    }
+}
+
+/// Song file `text` without its `loop` field, or `None` when it has none,
+/// or why it can't lose it. `loop = true` becomes `loop_back = true` on
+/// the last row, unless the loop it closes plays no chain (a new song's
+/// one empty row), and the file is written as the song editor writes it;
+/// `loop = false` just goes, as a song stops after its last row anyway.
+fn song_without_loop(text: &str) -> Result<Option<String>, String> {
+    use super::song_doc;
+    let Ok(Data::Table(entries)) = restricted_loader::read(text) else {
+        // Not plain data: the song editor says what's wrong.
+        return Ok(None);
+    };
+    let Some((_, looping)) = entries.iter().find(|(k, _)| k.is_key("loop")) else {
+        return Ok(None);
+    };
+    let Data::Bool(looping) = *looping else {
+        return Err(
+            "its `loop` isn't true or false; delete it by hand, and give the row \
+             to loop back from `loop_back = true`"
+                .into(),
+        );
+    };
+    let by_hand = "its `loop` couldn't be taken out; delete it by hand, and give its last row \
+         `loop_back = true` if it was true";
+    let without = remove_top_level_key(text, "loop").ok_or(by_hand)?;
+    let mut song = song_doc::read(&without).map_err(|why| format!("{why}; {by_hand}"))?;
+    let mut new = without;
+    let plays = |r: usize| song.rows[r].iter().any(Option::is_some);
+    if looping
+        && let Some(last) = song.rows.len().checked_sub(1)
+        && !crate::song::loop_is_empty(&song.markers, last, plays)
+    {
+        song.markers
+            .resize(song.rows.len(), crate::song::RowMarkers::default());
+        song.markers[last].loop_back = true;
+        new = song_doc::save(&song);
+    }
+    Ok(Some(new))
+}
+
+/// The rows of `song` whose chains differ in length in beats: see
+/// [`UnevenRow`].
+fn uneven_rows(song: &crate::song::Song) -> Vec<UnevenRow> {
+    (0..song.rows.len())
+        .filter_map(|row| {
+            let beats = song.row_beats(row);
+            let tracks: Vec<usize> = (0..crate::song::MAX_TRACKS)
+                .filter(|t| song.chain_at(*t, row).is_some_and(|c| c.beats < beats))
+                .map(|t| t + 1)
+                .collect();
+            (!tracks.is_empty()).then_some(UnevenRow { row, tracks })
+        })
+        .collect()
 }
 
 /// The song files under `dir`'s `songs/` whose phrases use `HOP`, with
@@ -1161,10 +1337,18 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     for name in &report.songs {
         println!("patterns/{name}.lua -> songs/{name}.lua");
     }
+    for path in &report.looped_songs {
+        println!("loop -> loop_back: {}", path.display());
+    }
     for (name, reason) in &report.skipped {
         eprintln!("skipped patches/{name}.lua: {reason}");
     }
-    for (path, reason) in report.slide_problems.iter().chain(&report.song_problems) {
+    for (path, reason) in report
+        .slide_problems
+        .iter()
+        .chain(&report.song_problems)
+        .chain(&report.loop_problems)
+    {
         eprintln!("{}: {reason}", path.display());
     }
     for (path, lines) in &report.pattern_callers {
@@ -1199,27 +1383,71 @@ pub(crate) fn run(path: &str) -> crate::error::Result<()> {
     if !report.hop_songs.is_empty() {
         eprintln!(
             "A HOP no longer jumps within its phrase: HOPxx plays the next phrase from its \
-             step xx, and HOPFF stops the track (see NEKOMATA_MANUAL.md, \
+             step xx, and HOPFF silences the track until its row ends (see NEKOMATA_MANUAL.md, \
              \"Migrating from the in-phrase HOP\")."
         );
+    }
+    for (path, rows) in &report.uneven_rows {
+        for UnevenRow { row, tracks } in rows {
+            let tracks: Vec<String> = tracks.iter().map(usize::to_string).collect();
+            let noun = if tracks.len() == 1 { "track" } else { "tracks" };
+            eprintln!(
+                "{}: row {row}: {noun} {} play a shorter chain than the row's longest; \
+                 check how it plays",
+                path.display(),
+                tracks.join(", ")
+            );
+        }
+    }
+    if !report.uneven_rows.is_empty() {
+        eprintln!(
+            "Rows line up in time now: a row lasts as long as its longest chain, and a \
+             shorter chain repeats and is cut off at the row's end, where each track used \
+             to wrap on its own length (see NEKOMATA_MANUAL.md, \"Migrating from `loop`\")."
+        );
+    }
+    for path in &report.stopping_songs {
+        eprintln!(
+            "{}: has no `loop` and no `loop_back`, so it stops after its last row; \
+             check whether it should loop",
+            path.display()
+        );
+    }
+    if !report.stopping_songs.is_empty() {
+        eprintln!(
+            "A song file with no `loop` used to loop, and stops after its last row now. \
+             Migrate leaves these as they are: give the row to loop back from \
+             `loop_back = true` where one should loop (see NEKOMATA_MANUAL.md, \
+             \"Migrating from `loop`\")."
+        );
+    }
+    for (path, why) in &report.unchecked_songs {
+        eprintln!("{}: rows not checked: {why}", path.display());
     }
     // Warnings, not changes.
     let changed = Report {
         pattern_callers: Vec::new(),
         hop_songs: Vec::new(),
+        uneven_rows: Vec::new(),
+        stopping_songs: Vec::new(),
+        unchecked_songs: Vec::new(),
         ..report.clone()
     };
     if changed == Report::default() {
         println!("nothing to migrate in {}", dir.display());
     }
     println!(
-        "Sounds and patterns written in game code (synth.sfx and pattern.compile tables) \
-         aren't migrated: give each part a `model`, glide with a `PSL` step command \
-         instead of `slide`, and write each pattern as a song (see NEKOMATA_MANUAL.md, \
-         \"Migrating from patches\", \"Migrating from the step slide\" and \
-         \"Migrating from patterns\")."
+        "Sounds, patterns and songs written in game code (synth.sfx, pattern.compile and \
+         song.compile tables) aren't migrated: give each part a `model`, glide with a \
+         `PSL` step command instead of `slide`, write each pattern as a song, and give a \
+         song's last row `loop_back = true` instead of its `loop = true` (see \
+         NEKOMATA_MANUAL.md, \"Migrating from patches\", \"Migrating from the step \
+         slide\", \"Migrating from patterns\" and \"Migrating from `loop`\")."
     );
-    let problems = report.skipped.len() + report.slide_problems.len() + report.song_problems.len();
+    let problems = report.skipped.len()
+        + report.slide_problems.len()
+        + report.song_problems.len()
+        + report.loop_problems.len();
     if problems == 0 {
         Ok(())
     } else {
@@ -1789,7 +2017,13 @@ return {
         assert!(instrument_doc::load(&read(&dir, "instruments/acid.lua").unwrap()).is_ok());
 
         let again = migrate_project(dir.path()).unwrap();
-        assert_eq!(again, Report::default(), "nothing left to migrate");
+        // The song's shorter track repeats in its row, which the warning
+        // names every run.
+        let warnings = Report {
+            uneven_rows: again.uneven_rows.clone(),
+            ..Report::default()
+        };
+        assert_eq!(again, warnings, "nothing left to migrate");
     }
 
     #[test]
@@ -1866,12 +2100,13 @@ return {
 
     #[test]
     fn a_pattern_file_becomes_a_one_row_song_of_a_phrase_and_chain_per_track() {
+        // A one-shot pattern's shorter track rests to its longest's end,
+        // as it fell silent there.
         assert_eq!(
             song_text(DUET).unwrap(),
             r#"-- Song file written by nekomata migrate from a pattern file.
 return {
   bpm = 112,
-  loop = false,
   instruments = {
     keys = require("instruments.keys"),
   },
@@ -1888,7 +2123,8 @@ return {
       steps_per_beat = 3,
       instrument = "keys",
       steps = {
-        "C2", "-",
+        "C2", "-", "-", "-",
+        "-",
       },
     },
   },
@@ -1929,7 +2165,7 @@ return {
                 "  chains = {\n    strings_ = { \"strings_\" },\n    \
                  strin_02 = { \"strin_02\" },\n    drum_kit = { \"drum_kit\" },\n    \
                  strin_01 = { \"strin_01\" },\n  },\n  rows = {\n    \
-                 { \"strings_\", \"strin_02\", \"drum_kit\", \"strin_01\" },\n"
+                 { \"strings_\", \"strin_02\", \"drum_kit\", \"strin_01\", loop_back = true },\n"
             ),
             "{song}"
         );
@@ -2180,7 +2416,6 @@ return {
     fn song_files_whose_phrases_hop_are_listed_and_left_as_they_are() {
         let hopping = r#"return {
   bpm = 120,
-  loop = true,
   instruments = { keys = require("instruments.keys") },
   phrases = {
     a = { steps_per_beat = 4, instrument = "keys", steps = { "C4", { note = "-", cmd2 = "HOP00" } } },
@@ -2212,6 +2447,171 @@ return {
         assert_eq!(
             read(&dir, "instruments/bass.lua").as_deref(),
             Some("return { model = synth.FM2 }\n")
+        );
+    }
+
+    /// A two-row song file as the song editor writes it, with `loop`
+    /// written after its tempo (`""` writes none). Each row's chains play
+    /// one beat (four steps at four a beat) unless `long` gives row 2's
+    /// second chain two.
+    fn looping_song(looping: &str, long: bool) -> String {
+        let second = if long {
+            "\"C3\", \"-\", \"-\", \"-\",\n        \"-\", \"-\", \"-\", \"-\""
+        } else {
+            "\"C3\", \"-\", \"-\", \"-\""
+        };
+        let loop_line = if looping.is_empty() {
+            String::new()
+        } else {
+            format!("  loop = {looping},\n")
+        };
+        format!(
+            "\
+-- Song file written by the nekomata song editor.
+-- Hand edits that aren't plain data are lost when the editor saves.
+return {{
+  bpm = 120,
+{loop_line}  instruments = {{
+    keys = require(\"instruments.keys\"),
+  }},
+  phrases = {{
+    a = {{
+      steps_per_beat = 4,
+      instrument = \"keys\",
+      steps = {{
+        \"C4\", \"-\", \"E4\", \"-\",
+      }},
+    }},
+    b = {{
+      steps_per_beat = 4,
+      instrument = \"keys\",
+      steps = {{
+        {second},
+      }},
+    }},
+  }},
+  chains = {{
+    a = {{ \"a\" }},
+    b = {{ \"b\" }},
+  }},
+  rows = {{
+    {{ \"a\", \"a\" }},
+    {{ \"a\", \"b\" }},
+  }},
+}}
+"
+        )
+    }
+
+    #[test]
+    fn a_songs_loop_becomes_a_loop_back_on_its_last_row_once() {
+        let dir = project(&[
+            ("songs/on.lua", &looping_song("true", false)),
+            ("songs/off.lua", &looping_song("false", false)),
+            ("songs/new.lua", &looping_song("", false)),
+        ]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(
+            report.looped_songs,
+            [
+                PathBuf::from("songs/off.lua"),
+                PathBuf::from("songs/on.lua")
+            ]
+        );
+        let on = looping_song("", false).replace(
+            "    { \"a\", \"b\" },\n",
+            "    { \"a\", \"b\", loop_back = true },\n",
+        );
+        assert_eq!(read(&dir, "songs/on.lua"), Some(on.clone()));
+        assert_eq!(read(&dir, "songs/off.lua"), Some(looping_song("", false)));
+        assert_eq!(read(&dir, "songs/new.lua"), Some(looping_song("", false)));
+        assert!(super::super::song_doc::load(&on).is_ok());
+
+        let again = migrate_project(dir.path()).unwrap();
+        assert!(again.looped_songs.is_empty(), "nothing left to migrate");
+        assert_eq!(read(&dir, "songs/on.lua"), Some(on));
+        assert_eq!(read(&dir, "songs/new.lua"), Some(looping_song("", false)));
+    }
+
+    #[test]
+    fn a_song_with_no_loop_and_no_loop_back_is_named_as_now_stopping_and_kept() {
+        let looping = looping_song("", false).replace(
+            "    { \"a\", \"b\" },\n",
+            "    { \"a\", \"b\", loop_back = true },\n",
+        );
+        let dir = project(&[
+            ("songs/new.lua", &looping_song("", false)),
+            ("songs/looping.lua", &looping),
+        ]);
+        for _ in 0..2 {
+            let report = migrate_project(dir.path()).unwrap();
+            assert_eq!(report.stopping_songs, [PathBuf::from("songs/new.lua")]);
+            assert_eq!(read(&dir, "songs/new.lua"), Some(looping_song("", false)));
+            assert_eq!(read(&dir, "songs/looping.lua"), Some(looping.clone()));
+        }
+    }
+
+    #[test]
+    fn a_song_that_does_not_compile_is_reported_unchecked() {
+        let broken = looping_song("", false).replace("{ \"a\", \"b\" }", "{ \"a\", \"nope\" }");
+        let dir = project(&[("songs/broken.lua", &broken)]);
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(report.unchecked_songs.len(), 1, "{report:?}");
+        let (path, why) = &report.unchecked_songs[0];
+        assert_eq!(path, &PathBuf::from("songs/broken.lua"));
+        assert!(why.contains("nope"), "{why}");
+        assert_eq!(read(&dir, "songs/broken.lua"), Some(broken));
+    }
+
+    #[test]
+    fn a_loop_over_rows_that_play_nothing_is_dropped() {
+        let empty = "return {\n  bpm = 120,\n  loop = true,\n  rows = { {} },\n}\n";
+        let dir = project(&[("songs/empty.lua", empty)]);
+        migrate_project(dir.path()).unwrap();
+        let text = read(&dir, "songs/empty.lua").unwrap();
+        assert!(!text.contains("loop"), "{text}");
+        assert!(super::super::song_doc::load(&text).is_ok(), "{text}");
+    }
+
+    #[test]
+    fn rows_whose_chains_differ_in_length_are_reported_every_run_and_keep_their_notes() {
+        let dir = project(&[
+            ("songs/uneven.lua", &looping_song("true", true)),
+            ("songs/no_loop.lua", &looping_song("", true)),
+            ("songs/even.lua", &looping_song("false", false)),
+        ]);
+        // Row 1 (from 0): track 1 plays one beat under track 2's two.
+        let uneven = || {
+            vec![UnevenRow {
+                row: 1,
+                tracks: vec![1],
+            }]
+        };
+        let expected = [
+            (PathBuf::from("songs/no_loop.lua"), uneven()),
+            (PathBuf::from("songs/uneven.lua"), uneven()),
+        ];
+        let report = migrate_project(dir.path()).unwrap();
+        assert_eq!(report.uneven_rows, expected);
+        let text = read(&dir, "songs/uneven.lua").unwrap();
+        let notes = |text: &str| {
+            let song = super::super::song_doc::read(text).unwrap();
+            (song.phrases, song.chains, song.rows)
+        };
+        assert_eq!(notes(&text), notes(&looping_song("", true)));
+        assert_eq!(
+            migrate_project(dir.path()).unwrap().uneven_rows,
+            expected,
+            "reported again"
+        );
+        assert_eq!(
+            read(&dir, "songs/uneven.lua"),
+            Some(text),
+            "and left as it is"
+        );
+        assert_eq!(
+            read(&dir, "songs/no_loop.lua"),
+            Some(looping_song("", true))
         );
     }
 }

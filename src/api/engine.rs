@@ -776,6 +776,10 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
             })
             .collect()
     }
+    // `loop` went with ADR 0036: a loop back marker on a row says it now.
+    if !data.get::<LuaValue>("loop")?.is_nil() {
+        return Err(fail(crate::song::LOOP_IS_GONE.into()));
+    }
     /// A step string or a token array of steps.
     fn steps(value: LuaValue, place: &str) -> LuaResult<Vec<crate::pattern::Step>> {
         match value {
@@ -880,19 +884,38 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
     }
 
     let mut rows = Vec::new();
+    let mut markers = Vec::new();
     if let Some(rows_tbl) = data.get::<Option<LuaTable>>("rows")? {
         for (r, row) in rows_tbl.sequence_values::<LuaValue>().enumerate() {
             let not_a_list = || fail(format!("row {} must be a list of chain names", r + 1));
             let LuaValue::Table(row) = row? else {
                 return Err(not_a_list());
             };
-            // A cell can be nil, so count to the last one written.
+            // A song cell can be nil, so count to the last one written. The
+            // row markers are keys beside the song cells (ADR 0036).
             let mut width = 0;
+            let mut marks = crate::song::RowMarkers::default();
             for pair in row.pairs::<LuaValue, LuaValue>() {
-                match pair?.0 {
-                    LuaValue::Integer(i) if i >= 1 => width = width.max(i as usize),
+                let (key, value) = pair?;
+                let key = match key {
+                    LuaValue::Integer(i) if i >= 1 => {
+                        width = width.max(i as usize);
+                        continue;
+                    }
+                    LuaValue::String(key) => key.to_string_lossy().to_string(),
                     _ => return Err(not_a_list()),
-                }
+                };
+                let Some(marker) = crate::song::Marker::of_key(&key) else {
+                    return Err(fail(crate::song::unknown_row_key(r, &key)));
+                };
+                let LuaValue::Boolean(on) = value else {
+                    return Err(fail(crate::song::marker_not_a_bool(
+                        r,
+                        &key,
+                        value.type_name(),
+                    )));
+                };
+                *marker.of(&mut marks) = on;
             }
             let mut cells = Vec::with_capacity(width);
             for t in 1..=width {
@@ -904,16 +927,16 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
                 })?);
             }
             rows.push(cells);
+            markers.push(marks);
         }
     }
-
     Ok(SongSpec {
         bpm: data.get::<Option<f32>>("bpm")?.unwrap_or(120.0),
-        looping: data.get::<Option<bool>>("loop")?.unwrap_or(true),
         instruments,
         phrases,
         chains,
         rows,
+        markers,
     })
 }
 
@@ -921,11 +944,17 @@ fn read_song(data: &LuaTable) -> LuaResult<crate::song::SongSpec> {
 ///
 /// - `song.compile(data) -> handle` checks a song's data and returns a
 ///   handle for playback. Raises on anything that can't play, naming it.
-/// - `song.play(handle)` starts a compiled song.
+/// - `song.play(handle, row?)` starts a compiled song at `row` (from 0,
+///   default 0); a playing song plays on.
+/// - `song.jump(handle, row)` moves a playing song to `row` at its
+///   playing row's end, in place of that row's loop back and stop.
+/// - `song.row(handle) -> row` the row a song is on, nothing before it
+///   plays and once it has ended.
 /// - `song.stop(handle)` stops one song and releases its voices.
 /// - `song.stop_all()` stops every song and releases their voices.
 /// - `song.position(handle, track) -> row, entry, step` where one track
-///   is, safe to poll every frame; nothing for a silent track.
+///   is, safe to poll every frame: `row, nil, nil` for a track silent on
+///   the song's row, nothing before the song plays and once it has ended.
 pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let song_tbl: LuaTable = lua.globals().get("song")?;
 
@@ -939,11 +968,32 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     let compile = fallible_at_caller(lua, compile)?;
     song_tbl.set("compile", wrap(lua, compile, "song.compile", &["table"])?)?;
 
-    let play = lua.create_function(|_, id: u64| {
-        crate::song_registry::play(crate::song::SongHandle::new(id));
-        Ok(())
+    let play = lua.create_function(|_, (id, row): (u64, Option<u64>)| {
+        let handle = crate::song::SongHandle::new(id);
+        caught(
+            crate::song_registry::play_row(handle, row.unwrap_or(0) as usize)
+                .map(|_| ())
+                .map_err(|e| LuaError::RuntimeError(format!("song.play: {e}"))),
+        )
     })?;
-    song_tbl.set("play", wrap(lua, play, "song.play", &["u64"])?)?;
+    let play = fallible_at_caller(lua, play)?;
+    song_tbl.set("play", wrap(lua, play, "song.play", &["u64", "u64?"])?)?;
+
+    let jump = lua.create_function(|_, (id, row): (u64, u64)| {
+        let handle = crate::song::SongHandle::new(id);
+        caught(
+            crate::song_registry::jump(handle, row as usize)
+                .map_err(|e| LuaError::RuntimeError(format!("song.jump: {e}"))),
+        )
+    })?;
+    let jump = fallible_at_caller(lua, jump)?;
+    song_tbl.set("jump", wrap(lua, jump, "song.jump", &["u64", "u64"])?)?;
+
+    // Nothing unless the song plays, so `if song.row(s)` reads.
+    let row = lua.create_function(|_, id: u64| {
+        Ok(crate::song_registry::row(crate::song::SongHandle::new(id)))
+    })?;
+    song_tbl.set("row", wrap(lua, row, "song.row", &["u64"])?)?;
 
     let stop = lua.create_function(|_, id: u64| {
         // The mixer releases its voices.
@@ -958,12 +1008,20 @@ pub(crate) fn register_song_api(lua: &Lua) -> LuaResult<()> {
     })?;
     song_tbl.set("stop_all", wrap(lua, stop_all, "song.stop_all", &[])?)?;
 
-    // Nothing at all for a silent track, so `if song.position(s, t)` reads.
+    // The song's row alone for a track silent on it, and nothing at all
+    // unless the song plays, so `if song.position(s, t)` reads.
     let position = lua.create_function(|lua, (id, track): (u64, u64)| {
+        let handle = crate::song::SongHandle::new(id);
+        if track as usize >= crate::song::MAX_TRACKS {
+            return Ok(LuaMultiValue::new());
+        }
         Ok(
-            match crate::song_registry::position(crate::song::SongHandle::new(id), track as usize) {
+            match crate::song_registry::position(handle, track as usize) {
                 Some(at) => (at.row, at.entry, at.step).into_lua_multi(lua)?,
-                None => LuaMultiValue::new(),
+                None => match crate::song_registry::row(handle) {
+                    Some(row) => (row, LuaNil, LuaNil).into_lua_multi(lua)?,
+                    None => LuaMultiValue::new(),
+                },
             },
         )
     })?;

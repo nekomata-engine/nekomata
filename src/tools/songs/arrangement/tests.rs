@@ -1,6 +1,7 @@
 //! The arrangement screen, driven key by key without a window.
 
 use super::*;
+use crate::song::Marker;
 use std::path::Path;
 
 const INSTRUMENT: &str = "return { model = synth.VIRTUAL_ANALOG }\n";
@@ -594,7 +595,7 @@ fn with_follow_the_phrase_screen_tracks_the_playing_chain_entry() {
 }
 
 #[test]
-fn each_tracks_playhead_shows_its_own_row_and_chain_entry_as_they_drift() {
+fn each_tracks_playhead_shows_the_songs_row_and_its_own_chain_entry() {
     let _guard = crate::audio_engine::lock_engine_for_test();
     crate::song_registry::stop_all();
     let (_dir, mut state) = playable(DRIFTING);
@@ -603,12 +604,16 @@ fn each_tracks_playhead_shows_its_own_row_and_chain_entry_as_they_drift() {
     assert_eq!(state.plays, Some(Plays::Song));
     let at = |state: &State, t| state.track_position(t).map(|p| (p.row, p.entry));
     render(BEAT + BEAT / 2);
-    assert_eq!((at(&state, 0), at(&state, 1)), (Some((0, 1)), Some((1, 0))));
+    assert_eq!(
+        (at(&state, 0), at(&state, 1)),
+        (Some((0, 1)), Some((0, 0))),
+        "the shorter chain repeats in its row"
+    );
     state.sync(0.0);
     assert_eq!(state.arr.row, 0, "the cursor follows its track's playhead");
     assert_eq!(state.playing_entry(), Some(1));
     render(2 * BEAT);
-    assert_eq!((at(&state, 0), at(&state, 1)), (Some((1, 1)), Some((3, 0))));
+    assert_eq!((at(&state, 0), at(&state, 1)), (Some((1, 1)), Some((1, 0))));
     state.sync(0.0);
     assert_eq!(state.arr.row, 1);
     // From the cursor's row: each track starts there.
@@ -697,6 +702,90 @@ fn the_overview_follows_the_playhead_from_the_row_the_song_plays_from() {
     crate::song_registry::stop_all();
 }
 
+/// Rows 0 to 3 each play a one-beat chain on track 1, at 60 bpm: row 1
+/// has a loop start, row 2 a loop back; row 3 is a section of its own.
+const SECTIONS: &str = "\
+return {
+  bpm = 60,
+  instruments = { bass = require(\"instruments.bass\") },
+  phrases = { n = { steps_per_beat = 1, instrument = \"bass\", steps = { \"C4\" } } },
+  chains = { a = { \"n\" }, b = { \"n\" }, c = { \"n\" }, d = { \"n\" } },
+  rows = {
+    { \"a\" }, { \"b\", loop_start = true }, { \"c\", loop_back = true },
+    { \"d\", loop_start = true, loop_back = true },
+  },
+}
+";
+
+#[test]
+fn shift_space_plays_from_the_cursors_row_and_the_cursor_follows_a_loop_back() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    // The cursor on track 2, which plays nothing: it follows the song's row.
+    keys(
+        &mut state,
+        &[arrow(2, 1), Arrange::Play { from_cursor: true }],
+    );
+    assert_eq!(state.toast, None);
+    let handle = state.playing.unwrap();
+    assert_eq!(
+        crate::song_registry::row(handle),
+        Some(2),
+        "from the cursor's row"
+    );
+    render(BEAT / 2);
+    state.sync(0.0);
+    assert_eq!((state.arr.row, state.overview_playhead()), (2, Some(0.0)));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(state.arr.row, 1, "back to the loop start");
+    assert_eq!(state.overview_playhead(), Some(1.0));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!((state.arr.row, state.overview_playhead()), (2, Some(2.0)));
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(
+        (state.arr.row, state.overview_playhead()),
+        (1, Some(1.0)),
+        "round again"
+    );
+    crate::song_registry::stop_all();
+}
+
+#[test]
+fn shift_space_below_the_songs_last_row_says_so_as_song_play_would() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    keys(
+        &mut state,
+        &[arrow(5, 0), Arrange::Play { from_cursor: true }],
+    );
+    assert_eq!(state.playing, None);
+    assert_eq!(
+        state.toast.as_deref(),
+        Some("can't play: row 5 is past the song's 4 rows (0 to 3)")
+    );
+}
+
+#[test]
+fn the_cursor_and_the_overview_follow_a_jump() {
+    let _guard = crate::audio_engine::lock_engine_for_test();
+    let (_dir, mut state) = playable(SECTIONS);
+    keys(&mut state, &[Arrange::Play { from_cursor: false }]);
+    render(BEAT / 2);
+    state.sync(0.0);
+    assert!(!state.overview().unwrap().holds_row(3));
+    crate::song_registry::jump(state.playing.unwrap(), 3).unwrap();
+    render(BEAT);
+    state.sync(0.0);
+    assert_eq!(state.arr.row, 3);
+    let layout = state.overview().unwrap();
+    assert_eq!(layout.rows[0].row, 3, "laid out afresh from the jump's row");
+    assert_eq!(state.overview_playhead(), Some(0.0));
+    crate::song_registry::stop_all();
+}
+
 #[test]
 fn the_clear_unused_field_and_toast_count_what_goes() {
     let unused = |chains: usize, phrases: usize| song_doc::Unused {
@@ -733,4 +822,112 @@ fn clear_unused_sits_between_the_play_readout_and_space() {
         field.x + field.width < SPACE_X,
         "the field ends before SPACE"
     );
+}
+
+/// Row `row`'s row markers as the row-number column shows them.
+fn marks(state: &State, row: usize) -> String {
+    let m = state.song().unwrap().markers_at(row);
+    Marker::ALL
+        .into_iter()
+        .filter(|k| k.on(m))
+        .map(Marker::glyph)
+        .collect()
+}
+
+#[test]
+fn ctrl_l_b_and_e_toggle_the_cursor_rows_markers_and_a_letter_still_searches() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[
+            arrow(1, 0),
+            Arrange::Marker(Marker::LoopStart),
+            Arrange::Marker(Marker::LoopBack),
+            Arrange::Marker(Marker::Stop),
+        ],
+    );
+    assert_eq!(marks(&state, 1), "[]■");
+    assert_eq!(marks(&state, 0), "");
+    assert!(
+        on_disk(&dir)
+            .contains("{ false, \"tail\", loop_start = true, loop_back = true, stop = true }"),
+        "{}",
+        on_disk(&dir)
+    );
+    keys(&mut state, &[Arrange::Marker(Marker::LoopStart)]);
+    assert_eq!(marks(&state, 1), "]■", "a second press takes it off");
+    state.press(Key::Undo);
+    assert_eq!(marks(&state, 1), "[]■", "one undo a toggle");
+    // A plain letter still starts a name search, and toggles nothing.
+    let before = on_disk(&dir);
+    typed(&mut state, "t");
+    assert_eq!(
+        state.arr.search.as_ref().map(|s| s.typed.as_str()),
+        Some("t")
+    );
+    assert_eq!(on_disk(&dir), before);
+}
+
+#[test]
+fn a_marker_toggle_that_leaves_a_loop_with_no_chain_is_refused_and_logged() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[arrow(2, 0), Arrange::Marker(Marker::LoopStart)],
+    );
+    let before = on_disk(&dir);
+    let lines = logged(|| state.arrange(Arrange::Marker(Marker::LoopBack)));
+    assert_eq!(
+        lines,
+        ["songs: row 2: the loop back to row 2 plays no chain"]
+    );
+    assert_eq!(on_disk(&dir), before);
+    assert_eq!(marks(&state, 2), "[");
+}
+
+#[test]
+fn insert_adds_a_row_and_ctrl_delete_deletes_the_selected_rows_with_their_markers() {
+    let (dir, mut state) = opened(SONG);
+    keys(
+        &mut state,
+        &[
+            arrow(1, 0),
+            Arrange::Marker(Marker::LoopBack),
+            Arrange::Insert,
+        ],
+    );
+    assert_eq!(
+        grid(&state),
+        [vec!["verse", "", "tail"], vec![], vec!["", "tail"]]
+    );
+    assert_eq!(marks(&state, 2), "]", "the marker moved with its row");
+    assert_eq!(state.arr.row, 1, "the cursor stays on the new row");
+    keys(&mut state, &[select(1, 0), Arrange::DeleteRows]);
+    assert_eq!(grid(&state), [vec!["verse", "", "tail"]]);
+    assert!(!on_disk(&dir).contains("loop_back"));
+    assert_eq!(state.arr.row, 1);
+    assert_eq!(state.arr.anchor, None);
+    state.press(Key::Undo);
+    assert_eq!(marks(&state, 2), "]", "one undo puts both rows back");
+}
+
+#[test]
+fn a_click_on_a_marker_slot_in_the_row_number_column_toggles_it() {
+    for shown in [0, 7] {
+        let number_end = GRID_X + 3.0 * CHAR_W;
+        for marker in Marker::ALL {
+            let slot = marker_slot(shown, marker);
+            let centre = Vector2::new(slot.x + slot.width / 2.0, slot.y + slot.height / 2.0);
+            assert_eq!(marker_at(centre), Some((shown, marker)));
+            assert!(slot.x >= number_end, "{marker:?} clear of the row number");
+            assert!(slot.x + slot.width <= song_cell_rect(shown, 0).x);
+        }
+        let number = Vector2::new(GRID_X + CHAR_W, ROWS_Y + shown as f32 * ROW_H + 4.0);
+        assert_eq!(marker_at(number), None);
+    }
+    let (_dir, mut state) = opened(SONG);
+    state.arr.first_row = 1;
+    state.click_marker(0, Marker::Stop);
+    assert_eq!(marks(&state, 1), "■", "the row shown first is row 1");
+    assert_eq!(state.screen, Screen::Grid);
 }

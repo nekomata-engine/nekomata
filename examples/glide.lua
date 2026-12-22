@@ -59,7 +59,7 @@ local function start_song()
     instruments = { lead = line.instrument },
     phrases = { lead = { steps = line.steps, steps_per_beat = 2, instrument = "lead" } },
     chains = { lead = { "lead" } },
-    rows = { { "lead" } },
+    rows = { { "lead", loop_back = true } },
   })
   song.play(Song)
   SongStale = false

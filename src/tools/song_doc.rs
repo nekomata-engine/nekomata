@@ -10,8 +10,11 @@
 //! ([`compile_problem`]).
 //!
 //! The arrangement screen edits the **song grid** (rows of **song cells**,
-//! each naming a chain or empty) and the **chain entries** of a chain:
-//! placing, clearing, pasting and moving song cells, adding, copying,
+//! each naming a chain or empty, and each row's **row markers**, ADR
+//! 0036) and the **chain entries** of a chain: placing, clearing, pasting
+//! and moving song cells, toggling a row's loop start, loop back and stop
+//! ([`Command::ToggleMarker`]), inserting and deleting rows
+//! ([`Command::InsertRow`], [`Command::DeleteRows`]), adding, copying,
 //! removing, pasting and moving chain entries, cloning and renaming
 //! chains and phrases ([`clone_name`]), and clearing the chains and
 //! phrases the song grid doesn't reach ([`unused`]).
@@ -26,7 +29,10 @@ use super::restricted_loader::{self, Data};
 use super::step_doc::{
     self, HIGHEST_NOTE, LOWEST_NOTE, Step, TOKENS_PER_LINE, Tokens, key, lua_string,
 };
-use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, is_valid_name};
+use crate::song::{
+    MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, Marker, RowMarkers, is_valid_name,
+    marker_not_a_bool, unknown_row_key,
+};
 use crate::step_command::StepCommand;
 
 /// The first lines of every file the editor writes.
@@ -118,12 +124,14 @@ pub(crate) struct Link {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Song {
     pub bpm: f32,
-    pub looping: bool,
     pub instruments: Vec<Link>,
     pub phrases: Vec<Phrase>,
     pub chains: Vec<Chain>,
     /// Each row's song cells, left to right: a chain's name or empty.
     pub rows: Vec<Vec<Option<String>>>,
+    /// Each row's row markers (ADR 0036), by row; a row past the end has
+    /// none. Never longer than `rows`.
+    pub markers: Vec<RowMarkers>,
 }
 
 impl Song {
@@ -146,6 +154,23 @@ impl Song {
     /// The chain song cell (`row`, `track`) names, if it names one.
     pub(crate) fn song_cell(&self, row: usize, track: usize) -> Option<&str> {
         self.rows.get(row)?.get(track)?.as_deref()
+    }
+
+    /// Row `row`'s row markers.
+    pub(crate) fn markers_at(&self, row: usize) -> RowMarkers {
+        self.markers.get(row).copied().unwrap_or_default()
+    }
+
+    /// Turns `marker` on or off on row `row`, adding the rows it needs.
+    fn toggle_marker(&mut self, row: usize, marker: Marker) {
+        if self.rows.len() <= row {
+            self.rows.resize(row + 1, Vec::new());
+        }
+        if self.markers.len() <= row {
+            self.markers.resize(row + 1, RowMarkers::default());
+        }
+        let flag = marker.of(&mut self.markers[row]);
+        *flag = !*flag;
     }
 
     /// Writes song cell (`row`, `track`), adding the rows and song cells
@@ -197,11 +222,11 @@ impl Song {
 pub(crate) fn new_song() -> Song {
     Song {
         bpm: DEFAULT_BPM,
-        looping: true,
         instruments: Vec::new(),
         phrases: Vec::new(),
         chains: Vec::new(),
         rows: Vec::new(),
+        markers: Vec::new(),
     }
 }
 
@@ -302,19 +327,14 @@ pub(crate) fn read(text: &str) -> Result<Song, String> {
                     .filter(|v| *v > 0.0)
                     .ok_or("`bpm` must be a positive number")?
             }
-            "loop" => {
-                let Data::Bool(looping) = value else {
-                    return Err(format!("`loop` is a {}, not a boolean", kind(&value)));
-                };
-                song.looping = looping;
-            }
+            "loop" => return Err(crate::song::LOOP_IS_GONE.into()),
             "instruments" => song.instruments = read_links(value)?,
             "phrases" => song.phrases = read_phrases(value)?,
             "chains" => song.chains = read_chains(value)?,
-            "rows" => song.rows = read_rows(value)?,
+            "rows" => (song.rows, song.markers) = read_rows(value)?,
             _ => {
                 return Err(format!(
-                    "`{key}` isn't part of a song file; it has `bpm`, `loop`, `instruments`, \
+                    "`{key}` isn't part of a song file; it has `bpm`, `instruments`, \
                      `phrases`, `chains` and `rows`"
                 ));
             }
@@ -324,15 +344,20 @@ pub(crate) fn read(text: &str) -> Result<Song, String> {
     Ok(song)
 }
 
-/// Drops the trailing empty rows: the grid scrolls past the last filled
-/// row, and nothing below it is written.
+/// Drops the trailing empty rows that carry no row marker: the grid
+/// scrolls past the last filled row, and nothing below it is written.
 fn trim_rows(song: &mut Song) {
     while song
         .rows
         .last()
         .is_some_and(|row| row.iter().all(Option::is_none))
+        && song.markers_at(song.rows.len() - 1) == RowMarkers::default()
     {
         song.rows.pop();
+    }
+    song.markers.truncate(song.rows.len());
+    while song.markers.last() == Some(&RowMarkers::default()) {
+        song.markers.pop();
     }
 }
 
@@ -340,6 +365,13 @@ fn trim_rows(song: &mut Song) {
 /// links stand for their instruments, so no instrument file is read. A
 /// song with no rows passes: the editor writes one empty row.
 pub(crate) fn compile_problem(song: &Song) -> Option<String> {
+    compiled(song).err()
+}
+
+/// `song` as `song.compile` compiles it, its links standing for default
+/// instruments (no instrument file is read), or why it refuses it. A song
+/// with no rows compiles as one empty row.
+pub(crate) fn compiled(song: &Song) -> Result<crate::song::Song, String> {
     use crate::song::{EntrySpec, SongSpec};
     let instruments: std::collections::BTreeMap<_, _> = song
         .instruments
@@ -378,13 +410,13 @@ pub(crate) fn compile_problem(song: &Song) -> Option<String> {
     };
     let spec = SongSpec {
         bpm: song.bpm,
-        looping: song.looping,
         instruments,
         phrases,
         chains,
         rows,
+        markers: song.markers.clone(),
     };
-    crate::song::compile(spec).err().map(|e| e.message)
+    crate::song::compile(spec).map_err(|e| e.message)
 }
 
 /// A song's **unused** chains and phrases, by name, in the song's order.
@@ -662,11 +694,35 @@ fn read_entry(place: &str, entry: Data) -> Result<ChainEntry, String> {
     Ok(ChainEntry { phrase, transpose })
 }
 
-fn read_rows(value: Data) -> Result<Vec<Vec<Option<String>>>, String> {
+/// Each row's song cells, left to right: a chain's name or empty.
+type Rows = Vec<Vec<Option<String>>>;
+
+/// The rows' song cells, and their row markers: keys beside the cells,
+/// as `song.compile` reads them.
+fn read_rows(value: Data) -> Result<(Rows, Vec<RowMarkers>), String> {
     let mut rows = Vec::new();
+    let mut markers = Vec::new();
     for (r, row) in list("`rows`", value)?.into_iter().enumerate() {
         let place = format!("row {}", r + 1);
-        let cells = list(&place, row)?;
+        let Data::Table(entries) = row else {
+            return Err(format!("{place} is a {}, not a list", kind(&row)));
+        };
+        let mut marks = RowMarkers::default();
+        let mut cells = Vec::new();
+        for (key, value) in entries {
+            let Data::Str(key) = key else {
+                cells.push((key, value));
+                continue;
+            };
+            let Some(marker) = Marker::of_key(&key) else {
+                return Err(unknown_row_key(r, &key));
+            };
+            let Data::Bool(on) = value else {
+                return Err(marker_not_a_bool(r, &key, kind(&value)));
+            };
+            *marker.of(&mut marks) = on;
+        }
+        let cells = list(&place, Data::Table(cells))?;
         if cells.len() > MAX_TRACKS {
             return Err(format!(
                 "{place} has {} tracks; a song has at most {MAX_TRACKS}",
@@ -679,8 +735,9 @@ fn read_rows(value: Data) -> Result<Vec<Vec<Option<String>>>, String> {
             .map(|(t, cell)| name_or_empty(&format!("{place}, track {}", t + 1), cell))
             .collect::<Result<_, _>>()?;
         rows.push(cells);
+        markers.push(marks);
     }
-    Ok(rows)
+    Ok((rows, markers))
 }
 
 // ----------------------------------------------------------------- saving
@@ -691,7 +748,6 @@ pub(crate) fn save(song: &Song) -> String {
     let mut out = String::from(HEADER);
     out.push_str("return {\n");
     out.push_str(&format!("  bpm = {},\n", format_number(song.bpm)));
-    out.push_str(&format!("  loop = {},\n", song.looping));
     out.push_str("  instruments = {\n");
     for link in &song.instruments {
         out.push_str(&format!(
@@ -741,10 +797,17 @@ pub(crate) fn save(song: &Song) -> String {
         // `song.compile` wants a row.
         out.push_str("    {},\n");
     }
-    for row in &song.rows {
+    for (r, row) in song.rows.iter().enumerate() {
+        let marks = song.markers_at(r);
         let cells: Vec<String> = row
             .iter()
             .map(|cell| cell.as_deref().map_or("false".into(), lua_string))
+            .chain(
+                Marker::ALL
+                    .into_iter()
+                    .filter(|m| m.on(marks))
+                    .map(|m| format!("{} = true", m.key())),
+            )
             .collect();
         if cells.is_empty() {
             out.push_str("    {},\n");
@@ -837,8 +900,14 @@ pub(crate) enum Command {
     /// Links instrument file `file` under its own name, unless the song
     /// links it already. Refused when another file has that name.
     Link { file: String },
-    /// Sets the song's `loop`.
-    SetLoop(bool),
+    /// Turns row marker `marker` on or off on row `row`.
+    ToggleMarker { row: usize, marker: Marker },
+    /// Inserts an empty row at `at`, the rows from it on, with their row
+    /// markers, moving down one.
+    InsertRow { at: usize },
+    /// Deletes rows, their song cells and row markers; the rows below move
+    /// up.
+    DeleteRows(std::ops::Range<usize>),
     /// Puts a new chain (the next `01`, `02`, ...) in song cell (`row`,
     /// `track`), with one chain entry playing a new phrase (the next free
     /// name too) that starts on `instrument`: a name the song links, or an
@@ -1049,7 +1118,24 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
             song.chains.retain(|c| !chains.contains(&c.name));
             song.phrases.retain(|p| !phrases.contains(&p.name));
         }
-        Command::SetLoop(looping) => song.looping = looping,
+        Command::ToggleMarker { row, marker } => {
+            song.toggle_marker(row, marker);
+            song.tidy_rows();
+        }
+        Command::InsertRow { at } => {
+            if at < song.rows.len() {
+                song.rows.insert(at, Vec::new());
+            }
+            if at < song.markers.len() {
+                song.markers.insert(at, RowMarkers::default());
+            }
+        }
+        Command::DeleteRows(rows) => {
+            let cut = |len: usize| rows.start.min(len)..rows.end.min(len);
+            song.rows.drain(cut(song.rows.len()));
+            song.markers.drain(cut(song.markers.len()));
+            song.tidy_rows();
+        }
         Command::NewChainAt {
             row,
             track,
@@ -1124,6 +1210,26 @@ fn change(song: &mut Song, start: Option<&Song>, edit: Command) -> Result<(), St
                 }
                 for (r, chain) in (from..to).zip(column) {
                     song.set_song_cell(r, track, chain);
+                }
+            }
+            // Song cells on every track are whole rows: their row
+            // markers move with them.
+            if tracks.start == 0 && tracks.end >= MAX_TRACKS {
+                let (from, to) = if up {
+                    (rows.start - 1, rows.end)
+                } else {
+                    (rows.start, rows.end + 1)
+                };
+                if song.markers.len() < to {
+                    song.markers.resize(to, RowMarkers::default());
+                }
+                if up {
+                    song.markers[from..to].rotate_left(1);
+                } else {
+                    song.markers[from..to].rotate_right(1);
+                }
+                if song.rows.len() < to {
+                    song.rows.resize(to, Vec::new());
                 }
             }
             song.tidy_rows();
@@ -1556,24 +1662,24 @@ pub(crate) fn audition_spec(
     let spec = phrase_spec(p);
     Ok(SongSpec {
         bpm: song.bpm,
-        looping: true,
         instruments,
         phrases: BTreeMap::from([(phrase.to_string(), spec)]),
         chains: BTreeMap::from([(phrase.to_string(), vec![EntrySpec::from(phrase)])]),
         rows: vec![vec![Some(phrase.to_string())]],
+        markers: vec![RowMarkers::LOOP_BACK],
     })
 }
 
-/// The song `song.play` would play for `rows` of the song's song cells:
-/// the whole song (its own rows and `loop`), or a chain alone (one row of
-/// it, looping). Only the chains the rows name go in, with their phrases
+/// The song `song.play` would play for `rows` of the song's song cells
+/// and their row `markers`: the whole song (its own rows and markers), or
+/// a chain alone (one row of it, with a loop back). Only the chains the rows name go in, with their phrases
 /// and the instruments those name, so a part the rows don't reach never
 /// stops them playing. `load` reads an instrument file by name, or says
 /// why it can't.
 pub(crate) fn arrangement_spec(
     song: &Song,
     rows: Vec<Vec<Option<String>>>,
-    looping: bool,
+    markers: Vec<RowMarkers>,
     load: impl Fn(&str) -> Result<crate::audio_engine::InstrumentOpts, String>,
 ) -> Result<crate::song::SongSpec, String> {
     use crate::song::{EntrySpec, SongSpec};
@@ -1619,7 +1725,6 @@ pub(crate) fn arrangement_spec(
     }
     Ok(SongSpec {
         bpm: song.bpm,
-        looping,
         instruments,
         phrases,
         chains,
@@ -1628,6 +1733,7 @@ pub(crate) fn arrangement_spec(
         } else {
             rows
         },
+        markers,
     })
 }
 
@@ -1657,7 +1763,6 @@ mod tests {
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   bpm = 112,
-  loop = false,
   instruments = {
     bass = require(\"instruments.bass\"),
     lead = require(\"instruments.lead\"),
@@ -1787,7 +1892,7 @@ return {
         assert!(read_only("local x = 1 return { bpm = x }").contains("local"));
         assert_eq!(
             read_only("return { tempo = 3 }"),
-            "`tempo` isn't part of a song file; it has `bpm`, `loop`, `instruments`, `phrases`, \
+            "`tempo` isn't part of a song file; it has `bpm`, `instruments`, `phrases`, \
              `chains` and `rows`"
         );
         assert_eq!(
@@ -2214,7 +2319,7 @@ return {
         .unwrap();
         assert_eq!(asked.get_mut().as_slice(), ["bass", "lead"]);
         assert_eq!(spec.bpm, 112.0);
-        assert!(spec.looping);
+        assert!(spec.markers[0].loop_back, "it loops");
         assert_eq!(spec.rows, [[Some("01".to_string())]]);
         assert_eq!(spec.chains["01"], [EntrySpec::from("01")]);
         let p = &spec.phrases["01"];
@@ -2690,11 +2795,165 @@ return {
         assert_eq!(doc.song(), &before);
     }
 
+    // ------------------------------------------------------ row markers
+
+    /// Each row's row markers as the row-number column shows them: `[`
+    /// loop start, `]` loop back, `■` stop, `""` for none.
+    fn marks(doc: &Document) -> Vec<String> {
+        let song = doc.song();
+        (0..song.rows.len())
+            .map(|r| {
+                let m = song.markers_at(r);
+                Marker::ALL
+                    .into_iter()
+                    .filter(|marker| marker.on(m))
+                    .map(Marker::glyph)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn toggle(row: usize, marker: Marker) -> Command {
+        Command::ToggleMarker { row, marker }
+    }
+
     #[test]
-    fn the_songs_loop_is_saved() {
+    fn toggling_each_row_marker_is_one_undo() {
         let mut doc = doc(SONG);
-        edit(&mut doc, Command::SetLoop(true));
-        assert!(save(doc.song()).contains("  loop = true,\n"));
+        edit(&mut doc, toggle(1, Marker::LoopStart));
+        assert_eq!(marks(&doc), ["", "["]);
+        edit(&mut doc, toggle(1, Marker::LoopBack));
+        assert_eq!(marks(&doc), ["", "[]"]);
+        edit(&mut doc, toggle(0, Marker::Stop));
+        assert_eq!(marks(&doc), ["■", "[]"]);
+        edit(&mut doc, toggle(1, Marker::LoopStart));
+        assert_eq!(marks(&doc), ["■", "]"], "a second toggle takes it off");
+        edit(&mut doc, Command::Undo);
+        assert_eq!(marks(&doc), ["■", "[]"]);
+        edit(&mut doc, Command::Undo);
+        assert_eq!(marks(&doc), ["", "[]"]);
+        edit(&mut doc, Command::Undo);
+        assert_eq!(marks(&doc), ["", "["]);
+        edit(&mut doc, Command::Undo);
+        assert_eq!(marks(&doc), ["", ""]);
+        assert_eq!(doc.song(), &load(SONG).unwrap());
+        edit(&mut doc, Command::Redo);
+        assert_eq!(marks(&doc), ["", "["]);
+    }
+
+    #[test]
+    fn row_markers_are_written_as_row_keys_and_read_back() {
+        let mut doc = doc(SONG);
+        edit(&mut doc, toggle(0, Marker::LoopStart));
+        edit(&mut doc, toggle(1, Marker::LoopBack));
+        edit(&mut doc, toggle(1, Marker::Stop));
+        // A marker on a row with no song cells keeps the row.
+        edit(&mut doc, toggle(3, Marker::Stop));
+        let saved = save(doc.song());
+        assert!(
+            saved.contains(
+                "  rows = {\n    { \"verse\", false, \"tail\", loop_start = true },\n    \
+                 { false, \"tail\", loop_back = true, stop = true },\n    {},\n    \
+                 { stop = true },\n  },\n"
+            ),
+            "{saved}"
+        );
+        assert!(!saved.contains("loop ="), "no `loop`: {saved}");
+        assert_eq!(load(&saved).unwrap(), *doc.song());
+        assert_eq!(marks(&doc), ["[", "]■", "", "■"]);
+        // Clearing the song cells above it keeps the marked row.
+        edit(&mut doc, Command::ClearCells(cells(0..2, 0..3)));
+        assert_eq!(marks(&doc), ["[", "]■", "", "■"]);
+    }
+
+    #[test]
+    fn a_row_marker_that_isnt_a_boolean_or_an_unknown_row_key_opens_read_only() {
+        let text = SONG.replace("{ false, \"tail\" }", "{ false, \"tail\", stop = 1 }");
+        assert_eq!(
+            load(&text).unwrap_err(),
+            "row 1: `stop` must be true or false, got a number"
+        );
+        let text = SONG.replace("{ false, \"tail\" }", "{ false, \"tail\", fade = true }");
+        assert_eq!(
+            load(&text).unwrap_err(),
+            "row 1: unknown key `fade`; a row holds chain names and `loop_start`, \
+             `loop_back`, `stop`"
+        );
+    }
+
+    #[test]
+    fn a_file_with_loop_opens_read_only_naming_nekomata_migrate() {
+        for value in ["true", "false"] {
+            let text = SONG.replace(
+                "  bpm = 112,\n",
+                &format!("  bpm = 112,\n  loop = {value},\n"),
+            );
+            let why = load(&text).unwrap_err();
+            assert!(why.starts_with("`loop` is gone"), "{why}");
+            assert!(why.contains("nekomata migrate"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_toggle_that_would_leave_a_loop_with_no_chain_is_refused() {
+        let mut doc = doc(SONG);
+        edit(&mut doc, toggle(2, Marker::LoopStart));
+        let before = doc.clone();
+        assert_eq!(
+            doc.apply(toggle(2, Marker::LoopBack)),
+            Err("row 2: the loop back to row 2 plays no chain".into())
+        );
+        assert_eq!(doc, before, "nothing changed, the undo history included");
+    }
+
+    #[test]
+    fn row_markers_move_with_inserted_deleted_and_moved_rows() {
+        let mut doc = doc(SONG);
+        edit(&mut doc, toggle(0, Marker::LoopStart));
+        edit(&mut doc, toggle(1, Marker::LoopBack));
+        edit(&mut doc, Command::InsertRow { at: 1 });
+        assert_eq!(
+            grid(&doc),
+            [vec!["verse", "", "tail"], vec![], vec!["", "tail"]]
+        );
+        assert_eq!(marks(&doc), ["[", "", "]"]);
+        edit(&mut doc, Command::InsertRow { at: 0 });
+        assert_eq!(marks(&doc), ["", "[", "", "]"]);
+        edit(&mut doc, Command::DeleteRows(0..2));
+        assert_eq!(grid(&doc), [vec![], vec!["", "tail"]]);
+        assert_eq!(marks(&doc), ["", "]"]);
+        edit(&mut doc, Command::Undo);
+        assert_eq!(marks(&doc), ["", "[", "", "]"], "one undo");
+        // A selection across every track moves whole rows, markers too.
+        edit(
+            &mut doc,
+            Command::MoveCells {
+                cells: cells(3..4, 0..MAX_TRACKS),
+                up: true,
+            },
+        );
+        assert_eq!(
+            grid(&doc),
+            [vec![], vec!["verse", "", "tail"], vec!["", "tail"]]
+        );
+        assert_eq!(marks(&doc), ["", "[", "]"]);
+        edit(
+            &mut doc,
+            Command::MoveCells {
+                cells: cells(1..3, 0..MAX_TRACKS),
+                up: true,
+            },
+        );
+        assert_eq!(marks(&doc), ["[", "]"]);
+        // Song cells on fewer tracks move without the markers.
+        edit(
+            &mut doc,
+            Command::MoveCells {
+                cells: cells(0..1, 0..1),
+                up: false,
+            },
+        );
+        assert_eq!(marks(&doc), ["[", "]"]);
     }
 
     #[test]
@@ -2715,22 +2974,36 @@ return {
             "pad" => Err("pad is missing".to_string()),
             _ => Ok(crate::audio_engine::InstrumentOpts::default()),
         };
-        let spec = arrangement_spec(doc.song(), doc.song().rows.clone(), false, loads).unwrap();
+        edit(
+            &mut doc,
+            Command::ToggleMarker {
+                row: 1,
+                marker: Marker::LoopBack,
+            },
+        );
+        let song = doc.song();
+        let spec = arrangement_spec(song, song.rows.clone(), song.markers.clone(), loads).unwrap();
         assert_eq!(spec.rows, doc.song().rows);
+        assert_eq!(spec.markers, doc.song().markers, "the song's own markers");
         assert_eq!(spec.chains.keys().collect::<Vec<_>>(), ["tail", "verse"]);
         assert_eq!(spec.phrases.keys().collect::<Vec<_>>(), ["01", "hook"]);
         assert_eq!(
             spec.instruments.keys().collect::<Vec<_>>(),
             ["bass", "lead"]
         );
-        assert!(!spec.looping, "the song's own loop");
         assert!(crate::song::compile(spec).is_ok());
         // A chain alone: one row, on the first track, looping.
-        let spec =
-            arrangement_spec(doc.song(), vec![vec![Some("tail".into())]], true, loads).unwrap();
+        let back = vec![RowMarkers::LOOP_BACK];
+        let spec = arrangement_spec(
+            doc.song(),
+            vec![vec![Some("tail".into())]],
+            back.clone(),
+            loads,
+        )
+        .unwrap();
         assert_eq!(spec.chains.keys().collect::<Vec<_>>(), ["tail"]);
         assert_eq!(spec.phrases.keys().collect::<Vec<_>>(), ["hook"]);
-        let spec = arrangement_spec(doc.song(), vec![vec![Some("01".into())]], true, loads);
+        let spec = arrangement_spec(doc.song(), vec![vec![Some("01".into())]], back, loads);
         assert_eq!(spec.unwrap_err(), "pad is missing");
     }
 
@@ -2739,7 +3012,12 @@ return {
         let original = load(SONG).unwrap();
         let mut doc = Document::new(original.clone());
         let edits = [
-            Command::SetLoop(true),
+            Command::ToggleMarker {
+                row: 1,
+                marker: Marker::LoopBack,
+            },
+            Command::InsertRow { at: 1 },
+            Command::DeleteRows(1..2),
             Command::NewChainAt {
                 row: 2,
                 track: 0,

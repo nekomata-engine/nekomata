@@ -356,6 +356,12 @@ impl<K> TextEntry<K> {
         self.buf.is_empty()
     }
 
+    /// The text the box holds, for a tab's tests.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> &str {
+        &self.buf
+    }
+
     /// Draws the raygui text box in `bounds`; returns how it closed. The
     /// caller keeps Escape from opening the close dialog while one is open.
     pub(crate) fn draw(&mut self, d: &mut RaylibDrawHandle, bounds: Rectangle) -> Option<Entry> {

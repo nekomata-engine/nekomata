@@ -26,6 +26,7 @@
 //! file" under the list creates an animation file with the next free name.
 //! "Rename" and "Delete" under it rename the open file (keeping its undo
 //! history) and delete it after a second click.
+//! A duplicate or a new file starts out being renamed.
 //! "Reverse" flips the selected animation's frames and "Even out" gives
 //! them one duration at the frame rate picked beside it. Every finished
 //! gesture is written to the file at once, as the instrument editor does, so a
@@ -270,11 +271,14 @@ impl State {
     }
 
     /// Creates an animation file under the next free `anim_<n>` name, with
-    /// one empty animation, and opens it.
+    /// one empty animation, opens it and starts renaming it, the box
+    /// holding its whole name: Enter on it unchanged, or Escape, keeps the
+    /// name.
     fn create_file(&mut self) {
         self.toast = Some(match self.files.create() {
             Ok(name) => {
                 self.sync(0.0);
+                self.naming = Some(TextEntry::new(Naming::File, &name));
                 format!("new animation file {name}")
             }
             Err(reason) => reason,
@@ -327,7 +331,9 @@ impl State {
         anim_doc::refusal(self.files.doc()?, command)
     }
 
-    /// Runs `command`, then selects the animation it added or copied.
+    /// Runs `command`, then selects the animation it added or copied. A
+    /// copy's rename opens too, holding its whole name: Enter on it
+    /// unchanged, or Escape, keeps the name.
     fn perform(&mut self, command: Command) {
         let rows = self.animations().len();
         let select = match &command {
@@ -335,16 +341,55 @@ impl State {
             Command::DuplicateAnimation { animation } => Some(animation + 1),
             _ => None,
         };
+        let duplicates = matches!(command, Command::DuplicateAnimation { .. });
         let deletes = matches!(command, Command::DeleteAnimation { .. });
         if self.run(command) {
             if let Some(row) = select {
                 self.select_row(row);
+                if duplicates {
+                    self.start_rename(row);
+                }
             }
             if deletes {
                 self.selected_frame = None;
                 let rows = self.animations().len();
                 self.first_row = self.first_row.min(rows.saturating_sub(Self::rows_shown()));
             }
+        }
+    }
+
+    /// Opens the name box on animation `row`, holding its whole name.
+    fn start_rename(&mut self, row: usize) {
+        if let Some(named) = self.animations().get(row) {
+            self.naming = Some(TextEntry::new(Naming::Rename(row), &named.name));
+        }
+    }
+
+    /// Enter in the name box for `key`, holding `typed`: renames the file,
+    /// or queues the animation's add or rename. A refused name opens the
+    /// box again, so it can be fixed, and says why.
+    fn commit_name(&mut self, key: Naming, typed: &str) {
+        let name = typed.trim().to_string();
+        let command = match key {
+            Naming::Add => Command::AddAnimation { name },
+            Naming::Rename(animation) => Command::RenameAnimation { animation, name },
+            Naming::File => {
+                match self.rename_file(&name) {
+                    Ok(toast) => self.toast = toast.or(self.toast.take()),
+                    Err(reason) => {
+                        self.toast = Some(reason);
+                        self.naming = Some(TextEntry::new(key, typed));
+                    }
+                }
+                return;
+            }
+        };
+        match self.refusal(&command) {
+            Some(reason) => {
+                self.toast = Some(reason);
+                self.naming = Some(TextEntry::new(key, typed));
+            }
+            None => self.pending.push(command),
         }
     }
 
@@ -645,10 +690,7 @@ fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
     {
         state.last_press = None;
         match chip {
-            RowChip::Rename => {
-                let name = state.animations()[row].name.clone();
-                state.naming = Some(TextEntry::new(Naming::Rename(row), &name));
-            }
+            RowChip::Rename => state.start_rename(row),
             RowChip::Duplicate => state.perform(Command::DuplicateAnimation { animation: row }),
             RowChip::Delete => state.perform(Command::DeleteAnimation { animation: row }),
         }
@@ -1187,31 +1229,7 @@ fn draw_naming(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     match closed {
         None => state.naming = Some(entry),
         Some(Entry::Cancel) => {}
-        Some(Entry::Commit(typed)) => {
-            let name = typed.trim().to_string();
-            let command = match entry.key {
-                Naming::Add => Command::AddAnimation { name },
-                Naming::Rename(animation) => Command::RenameAnimation { animation, name },
-                Naming::File => {
-                    match state.rename_file(&name) {
-                        Ok(toast) => state.toast = toast.or(state.toast.take()),
-                        // Keep the box open so the name can be fixed.
-                        Err(reason) => {
-                            state.toast = Some(reason);
-                            state.naming = Some(TextEntry::new(Naming::File, &typed));
-                        }
-                    }
-                    return;
-                }
-            };
-            match state.refusal(&command) {
-                Some(reason) => {
-                    state.toast = Some(reason);
-                    state.naming = Some(TextEntry::new(entry.key, &typed));
-                }
-                None => state.pending.push(command),
-            }
-        }
+        Some(Entry::Commit(typed)) => state.commit_name(entry.key, &typed),
     }
 }
 
@@ -1725,6 +1743,73 @@ mod tests {
 
     fn anim_file(dir: &tempfile::TempDir, name: &str) -> Option<String> {
         std::fs::read_to_string(dir.path().join(format!("animations/{name}.lua"))).ok()
+    }
+
+    /// What the open name box names, and the name it holds.
+    fn name_box(state: &State) -> Option<(Naming, &str)> {
+        state.naming.as_ref().map(|entry| (entry.key, entry.text()))
+    }
+
+    #[test]
+    fn a_new_file_opens_with_its_rename_holding_its_whole_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        state.create_file();
+        after_draw(&mut state);
+        assert_eq!(state.files.open_name(), Some("anim_1"));
+        assert_eq!(name_box(&state), Some((Naming::File, "anim_1")));
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("new animation file anim_1")
+        );
+    }
+
+    #[test]
+    fn a_duplicate_is_selected_and_its_rename_opens_holding_its_whole_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        state.perform(Command::AddAnimation { name: "run".into() });
+        assert_eq!(name_box(&state), None, "an added animation has its name");
+
+        state.perform(Command::DuplicateAnimation { animation: 0 });
+        after_draw(&mut state);
+        let names: Vec<_> = state.animations().iter().map(|n| &n.name).collect();
+        assert_eq!(names, ["walk", "walk_copy", "run"]);
+        assert_eq!(state.selected, 1);
+        assert_eq!(name_box(&state), Some((Naming::Rename(1), "walk_copy")));
+    }
+
+    /// Enter in the open name box, as it stands.
+    fn press_enter(state: &mut State) {
+        let entry = state.naming.take().expect("a name box is open");
+        state.commit_name(entry.key, entry.text());
+        after_draw(state);
+    }
+
+    #[test]
+    fn enter_on_a_new_name_left_unchanged_keeps_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        state.perform(Command::DuplicateAnimation { animation: 0 });
+        press_enter(&mut state);
+        assert_eq!(name_box(&state), None);
+        assert_eq!(state.toast.take(), None);
+        assert_eq!(state.animations()[1].name, "walk_copy");
+        state.run(Command::Undo);
+        assert_eq!(
+            state.animations().len(),
+            1,
+            "one undo takes the copy back: the unchanged name added none"
+        );
+
+        state.create_file();
+        press_enter(&mut state);
+        assert_eq!(name_box(&state), None);
+        assert_eq!(state.files.open_name(), Some("anim_1"));
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("new animation file anim_1")
+        );
     }
 
     #[test]

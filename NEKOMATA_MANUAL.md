@@ -4569,12 +4569,13 @@ The **Anim** tab (ADR 0015). It edits the
 `<project>/animations/`, each holding one character's or object's named
 animations, built from cells of `sprites.png`. The list on the left shows the
 files and opens the first; pick another (click it, or **PgUp** / **PgDn**) to
-open it. **New file**
-under the list creates the next free `anim_<n>`. **Rename** under it renames the
-open file (**Enter** renames, **Escape** cancels), and **Ctrl+Z** still undoes
-what you did before; `require("animations.<old>")` calls in your game code are
-not changed, and the toast reminds you to fix them by hand. **Delete** deletes
-the open file after a second click.
+open it. **New file** under the list creates the next free `anim_<n>`, opens it
+and starts renaming it: type a name and press **Enter**, or press **Escape** to
+keep `anim_<n>`. **Rename** under it renames the open file (**Enter** renames,
+**Escape** cancels), and **Ctrl+Z** still undoes what you did before;
+`require("animations.<old>")` calls in your game code are not changed, and the
+toast reminds you to fix them by hand. **Delete** deletes the open file after a
+second click.
 
 The tab has three parts:
 
@@ -4608,7 +4609,8 @@ the game does.
 - Click a row's **loop** / **once** to switch its mode. Its **ren**, **dup** and
   **del** rename, duplicate and delete the animation. A duplicate of `walk` is
   `walk_copy`, then `walk_copy_2`; a duplicate of `walk_copy` is `walk_copy_2`
-  too.
+  too. The duplicate's rename opens at once: type a name and press **Enter**, or
+  press **Escape** to keep the one it has.
 - The wheel over the rows zooms the time axis; **Shift+wheel** scrolls it.
 - **Ctrl+Z** undoes one change.
 

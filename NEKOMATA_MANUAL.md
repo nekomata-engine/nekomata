@@ -4367,7 +4367,7 @@ written from the bottom up.
 
 #### Phrase screen
 
-![The Song tab's phrase screen with the band example's bass phrase open: its chain on the left, the step grid of notes, volumes, commands and instruments, and the step under the cursor described below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/songs-phrase.png)
+![The Song tab's phrase screen with the band example's bass phrase open: its chain on the left, the step grid of notes, step volumes, step commands and instruments, and the step under the cursor described below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/songs-phrase.png)
 
 - **Header:** the song file, the phrase on screen, encoders for the phrase's
   steps per beat and length and the song's bpm (they work like the

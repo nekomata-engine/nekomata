@@ -5,7 +5,8 @@
 //! - the name row: the file name, Play, Dup, Delete, Undo and Revert;
 //! - the part row: PART 1 / PART 2 tabs, add and remove a part, the
 //!   model button, and for a 6-op FM part the DX7 voice button;
-//! - the screen ([`SCREEN`]), where the source and DX7 pickers open;
+//! - the screen ([`SCREEN`]), where the pickers open, the samples picker
+//!   with Assign right of its list;
 //! - the encoders, with the preset picker and New left of them and
 //!   Randomize and Mutate right;
 //! - the bank row: one button per bank the part has;
@@ -123,7 +124,7 @@ pub(crate) fn play_mode_combo() -> Rectangle {
     dx7_button()
 }
 
-/// Where the source and DX7 pickers open: over the screen.
+/// Where the pickers open: over the screen.
 pub(crate) fn picker() -> Rectangle {
     Rectangle::new(
         SCREEN.x + 8.0,
@@ -131,6 +132,19 @@ pub(crate) fn picker() -> Rectangle {
         SCREEN.width / 2.0,
         SCREEN.height - 16.0,
     )
+}
+
+/// A row of the picker's list: raygui's default item height and spacing.
+const PICKER_ROW_H: f32 = 28.0 + 2.0;
+
+/// How many whole rows the picker's list shows.
+pub(crate) const PICKER_ROWS: usize = ((SCREEN.height - 16.0) / PICKER_ROW_H) as usize;
+
+/// Assigns the samples picker's highlighted sample to the part, right of
+/// the list.
+pub(crate) fn assign_button() -> Rectangle {
+    let r = picker();
+    Rectangle::new(r.x + r.width + GAP, r.y, SIDE_W, SIDE_H)
 }
 
 /// The centre of encoder `slot` (0 to 3).
@@ -402,6 +416,8 @@ mod tests {
             }
         }
         assert!(inside(picker(), SCREEN));
+        assert!(inside(assign_button(), SCREEN));
+        assert!(!overlap(assign_button(), picker()));
     }
 
     #[test]

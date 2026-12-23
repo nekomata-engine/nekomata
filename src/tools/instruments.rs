@@ -5,7 +5,9 @@
 //! picks the part's source, one of the Plaits models or SAMPLE (the
 //! picker opens over the screen; SAMPLE opens the samples picker, the
 //! project's `sfx/*.wav` files by stem, held by [`ProjectSamples`] and
-//! reloaded when they change), for a sample part its play mode, for
+//! reloaded when they change: Up / Down or a click highlights one and
+//! plays it as recorded, Space plays it again, and only Assign or
+//! Enter gives it to the part), for a sample part its play mode, for
 //! `synth.SIX_OP` its DX7 voice, and for
 //! `synth.SPEECH` its words: the row lists them, and the words picker
 //! removes one or adds a word file from the project's `words/` folder.
@@ -25,7 +27,8 @@
 //! becomes document [`Command`]s; each finished change is saved to the
 //! file. Edits are silent, except that Randomize and Mutate play what
 //! they rolled. Play, left of Dup, plays the instrument at its `freq`,
-//! as `synth.sfx` does; Space is its shortcut. PageUp / PageDown pick the
+//! as `synth.sfx` does; Space is its shortcut, except in the samples
+//! picker. PageUp / PageDown pick the
 //! file. A `.syx` file dropped on the window imports its DX7 voice into a
 //! 6-op FM part, or opens the voice picker on its 32-voice bank.
 //! The files are handled by [`editor_file`]. A file that isn't plain
@@ -92,7 +95,8 @@ enum Picker {
     /// The selected part's model.
     Source,
     /// The project's `sfx/*.wav` files by stem, for the selected part to
-    /// play in place of a model.
+    /// play in place of a model. Browsing it changes nothing: the
+    /// highlighted one is assigned on its own.
     Samples,
     /// The selected 6-op FM part's DX7 voice.
     Dx7,
@@ -109,6 +113,9 @@ enum Pick {
     Run(Command),
     /// Opens the samples picker.
     Samples,
+    /// Highlights the sample of this stem in the samples picker, and plays
+    /// it.
+    Sample(String),
     /// Voice `i` of the dropped bank: registered when picked.
     BankVoice(usize),
     /// The project's word file `words/<name>.lua`: read when picked.
@@ -155,6 +162,11 @@ pub(super) struct State {
     /// The open picker, and its list's scroll.
     picker: Option<Picker>,
     picker_scroll: i32,
+    /// The sample highlighted in the open samples picker, by stem.
+    highlight: Option<String>,
+    /// The voice playing a sample from the samples picker, stopped when
+    /// another starts, the picker closes or the tab is left.
+    sample_voice: Option<u32>,
     /// The voices of the last `.syx` bank dropped on the window, offered
     /// in the DX7 picker after the shipped ones.
     bank_voices: Vec<dx7::Dx7Voice>,
@@ -221,6 +233,8 @@ impl State {
             entry: None,
             picker: None,
             picker_scroll: 0,
+            highlight: None,
+            sample_voice: None,
             bank_voices: Vec::new(),
             pending: Vec::new(),
             picked_voice: None,
@@ -403,6 +417,111 @@ impl State {
         }
     }
 
+    /// Opens `picker`, closing the one that was open. The samples picker
+    /// starts on the selected part's sample, silently.
+    fn open_picker(&mut self, picker: Picker) {
+        self.close_picker();
+        self.picker = Some(picker);
+        self.picker_scroll = 0;
+        if picker == Picker::Samples {
+            self.highlight = self
+                .doc()
+                .and_then(|doc| doc.patch().part(doc.at().part).sample.clone());
+            self.samples_changed();
+        }
+    }
+
+    /// Closes the open picker, if any, and stops the sample it plays.
+    fn close_picker(&mut self) {
+        self.picker = None;
+        self.highlight = None;
+        self.stop_sample();
+    }
+
+    /// Stops the sample the samples picker plays, if any.
+    fn stop_sample(&mut self) {
+        if let Some(id) = self.sample_voice.take() {
+            audition::cut(id);
+        }
+    }
+
+    /// Highlights sample `stem` in the samples picker and plays it: the
+    /// part keeps the sample it has.
+    fn browse_to(&mut self, stem: String) {
+        self.highlight = Some(stem);
+        self.reveal_highlight();
+        self.play_highlight();
+    }
+
+    /// Moves the samples picker's highlight `by` rows, around the ends of
+    /// the list, and plays the sample there. With nothing highlighted, it
+    /// starts at the first sample going down, the last going up.
+    fn step_highlight(&mut self, by: i32) {
+        let mut stems = self.sample_stems();
+        if stems.is_empty() {
+            return;
+        }
+        let n = stems.len() as i32;
+        let row = match self.highlight_row(&stems) {
+            Some(row) => (row as i32 + by).rem_euclid(n),
+            None if by < 0 => n - 1,
+            None => 0,
+        };
+        self.browse_to(stems.swap_remove(row as usize));
+    }
+
+    /// Plays the highlighted sample from its start, as recorded, cutting
+    /// off the one playing. Nothing plays without an audio device.
+    fn play_highlight(&mut self) {
+        self.stop_sample();
+        if !self.can_play {
+            return;
+        }
+        let Some(stem) = &self.highlight else {
+            return;
+        };
+        match audition::play_sample(stem) {
+            Ok(id) => self.sample_voice = Some(id),
+            Err(reason) => self.toast = Some(reason),
+        }
+    }
+
+    /// Gives the selected part the highlighted sample, one undo step, and
+    /// closes the picker. The command runs in [`after_draw`].
+    fn assign_highlight(&mut self) {
+        let Some(stem) = self.highlight.take() else {
+            return;
+        };
+        // An arrow still held from before the picker opened would take the
+        // change into its own undo step.
+        end_arrow_turn(self);
+        self.pending.push(Command::SetSample(stem));
+        self.close_picker();
+    }
+
+    /// The highlighted sample's row among `stems`.
+    fn highlight_row(&self, stems: &[String]) -> Option<usize> {
+        let highlight = self.highlight.as_ref()?;
+        stems.iter().position(|stem| stem == highlight)
+    }
+
+    /// Scrolls the samples picker to show the highlighted sample.
+    fn reveal_highlight(&mut self) {
+        let stems = self.sample_stems();
+        if let Some(row) = self.highlight_row(&stems) {
+            self.picker_scroll = scroll_to(row, self.picker_scroll, PICKER_ROWS, stems.len());
+        }
+    }
+
+    /// The samples picker's list is new: the highlight stays on its sample,
+    /// in view, or clears when the project has no such file.
+    fn samples_changed(&mut self) {
+        if self.highlight_row(&self.sample_stems()).is_none() {
+            self.highlight = None;
+        }
+        self.reveal_highlight();
+    }
+
     /// **Bounces** the open instrument or every instrument file of the
     /// project, at its base pitch: the toast says what became of them.
     /// Renders on an engine of its own, so it needs no audio device.
@@ -470,17 +589,21 @@ impl State {
 
     /// Advances the folder's rescan clock by `dt` and opens the picked
     /// file, or re-reads it when it changed outside the editor. A new
-    /// document: no gesture, text box or picker carries over.
+    /// document: no gesture, text box or picker carries over. With no file
+    /// open, there is no part to pick a sample for.
     fn sync(&mut self, dt: f32) {
         let event = self.files.poll(dt);
         if matches!(event, Event::Opened | Event::Closed) {
             // An armed delete was for the file that was open.
             self.delete.disarm();
         }
+        if event == Event::Closed && self.picker == Some(Picker::Samples) {
+            self.close_picker();
+        }
         if matches!(event, Event::Opened | Event::Reread) {
             self.encoders = Encoders::new();
             self.entry = None;
-            self.picker = None;
+            self.close_picker();
             self.arrow_turning = false;
             self.shown = None;
         }
@@ -489,9 +612,14 @@ impl State {
     /// **Live reload** of the project's samples, whichever tab shows: the
     /// files saved, added or removed since they were read.
     pub(super) fn poll_samples(&mut self) -> Vec<String> {
-        self.samples
+        let changed = self
+            .samples
             .as_mut()
-            .map_or_else(Vec::new, ProjectSamples::poll)
+            .map_or_else(Vec::new, ProjectSamples::poll);
+        if !changed.is_empty() && self.picker == Some(Picker::Samples) {
+            self.samples_changed();
+        }
+        changed
     }
 
     /// The stem of every `.wav` file under the project's `sfx/`, sorted:
@@ -527,8 +655,7 @@ impl State {
             Ok(SyxImport::Bank(voices)) => {
                 let n = voices.len();
                 self.bank_voices = voices;
-                self.picker = Some(Picker::Dx7);
-                self.picker_scroll = 0;
+                self.open_picker(Picker::Dx7);
                 format!("{name}: pick one of its {n} voices")
             }
             Err(reason) => reason,
@@ -551,7 +678,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         return type_rename(rl, state);
     }
     if state.picker.is_some() && rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
-        state.picker = None;
+        state.close_picker();
     }
 
     let typing = state.entry.is_some();
@@ -575,6 +702,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     state.sync(dt);
 
     if !typing {
+        samples_input(rl, state);
         edit_input(rl, state, dt);
     }
 
@@ -633,6 +761,25 @@ fn type_rename(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     None
 }
 
+/// The samples picker's keys: Up / Down highlight and play the sample
+/// above or below, Space plays the highlighted one again, Enter assigns it.
+fn samples_input(rl: &RaylibHandle, state: &mut State) {
+    if state.picker != Some(Picker::Samples) {
+        return;
+    }
+    for (key, by) in [(KeyboardKey::KEY_UP, -1), (KeyboardKey::KEY_DOWN, 1)] {
+        if rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key) {
+            state.step_highlight(by);
+        }
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+        state.play_highlight();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ENTER) || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER) {
+        state.assign_highlight();
+    }
+}
+
 /// Lets go of the voice Play or Space holds once Space or the mouse
 /// button that pressed Play is up, wherever the pointer is.
 fn play_release_input(rl: &RaylibHandle, state: &mut State) {
@@ -645,11 +792,13 @@ fn play_release_input(rl: &RaylibHandle, state: &mut State) {
 
 /// Play and its shortcut Space: a press plays the open instrument at its
 /// `freq`, and a sustained voice holds until [`play_release_input`] lets
-/// go. The button presses on mouse-down, not on raygui's click (a
-/// release), so it can hold.
+/// go. In the samples picker Space is [`samples_input`]'s. The button
+/// presses on mouse-down, not on raygui's click (a release), so it can
+/// hold.
 fn play_input(rl: &RaylibHandle, state: &mut State, typing: bool) {
     let left = MouseButton::MOUSE_BUTTON_LEFT;
-    if !typing && rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
+    let browsing = state.picker == Some(Picker::Samples);
+    if !typing && !browsing && rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
         state.press_play();
     }
     // Only where the button is drawn enabled: see `draw_play`.
@@ -670,13 +819,15 @@ fn play_clickable(state: &State) -> bool {
 
 /// The tab hears no more input, since another tab or the close dialog
 /// takes it: every voice Play, Space or a piano key holds goes into its
-/// release, and an arrow-key turn ends and is saved, since the key or
-/// button that would end it comes up where this tab no longer hears it.
+/// release, the samples picker's sample stops, and an arrow-key turn ends
+/// and is saved, since the key or button that would end it comes up where
+/// this tab no longer hears it.
 pub(super) fn leave(state: &mut State) {
     end_arrow_turn(state);
     state.play_by_mouse = false;
     state.auto_release = None;
     state.release_play();
+    state.stop_sample();
     for (_, id) in state.piano_voices.drain(..) {
         audition::note_off(id);
     }
@@ -837,7 +988,10 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, view: &View, snap: bool) {
         return;
     };
     for (key, ticks, fine) in ARROWS {
-        if !(rl.is_key_pressed(key) || rl.is_key_pressed_repeat(key)) {
+        // A repeat only carries on a turn: an arrow still held from browsing
+        // the samples picker turns nothing once it closes.
+        let repeats = state.arrow_turning && rl.is_key_pressed_repeat(key);
+        if !(rl.is_key_pressed(key) || repeats) {
             continue;
         }
         if !state.arrow_turning {
@@ -1034,6 +1188,8 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
         "type the new name   enter: rename   esc: cancel"
     } else if state.entry.is_some() {
         "type a value   enter: set   esc: cancel"
+    } else if state.picker == Some(Picker::Samples) {
+        "up/down or click: hear a sample   space: play again   enter: assign   esc: cancel"
     } else if state.picker.is_some() {
         "click to pick   esc: close"
     } else if state.can_play {
@@ -1166,8 +1322,12 @@ fn draw_editor(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, doc: &D
             &state.bank_voices,
             &state.project_words,
             &stems,
+            state.highlight.as_deref(),
         );
         draw_picker(d, state, entries);
+        if state.picker == Some(Picker::Samples) {
+            draw_assign(d, state);
+        }
     }
 }
 
@@ -1200,8 +1360,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         None => format!("{} ...", part.model.lua_name()),
     };
     if d.gui_button(source_button(), &source) {
-        state.picker = Some(Picker::Source);
-        state.picker_scroll = 0;
+        state.open_picker(Picker::Source);
     }
     // A sample part plays no model: no words or DX7 voice, but its play
     // mode where they go.
@@ -1238,8 +1397,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         if d.gui_button(dx7_button(), &label) {
             state.project_words =
                 instrument_doc::project_words(state.files.kind_mut().project.as_deref());
-            state.picker = Some(Picker::Words);
-            state.picker_scroll = 0;
+            state.open_picker(Picker::Words);
         }
         let r = dx7_button();
         let shown = if words.is_empty() {
@@ -1259,8 +1417,7 @@ fn draw_part_row(d: &mut RaylibDrawHandle, state: &mut State, doc: &Document, pa
         {
             let name = dx7::voice(part.dx7).name();
             if d.gui_button(dx7_button(), &format!("DX7 {name} ...")) {
-                state.picker = Some(Picker::Dx7);
-                state.picker_scroll = 0;
+                state.open_picker(Picker::Dx7);
             }
             let r = dx7_button();
             d.draw_text(
@@ -1459,13 +1616,15 @@ fn sync_at(index: i32) -> LfoRate {
 }
 
 /// A picker's entries for `part`: their labels, what picking each does,
-/// and which one the part has now. `stems` are the project's samples.
+/// and which one the part has now. `stems` are the project's samples, the
+/// one marked being `highlight`, not the part's.
 fn picker_entries(
     picker: Picker,
     part: &PartDoc,
     bank: &[dx7::Dx7Voice],
     project_words: &[String],
     stems: &[String],
+    highlight: Option<&str>,
 ) -> (Vec<(String, Pick)>, Option<usize>) {
     match picker {
         Picker::Words => {
@@ -1504,12 +1663,9 @@ fn picker_entries(
         Picker::Samples => {
             let entries = stems
                 .iter()
-                .map(|stem| (stem.clone(), Pick::Run(Command::SetSample(stem.clone()))))
+                .map(|stem| (stem.clone(), Pick::Sample(stem.clone())))
                 .collect();
-            let current = part
-                .sample
-                .as_ref()
-                .and_then(|s| stems.iter().position(|stem| stem == s));
+            let current = highlight.and_then(|h| stems.iter().position(|stem| stem == h));
             (entries, current)
         }
         Picker::FactoryPresets => (factory_preset_entries(factory_presets::library()), None),
@@ -1561,7 +1717,7 @@ fn factory_preset_current(entries: &[(String, Pick)], picked: usize) -> Option<u
 
 /// An open picker over the screen, listing `entries` ([`picker_entries`])
 /// with the current one marked: a click on an entry picks it and closes
-/// the picker.
+/// the picker, except that a sample is only highlighted and played.
 fn draw_picker(
     d: &mut RaylibDrawHandle,
     state: &mut State,
@@ -1588,8 +1744,12 @@ fn draw_picker(
         Some((_, Pick::Run(command))) => state.pending.push(command.clone()),
         // The source picker gives way to the samples picker.
         Some((_, Pick::Samples)) => {
-            state.picker = Some(Picker::Samples);
-            state.picker_scroll = 0;
+            state.open_picker(Picker::Samples);
+            return;
+        }
+        // Browsing: the picker stays open until Assign or Escape.
+        Some((_, Pick::Sample(stem))) => {
+            state.browse_to(stem.clone());
             return;
         }
         Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
@@ -1605,7 +1765,25 @@ fn draw_picker(
         Some((_, Pick::Heading)) => return,
         None => {}
     }
-    state.picker = None;
+    state.close_picker();
+}
+
+/// The first row a list of `len` rows showing `rows` at a time scrolls to
+/// for `row` to be in view, moving no further than it must from `scroll`.
+fn scroll_to(row: usize, scroll: i32, rows: usize, len: usize) -> i32 {
+    let (row, rows, len) = (row as i32, rows as i32, len as i32);
+    let last = (len - rows).max(0);
+    scroll.clamp((row + 1 - rows).max(0), row).min(last)
+}
+
+/// Assign, beside the samples picker's list: gives the part the
+/// highlighted sample. Disabled with none.
+fn draw_assign(d: &mut RaylibDrawHandle, state: &mut State) {
+    enabled(d, state.highlight.is_some(), |d| {
+        if d.gui_button(assign_button(), "Assign") {
+            state.assign_highlight();
+        }
+    });
 }
 
 /// Play, left of Dup: drawn for its look only, as [`play_input`]
@@ -1681,8 +1859,7 @@ fn draw_new_instrument(d: &mut RaylibDrawHandle, state: &mut State) {
         d.gui_lock();
     }
     if d.gui_button(factory_preset_button(), "Presets") {
-        state.picker = Some(Picker::FactoryPresets);
-        state.picker_scroll = 0;
+        state.open_picker(Picker::FactoryPresets);
     }
     if d.gui_button(new_button(), "New") {
         state.new_clicked = true;
@@ -1766,11 +1943,16 @@ mod tests {
         assert!(!engine().active_owners().contains(&audition::AUDITION_OWNER));
     }
 
-    /// Whether an audition voice is sounding, after letting the mixer run.
-    fn auditioning() -> bool {
+    /// Lets the mixer run past the fade of a voice stopped dead.
+    fn run_mixer() {
         for _ in 0..20 {
             let _ = engine().active_owners();
         }
+    }
+
+    /// Whether an audition voice is sounding, after letting the mixer run.
+    fn auditioning() -> bool {
+        run_mixer();
         engine().active_owners().contains(&audition::AUDITION_OWNER)
     }
 
@@ -2224,7 +2406,7 @@ mod tests {
 
     /// A picker's entries for `part` with no bank, words or samples.
     fn entries_for(picker: Picker, part: &PartDoc) -> (Vec<(String, Pick)>, Option<usize>) {
-        picker_entries(picker, part, &[], &[], &[])
+        picker_entries(picker, part, &[], &[], &[], None)
     }
 
     #[test]
@@ -2251,20 +2433,248 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_picker_lists_the_projects_sfx_files_by_stem() {
+    fn the_samples_picker_lists_the_projects_sfx_files_and_marks_the_highlight() {
         let stems = ["kick".to_string(), "snare".to_string()];
         let sample = part("return { sample = \"snare\" }");
-        let (entries, current) = picker_entries(Picker::Samples, &sample, &[], &[], &stems);
+        let (entries, current) =
+            picker_entries(Picker::Samples, &sample, &[], &[], &stems, Some("kick"));
         let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels, ["kick", "snare"]);
-        assert_eq!(current, Some(1));
-        assert_eq!(entries[0].1, Pick::Run(Command::SetSample("kick".into())));
+        assert_eq!(current, Some(0), "the highlight, not the part's sample");
+        assert_eq!(entries[1].1, Pick::Sample("snare".into()));
         let (entries, current) = entries_for(Picker::Samples, &part("return {}"));
         assert_eq!(current, None);
         assert_eq!(
             entries,
             [("no .wav files in sfx/".to_string(), Pick::Heading)]
         );
+    }
+
+    /// Writes `sfx/<stem>.wav`, two seconds long, into the project.
+    fn write_sample(dir: &tempfile::TempDir, stem: &str) {
+        let sfx = dir.path().join("sfx");
+        std::fs::create_dir_all(&sfx).unwrap();
+        std::fs::write(
+            sfx.join(format!("{stem}.wav")),
+            crate::sample::test_support::wav16(48_000, 1, &[8000; 96_000]),
+        )
+        .unwrap();
+    }
+
+    /// [`playable_project`] with samples `hat`, `kick` and `snare`, and an
+    /// instrument `drum` playing `kick` open, its samples picker open.
+    fn browsing_project() -> (tempfile::TempDir, State, std::sync::MutexGuard<'static, ()>) {
+        let (dir, _, guard) = playable_project();
+        for stem in ["hat", "kick", "snare"] {
+            write_sample(&dir, stem);
+        }
+        std::fs::write(
+            dir.path().join("instruments/drum.lua"),
+            "return { sample = \"kick\" }",
+        )
+        .unwrap();
+        let mut state = State::new(Some(dir.path()), true);
+        state.select("drum");
+        state.open_picker(Picker::Samples);
+        (dir, state, guard)
+    }
+
+    /// Whether voice `id` sounds once the mixer has run past the fade of a
+    /// voice stopped dead.
+    fn sounds(id: u32) -> bool {
+        run_mixer();
+        engine().is_sounding(id)
+    }
+
+    /// Ends a test with no sample sounding: a released one plays on to
+    /// its end, into the next test.
+    fn silence(state: &mut State) {
+        state.stop_sample();
+        run_mixer();
+    }
+
+    fn drum_file(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("instruments/drum.lua")).unwrap()
+    }
+
+    fn part_sample(state: &State) -> Option<&str> {
+        state.doc().unwrap().patch().first.sample.as_deref()
+    }
+
+    #[test]
+    fn the_samples_picker_opens_silently_on_the_parts_sample() {
+        let (_dir, mut state, _guard) = browsing_project();
+        assert_eq!(state.highlight.as_deref(), Some("kick"));
+        assert!(!auditioning());
+
+        state.select("blip");
+        state.open_picker(Picker::Samples);
+        assert_eq!(state.highlight, None, "a model part highlights nothing");
+    }
+
+    #[test]
+    fn browsing_samples_plays_each_and_changes_nothing() {
+        let (dir, mut state, _guard) = browsing_project();
+        let before = drum_file(&dir);
+
+        state.step_highlight(1);
+        assert_eq!(state.highlight.as_deref(), Some("snare"));
+        let first = state.sample_voice.expect("Down plays the sample");
+        assert!(sounds(first));
+
+        state.step_highlight(-1);
+        assert_eq!(state.highlight.as_deref(), Some("kick"));
+        let second = state.sample_voice.expect("Up plays the sample");
+        assert!(sounds(second));
+        assert!(!sounds(first), "and cuts off the one before");
+
+        state.browse_to("hat".into());
+        assert_eq!(state.highlight.as_deref(), Some("hat"));
+        let third = state.sample_voice.expect("a click plays the sample");
+        assert!(sounds(third) && !sounds(second));
+
+        after_draw(&mut state);
+        assert_eq!(state.picker, Some(Picker::Samples), "the picker stays open");
+        assert_eq!(part_sample(&state), Some("kick"));
+        assert!(!state.doc().unwrap().can_undo());
+        assert_eq!(drum_file(&dir), before);
+        silence(&mut state);
+    }
+
+    #[test]
+    fn the_highlight_wraps_and_starts_at_either_end() {
+        let (_dir, mut state, _guard) = browsing_project();
+        for (from, by, to) in [
+            (Some("snare"), 1, "hat"),
+            (Some("hat"), -1, "snare"),
+            (None, 1, "hat"),
+            (None, -1, "snare"),
+        ] {
+            state.highlight = from.map(str::to_string);
+            state.step_highlight(by);
+            assert_eq!(state.highlight.as_deref(), Some(to), "{from:?} by {by}");
+        }
+        silence(&mut state);
+    }
+
+    #[test]
+    fn replaying_the_highlighted_sample_starts_it_again() {
+        let (_dir, mut state, _guard) = browsing_project();
+        state.play_highlight();
+        let first = state.sample_voice.expect("the highlighted sample plays");
+        state.play_highlight();
+        let again = state.sample_voice.unwrap();
+        assert!(sounds(again) && !sounds(first));
+        silence(&mut state);
+    }
+
+    #[test]
+    fn assigning_sets_the_highlighted_sample_and_undoes_in_one_step() {
+        let (dir, mut state, _guard) = browsing_project();
+        state.step_highlight(1);
+        let voice = state.sample_voice.unwrap();
+        state.assign_highlight();
+        after_draw(&mut state);
+        assert_eq!(state.picker, None);
+        assert_eq!(part_sample(&state), Some("snare"));
+        assert!(drum_file(&dir).contains("sample = \"snare\""));
+        assert!(!sounds(voice), "closing the picker stops the sample");
+
+        state.run(Command::Undo);
+        assert_eq!(part_sample(&state), Some("kick"));
+        assert!(!state.doc().unwrap().can_undo());
+    }
+
+    #[test]
+    fn cancelling_the_samples_picker_leaves_the_part_and_stops_the_sample() {
+        let (dir, mut state, _guard) = browsing_project();
+        let before = drum_file(&dir);
+        state.step_highlight(1);
+        let voice = state.sample_voice.unwrap();
+        state.close_picker();
+        after_draw(&mut state);
+        assert_eq!(state.picker, None);
+        assert!(!sounds(voice));
+        assert_eq!(part_sample(&state), Some("kick"));
+        assert!(!state.doc().unwrap().can_undo());
+        assert_eq!(drum_file(&dir), before);
+    }
+
+    #[test]
+    fn the_sample_stops_when_the_tab_or_the_instrument_is_left() {
+        let (dir, mut state, _guard) = browsing_project();
+        state.play_highlight();
+        let voice = state.sample_voice.unwrap();
+        leave(&mut state);
+        assert!(!sounds(voice), "another tab opened");
+
+        state.play_highlight();
+        let voice = state.sample_voice.unwrap();
+        state.select("pad");
+        assert_eq!(state.picker, None);
+        assert!(!sounds(voice), "another instrument opened");
+
+        state.open_picker(Picker::Samples);
+        state.browse_to("hat".into());
+        let voice = state.sample_voice.unwrap();
+        for name in ["blip", "drum", "pad"] {
+            std::fs::remove_file(dir.path().join(format!("instruments/{name}.lua"))).unwrap();
+        }
+        state.sync(0.0);
+        assert_eq!(state.picker, None);
+        assert!(!sounds(voice), "the last instrument file is gone");
+    }
+
+    #[test]
+    fn with_nothing_highlighted_replaying_and_assigning_do_nothing() {
+        let (_dir, mut state, _guard) = playable_project();
+        state.open_picker(Picker::Samples);
+        state.step_highlight(1);
+        state.play_highlight();
+        state.assign_highlight();
+        after_draw(&mut state);
+        assert_eq!(state.highlight, None, "the project has no .wav files");
+        assert_eq!(state.picker, Some(Picker::Samples));
+        assert_eq!(part_sample(&state), None);
+        assert!(!auditioning());
+        assert_eq!(state.toast, None);
+    }
+
+    #[test]
+    fn without_an_audio_device_samples_are_silent_but_assign() {
+        let (dir, _, _guard) = browsing_project();
+        let mut state = State::new(Some(dir.path()), false);
+        state.select("drum");
+        state.open_picker(Picker::Samples);
+        state.step_highlight(1);
+        assert!(!auditioning());
+        assert_eq!(state.toast, None);
+        state.assign_highlight();
+        after_draw(&mut state);
+        assert_eq!(part_sample(&state), Some("snare"));
+    }
+
+    #[test]
+    fn the_highlight_follows_its_sample_as_files_come_and_go() {
+        let (dir, mut state, _guard) = browsing_project();
+        write_sample(&dir, "clap");
+        assert_eq!(state.poll_samples(), ["sfx/clap.wav"]);
+        assert_eq!(state.highlight.as_deref(), Some("kick"));
+
+        std::fs::remove_file(dir.path().join("sfx/kick.wav")).unwrap();
+        state.poll_samples();
+        assert_eq!(state.highlight, None);
+        assert_eq!(state.picker, Some(Picker::Samples));
+    }
+
+    #[test]
+    fn the_samples_list_scrolls_only_as_far_as_shows_the_highlight() {
+        // 20 samples, 6 rows showing.
+        assert_eq!(scroll_to(3, 0, 6, 20), 0, "already in view");
+        assert_eq!(scroll_to(6, 0, 6, 20), 1, "one below the last row");
+        assert_eq!(scroll_to(19, 0, 6, 20), 14);
+        assert_eq!(scroll_to(2, 5, 6, 20), 2, "above the first row");
+        assert_eq!(scroll_to(3, 14, 6, 4), 0, "a list that got shorter");
     }
 
     #[test]
@@ -2288,7 +2698,7 @@ mod tests {
     fn the_dx7_picker_lists_the_shipped_voices_then_a_dropped_bank() {
         let six_op = part("return { model = synth.SIX_OP, dx7 = \"bass\" }");
         let bank = [dx7::SHIPPED[1].1, dx7::SHIPPED[0].1];
-        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank, &[], &[]);
+        let (entries, current) = picker_entries(Picker::Dx7, &six_op, &bank, &[], &[], None);
         let shipped = dx7::SHIPPED.len();
         assert_eq!(entries.len(), shipped + 2);
         assert_eq!(entries[current.unwrap()].0, "bass");
@@ -2305,7 +2715,7 @@ mod tests {
         let speech =
             part("return { model = synth.SPEECH, words = { 'a7e832cccd6cdffce6378707' } }");
         let project = ["bye".to_string(), "hello".to_string()];
-        let (entries, current) = picker_entries(Picker::Words, &speech, &[], &project, &[]);
+        let (entries, current) = picker_entries(Picker::Words, &speech, &[], &project, &[], None);
         assert_eq!(current, None);
         let labels: Vec<&str> = entries.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(

@@ -25,8 +25,9 @@
 //! [`attach`] allocates them all once, before the mixer starts. Each part
 //! then runs its model's output through its own tone (aux crossfade,
 //! low-pass gate, filter, amp), which is small and lives in the part,
-//! before the parts are summed. A stereo sample stays stereo through its
-//! part's filter, and the voice's pan balances it.
+//! before each part is panned to its own place (ADR 0032) and the parts are
+//! summed. A stereo sample stays stereo through its part's filter, and its
+//! part's place balances it.
 //!
 //! [`mix`] does no alloc, takes no locks, never panics: fixed ring + voice
 //! array + part renderers, f32 math, soft-clip. A post to a full ring is
@@ -139,9 +140,9 @@ pub struct InstrumentOpts {
     /// parts: the `delay_send` key, beside `parts` or in a flat table.
     /// (A part's `delay` is its start offset.)
     pub delay_send: Option<f32>,
-    /// Where the instrument sits between left (`-1`) and right (`1`),
-    /// shared by its parts (ADR 0031): the `pan` key, beside `parts` or in
-    /// a flat table.
+    /// Where the instrument sits between left (`-1`) and right (`1`)
+    /// (ADR 0031): the `pan` key, beside `parts` or in a flat table. Each
+    /// part adds its own ([`PartOpts::pan`]).
     pub pan: Option<f32>,
     /// Up to [`MAX_PARTS`] parts, in order. With none, the instrument plays
     /// one part of defaults.
@@ -203,6 +204,10 @@ pub struct PartOpts {
     pub pin_hz: Option<f32>,
     /// How long after the note-on the part starts, in ms.
     pub delay_ms: Option<f32>,
+    /// How far the part sits from the instrument's pan, `-1` to `1`
+    /// (ADR 0032): the `pan` key of a `parts` entry. A flat table's `pan`
+    /// is the instrument's, so its one part never has any.
+    pub pan: Option<f32>,
 }
 
 /// An instrument of one part alone.
@@ -220,8 +225,9 @@ impl InstrumentOpts {
     /// `synth.sfx`, `synth.music`, `song.compile` instruments and the tools
     /// window, so an instrument means the same thing everywhere. `freq`,
     /// `volume`, `reverb` and `delay_send` are the instrument's, wherever
-    /// they sit; a `parts` list holds one or two part tables, and without
-    /// one the table itself is the only part. Missing
+    /// they sit, and so is a `pan` outside a `parts` entry; inside one it
+    /// is that part's. A `parts` list holds one or two part tables, and
+    /// without one the table itself is the only part. Missing
     /// keys stay `None`; a value of the wrong type, a `freq` that is not
     /// finite, a `model`, `filter` or `shape` that names no model, filter
     /// type or shape, more than two parts, a part still naming a waveform
@@ -250,7 +256,10 @@ impl InstrumentOpts {
                     let part = list.get::<mlua::Table>(i + 1).map_err(|_| {
                         mlua::Error::runtime(format!("part {} is not a table", i + 1))
                     })?;
-                    *slot = Some(PartOpts::from_lua_table(&part)?);
+                    *slot = Some(PartOpts {
+                        pan: part.get::<Option<f32>>("pan")?,
+                        ..PartOpts::from_lua_table(&part)?
+                    });
                 }
             }
         }
@@ -296,14 +305,19 @@ impl InstrumentOpts {
             // send.
             reverb: crate::plaits::unit(self.reverb.unwrap_or(0.0)),
             delay_send: crate::plaits::unit(self.delay_send.unwrap_or(0.0)),
-            // A pan that is no number plays centred.
-            pan: clamp_pan(self.pan.unwrap_or(0.0)),
+            pan: resolve_pan(self.pan),
         }
     }
 }
 
+/// A `pan` key's value: `0` when unset, clamped to `-1.0..=1.0`, and
+/// centred when it is no number.
+fn resolve_pan(pan: Option<f32>) -> f32 {
+    clamp_pan(pan.unwrap_or(0.0))
+}
+
 /// `pan` clamped to `-1.0..=1.0`, a NaN centred.
-fn clamp_pan(pan: f32) -> f32 {
+pub(crate) fn clamp_pan(pan: f32) -> f32 {
     if pan.is_nan() {
         0.0
     } else {
@@ -311,7 +325,7 @@ fn clamp_pan(pan: f32) -> f32 {
     }
 }
 
-/// The left and right gains of a voice at `pan` (ADR 0031): equal power,
+/// The left and right gains of a part at `pan` (ADR 0031): equal power,
 /// at unity in the centre, so a centred voice plays exactly as the mono
 /// mix did and a hard-panned one is `√2` on its side.
 fn pan_gains(pan: f32) -> (f32, f32) {
@@ -342,7 +356,8 @@ pub(crate) fn part_shapes_own_decay(sample: bool, model: Model, speaks_words: bo
 
 impl PartOpts {
     /// Reads one part's keys from a `synth.*` options table (see
-    /// [`InstrumentOpts::from_lua_table`]).
+    /// [`InstrumentOpts::from_lua_table`]), all but `pan`: only a `parts`
+    /// entry's is the part's, and this table may be a flat instrument.
     pub fn from_lua_table(opts: &mlua::Table) -> mlua::Result<Self> {
         for key in ["wave", "param"] {
             if !opts.get::<mlua::Value>(key)?.is_nil() {
@@ -428,6 +443,7 @@ impl PartOpts {
             detune: opts.get::<Option<f32>>("detune")?,
             pin_hz: opts.get::<Option<f32>>("pin")?,
             delay_ms: opts.get::<Option<f32>>("delay")?,
+            pan: None,
         })
     }
 
@@ -468,6 +484,7 @@ impl PartOpts {
             detune_cents: finite_or_zero(self.detune),
             pin_hz: self.pin_hz.filter(|hz| hz.is_finite() && *hz > 0.0),
             delay_ms: finite_or_zero(self.delay_ms).max(0.0),
+            pan: resolve_pan(self.pan),
             gate_ms: self.self_shaped().then_some(SELF_SHAPED_GATE_MS),
         }
     }
@@ -751,8 +768,9 @@ pub struct Instrument {
     pub reverb: f32,
     /// How much of the voice feeds the delay **send**, likewise.
     pub delay_send: f32,
-    /// Where the voice sits between left (`-1`) and right (`1`), shared
-    /// by its parts (ADR 0031). The sends hear it before pan.
+    /// Where the voice sits between left (`-1`) and right (`1`)
+    /// (ADR 0031); each part adds its own [`Part::pan`]. The sends hear
+    /// the voice before pan.
     pub pan: f32,
 }
 
@@ -789,6 +807,9 @@ pub struct Part {
     pub pin_hz: Option<f32>,
     /// How long after the note-on the part starts, in ms.
     pub delay_ms: f32,
+    /// How far the part sits from the instrument's pan, `-1.0..=1.0`
+    /// (ADR 0032).
+    pub pan: f32,
     /// How long the model's gate stays open once the part starts, in ms,
     /// unless note-off closes it first; `None` follows the note. A
     /// self-shaped part with no envelope takes [`SELF_SHAPED_GATE_MS`], so
@@ -1079,9 +1100,6 @@ struct Voice {
     /// Where a song's `PAN` or `synth.set_pan` moved the voice from
     /// `pan`, ramping there.
     pan_offset: SoundRamp,
-    /// The left and right gains of `pan` plus `pan_offset`, kept so the
-    /// mixer needn't recompute them each sample.
-    pan_gains: (f32, f32),
     /// Note still held. Note-off clears it (-> release); AHD/DRUM self-terminate.
     gate: bool,
     /// Killed: fading out over the volume ramp, then done.
@@ -1096,8 +1114,8 @@ struct Voice {
     parts: [PartVoice; MAX_PARTS],
 }
 
-/// Where a voice's parts add their sound over a run of samples: a model
-/// and a mono sample into `mono`, a stereo sample's sides into `left` and
+/// Where a voice's part adds its sound over a run of samples: a model and a
+/// mono sample into `mono`, a stereo sample's sides into `left` and
 /// `right`, all three as long.
 struct PartMix<'a> {
     mono: &'a mut [f32],
@@ -1169,6 +1187,11 @@ struct PartVoice {
     /// [`SoundControl::PART`]'s order, which a song can move after note-on
     /// (ADR 0024).
     sound: [SoundRamp; SoundControl::PART.len()],
+    /// How far the part sits from its voice's pan, `-1.0..=1.0`.
+    pan: f32,
+    /// The left and right gains of the part's place, kept so the mixer
+    /// needn't recompute them each sample ([`Voice::place`]).
+    pan_gains: (f32, f32),
 }
 
 /// The base of one of a part's sound controls: its note-on value, or
@@ -1317,6 +1340,8 @@ impl PartVoice {
             silent_samples: 0,
             gate_left: None,
             sound: [const { SoundRamp::at(0.0) }; SoundControl::PART.len()],
+            pan: 0.0,
+            pan_gains: (1.0, 1.0),
         }
     }
 
@@ -1350,6 +1375,9 @@ impl PartVoice {
                 .gate_ms
                 .map(|ms| (ms * SAMPLE_RATE as f32 / 1000.0) as u32),
             sound: SoundControl::PART.map(|control| SoundRamp::at(control.home(p))),
+            pan: clamp_pan(p.pan),
+            // Its voice places it.
+            pan_gains: (1.0, 1.0),
         }
     }
 
@@ -1659,7 +1687,6 @@ impl Voice {
             delay_send: SoundRamp::at(0.0),
             pan: 0.0,
             pan_offset: SoundRamp::at(0.0),
-            pan_gains: (1.0, 1.0),
             gate: false,
             killed: false,
             fresh: false,
@@ -1673,7 +1700,7 @@ impl Voice {
     /// what `samples` holds for them now. `seq` is the engine's claim
     /// counter, for the oldest-voice steal tie-break. Owns the volume clamp.
     fn from_patch(p: &Instrument, seq: u64, samples: &SampleSlots) -> Self {
-        Self {
+        let mut voice = Self {
             active: true,
             id: p.id,
             owner: p.owner,
@@ -1693,7 +1720,6 @@ impl Voice {
             delay_send: SoundRamp::at(p.delay_send),
             pan: clamp_pan(p.pan),
             pan_offset: SoundRamp::at(0.0),
-            pan_gains: pan_gains(clamp_pan(p.pan)),
             gate: true,
             killed: false,
             fresh: true,
@@ -1704,12 +1730,15 @@ impl Voice {
                     PartVoice::from_part(&part, p.freq_hz, p.tempo_bpm, samples)
                 })
             }),
-        }
+        };
+        voice.place();
+        voice
     }
 
-    /// Renders the voice's next samples, the sum of its parts scaled by its
-    /// volume and by `bus_vol`, adding them into `mix`'s first `n` samples
-    /// and its sends, and advances the voice. A model or a mono sample
+    /// Renders the voice's next samples, the sum of its parts, each at its
+    /// own place, scaled by its volume and by `bus_vol`, adding them into
+    /// `mix`'s first `n` samples, and their sum before pan into its sends,
+    /// and advances the voice. A model or a mono sample
     /// sounds the same on both sides; pan balances a stereo sample, each
     /// side keeping its own. `renderers` are the voice
     /// slot's part renderers, one per part. Self-clears `active` once every
@@ -1737,19 +1766,16 @@ impl Voice {
                 0.0
             } + self.pitch.next();
         }
-        // The parts' mono sound, and a stereo sample's sides.
-        let mut raw = [[0.0f32; MIX_CHUNK]; 3];
-        let [raw, raw_left, raw_right] = &mut raw;
-        let (raw, raw_left, raw_right) = (&mut raw[..n], &mut raw_left[..n], &mut raw_right[..n]);
-        let stereo = self.parts.iter().any(|p| p.active && p.sample.is_stereo());
+        // Each part's mono sound, and a stereo sample's sides.
+        let mut sounds = [[[0.0f32; MIX_CHUNK]; 3]; MAX_PARTS];
         let mut played = 0;
         let mut playing = false;
-        for (i, part) in self.parts.iter_mut().enumerate() {
+        for (i, (part, [mono, left, right])) in self.parts.iter_mut().zip(&mut sounds).enumerate() {
             let renderer = renderers.as_deref_mut().and_then(|r| r.get_mut(i));
             let mut out = PartMix {
-                mono: &mut *raw,
-                left: &mut *raw_left,
-                right: &mut *raw_right,
+                mono: &mut mono[..n],
+                left: &mut left[..n],
+                right: &mut right[..n],
             };
             let ran = part.render(&mut out, self.freq_hz, glide, self.gate, renderer);
             played = played.max(ran);
@@ -1759,12 +1785,13 @@ impl Voice {
         // first if none still played.
         let len = if playing { n } else { played.max(1) };
         for k in 0..len {
-            let (l, r) = if stereo {
-                (raw[k] + raw_left[k], raw[k] + raw_right[k])
-            } else {
-                (raw[k], raw[k])
-            };
-            let (l, r) = (l * self.volume, r * self.volume);
+            // Scaled by its bus volume before summing, so the Sfx and Music
+            // sliders attenuate the right voices.
+            let volume = self.volume;
+            let fade = |(l, r): (f32, f32)| (l * volume * bus_vol, r * volume * bus_vol);
+            let sides = sounds
+                .each_ref()
+                .map(|[mono, left, right]| (mono[k] + left[k], mono[k] + right[k]));
             self.fresh = false;
             if self.pan_offset.left > 0 {
                 self.pan_offset.advance();
@@ -1780,13 +1807,25 @@ impl Voice {
                     self.volume + self.volume_step
                 };
             }
-            // Scaled by its bus volume before summing, so the Sfx and Music
-            // sliders attenuate the right voices.
-            let (l, r) = (l * bus_vol, r * bus_vol);
-            let (gain_l, gain_r) = self.pan_gains;
-            mix.left[k] += l * gain_l;
-            mix.right[k] += r * gain_r;
-            // The sends are mono: they hear both sides at once.
+            let (l, r) = fade(
+                sides
+                    .iter()
+                    .fold((0.0, 0.0), |(l, r), s| (l + s.0, r + s.1)),
+            );
+            if self.parts_share_a_place() {
+                // Panned once, after the sum: rounded as it always was, so
+                // an instrument without part pans keeps its every bit.
+                let (gain_l, gain_r) = self.parts[0].pan_gains;
+                mix.left[k] += l * gain_l;
+                mix.right[k] += r * gain_r;
+            } else {
+                for (part, side) in self.parts.iter().zip(sides) {
+                    let (l, r) = fade(side);
+                    mix.left[k] += l * part.pan_gains.0;
+                    mix.right[k] += r * part.pan_gains.1;
+                }
+            }
+            // The sends are mono: they hear both sides at once, before pan.
             let s = (l + r) * 0.5;
             mix.reverb[k] += s * self.reverb.value;
             mix.delay[k] += s * self.delay_send.value;
@@ -1839,10 +1878,21 @@ impl Voice {
         }
     }
 
-    /// Recomputes the pan gains from the instrument's pan and the offset
-    /// now.
+    /// Recomputes each part's pan gains from its place now: the
+    /// instrument's pan, its own and the voice's offset, added together and
+    /// then clamped (ADR 0032).
     fn place(&mut self) {
-        self.pan_gains = pan_gains(clamp_pan(self.pan + self.pan_offset.value));
+        for part in &mut self.parts {
+            part.pan_gains = pan_gains(clamp_pan(self.pan + part.pan + self.pan_offset.value));
+        }
+    }
+
+    /// Whether every part sits at the same place, as they all do without
+    /// part pans.
+    fn parts_share_a_place(&self) -> bool {
+        self.parts
+            .iter()
+            .all(|part| part.pan_gains == self.parts[0].pan_gains)
     }
 
     /// Starts a legato glide from wherever the pitch is now (mid-glide
@@ -2994,6 +3044,7 @@ mod tests {
             detune_cents: 0.0,
             pin_hz: None,
             delay_ms: 0.0,
+            pan: 0.0,
             gate_ms: None,
         }
     }
@@ -5171,15 +5222,16 @@ mod tests {
         is_copy::<Event>();
         // The ring holds RING_CAP (256) of them, so a note-on growing large
         // grows the engine with it. Each part carries four modulator slots
-        // (about 128 bytes), its placement and its tone (about 30), about
-        // 210 bytes a part: 472 bytes an event, a ring of about 118 KB.
+        // (about 128 bytes), its placement, its pan and its tone (about
+        // 30), about 230 bytes a part: 512 bytes an event, a ring of
+        // 128 KB and its two cursors.
         assert!(
             size_of::<Event>() <= 512,
             "Event is {} bytes",
             size_of::<Event>()
         );
         assert!(
-            size_of::<EventRing>() <= 128 * 1024,
+            size_of::<EventRing>() <= 129 * 1024,
             "the event ring is {} KB",
             size_of::<EventRing>() / 1024
         );
@@ -7924,8 +7976,8 @@ mod tests {
         }
     }
 
-    /// Pan (ADR 0031): an instrument's place between left and right, and
-    /// a voice's offset from it.
+    /// Pan (ADR 0031, ADR 0032): an instrument's place between left and
+    /// right, and each part's and a voice's offset from it.
     mod pan {
         use super::*;
 
@@ -7958,7 +8010,7 @@ mod tests {
         }
 
         #[test]
-        fn an_instrument_reads_its_pan_beside_its_parts_or_in_its_one_part() {
+        fn an_instrument_reads_its_pan_beside_its_parts_or_in_its_flat_table() {
             assert_eq!(instrument(1, "{ model = 0, pan = -0.25 }").pan, -0.25);
             let listed = instrument(1, "{ pan = 0.5, parts = { { model = 0 }, { model = 2 } } }");
             assert_eq!(listed.pan, 0.5);
@@ -8157,13 +8209,162 @@ mod tests {
             assert!(centred(&out), "PAN80: the centre");
         }
 
+        /// A held sine and, an octave and a fifth up, another: the parts
+        /// `spread` pans, quiet enough that the soft clip stays out.
+        const LOW: &str = "model = 2, timbre = 0, shape = 1";
+        const HIGH: &str = "model = 2, timbre = 0, shape = 1, transpose = 19";
+
+        /// [`LOW`] and [`HIGH`] at part pans `low` and `high`, the
+        /// instrument at `pan`.
+        fn spread(pan: f32, low: f32, high: f32) -> Instrument {
+            instrument(
+                1,
+                &format!(
+                    "{{ volume = 0.01, pan = {pan}, parts = {{ {{ {LOW}, pan = {low} }}, \
+                     {{ {HIGH}, pan = {high} }} }} }}"
+                ),
+            )
+        }
+
+        /// `part` alone at `pan`.
+        fn alone(part: &str, pan: f32) -> Instrument {
+            instrument(1, &format!("{{ volume = 0.01, pan = {pan}, {part} }}"))
+        }
+
+        /// Fails unless `a` and `b` are the same sound, to within the soft
+        /// clip's bend.
+        fn assert_same(a: &[f32], b: &[f32], what: &str) {
+            assert!(rms(b) > 1e-3, "{what}: it sounds");
+            let off = a
+                .iter()
+                .zip(b)
+                .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(off < 1e-5, "{what}: off by {off}");
+        }
+
+        #[test]
+        fn parts_panned_hard_apart_play_one_on_each_side() {
+            let out = played(&fresh(), spread(0.0, -1.0, 1.0), 50);
+            let low = played(&fresh(), alone(LOW, -1.0), 50);
+            let high = played(&fresh(), alone(HIGH, 1.0), 50);
+            assert_same(&channel(&out, 0), &channel(&low, 0), "left: the first part");
+            assert_same(
+                &channel(&out, 1),
+                &channel(&high, 1),
+                "right: the second part",
+            );
+        }
+
+        #[test]
+        fn a_parts_pan_adds_to_its_instruments_and_the_sum_is_clamped() {
+            // 0.5 + 0.75 is hard right, 0.5 - 0.5 the centre.
+            let out = played(&fresh(), spread(0.5, 0.75, -0.5), 50);
+            let low = played(&fresh(), alone(LOW, 1.0), 50);
+            let high = played(&fresh(), alone(HIGH, 0.0), 50);
+            assert_same(
+                &channel(&out, 0),
+                &channel(&high, 0),
+                "left: only the centred part",
+            );
+            let both: Vec<f32> = channel(&low, 1)
+                .iter()
+                .zip(channel(&high, 1))
+                .map(|(a, b)| a + b)
+                .collect();
+            assert_same(&channel(&out, 1), &both, "right: both parts");
+        }
+
+        #[test]
+        fn a_voices_pan_moves_both_parts_by_the_same_offset() {
+            let moved = |offset: f32| {
+                let e = fresh();
+                e.post(Event::NoteOn(spread(0.0, -0.5, 0.0)));
+                set_pan(&e, 1, Some(offset));
+                e.render_for_test(frames(50))
+            };
+            let there = played(&fresh(), spread(0.0, 0.0, 0.5), 50);
+            assert_eq!(moved(0.5), there, "both half a side to the right");
+            // -0.5 - 0.5 and 0 - 0.5.
+            let there = played(&fresh(), spread(0.0, -1.0, -0.5), 50);
+            assert_eq!(moved(-0.5), there, "both half a side to the left");
+        }
+
+        #[test]
+        fn a_sounding_voices_parts_glide_together() {
+            let e = fresh();
+            e.post(Event::NoteOn(spread(0.0, -1.0, 1.0)));
+            let _ = e.render_for_test(frames(30));
+            set_pan(&e, 1, Some(1.0));
+            let _ = e.render_for_test(frames(10));
+            let out = e.render_for_test(frames(40));
+            // -1 + 1 is the centre; 1 + 1 stays hard right.
+            let low = {
+                let e = fresh();
+                e.post(Event::NoteOn(alone(LOW, 0.0)));
+                let _ = e.render_for_test(frames(40));
+                e.render_for_test(frames(40))
+            };
+            assert_same(
+                &channel(&out, 0),
+                &channel(&low, 0),
+                "left: only the first part",
+            );
+        }
+
+        #[test]
+        fn a_pan_inside_a_parts_entry_is_that_parts() {
+            let pans = |src: &str| {
+                let i = instrument(1, src);
+                (i.pan, i.parts.map(|p| p.map(|p| p.pan)))
+            };
+            assert_eq!(
+                pans("{ pan = 0.5, parts = { { pan = -0.25 }, { model = 2 } } }"),
+                (0.5, [Some(-0.25), Some(0.0)])
+            );
+            assert_eq!(
+                pans("{ model = 0, pan = 0.5 }"),
+                (0.5, [Some(0.0), None]),
+                "a flat instrument's pan is the instrument's alone"
+            );
+            assert_eq!(
+                pans("{ parts = { { pan = 3 }, { pan = 0/0 } } }"),
+                (0.0, [Some(1.0), Some(0.0)]),
+                "clamped, and a NaN is no offset"
+            );
+            assert!(read("{ parts = { { pan = 'left' } } }").is_err());
+        }
+
+        #[test]
+        fn the_sends_hear_spread_parts_as_centred_ones() {
+            let returns = |low: f32, high: f32| {
+                let dry = spread(0.0, low, high);
+                let wet = Instrument {
+                    reverb: 1.0,
+                    delay_send: 1.0,
+                    ..dry
+                };
+                let (w, d) = (played(&fresh(), wet, 200), played(&fresh(), dry, 200));
+                [returned(&w, &d, 0), returned(&w, &d, 1)]
+            };
+            let (centre, apart) = (returns(0.0, 0.0), returns(-1.0, 1.0));
+            for side in 0..2 {
+                assert!(rms(&centre[side]) > 1e-4, "the sends sound");
+                let off: Vec<f32> = apart[side]
+                    .iter()
+                    .zip(&centre[side])
+                    .map(|(a, b)| a - b)
+                    .collect();
+                assert!(rms(&off) < 1e-5, "channel {side} unchanged");
+            }
+        }
+
         #[test]
         fn panning_voices_neither_allocates_nor_frees() {
             let e = fresh();
             for id in 1..=4 {
                 e.post(Event::NoteOn(Instrument {
                     pan: -1.0 + 0.5 * id as f32,
-                    ..instrument(id, "{ model = 0 }")
+                    ..instrument(id, "{ parts = { { pan = -0.5 }, { pan = 0.5 } } }")
                 }));
                 set_pan(&e, id, Some(-0.3));
             }

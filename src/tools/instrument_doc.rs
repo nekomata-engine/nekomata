@@ -24,9 +24,10 @@
 //! - its placement: `transpose`, `detune` when not zero, `pin` when set,
 //!   `delay` when not zero;
 //! - a model's tone: `filter` with `cutoff` and `resonance` when it has a
-//!   filter, `amp`, `aux` (not on a sample part, which has no aux
-//!   output), and `low_pass_gate = true` with `gate_decay`
-//!   and `gate_color` when the gate is on;
+//!   filter, `amp`, `pan` when not zero (how far the part sits from the
+//!   instrument's, so only among two parts, ADR 0032), `aux` (not on a
+//!   sample part, which has no aux output), and `low_pass_gate = true`
+//!   with `gate_decay` and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
 //!   (ADSR only), `slide` when not zero) or a `mods` list of one table a
@@ -44,7 +45,7 @@
 use super::encoder::geometry::{self, Curve, Scale, Snap};
 use super::factory_presets::FactoryPreset;
 use super::restricted_loader::{self, Data};
-use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts};
+use crate::audio_engine::{Bus, InstrumentOpts, Part, PartOpts, clamp_pan};
 use crate::effect::Xorshift32;
 use crate::modulator::{
     DEFAULT_LFO_HZ, EnvSpec, FOREVER, LFO_SYNC_CONSTS, LfoRate, LfoShape, MOD_SLOTS, ModDest,
@@ -101,6 +102,9 @@ pub(crate) enum Field {
     Resonance,
     /// The part's amp level.
     Amp,
+    /// How far one of two parts sits from the instrument's pan, `-1.0`
+    /// (left) to `1.0` (right).
+    PartPan,
     /// The crossfade from the model's main output to its aux one.
     Aux,
     /// The low-pass gate's decay.
@@ -154,7 +158,7 @@ impl Field {
 
     /// Every field.
     #[cfg(test)]
-    pub(crate) const ALL: [Field; 37] = [
+    pub(crate) const ALL: [Field; 38] = [
         Field::Freq,
         Field::Volume,
         Field::Reverb,
@@ -177,6 +181,7 @@ impl Field {
         Field::Cutoff,
         Field::Resonance,
         Field::Amp,
+        Field::PartPan,
         Field::Aux,
         Field::GateDecay,
         Field::GateColor,
@@ -220,6 +225,7 @@ impl Field {
             Field::Cutoff => "cutoff",
             Field::Resonance => "resonance",
             Field::Amp => "amp",
+            Field::PartPan => "pan",
             Field::Aux => "aux",
             Field::GateDecay => "gate_decay",
             Field::GateColor => "gate_color",
@@ -289,7 +295,7 @@ impl Field {
             | Field::ModDecay
             | Field::ModRelease => MS,
             // Hard left to hard right.
-            Field::Pan => Scale {
+            Field::Pan | Field::PartPan => Scale {
                 curve: Curve::Linear {
                     min: -1.0,
                     max: 1.0,
@@ -365,7 +371,7 @@ impl Field {
             | Field::ModSustain => (0.0, 1.0),
             Field::Slices => (1.0, f32::from(MAX_SLICES)),
             Field::Amp => (0.0, crate::audio_engine::MAX_PART_AMP),
-            Field::Pan => (-1.0, 1.0),
+            Field::Pan | Field::PartPan => (-1.0, 1.0),
             Field::Attack
             | Field::Hold
             | Field::Decay
@@ -438,7 +444,7 @@ impl Field {
             Field::Detune => format!("{v:+.0}c"),
             Field::ModAmount => format!("{v:+.2}"),
             // `L25`, `C`, `R50`: how far left or right, in percent.
-            Field::Pan => match (v * 100.0).round() {
+            Field::Pan | Field::PartPan => match (v * 100.0).round() {
                 p if p < 0.0 => format!("L{}", -p),
                 p if p > 0.0 => format!("R{p}"),
                 _ => "C".to_string(),
@@ -494,6 +500,7 @@ impl Field {
             Field::Cutoff => rgb(0xe5, 0xc0, 0x7b),
             Field::Resonance => rgb(0xd1, 0x9a, 0x66),
             Field::Amp => rgb(0xdc, 0xdc, 0xdc),
+            Field::PartPan => rgb(0xd8, 0xa8, 0x8f),
             Field::Aux => rgb(0x9c, 0xdc, 0xfe),
             Field::GateDecay => rgb(0x4e, 0xc9, 0xb0),
             Field::GateColor => rgb(0xce, 0x91, 0x78),
@@ -537,7 +544,7 @@ pub(crate) struct InstrumentDoc {
     /// saved only when not zero.
     pub delay_send: f32,
     /// Where the instrument sits, `-1.0..=1.0` (ADR 0031); saved only
-    /// when not the centre.
+    /// when not the centre. Each of two parts adds its own.
     pub pan: f32,
     pub first: PartDoc,
     pub second: Option<PartDoc>,
@@ -586,6 +593,10 @@ pub(crate) struct PartDoc {
     pub cutoff: f32,
     pub resonance: f32,
     pub amp: f32,
+    /// How far the part sits from the instrument's pan, `-1.0..=1.0`
+    /// (ADR 0032); saved only when not zero. Always zero on an
+    /// instrument's one part, whose place is the instrument's.
+    pub pan: f32,
     pub aux: f32,
     pub low_pass_gate: bool,
     pub gate_decay: f32,
@@ -651,6 +662,7 @@ impl InstrumentDoc {
             Field::Cutoff => p.cutoff,
             Field::Resonance => p.resonance,
             Field::Amp => p.amp,
+            Field::PartPan => p.pan,
             Field::Aux => p.aux,
             Field::GateDecay => p.gate_decay,
             Field::GateColor => p.gate_color,
@@ -715,8 +727,12 @@ impl InstrumentDoc {
 
     /// Sets a field of the instrument or of the part `at` points to, kept
     /// in its limits and at its scale's resolution. Harmonics on a part
-    /// with [`Choices`] lands on the middle of the choice it picks.
+    /// with [`Choices`] lands on the middle of the choice it picks. An
+    /// instrument's one part takes no pan of its own.
     pub(crate) fn set_at(&mut self, at: At, field: Field, value: f32) {
+        if field == Field::PartPan && self.second.is_none() {
+            return;
+        }
         let (lo, hi) = field.limits();
         let per_unit = self.scale_at(at, field).per_unit;
         let mut value = value.clamp(lo, hi);
@@ -777,6 +793,7 @@ impl InstrumentDoc {
             Field::Cutoff => &mut p.cutoff,
             Field::Resonance => &mut p.resonance,
             Field::Amp => &mut p.amp,
+            Field::PartPan => &mut p.pan,
             Field::Aux => &mut p.aux,
             Field::GateDecay => &mut p.gate_decay,
             Field::GateColor => &mut p.gate_color,
@@ -865,7 +882,7 @@ impl InstrumentDoc {
         let first = part(0).unwrap_or_else(|| {
             PartDoc::from_opts(PartOpts::default(), resolved.parts[0].expect("a part"))
         });
-        InstrumentDoc {
+        let mut doc = InstrumentDoc {
             freq: resolved.freq_hz,
             volume: resolved.volume,
             reverb: resolved.reverb,
@@ -873,6 +890,18 @@ impl InstrumentDoc {
             pan: resolved.pan,
             first,
             second: part(1),
+        };
+        doc.fold_lone_pan();
+        doc
+    }
+
+    /// Moves the pan of an instrument's one part into the instrument's,
+    /// where a flat file keeps it: the part stays where it sits.
+    fn fold_lone_pan(&mut self) {
+        if self.second.is_none() && self.first.pan != 0.0 {
+            let per_unit = Field::Pan.scale().per_unit;
+            let pan = clamp_pan(self.pan + std::mem::take(&mut self.first.pan));
+            self.pan = (pan * per_unit).round() / per_unit;
         }
     }
 
@@ -1221,6 +1250,7 @@ impl PartDoc {
             cutoff: r.tone.cutoff,
             resonance: r.tone.resonance,
             amp: r.tone.amp,
+            pan: r.pan,
             aux: r.tone.aux,
             low_pass_gate: o.low_pass_gate.unwrap_or(false),
             gate_decay: gate.decay,
@@ -1332,6 +1362,9 @@ impl PartDoc {
             fields.push(("resonance", Value::Num(self.resonance)));
         }
         fields.push(("amp", Value::Num(self.amp)));
+        if self.pan != 0.0 {
+            fields.push(("pan", Value::Num(self.pan)));
+        }
         if self.sample.is_none() {
             fields.push(("aux", Value::Num(self.aux)));
         }
@@ -1633,7 +1666,7 @@ fn part_key(key: &str) -> Option<Kind> {
         "mods" => Mods,
         "words" => Words,
         "harmonics" | "timbre" | "morph" | "transpose" | "detune" | "pin" | "delay" | "cutoff"
-        | "resonance" | "amp" | "aux" | "gate_decay" | "gate_color" | "attack" | "hold"
+        | "resonance" | "amp" | "pan" | "aux" | "gate_decay" | "gate_color" | "attack" | "hold"
         | "decay" | "sustain" | "release" | "slide" | "slide_ms" | "start" | "loop_start"
         | "length" | "slices" | "degrade" => Number,
         _ => return None,
@@ -2015,12 +2048,12 @@ pub(crate) enum Command {
     /// Makes the selected part play a Plaits model, with the model's
     /// model init ([`model_init`](super::model_init)): its controls, aux
     /// mix, low-pass gate and modulators, and for `synth.SIX_OP` a shipped
-    /// DX7 voice. Placement, filter, amp and the other part stay.
+    /// DX7 voice. Placement, filter, amp, pan and the other part stay.
     SetModel(Model),
     /// Makes the selected part play the sample `sfx/<stem>.wav` in place
     /// of a model ([`model_init::apply_sample`](super::model_init::apply_sample)):
     /// from a model it starts as a bare sample part, keeping placement,
-    /// filter, amp and the other part; from another sample only the
+    /// filter, amp, pan and the other part; from another sample only the
     /// sample changes.
     SetSample(String),
     /// The DX7 voice the selected part plays when its model is
@@ -2056,7 +2089,8 @@ pub(crate) enum Command {
     /// Adds a second part, a copy of the first, and selects it. An
     /// instrument has two parts at most.
     AddPart,
-    /// Removes the selected part; an instrument keeps its last one.
+    /// Removes the selected part; an instrument keeps its last one, whose
+    /// pan becomes the instrument's.
     RemovePart,
     /// Switches the selected part between its flat envelope and slide and
     /// a `mods` list; switching on starts the list with the modulators
@@ -2457,6 +2491,7 @@ fn change(doc: &mut Document, edit: Command) {
             {
                 p.first = second;
             }
+            p.fold_lone_pan();
             doc.at = At::default();
         }
         Command::Revert => *p = doc.opened.clone(),
@@ -4452,8 +4487,9 @@ return {
             }
         }
     }
-    /// The instrument's pan (ADR 0031): one place between left and right
-    /// for both parts, saved after the sends when it isn't the centre.
+    /// Pan: the instrument's place between left and right (ADR 0031),
+    /// saved after the sends when it isn't the centre, and each of two
+    /// parts' own (ADR 0032), after its `amp`.
     mod pan {
         use super::*;
 
@@ -4484,10 +4520,89 @@ return {
             assert_eq!(save(&doc), text);
         }
 
+        /// [`TWO_PART_FILE`] with its first part panned to `pan`.
+        fn spread_file(pan: &str) -> String {
+            TWO_PART_FILE.replace(
+                "      amp = 0.9,\n",
+                &format!("      amp = 0.9,\n      pan = {pan},\n"),
+            )
+        }
+
         #[test]
-        fn a_pan_in_a_part_beside_parts_is_refused() {
-            let text = TWO_PART_FILE.replace("      transpose = 7,\n", "      pan = 0.5,\n");
-            assert!(load(&text).is_err());
+        fn a_part_pan_opens_and_saves_unchanged_beside_the_instruments() {
+            let text = spread_file("-0.75")
+                .replace("  volume = 0.8,\n", "  volume = 0.8,\n  pan = 0.25,\n");
+            let doc = load(&text).unwrap();
+            assert_eq!(doc.get(Field::Pan), 0.25);
+            assert_eq!(doc.get(Field::PartPan), -0.75);
+            assert_eq!(doc.second.as_ref().unwrap().pan, 0.0);
+            assert_eq!(save(&doc), text);
+        }
+
+        #[test]
+        fn turning_a_parts_knob_saves_its_pan_and_undo_or_a_reset_takes_it_out() {
+            let set = Command::Set(Field::PartPan, -0.75);
+            let doc = document(TWO_PART_FILE, std::slice::from_ref(&set));
+            assert_eq!(save(doc.patch()), spread_file("-0.75"));
+            assert_eq!(save(apply(doc, Command::Undo).patch()), TWO_PART_FILE);
+            let reset = edit(TWO_PART_FILE, &[set, Command::Reset(Field::PartPan)]);
+            assert_eq!(reset, TWO_PART_FILE);
+
+            let second = edit(
+                TWO_PART_FILE,
+                &[Command::SelectPart(1), Command::Set(Field::PartPan, 3.0)],
+            );
+            let parts = load(&second).unwrap();
+            assert_eq!(
+                (parts.first.pan, parts.second.unwrap().pan),
+                (0.0, 1.0),
+                "the selected part's alone, kept within hard right"
+            );
+        }
+
+        #[test]
+        fn the_preview_plays_a_parts_pan() {
+            let doc = document(TWO_PART_FILE, &[Command::Set(Field::PartPan, 0.5)]);
+            let played = doc.patch().to_opts().resolve(1, Bus::Sfx);
+            assert_eq!(played.pan, 0.0);
+            assert_eq!(played.parts.map(|p| p.unwrap().pan), [0.5, 0.0]);
+        }
+
+        #[test]
+        fn an_instrument_of_one_part_keeps_its_place_in_the_instruments_pan() {
+            // One part listed under `parts` saves flat, where it sat.
+            let doc = load("return { pan = 0.25, parts = { { pan = 0.5 } } }").unwrap();
+            assert_eq!((doc.pan, doc.first.pan), (0.75, 0.0));
+            // So does the part left when the other goes.
+            let doc = document(
+                TWO_PART_FILE,
+                &[
+                    Command::Set(Field::Pan, 0.5),
+                    Command::Set(Field::PartPan, 0.75),
+                    Command::SelectPart(1),
+                    Command::RemovePart,
+                ],
+            );
+            let patch = doc.patch();
+            assert_eq!((patch.pan, patch.first.pan), (1.0, 0.0), "clamped");
+            let back = apply(doc, Command::Undo);
+            assert_eq!((back.patch().pan, back.patch().first.pan), (0.5, 0.75));
+            // A flat instrument has no part pan to set.
+            assert_eq!(
+                edit(AHD_FILE, &[Command::Set(Field::PartPan, 0.5)]),
+                AHD_FILE
+            );
+        }
+
+        #[test]
+        fn picking_a_model_or_a_sample_keeps_the_parts_pan() {
+            for pick in [
+                Command::SetModel(Model::Fm2),
+                Command::SetSample("kick".into()),
+            ] {
+                let doc = document(&spread_file("0.5"), &[pick]);
+                assert_eq!(doc.patch().first.pan, 0.5);
+            }
         }
 
         #[test]

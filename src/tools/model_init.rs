@@ -242,7 +242,7 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
 /// Makes `part` play the sample `sfx/<stem>.wav` (ADR 0033). A sample
 /// has no init: from a model the part becomes the bare sample part the
 /// reader plays ([`PartDoc::bare_sample`]: full level while held, no
-/// modulators or gate), keeping its placement, filter, amp and
+/// modulators or gate), keeping its placement, filter, amp, pan and
 /// `slide_ms`, so the
 /// first note plays the file as recorded. From another sample only the
 /// sample changes: the part's envelope was set for a sound like it.
@@ -260,6 +260,7 @@ pub(crate) fn apply_sample(part: &mut PartDoc, stem: &str) {
         cutoff: part.cutoff,
         resonance: part.resonance,
         amp: part.amp,
+        pan: part.pan,
         // A model init leaves the step slide's time too.
         slide_ms: part.slide_ms,
         ..PartDoc::bare_sample(stem)

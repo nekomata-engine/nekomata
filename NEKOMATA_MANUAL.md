@@ -1574,6 +1574,8 @@ against the note:
   the note, `synth.set_freq` and a song's glide (its own `slide` still
   bends it). For a noise or click layer that shouldn't follow the melody.
 - `delay` (number): ms after the note-on before the part starts (default `0`).
+- `pan` (number): how far left or right of the instrument's [pan](#pan) the
+  part sits (default `0`).
 
 `synth.stop` releases every part, and cancels a part still waiting out its
 delay: it never starts. A song step's note ending (the next note, a rest)
@@ -1728,21 +1730,40 @@ level for one step (see [Step commands](#step-commands)).
 #### Pan
 
 An instrument's `pan` (number, `-1..1`, default `0`) is where it sits between
-left and right: `-1` hard left, `1` hard right. Both its parts share it, and
-it is set where `reverb` is:
+left and right: `-1` hard left, `1` hard right. It is set where `reverb` is:
 
 ```lua
 synth.sfx({ model = synth.BASS_DRUM, pan = -0.5 })
 synth.music({ pan = 0.3, parts = { { model = synth.VA }, { model = synth.FM2 } } })
 ```
 
+Each entry of `parts` can have a `pan` of its own (`-1..1`, default `0`): how
+far that part sits from the instrument's pan. It spreads a sound wide, while
+the instrument's pan still places the whole:
+
+```lua
+-- Two detuned saws, one to each side.
+synth.music({
+  parts = {
+    { model = synth.VA, detune = -6, pan = -0.6 },
+    { model = synth.VA, detune = 6, pan = 0.6 },
+  },
+})
+```
+
+A part sits at the instrument's pan plus its own plus the voice's
+(`synth.set_pan` or `PAN`), and the sum is clamped to `-1..1`: under a `pan`
+of `0.5`, a part's `0.75` is hard right. In a one-part table without `parts`,
+`pan` is the instrument's.
+
 A centred voice plays exactly as loud as before; a voice keeps the same
 loudness as it moves, so a hard-panned one is a little louder on its side
 (√2, about +3 dB). The reverb and the delay hear every voice before its pan,
 so a panned voice's tail still comes back from both sides. A game moves a
-playing voice with `synth.set_pan`, and a song with the `PAN` step command.
-A dry bounce stays centred (the game pans the sound effect when it plays it);
-a wet one keeps the pan. A sample part pans like any other part.
+playing voice with `synth.set_pan`, and a song with the `PAN` step command;
+both move every part together. A dry bounce stays centred (the game pans the sound effect when it plays it);
+a wet one keeps the instrument's pan and its parts'. A sample part pans like
+any other part.
 
 #### Sends settings
 
@@ -4039,7 +4060,7 @@ The editor shows one part at a time. The row under the file name picks it:
   `ADSR` on the level for a held model, none for a struck one so its own
   decay plays, and an LFO or envelope that shows what the model does; for
   `SIX_OP` also the `"e_piano"` voice. It drops the part's words, whatever
-  the model (a `SPEECH` part sings vowels), and its flat slide. The part's transpose, detune, pin, delay, filter and amp
+  the model (a `SPEECH` part sings vowels), and its flat slide. The part's transpose, detune, pin, delay, filter, amp and pan
   stay, and so does the other part; one **Ctrl+Z** puts the part back as it
   was. Only the editor does this: a file that names a model and leaves the
   other fields out plays the plain defaults above. A
@@ -4060,7 +4081,7 @@ The editor shows one part at a time. The row under the file name picks it:
   "<name>"` to the file.
   From a model, the part starts with no envelope, modulators or gate,
   so the first note plays the file as recorded; its transpose, detune, pin,
-  delay, filter and amp stay, as they do for a model. From another sample,
+  delay, filter, amp and pan stay, as they do for a model. From another sample,
   only the file changes. The model button then reads **SAMPLE** and the
   file's name, and the screen draws the file's waveform (a stereo file in two
   lanes, left over right) where a model's controls go. A sample part has no
@@ -4085,7 +4106,7 @@ its envelope, or the selected modulator's envelope or LFO; its pitch curve
 and placement; and the live output. Four knobs under it turn the fields of the
 selected bank. The banks a part has depend on what it plays:
 
-- **INST**: the instrument's freq and volume;
+- **INST**: the instrument's freq, volume and [`pan`](#pan);
 - **SEND**: the instrument's [`reverb`](#reverb) and
   [`delay_send`](#delay) levels, shared by both parts. At `0` the file
   writes neither field, so a dry instrument's file doesn't change.
@@ -4096,7 +4117,11 @@ selected bank. The banks a part has depend on what it plays:
   its default, as it does the play mode;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
 - **TONE**: the filter's cutoff and resonance when it has one, amp and aux
-  (amp and `degrade` on a sample part, after the filter's);
+  (amp and `degrade` on a sample part, after the filter's). In an instrument
+  of two parts, the part's own [`pan`](#pan) sits right after its amp, and the
+  file writes it only when it isn't `0`; with a filter on, that fills the four
+  knobs, and aux (or `degrade`) moves to **TONE 2**. Removing one of the two
+  parts adds the other's pan to the instrument's, so it stays where it sat;
   **GATE** (with the gate on): its decay and colour;
 - **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with

@@ -13,8 +13,8 @@
 //! - The file ends once the sound has fallen below -60 dBFS for good, or
 //!   at 10 s for a sound that never dies away.
 //! - Dry by default: the instrument alone, mono and centred, whatever
-//!   its **pan** (the game pans the sound effect as it plays it). Wet: with
-//!   the **sends** as the project's `sends.lua` sets them, stereo and
+//!   its **pan** or its parts' (the game pans the sound effect as it
+//!   plays it). Wet: with the **sends** as the project's `sends.lua` sets them, stereo and
 //!   panned, until their tails die too.
 //! - 16-bit PCM at the synth's 48 kHz, taken after the mixer's soft clip
 //!   at full bus volume and never normalized, so a bounced sfx is as loud
@@ -361,9 +361,13 @@ fn bounce_samples(
     let wet = sends.is_some();
     let mut instrument = doc.to_opts().resolve(1, Bus::Sfx);
     // A dry bounce is one channel: the game places it with the pan it
-    // plays it at, so the instrument's own pan stays out (ADR 0031).
+    // plays it at, so the instrument's own pan and its parts' stay out
+    // (ADR 0031, ADR 0032).
     if !wet {
         instrument.pan = 0.0;
+        for part in instrument.parts.iter_mut().flatten() {
+            part.pan = 0.0;
+        }
     }
     let id = instrument.id;
     let mut engine = AudioEngine::offline(sends);
@@ -756,6 +760,36 @@ mod tests {
             r.iter().all(|s| *s == 0.0),
             "and not on the right, with no send"
         );
+    }
+
+    #[test]
+    fn a_dry_bounce_ignores_part_pans_and_a_wet_one_keeps_them() {
+        let pair = |a: &str, b: &str| {
+            format!(
+                "return {{ parts = {{ {{ model = synth.STRING, pan = {a} }}, \
+                 {{ model = synth.STRING, transpose = 12, amp = 0, pan = {b} }} }} }}\n"
+            )
+        };
+        let bounced = |text: &str, options: &Options| {
+            let dir = project(&[("instruments/pair.lua", text)]);
+            bounce_project(dir.path(), options).unwrap();
+            read_wav(&dir.path().join("sfx/pair.wav"))
+        };
+        let centred = bounced(&pair("0", "0"), &all());
+        let spread = bounced(&pair("-1", "1"), &all());
+        assert_eq!(spread.channels, 1, "dry is mono");
+        assert_eq!(
+            spread.samples, centred.samples,
+            "a dry bounce plays centred"
+        );
+
+        // The part on the right is silent, so the wet bounce's right is too.
+        let wet = bounced(&pair("-1", "1"), &Options { wet: true, ..all() });
+        let [l, r] = &wet.samples[..] else {
+            unreachable!()
+        };
+        assert!(l.iter().any(|s| s.abs() > 0.01), "the left part sounds");
+        assert!(r.iter().all(|s| *s == 0.0), "and not on the right");
     }
 
     #[test]

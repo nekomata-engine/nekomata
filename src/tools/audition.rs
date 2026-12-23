@@ -39,8 +39,10 @@ pub(super) fn note_on(doc: &InstrumentDoc) -> u32 {
 /// The mixer finds the file among the samples the tools window loaded;
 /// one it doesn't hold plays nothing. Errors only when no more sample
 /// names fit in the run.
-// #454's samples picker is its caller; until that lands only the test is.
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the samples picker calls it from #454 on")
+)]
 pub(super) fn play_sample(stem: &str) -> Result<u32, String> {
     let part = PartOpts {
         sample: Some(SampleName::intern(stem)?),

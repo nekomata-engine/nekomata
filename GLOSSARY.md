@@ -317,9 +317,9 @@ details, no specs.
 ## Tools
 
 - **Tools window** — the in-engine developer workbench, separate from any
-  running **session**. Its tabs: jukebox, **instrument editor**,
-  **song editor**, **palette editor**, **sheet editor**, **animation editor**,
-  save inspector and the **sends** tab. **Desktop-only**.
+  running **session**. Its tabs: **instrument editor**, **song editor**,
+  **palette editor**, **sheet editor**, **animation editor**, save inspector
+  and the **sends** tab. **Desktop-only**.
 - **Encoder** — a round dial in a **tools window** editor that sets one
   value: dragged up or down, wheeled, or turned by the arrows; a
   double-click types an exact value, a right-click resets it. While one

@@ -19,7 +19,7 @@ Performance-critical or engine-level systems implemented in Rust:
 
 **Audio:**
 - **MML** notation for a phrase's steps in `song.compile`
-- tracker tool with export (the jukebox only plays)
+- tracker tool with export
 
 ---
 

@@ -1,7 +1,7 @@
 //! **Bounce**: printing each **instrument file** of a project, played at
 //! one note, to a WAV file in `sfx/`: `instruments/<name>.lua` becomes
-//! `sfx/<name>.wav`, where a sample part (`sample = "<name>"`) and the
-//! jukebox find it.
+//! `sfx/<name>.wav`, where a sample part (`sample = "<name>"`)
+//! finds it.
 //! `nekomata bounce` and the instrument editor's Bounce and Bounce all
 //! buttons all call [`bounce_project`].
 //!

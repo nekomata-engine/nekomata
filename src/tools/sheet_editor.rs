@@ -33,8 +33,8 @@ const STRIP_Y: f32 = HINT_Y - 34.0;
 const SWATCH: f32 = 22.0;
 const SWATCH_GAP: f32 = 4.0;
 
-/// 2× the game-canvas font size for desktop-sized tools text. See
-/// jukebox::draw for the rationale.
+/// 2× the game-canvas font size: 12 px reads as tiny in the desktop-sized
+/// tools window, and the bitmap font scales crisply at whole multiples.
 const SMALL: f32 = (crate::font::MONOGRAM_SIZE * 2) as f32;
 
 /// What the view shows with G down.

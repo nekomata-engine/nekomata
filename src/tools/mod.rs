@@ -1,12 +1,13 @@
 //! Nekomata tools window. Hosts the shell (fixed 1280x720 window, tab bar,
-//! shared toast, asset loading + live reload); individual tools live in
-//! sibling modules and expose a small `State` + `handle_input` + `draw`
-//! API.
+//! shared toast, close dialog, asset loading + live reload); individual
+//! tools live in sibling modules and expose a small `State` +
+//! `handle_input` + `draw` API.
 
 mod anim_doc;
 mod animations;
 mod audition;
 pub(crate) mod bounce;
+mod close_dialog;
 mod editor_file;
 mod encoder;
 pub(crate) mod factory_presets;
@@ -47,6 +48,7 @@ mod waveform;
 
 use crate::assets::MusicLibrary;
 use crate::vfs::FsBacked;
+use close_dialog::CloseDialog;
 use sola_raylib::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -116,20 +118,81 @@ struct State {
     /// bar doesn't switch tabs.
     pressed_tab: Option<Tool>,
     toast: Option<Toast>,
+    close_dialog: CloseDialog,
 }
 
-/// Opens `tool`'s tab. The tab being left hears no more input, so it is
-/// told first and lets go of the voices it holds.
-fn switch_tab(state: &mut State, tool: Tool) {
-    if state.active == tool {
-        return;
+impl State {
+    /// Every tab with the project at `project_path` open, its files under
+    /// `project_dir`, showing the Jukebox.
+    fn new(
+        project_path: Option<&str>,
+        project_dir: Option<&Path>,
+        sprite_size: i32,
+        palette: crate::palette::Palette,
+        can_play: bool,
+        music_names: Vec<String>,
+    ) -> Self {
+        State {
+            active: Tool::Jukebox,
+            jukebox: jukebox::State::new(Vec::new(), can_play, music_names),
+            sheet_editor: sheet_editor::State::new(sprite_size, project_dir, palette),
+            save_inspector: save_inspector::State::new(project_path),
+            palette_editor: palette_editor::State::new(project_dir, sprite_size),
+            instruments: instruments::State::new(project_dir, can_play),
+            animations: animations::State::new(project_dir, sprite_size),
+            sends: sends::State::new(project_dir),
+            songs: songs::State::new(project_dir, can_play),
+            master_volume: master_volume::MasterVolume::new(),
+            pressed_tab: None,
+            toast: None,
+            close_dialog: CloseDialog::default(),
+        }
     }
+
+    /// Whether the open tab takes `Esc` itself: it cancels typed text or
+    /// an instrument picker, and in the Songs tab goes up a level from the
+    /// chain pane and phrase screen or drops a selection on the song grid.
+    /// Any other `Esc` asks before closing the window.
+    fn tab_takes_escape(&self) -> bool {
+        match self.active {
+            Tool::Instruments => self.instruments.is_typing(),
+            Tool::Animations => self.animations.is_typing(),
+            Tool::Sends => self.sends.is_typing(),
+            Tool::PaletteEditor => self.palette_editor.is_typing(),
+            Tool::Songs => self.songs.is_typing() || self.songs.takes_escape(),
+            Tool::Jukebox | Tool::SheetEditor | Tool::SaveInspector => false,
+        }
+    }
+}
+
+/// Tells the open tab it hears no more input, since another tab or the
+/// close dialog takes it: the tab ends what its held keys do.
+fn leave_tab(state: &mut State) {
     match state.active {
         Tool::Instruments => instruments::leave(&mut state.instruments),
         Tool::Songs => songs::leave(&mut state.songs),
         _ => {}
     }
+}
+
+/// Opens `tool`'s tab, leaving the one that was open.
+fn switch_tab(state: &mut State, tool: Tool) {
+    if state.active == tool {
+        return;
+    }
+    leave_tab(state);
     state.active = tool;
+}
+
+/// Whether any mouse button is down, so a drag may be under way.
+fn mouse_held(rl: &RaylibHandle) -> bool {
+    [
+        MouseButton::MOUSE_BUTTON_LEFT,
+        MouseButton::MOUSE_BUTTON_RIGHT,
+        MouseButton::MOUSE_BUTTON_MIDDLE,
+    ]
+    .into_iter()
+    .any(|button| rl.is_mouse_button_down(button))
 }
 
 pub fn run(project_path: Option<&str>) -> crate::Result<()> {
@@ -171,6 +234,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         .build();
     crate::icon::apply(&mut rl);
     rl.set_target_fps(60);
+    // raylib closes the window on Esc by itself; here Esc asks first
+    // (`close_dialog`).
+    rl.set_exit_key(None);
 
     // Without highdpi the window opens at the literal canvas size, which
     // is tiny on a 4K display. Scale up to roughly 85% of the current
@@ -217,29 +283,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     rl.gui_set_style(GuiControl::DEFAULT, GuiDefaultProperty::TEXT_SPACING, 0);
     apply_theme(&mut rl);
 
-    let mut state = State {
-        active: Tool::Jukebox,
-        jukebox: jukebox::State::new(Vec::new(), audio.is_some(), music_lib.track_names()),
-        sheet_editor: sheet_editor::State::new(
-            project_config.sprite_size,
-            project_dir.as_deref(),
-            vfs.as_ref()
-                .map(|v| crate::assets::project_palette(v))
-                .unwrap_or_default(),
-        ),
-        save_inspector: save_inspector::State::new(project_path),
-        palette_editor: palette_editor::State::new(
-            project_dir.as_deref(),
-            project_config.sprite_size,
-        ),
-        instruments: instruments::State::new(project_dir.as_deref(), audio.is_some()),
-        animations: animations::State::new(project_dir.as_deref(), project_config.sprite_size),
-        sends: sends::State::new(project_dir.as_deref()),
-        songs: songs::State::new(project_dir.as_deref(), audio.is_some()),
-        master_volume: master_volume::MasterVolume::new(),
-        pressed_tab: None,
-        toast: None,
-    };
+    let mut state = State::new(
+        project_path,
+        project_dir.as_deref(),
+        project_config.sprite_size,
+        vfs.as_ref()
+            .map(|v| crate::assets::project_palette(v))
+            .unwrap_or_default(),
+        audio.is_some(),
+        music_lib.track_names(),
+    );
     let stems = state.instruments.sample_stems();
     state.jukebox.refresh_names(stems);
 
@@ -253,6 +306,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     // window point of the press that began the hold.
     let mut held_at: Option<Vector2> = None;
     let mut cursor_locked = false;
+    // A press that began over the close dialog is the dialog's until the
+    // button is up: raygui would fire a button on its release.
+    let mut dialog_press = false;
     while !rl.window_should_close() {
         let dt = rl.get_frame_time();
 
@@ -264,6 +320,24 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         rl.set_mouse_offset(Vector2::new(-dst.x, -dst.y));
         rl.set_mouse_scale(CANVAS_W / dst.width, CANVAS_H / dst.height);
         let mouse = rl.get_mouse_position();
+
+        // The frame the dialog closes on still belongs to it, so the tab
+        // never hears the answer. A drag holds off the question: the tab
+        // must hear the button come up.
+        let asking = state.close_dialog.is_open();
+        let escape_blocked = state.tab_takes_escape() || mouse_held(&rl);
+        let answer = state
+            .close_dialog
+            .update(close_dialog::Keys::read(&rl), escape_blocked);
+        if answer == close_dialog::Outcome::Close {
+            break;
+        }
+        let mouse_hidden = asking || dialog_press;
+        dialog_press = mouse_hidden && mouse_held(&rl);
+        if mouse_hidden {
+            rl.set_mouse_offset(POINTER_NOWHERE);
+        }
+
         // A drag that ends this frame still holds the mouse for its draw:
         // raygui fires a button on the release over it.
         let held_before = grip(&state).holds;
@@ -346,18 +420,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             state.toast = Some(Toast::new(msg));
         }
 
-        // While a tab takes typed text, Escape cancels the typing instead
-        // of quitting. The Songs tab takes Escape to go up a level from its
-        // chain pane and phrase screen.
-        let typing = (state.active == Tool::Instruments && state.instruments.is_typing())
-            || (state.active == Tool::Animations && state.animations.is_typing())
-            || (state.active == Tool::Sends && state.sends.is_typing())
-            || (state.active == Tool::PaletteEditor && state.palette_editor.is_typing())
-            || (state.active == Tool::Songs && state.songs.is_typing());
-        let quits = !typing && !(state.active == Tool::Songs && state.songs.takes_escape());
-        rl.set_exit_key(quits.then_some(KeyboardKey::KEY_ESCAPE));
-
-        if state.active.plays_audio() {
+        if state.active.plays_audio() && !asking {
             state.master_volume.update(&rl, audio);
         }
         // The header's encoder holds the mouse: the tab hears none of it.
@@ -367,6 +430,8 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
 
         let tex = sprites.texture();
         match state.active {
+            // The dialog takes the input.
+            _ if asking => {}
             Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &mut music_lib),
             Tool::SheetEditor => {
                 if let Some(msg) =
@@ -413,6 +478,11 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
             }
         }
+        // The tab heard this frame's keys; it hears no more until the
+        // dialog closes.
+        if answer == close_dialog::Outcome::Opened {
+            leave_tab(&mut state);
+        }
         // Only the animation editor asks for a cursor other than the arrow.
         let want = match state.active {
             Tool::Animations => animations::cursor(&state.animations, rl.get_mouse_position()),
@@ -448,8 +518,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         }
         // While a drag holds the mouse, through the frame it ends on, the
         // draw sees the pointer nowhere: no control looks hovered or
-        // pressed, and none fires on the release.
-        if grip.holds || held_before {
+        // pressed, and none fires on the release. The same under the close
+        // dialog.
+        if grip.holds || held_before || mouse_hidden || state.close_dialog.is_open() {
             rl.set_mouse_offset(POINTER_NOWHERE);
         }
 
@@ -530,6 +601,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 if let Some(toast) = &state.toast {
                     draw_toast(&mut d_rt, &font, &toast.message);
                 }
+                state.close_dialog.draw(&mut d_rt, &font);
             }
             // d_rt drops here, EndTextureMode called.
             // Now blit the canvas to the window with letterboxing.
@@ -871,6 +943,36 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
             0.0,
             theme::TEXT,
         );
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+
+    fn state(project_dir: Option<&Path>) -> State {
+        let palette = crate::palette::Palette::pico8();
+        State::new(None, project_dir, 16, palette, false, Vec::new())
+    }
+
+    #[test]
+    fn esc_asks_in_every_tab_with_nothing_to_cancel() {
+        let mut state = state(None);
+        for (tool, label) in TABS {
+            switch_tab(&mut state, tool);
+            assert!(!state.tab_takes_escape(), "{label}");
+        }
+    }
+
+    #[test]
+    fn esc_while_typing_a_name_is_the_tab_s_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state(Some(dir.path()));
+        state.instruments.create_instrument();
+        // Typing in a tab that isn't open takes nothing.
+        assert!(!state.tab_takes_escape());
+        switch_tab(&mut state, Tool::Instruments);
+        assert!(state.tab_takes_escape());
     }
 }
 

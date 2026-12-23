@@ -267,7 +267,7 @@ impl State {
     /// New: copies the picked factory preset into the project under the
     /// next free `<factory preset>_<n>` name, opens it and starts renaming
     /// it.
-    fn create_instrument(&mut self) -> String {
+    pub(super) fn create_instrument(&mut self) -> String {
         self.delete.disarm();
         self.files.kind_mut().factory_preset = self.picked_factory_preset();
         match self.files.create() {
@@ -668,10 +668,12 @@ fn play_clickable(state: &State) -> bool {
     state.picker.is_none() && state.renaming.is_none() && playable(state).is_ok()
 }
 
-/// The tools window is leaving the tab: every voice Play, Space or a
-/// piano key holds goes into its release, since the key or button that
-/// would let go of it comes up where this tab no longer hears it.
+/// The tab hears no more input, since another tab or the close dialog
+/// takes it: every voice Play, Space or a piano key holds goes into its
+/// release, and an arrow-key turn ends and is saved, since the key or
+/// button that would end it comes up where this tab no longer hears it.
 pub(super) fn leave(state: &mut State) {
+    end_arrow_turn(state);
     state.play_by_mouse = false;
     state.auto_release = None;
     state.release_play();
@@ -852,7 +854,14 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, view: &View, snap: bool) {
         state.shown = Some((field, VALUE_SECS));
     }
     let held = ARROWS.iter().any(|(key, _, _)| rl.is_key_down(*key));
-    if state.arrow_turning && !held {
+    if !held {
+        end_arrow_turn(state);
+    }
+}
+
+/// Ends the arrow-key turn's gesture, if one is under way.
+fn end_arrow_turn(state: &mut State) {
+    if state.arrow_turning {
         state.arrow_turning = false;
         state.run(Command::End);
     }
@@ -1797,6 +1806,27 @@ mod tests {
         assert!(first.is_some() && state.held_voice != first);
         state.release_play();
         assert!(!auditioning(), "the first voice was released too");
+    }
+
+    #[test]
+    fn leaving_the_tab_mid_arrow_turn_ends_the_gesture_and_saves_it() {
+        let (dir, mut state) = project();
+        let file = dir.path().join("instruments/bass.lua");
+        let before = std::fs::read_to_string(&file).unwrap();
+        state.arrow_turning = true;
+        state.run(Command::Begin);
+        state.run(Command::Turn {
+            field: Field::Volume,
+            travel: geometry::wheel_travel(1.0),
+            fine: false,
+            snap: false,
+            tick: true,
+        });
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        leave(&mut state);
+        assert!(!state.arrow_turning);
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), before);
     }
 
     #[test]

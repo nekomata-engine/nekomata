@@ -4063,9 +4063,16 @@ The editor shows one part at a time. The row under the file name picks it:
   a 32-voice bank adds its voices to the list to pick from. A file that isn't
   a DX7 voice dump, or a part that doesn't play `SIX_OP`, says why in a toast.
 - **SAMPLE ...**, last in the model list, opens a second list: the project's
-  `sfx/*.wav` files by name. Picking one makes the part play that
-  [sample](#samples) in place of a model, writing `sample = "<name>"` to the
-  file. From a model, the part starts with no envelope, modulators or gate,
+  `sfx/*.wav` files by name, starting on the part's own sample if it has one.
+  Browse it by ear: **Up** / **Down** (around the ends of the list), or a click
+  on a name, highlight a sample and play it as recorded, without the part's
+  settings, cutting off the one before. The part doesn't change while you
+  browse. **Space**, or another click on it, plays the highlighted sample again;
+  **Assign**, beside the list, or **Enter** gives it to the part and closes the
+  list; **Escape** closes it and leaves the part as it was. Assigning makes the
+  part play that [sample](#samples) in place of a model, writing `sample =
+  "<name>"` to the file.
+  From a model, the part starts with no envelope, modulators or gate,
   so the first note plays the file as recorded; its transpose, detune, pin,
   delay, filter and amp stay, as they do for a model. From another sample,
   only the file changes. The model button then reads **SAMPLE** and the
@@ -4126,7 +4133,8 @@ aims at START.
 
 - **Tab** cycles the banks; **F1**–**F4** select a knob.
 - **Up** / **Down** turn the selected knob, **Left** / **Right** turn it by fine
-  steps; **Shift** snaps. Holding the arrows is one undo step.
+  steps; **Shift** snaps. Holding the arrows is one undo step. While the
+  samples list is open, Up and Down browse it instead.
 - With the mouse, drag a knob vertically or use the wheel over it; **Ctrl**
   gives fine steps, **Shift** snaps. Double-click a knob to type an exact value
   (**Enter** sets it, **Escape** cancels); right-click resets it to its default.
@@ -4141,7 +4149,8 @@ aims at START.
   game (an ADSR instrument sustains while Play or Space is held). It plays
   through the reverb and the delay at the instrument's SEND levels, set as the
   project's [`sends.lua`](#sends-settings) sets them, so their tails ring on
-  after the note.
+  after the note. While the samples list is open, Space plays the highlighted
+  sample instead.
 - The piano plays the instrument at its keys' notes, not at its `freq`, and
   leaves `freq` unchanged: **Z**–**M**
   are one octave and **Q**–**U** the next, with the sharps on the row above

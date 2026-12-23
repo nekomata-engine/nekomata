@@ -68,6 +68,12 @@ pub(super) fn note_off(id: u32) {
     engine().post(Event::NoteOff { id });
 }
 
+/// Stops voice `id` at once, whatever its release, with a fade too short
+/// to hear as one. A voice that has ended is left alone.
+pub(super) fn cut(id: u32) {
+    engine().post(Event::Kill { id });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

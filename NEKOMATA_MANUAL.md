@@ -4256,8 +4256,8 @@ switched to. Click SPACE to open the Sends tab.
   placed chain plays (`2 ch 5 ph`, or a dimmed `none`). Click it to remove
   them all; one `Ctrl+Z` puts them back. The song plays the same after.
   If the phrase on screen goes, the phrase screen shows the song's first.
-  `Ctrl+PageUp` / `Ctrl+PageDown` open the song file before or after, and
-  `Ctrl+Shift+N` saves a new `song_<n>`.
+  Click `<` or `>` beside SONG, or press `Ctrl+PageUp` / `Ctrl+PageDown`, to
+  open the song file before or after; `Ctrl+Shift+N` saves a new `song_<n>`.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),
   each naming a chain or empty, and above each track the row it is playing.
   There is no row limit: the grid scrolls past the last filled row, and the
@@ -4371,9 +4371,9 @@ written from the bottom up.
   steps per beat and length and the song's bpm (they work like the
   [instrument editor's](#instrument-editor) knobs), the
   piano's octave, and the phrase's starting INSTRUMENT: click it for the next
-  instrument, right-click for the one before. `Ctrl+PageUp` / `Ctrl+PageDown`
-  open the song file before or after, and `Ctrl+Shift+N` saves a new
-  `song_<n>`.
+  instrument, right-click for the one before. Click `<` or `>` beside SONG, or
+  press `Ctrl+PageUp` / `Ctrl+PageDown`, to open the song file before or after;
+  `Ctrl+Shift+N` saves a new `song_<n>`.
 - **Chain** (left): the chain the phrase was opened from, with its track and
   row, and the chain entry on screen lit. Click a chain entry, or press
   `PageUp` / `PageDown`, to put its phrase on screen. `F` turns **Follow** on

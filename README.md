@@ -72,7 +72,7 @@ end
 - **Game feel built in.** Hitstop, screen shake, flash and slow-mo in one call.
   [More](NEKOMATA_MANUAL.md#effects-hitstop-screen-shake-flash-slow-mo)
 - **Dev tools.** Synth instrument and song editors, an animation editor, a
-  jukebox, sprite sheet editor, save inspector and colour palette.
+  sprite sheet editor, save inspector and colour palette.
   [More](NEKOMATA_MANUAL.md#tools)
 - **Works with coding agents.** Every project carries guidance for coding
   agents, and you choose whether they coach you through the code or write it.

@@ -518,8 +518,8 @@ pause "Recovery works? Press Enter"
 
 # ── 4 ─────────────────────────────────────────────────────────────────────
 stage "Tools window and gamepads"
-step "Step 4: run 'just tools examples/band' and click through all eight tabs:"
-step "Jukebox, Instr, Song, Palette, Tiles, Anim, Saves and Sends."
+step "Step 4: run 'just tools examples/band' and click through all seven tabs:"
+step "Instr, Song, Palette, Sheet, Anim, Saves and Sends."
 step "In Instr, play an instrument and turn a knob."
 step "In Song, play a phrase of the verse (Space), write a note, then undo it (Ctrl+Z)."
 step "Then 'just tools examples/animation': scrub the cat in the Anim tab."

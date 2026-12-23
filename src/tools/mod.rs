@@ -15,7 +15,6 @@ mod instrument_banks;
 mod instrument_doc;
 mod instrument_rename;
 mod instruments;
-mod jukebox;
 mod master_volume;
 #[cfg(test)]
 pub(crate) mod measure;
@@ -46,7 +45,6 @@ pub(super) mod theme;
 mod timeline;
 mod waveform;
 
-use crate::assets::MusicLibrary;
 use crate::vfs::FsBacked;
 use close_dialog::CloseDialog;
 use sola_raylib::prelude::*;
@@ -70,7 +68,6 @@ const TOAST_SECS: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tool {
-    Jukebox,
     SheetEditor,
     SaveInspector,
     PaletteEditor,
@@ -83,7 +80,7 @@ enum Tool {
 impl Tool {
     /// Whether the tab plays sound, so the header shows the master volume.
     fn plays_audio(self) -> bool {
-        matches!(self, Tool::Jukebox | Tool::Instruments | Tool::Songs)
+        matches!(self, Tool::Instruments | Tool::Songs)
     }
 }
 
@@ -104,7 +101,6 @@ impl Toast {
 
 struct State {
     active: Tool,
-    jukebox: jukebox::State,
     sheet_editor: sheet_editor::State,
     save_inspector: save_inspector::State,
     palette_editor: palette_editor::State,
@@ -123,18 +119,16 @@ struct State {
 
 impl State {
     /// Every tab with the project at `project_path` open, its files under
-    /// `project_dir`, showing the Jukebox.
+    /// `project_dir`, showing the instrument editor.
     fn new(
         project_path: Option<&str>,
         project_dir: Option<&Path>,
         sprite_size: i32,
         palette: crate::palette::Palette,
         can_play: bool,
-        music_names: Vec<String>,
     ) -> Self {
         State {
-            active: Tool::Jukebox,
-            jukebox: jukebox::State::new(Vec::new(), can_play, music_names),
+            active: Tool::Instruments,
             sheet_editor: sheet_editor::State::new(sprite_size, project_dir, palette),
             save_inspector: save_inspector::State::new(project_path),
             palette_editor: palette_editor::State::new(project_dir, sprite_size),
@@ -160,7 +154,7 @@ impl State {
             Tool::Sends => self.sends.is_typing(),
             Tool::PaletteEditor => self.palette_editor.is_typing(),
             Tool::Songs => self.songs.is_typing() || self.songs.takes_escape(),
-            Tool::Jukebox | Tool::SheetEditor | Tool::SaveInspector => false,
+            Tool::SheetEditor | Tool::SaveInspector => false,
         }
     }
 }
@@ -208,8 +202,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         Some(dir) => crate::config::Config::read_for_export(&dir.join("main.lua")),
         None => crate::config::Config::default(),
     };
-    let sfx_dir_display = project_dir.as_ref().map(|d| d.join("sfx"));
-    let music_dir_display = project_dir.as_ref().map(|d| d.join("music"));
     let sprites_path_display = project_dir.as_ref().map(|d| d.join("sprites.png"));
     // The tools UI uses its own dark theme (see `theme.rs`) for chrome,
     // independent of whatever palette the project ships. The palette
@@ -263,10 +255,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     if let Some(a) = audio {
         audition::attach_mixer(a);
     }
-    let mut music_lib: MusicLibrary<'_> = match (&audio, &vfs) {
-        (Some(a), Some(v)) => MusicLibrary::load(a, v),
-        _ => MusicLibrary::empty(),
-    };
 
     let mut sprites = sheet_reload::LiveSheet::new(project_config.sprite_size);
     let font = crate::font::load_bundled(&mut rl, &thread);
@@ -291,10 +279,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             .map(|v| crate::assets::project_palette(v))
             .unwrap_or_default(),
         audio.is_some(),
-        music_lib.track_names(),
     );
-    let stems = state.instruments.sample_stems();
-    state.jukebox.refresh_names(stems);
 
     // Track the palette files' mtimes so the sheet editor's palette
     // live-reloads when the user edits / drops in / removes one
@@ -353,25 +338,12 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             }
         }
 
-        if let (Some(a), Some(v)) = (&audio, &vfs)
-            && music_lib.reload_if_changed(a, v)
-        {
-            state.jukebox.refresh_music_names(music_lib.track_names());
-            crate::msg::info!("jukebox reloaded music ({} track(s))", music_lib.len());
-        }
-        // Every tab plays sample parts, so their files reload whichever
-        // shows.
+        // The instrument and song editors play sample parts, so their files
+        // reload whichever tab shows.
         let changed = state.instruments.poll_samples();
         if !changed.is_empty() {
-            state
-                .jukebox
-                .refresh_names(state.instruments.sample_stems());
             crate::msg::info!("tools reloaded {}", changed.join(", "));
         }
-
-        // raylib's music streams need an update each frame to refill the
-        // audio buffer, even when the jukebox tab isn't active.
-        music_lib.update();
 
         // Every tab that shows the sheet hears its new size, so a
         // selection the new sheet lacks is dropped.
@@ -432,7 +404,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         match state.active {
             // The dialog takes the input.
             _ if asking => {}
-            Tool::Jukebox => jukebox::handle_input(&rl, &mut state.jukebox, &mut music_lib),
             Tool::SheetEditor => {
                 if let Some(msg) =
                     sheet_editor::handle_input(&mut rl, &mut state.sheet_editor, tex, dt)
@@ -548,15 +519,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
                 }
 
                 match state.active {
-                    Tool::Jukebox => jukebox::draw(
-                        &mut d_rt,
-                        &font,
-                        &mut state.jukebox,
-                        &mut music_lib,
-                        project_path,
-                        sfx_dir_display.as_deref(),
-                        music_dir_display.as_deref(),
-                    ),
                     Tool::SheetEditor => sheet_editor::draw(
                         &mut d_rt,
                         &font,
@@ -617,11 +579,6 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             );
         }
 
-        // Auto-play on selection change (covers mouse click into the
-        // list_view which we can't intercept until after the draw returns).
-        if state.active == Tool::Jukebox {
-            jukebox::auto_play(&mut state.jukebox);
-        }
         if state.active == Tool::Instruments {
             instruments::after_draw(&mut state.instruments);
         }
@@ -790,11 +747,10 @@ fn apply_theme(rl: &mut RaylibHandle) {
 }
 
 /// The tab bar, left to right: each tool and its label. The longest
-/// names are cut (`Instr`, `Anim`), so all eight end before the header's
+/// names are cut (`Instr`, `Anim`), so all seven end before the header's
 /// volume knob. Only a click switches tabs. The music tabs come first:
-/// the jukebox, the instruments and the songs that play them.
-const TABS: [(Tool, &str); 8] = [
-    (Tool::Jukebox, "Jukebox"),
+/// the instruments and the songs that play them.
+const TABS: [(Tool, &str); 7] = [
     (Tool::Instruments, "Instr"),
     (Tool::Songs, "Song"),
     (Tool::PaletteEditor, "Palette"),
@@ -952,7 +908,7 @@ mod escape_tests {
 
     fn state(project_dir: Option<&Path>) -> State {
         let palette = crate::palette::Palette::pico8();
-        State::new(None, project_dir, 16, palette, false, Vec::new())
+        State::new(None, project_dir, 16, palette, false)
     }
 
     #[test]
@@ -970,6 +926,7 @@ mod escape_tests {
         let mut state = state(Some(dir.path()));
         state.instruments.create_instrument();
         // Typing in a tab that isn't open takes nothing.
+        switch_tab(&mut state, Tool::Sends);
         assert!(!state.tab_takes_escape());
         switch_tab(&mut state, Tool::Instruments);
         assert!(state.tab_takes_escape());
@@ -1002,17 +959,27 @@ mod tab_bar_tests {
     }
 
     #[test]
-    fn the_songs_tab_is_third_and_plays_audio() {
+    fn the_instruments_tab_is_first_and_open_at_the_start() {
+        assert_eq!(TABS[0], (Tool::Instruments, "Instr"));
+        let palette = crate::palette::Palette::pico8();
+        let dir = tempfile::tempdir().unwrap();
+        for project in [None, Some(dir.path())] {
+            let state = State::new(None, project, 16, palette.clone(), false);
+            assert_eq!(state.active, Tool::Instruments);
+        }
+    }
+
+    #[test]
+    fn the_songs_tab_is_second_and_plays_audio() {
         let at = TABS.iter().position(|(tool, _)| *tool == Tool::Songs);
-        assert_eq!(at, Some(2));
-        assert_eq!(TABS[2].1, "Song");
+        assert_eq!(at, Some(1));
+        assert_eq!(TABS[1].1, "Song");
         assert!(Tool::Songs.plays_audio());
     }
 
     #[test]
     fn every_tool_has_one_tab() {
         let tools = [
-            Tool::Jukebox,
             Tool::SheetEditor,
             Tool::SaveInspector,
             Tool::PaletteEditor,

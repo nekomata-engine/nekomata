@@ -98,7 +98,7 @@ mod tests {
         });
     }
 
-    /// The jukebox plays a file under `sfx/` as `synth.sfx` would play the
+    /// A file under `sfx/` plays by itself as `synth.sfx` would play the
     /// instrument `nekomata migrate` writes for it: one sample part at C4,
     /// its recorded speed, in the callback mixer.
     #[test]

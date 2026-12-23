@@ -208,8 +208,8 @@ Run with:
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.
   Useful for launchers.
-- `nekomata tools [path]` opens the Nekomata tools window (jukebox, instrument
-  and song editors, palette, sheet editor, animation editor, save inspector).
+- `nekomata tools [path]` opens the Nekomata tools window (instrument and
+  song editors, palette, sheet editor, animation editor, save inspector).
   See the **Tools** section below.
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
@@ -3959,16 +3959,15 @@ browse and adapt.
 
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
-its assets: `sprites.png`, `palette.png`, `sfx/` and `music/`, and the
-instrument, song and animation files under `instruments/`, `songs/` and
-`animations/`.
-Without a path the tools open with empty state.
+its assets: `sprites.png`, `palette.png` and `sfx/`, and the instrument, song
+and animation files under `instruments/`, `songs/` and `animations/`.
+Without a path the tools open with empty state. The window opens on the Instr
+tab.
 
 Switch tools by clicking the tab buttons, left to right:
 
 | Tab     | Section                                 |
 | ------- | --------------------------------------- |
-| Jukebox | [Jukebox](#jukebox)                     |
 | Instr   | [Instrument editor](#instrument-editor) |
 | Song    | [Songs](#songs)                         |
 | Palette | [Palette editor](#palette-editor)       |
@@ -3988,9 +3987,8 @@ to cancel, Escape asks "Close the tools window?": **Enter** closes it, **Escape*
 stays. It doesn't ask while a mouse button is held. Closing the window by its
 title bar never asks.
 
-The Jukebox, Instr and Song tabs, which play sound, show a master volume
-knob in the header. It scales everything the tools window plays and is never
-saved.
+The Instr and Song tabs, which play sound, show a master volume knob in the
+header. It scales everything the tools window plays and is never saved.
 
 The tools live-reload their files: drop a new WAV in `sfx/`, save a new
 `sprites.png`, `palette.png`, `sends.lua`, `sprites/edits.lua` or `palette/edits.lua`, or add, edit or remove an instrument, song or
@@ -4008,18 +4006,6 @@ your text editor, say) is re-read, and undo starts over from it. A change that
 lands while you're turning a knob waits until you let go; your version is then
 saved over it, and a toast says so. If the open file is deleted or moved away,
 the file now at its place in the list opens.
-
-### Jukebox
-
-Lists every `.wav` in `<project>/sfx/` and lets you audition them, each played
-once at its recorded speed as a [sample](#samples). Selected sounds play
-automatically on selection change (Pico-8 SFX editor style), so you
-can just arrow through the list to hear each one.
-
-- **up** / **down** or **W** / **S** to select.
-- **space** or **enter** to replay the current selection.
-- Click a name to select + play.
-- Click the **Play** button in the right pane to replay.
 
 ### Instrument editor
 
@@ -4206,11 +4192,10 @@ instrument says why in a toast.
 
 A **bounce** prints an instrument, played at one note, to a WAV file:
 `instruments/<name>.lua` becomes `sfx/<name>.wav`. From there it's an ordinary
-[sample](#samples): a part with `sample = "<name>"` plays it and the jukebox
-lists it. Bounce a sound to freeze it (later edits to the instrument don't
-change the file), to play it as a sample instead of synthesizing it, or to
-take it into
-another program.
+[sample](#samples): a part with `sample = "<name>"` plays it. Bounce a
+sound to freeze it (later edits to the instrument don't change the file), to
+play it as a sample instead of synthesizing it, or to take it into another
+program.
 
 ```sh
 nekomata bounce                        # every instrument of the project in .

@@ -929,20 +929,6 @@ impl<'a> MusicLibrary<'a> {
         self.tracks.len()
     }
 
-    /// Sorted list of track stems for tools UIs.
-    #[cfg(desktop)]
-    pub fn track_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.tracks.keys().cloned().collect();
-        names.sort();
-        names
-    }
-
-    /// Stem of the track currently playing, if any.
-    #[cfg(desktop)]
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
-    }
-
     /// Sets the user-controlled output volume (pause-menu setting).
     /// Stored on the library so a fresh `reload_if_changed` can re-apply
     /// it. Combines with any game-side `mutate` modulator on the

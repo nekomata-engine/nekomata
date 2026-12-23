@@ -233,8 +233,8 @@ enum Command {
         /// Directory to initialize. Defaults to ".". Created if missing.
         path: Option<String>,
     },
-    /// Open the Nekomata tools window (jukebox, sheet editor). Defaults to
-    /// the current directory.
+    /// Open the Nekomata tools window (instrument, song, sheet and other
+    /// editors). Defaults to the current directory.
     Tools {
         /// Path to the game project (dir or .lua file). Defaults to ".".
         /// Tools use this to locate sprites.png, sfx/, etc.

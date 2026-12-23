@@ -623,8 +623,8 @@ impl State {
     }
 
     /// The stem of every `.wav` file under the project's `sfx/`, sorted:
-    /// the jukebox's list.
-    pub(super) fn sample_stems(&self) -> Vec<String> {
+    /// the samples picker's list.
+    fn sample_stems(&self) -> Vec<String> {
         self.samples
             .as_ref()
             .map_or_else(Vec::new, ProjectSamples::stems)

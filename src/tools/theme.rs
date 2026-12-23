@@ -1,7 +1,6 @@
 //! Dark theme for the `nekomata tools` window. Single source of truth so
-//! the four tool panes (sheet editor, jukebox, save inspector, color
-//! palette) read consistently, and so swapping the overall feel later
-//! is one file. The `mod.rs::apply_theme` function pumps these colors
+//! the tool panes read consistently, and so swapping the overall feel
+//! later is one file. The `mod.rs::apply_theme` function pumps these colors
 //! into raygui's style table; the per-tool draw code reads them
 //! directly for text and highlights.
 //!

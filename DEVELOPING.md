@@ -425,7 +425,7 @@ finished stages skip themselves.
 2. Run `just examples` to verify everything is working as expected
 3. Test syntax error recovery in a `require` to ensure it works
 4. Test `nekomata tools`: open `examples/band` and click through every tab
-   (Jukebox, Instr, Song, Palette, Tiles, Anim, Saves, Sends); play an
+   (Instr, Song, Palette, Sheet, Anim, Saves, Sends); play an
    instrument and turn a knob. In Song, play a phrase of `songs/verse.lua`,
    write a note and undo it. Open
    `examples/animation` for the Anim tab

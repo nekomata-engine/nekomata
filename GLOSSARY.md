@@ -117,6 +117,10 @@ details, no specs.
   **source slot**. It draws as painted and follows no recolor.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
   always true white.
+- **Lightness** — how bright a color looks to the eye, from 0 (black)
+  to 100 (white). Two colors of one lightness look equally bright
+  whatever their hue; HSV's value doesn't promise that.
+  _Avoid_: luminance, brightness, value (that is HSV's V).
 - **Sprite sheet** — the **project**'s **source image** with its
   **palette edits** and then its **cell edits** applied, cut into a grid of equal square cells, each addressed
   by a 1-based **sprite index**. There is only ever one.

@@ -3980,9 +3980,10 @@ Switch tools by clicking the tab buttons, left to right:
 No key switches tabs: the number keys are left to the tabs, such as the
 piano's sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
 Song (a file, animation or phrase name, a knob's exact value, an animation
-event name, or a step volume or command), Escape cancels the typing. Escape
-otherwise quits the tools window, except in Song away from the song grid,
-where it goes up a level.
+event name, or a step volume or command), Escape cancels the typing. In
+Song, Escape also goes up a level away from the song grid, and drops a selection
+on it. Any other Escape asks "Close the tools window?": **Enter** closes it,
+**Escape** stays. Closing the window by its title bar doesn't ask.
 
 The Jukebox, Instr and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never

@@ -1485,9 +1485,9 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
     }
 }
 
-/// The tools window is leaving the tab: every voice a piano key holds
-/// goes into its release, since the key comes up where this tab no
-/// longer hears it.
+/// The tab hears no more input, since another tab or the close dialog
+/// takes it: every voice a piano key holds goes into its release, since
+/// the key comes up where this tab no longer hears it.
 pub(super) fn leave(state: &mut State) {
     for (_, id) in state.piano_voices.drain(..) {
         audition::note_off(id);

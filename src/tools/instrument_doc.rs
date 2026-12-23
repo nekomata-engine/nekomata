@@ -482,7 +482,7 @@ impl Field {
             Field::Volume => rgb(0xf5, 0xf5, 0xf5),
             Field::Reverb => rgb(0x8f, 0xa8, 0xd8),
             Field::DelaySend => rgb(0xa8, 0xd8, 0x8f),
-            Field::Pan => rgb(0xd8, 0xa8, 0x8f),
+            Field::Pan | Field::PartPan => rgb(0xd8, 0xa8, 0x8f),
             Field::Attack => rgb(0x4a, 0x8c, 0xff),
             Field::Hold => rgb(0xb3, 0x8c, 0xff),
             Field::Decay => rgb(0x3e, 0xcf, 0x6e),
@@ -500,7 +500,6 @@ impl Field {
             Field::Cutoff => rgb(0xe5, 0xc0, 0x7b),
             Field::Resonance => rgb(0xd1, 0x9a, 0x66),
             Field::Amp => rgb(0xdc, 0xdc, 0xdc),
-            Field::PartPan => rgb(0xd8, 0xa8, 0x8f),
             Field::Aux => rgb(0x9c, 0xdc, 0xfe),
             Field::GateDecay => rgb(0x4e, 0xc9, 0xb0),
             Field::GateColor => rgb(0xce, 0x91, 0x78),
@@ -4643,8 +4642,13 @@ return {
         #[test]
         fn randomize_and_mutate_leave_the_pan() {
             for command in [Command::Randomize(7), Command::Mutate(7)] {
-                let doc = apply(Document::new(load(&panned_ahd("0.5")).unwrap()), command);
+                let doc = apply(
+                    Document::new(load(&panned_ahd("0.5")).unwrap()),
+                    command.clone(),
+                );
                 assert_eq!(doc.patch().get(Field::Pan), 0.5);
+                let doc = apply(Document::new(load(&spread_file("0.5")).unwrap()), command);
+                assert_eq!(doc.patch().get(Field::PartPan), 0.5);
             }
         }
 

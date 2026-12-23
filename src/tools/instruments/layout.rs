@@ -440,12 +440,12 @@ mod tests {
     #[test]
     fn the_bank_row_holds_the_most_banks_a_part_has() {
         use crate::tools::instrument_banks::{View, banks};
-        let gated_adsr = View {
+        let fullest = View {
             filter: true,
             gate: true,
             paired: true,
             ..View::flat(crate::modulator::ModShape::Adsr)
         };
-        assert_eq!(banks(&gated_adsr).len(), MAX_BANKS);
+        assert_eq!(banks(&fullest).len(), MAX_BANKS);
     }
 }

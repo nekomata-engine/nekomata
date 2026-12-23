@@ -66,6 +66,12 @@ pub(crate) enum ModView {
 }
 
 impl View {
+    /// Whether the filter and the pan fill TONE, so TONE 2 takes the aux or
+    /// degrade.
+    fn tone_overflows(&self) -> bool {
+        self.filter && self.paired
+    }
+
     /// A part with no filter or gate and a flat envelope of `shape`.
     #[cfg(test)]
     pub(crate) fn flat(shape: ModShape) -> Self {
@@ -116,15 +122,13 @@ impl Bank {
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
             // A sample part has no aux output to mix: its degrade instead.
-            Bank::Tone => match (view.filter, view.paired, view.sample) {
-                (true, true, _) => &[Cutoff, Resonance, Amp, PartPan],
-                (true, false, true) => &[Cutoff, Resonance, Amp, Degrade],
-                (true, false, false) => &[Cutoff, Resonance, Amp, Aux],
-                (false, true, true) => &[Amp, PartPan, Degrade],
-                (false, true, false) => &[Amp, PartPan, Aux],
-                (false, false, true) => &[Amp, Degrade],
-                (false, false, false) => &[Amp, Aux],
-            },
+            Bank::Tone if view.tone_overflows() => &[Cutoff, Resonance, Amp, PartPan],
+            Bank::Tone if view.filter && view.sample => &[Cutoff, Resonance, Amp, Degrade],
+            Bank::Tone if view.filter => &[Cutoff, Resonance, Amp, Aux],
+            Bank::Tone if view.paired && view.sample => &[Amp, PartPan, Degrade],
+            Bank::Tone if view.paired => &[Amp, PartPan, Aux],
+            Bank::Tone if view.sample => &[Amp, Degrade],
+            Bank::Tone => &[Amp, Aux],
             Bank::Tone2 if view.sample => &[Degrade],
             Bank::Tone2 => &[Aux],
             Bank::Gate => &[GateDecay, GateColor],
@@ -193,7 +197,7 @@ pub(crate) fn banks(view: &View) -> Vec<Bank> {
     // A sample part has its sample controls in place of model controls.
     list.push(if view.sample { Sample } else { Osc });
     list.extend([Place, Tone]);
-    if view.filter && view.paired {
+    if view.tone_overflows() {
         list.push(Tone2);
     }
     if view.gate {

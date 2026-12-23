@@ -410,7 +410,7 @@ synth.space()     -- back to the default space, sends.lua
 -- part: model, harmonics, timbre, morph, dx7, words, filter, cutoff,
 --       resonance, amp, aux, low_pass_gate, gate_decay, gate_color,
 --       shape, attack, hold, decay, sustain, release, slide, slide_ms,
---       transpose, detune, pin, delay (all optional)
+--       transpose, detune, pin, delay, pan (all optional)
 synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
 synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
 synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE                -- model
@@ -1528,7 +1528,8 @@ of which bus it plays on):
   it doesn't click.
 - `synth.set_pan(id, pan)` moves a voice left or right of its instrument's
   [pan](#pan) (`-1` hard left, `1` hard right, `0` the instrument's own place).
-  The two add, clamped to `-1..1`; the change glides over about 5 ms, and
+  It moves every part together: they add up with each part's own `pan`,
+  clamped to `-1..1`. The change glides over about 5 ms, and
   lands at once on a voice that hasn't sounded yet (right after `synth.sfx`).
   Call it every frame to make a sound follow something across the screen.
 - `synth.space(name)` switches the reverb and the delay to another
@@ -2987,7 +2988,8 @@ Each command:
 
 - **`PAN xx`** — move the voice left or right of its instrument's
   [pan](#pan): `00` hard left, `80` no move, `FF` hard right, as on the M8.
-  Unlike the others it *adds* to the instrument's value (clamped), so an
+  Unlike the others it *adds* to the instrument's value and each part's own
+  `pan` (clamped), so an
   instrument set a little right stays a little right of where `PAN` puts it.
 
   The part sound commands *set* the control, they don't add to it, and

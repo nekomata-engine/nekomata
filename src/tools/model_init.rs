@@ -7,8 +7,8 @@
 //! A model init sets the part's model controls, aux mix, low-pass gate (on
 //! or off, decay, colour) and modulators, and for `synth.SIX_OP` its DX7
 //! voice; it clears the part's words and flat slide ([`apply`] says why).
-//! It leaves the part's placement (transpose, detune, pin, delay), filter
-//! and amp alone, and the instrument's other part. Every init plays the
+//! It leaves the part's placement (transpose, detune, pin, delay), filter,
+//! amp and pan alone, and the instrument's other part. Every init plays the
 //! model's main output with the low-pass gate off, and a speech part sings
 //! its vowels: the aux output, the gate and words are the author's to
 //! reach for.

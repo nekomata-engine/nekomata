@@ -347,7 +347,7 @@ impl State {
             if let Some(row) = select {
                 self.select_row(row);
                 if duplicates {
-                    self.start_rename(row);
+                    self.start_animation_rename(row);
                 }
             }
             if deletes {
@@ -359,7 +359,7 @@ impl State {
     }
 
     /// Opens the name box on animation `row`, holding its whole name.
-    fn start_rename(&mut self, row: usize) {
+    fn start_animation_rename(&mut self, row: usize) {
         if let Some(named) = self.animations().get(row) {
             self.naming = Some(TextEntry::new(Naming::Rename(row), &named.name));
         }
@@ -690,7 +690,7 @@ fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
     {
         state.last_press = None;
         match chip {
-            RowChip::Rename => state.start_rename(row),
+            RowChip::Rename => state.start_animation_rename(row),
             RowChip::Duplicate => state.perform(Command::DuplicateAnimation { animation: row }),
             RowChip::Delete => state.perform(Command::DeleteAnimation { animation: row }),
         }
@@ -1145,8 +1145,12 @@ fn draw_entry(d: &mut RaylibDrawHandle, state: &mut State) {
 
 /// "Rename" and "Delete" under "New file", for the open file: a
 /// read-only file can be renamed and deleted too. Delete reads "Delete?"
-/// while it waits for the second click.
+/// while it waits for the second click. Neither is there while the file's
+/// name box is open: it covers them, and a click in it would press them.
 fn draw_file_buttons(d: &mut RaylibDrawHandle, state: &mut State) {
+    if state.naming.as_ref().is_some_and(|n| n.key == Naming::File) {
+        return;
+    }
     let Some(name) = state.files.open_name().map(str::to_string) else {
         d.gui_disable();
         d.gui_button(file_button(0), "Rename");

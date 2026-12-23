@@ -4460,10 +4460,22 @@ running game recolors as you work.
 - Each swatch shows its current color with its source color (the one in
   `palette.png`, the color to paint new pixels with) in a band at its right.
   Two slots of the same current color are both marked as duplicates.
-- The selected slot has a hex field (click it and type `rrggbb`), and R, G and
-  B encoders: drag or scroll to turn, Ctrl for fine, Shift to snap to `00`,
-  `11` … `ff`, double-click to type a value, right-click to take the channel
-  back to the source color's.
+- The selected slot has a hex field (click it and type `rrggbb`) and four
+  encoders: drag or scroll to turn, Ctrl for fine, Shift to snap, double-click
+  to type a value, right-click to take that one value back to the source
+  color's.
+  - **RGB | HSV** beside the hex field picks what the first three set. H is 0
+    to 359 degrees (Shift snaps to 15), S and V are 0 to 100 (Shift snaps to
+    5), and R, G and B are 0 to 255 (Shift snaps to `00`, `11` … `ff`).
+  - **light** is the color's lightness: how bright it looks to the eye, 0
+    (black) to 100 (white). V doesn't tell you that: pure yellow and pure blue
+    both have V 100, but lightness 97 and 45. Turning it keeps the hue, and
+    fades the color where RGB has none that strong at that lightness.
+  - While the slot stays selected, turning S, V or light to an end and back
+    brings the hue back. Undo, or setting the color any other way, forgets it.
+- **L**, or the **Greyscale** button, draws each swatch as the grey of its
+  lightness, to check that a ramp's steps are even. It's only a view: the
+  palette doesn't change, and the source color bands stay in color.
 - **Reset to source color** shows the slot's source color again.
 - **Add** puts a new slot at the end of the palette, **Insert** puts one right
   after the selected slot. A new slot has no source pixels and starts in the

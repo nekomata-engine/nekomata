@@ -18,6 +18,14 @@ pub const BG: Color = Color {
     a: 0xff,
 };
 
+/// Laid over the canvas under a dialog, so what it blocks reads as such.
+pub const DIM: Color = Color {
+    r: 0x00,
+    g: 0x00,
+    b: 0x00,
+    a: 0xa0,
+};
+
 /// Panel and button base. One step lighter than `BG` so panels
 /// register as raised content.
 pub const SURFACE: Color = Color {

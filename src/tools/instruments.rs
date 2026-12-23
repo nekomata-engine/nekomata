@@ -673,10 +673,7 @@ fn play_clickable(state: &State) -> bool {
 /// release, and an arrow-key turn ends and is saved, since the key or
 /// button that would end it comes up where this tab no longer hears it.
 pub(super) fn leave(state: &mut State) {
-    if state.arrow_turning {
-        state.arrow_turning = false;
-        state.run(Command::End);
-    }
+    end_arrow_turn(state);
     state.play_by_mouse = false;
     state.auto_release = None;
     state.release_play();
@@ -857,7 +854,14 @@ fn arrow_input(rl: &RaylibHandle, state: &mut State, view: &View, snap: bool) {
         state.shown = Some((field, VALUE_SECS));
     }
     let held = ARROWS.iter().any(|(key, _, _)| rl.is_key_down(*key));
-    if state.arrow_turning && !held {
+    if !held {
+        end_arrow_turn(state);
+    }
+}
+
+/// Ends the arrow-key turn's gesture, if one is under way.
+fn end_arrow_turn(state: &mut State) {
+    if state.arrow_turning {
         state.arrow_turning = false;
         state.run(Command::End);
     }

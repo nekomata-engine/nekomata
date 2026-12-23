@@ -53,10 +53,9 @@ impl CloseDialog {
         self.open
     }
 
-    /// Hears a frame's keys. `escape_taken` says `Esc` has something else
-    /// to do (the tab cancels typing or goes up a level) or a mouse
-    /// button is down, so it opens nothing.
-    pub fn update(&mut self, keys: Keys, escape_taken: bool) -> Outcome {
+    /// Hears a frame's keys. While `escape_blocked`, `Esc` opens nothing:
+    /// the tab takes it (to cancel typing, say) or a mouse button is down.
+    pub fn update(&mut self, keys: Keys, escape_blocked: bool) -> Outcome {
         if self.open {
             // Staying loses nothing, so it wins over an Enter in the same
             // frame.
@@ -67,7 +66,7 @@ impl CloseDialog {
             if keys.enter {
                 return Outcome::Close;
             }
-        } else if keys.escape && !escape_taken {
+        } else if keys.escape && !escape_blocked {
             self.open = true;
             return Outcome::Opened;
         }
@@ -79,10 +78,7 @@ impl CloseDialog {
         if !self.open {
             return;
         }
-        d.draw_rectangle_rec(
-            Rectangle::new(0.0, 0.0, CANVAS_W, CANVAS_H),
-            Color::new(0, 0, 0, 160),
-        );
+        d.draw_rectangle_rec(Rectangle::new(0.0, 0.0, CANVAS_W, CANVAS_H), theme::DIM);
         let panel = Rectangle::new(
             (CANVAS_W - PANEL_W) * 0.5,
             (CANVAS_H - PANEL_H) * 0.5,

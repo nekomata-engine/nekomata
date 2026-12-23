@@ -149,10 +149,10 @@ impl State {
         }
     }
 
-    /// Whether the open tab takes `Esc` itself: while it takes typed text
-    /// `Esc` cancels the typing, and the Songs tab goes up a level from
-    /// its chain pane and phrase screen. Any other `Esc` asks before
-    /// closing the window.
+    /// Whether the open tab takes `Esc` itself: it cancels typed text or
+    /// an instrument picker, and in the Songs tab goes up a level from the
+    /// chain pane and phrase screen or drops a selection on the song grid.
+    /// Any other `Esc` asks before closing the window.
     fn tab_takes_escape(&self) -> bool {
         match self.active {
             Tool::Instruments => self.instruments.is_typing(),
@@ -306,6 +306,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
     // window point of the press that began the hold.
     let mut held_at: Option<Vector2> = None;
     let mut cursor_locked = false;
+    // A press that began over the close dialog is the dialog's until the
+    // button is up: raygui would fire a button on its release.
+    let mut dialog_press = false;
     while !rl.window_should_close() {
         let dt = rl.get_frame_time();
 
@@ -322,14 +325,16 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // never hears the answer. A drag holds off the question: the tab
         // must hear the button come up.
         let asking = state.close_dialog.is_open();
-        let escape_taken = state.tab_takes_escape() || mouse_held(&rl);
+        let escape_blocked = state.tab_takes_escape() || mouse_held(&rl);
         let answer = state
             .close_dialog
-            .update(close_dialog::Keys::read(&rl), escape_taken);
+            .update(close_dialog::Keys::read(&rl), escape_blocked);
         if answer == close_dialog::Outcome::Close {
             break;
         }
-        if asking {
+        let mouse_hidden = asking || dialog_press;
+        dialog_press = mouse_hidden && mouse_held(&rl);
+        if mouse_hidden {
             rl.set_mouse_offset(POINTER_NOWHERE);
         }
 
@@ -515,7 +520,7 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
         // draw sees the pointer nowhere: no control looks hovered or
         // pressed, and none fires on the release. The same under the close
         // dialog.
-        if grip.holds || held_before || state.close_dialog.is_open() {
+        if grip.holds || held_before || mouse_hidden || state.close_dialog.is_open() {
             rl.set_mouse_offset(POINTER_NOWHERE);
         }
 
@@ -945,16 +950,14 @@ fn draw_toast(d: &mut RaylibDrawHandle, font: &Font, message: &str) {
 mod escape_tests {
     use super::*;
 
+    fn state(project_dir: Option<&Path>) -> State {
+        let palette = crate::palette::Palette::pico8();
+        State::new(None, project_dir, 16, palette, false, Vec::new())
+    }
+
     #[test]
     fn esc_asks_in_every_tab_with_nothing_to_cancel() {
-        let mut state = State::new(
-            None,
-            None,
-            16,
-            crate::palette::Palette::pico8(),
-            false,
-            Vec::new(),
-        );
+        let mut state = state(None);
         for (tool, label) in TABS {
             switch_tab(&mut state, tool);
             assert!(!state.tab_takes_escape(), "{label}");
@@ -964,14 +967,7 @@ mod escape_tests {
     #[test]
     fn esc_while_typing_a_name_is_the_tab_s_own() {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = State::new(
-            None,
-            Some(dir.path()),
-            16,
-            crate::palette::Palette::pico8(),
-            false,
-            Vec::new(),
-        );
+        let mut state = state(Some(dir.path()));
         state.instruments.create_instrument();
         // Typing in a tab that isn't open takes nothing.
         assert!(!state.tab_takes_escape());

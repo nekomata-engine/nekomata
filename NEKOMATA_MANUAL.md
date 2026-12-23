@@ -3978,12 +3978,15 @@ Switch tools by clicking the tab buttons, left to right:
 | Sends   | [Sends](#sends)                         |
 
 No key switches tabs: the number keys are left to the tabs, such as the
-piano's sharps in Instr and Song. While text is being typed in Instr, Anim, Sends or
-Song (a file, animation or phrase name, a knob's exact value, an animation
-event name, or a step volume or command), Escape cancels the typing. In
-Song, Escape also goes up a level away from the song grid, and drops a selection
-on it. Any other Escape asks "Close the tools window?": **Enter** closes it,
-**Escape** stays. Closing the window by its title bar doesn't ask.
+piano's sharps in Instr and Song.
+
+**Escape** first cancels what is open in the tab: text being typed (a file,
+animation or phrase name, a knob's exact value, a hex color, an animation event
+name, or a step volume or command) or a picker in Instr. In Song it also goes up
+a level away from the song grid, and drops a selection on it. With nothing left
+to cancel, Escape asks "Close the tools window?": **Enter** closes it, **Escape**
+stays. It doesn't ask while a mouse button is held. Closing the window by its
+title bar never asks.
 
 The Jukebox, Instr and Song tabs, which play sound, show a master volume
 knob in the header. It scales everything the tools window plays and is never

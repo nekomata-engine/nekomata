@@ -233,11 +233,11 @@ impl SampleVoice {
         if pos >= s.end {
             return mode
                 .loops()
-                .then(|| s.loop_begin + (pos - s.end) % loop_len);
+                .then_some(s.loop_begin + (pos - s.end) % loop_len);
         }
         let floor = if mode.loops() { s.loop_begin } else { s.begin };
         if self.reversed && pos < floor {
-            return mode.loops().then(|| s.end - (floor - pos) % loop_len);
+            return mode.loops().then_some(s.end - (floor - pos) % loop_len);
         }
         Some(pos)
     }

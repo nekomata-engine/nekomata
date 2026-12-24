@@ -770,7 +770,7 @@ pub struct Instrument {
     pub delay_send: f32,
     /// Where the voice sits between left (`-1`) and right (`1`)
     /// (ADR 0031); each part adds its own [`Part::pan`]. The sends hear
-    /// the voice before pan.
+    /// the voice after both (ADR 0032).
     pub pan: f32,
 }
 
@@ -1766,7 +1766,7 @@ impl Voice {
 
     /// Renders the voice's next samples, the sum of its parts, each at its
     /// own place, scaled by its volume and by `bus_vol`, adding them into
-    /// `mix`'s first `n` samples, and their sum before pan into its sends,
+    /// `mix`'s first `n` samples and, by its send levels, into its sends,
     /// and advances the voice. A model or a mono sample
     /// sounds the same on both sides; pan balances a stereo sample, each
     /// side keeping its own. `renderers` are the voice
@@ -1846,28 +1846,32 @@ impl Voice {
                     .iter()
                     .fold((0.0, 0.0), |(l, r), s| (l + s.0, r + s.1)),
             );
-            if !moving && self.parts_share_a_place() {
+            let (l, r) = if !moving && self.parts_share_a_place() {
                 // Panned once, after the sum: rounded as it always was, so
                 // an instrument without part pans keeps its every bit.
                 let (gain_l, gain_r) = self.parts[0].pan_gains;
-                mix.left[k] += l * gain_l;
-                mix.right[k] += r * gain_r;
+                (l * gain_l, r * gain_r)
             } else {
-                for ((part, side), [.., pan]) in self.parts.iter().zip(sides).zip(&sounds) {
-                    let (l, r) = fade(side);
-                    let (gain_l, gain_r) = if part.pan_moves {
-                        pan_gains(clamp_pan(self.place_of(part) + pan[k]))
-                    } else {
-                        part.pan_gains
-                    };
-                    mix.left[k] += l * gain_l;
-                    mix.right[k] += r * gain_r;
-                }
-            }
-            // The sends are mono: they hear both sides at once, before pan.
-            let s = (l + r) * 0.5;
-            mix.reverb[k] += s * self.reverb.value;
-            mix.delay[k] += s * self.delay_send.value;
+                self.parts.iter().zip(sides).zip(&sounds).fold(
+                    (0.0, 0.0),
+                    |(l, r), ((part, side), [.., pan])| {
+                        let (side_l, side_r) = fade(side);
+                        let (gain_l, gain_r) = if part.pan_moves {
+                            pan_gains(clamp_pan(self.place_of(part) + pan[k]))
+                        } else {
+                            part.pan_gains
+                        };
+                        (l + side_l * gain_l, r + side_r * gain_r)
+                    },
+                )
+            };
+            mix.left[k] += l;
+            mix.right[k] += r;
+            // The sends hear the voice where it sits: the delay each side,
+            // the reverb both at once (ADR 0032).
+            mix.reverb[k] += (l + r) * 0.5 * self.reverb.value;
+            mix.delay_left[k] += l * self.delay_send.value;
+            mix.delay_right[k] += r * self.delay_send.value;
         }
         if !playing || (self.killed && self.volume_ramp_left == 0) {
             self.active = false;
@@ -2085,12 +2089,13 @@ impl EventRing {
 const MIX_CHUNK: usize = 64;
 
 /// What the voices mix into over a chunk: the dry left and right, and what
-/// they feed each send.
+/// they feed each send, the reverb in mono and the delay in stereo.
 struct MixChunk {
     left: [f32; MIX_CHUNK],
     right: [f32; MIX_CHUNK],
     reverb: [f32; MIX_CHUNK],
-    delay: [f32; MIX_CHUNK],
+    delay_left: [f32; MIX_CHUNK],
+    delay_right: [f32; MIX_CHUNK],
 }
 
 impl MixChunk {
@@ -2099,7 +2104,8 @@ impl MixChunk {
             left: [0.0; MIX_CHUNK],
             right: [0.0; MIX_CHUNK],
             reverb: [0.0; MIX_CHUNK],
-            delay: [0.0; MIX_CHUNK],
+            delay_left: [0.0; MIX_CHUNK],
+            delay_right: [0.0; MIX_CHUNK],
         }
     }
 
@@ -2108,7 +2114,8 @@ impl MixChunk {
         self.left[..n].fill(0.0);
         self.right[..n].fill(0.0);
         self.reverb[..n].fill(0.0);
-        self.delay[..n].fill(0.0);
+        self.delay_left[..n].fill(0.0);
+        self.delay_right[..n].fill(0.0);
     }
 }
 
@@ -2518,13 +2525,13 @@ impl AudioEngine {
             for (k, out) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 // The sends return in stereo over the dry mix, side by
                 // side: neither feeds the other. What the voices feed them
-                // is post-fader and before pan (ADR 0031).
+                // is post-fader and after pan (ADR 0032).
                 let (reverb_l, reverb_r) = reverb
                     .as_deref_mut()
                     .map_or((0.0, 0.0), |r| r.next(mix.reverb[k]));
-                let (delay_l, delay_r) = delay
-                    .as_deref_mut()
-                    .map_or((0.0, 0.0), |d| d.next(mix.delay[k]));
+                let (delay_l, delay_r) = delay.as_deref_mut().map_or((0.0, 0.0), |d| {
+                    d.next((mix.delay_left[k], mix.delay_right[k]))
+                });
                 let (wet_l, wet_r) = (reverb_l + delay_l, reverb_r + delay_r);
                 // Soft-clip (tanh) so a dense chord can't blow past
                 // full-scale and wrap. tanh has unit slope at 0, so quiet
@@ -8099,6 +8106,8 @@ mod tests {
     /// right, and each part's and a voice's offset from it.
     mod pan {
         use super::*;
+        use crate::plaits::DelaySettings;
+        use crate::sends::Sends;
 
         /// A held square, quiet enough that the soft clip stays out of the
         /// way, played for `ms`: the stereo buffer.
@@ -8188,37 +8197,112 @@ mod tests {
             }
         }
 
-        #[test]
-        fn the_sends_hear_a_panned_voice_as_a_centred_one() {
-            let wet = |pan: f32| Instrument {
+        /// What the sends return for `instrument` held for `ms`, left and
+        /// right: the render with its sends less the one without. The
+        /// delay is at `width`, 50 ms long, with one echo and no filter.
+        fn send_return(instrument: Instrument, width: f32, ms: usize) -> (Vec<f32>, Vec<f32>) {
+            let render = |instrument| {
+                let e = fresh();
+                e.post(Event::SetSends(Sends {
+                    delay: DelaySettings {
+                        time_ms: 50.0,
+                        feedback: 0.0,
+                        tone: 1.0,
+                        width,
+                        level: 1.0,
+                    },
+                    ..Sends::default()
+                }));
+                e.post(Event::ClearSends);
+                played(&e, instrument, ms)
+            };
+            let dry = render(Instrument {
+                reverb: 0.0,
+                delay_send: 0.0,
+                ..instrument
+            });
+            let wet = render(instrument);
+            (returned(&wet, &dry, 0), returned(&wet, &dry, 1))
+        }
+
+        /// A held square at `pan` feeding the delay alone, quiet enough
+        /// that the soft clip stays out of the way.
+        fn echoing(pan: f32) -> Instrument {
+            Instrument {
                 pan,
-                reverb: 1.0,
                 delay_send: 1.0,
                 volume: 0.05,
                 ..instrument(1, "{ model = 0 }")
+            }
+        }
+
+        /// The largest sample of `x`.
+        fn peak(x: &[f32]) -> f32 {
+            x.iter().fold(0.0, |m, s| m.max(s.abs()))
+        }
+
+        #[test]
+        fn at_width_0_a_panned_voice_echoes_from_its_own_side() {
+            let (l, r) = send_return(echoing(-1.0), 0.0, 90);
+            assert!(rms(&l) > 1e-3, "hard left echoes on the left");
+            assert!(r.iter().all(|s| *s == 0.0), "and only there");
+
+            let (l, r) = send_return(echoing(1.0), 0.0, 90);
+            assert!(l.iter().all(|s| *s == 0.0), "hard right: not on the left");
+            assert!(rms(&r) > 1e-3, "but on the right");
+        }
+
+        #[test]
+        fn at_width_1_the_ping_pong_starts_on_the_left_whatever_the_pan() {
+            for pan in [-1.0, 0.0, 1.0] {
+                // Over the first echo alone.
+                let (l, r) = send_return(echoing(pan), 1.0, 90);
+                assert!(rms(&l) > 1e-3, "pan {pan}: the first echo is on the left");
+                assert!(peak(&r) < 1e-6, "pan {pan}: and not on the right");
+            }
+        }
+
+        #[test]
+        fn a_parts_pan_reaches_the_delay() {
+            let pair = |low: &str, high: &str| {
+                instrument(
+                    1,
+                    &format!(
+                        "{{ volume = 0.05, delay_send = 1, parts = {{ \
+                         {{ {LOW}, pan = -1, {low} }}, {{ {HIGH}, pan = 1, {high} }} }} }}"
+                    ),
+                )
             };
-            let dry = |pan: f32| Instrument {
-                reverb: 0.0,
+            let (l, r) = send_return(pair("amp = 1", "amp = 0"), 0.0, 90);
+            assert!(rms(&l) > 1e-3, "the left part echoes on the left");
+            assert!(r.iter().all(|s| *s == 0.0), "and only there");
+
+            let (l, r) = send_return(pair("amp = 0", "amp = 1"), 0.0, 90);
+            assert!(l.iter().all(|s| *s == 0.0), "the right part: not there");
+            assert!(rms(&r) > 1e-3, "but on the right");
+        }
+
+        #[test]
+        fn the_reverb_hears_a_hard_panned_voice_in_the_middle_3_db_down() {
+            let roomy = |pan: f32| Instrument {
+                reverb: 1.0,
                 delay_send: 0.0,
-                ..wet(pan)
+                ..echoing(pan)
             };
-            let send_return = |pan: f32| {
-                let (w, d) = (
-                    played(&fresh(), wet(pan), 200),
-                    played(&fresh(), dry(pan), 200),
-                );
-                (returned(&w, &d, 0), returned(&w, &d, 1))
-            };
-            let (centre_l, centre_r) = send_return(0.0);
-            let (left_l, left_r) = send_return(-1.0);
-            assert!(rms(&centre_l) > 1e-4, "the sends sound");
-            // What the sends return is the same whatever the pan, to within
-            // the soft clip's bend.
-            let diff = |a: &[f32], b: &[f32]| {
-                rms(&a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>())
-            };
-            assert!(diff(&centre_l, &left_l) < 1e-5, "left return unchanged");
-            assert!(diff(&centre_r, &left_r) < 1e-5, "right return unchanged");
+            let (centre_l, centre_r) = send_return(roomy(0.0), 0.0, 200);
+            assert!(rms(&centre_l) > 1e-4, "the reverb sounds");
+            for pan in [-1.0, 1.0] {
+                let (l, r) = send_return(roomy(pan), 0.0, 200);
+                // Half of the √2 a hard-panned voice has on its one side.
+                for (panned, centre) in [(&l, &centre_l), (&r, &centre_r)] {
+                    let off: Vec<f32> = panned
+                        .iter()
+                        .zip(centre)
+                        .map(|(p, c)| p - c * std::f32::consts::FRAC_1_SQRT_2)
+                        .collect();
+                    assert!(peak(&off) < 1e-5, "pan {pan}: the same room");
+                }
+            }
         }
 
         fn set_pan(e: &AudioEngine, id: u32, pan: Option<f32>) {
@@ -8453,30 +8537,6 @@ mod tests {
             assert!(read("{ parts = { { pan = 'left' } } }").is_err());
         }
 
-        #[test]
-        fn the_sends_hear_spread_parts_as_centred_ones() {
-            let returns = |low: f32, high: f32| {
-                let dry = spread(0.0, low, high);
-                let wet = Instrument {
-                    reverb: 1.0,
-                    delay_send: 1.0,
-                    ..dry
-                };
-                let (w, d) = (played(&fresh(), wet, 200), played(&fresh(), dry, 200));
-                [returned(&w, &d, 0), returned(&w, &d, 1)]
-            };
-            let (centre, apart) = (returns(0.0, 0.0), returns(-1.0, 1.0));
-            for side in 0..2 {
-                assert!(rms(&centre[side]) > 1e-4, "the sends sound");
-                let off: Vec<f32> = apart[side]
-                    .iter()
-                    .zip(&centre[side])
-                    .map(|(a, b)| a - b)
-                    .collect();
-                assert!(rms(&off) < 1e-5, "channel {side} unchanged");
-            }
-        }
-
         /// A held sine (as [`LOW`]) whose pan `pan_mods`, Lua `mods`
         /// entries, move.
         fn swept(pan_mods: &str) -> String {
@@ -8550,6 +8610,16 @@ mod tests {
             );
             let there = played(&fresh(), alone(LOW, 1.0), 400);
             assert_same(&out, &there, "and as loud as hard right");
+        }
+
+        #[test]
+        fn a_pan_modulator_reaches_the_delay() {
+            // A square LFO holds the part hard right for 500 ms.
+            let right = "{ lfo = 4, rate = 1, dest = 12, amount = 1 }";
+            let src = format!("{{ volume = 0.05, delay_send = 1, {} }}", swept(right));
+            let (l, r) = send_return(instrument(1, &src), 0.0, 90);
+            assert!(l.iter().all(|s| *s == 0.0), "no echo on the left");
+            assert!(rms(&r) > 1e-3, "it echoes on the right");
         }
 
         #[test]

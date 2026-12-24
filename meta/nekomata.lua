@@ -836,8 +836,9 @@ function synth.set_volume(id, volume) end
 ---`-1..1`. Call it every frame to make a sound follow
 ---something across the screen. The change glides over about 5 ms so it
 ---doesn't click; called before the voice has sounded (right after
----`synth.sfx`), it lands at once. The reverb and delay hear the voice
----before its pan. A no-op if the voice has ended.
+---`synth.sfx`), it lands at once. The delay hears the voice
+---where it sits, so its echoes follow it (all of them at a delay `width` of
+---`0`); the reverb's room stays on both sides. A no-op if the voice has ended.
 ---@param id  integer  an id returned by `synth.sfx` or `synth.music`
 ---@param pan number   `-1..1`: `-1` hard left, `0` the instrument's own place, `1` hard right
 function synth.set_pan(id, pan) end

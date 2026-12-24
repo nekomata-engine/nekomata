@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "nekomata"
-version = "3.1.0-dev"
+version = "4.0.0"
 dependencies = [
  "apk",
  "bytemuck",

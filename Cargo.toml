@@ -1,6 +1,6 @@
 [package]
 name = "nekomata"
-version = "3.1.0-dev"
+version = "4.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false

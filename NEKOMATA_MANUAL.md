@@ -4216,7 +4216,7 @@ aims at START.
 - The `fx_` presets cover menus (`fx_select`, `fx_confirm`, `fx_error`),
   pickups and progress (`fx_gem`, `fx_heal`, `fx_level_up`), movement
   (`fx_dash`, `fx_footstep`, `fx_splash`), combat (`fx_shoot`, `fx_swing`,
-  `fx_hurt`), magic (`fx_spell`, `fx_freeze`) and the world (`fx_door`,
+  `fx_hurt`), magic (`fx_spell`, `fx_freeze`) and the world (`fx_switch`,
   `fx_glass_break`, `fx_thunder`). Four of them, `fx_charge`, `fx_alarm`,
   `fx_engine` and `fx_fire`, sound until your game stops them: keep the voice
   `synth.sfx` returns and pass it to `synth.stop`.

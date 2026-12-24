@@ -2,7 +2,7 @@
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   freq = 440,
-  volume = 0.79,
+  volume = 1,
   parts = {
     {
       model = synth.PARTICLE,
@@ -13,7 +13,7 @@ return {
       filter = synth.HIGHPASS,
       cutoff = 0.65,
       resonance = 0,
-      amp = 1.1,
+      amp = 1.26,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 150, decay = 0, sustain = 1, release = 300 },
@@ -25,7 +25,7 @@ return {
       timbre = 0.8,
       morph = 0.1,
       pin = 240,
-      amp = 0.85,
+      amp = 0.14,
       aux = 0,
       mods = {
         { shape = synth.ADSR, dest = synth.LEVEL, amount = 1, attack = 300, decay = 0, sustain = 1, release = 400 },

@@ -236,6 +236,11 @@ mod tests {
         ),
         ("fx_zap", "jumps around its note, as a spark does"),
     ];
+    /// Presets of sparse clicks over near silence: their RMS reads the gaps,
+    /// so it can sit far below the category's median while the clicks are as
+    /// loud as they can be without clipping. The loudness check lets these
+    /// read quieter, never louder.
+    const SPARSE: [&str; 1] = ["fx_fire"];
     /// Models that play no single pitch: a chord, a swarm of detuned
     /// grains, noise, or the noisy kit pieces. A preset all of whose parts
     /// play one of these has no note to be in tune with: the pitch reader
@@ -385,7 +390,8 @@ mod tests {
                     .collect(),
             );
             let off = db(m.rms) - median;
-            if off.abs() > LOUDNESS_TOLERANCE_DB {
+            let quiet_is_fine = off < 0.0 && SPARSE.contains(&name);
+            if off.abs() > LOUDNESS_TOLERANCE_DB && !quiet_is_fine {
                 failures.push(format!(
                     "{name}: {off:+.1} dB from the {} median ({median:.1} dBFS RMS)",
                     category.label

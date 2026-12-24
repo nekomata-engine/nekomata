@@ -119,7 +119,6 @@ Presets = {
   "fx_confirm",
   "fx_crate_break",
   "fx_dash",
-  "fx_door",
   "fx_double_jump",
   "fx_enemy_defeat",
   "fx_engine",

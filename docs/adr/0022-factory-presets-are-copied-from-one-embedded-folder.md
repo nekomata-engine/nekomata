@@ -74,7 +74,8 @@ links to one.**
   the note within ±10 cents from C2 to C6 (unless pinned, a drum, all
   chord or noise models, or one of the few sound effects that bend or
   stack pitch on purpose, each named in the test with its reason), sits
-  within ±3 dB RMS of its category's median, and that every model appears
+  within ±3 dB RMS of its category's median (a sound of sparse clicks, named in
+  the test, may read quieter), and that every model appears
   in at least two. A maintainer listens to every preset and the four genre
   demos before the library is done.
 

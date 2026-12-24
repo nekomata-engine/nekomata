@@ -1,5 +1,5 @@
 //! Color conversions for the palette editor, as pure functions: RGB to
-//! HSV and back, and **lightness** through OKLab
+//! HSV and back, and **lightness** and **color ramps** through OKLab
 //! (<https://bottosson.github.io/posts/oklab/>). RGB here is sRGB, each
 //! channel `0..=1` unless it is a stored `u8` color.
 
@@ -134,6 +134,28 @@ pub(crate) fn lch_to_rgb(lch: Lch) -> [f64; 3] {
     lch_to_linear(Lch { c, ..lch }).map(|v| from_linear(v.clamp(0.0, 1.0)))
 }
 
+/// The `count` colors strictly between `from` and `to` on a **color
+/// ramp**: evenly spaced on the straight line between them in OKLab, not
+/// around the hue circle, so a grey end needs no hue. One RGB can't show
+/// fades as in [`lch_to_rgb`].
+pub(crate) fn ramp_between(from: Rgb8, to: Rgb8, count: usize) -> Vec<Rgb8> {
+    let [from, to] = [from, to].map(|c| {
+        let Lch { l, c, h } = rgb_to_lch(to_unit(c));
+        [l, c * h.cos(), c * h.sin()]
+    });
+    (1..=count)
+        .map(|i| {
+            let t = i as f64 / (count + 1) as f64;
+            let [l, a, b] = [0, 1, 2].map(|k| from[k] + (to[k] - from[k]) * t);
+            to_rgb8(lch_to_rgb(Lch {
+                l,
+                c: a.hypot(b),
+                h: b.atan2(a),
+            }))
+        })
+        .collect()
+}
+
 /// The grey that has the **lightness** of `color`.
 pub(crate) fn grey_of(color: Rgb8) -> Rgb8 {
     let lch = rgb_to_lch(to_unit(color));
@@ -200,6 +222,21 @@ mod tests {
             assert!(grey.0 == grey.1 && grey.1 == grey.2, "{grey:?}");
             let l = |c| rgb_to_lch(to_unit(c)).l;
             assert!((l(grey) - l(c)).abs() < 0.5, "{c:?} {grey:?}");
+        }
+    }
+
+    #[test]
+    fn a_ramp_steps_evenly_in_a_straight_line_between_its_ends() {
+        // Worked out apart from this code, from OKLab's published matrices.
+        let expected = [(0x9f, 0x59, 0x59), (0xc0, 0x89, 0x57), (0xe0, 0xba, 0x4c)];
+        let ramp = ramp_between((0x7e, 0x25, 0x53), (0xff, 0xec, 0x27), 3);
+        assert_eq!(ramp.len(), 3);
+        for (got, want) in ramp.iter().zip(expected) {
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+            assert!(
+                near(got.0, want.0) && near(got.1, want.1) && near(got.2, want.2),
+                "{ramp:x?}"
+            );
         }
     }
 }

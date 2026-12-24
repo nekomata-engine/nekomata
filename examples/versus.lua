@@ -20,6 +20,8 @@ local PADDLE_SPEED = 130 -- px/s
 local BALL_SIZE = 4
 local BALL_SPEED = 110 -- px/s at the serve
 local SPEED_UP = 1.06 -- per paddle hit
+-- Any faster and at 30 fps the ball could jump over a paddle in one frame.
+local MAX_SPEED = 240
 local MARGIN = 10
 local COLORS = { gfx.COLOR_BLUE, gfx.COLOR_RED }
 
@@ -78,7 +80,7 @@ local function bounce_off(paddle)
     { x = paddle.x, y = paddle.y, w = PADDLE_W, h = PADDLE_H })
   if not hit then return end
   local off_centre = (ball.y + BALL_SIZE / 2 - paddle.y) / PADDLE_H - 0.5
-  ball.vx = -ball.vx * SPEED_UP
+  ball.vx = util.clamp(-ball.vx * SPEED_UP, -MAX_SPEED, MAX_SPEED)
   ball.vy = off_centre * 2 * BALL_SPEED
 end
 

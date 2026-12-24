@@ -1216,7 +1216,8 @@ function input.last_source(player) end
 ---overlay, or one gamepad) that belongs to nobody joins the first time it
 ---presses an action, as the lowest free player number, and that press
 ---already counts as the player's. A gamepad that disconnects frees its
----number. Presses in the pause menu join nobody. The engine doesn't pause
+---number, except on Android, where all gamepads are one device that never
+---leaves. Presses in the pause menu join nobody. The engine doesn't pause
 ---when a player leaves: check this to decide.
 ---
 ---Any `player` that isn't a whole number from 1 to 4 raises an argument

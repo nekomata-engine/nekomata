@@ -1437,7 +1437,8 @@ whole number from 1 to 4 is an argument error.
 - The arrow keys, the right stick and the touch stick fire no action, so a device
   can't join with them.
 - A player on the touch overlay reads as `input.SOURCE_KEYBOARD`.
-- On Android every connected gamepad counts as the same device.
+- On Android every connected gamepad counts as the same device, and it keeps its
+  player number when it disconnects.
 - Two people on one keyboard need [raw keys](#direct-keyboard-if-you-really-need-it).
 
 [`examples/versus.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/versus.lua)

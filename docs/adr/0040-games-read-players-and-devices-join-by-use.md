@@ -62,7 +62,8 @@ mouse, raw keys and **touch points** have no player. A touch player's
 ## Consequences
 
 - On Android, raylib reports every pad as slot 1, so all pads there are
-  one device (#501).
+  one device, and never reports one leaving, so its number stays taken
+  (#501).
 - Two people on one keyboard still need raw keys.
 - A right stick, an arrow key or a finger on the touch stick fires no
   action, so none of them joins on its own.

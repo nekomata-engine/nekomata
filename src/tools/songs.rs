@@ -14,12 +14,16 @@
 //! `Ctrl+Shift+R`, or a click on the file's name, renames the open song
 //! file, keeping its undo history, and New (`Ctrl+Shift+N`) opens that
 //! rename on the new file. Game code that loads the file by its old name
-//! isn't changed, so the toast says to fix it.
+//! isn't changed, so the toast says to fix it. `Del`, after `<` and `>`,
+//! or `Ctrl+Shift+Delete` deletes the open song file: the first press
+//! asks, a second within [`ConfirmDelete::SECS`] deletes it and opens the
+//! next one. There is no undo, and game code still loading the file isn't
+//! changed, so the toast says to fix it too.
 //!
 //! # Arrangement screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown`,
-//!   `Ctrl+Shift+N`), the song's bpm as an encoder, what plays (for the
+//!   `Ctrl+Shift+N`, `Ctrl+Shift+Delete`), the song's bpm as an encoder, what plays (for the
 //!   song, its play time and tempo), CLEAR UNUSED and SPACE. CLEAR UNUSED counts the song's **unused** chains and
 //!   phrases (`2 ch 5 ph`, or a dimmed `none`); a click removes them all
 //!   as one edit, toasts the counts and logs their names. A phrase screen
@@ -71,7 +75,8 @@
 //! # Phrase screen
 //!
 //! - **Header**: the song file (`Ctrl+PageUp` / `Ctrl+PageDown` pick
-//!   another, `Ctrl+Shift+N` saves a new `song_<n>`), the phrase on
+//!   another, `Ctrl+Shift+N` saves a new `song_<n>`, `Ctrl+Shift+Delete`
+//!   deletes it), the phrase on
 //!   screen, the phrase's steps per beat and length and the song's bpm as
 //!   encoders, the phrase's starting instrument (a click picks the next
 //!   instrument, a right-click the one before), PLAY while the phrase
@@ -119,7 +124,7 @@
 mod arrangement;
 
 use super::audition;
-use super::editor_file::{self, EditorFiles, Event, Outcome};
+use super::editor_file::{self, ConfirmDelete, EditorFiles, Event, Outcome};
 use super::encoder::geometry::{Curve, Scale, Snap};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc;
@@ -379,6 +384,9 @@ pub(super) struct State {
     /// The open song file's new name being typed (`Ctrl+Shift+R`, a click
     /// on its name, or New), on either screen.
     file_naming: Option<String>,
+    /// The two-press delete of the open song file (`Del`,
+    /// `Ctrl+Shift+Delete`).
+    delete: ConfirmDelete,
     toast: Option<String>,
 }
 
@@ -408,6 +416,7 @@ impl State {
             entry: None,
             naming: None,
             file_naming: None,
+            delete: ConfirmDelete::default(),
             toast: None,
         };
         state.sync(0.0);
@@ -492,7 +501,12 @@ impl State {
     /// Reads the open file again if it changed, or opens another, and
     /// keeps a phrase on screen.
     fn sync(&mut self, dt: f32) {
+        self.delete.tick(dt);
         let event = self.files.poll(dt);
+        if matches!(event, Event::Opened | Event::Closed) {
+            // An armed delete was for the file that was open.
+            self.delete.disarm();
+        }
         match event {
             Event::Nothing => {}
             Event::Closed => {
@@ -616,6 +630,51 @@ impl State {
             self.start_file_rename();
         }
         on_name
+    }
+
+    /// A click at `point`: presses [`Self::press_delete`] when it's on the
+    /// header's `Del`, and says whether it was. The click does nothing
+    /// while a name, a search or a knob's value is being typed.
+    fn click_song_delete(&mut self, point: Vector2) -> bool {
+        let on_delete = song_delete_button().check_collision_point_rec(point);
+        if on_delete && !self.has_open_box() {
+            self.press_delete();
+        }
+        on_delete
+    }
+
+    /// `Del` or `Ctrl+Shift+Delete`: the first press asks for a second,
+    /// which deletes the open song file within [`ConfirmDelete::SECS`] and
+    /// opens the one now in its place; after the last one the tab shows
+    /// its "no song files" line. There is no undo, and game code loading
+    /// the file isn't changed, so the toast says to fix it.
+    fn press_delete(&mut self) {
+        if self.refuses_mid_turn("delete the song file") {
+            self.delete.disarm();
+            return;
+        }
+        let name = match self.files.deletable() {
+            Ok(name) => name,
+            Err(_) => {
+                self.delete.disarm();
+                self.toast = Some(self.no_song());
+                return;
+            }
+        };
+        if !self.delete.press() {
+            self.toast = Some(format!("press Del again to delete songs/{name}.lua"));
+            return;
+        }
+        self.toast = Some(match self.files.delete() {
+            Ok(_) => {
+                self.sync(0.0);
+                format!(
+                    "deleted songs/{name}.lua\n\
+                     fix require(\"songs.{name}\") in game code by hand"
+                )
+            }
+            Err(reason) => reason,
+        });
     }
 
     /// Saves a new song file, opens it and starts renaming it, the box
@@ -1387,6 +1446,8 @@ const SONG_BUTTONS_X: f32 = SONG_X + 5.0 * CHAR_W;
 const SONG_BUTTON_W: f32 = 3.0 * CHAR_W;
 const SONG_BUTTON_H: f32 = 22.0;
 const SONG_BUTTON_GAP: f32 = 4.0;
+/// The `Del` button's width, after `<` and `>` on the label row.
+const SONG_DELETE_W: f32 = 5.0 * CHAR_W;
 const KNOB_X: f32 = PHRASE_X + 10.0 * CHAR_W + KNOB_RADIUS;
 /// Each encoder's distance from the first, in [`Knob::ALL`] order, then the
 /// INSTRUMENT field's: `steps/beat` needs the widest gap, the shorter
@@ -1404,6 +1465,14 @@ fn knob_center(i: usize) -> Vector2 {
 fn song_button(i: usize) -> Rectangle {
     let x = SONG_BUTTONS_X + i as f32 * (SONG_BUTTON_W + SONG_BUTTON_GAP);
     Rectangle::new(x, HEADER_Y, SONG_BUTTON_W, SONG_BUTTON_H)
+}
+
+/// The `Del` button after the song buttons, the same on both screens: it
+/// deletes the open song file on a second press.
+fn song_delete_button() -> Rectangle {
+    let after = song_button(SONG_BUTTONS.len() - 1);
+    let x = after.x + SONG_BUTTON_W + SONG_BUTTON_GAP;
+    Rectangle::new(x, HEADER_Y, SONG_DELETE_W, SONG_BUTTON_H)
 }
 
 /// The open song file's name in the header, under the label row, the same
@@ -1529,6 +1598,10 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
         if rl.is_key_pressed(KeyboardKey::KEY_D) {
             state.press(Key::Clone);
         }
+        // Not on a key repeat: a held chord would confirm its own delete.
+        if shift && rl.is_key_pressed(KeyboardKey::KEY_DELETE) {
+            state.press_delete();
+        }
         if rl.is_key_pressed(KeyboardKey::KEY_I) {
             state.press(Key::Interpolate);
         }
@@ -1555,7 +1628,11 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     let left = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT);
     let right = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT);
-    if left && (state.click_song_button(mouse) || state.click_song_name(mouse)) {
+    if left
+        && (state.click_song_button(mouse)
+            || state.click_song_delete(mouse)
+            || state.click_song_name(mouse))
+    {
         return;
     }
     if instrument_field().check_collision_point_rec(mouse) {
@@ -1869,8 +1946,8 @@ fn name_box_text(typed: &str) -> String {
     format!("{end}_")
 }
 
-/// The header's SONG field, the same on both screens: the `<` and `>`
-/// buttons, and the open file's name and mark, lit under the mouse, or the
+/// The header's SONG field, the same on both screens: the `<`, `>` and
+/// `Del` buttons, and the open file's name and mark, lit under the mouse, or the
 /// new name being typed.
 fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     text(d, font, "SONG", SONG_X, HEADER_Y, theme::TEXT_MUTED);
@@ -1888,6 +1965,17 @@ fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
         d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
         text(d, font, label, r.x + CHAR_W, r.y - 1.0, color);
     }
+    let r = song_delete_button();
+    let color = if state.delete.is_armed() {
+        theme::DANGER
+    } else if r.check_collision_point_rec(mouse) && !state.has_open_box() {
+        theme::ACCENT
+    } else {
+        theme::TEXT
+    };
+    d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+    d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+    text(d, font, "Del", r.x + CHAR_W, r.y - 1.0, color);
     let field = song_name_field();
     if let Some(typed) = &state.file_naming {
         let r = Rectangle::new(field.x - 4.0, field.y - 2.0, field.width + 8.0, ROW_H + 4.0);
@@ -3038,6 +3126,87 @@ mod tests {
         assert_eq!(state.files.open_name(), Some("tune"));
     }
 
+    fn song_file(dir: &TempDir, name: &str) -> bool {
+        dir.path().join(format!("songs/{name}.lua")).exists()
+    }
+
+    #[test]
+    fn deleting_the_song_file_takes_a_second_press_and_opens_the_next() {
+        let (dir, mut state) = opened_with_other(CHAINED);
+        state.press_delete();
+        assert!(song_file(&dir, "other"), "the first press only asks");
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some("press Del again to delete songs/other.lua")
+        );
+        state.press_delete();
+        assert!(!song_file(&dir, "other"));
+        assert_eq!(
+            state.toast.take().as_deref(),
+            Some(
+                "deleted songs/other.lua\n\
+                 fix require(\"songs.other\") in game code by hand"
+            )
+        );
+        assert_eq!(state.files.open_name(), Some("tune"));
+        assert!(state.view().is_some());
+    }
+
+    #[test]
+    fn an_unconfirmed_song_file_delete_lapses() {
+        let (dir, mut state) = opened_with_other(CHAINED);
+        state.press_delete();
+        state.sync(ConfirmDelete::SECS + 0.1);
+        state.press_delete();
+        assert!(song_file(&dir, "other"), "asked again");
+        assert!(state.toast.take().is_some_and(|t| t.contains("again")));
+        state.press_delete();
+        assert!(!song_file(&dir, "other"));
+    }
+
+    #[test]
+    fn opening_another_song_file_forgets_a_delete_press() {
+        let (dir, mut state) = opened_with_other(CHAINED);
+        state.press_delete();
+        state.step_song(1);
+        assert_eq!(state.files.open_name(), Some("tune"));
+        state.press_delete();
+        assert!(song_file(&dir, "tune"), "asked again, for tune");
+    }
+
+    #[test]
+    fn deleting_the_last_song_file_leaves_none_open() {
+        let (dir, mut state) = opened(CHAINED);
+        enter_phrase_screen(&mut state);
+        state.press_delete();
+        state.press_delete();
+        assert!(!song_file(&dir, "tune"));
+        assert!(state.files.names().is_empty(), "the tab says no song files");
+        assert_eq!(state.files.open_name(), None);
+        assert_eq!(state.phrase, None);
+        state.press_delete();
+        assert_eq!(
+            state.toast.as_deref(),
+            Some("no song open: Ctrl+Shift+N makes one")
+        );
+    }
+
+    #[test]
+    fn a_click_on_del_presses_delete_unless_a_box_is_open() {
+        let (dir, mut state) = opened(CHAINED);
+        let del = center(song_delete_button());
+        assert_eq!(song_button_at(del), None);
+        assert!(!song_name_field().check_collision_point_rec(del));
+        state.entry = Some(TextEntry::new(Knob::Bpm, "120"));
+        assert!(state.click_song_delete(del));
+        assert!(!state.delete.is_armed());
+        state.entry = None;
+        assert!(state.click_song_delete(del));
+        assert!(state.click_song_delete(del));
+        assert!(!song_file(&dir, "tune"));
+        assert!(!state.click_song_delete(Vector2::new(PHRASE_X, HEADER_Y)));
+    }
+
     #[test]
     fn the_song_buttons_do_nothing_with_one_song_file() {
         let (_dir, mut state) = opened(CHAINED);
@@ -3078,7 +3247,10 @@ mod tests {
         assert!(SONG_X + width(&"m".repeat(SONG_CHARS)) < PHRASE_X);
         assert!(SONG_X + width("SONG") < song_button(0).x);
         assert!(song_button(0).x + SONG_BUTTON_W < song_button(1).x);
-        assert!(song_button(1).x + SONG_BUTTON_W < PHRASE_X);
+        assert!(song_button(1).x + SONG_BUTTON_W < song_delete_button().x);
+        let delete = song_delete_button();
+        assert!(delete.x + CHAR_W + width("Del") < delete.x + delete.width);
+        assert!(delete.x + delete.width < PHRASE_X);
         const { assert!(SONG_BUTTON_H < 24.0, "the name is drawn 24 below the label") };
         assert!(PHRASE_X + width("12345678") <= knob_center(0).x - KNOB_RADIUS);
         for (i, knob) in Knob::ALL.into_iter().enumerate() {

@@ -4306,6 +4306,13 @@ song file has is refused, and the toast says so and leaves the name to fix.
 calls in your game code are not changed, and the toast reminds you to fix them
 by hand.
 
+To delete the open song file, click `Del` after `<` and `>` under SONG, or press
+`Ctrl+Shift+Delete`, on either screen. The first press only asks; press again
+within 3 seconds to delete it, and the next song file opens (after the last
+one, the tab says there are no song files). A delete can't be undone.
+`require("songs.<name>")` calls in your game code are not changed, and the
+toast reminds you to fix them by hand.
+
 #### Arrangement screen
 
 ![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)

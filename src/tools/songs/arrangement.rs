@@ -1310,7 +1310,12 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
             keys.push(arrange);
         }
     }
-    if pressed(KeyboardKey::KEY_DELETE) {
+    if ctrl && shift && !typing {
+        // Not on a key repeat: a held chord would confirm its own delete.
+        if rl.is_key_pressed(KeyboardKey::KEY_DELETE) {
+            state.press_delete();
+        }
+    } else if pressed(KeyboardKey::KEY_DELETE) {
         keys.push(if ctrl && !typing {
             Arrange::DeleteRows
         } else {
@@ -1386,7 +1391,10 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     if state.arr.search.is_some() || state.arr.renaming.is_some() {
         return;
     }
-    if state.click_song_button(mouse) || state.click_song_name(mouse) {
+    if state.click_song_button(mouse)
+        || state.click_song_delete(mouse)
+        || state.click_song_name(mouse)
+    {
         return;
     }
     if let Some((shown, marker)) = marker_at(mouse) {

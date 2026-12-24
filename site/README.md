@@ -1,7 +1,7 @@
 # The website
 
 A static site: a front page, the manual as chapters, the examples to play and
-edit, and a shelf of community items. `node build.mjs` writes all of it to
+edit, a shelf of community items, and the changelog. `node build.mjs` writes all of it to
 `dist/`, and `.github/workflows/site.yml` publishes that to
 <https://nekomata-engine.github.io/>.
 
@@ -16,11 +16,14 @@ npm run test:games     # starts every game on the site
 
 ## Where things come from
 
-- **The engine, manual and examples** come from the latest published release,
+- **The engine, manual, examples and changelog** come from the latest published release,
   not from the checkout, so the site describes what people can install.
   `ENGINE_VERSION=4.0.0 npm run build` picks another release.
   `just site-check` builds and tests the site with the checkout's engine and
   last commit instead, which shows what the next release would break here.
+- **The changelog page** shows the newest version in `CHANGELOG.md`: breaking
+  changes first, then what was added, fixed and changed. The older versions,
+  and the documentation, tests and chores, are only in the file.
 - **Chapters**: `lib/chapters.mjs` groups the manual's headings. A new heading
   needs no change here: a `###` follows its `##`, and an unknown `##` gets its
   own chapter. A link to a missing heading stops the build.

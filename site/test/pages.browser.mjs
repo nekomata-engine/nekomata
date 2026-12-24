@@ -32,7 +32,7 @@ function _draw() gfx.clear(1) end`;
 const desktop = { viewport: { width: 1280, height: 800 } };
 const phone = { viewport: { width: 390, height: 844 } };
 
-for (const path of ["", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html"]) {
+for (const path of ["", "changelog.html", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html"]) {
   test(`/${path} opens, and fits a phone`, () =>
     visit(path, phone, async (page) => {
       assert.ok(await page.locator("h1").first().isVisible());

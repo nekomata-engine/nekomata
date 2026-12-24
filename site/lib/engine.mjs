@@ -46,9 +46,14 @@ function unpackRelease(version, archive, dest) {
 
 const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
 
-/** Checks the release tag's manual, examples and pictures out into `dest`. */
+// What the site takes from the source tree.
+const SOURCES = ["NEKOMATA_MANUAL.md", "CHANGELOG.md", "examples", "docs/images", "assets"];
+
+/** Checks the release tag's `SOURCES` out into `dest`. */
 function unpackSource(version, dest) {
-  if (existsSync(dest)) return;
+  if (SOURCES.every((path) => existsSync(join(dest, path)))) return;
+  // It may be there from before a path joined the list.
+  rmSync(dest, { recursive: true, force: true });
   const tag = `v${version}`;
   try {
     git("rev-parse", "-q", "--verify", `refs/tags/${tag}`);
@@ -58,11 +63,11 @@ function unpackSource(version, dest) {
   unpackCommit(tag, dest);
 }
 
-/** Checks a commit's manual, examples and pictures out into `dest`. */
+/** Checks a commit's `SOURCES` out into `dest`. */
 function unpackCommit(commit, dest) {
   mkdirSync(CACHE, { recursive: true });
   const partial = mkdtempSync(join(CACHE, "source-"));
-  const tar = git("archive", "--format=tar", commit, "NEKOMATA_MANUAL.md", "examples", "docs/images", "assets");
+  const tar = git("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
   renameSync(partial, dest);
 }
@@ -77,7 +82,7 @@ const HOSTS = {
 
 /**
  * The engine as the checkout has it: the release builds `just site-check`
- * leaves in target/, and the last commit's manual and examples.
+ * leaves in target/, and the last commit's `SOURCES`.
  */
 function loadCheckout() {
   const version = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^version = "(.*)"/m)[1];

@@ -2,6 +2,7 @@
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
 import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
 import { CACHE, SITE, loadEngine } from "./lib/engine.mjs";
@@ -154,6 +155,8 @@ write("index.html", pages.homePage({
   examples: HOME_EXAMPLES.map((id) => examples.get(id)).filter(Boolean),
 }));
 write("404.html", pages.notFoundPage({ version, base: process.env.SITE_BASE ?? "/" }));
+const changelog = parseChangelog(readFileSync(join(engine.source, "CHANGELOG.md"), "utf8"));
+write("changelog.html", pages.changelogPage({ changelog, version }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));
 manual.chapters.forEach((chapter, i) => {

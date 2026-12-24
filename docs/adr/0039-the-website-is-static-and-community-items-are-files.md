@@ -21,9 +21,9 @@ somebody keeps running. The engine has one maintainer.
 with two small libraries, no framework. Its source stays here; the built files
 go to the `nekomata-engine.github.io` repository, which gives it that address.
 
-**It documents the latest release.** The manual, examples and web runtime come
-from the release's tag and archives, so nothing on the site is ahead of what
-the installer fetches.
+**It documents the latest release.** The manual, examples, changelog and web
+runtime come from the release's tag and archives, so nothing on the site is
+ahead of what the installer fetches.
 
 **A community item is a folder in `site/community/`**, added by pull request,
 or by a maintainer from an issue form. The build checks each one, names its

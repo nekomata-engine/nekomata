@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { entryText, parseChangelog } from "../lib/changelog.mjs";
 import { loadCommunity } from "../lib/community.mjs";
 import { SITE } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
@@ -107,4 +108,49 @@ test("a game gets touch buttons for the keys it reads, unless it brings its own"
   assert.deepEqual(padFor("input.held(input.LEFT)").arrows.map((k) => k.code), [65]);
   assert.equal(padFor("gfx.clear(0) -- input.BTN1"), undefined);
   assert.equal(padFor("function _config() return { touch_buttons = { input.BTN1 } } end input.BTN1"), undefined);
+});
+
+const CHANGELOG = `# Changelog
+
+## [2.0.0] - 2026-12-11
+
+### Added
+
+- **gfx:** draw \`circ\`
+- **Breaking:** drop the old names
+
+### Fixed
+
+- plain
+
+### Chores
+
+- **deps:** bump
+- **build:** **Breaking:** ask for a newer compiler
+
+## [1.0.0] - 2026-06-04
+
+### Added
+
+- old
+`;
+
+test("the changelog keeps the newest version, its breaking changes first and its chores out", () => {
+  assert.deepEqual(parseChangelog(CHANGELOG), {
+    version: "2.0.0",
+    date: "2026-12-11",
+    groups: [
+      { id: "breaking-changes", title: "Breaking changes", entries: [{ scope: undefined, text: "drop the old names" }, { scope: "build", text: "ask for a newer compiler" }] },
+      { id: "added", title: "Added", entries: [{ scope: "gfx", text: "draw `circ`" }] },
+      { id: "fixed", title: "Fixed", entries: [{ scope: undefined, text: "plain" }] },
+    ],
+  });
+});
+
+test("a changelog without a dated version stops the build", () => {
+  assert.throws(() => parseChangelog("# Changelog\n\n## Unreleased\n"), /dated version: Unreleased/);
+});
+
+test("a changelog entry marks up its code and nothing else", () => {
+  assert.equal(String(html`${entryText("`a<b>` in Option<T>, sfx/*.wav")}`), "<code>a&lt;b&gt;</code> in Option&lt;T&gt;, sfx/*.wav");
 });

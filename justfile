@@ -125,6 +125,16 @@ setup-web:
     rustup target add wasm32-unknown-emscripten
     cargo install simple-http-server
 
+[doc("""
+Build the website from this checkout instead of the latest release, and
+test it: its links, and that every game on it starts. Shows what the next
+release would break on the site. Leaves it in site/dist/; `cd site && npm
+run serve` serves it on http://localhost:3536. Needs `emcc` and node 22.
+""")]
+site-check: build-web-release
+    cd site && npm ci && npm install --no-save playwright@1.65.1 && npx playwright install chromium
+    cd site && ENGINE=checkout npm run build && npm test && npm run test:games
+
 build:
     cargo build
 
@@ -230,34 +240,10 @@ package-web-zip name:
     cd target/web && rm -f ../{{ name }}-web.zip && zip -q ../{{ name }}-web.zip index.html nekomata.js nekomata.wasm game.neko
     @echo "[nekomata] target/{{ name }}-web.zip"
 
-[doc("""
-Package and push a named example to adamico/nekomata-web-test on
-itch via butler. Pair with the release checklist in DEVELOPING.md
-to validate web behavior in the actual itch wrapper before tagging
-an engine release. Requires `butler login` once. Example:
-`just push-web-test notetris`.
-""")]
-push-web-test name:
-    just package-web-zip {{ name }}
-    butler push target/{{ name }}-web.zip adamico/nekomata-web-test:html
-
 # Smoke-test a `.neko` bundle: export it, then run via `nekomata run`. Drops the bundle file in the cwd. Example: `just bundle snake`.
 bundle name:
     cargo run --quiet -- export examples/{{ name }} --target bundle
     cargo run --quiet -- run {{ name }}.neko
-
-[doc("""
-Push nekomata release archives to itch.io via butler. Defaults to the latest
-published GitHub release; pass a tag to push a different version. Use
---dry-run to download archives without pushing.
-
-Examples:
-  just push-itch
-  just push-itch v0.6.0
-  just push-itch --dry-run
-""")]
-push-itch *args:
-    ruby scripts/push_itch.rb {{ args }}
 
 # Release-build `nekomata` and `nekomata-jit` (LuaJIT) and copy both to ~/.local/bin/ for testing.
 install:

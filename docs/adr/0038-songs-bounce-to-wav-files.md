@@ -4,7 +4,7 @@ Date: 2026-12-24
 
 ## Status
 
-Proposed. Extends the **bounce** from instruments to songs. Not built.
+Accepted. Extends the **bounce** from instruments to songs. Not built.
 
 ## Context
 

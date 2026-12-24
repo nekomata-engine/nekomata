@@ -64,7 +64,7 @@ button { cursor: pointer; }
 
 .top { background: var(--night); color: var(--cream); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 32px; padding: 12px var(--gutter); }
 .logo { display: flex; align-items: center; gap: 12px; font-size: 32px; color: inherit; text-decoration: none; margin-right: auto; }
-.logo img { image-rendering: pixelated; background: var(--peach); }
+.logo img { image-rendering: pixelated; }
 .top nav { display: flex; flex-wrap: wrap; gap: 4px 24px; }
 .top nav a { color: inherit; text-decoration: none; padding: 10px 0; }
 .top nav a:hover, .top nav a[aria-current] { color: var(--pink); }

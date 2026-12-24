@@ -1065,6 +1065,10 @@ Behavior:
 - Missing `palette.png` → engine uses the Pico-8 default (16 colors).
 - At most 256 slots: colors past the 256th are in no slot, with a warning, and
   their pixels are off-palette.
+- Slots are always opaque. A translucent or fully transparent pixel in
+  `palette.png` still makes a slot of its RGB, but its alpha is ignored, with a
+  warning. To draw translucent, pass an alpha to the draw call:
+  `gfx.rect_fill(x, y, w, h, COLOR.RED, 0.5)`.
 - Live-reloads like `sprites.png`. Save a new `palette.png` over the old one and
   the running game flips colors immediately.
 - Slot indices outside the palette range render as magenta (`255,0,255,255`) —

@@ -777,12 +777,12 @@ impl PaletteEditor {
         };
         files.seen = files.fingerprints();
         let vfs = crate::vfs::FsBacked::from_project_dir(files.root.clone());
-        let (source, warning) = crate::assets::read_source_palette(&vfs);
+        let (source, source_warnings) = crate::assets::read_source_palette(&vfs);
         let text = std::fs::read_to_string(&files.palette_edits).ok();
         let cells = std::fs::read_to_string(&files.cells).ok();
         let (doc, mut warnings) = PaletteDoc::open(source, text.as_deref(), cells.as_deref());
         files.cells_text = doc.cells_text();
-        warnings.splice(0..0, warning);
+        warnings.splice(0..0, source_warnings);
         self.doc = doc;
         warnings
     }
@@ -1942,6 +1942,20 @@ return {
             assert_eq!(editor.doc().read_only(), None);
             assert_eq!(editor.doc().palette().len(), MAX_SLOTS);
             assert_eq!(editor.doc().color(1), Some(Y));
+        }
+
+        #[test]
+        fn a_translucent_palette_png_slot_opens_opaque_with_a_warning() {
+            let dir = TempDir::new().unwrap();
+            fs::write(
+                dir.path().join("palette.png"),
+                png(&[[1, 2, 3, 255], [4, 5, 6, 128]]),
+            )
+            .unwrap();
+            let (editor, warnings) = PaletteEditor::open(Some(dir.path()));
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("alpha is ignored"), "{warnings:?}");
+            assert_eq!(editor.doc().palette().lookup(2), Color::new(4, 5, 6, 255));
         }
 
         #[test]

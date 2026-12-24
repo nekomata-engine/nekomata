@@ -406,44 +406,65 @@ impl SheetFiles {
 /// The project's **source palette**: `palette.png`, or Pico-8's without
 /// one (or when it doesn't decode), kept to its first
 /// [`MAX_SLOTS`](crate::palette_edits::MAX_SLOTS) colors; with a warning
-/// when the file doesn't decode or holds more.
-pub(crate) fn read_source_palette(
-    vfs: &dyn VirtualFs,
-) -> (crate::palette::Palette, Option<String>) {
+/// when the file doesn't decode, one when it holds more, and one naming
+/// the kept slots whose pixels aren't opaque.
+pub(crate) fn read_source_palette(vfs: &dyn VirtualFs) -> (crate::palette::Palette, Vec<String>) {
     use crate::palette::Palette;
     use crate::palette_edits::MAX_SLOTS;
-    match vfs
-        .read_palette()
-        .map(|bytes| Palette::from_image_bytes(&bytes))
-    {
-        None => (Palette::pico8(), None),
-        Some(Ok(palette)) if palette.len() > MAX_SLOTS => {
-            let warning = format!(
-                "palette.png has {} colors; a palette holds at most {MAX_SLOTS} slots, so the \
-                 colors past slot {MAX_SLOTS} are in none and their pixels are off-palette",
-                palette.len()
-            );
-            let colors = palette.colors()[..MAX_SLOTS].to_vec();
-            (Palette::from_colors(colors), Some(warning))
+    let Some(bytes) = vfs.read_palette() else {
+        return (Palette::pico8(), Vec::new());
+    };
+    let (mut palette, mut translucent) = match Palette::from_image_bytes(&bytes) {
+        Ok(read) => read,
+        Err(e) => {
+            let warning = format!("palette.png: {e}; using default Pico-8 palette");
+            return (Palette::pico8(), vec![warning]);
         }
-        Some(Ok(palette)) => (palette, None),
-        Some(Err(e)) => (
-            Palette::pico8(),
-            Some(format!("palette.png: {e}; using default Pico-8 palette")),
-        ),
+    };
+    let mut warnings = Vec::new();
+    if palette.len() > MAX_SLOTS {
+        warnings.push(format!(
+            "palette.png has {} colors; a palette holds at most {MAX_SLOTS} slots, so the \
+             colors past slot {MAX_SLOTS} are in none and their pixels are off-palette",
+            palette.len()
+        ));
+        palette = Palette::from_colors(palette.colors()[..MAX_SLOTS].to_vec());
+        translucent.retain(|&slot| slot as usize <= MAX_SLOTS);
     }
+    if !translucent.is_empty() {
+        warnings.push(format!(
+            "palette.png isn't opaque at slot{} {} and its alpha is ignored; to draw \
+             translucent, pass an alpha to the draw call",
+            if translucent.len() == 1 { "" } else { "s" },
+            slot_ranges(&translucent)
+        ));
+    }
+    (palette, warnings)
+}
+
+/// Ascending `slots` as text, each run of neighbors as a range:
+/// `2, 4-6`.
+fn slot_ranges(slots: &[i32]) -> String {
+    slots
+        .chunk_by(|a, b| a + 1 == *b)
+        .map(|run| match run {
+            [slot] => slot.to_string(),
+            _ => format!("{}-{}", run[0], run[run.len() - 1]),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The project's palettes, read once for every piece of art a load
 /// composes: the **source palette** with the **palette edits**, and the
 /// warnings about both files.
 pub(crate) fn read_palettes(vfs: &dyn VirtualFs) -> crate::art::Palettes {
-    let (source, warning) = read_source_palette(vfs);
+    let (source, warnings) = read_source_palette(vfs);
     let edits = vfs
         .read_file(crate::palette_edits::FILE)
         .map(|b| String::from_utf8_lossy(&b).into_owned());
     let mut palettes = crate::art::Palettes::new(source, edits.as_deref());
-    palettes.warnings.splice(0..0, warning);
+    palettes.warnings.splice(0..0, warnings);
     palettes
 }
 
@@ -1005,6 +1026,107 @@ mod tests {
             "{:?}",
             palettes.warnings
         );
+    }
+
+    /// The palettes of a project holding `palette.png` (one row of
+    /// `pixels`) and, if any, the palette edits `edits`.
+    fn palettes_of(pixels: &[[u8; 4]], edits: Option<&str>) -> crate::art::Palettes {
+        let mut bundle = crate::bundle::Bundle::new();
+        bundle.insert("palette.png", png(pixels.len() as u32, pixels));
+        if let Some(edits) = edits {
+            bundle.insert(crate::palette_edits::FILE, edits.as_bytes().to_vec());
+        }
+        read_palettes(&crate::vfs::BundleBacked::new(bundle))
+    }
+
+    #[test]
+    fn a_translucent_palette_slot_is_opaque_unedited_and_recolored() {
+        let pixels = [[10, 20, 30, 255], [40, 50, 60, 128]];
+        let unedited = palettes_of(&pixels, None);
+        assert_eq!(unedited.palette().lookup(2), Color::new(40, 50, 60, 255));
+        let kept = palettes_of(&pixels, Some("return { { from = 1 }, { from = 2 } }"));
+        assert_eq!(kept.palette().lookup(2), Color::new(40, 50, 60, 255));
+        let recolored = palettes_of(
+            &pixels,
+            Some(r#"return { { from = 1 }, { from = 2, color = "112233" } }"#),
+        );
+        assert_eq!(
+            recolored.palette().lookup(2),
+            Color::new(0x11, 0x22, 0x33, 255)
+        );
+    }
+
+    #[test]
+    fn a_fully_transparent_palette_pixel_keeps_its_slot_and_its_color() {
+        let palettes = palettes_of(&[[1, 2, 3, 255], [4, 5, 6, 0], [7, 8, 9, 255]], None);
+        assert_eq!(
+            palettes.palette().colors(),
+            [
+                Color::new(1, 2, 3, 255),
+                Color::new(4, 5, 6, 255),
+                Color::new(7, 8, 9, 255)
+            ]
+        );
+    }
+
+    #[test]
+    fn translucent_palette_slots_give_one_warning_naming_them_all() {
+        let opaque = [1, 1, 1, 255];
+        let row = [
+            opaque,
+            [2, 2, 2, 128],
+            opaque,
+            [4, 4, 4, 0],
+            [5, 5, 5, 254],
+            [6, 6, 6, 1],
+        ];
+        let palettes = palettes_of(&row, None);
+        let warnings = translucent_warnings(&palettes);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("slots 2, 4-6 "), "{warnings:?}");
+        let palettes = palettes_of(&row[..2], None);
+        let one = translucent_warnings(&palettes);
+        assert!(one[0].contains("slot 2 "), "{one:?}");
+    }
+
+    #[test]
+    fn an_opaque_or_missing_palette_png_gives_no_translucent_warning() {
+        let opaque = palettes_of(&[[1, 2, 3, 255], [4, 5, 6, 255]], None);
+        assert!(opaque.warnings.is_empty(), "{:?}", opaque.warnings);
+        let missing = read_palettes(&crate::vfs::BundleBacked::new(crate::bundle::Bundle::new()));
+        assert!(missing.warnings.is_empty(), "{:?}", missing.warnings);
+    }
+
+    #[test]
+    fn a_palette_png_past_256_colors_warns_only_of_the_translucent_slots_it_keeps() {
+        let mut colors: Vec<[u8; 4]> = (0..300u32)
+            .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
+            .collect();
+        colors[255][3] = 128;
+        colors[256][3] = 128;
+        colors[299][3] = 0;
+        let palettes = palettes_of(&colors, None);
+        assert_eq!(palettes.warnings.len(), 2, "{:?}", palettes.warnings);
+        assert!(
+            palettes.warnings[0].contains("300 colors"),
+            "{:?}",
+            palettes.warnings
+        );
+        let translucent = translucent_warnings(&palettes);
+        assert_eq!(translucent.len(), 1, "{:?}", palettes.warnings);
+        assert!(translucent[0].contains("slot 256 "), "{translucent:?}");
+        colors[255][3] = 255;
+        let dropped = palettes_of(&colors, None);
+        assert_eq!(dropped.warnings.len(), 1, "{:?}", dropped.warnings);
+    }
+
+    /// The warnings of `palettes` about translucent slots.
+    fn translucent_warnings(palettes: &crate::art::Palettes) -> Vec<&String> {
+        palettes
+            .warnings
+            .iter()
+            .filter(|w| w.contains("alpha is ignored"))
+            .collect()
     }
 
     #[test]

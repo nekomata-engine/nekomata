@@ -116,7 +116,8 @@ details, no specs.
 - **Off-palette pixel** — a source pixel whose color matches no kept
   **source slot**. It draws as painted and follows no recolor.
 - **Palette slot** — a 1-based index into the **palette**; slot `0` is
-  always true white.
+  always true white. A slot's color is always opaque: translucency is
+  the **alpha** of a draw call, never of a slot.
 - **Lightness** — how bright a color looks to the eye, from 0 (black)
   to 100 (white). Two colors of one lightness look equally bright
   whatever their hue; HSV's value doesn't promise that.

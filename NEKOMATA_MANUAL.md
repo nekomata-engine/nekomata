@@ -1664,14 +1664,10 @@ synth.sfx({ freq = 261.63, parts = {
   -- A drum loop of four hits: C0 to D#0 play them in turn.
   synth.sfx({ sample = "break", slices = 4, freq = 16.35 })
   ```
-- `degrade` (number `0..1`, default `0`, off) lowers the sample's rate for a
-  lo-fi crunch, as the M8's DEGRADE does: above `0` the part holds each frame
-  it reads for longer and stops interpolating between frames. Each step of
-  `1/6` doubles the hold, from one mixer sample at `0` to 64 at `1` (750 Hz),
-  so `0.5` holds each frame for 8. It keeps the sample's speed and pitch:
-  only the rate it is read at drops. A modulator aimed at `synth.DEGRADE`
-  moves it. Only a sample part has it: a `degrade` on a model part is an
-  error.
+- [`degrade`](#tone) works on a sample part as on a model part, for a lo-fi
+  crunch. On a sample, any `degrade` above `0` also stops interpolating
+  between the file's frames. It keeps the sample's speed and pitch: only the
+  rate it is read at drops.
 
   ```lua
   synth.sfx({ sample = "voice", freq = 261.63, degrade = 0.6 })
@@ -2522,15 +2518,21 @@ The voice's own fields follow the six operators:
 
 #### Tone
 
-A model's sound then passes through its tone controls, in this order: the aux
-crossfade, the low-pass gate, the filter, the amp. Every control is `0..1`.
-Each part of an instrument has its own tone, set among its part fields, and
-runs it on its own sound before the parts are summed: two parts can carry two
-different filters.
+A model's sound then passes through its tone controls, in this order: the
+degrade, the aux crossfade, the low-pass gate, the filter, the amp. Every
+control is `0..1`. Each part of an instrument has its own tone, set among its
+part fields, and runs it on its own sound before the parts are summed: two
+parts can carry two different filters.
 
 - `aux`: every model has a second, **aux output** with a variant of its sound.
   `aux` crossfades from the main output (`0`, the default) to the aux one
   (`1`).
+- `degrade`: lowers the part's sample rate for a lo-fi crunch, as the M8's
+  DEGRADE does, whether the part plays a model or a [sample](#samples). Above
+  `0` (the default, off) the part holds each frame of its sound for longer.
+  Each step of `1/6` doubles the hold, from one mixer sample at `0` to 64 at
+  `1` (750 Hz), so `1/6` plays at 24 kHz, like an early sampling drum machine,
+  and `0.5` holds each frame for 8. The pitch and the length stay.
 - `low_pass_gate` (boolean): `true` turns on the **low-pass gate**, ported
   from Plaits: each note-on strikes it, and it closes a low-pass filter and the
   level together, like a plucked string. `gate_decay` sets how long it takes to
@@ -2555,9 +2557,9 @@ different filters.
   against other sounds. Below `1` it turns the part down; up to `8` it makes
   up a quiet model's level (the mix soft-clips what goes past full scale).
 
-[Modulators](#modulators) can sweep `cutoff`, `resonance` and `aux` (`dest =
-synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`); a `LEVEL` modulator moves the
-level `amp` sets. A part's modulators move only its own tone.
+[Modulators](#modulators) can sweep `cutoff`, `resonance`, `aux` and `degrade`
+(`dest = synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, `synth.DEGRADE`); a
+`LEVEL` modulator moves the level `amp` sets. A part's modulators move only its own tone.
 
 ```lua
 -- A plucked, darkened bass.
@@ -2834,7 +2836,7 @@ value that reaches it does nothing there (`KIL06` never kills), except that a
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `PVX` | `xy` | `PVB` at 4× the speed and 4× the depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph | ✓ | ✓ | ✓ |
-| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample's start, loop start, length, degrade | ✓ | ✓ | ✓ |
+| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample's start, loop start, length; any part's degrade | ✓ | ✓ | ✓ |
 | `SLI` | `xx` | Cue slice xx of a sliced sample, from its start | ✓ | ✓ | ✓ |
 | `PLY` | `xx` | Set a sample's play mode, 00 to 05 | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix | ✓ | ✓ | ✓ |
@@ -2969,8 +2971,8 @@ Each command:
   aux mix the same way. A part without a filter has no cutoff or resonance
   to move.
 - **`STA` `LOP` `LEN` `DEG` `xx`** — set a [sample](#samples) part's
-  `start`, `loop_start`, `length` and `degrade` to xx/FF the same way, as the
-  M8's sampler commands do. `STA80` on a note starts the sample half way in;
+  `start`, `loop_start` and `length`, and any part's [`degrade`](#tone), to
+  xx/FF the same way, as the M8's sampler commands do. `STA80` on a note starts the sample half way in;
   on a tie it moves the stretch the held note plays.
 - **`SLI xx`** — cue slice xx of a sliced sample part (`SLI00` is the first,
   the one C0 picks): it plays that slice from the start of its stretch, in
@@ -2982,7 +2984,7 @@ Each command:
   reverse loop, `04` ping-pong, `05` reverse ping-pong. On a tie the held
   note plays on from where it is, in the new mode's direction.
 
-  `HAR`, `TBR`, `MOR` and `AUX` do nothing on a sample part, and the six
+  `HAR`, `TBR`, `MOR` and `AUX` do nothing on a sample part, and the five
   sample commands nothing on a model part; on an instrument layering both,
   each moves the parts it applies to.
 
@@ -4086,8 +4088,7 @@ The editor shows one part at a time. The row under the file name picks it:
   file's name, and the screen draws the file's waveform (a stereo file in two
   lanes, left over right) where a model's controls go. A sample part has no
   harmonics, timbre, morph or aux: its **SAMPLE** bank takes the OSC bank's
-  place and degrade the aux knob's, and Randomize leaves its sample. Beside
-  the model button, the play mode box picks its [play mode](#samples)
+  place, and Randomize leaves its sample. Beside the model button, the play mode box picks its [play mode](#samples)
   (FORWARD, REVERSE, FORWARD LOOP, REVERSE LOOP, PING PONG or REVERSE PING
   PONG). Lines on the waveform mark the slice points, and in each slice the
   start (green), loop start (yellow) and the end of the length (orange),
@@ -4116,12 +4117,12 @@ selected bank. The banks a part has depend on what it plays:
   `length` and `slices` (off at 1). The file writes each only when it isn't
   its default, as it does the play mode;
 - **PLACE**: transpose, detune, delay and, for a pinned part, its pitch;
-- **TONE**: the filter's cutoff and resonance when it has one, amp and aux
-  (amp and `degrade` on a sample part, after the filter's). In an instrument
-  of two parts, the part's own [`pan`](#pan) sits right after its amp, and the
-  file writes it only when it isn't `0`; with a filter on, that fills the four
-  knobs, and aux (or `degrade`) moves to **TONE 2**. Removing one of the two
-  parts adds the other's pan to the instrument's, so it stays where it sat;
+- **TONE**: the filter's cutoff and resonance when it has one, amp, aux
+  (not on a sample part) and `degrade`. In an instrument of two parts, the
+  part's own [`pan`](#pan) sits right after its amp. What doesn't fit the four
+  knobs with a filter on (`degrade`, and aux beside a part's pan) moves to
+  **TONE 2**. The file writes the part's `pan` and `degrade` only when they
+  aren't `0`. Removing one of the two parts adds the other's pan to the instrument's, so it stays where it sat;
   **GATE** (with the gate on): its decay and colour;
 - **ENV**, **ENV 2** and **PITCH** for a flat envelope:
   attack, hold, decay, volume (an ADSR's attack, decay, sustain, release, with
@@ -4138,7 +4139,7 @@ MODS starts the list with the modulators the flat envelope and slide play as.
 The last row holds the part's filter type (OFF or a filter), **GATE** for the
 low-pass gate and **PIN** for a fixed pitch, then the selected modulator's
 destination, LFO shape and rate (**HZ** or a beat division). A sample part's
-destinations are its sample controls (DEGRADE, START, LOOP_START, LENGTH) in
+destinations are its sample controls (START, LOOP_START, LENGTH) in
 place of a model's HARMONICS, TIMBRE, MORPH and AUX, and a new envelope on it
 aims at START.
 

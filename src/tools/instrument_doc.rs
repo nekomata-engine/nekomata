@@ -19,14 +19,15 @@
 //!   digits); or for a sample part (ADR 0033) `sample`, the stem of a
 //!   file under `sfx/`, then its sample controls, each only when it
 //!   isn't the reader's default: `play_mode` (not `synth.FORWARD`),
-//!   `start` and `loop_start` (not 0), `length` (not 1), `slices` (not
-//!   1) and `degrade` (not 0);
+//!   `start` and `loop_start` (not 0), `length` (not 1) and `slices` (not
+//!   1), and last its `degrade` (not 0);
 //! - its placement: `transpose`, `detune` when not zero, `pin` when set,
 //!   `delay` when not zero;
 //! - a model's tone: `filter` with `cutoff` and `resonance` when it has a
 //!   filter, `amp`, `pan` when not zero (how far the part sits from the
 //!   instrument's, so only among two parts, ADR 0032), `aux` (not on a
-//!   sample part, which has no aux output), and `low_pass_gate = true`
+//!   sample part, which has no aux output), a model part's `degrade` when
+//!   not zero, and `low_pass_gate = true`
 //!   with `gate_decay` and `gate_color` when the gate is on;
 //! - its level and pitch: either the flat envelope (`shape`, `attack`,
 //!   `hold` (for ADSR only when not zero), `decay`, `sustain` and `release`
@@ -571,7 +572,8 @@ pub(crate) struct PartDoc {
     /// How many equal slices it cuts its sample into, `1` (off) to
     /// [`MAX_SLICES`].
     pub slices: u8,
-    /// How far it lowers its sample's rate, `0.0..=1.0`.
+    /// How far the part lowers its sample rate, `0.0..=1.0`, whether it
+    /// plays a model or a sample.
     pub degrade: f32,
     pub harmonics: f32,
     pub timbre: f32,
@@ -1233,7 +1235,8 @@ impl PartDoc {
             loop_start: sample.loop_start,
             length: sample.length,
             slices: sample.slices,
-            degrade: sample.degrade,
+            // As written: the note-on rounds it to a `Fraction`.
+            degrade: crate::plaits::unit(o.degrade.unwrap_or(0.0)),
             harmonics: controls.harmonics,
             timbre: controls.timbre,
             morph: controls.morph,
@@ -1280,8 +1283,8 @@ impl PartDoc {
     }
 
     /// The destinations its modulators can aim at, in `synth` constant
-    /// order: a sample part's sample controls but no model controls or
-    /// aux, a model part the other way round, and whatever one of its
+    /// order: a sample part's stretch but no model controls or aux, a
+    /// model part the other way round, and whatever one of its
     /// modulators already aims at.
     pub(crate) fn mod_dests(&self) -> Vec<ModDest> {
         let aimed = |d: ModDest| self.mods.is_some_and(|m| m.iter().any(|m| m.dest == d));
@@ -1319,7 +1322,9 @@ impl PartDoc {
             num("loop_start", self.loop_start, unset.loop_start);
             num("length", self.length, unset.length);
             num("slices", f32::from(self.slices), f32::from(unset.slices));
-            num("degrade", self.degrade, unset.degrade);
+            // Every part has a degrade; a sample part's sits with its
+            // sample controls, where files have always had it.
+            num("degrade", self.degrade, 0.0);
             return fields;
         }
         let model = self.model;
@@ -1366,6 +1371,9 @@ impl PartDoc {
         }
         if self.sample.is_none() {
             fields.push(("aux", Value::Num(self.aux)));
+            if self.degrade != 0.0 {
+                fields.push(("degrade", Value::Num(self.degrade)));
+            }
         }
         if self.low_pass_gate {
             fields.push(("low_pass_gate", Value::Bool(true)));
@@ -2047,12 +2055,13 @@ pub(crate) enum Command {
     /// Makes the selected part play a Plaits model, with the model's
     /// model init ([`model_init`](super::model_init)): its controls, aux
     /// mix, low-pass gate and modulators, and for `synth.SIX_OP` a shipped
-    /// DX7 voice. Placement, filter, amp, pan and the other part stay.
+    /// DX7 voice. Placement, filter, amp, pan, degrade and the other part
+    /// stay.
     SetModel(Model),
     /// Makes the selected part play the sample `sfx/<stem>.wav` in place
     /// of a model ([`model_init::apply_sample`](super::model_init::apply_sample)):
     /// from a model it starts as a bare sample part, keeping placement,
-    /// filter, amp, pan and the other part; from another sample only the
+    /// filter, amp, pan, degrade and the other part; from another sample only the
     /// sample changes.
     SetSample(String),
     /// The DX7 voice the selected part plays when its model is
@@ -4879,7 +4888,7 @@ return {
                 (s.start.get(), s.loop_start.get(), s.length.get()),
                 (0.25, 0.5, 0.5)
             );
-            assert_eq!((s.slices, s.degrade.get()), (4, 0.5));
+            assert_eq!((s.slices, part.tone.degrade.get()), (4, 0.5));
         }
 
         #[test]
@@ -4902,12 +4911,10 @@ return {
         fn a_sample_part_s_modulators_aim_at_its_sample_controls_not_a_model_s() {
             let sample = load(SAMPLE_FILE).unwrap().first.mod_dests();
             let model = load(AHD_FILE).unwrap().first.mod_dests();
-            let sample_only = [
-                ModDest::Degrade,
-                ModDest::Start,
-                ModDest::LoopStart,
-                ModDest::Length,
-            ];
+            for part in [&sample, &model] {
+                assert!(part.contains(&ModDest::Degrade), "both have a degrade");
+            }
+            let sample_only = [ModDest::Start, ModDest::LoopStart, ModDest::Length];
             let model_only = [
                 ModDest::Harmonics,
                 ModDest::Timbre,
@@ -4954,7 +4961,7 @@ return {
         }
 
         #[test]
-        fn a_model_part_saves_no_sample_controls() {
+        fn a_model_part_saves_no_sample_controls_but_keeps_the_degrade() {
             let commands = [
                 Command::SetSample("kick".into()),
                 Command::Set(Field::Start, 0.25),
@@ -4962,9 +4969,36 @@ return {
                 Command::SetModel(Model::Fm2),
             ];
             let saved = edit(AHD_FILE, &commands);
-            for gone in ["start =", "degrade ="] {
-                assert!(!saved.contains(gone), "{gone} in {saved}");
-            }
+            assert!(!saved.contains("start ="), "{saved}");
+            assert!(saved.contains("  degrade = 0.5,\n"), "{saved}");
+        }
+
+        #[test]
+        fn a_model_parts_degrade_writes_its_key_after_aux_and_undoes() {
+            let set = Command::Set(Field::Degrade, 0.25);
+            let saved = edit(AHD_FILE, std::slice::from_ref(&set));
+            assert!(saved.contains("  aux = 0,\n  degrade = 0.25,\n"), "{saved}");
+            let doc = load(&saved).unwrap();
+            assert_eq!(doc.get(Field::Degrade), 0.25, "reads back");
+            assert_eq!(save(&doc), saved, "opens again unchanged");
+            let part = doc.to_opts().resolve(1, Bus::Sfx).parts[0].unwrap();
+            assert_eq!(part.tone.degrade.get(), 0.25, "reaches the game's reader");
+            assert_eq!(edit(AHD_FILE, &[set, Command::Undo]), AHD_FILE);
+        }
+
+        #[test]
+        fn picking_a_sample_keeps_the_model_parts_degrade() {
+            let saved = edit(
+                AHD_FILE,
+                &[
+                    Command::Set(Field::Degrade, 0.3),
+                    Command::SetSample("kick".into()),
+                ],
+            );
+            assert!(
+                saved.contains("  sample = \"kick\",\n  degrade = 0.3,\n"),
+                "{saved}"
+            );
         }
     }
 }

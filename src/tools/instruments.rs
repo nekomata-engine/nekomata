@@ -16,8 +16,8 @@
 //! start, length and slices fall); four encoders
 //! turn the fields of the current [`Bank`](instrument_banks::Bank) ([`instrument_banks`]: the
 //! instrument, the model controls or a sample part's start, loop start,
-//! length and slices, the placement, the tone (with a sample part's
-//! degrade), the gate, the flat
+//! length and slices, the placement, the tone (with the degrade), the
+//! gate, the flat
 //! envelope and slide, or the selected modulator). Under them, the bank
 //! buttons; FLAT / MODS with the envelope shape or the modulator slots,
 //! add and remove, and the modulator's kind; and the filter, gate and pin

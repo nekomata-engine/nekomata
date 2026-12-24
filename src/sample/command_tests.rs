@@ -198,11 +198,17 @@ fn the_model_commands_do_nothing_on_a_sample_part() {
 #[test]
 fn the_sample_commands_do_nothing_on_a_model_part() {
     let instrument = "return { model = 0, harmonics = 0.3, timbre = 0.6 }";
-    for cmd in ["STA80", "LOP40", "LEN10", "DEGFF", "SLI01", "PLY01"] {
+    for cmd in ["STA80", "LOP40", "LEN10", "SLI01", "PLY01"] {
         let (with, without) = with_and_without(instrument, cmd);
         assert!(with.iter().any(|&(l, _)| l != 0.0), "{cmd} plays");
         assert_eq!(with, without, "{cmd} changes nothing");
     }
+}
+
+#[test]
+fn deg_degrades_a_model_part_too() {
+    let (with, without) = with_and_without("return { model = 0 }", "DEGFF");
+    assert_ne!(with, without);
 }
 
 #[test]

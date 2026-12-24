@@ -1,7 +1,7 @@
 //! The instrument editor's encoder banks: which four fields the encoders
 //! turn. A bank's fields depend on the selected part ([`View`]): a filter
 //! and a low-pass gate add their controls, a sample part has a SAMPLE bank
-//! in place of OSC and degrade in place of aux, one of two parts has a pan
+//! in place of OSC and no aux, one of two parts has a pan
 //! beside its amp, and a flat envelope has ENV
 //! and PITCH banks where a `mods` list has MOD banks for the selected
 //! modulator. No raylib, so the mapping is tested here and the
@@ -23,10 +23,9 @@ pub(crate) enum Bank {
     Sample,
     /// The part's placement: transpose, detune, delay, pin.
     Place,
-    /// The part's filter, amp, pan (one of two parts) and aux.
+    /// The part's filter, amp, pan (one of two parts), aux and degrade.
     Tone,
-    /// The aux, or a sample part's degrade, when the filter and the pan
-    /// leave TONE no room for it.
+    /// The aux and degrade the filter and the pan leave TONE no room for.
     Tone2,
     /// The part's low-pass gate.
     Gate,
@@ -66,10 +65,10 @@ pub(crate) enum ModView {
 }
 
 impl View {
-    /// Whether the filter and the pan fill TONE, so TONE 2 takes the aux or
-    /// degrade.
+    /// Whether TONE's fields outnumber the encoders, so TONE 2 takes the
+    /// last ones: with a filter, unless the part has no pan and no aux.
     fn tone_overflows(&self) -> bool {
-        self.filter && self.paired
+        self.filter && (self.paired || !self.sample)
     }
 
     /// A part with no filter or gate and a flat envelope of `shape`.
@@ -121,16 +120,16 @@ impl Bank {
             Bank::Sample => &[Start, LoopStart, Length, Slices],
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
-            // A sample part has no aux output to mix: its degrade instead.
-            Bank::Tone if view.tone_overflows() => &[Cutoff, Resonance, Amp, PartPan],
+            // A sample part has no aux output to mix.
+            Bank::Tone if view.filter && view.paired => &[Cutoff, Resonance, Amp, PartPan],
             Bank::Tone if view.filter && view.sample => &[Cutoff, Resonance, Amp, Degrade],
             Bank::Tone if view.filter => &[Cutoff, Resonance, Amp, Aux],
             Bank::Tone if view.paired && view.sample => &[Amp, PartPan, Degrade],
-            Bank::Tone if view.paired => &[Amp, PartPan, Aux],
+            Bank::Tone if view.paired => &[Amp, PartPan, Aux, Degrade],
             Bank::Tone if view.sample => &[Amp, Degrade],
-            Bank::Tone => &[Amp, Aux],
-            Bank::Tone2 if view.sample => &[Degrade],
-            Bank::Tone2 => &[Aux],
+            Bank::Tone => &[Amp, Aux, Degrade],
+            Bank::Tone2 if view.paired && !view.sample => &[Aux, Degrade],
+            Bank::Tone2 => &[Degrade],
             Bank::Gate => &[GateDecay, GateColor],
             Bank::Env => match view.flat {
                 Some(ModShape::Adsr) => &[Attack, Decay, Sustain, Release],
@@ -454,7 +453,10 @@ mod tests {
     fn a_model_part_shows_its_controls_tone_gate_and_modulators() {
         use Bank::*;
         let v = view(GATED_VA, &[]);
-        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Gate, Mod, Mod2]);
+        assert_eq!(
+            banks(&v),
+            [Inst, Send, Osc, Place, Tone, Tone2, Gate, Mod, Mod2]
+        );
         assert_eq!(
             Osc.fields(&v),
             [Field::Harmonics, Field::Timbre, Field::Morph]
@@ -486,7 +488,7 @@ mod tests {
         use Bank::*;
         let v = view("return { model = synth.VA }", &[]);
         assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Env, Pitch]);
-        assert_eq!(Tone.fields(&v), [Field::Amp, Field::Aux]);
+        assert_eq!(Tone.fields(&v), [Field::Amp, Field::Aux, Field::Degrade]);
         assert_eq!(
             Place.fields(&v),
             [Field::Transpose, Field::Detune, Field::Delay]
@@ -498,7 +500,10 @@ mod tests {
         use Bank::*;
         let two = "return { parts = { { model = synth.VA }, { sample = \"kick\" } } }";
         let v = view(two, &[]);
-        assert_eq!(Tone.fields(&v), [Field::Amp, Field::PartPan, Field::Aux]);
+        assert_eq!(
+            Tone.fields(&v),
+            [Field::Amp, Field::PartPan, Field::Aux, Field::Degrade]
+        );
         assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Env, Pitch]);
         let v = view(two, &[Command::SelectPart(1)]);
         assert_eq!(
@@ -508,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn a_filtered_part_of_two_turns_its_aux_or_degrade_on_tone_2() {
+    fn a_filtered_part_of_two_turns_its_aux_and_degrade_on_tone_2() {
         use Bank::*;
         let two = "return { parts = { { model = synth.VA, filter = synth.LOWPASS }, \
                    { sample = \"kick\", filter = synth.LOWPASS } } }";
@@ -519,19 +524,35 @@ mod tests {
             [Inst, Send, Osc, Place, Tone, Tone2, Env, Pitch]
         );
         assert_eq!(Tone.fields(&model), toned);
-        assert_eq!(Tone2.fields(&model), [Field::Aux]);
+        assert_eq!(Tone2.fields(&model), [Field::Aux, Field::Degrade]);
         let sample = view(two, &[Command::SelectPart(1)]);
         assert_eq!(Tone.fields(&sample), toned);
         assert_eq!(Tone2.fields(&sample), [Field::Degrade]);
 
-        // Without the filter, or the other part, TONE holds it again.
+        // Without the filter, or the other part, TONE holds a sample
+        // part's again.
         let mut sel = Selection::new();
         sel.show(Tone2);
         assert_eq!(sel.bank(&model), Tone2);
-        for gone in [Command::SetFilter(None), Command::RemovePart] {
-            let v = view(two, &[Command::SelectPart(1), gone]);
+        for gone in [
+            [Command::SelectPart(1), Command::SetFilter(None)],
+            [Command::SelectPart(0), Command::RemovePart],
+        ] {
+            let v = view(two, &gone);
             assert_eq!(sel.bank(&v), Tone);
         }
+    }
+
+    #[test]
+    fn a_filtered_model_part_alone_turns_its_degrade_on_tone_2() {
+        use Bank::*;
+        let v = view("return { model = synth.VA, filter = synth.LOWPASS }", &[]);
+        assert_eq!(
+            Tone.fields(&v),
+            [Field::Cutoff, Field::Resonance, Field::Amp, Field::Aux]
+        );
+        assert_eq!(Tone2.fields(&v), [Field::Degrade]);
+        assert!(banks(&v).contains(&Tone2));
     }
 
     #[test]
@@ -612,7 +633,7 @@ mod tests {
         );
         assert!(banks(&back).contains(&Osc));
         assert!(!banks(&back).contains(&Sample));
-        assert_eq!(Tone.fields(&back), [Field::Amp, Field::Aux]);
+        assert_eq!(Tone.fields(&back), [Field::Amp, Field::Aux, Field::Degrade]);
     }
 
     #[test]

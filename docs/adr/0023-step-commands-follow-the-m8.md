@@ -45,7 +45,7 @@ The commands are:
 | `PBN` | `xx` | Continuous bend, 00–7F up, 80–FF down, until the next note | ✓ | ✓ | ✗ |
 | `PVB` | `xy` | Vibrato, x speed, y depth | ✓ | ✓ | ✗ |
 | `HAR` `TBR` `MOR` | `xx` | Set the model's harmonics, timbre, morph (ADR 0024) | ✓ | ✓ | ✓ |
-| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample part's start, loop start, length, degrade (ADR 0033) | ✓ | ✓ | ✓ |
+| `STA` `LOP` `LEN` `DEG` | `xx` | Set a sample part's start, loop start, length, any part's degrade (ADR 0033) | ✓ | ✓ | ✓ |
 | `SLI` | `xx` | Cue slice xx of a sliced sample part (ADR 0033) | ✓ | ✓ | ✓ |
 | `PLY` | `xx` | Set a sample part's play mode, 00–05 (ADR 0033) | ✓ | ✓ | ✓ |
 | `CUT` `RES` `AUX` | `xx` | Set the cutoff, resonance, aux mix (ADR 0024) | ✓ | ✓ | ✓ |

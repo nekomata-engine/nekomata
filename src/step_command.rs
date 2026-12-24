@@ -473,7 +473,7 @@ impl StepCommand {
             Sta => level("the sample's start"),
             Lop => level("the sample's loop start"),
             Len => level("the sample's length"),
-            Deg => level("the sample's degrade"),
+            Deg => level("the degrade"),
             Sli => format!("cue slice {v}, which {} picks", slice_note(v)),
             Ply => match PlayMode::from_lua_value(i32::from(v)) {
                 Some(mode) => format!("play {}", mode.describe()),
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(explained("STA80"), "set the sample's start to 50%");
         assert_eq!(explained("LOP00"), "set the sample's loop start to 0%");
         assert_eq!(explained("LENFF"), "set the sample's length to 100%");
-        assert_eq!(explained("DEG80"), "set the sample's degrade to 50%");
+        assert_eq!(explained("DEG80"), "set the degrade to 50%");
         assert_eq!(explained("SLI00"), "cue slice 0, which C0 picks");
         assert_eq!(explained("SLI0D"), "cue slice 13, which C#1 picks");
         assert_eq!(explained("PLY00"), "play forward, once");

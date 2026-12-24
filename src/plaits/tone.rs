@@ -16,6 +16,7 @@ use super::BLOCK_SIZE;
 use super::dsp::semitones_to_ratio;
 use super::filter::{Approximation, Svf};
 use super::low_pass_gate::{GateSettings, LowPassGate};
+use crate::fraction::Fraction;
 use crate::synth::SAMPLE_RATE;
 
 /// The lowest cutoff, in Hz (a cutoff of `0`); each step of `1/10` doubles
@@ -78,6 +79,11 @@ pub struct ToneSettings {
     /// The crossfade from the model's main output (`0`, the default) to
     /// its **aux output** (`1`).
     pub aux: f32,
+    /// The part's **degrade**: how far it lowers the sample rate of what
+    /// it plays, a model or a sample, before the rest of the tone. `0`
+    /// (the default) is off. The part applies it
+    /// ([`Hold`](crate::degrade::Hold)), not [`PartTone`].
+    pub(crate) degrade: Fraction,
     /// The part's **low-pass gate**, struck by every note-on; `None` (the
     /// default) leaves the part's level to its envelope.
     pub low_pass_gate: Option<GateSettings>,
@@ -91,6 +97,7 @@ impl ToneSettings {
         resonance: 0.0,
         amp: 1.0,
         aux: 0.0,
+        degrade: Fraction::ZERO,
         low_pass_gate: None,
     };
 }

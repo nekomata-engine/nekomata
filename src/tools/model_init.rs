@@ -261,6 +261,7 @@ pub(crate) fn apply_sample(part: &mut PartDoc, stem: &str) {
         resonance: part.resonance,
         amp: part.amp,
         pan: part.pan,
+        degrade: part.degrade,
         // A model init leaves the step slide's time too.
         slide_ms: part.slide_ms,
         ..PartDoc::bare_sample(stem)

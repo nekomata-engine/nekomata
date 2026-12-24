@@ -3977,7 +3977,7 @@ return {
             assert!(saved.contains(&name), "{model:?}: {saved}");
             assert_eq!(load(&saved).unwrap().first.model, model);
         }
-        assert_eq!(Model::ALL.len(), 22);
+        assert_eq!(Model::ALL.len(), 23);
     }
 
     #[test]

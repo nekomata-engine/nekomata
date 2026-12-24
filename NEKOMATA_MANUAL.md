@@ -415,7 +415,7 @@ synth.VA, synth.WAVESHAPING, synth.FM2, synth.FORMANT,           -- model
 synth.ADDITIVE, synth.WAVETABLE, synth.CHORDS, synth.SPEECH       -- model
 synth.SWARM, synth.FILTERED_NOISE, synth.PARTICLE                -- model
 synth.STRING, synth.MODAL                                        -- model
-synth.BASS_DRUM, synth.SNARE, synth.HI_HAT                       -- model
+synth.BASS_DRUM, synth.SNARE, synth.HI_HAT, synth.RIDE           -- model
 synth.SIX_OP                                                     -- model
 synth.VA_VCF, synth.PHASE_DISTORTION, synth.WAVE_TERRAIN         -- model
 synth.STRING_MACHINE, synth.CHIPTUNE                             -- model
@@ -2396,6 +2396,15 @@ leaves all of them alone. An envelope you do give still applies, so a short
   short once it falls to half level. The quietest drum: `harmonics`
   near `1` with `timbre` low is its loudest, still a dB or two under the
   other drums, and `morph` changes its length far more than its level.
+- `synth.RIDE`, a ride cymbal, and nekomata's own model rather than one of
+  Plaits': a stick's clear ping over a wash in three bands that fade apart,
+  the high ones first, so it darkens as it rings. `harmonics` takes the wash
+  from pure metal at `0` to noise at `1`. `timbre` goes from dark to bright.
+  `morph` sets its decay, from a short choke at `0` to a ring of about four
+  seconds at `1`. The aux output is the wash alone, so a little `aux` makes a
+  washier ride. `freq` tunes the ping and the metal: middle C is a ride's tip,
+  a few notes lower its bell. For a crash, play a recording with a
+  [sample part](#samples).
 
 How loud each model plays, measured headless at middle C with `amp = 1` (the
 way the engine's tests and its `just measure-instrument` task measure): a held model at its
@@ -2428,6 +2437,7 @@ what picking the model in the [instrument editor](#instrument-editor) sets
 | `synth.WAVE_TERRAIN`     | no        | -11.9           | 0.2, 0.5, 0.5; ADSR 10/200/0.07/400; LFO on morph        |
 | `synth.STRING_MACHINE`   | no        | -20.3           | 0.0, 0.6, 0.3; ADSR 150/300/0.8/700                      |
 | `synth.CHIPTUNE`         | no        | -15.5           | 0.0, 0.5, 0.3; ADSR 2/200/0.8/150                        |
+| `synth.RIDE`             | yes       | -22.1           | 0.4, 0.5, 0.7; its own decay                             |
 
 A struck model's number is over a short, loud decay and a held one's over a
 second that includes the release, so compare within each group. The
@@ -2543,8 +2553,9 @@ parts can carry two different filters.
   envelope (no `shape`, envelope times or `mods`) and its level is full, so
   the gate alone shapes the pluck and the voice ends once the gate has closed.
   An envelope you do give shapes the level on top of the gate. The struck
-  models (`synth.STRING` to `synth.HI_HAT`, and `synth.SIX_OP`) shape their
-  own decay, so the gate leaves them alone, as Plaits does.
+  models (`synth.STRING` to `synth.HI_HAT`, `synth.SIX_OP` and
+  `synth.RIDE`) shape their own decay, so the gate leaves them alone, as
+  Plaits does.
 - `filter`: a filter type, one of `synth.LOWPASS` (keeps what is below the
   cutoff), `synth.HIGHPASS` (above it), `synth.BANDPASS` (a band around it),
   `synth.NOTCH` (drops a band around it). Default none: no filter. Any other
@@ -4054,7 +4065,7 @@ The editor shows one part at a time. The row under the file name picks it:
 - **PART 1** / **PART 2** select the part the rest of the editor shows; **+**
   adds a second part, a copy of the first, and **-** removes the selected
   part (an instrument keeps at least one).
-- The model button opens a list over the screen of the 22 models. Picking
+- The model button opens a list over the screen of the 23 models. Picking
   one gives the part that model's **model init**: settings that show the
   model at its best from the first note (see the table in
   [Models](#models)). It sets the part's harmonics, timbre and morph, its

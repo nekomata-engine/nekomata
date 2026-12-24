@@ -18,7 +18,9 @@
 //! [`ModelDsp`], add one line to the `models!` table below, and add a
 //! reference recording to `reference_tests` (and to `just
 //! plaits-fixtures`). The benchmark (`just bench-plaits`) and the Lua
-//! constant (`synth.<NAME>`) follow from the table.
+//! constant (`synth.<NAME>`) follow from the table. A model of nekomata's
+//! own (ADR 0037), such as [`ride`], has no recording to match: its own
+//! file tests what it promises instead.
 //!
 //! Ported from Plaits (`plaits/dsp/`) and stmlib (`stmlib/dsp/`), which
 //! carry this notice:
@@ -71,6 +73,7 @@ mod random;
 pub(crate) mod registry;
 mod resources;
 mod reverb;
+mod ride;
 mod sine_oscillator;
 mod six_op;
 mod snare_drum;
@@ -292,12 +295,12 @@ pub(crate) trait ModelDsp {
     );
 }
 
-/// The model registry: every ported model, its Lua constant name and
+/// The model registry: every model, its Lua constant name and
 /// number, and the type that renders it. Generates [`Model`] and the
 /// dispatch over the models' states.
 macro_rules! models {
     ($($variant:ident = $id:literal, $lua_name:literal, $dsp:ty;)*) => {
-        /// A part's synthesis method, one of Plaits' models.
+        /// A part's synthesis method, one of Plaits' models or nekomata's own.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Model {
             $($variant = $id,)*
@@ -392,7 +395,8 @@ macro_rules! models {
 }
 
 // Numbers follow Plaits: its original 16 models first (0-15, VA first),
-// then the 2023 ones (16-21, 6-op FM at 18).
+// then the 2023 ones (16-21, 6-op FM at 18). From 22 on they are nekomata's
+// own (ADR 0037).
 models! {
     Va = 0, "VA", virtual_analog::VirtualAnalog;
     Waveshaping = 1, "WAVESHAPING", waveshaping::Waveshaping;
@@ -416,6 +420,7 @@ models! {
     WaveTerrain = 19, "WAVE_TERRAIN", wave_terrain::WaveTerrain;
     StringMachine = 20, "STRING_MACHINE", string_machine::StringMachine;
     Chiptune = 21, "CHIPTUNE", chiptune::Chiptune;
+    Ride = 22, "RIDE", ride::Ride;
 }
 
 /// Scales `channel` by `gain`, or limits it when `gain` is negative, and

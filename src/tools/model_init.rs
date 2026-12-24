@@ -158,6 +158,7 @@ const INITS: &[Init] = &[
         .mods(&[Mod::Lfo { shape: LfoShape::Sine, hz: 0.3, dest: ModDest::Morph, amount: 0.25 }]),
     init(Model::StringMachine, 0.0, 0.6, 0.3, Level::Adsr { attack_ms: 150.0, decay_ms: 300.0, sustain: 0.8, release_ms: 700.0 }),
     init(Model::Chiptune, 0.0, 0.5, 0.3, Level::Adsr { attack_ms: 2.0, decay_ms: 200.0, sustain: 0.8, release_ms: 150.0 }),
+    init(Model::Ride, 0.4, 0.5, 0.7, Level::Own),
 ];
 
 /// Makes `part` play `model` with the model's init (see the module doc).

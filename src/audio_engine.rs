@@ -6115,6 +6115,7 @@ mod tests {
             Model::BassDrum,
             Model::Snare,
             Model::HiHat,
+            Model::Ride,
         ];
         for model in percussive {
             let e = fresh();
@@ -6159,7 +6160,7 @@ mod tests {
 
     /// The models that shape their own decay, each as an options table
     /// that gives it no envelope.
-    fn self_enveloping_patches() -> [(Model, String); 6] {
+    fn self_enveloping_patches() -> [(Model, String); 7] {
         let m = |model: Model| model as i32;
         [
             (
@@ -6181,6 +6182,10 @@ mod tests {
             (
                 Model::HiHat,
                 format!("model = {}, freq = 440, morph = 0.8", m(Model::HiHat)),
+            ),
+            (
+                Model::Ride,
+                format!("model = {}, freq = 260, morph = 0.6", m(Model::Ride)),
             ),
             (
                 Model::SixOp,

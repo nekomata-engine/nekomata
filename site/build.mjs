@@ -56,12 +56,8 @@ function makeGame({ id, path, title, blurb = "", page, extra, main = "main.lua" 
 
 const exampleDir = join(engine.source, "examples");
 const available = new Map(readdirSync(exampleDir).map((f) => [basename(f, extname(f)), f]));
-// Release 3.0.0 has this shader under a name the engine doesn't look for on
-// the web. Later releases have it right, so this can go with the next one.
-const oldShader = join(exampleDir, "playdate/shaders/playdate_palette_es2.fs");
-const fixes = existsSync(oldShader) ? { playdate: { "shaders/playdate_palette_es.fs": oldShader } } : {};
 const makeExample = (id, [title, blurb]) => ({
-  ...makeGame({ id, path: join(exampleDir, available.get(id)), title, blurb, page: `play/${id}.html`, extra: fixes[id] }),
+  ...makeGame({ id, path: join(exampleDir, available.get(id)), title, blurb, page: `play/${id}.html` }),
   path: available.get(id),
 });
 const exampleGroups = EXAMPLE_GROUPS.map((g) => ({

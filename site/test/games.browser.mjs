@@ -20,8 +20,9 @@ for (const page of readdirSync(DIST, { recursive: true }).filter((f) => f.endsWi
 }
 
 // What the engine says when all is well. Anything else it says is a problem;
-// a line without its prefix is the game's own print, or raylib's.
-const FINE = /^\[nekomata\] (nekomata v|display: |loaded )/;
+// a line without its prefix is the game's own print, or raylib's. Off-palette
+// pixels are art in colors of its own, which some games have on purpose.
+const FINE = /^\[nekomata\] (nekomata v|display: |loaded |\S+: \d+ off-palette pixels )/;
 const PROBLEM = /^\[nekomata\] |^ERROR: |^WARNING: SHADER: |^The engine stopped: |panicked at/;
 
 test("every game runs without an error", { concurrency: 4 }, async (t) => {

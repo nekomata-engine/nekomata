@@ -432,6 +432,9 @@ function gfx.shader_uniform(name, value) end
 ---- HARMONICS, TIMBRE, MORPH: the model control, by `amount` (`-1..1`)
 ---- CUTOFF, RESONANCE, AUX: the tone control, by `amount` (`-1..1`)
 ---- DEGRADE:   the part's `degrade`, by `amount` (`-1..1`)
+---- START, LOOP_START, LENGTH: a sample part's control, by `amount` (`-1..1`)
+---- PAN:       the part's pan, by `amount` (`-1..1`) from where the
+---  instrument, the part and `synth.set_pan` place it; several add
 ---
 ---LFO shapes, for a `mods` entry's `lfo`. Each starts its cycle at the
 ---note-on and swings the destination by up to `amount` either way (aimed
@@ -564,6 +567,10 @@ function gfx.shader_uniform(name, value) end
 ---@field RESONANCE integer  6
 ---@field AUX       integer  7
 ---@field DEGRADE   integer  8
+---@field START     integer  9
+---@field LOOP_START integer 10
+---@field LENGTH    integer  11
+---@field PAN       integer  12
 ---@field LFO_TRIANGLE  integer  0
 ---@field LFO_SINE      integer  1
 ---@field LFO_RAMP_UP   integer  2
@@ -627,6 +634,7 @@ synth.DEGRADE = 8
 synth.START = 9
 synth.LOOP_START = 10
 synth.LENGTH = 11
+synth.PAN = 12
 ---A sample part's play modes (`play_mode`).
 synth.FORWARD = 0
 synth.REVERSE = 1
@@ -765,7 +773,7 @@ synth.NOTCH = 3
 ---  the arcade jump/coin/laser knob.
 ---  `mods` up to four modulators, each an envelope or an LFO aimed at a
 ---  parameter: `dest` a `synth.LEVEL/PITCH/HARMONICS/TIMBRE/MORPH/`
----  `CUTOFF/RESONANCE/AUX/DEGRADE` destination, or a sample part's
+---  `CUTOFF/RESONANCE/AUX/DEGRADE/PAN` destination, or a sample part's
 ---  `START/LOOP_START/LENGTH` (default LEVEL), and `amount`
 ---  (default 1). An envelope takes `shape` (default AHD) and its times in
 ---  ms (defaults as above); an LFO takes `lfo`, a `synth.LFO_*` shape, and

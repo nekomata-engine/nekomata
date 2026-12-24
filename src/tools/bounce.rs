@@ -13,8 +13,8 @@
 //! - The file ends once the sound has fallen below -60 dBFS for good, or
 //!   at 10 s for a sound that never dies away.
 //! - Dry by default: the instrument alone, mono and centred, whatever
-//!   its **pan** or its parts' (the game pans the sound effect as it
-//!   plays it). Wet: with the **sends** as the project's `sends.lua` sets them, stereo and
+//!   its **pan**, its parts' or their pan modulators (the game pans the
+//!   sound effect as it plays it). Wet: with the **sends** as the project's `sends.lua` sets them, stereo and
 //!   panned, until their tails die too.
 //! - 16-bit PCM at the synth's 48 kHz, taken after the mixer's soft clip
 //!   at full bus volume and never normalized, so a bounced sfx is as loud
@@ -32,6 +32,7 @@
 
 use super::instrument_doc::{self, InstrumentDoc, holds_a_part};
 use crate::audio_engine::{AudioEngine, Bus, Event};
+use crate::modulator::ModDest;
 use crate::sample::bank::{sample_of, sample_problem};
 use crate::sample::{SampleId, SampleName};
 use crate::synth::SAMPLE_RATE;
@@ -364,12 +365,17 @@ fn bounce_samples(
     let wet = sends.is_some();
     let mut instrument = doc.to_opts().resolve(1, Bus::Sfx);
     // A dry bounce is one channel: the game places it with the pan it
-    // plays it at, so the instrument's own pan and its parts' stay out
-    // (ADR 0031, ADR 0032).
+    // plays it at, so the instrument's own pan, its parts' and their pan
+    // modulators stay out (ADR 0031, ADR 0032).
     if !wet {
         instrument.pan = 0.0;
         for part in instrument.parts.iter_mut().flatten() {
             part.pan = 0.0;
+            for i in 0..part.mods.count() {
+                if let Some(m) = part.mods.get_mut(i).filter(|m| m.dest == ModDest::Pan) {
+                    m.amount = 0.0;
+                }
+            }
         }
     }
     let id = instrument.id;
@@ -815,6 +821,38 @@ mod tests {
         };
         assert!(l.iter().any(|s| s.abs() > 0.01), "the left part sounds");
         assert!(r.iter().all(|s| *s == 0.0), "and not on the right");
+    }
+
+    #[test]
+    fn a_dry_bounce_ignores_pan_modulators_and_a_wet_one_keeps_them() {
+        let swept = |amount: &str| {
+            format!(
+                "return {{ model = synth.STRING, mods = {{ \
+                 {{ shape = synth.ADSR, release = 30 }}, \
+                 {{ lfo = synth.LFO_SQUARE, rate = 1, dest = synth.PAN, amount = {amount} }} }} }}\n"
+            )
+        };
+        let bounced = |text: &str, options: &Options| {
+            let dir = project(&[("instruments/swept.lua", text)]);
+            bounce_project(dir.path(), options).unwrap();
+            read_wav(&dir.path().join("sfx/swept.wav"))
+        };
+        let centred = bounced(&swept("0"), &all());
+        let panned = bounced(&swept("1"), &all());
+        assert_eq!(panned.channels, 1, "dry is mono");
+        assert_eq!(
+            panned.samples, centred.samples,
+            "a dry bounce plays centred"
+        );
+
+        // A square LFO holds the first half second hard right.
+        let wet = bounced(&swept("1"), &Options { wet: true, ..all() });
+        let [l, r] = &wet.samples[..] else {
+            unreachable!()
+        };
+        let half = 400 * MS;
+        assert!(r[..half].iter().any(|s| s.abs() > 0.01), "the right sounds");
+        assert!(l[..half].iter().all(|s| *s == 0.0), "and not the left");
     }
 
     #[test]

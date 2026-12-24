@@ -449,6 +449,10 @@ pub enum ModDest {
     LoopStart,
     /// A sample part's length, as [`ModDest::Start`].
     Length,
+    /// The part's pan (ADR 0032): offset by `amount * contour` (amount
+    /// `-1..=1`) from where the instrument, the part and the voice place
+    /// it, the sum clamped to `-1..=1`. Several pan modulators add.
+    Pan,
 }
 
 impl ModDest {
@@ -479,6 +483,7 @@ impl ModDest {
         ("START", 9, ModDest::Start),
         ("LOOP_START", 10, ModDest::LoopStart),
         ("LENGTH", 11, ModDest::Length),
+        ("PAN", 12, ModDest::Pan),
     ];
 
     /// How many destinations there are.
@@ -508,7 +513,8 @@ impl ModDest {
             | ModDest::Degrade
             | ModDest::Start
             | ModDest::LoopStart
-            | ModDest::Length => (-1.0, 1.0),
+            | ModDest::Length
+            | ModDest::Pan => (-1.0, 1.0),
         }
     }
 }
@@ -740,6 +746,14 @@ impl ModSlots {
             ));
         }
         slots
+    }
+
+    /// Whether a filled slot aims at `dest` with an amount that moves it.
+    pub fn moves(&self, dest: ModDest) -> bool {
+        self.0
+            .iter()
+            .flatten()
+            .any(|m| m.dest == dest && m.amount != 0.0)
     }
 
     /// The filled slots, in order.

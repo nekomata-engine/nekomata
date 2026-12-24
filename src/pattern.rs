@@ -480,7 +480,7 @@ pub fn parse_note_token(token: &str) -> Result<Step, ParseError> {
     let letter = match chars.next() {
         Some(c) if c.is_ascii_alphabetic() => {
             let upper = c.to_ascii_uppercase();
-            if matches!(upper, 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G') {
+            if matches!(upper, 'A'..='G') {
                 upper
             } else {
                 return Err(ParseError {

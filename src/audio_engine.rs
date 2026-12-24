@@ -1123,6 +1123,9 @@ struct PartMix<'a> {
     mono: &'a mut [f32],
     left: &'a mut [f32],
     right: &'a mut [f32],
+    /// Where the part's [`ModDest::Pan`] modulators move its pan, on each
+    /// sample.
+    pan: &'a mut [f32],
 }
 
 impl PartMix<'_> {
@@ -1136,7 +1139,8 @@ impl PartMix<'_> {
         PartMix {
             mono: &mut self.mono[range.clone()],
             left: &mut self.left[range.clone()],
-            right: &mut self.right[range],
+            right: &mut self.right[range.clone()],
+            pan: &mut self.pan[range],
         }
     }
 }
@@ -1197,6 +1201,9 @@ struct PartVoice {
     /// The left and right gains of the part's place, kept so the mixer
     /// needn't recompute them each sample ([`Voice::place`]).
     pan_gains: (f32, f32),
+    /// Whether a modulator moves the part's pan, so the mixer places it
+    /// anew on each sample.
+    pan_moves: bool,
 }
 
 /// The base of one of a part's sound controls: its note-on value, or
@@ -1348,6 +1355,7 @@ impl PartVoice {
             sound: [const { SoundRamp::at(0.0) }; SoundControl::PART.len()],
             pan: 0.0,
             pan_gains: (1.0, 1.0),
+            pan_moves: false,
         }
     }
 
@@ -1385,6 +1393,7 @@ impl PartVoice {
             pan: clamp_pan(p.pan),
             // Its voice places it.
             pan_gains: (1.0, 1.0),
+            pan_moves: p.mods.moves(ModDest::Pan),
         }
     }
 
@@ -1500,6 +1509,7 @@ impl PartVoice {
             }
             aux_offset[k] = moved(SoundControl::Aux, ModDest::Aux);
             degrade[k] = ramp(SoundControl::Degrade).value + mods.offset(ModDest::Degrade);
+            out.pan[k] = mods.offset(ModDest::Pan);
             if sampled {
                 let (base_hz, semis) = self.placed(freq_hz, glide_semis[k]);
                 // A slice plays at the sample's own pitch: the note picked it.
@@ -1785,16 +1795,20 @@ impl Voice {
                 0.0
             } + self.pitch.next();
         }
-        // Each part's mono sound, and a stereo sample's sides.
-        let mut sounds = [[[0.0f32; MIX_CHUNK]; 3]; MAX_PARTS];
+        // Each part's mono sound, a stereo sample's sides, and where its
+        // pan modulators move it.
+        let mut sounds = [[[0.0f32; MIX_CHUNK]; 4]; MAX_PARTS];
         let mut played = 0;
         let mut playing = false;
-        for (i, (part, [mono, left, right])) in self.parts.iter_mut().zip(&mut sounds).enumerate() {
+        for (i, (part, [mono, left, right, pan])) in
+            self.parts.iter_mut().zip(&mut sounds).enumerate()
+        {
             let renderer = renderers.as_deref_mut().and_then(|r| r.get_mut(i));
             let mut out = PartMix {
                 mono: &mut mono[..n],
                 left: &mut left[..n],
                 right: &mut right[..n],
+                pan: &mut pan[..n],
             };
             let ran = part.render(&mut out, self.freq_hz, glide, self.gate, renderer);
             played = played.max(ran);
@@ -1803,6 +1817,7 @@ impl Voice {
         // The voice ends after the sample its last part did, or after its
         // first if none still played.
         let len = if playing { n } else { played.max(1) };
+        let moving = self.parts.iter().any(|part| part.pan_moves);
         for k in 0..len {
             // Scaled by its bus volume before summing, so the Sfx and Music
             // sliders attenuate the right voices.
@@ -1810,7 +1825,7 @@ impl Voice {
             let fade = |(l, r): (f32, f32)| (l * volume * bus_vol, r * volume * bus_vol);
             let sides = sounds
                 .each_ref()
-                .map(|[mono, left, right]| (mono[k] + left[k], mono[k] + right[k]));
+                .map(|[mono, left, right, _]| (mono[k] + left[k], mono[k] + right[k]));
             self.fresh = false;
             if self.pan_offset.left > 0 {
                 self.pan_offset.advance();
@@ -1831,20 +1846,24 @@ impl Voice {
                     .iter()
                     .fold((0.0, 0.0), |(l, r), s| (l + s.0, r + s.1)),
             );
-            let (l, r) = if self.parts_share_a_place() {
+            let (l, r) = if !moving && self.parts_share_a_place() {
                 // Panned once, after the sum: rounded as it always was, so
                 // an instrument without part pans keeps its every bit.
                 let (gain_l, gain_r) = self.parts[0].pan_gains;
                 (l * gain_l, r * gain_r)
             } else {
-                self.parts
-                    .iter()
-                    .zip(sides)
-                    .fold((0.0, 0.0), |(l, r), (part, side)| {
+                self.parts.iter().zip(sides).zip(&sounds).fold(
+                    (0.0, 0.0),
+                    |(l, r), ((part, side), [.., pan])| {
                         let (side_l, side_r) = fade(side);
-                        let (gain_l, gain_r) = part.pan_gains;
+                        let (gain_l, gain_r) = if part.pan_moves {
+                            pan_gains(clamp_pan(self.place_of(part) + pan[k]))
+                        } else {
+                            part.pan_gains
+                        };
                         (l + side_l * gain_l, r + side_r * gain_r)
-                    })
+                    },
+                )
             };
             mix.left[k] += l;
             mix.right[k] += r;
@@ -1906,9 +1925,15 @@ impl Voice {
     /// instrument's pan, its own and the voice's offset, added together and
     /// then clamped (ADR 0032).
     fn place(&mut self) {
-        for part in &mut self.parts {
-            part.pan_gains = pan_gains(clamp_pan(self.pan + part.pan + self.pan_offset.value));
+        for i in 0..self.parts.len() {
+            self.parts[i].pan_gains = pan_gains(clamp_pan(self.place_of(&self.parts[i])));
         }
+    }
+
+    /// Where `part` sits before its pan modulators move it, unclamped: the
+    /// instrument's pan, its own and the voice's offset.
+    fn place_of(&self, part: &PartVoice) -> f32 {
+        self.pan + part.pan + self.pan_offset.value
     }
 
     /// Whether every part sits at the same place, as they all do without
@@ -8512,6 +8537,91 @@ mod tests {
             assert!(read("{ parts = { { pan = 'left' } } }").is_err());
         }
 
+        /// A held sine (as [`LOW`]) whose pan `pan_mods`, Lua `mods`
+        /// entries, move.
+        fn swept(pan_mods: &str) -> String {
+            format!("model = 2, timbre = 0, mods = {{ {{ shape = 1 }}, {pan_mods} }}")
+        }
+
+        /// The RMS of `buf`'s stereo channel `channel` over `from..to` ms.
+        fn level_between(buf: &[f32], channel: usize, from: usize, to: usize) -> f32 {
+            rms(&self::channel(buf, channel)[frames(from)..frames(to)])
+        }
+
+        #[test]
+        fn a_pan_lfo_swings_a_one_part_instrument_between_left_and_right() {
+            // A sine LFO at 2 Hz: hard right at 125 ms, the centre at
+            // 250 ms, hard left at 375 ms, and round again.
+            let lfo = "{ lfo = 1, rate = 2, dest = 12, amount = 1 }";
+            let out = played(&fresh(), alone(&swept(lfo), 0.0), 700);
+            let balance = |at: usize| {
+                let (l, r) = (
+                    level_between(&out, 0, at - 10, at + 10),
+                    level_between(&out, 1, at - 10, at + 10),
+                );
+                assert!(l + r > 1e-3, "{at} ms: it sounds");
+                (r - l) / (r + l)
+            };
+            for at in [125, 625] {
+                assert!(balance(at) > 0.9, "{at} ms: right, {}", balance(at));
+            }
+            assert!(balance(375) < -0.9, "375 ms: left, {}", balance(375));
+            assert!(
+                balance(250).abs() < 0.2,
+                "250 ms: centred, {}",
+                balance(250)
+            );
+        }
+
+        #[test]
+        fn a_pan_modulator_on_one_part_leaves_the_other_where_it_sits() {
+            let lfo = "{ lfo = 1, rate = 2, dest = 12, amount = 1 }";
+            let both = instrument(
+                1,
+                &format!(
+                    "{{ volume = 0.01, parts = {{ {{ {} }}, {{ {HIGH} }} }} }}",
+                    swept(lfo)
+                ),
+            );
+            let out = played(&fresh(), both, 500);
+            let first = played(&fresh(), alone(&swept(lfo), 0.0), 500);
+            let second = played(&fresh(), alone(HIGH, 0.0), 500);
+            let sum: Vec<f32> = first.iter().zip(&second).map(|(a, b)| a + b).collect();
+            assert_same(&out, &sum, "the first part swings, the second stays put");
+        }
+
+        #[test]
+        fn pan_modulators_on_one_part_add_up_and_the_sum_is_clamped() {
+            // A square LFO holds 1 for its first half second.
+            let pair = |amount: f32| {
+                format!(
+                    "{{ lfo = 4, rate = 1, dest = 12, amount = {amount} }}, \
+                     {{ lfo = 4, rate = 1, dest = 12, amount = {amount} }}"
+                )
+            };
+            let out = played(&fresh(), alone(&swept(&pair(0.25)), 0.0), 400);
+            let there = played(&fresh(), alone(LOW, 0.5), 400);
+            assert_same(&out, &there, "0.25 + 0.25: half a side right");
+
+            let out = played(&fresh(), alone(&swept(&pair(0.75)), 0.5), 400);
+            assert!(
+                channel(&out, 0).iter().all(|s| *s == 0.0),
+                "0.5 + 0.75 + 0.75: hard right, the left silent"
+            );
+            let there = played(&fresh(), alone(LOW, 1.0), 400);
+            assert_same(&out, &there, "and as loud as hard right");
+        }
+
+        #[test]
+        fn a_pan_modulator_reaches_the_delay() {
+            // A square LFO holds the part hard right for 500 ms.
+            let right = "{ lfo = 4, rate = 1, dest = 12, amount = 1 }";
+            let src = format!("{{ volume = 0.05, delay_send = 1, {} }}", swept(right));
+            let (l, r) = send_return(instrument(1, &src), 0.0, 90);
+            assert!(l.iter().all(|s| *s == 0.0), "no echo on the left");
+            assert!(rms(&r) > 1e-3, "it echoes on the right");
+        }
+
         #[test]
         fn panning_voices_neither_allocates_nor_frees() {
             let e = fresh();
@@ -8527,6 +8637,14 @@ mod tests {
                 set_pan(&e, id, Some(0.8));
             }
             renders_without_the_heap(&e, 2);
+            let lfo = "{ lfo = 1, rate = 3, dest = 12, amount = 1 }";
+            for id in 5..=8 {
+                e.post(Event::NoteOn(instrument(
+                    id,
+                    &format!("{{ parts = {{ {{ {} }}, {{ pan = 0.5 }} }} }}", swept(lfo)),
+                )));
+            }
+            renders_without_the_heap(&e, 3);
         }
     }
 }

@@ -386,6 +386,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   install out. Skipped by the same filter as `web`.
 - `android`: tests the symbol audit script, then builds `libnekomata.so` for
   arm64-v8a with NDK r27d and audits it. Skipped by the same filter as `web`.
+- `site`: `site-build.yml` builds the website and tests its pages and games in
+  browsers. Runs on a PR that touches `site/**` or its workflows. On `main`,
+  `site.yml` runs the same before it publishes.
 - `ci-ok` (check name `ci ok`): passes when every other job succeeded or was
   skipped. It is the only status check the `main` ruleset requires, because
   skipped matrix jobs never report their per-OS names.

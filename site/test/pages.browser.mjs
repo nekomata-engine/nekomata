@@ -3,33 +3,10 @@
 // (Safari's engine) or firefox. Needs Playwright, like shots.mjs.
 
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { after, test } from "node:test";
-import { serve } from "../serve.mjs";
+import { test } from "node:test";
+import { devices, engine, visit } from "./browser.mjs";
 
-const { devices, ...browsers } = createRequire(import.meta.url)("playwright");
-const engine = process.env.BROWSER ?? "chromium";
 const tablet = devices[engine === "webkit" ? "iPad Pro 11 landscape" : "Galaxy Tab S4 landscape"];
-
-const server = await serve(0);
-const origin = `http://127.0.0.1:${server.address().port}/`;
-const browser = await browsers[engine].launch();
-after(async () => {
-  await browser.close();
-  server.close();
-});
-
-/** Opens a page for `check`, and fails on any script error in it. */
-async function visit(path, options, check) {
-  const context = await browser.newContext(options);
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto(origin + path);
-  await check(page);
-  await context.close();
-  assert.deepEqual(errors, []);
-}
 
 /** Runs `lua` in the page's editor. What it prints shows in the log. */
 async function run(page, lua, press) {
@@ -124,3 +101,151 @@ test("an error in the code shows under the game", () =>
     await run(page, "function _update() nothing.here = 1 end", "click");
     await logs(page, "nothing");
   }));
+
+// --- The editor's buttons ---
+
+const editor = (page) => page.locator(".edit textarea");
+const button = (page, action) => page.locator(`[data-do="${action}"]`);
+
+/** Keeps what the page copies in `copied`: a test can't read the clipboard
+    in every browser. */
+const catchCopies = (page) =>
+  page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text) => void (globalThis.copied = text) } });
+  });
+async function copied(page) {
+  await page.waitForFunction(() => globalThis.copied !== undefined);
+  return page.evaluate(() => globalThis.copied);
+}
+
+test("a copied link opens the edited code, and Undo edits brings back the original", async () => {
+  const code = `-- é "quotes" <b>\n${PROBE}`;
+  let link;
+  await visit("play/snake.html", desktop, async (page) => {
+    await page.locator('.tabs [role="tab"]').first().waitFor();
+    await editor(page).fill(code);
+    await button(page, "link").click();
+    link = await copied(page);
+  }, catchCopies);
+  await visit(link, desktop, async (page) => {
+    await logs(page, "different from the original");
+    assert.equal(await editor(page).inputValue(), code);
+    assert.equal(await page.locator("iframe").count(), 0, "it waits for Run");
+    await button(page, "run").click();
+    await logs(page, "running");
+    await button(page, "reset").click();
+    await page.waitForFunction(() => !location.hash);
+    assert.match(await editor(page).inputValue(), /snake/i);
+  });
+});
+
+test("a link with broken code opens the original", () =>
+  visit("play/snake.html#code=broken", desktop, async (page) => {
+    await logs(page, "couldn't read the code");
+    assert.match(await editor(page).inputValue(), /snake/i);
+  }));
+
+test("Stop ends the game and shows its picture again", () =>
+  visit("play/snake.html", desktop, async (page) => {
+    await run(page, PROBE, "click");
+    await button(page, "stop").click();
+    await page.locator("iframe").waitFor({ state: "detached" });
+    assert.ok(await page.locator(".screen .start").isVisible());
+  }));
+
+test("each file tab keeps its edits, and Ctrl+Enter runs them all", () =>
+  visit("play/multifile.html", desktop, async (page) => {
+    const tab = (name) => page.locator('.tabs [role="tab"]', { hasText: name });
+    const other = page.locator('.tabs [aria-selected="false"]').first();
+    await other.waitFor();
+    const name = await other.textContent();
+    await tab(name).click();
+    await editor(page).fill(`print("from the other file")\n${await editor(page).inputValue()}`);
+    await tab("main.lua").click();
+    await editor(page).fill(`print("from main")\n${await editor(page).inputValue()}`);
+    await tab(name).click();
+    assert.match(await editor(page).inputValue(), /^print\("from the other file"\)/);
+    await editor(page).press("Control+Enter");
+    await logs(page, "from main");
+    await logs(page, "from the other file");
+  }));
+
+test("starting a second game stops the first", () =>
+  visit("", desktop, async (page) => {
+    await page.locator(".hero .start").click();
+    await page.locator(".hero .screen.started").waitFor();
+    await page.locator(".playground .start").click();
+    await page.locator(".playground .screen.started").waitFor();
+    assert.equal(await page.locator(".hero iframe").count(), 0);
+  }));
+
+// --- The other controls ---
+
+test("a sound plays, and pressing it again stops it", () =>
+  visit("manual/synth.html", desktop, async (page) => {
+    const sound = page.locator('.sound[data-sound*="pad_"]').first();
+    await sound.click();
+    await page.waitForFunction(() => globalThis.heard?.currentTime > 0);
+    assert.match(await sound.getAttribute("class"), /playing/);
+    await sound.click();
+    assert.ok(await page.evaluate(() => globalThis.heard.paused));
+    assert.doesNotMatch(await sound.getAttribute("class"), /playing/);
+  }, (page) =>
+    page.addInitScript(() => {
+      const { play } = HTMLMediaElement.prototype;
+      HTMLMediaElement.prototype.play = function () {
+        globalThis.heard = this;
+        return play.call(this);
+      };
+    })));
+
+test("the community page finds items by word and by kind", () =>
+  visit("community/", desktop, async (page) => {
+    const shown = page.locator("[data-kind]:visible");
+    const all = await shown.count();
+    await page.locator("#item-search").fill("coyote");
+    assert.equal(await shown.count(), 1);
+    await page.locator('[data-filter="palettes"]').click();
+    assert.equal(await shown.count(), 0);
+    assert.ok(await page.locator("#item-none").isVisible());
+    await page.locator("#item-search").fill("");
+    const kinds = await shown.evaluateAll((items) => [...new Set(items.map((i) => i.dataset.kind))]);
+    assert.deepEqual(kinds, ["palettes"]);
+    await page.locator('[data-filter=""]').click();
+    assert.equal(await shown.count(), all);
+  }));
+
+test("the cheatsheet's search narrows it", () =>
+  visit("manual/cheatsheet.html", desktop, async (page) => {
+    const shown = page.locator(".sheet dl > div:visible");
+    const all = await shown.count();
+    await page.locator("#sheet-search").fill("gfx.clear");
+    const found = await shown.allTextContents();
+    assert.ok(found.length > 0 && found.length < all);
+    assert.ok(found.every((text) => text.includes("gfx.clear")));
+    await page.locator("#sheet-search").fill("no such thing");
+    assert.ok(await page.locator("#sheet-none").isVisible());
+  }));
+
+test("Copy takes the code beside it, and a color its constant", () =>
+  visit("manual/graphics.html", desktop, async (page) => {
+    const code = page.locator(".code").first();
+    await code.locator(".copy").click();
+    assert.equal(await copied(page), await code.locator("pre").textContent());
+    await page.locator(".swatch").first().click();
+    await page.waitForFunction(() => globalThis.copied === "gfx.COLOR_BLACK");
+  }, catchCopies));
+
+test("the install command follows its tab, and Windows gets its own", async () => {
+  const unix = "#install-unix";
+  const windows = "#install-windows";
+  await visit("", { ...desktop, userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }, async (page) => {
+    assert.ok(await page.locator(unix).isVisible());
+    await page.locator('[data-tab="install-windows"]').click();
+    assert.ok(await page.locator(windows).isVisible());
+    assert.equal(await page.locator(unix).isVisible(), false);
+  });
+  await visit("", { ...desktop, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }, async (page) => {
+    assert.ok(await page.locator(windows).isVisible());
+  });
+});

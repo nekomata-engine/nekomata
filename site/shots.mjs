@@ -14,7 +14,7 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 // Games whose first seconds don't show much: what to press, and how long to
 // wait after it, in ms.
 const SCRIPTS = {
-  rooftops: { wait: 6500 },
+  rooftops: { wait: 4300 },
   notetris: { keys: ["j", "j", "a", "a", "j", "d", "d", "j", "j", "a"], wait: 1500 },
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },

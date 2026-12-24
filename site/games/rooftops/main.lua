@@ -26,17 +26,63 @@ end
 
 local function add_roof(x, y, w)
   local roof = { x = x, y = y, w = w, lanterns = {}, windows = {} }
-  if x > 0 then
-    for i = 1, math.random(1, 3) do
-      table.insert(roof.lanterns, { x = 14 + i * 18, y = -30 - (i % 2) * 10 })
-    end
-  end
   for wx = 10, w - 14, 16 do
     for wy = 20, 100, 20 do
       if math.random() < 0.45 then table.insert(roof.windows, { x = wx, y = wy }) end
     end
   end
   table.insert(State.roofs, roof)
+  return roof
+end
+
+-- Seconds a full jump lasts when it lands `drop` pixels lower.
+local function air_time(drop)
+  return (JUMP + math.sqrt(JUMP * JUMP + 2 * GRAVITY * drop)) / GRAVITY
+end
+
+-- Adds the next roof and its lanterns. It plans the run first: a full jump
+-- at `speed` off the last roof's edge, a landing, and sometimes a second
+-- jump. The lanterns lie on that path, so one run can take them all.
+local function plan_roof()
+  local last = State.roofs[#State.roofs]
+  local edge = last.x + last.w
+  local takeoff = edge - 16
+  -- The speed the cat will have there, not the one it has now.
+  local far = math.max(0, takeoff - State.scroll - CAT_X)
+  local speed = math.min(math.sqrt(State.speed ^ 2 + 2 * SPEED_UP * far), TOP_SPEED)
+  local x = edge + speed * (0.35 + math.random() * 0.2)
+  local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
+  local landing = takeoff + speed * air_time(y - last.y)
+  table.insert(State.jumps, takeoff)
+
+  local lanterns, path_end = {}, landing
+  local function along_jump(from, roof_y)
+    for _, t in ipairs({ 0.24, 0.38, 0.52 }) do
+      local height = JUMP * t - GRAVITY * t * t / 2
+      table.insert(lanterns, { x = from + speed * t + 8, y = roof_y - 8 - height })
+    end
+  end
+  local pattern = math.random(3)
+  if pattern == 1 then -- over the gap
+    along_jump(takeoff, last.y)
+  elseif pattern == 2 then -- on the roof, after the landing
+    for i = 1, 3 do
+      path_end = landing + speed * 0.15 * i
+      table.insert(lanterns, { x = path_end + 8, y = y - 10 })
+    end
+  else -- over the roof, for a second jump
+    local again = landing + speed * 0.2
+    along_jump(again, y)
+    table.insert(State.jumps, again)
+    path_end = again + speed * air_time(0)
+  end
+
+  -- Room to land and get ready for the next jump.
+  local w = math.max(math.random(90, 170) * speed / START_SPEED, path_end + speed * 0.25 + 16 - x)
+  local roof = add_roof(x, y, math.floor(w))
+  for _, l in ipairs(lanterns) do
+    table.insert(roof.lanterns, { x = l.x - x, y = l.y - y })
+  end
 end
 
 local function start(demo)
@@ -53,6 +99,7 @@ local function start(demo)
     score = 0,
     over = false,
     roofs = {},
+    jumps = {}, -- where the planned run jumps; the demo follows it
     sparks = {},
     stars = {},
   }
@@ -126,23 +173,17 @@ function _update(dt)
   State.scroll = State.scroll + State.speed * dt
   local cat = State.scroll + CAT_X
 
-  -- The next roof is placed within reach at the current speed.
   local last = State.roofs[#State.roofs]
-  if last.x + last.w < State.scroll + 420 then
-    local gap = State.speed * (0.35 + math.random() * 0.2)
-    local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
-    -- Longer roofs at speed, so a full jump still lands on them.
-    local w = math.random(90, 170) * State.speed / START_SPEED
-    add_roof(last.x + last.w + gap, y, math.floor(w))
-  end
+  if last.x + last.w < State.scroll + 420 then plan_roof() end
   if State.roofs[1].x + State.roofs[1].w < State.scroll - 20 then table.remove(State.roofs, 1) end
 
   -- Either foot on a roof holds the cat up.
   local roof = roof_at(cat + 3) or roof_at(cat + 11)
   State.wants_jump = pressed and EARLY or State.wants_jump - dt
   State.can_jump = State.grounded and LATE or State.can_jump - dt
-  local at_edge = State.grounded and not roof_at(cat + 14)
-  if State.demo and at_edge or State.wants_jump > 0 and State.can_jump > 0 then
+  local planned = State.jumps[1] and cat >= State.jumps[1]
+  if planned then table.remove(State.jumps, 1) end
+  if State.demo and planned or State.wants_jump > 0 and State.can_jump > 0 then
     hop()
   elseif not roof then
     State.grounded = false

@@ -60,6 +60,16 @@ function screen(game, prefix, label = "Play") {
   return html`<div class="screen" data-bundle="${prefix}${game.bundle}" data-player="${prefix}engine/player.html" data-title="${game.title}">
     <img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
     <button type="button" class="start">${label}</button>
+    ${game.pad && touchPad(game.pad)}
+  </div>`;
+}
+
+/** Buttons under the screen on touch devices, for a game without its own. */
+function touchPad({ arrows, keys }) {
+  const button = ({ name, label, code }) => html`<button type="button" tabindex="-1" class="key-${name}" data-key="${code}">${label}</button>`;
+  return html`<div class="pad" role="group" aria-label="Touch buttons">
+    <div class="arrows">${arrows.map(button)}</div>
+    <div class="letters">${keys.map(button)}</div>
   </div>`;
 }
 
@@ -75,7 +85,7 @@ function playground(game, prefix) {
         <button type="button" data-do="reset">Undo edits</button>
         <button type="button" data-do="link">Copy link</button>
       </div>
-      <p class="hint">Edit the code and press Run, or Ctrl+Enter. Click the game first to use the keyboard; Esc opens its pause menu.</p>
+      <p class="hint">Edit the code and press Run, or Ctrl+Enter. Click the game to give it the keyboard; Esc opens its pause menu.</p>
       <pre class="log" hidden></pre>
     </div>
     <div class="editor">

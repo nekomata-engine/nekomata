@@ -6,10 +6,15 @@
 -- Try changing these.
 local GRAVITY = 560
 local JUMP = 215
-local START_SPEED = 80
+local START_SPEED = 130 -- pixels a second
+local TOP_SPEED = 260
+local SPEED_UP = 4 -- how much faster it gets each second
+local EARLY = 0.15 -- seconds a press before landing still counts
+local LATE = 0.08 -- seconds a press after running off a roof still counts
 local CAT_COLOR = gfx.COLOR_TRUE_WHITE -- a tint: gfx.COLOR_PINK, gfx.COLOR_BLUE...
 
 local CAT_X = 72
+local FIRST_ROOF_Y = 130
 local SPR = neko.SPRITE_SIZE
 local Jump = require("instruments.jump")
 local Lantern = require("instruments.lantern")
@@ -21,17 +26,63 @@ end
 
 local function add_roof(x, y, w)
   local roof = { x = x, y = y, w = w, lanterns = {}, windows = {} }
-  if x > 0 then
-    for i = 1, math.random(1, 3) do
-      table.insert(roof.lanterns, { x = 14 + i * 18, y = -30 - (i % 2) * 10 })
-    end
-  end
   for wx = 10, w - 14, 16 do
     for wy = 20, 100, 20 do
       if math.random() < 0.45 then table.insert(roof.windows, { x = wx, y = wy }) end
     end
   end
   table.insert(State.roofs, roof)
+  return roof
+end
+
+-- Seconds a full jump lasts when it lands `drop` pixels lower.
+local function air_time(drop)
+  return (JUMP + math.sqrt(JUMP * JUMP + 2 * GRAVITY * drop)) / GRAVITY
+end
+
+-- Adds the next roof and its lanterns. It plans the run first: a full jump
+-- at `speed` off the last roof's edge, a landing, and sometimes a second
+-- jump. The lanterns lie on that path, so one run can take them all.
+local function plan_roof()
+  local last = State.roofs[#State.roofs]
+  local edge = last.x + last.w
+  local takeoff = edge - 16
+  -- The speed the cat will have there, not the one it has now.
+  local far = math.max(0, takeoff - State.scroll - CAT_X)
+  local speed = math.min(math.sqrt(State.speed ^ 2 + 2 * SPEED_UP * far), TOP_SPEED)
+  local x = edge + speed * (0.35 + math.random() * 0.2)
+  local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
+  local landing = takeoff + speed * air_time(y - last.y)
+  table.insert(State.jumps, takeoff)
+
+  local lanterns, path_end = {}, landing
+  local function along_jump(from, roof_y)
+    for _, t in ipairs({ 0.24, 0.38, 0.52 }) do
+      local height = JUMP * t - GRAVITY * t * t / 2
+      table.insert(lanterns, { x = from + speed * t + 8, y = roof_y - 8 - height })
+    end
+  end
+  local pattern = math.random(3)
+  if pattern == 1 then -- over the gap
+    along_jump(takeoff, last.y)
+  elseif pattern == 2 then -- on the roof, after the landing
+    for i = 1, 3 do
+      path_end = landing + speed * 0.15 * i
+      table.insert(lanterns, { x = path_end + 8, y = y - 10 })
+    end
+  else -- over the roof, for a second jump
+    local again = landing + speed * 0.2
+    along_jump(again, y)
+    table.insert(State.jumps, again)
+    path_end = again + speed * air_time(0)
+  end
+
+  -- Room to land and get ready for the next jump.
+  local w = math.max(math.random(90, 170) * speed / START_SPEED, path_end + speed * 0.25 + 16 - x)
+  local roof = add_roof(x, y, math.floor(w))
+  for _, l in ipairs(lanterns) do
+    table.insert(roof.lanterns, { x = l.x - x, y = l.y - y })
+  end
 end
 
 local function start(demo)
@@ -40,19 +91,22 @@ local function start(demo)
     best = State and State.best or 0,
     scroll = 0,
     speed = START_SPEED,
-    y = 100,
+    y = FIRST_ROOF_Y - SPR,
     vy = 0,
     grounded = true,
+    wants_jump = 0, -- time left to act on the last press
+    can_jump = 0, -- time left to jump since the last roof
     score = 0,
     over = false,
     roofs = {},
+    jumps = {}, -- where the planned run jumps; the demo follows it
     sparks = {},
     stars = {},
   }
   for _ = 1, 40 do
     table.insert(State.stars, { x = math.random(0, 319), y = math.random(0, 90), t = math.random() * 6 })
   end
-  add_roof(-10, 130, 250)
+  add_roof(-10, FIRST_ROOF_Y, 250)
 end
 
 function _init()
@@ -80,6 +134,7 @@ end
 local function hop()
   State.vy = -JUMP
   State.grounded = false
+  State.wants_jump, State.can_jump = 0, 0
   if not State.demo then synth.sfx(Jump) end
 end
 
@@ -114,25 +169,24 @@ function _update(dt)
     return
   end
 
-  State.speed = math.min(State.speed + dt * 2, 170)
+  State.speed = math.min(State.speed + SPEED_UP * dt, TOP_SPEED)
   State.scroll = State.scroll + State.speed * dt
   local cat = State.scroll + CAT_X
 
-  -- The next roof is placed within reach at the current speed.
   local last = State.roofs[#State.roofs]
-  if last.x + last.w < State.scroll + 420 then
-    local gap = State.speed * (0.35 + math.random() * 0.2)
-    local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
-    add_roof(last.x + last.w + gap, y, math.random(90, 170))
-  end
+  if last.x + last.w < State.scroll + 420 then plan_roof() end
   if State.roofs[1].x + State.roofs[1].w < State.scroll - 20 then table.remove(State.roofs, 1) end
 
   -- Either foot on a roof holds the cat up.
   local roof = roof_at(cat + 3) or roof_at(cat + 11)
-  if State.grounded then
-    local at_edge = not roof_at(cat + 14)
-    if State.demo and at_edge or pressed then hop() end
-    if not roof then State.grounded = false end
+  State.wants_jump = pressed and EARLY or State.wants_jump - dt
+  State.can_jump = State.grounded and LATE or State.can_jump - dt
+  local planned = State.jumps[1] and cat >= State.jumps[1]
+  if planned then table.remove(State.jumps, 1) end
+  if State.demo and planned or State.wants_jump > 0 and State.can_jump > 0 then
+    hop()
+  elseif not roof then
+    State.grounded = false
   end
   if not State.grounded then
     local short = State.vy < 0 and not State.demo and not jump_held()
@@ -229,7 +283,7 @@ function _draw(_dt)
   gfx.spr_ex(1, CAT_X, State.y - bob, true, false, tilt, CAT_COLOR, 1)
 
   if State.demo then
-    centered("press J, space or click", 10, gfx.COLOR_WHITE)
+    centered("tap, click or press J", 10, gfx.COLOR_WHITE)
   else
     gfx.text(tostring(State.score), 8, 6, gfx.COLOR_YELLOW)
   end

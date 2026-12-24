@@ -7,6 +7,7 @@ import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
 import { CACHE, SITE, loadEngine } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
+import { padFor } from "./lib/pad.mjs";
 import * as pages from "./lib/pages.mjs";
 import { wavPeaks } from "./lib/wav.mjs";
 import { zip } from "./lib/zip.mjs";
@@ -37,12 +38,18 @@ function shotOf(name) {
   return "images/no-shot.png";
 }
 
+/** All the Lua of a game, a file or a folder. */
+function luaText(path) {
+  const files = extname(path) === ".lua" ? [path] : readdirSync(path, { recursive: true }).filter((f) => f.endsWith(".lua")).map((f) => join(path, f));
+  return files.map((f) => readFileSync(f, "utf8")).join("\n");
+}
+
 /** Bundles a game and describes it for the pages. */
 function makeGame({ id, path, title, blurb = "", page, extra, main = "main.lua" }) {
   const bundle = `games/${id}.neko`;
   engine.bundle(path, join(OUT, bundle), extra);
   const file = extname(path) === ".lua" ? path : join(path, main);
-  return { id, title, blurb, bundle, page, shot: shotOf(id), source: { name: main, text: readFileSync(file, "utf8") } };
+  return { id, title, blurb, bundle, page, shot: shotOf(id), pad: padFor(luaText(path)), source: { name: main, text: readFileSync(file, "utf8") } };
 }
 
 // --- Examples ---

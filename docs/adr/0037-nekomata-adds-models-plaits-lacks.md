@@ -8,10 +8,9 @@ Accepted. Amends ADR 0021, under which every model was one of Plaits'.
 
 ## Context
 
-A crash built today is a long `synth.HI_HAT` beside filtered noise. All of
-its metal fades on one envelope, where a cymbal's bands fade at different
-rates, and no setting of the two parts an instrument has can split them. No
-Plaits model does it either.
+No Plaits model plays a cymbal. The nearest, `synth.HI_HAT`, fades all of
+its metal on one envelope, where a cymbal's bands fade at different rates,
+and it has no stick ping, which is what makes a ride a ride.
 
 The open-source drum machines we looked at offer no code to port. The TR-808
 clone among them, Yocto, makes its sound in analog circuits, its firmware
@@ -35,16 +34,21 @@ and modulated, makes the sound.**
 - **Tested by its own measurements.** There is no C++ original to compare
   with, so its tests check what the design promises, such as each band's
   level and decay time.
-- **The first is `synth.CYMBAL`**, for crashes and rides: harmonics from pure
-  metal to noisy wash, timbre from dark to bright by balancing the low and
-  high bands, morph from a short choke to a long crash, and a ride with a
-  clearer ping on aux. `synth.HI_HAT` keeps the hats.
+- **The first is `synth.RIDE`**, a ride cymbal: harmonics from pure metal to
+  noisy wash, timbre from dark to bright by balancing the low and high bands,
+  morph its decay, and the wash without the ping on aux. `synth.HI_HAT`
+  keeps the hats.
+- **A crash is a sample part's job** (ADR 0033). We built one, on the same
+  three bands, and by ear every setting was further from a real crash than
+  the `synth.HI_HAT` one it was to replace.
 
 ## Considered options
 
-- **Plaits models only.** One source and one kind of test, but no crash.
-- **Samples in factory presets.** The most realistic crash, but it needs
-  recordings we have the rights to, grows every engine binary, and a copied
+- **Plaits models only.** One source and one kind of test, but no ride.
+- **One model for crashes and rides.** Its crash didn't convince, and a
+  constant can't be taken back.
+- **Samples in factory presets.** The most realistic cymbals, but they need
+  recordings we have the rights to, grow every engine binary, and a copied
   preset would have to bring its `.wav` along.
 - **Porting another open-source synth.** None of those we looked at has a
   cymbal we could use.

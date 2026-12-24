@@ -4512,6 +4512,8 @@ It opens again for editing when the file changes on disk.
 
 ### Palette editor
 
+![The Palette tab on a copy of the spr example with slot 8 recolored from fff1e8 to f0a050: the sixteen swatches with slot 8 selected, its source color in a band at its right, the cell preview showing the cat white before and ginger after, and slot 8's hex field and H, S, V and light encoders](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/palette-tab.png)
+
 The **Palette** tab (ADR 0035). Shows a swatch for every slot of the palette
 the game draws with, and changes it without touching `palette.png`: every
 change goes to [`palette/edits.lua`](#palette-edits-paletteeditslua), and the

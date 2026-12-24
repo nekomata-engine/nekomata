@@ -79,7 +79,12 @@ panned to one side echoes from both.
 ## Consequences
 
 - The voice mixes each part to stereo before adding them: a pair of pan
-  gains per part, recomputed when a part's pan moves, and two more send
-  accumulators per voice.
+  gains per part, recomputed when a part's pan moves, and a second
+  accumulator for the delay's send.
 - Pan reaches the delay but not the reverb: a panned voice's echoes come
   from its side while its room stays centred.
+- (L + R) / 2 of a hard-panned voice is √2/2 of the centred one, so its
+  reverb is 3 dB quieter (and so is its ping-pong at width 1).
+- A stereo **sample** (ADR 0033) has two sides even in the centre, so its
+  echoes keep its stereo image below width 1, where the delay once heard
+  its two sides added together. Its reverb is unchanged.

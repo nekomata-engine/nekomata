@@ -763,6 +763,28 @@ mod tests {
             r.iter().all(|s| *s == 0.0),
             "and not on the right, with no send"
         );
+
+        // With one, its echoes are on its side too, at delay width 0.
+        let dir = project(&[
+            (
+                "instruments/pluck.lua",
+                &pluck("-1").replace("pan", "delay_send = 1, pan"),
+            ),
+            ("sends.lua", "return { delay = { width = 0 } }\n"),
+        ]);
+        bounce_project(dir.path(), &wet).unwrap();
+        let echoed = read_wav(&dir.path().join("sfx/pluck.wav"));
+        let [echoed_l, echoed_r] = &echoed.samples[..] else {
+            unreachable!()
+        };
+        assert!(
+            echoed_l.len() > l.len() + 200 * MS,
+            "the echoes run past the dry sound"
+        );
+        assert!(
+            echoed_r.iter().all(|s| *s == 0.0),
+            "and stay on the voice's side"
+        );
     }
 
     #[test]

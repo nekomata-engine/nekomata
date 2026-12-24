@@ -1,0 +1,88 @@
+name: Site
+
+# Builds the website (site/) and publishes it to GitHub Pages. A PR that
+# touches it only builds and tests, which also checks new community items.
+# The manual and examples come from the latest release, so publishing one
+# rebuilds the site too.
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/site.yml"]
+  pull_request:
+    paths: ["site/**", ".github/workflows/site.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A release event checks out its tag; the site lives on main.
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install the engine's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libasound2t64 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Take pictures of new games
+        # Community items arrive without a picture. This plays each one in
+        # Chromium; the ones in site/shots/ are left alone.
+        run: |
+          npm install --no-save playwright@1.65.1
+          npx playwright install --with-deps chromium webkit
+          npm run shots
+          npm run build
+
+      - run: npm test
+
+      - name: Test the pages in Chromium
+        run: npm run test:browser
+
+      - name: Test the pages in WebKit, Safari's engine
+        run: npm run test:browser
+        env:
+          BROWSER: webkit
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,7 @@
+{
+  "title": "Typewriter text",
+  "author": "Nekomata",
+  "license": "MIT",
+  "description": "Dialog that types itself out with a blip per letter, and skips to the end on a press.",
+  "tags": ["dialog", "text", "ui"]
+}

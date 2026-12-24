@@ -1,0 +1,159 @@
+// Community items: community/<kind>/<slug>/ holds an item.json and the
+// item's files. This reads and checks them; a mistake stops the build with
+// every problem listed, so a pull request that adds one is checked by CI.
+
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { extname, join, relative, sep } from "node:path";
+import { PNG } from "pngjs";
+
+export const LICENSES = {
+  "CC0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "CC-BY-4.0": "https://creativecommons.org/licenses/by/4.0/",
+  "CC-BY-SA-4.0": "https://creativecommons.org/licenses/by-sa/4.0/",
+  MIT: "https://opensource.org/license/mit",
+  "Apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0",
+  "MIT OR Apache-2.0": "https://opensource.org/license/mit",
+  Zlib: "https://opensource.org/license/zlib",
+  Unlicense: "https://unlicense.org/",
+};
+
+const MAX_BYTES = 2 * 1024 * 1024;
+const EXTENSIONS = [".lua", ".png", ".wav", ".ogg", ".mp3", ".json", ".txt", ".csv", ".fs", ".md"];
+
+const files = (ext, folder = "") => (item) => item.files.filter((f) => f.startsWith(folder) && extname(f) === ext);
+
+/** The kinds, in the order the page lists them. `check` returns a problem or nothing. */
+export const KINDS = [
+  {
+    id: "snippets",
+    title: "Snippets",
+    one: "Snippet",
+    blurb: "Small ideas that run as they are.",
+    check: (item) => !item.files.includes("main.lua") && "needs a main.lua that runs",
+  },
+  {
+    id: "libraries",
+    title: "Libraries",
+    one: "Library",
+    blurb: "Files to drop in and require.",
+    check: (item) => {
+      if (!item.files.includes("main.lua")) return "needs a main.lua that shows the library at work";
+      if (!item.library?.length) return `needs "files" in item.json, naming what to copy into a project`;
+      const missing = item.library.find((f) => !item.files.includes(f));
+      return missing && `"files" names ${missing}, which isn't there`;
+    },
+  },
+  {
+    id: "sounds",
+    title: "Sound effects",
+    one: "Sound effect",
+    blurb: "Instruments and samples to play from code.",
+    check: (item) => files(".lua")(item).length + files(".wav")(item).length !== 1 && "needs one instrument .lua or one .wav",
+  },
+  {
+    id: "tunes",
+    title: "Tunes",
+    one: "Tune",
+    blurb: "Songs with the instruments they use.",
+    check: (item) => files(".lua", "songs/")(item).length !== 1 && "needs one song file under songs/",
+  },
+  {
+    id: "palettes",
+    title: "Palettes",
+    one: "Palette",
+    blurb: "A palette.png to recolor a whole game.",
+    check: (item) => !item.files.includes("palette.png") && "needs a palette.png",
+  },
+  {
+    id: "spritesheets",
+    title: "Sprite sheets",
+    one: "Sprite sheet",
+    blurb: "Tiles and characters for sprites.png.",
+    check: (item) => !item.files.includes("sprites.png") && "needs a sprites.png",
+  },
+];
+
+function walk(dir, base = dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name);
+    return e.isDirectory() ? walk(path, base) : [relative(base, path).split(sep).join("/")];
+  });
+}
+
+/** Every pixel of a PNG in reading order, as `rrggbb`. */
+export function pngColors(path) {
+  const { data } = PNG.sync.read(readFileSync(path));
+  const colors = [];
+  for (let i = 0; i < data.length; i += 4) colors.push(data.subarray(i, i + 3).toString("hex"));
+  return colors;
+}
+
+export function pngSize(path) {
+  const { width, height } = PNG.sync.read(readFileSync(path));
+  return { width, height };
+}
+
+function readItem(root, kind, slug, problem) {
+  const dir = join(root, kind.id, slug);
+  const file = join(dir, "item.json");
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) problem(`${slug}: folder names use a-z, 0-9 and single hyphens`);
+  if (!existsSync(file)) return void problem("item.json is missing");
+  let meta;
+  try {
+    meta = JSON.parse(readFileSync(file, "utf8"));
+  } catch (e) {
+    return void problem(`item.json: ${e.message}`);
+  }
+
+  const text = (key, max) => {
+    if (typeof meta[key] !== "string" || !meta[key].trim()) problem(`item.json needs "${key}"`);
+    else if (meta[key].length > max) problem(`"${key}" is over ${max} characters`);
+  };
+  text("title", 40);
+  text("author", 60);
+  text("description", 200);
+  if (!Object.hasOwn(LICENSES, meta.license)) problem(`"license" must be one of ${Object.keys(LICENSES).join(", ")}`);
+  if (meta.url !== undefined && !/^https:\/\//.test(meta.url)) problem(`"url" must start with https://`);
+  const tags = meta.tags ?? [];
+  if (!Array.isArray(tags) || tags.length > 5 || tags.some((t) => typeof t !== "string" || t.length > 20)) {
+    problem(`"tags" is a list of up to 5 short words`);
+  }
+  if (meta.files !== undefined && !(Array.isArray(meta.files) && meta.files.every((f) => typeof f === "string"))) {
+    return void problem(`"files" is a list of file names`);
+  }
+
+  const names = walk(dir).filter((f) => f !== "item.json").sort();
+  for (const f of names) {
+    if (!EXTENSIONS.includes(extname(f))) problem(`${f}: only ${EXTENSIONS.join(" ")} files are taken`);
+  }
+  const bytes = names.reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+  if (bytes > MAX_BYTES) problem(`its files are over ${MAX_BYTES / 1024 / 1024} MB`);
+
+  const item = { ...meta, tags, kind, slug, dir, id: `${kind.id}/${slug}`, files: names, library: meta.files };
+  const wrong = kind.check(item);
+  if (wrong) problem(wrong);
+  for (const png of names.filter((f) => f.endsWith(".png"))) {
+    try {
+      pngSize(join(dir, png));
+    } catch (e) {
+      problem(`${png}: not a readable PNG (${e.message})`);
+    }
+  }
+  return item;
+}
+
+export function loadCommunity(root) {
+  const problems = [];
+  for (const e of readdirSync(root, { withFileTypes: true })) {
+    if (e.isDirectory() && !KINDS.some((k) => k.id === e.name)) problems.push(`${e.name}/: not a kind of item`);
+  }
+  const items = KINDS.flatMap((kind) => {
+    const dir = join(root, kind.id);
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => readItem(root, kind, e.name, (p) => problems.push(`${kind.id}/${e.name}: ${p}`)));
+  });
+  if (problems.length) throw new Error(`community items need fixing:\n  ${problems.join("\n  ")}`);
+  return items;
+}

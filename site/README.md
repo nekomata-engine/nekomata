@@ -1,0 +1,55 @@
+# The website
+
+A static site: a front page, the manual as chapters, the examples to play and
+edit, and a shelf of community items. `node build.mjs` writes all of it to
+`dist/`, and `.github/workflows/site.yml` publishes that to GitHub Pages.
+
+```sh
+npm ci
+npm run build   # downloads the latest release once, into ../target/site/
+npm run serve   # http://localhost:3536
+npm test        # unit tests, and a check of every link in dist/
+npm run test:browser   # plays games in the built site, by keyboard and touch
+```
+
+## Where things come from
+
+- **The engine, manual and examples** come from the latest published release,
+  not from the checkout, so the site describes what people can install.
+  `ENGINE_VERSION=3.0.0 npm run build` picks another release.
+- **Chapters**: `lib/chapters.mjs` groups the manual's headings. A new heading
+  needs no change here: a `###` follows its `##`, and an unknown `##` gets its
+  own chapter. A link to a missing heading stops the build.
+- **Examples**: `lib/examples.mjs` gives each a title and a line of text. One
+  that isn't listed lands under "More", and the build says so.
+- **Pictures of games** are in `shots/`, taken by `npm run shots` after a
+  build. It needs Playwright (`npm i --no-save playwright`) and only takes the
+  missing ones; name a game to retake it. The workflow does this for new
+  community items, so contributors don't have to.
+- **Sounds** are bounced from the factory presets with `nekomata bounce`.
+- **Community items** are folders under `community/`: see
+  [its README](community/README.md).
+
+The games in `games/` belong to the site: the front page's, the small one
+beside the editor, and the player that wraps a tune.
+
+## How a game runs on a page
+
+`src/player.html` hosts the web runtime in an iframe. `src/playground.mjs`
+sends it a `.neko` bundle. To run edited code it unpacks the bundle in the
+browser, swaps the changed files in, and packs it again (`src/bundle.mjs`).
+Only one game runs at a time. "Copy link" puts the edits in the address, so a
+snippet can be shared without uploading it anywhere.
+
+The engine freezes a game while its canvas has no focus, and a tap doesn't
+give focus the way a click does, so `player.html` hands it over on every
+touch. On touch devices a game also gets buttons under its screen, for the
+keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
+`touch_stick` in `_config` has its own on screen and gets none.
+
+## Tests of the pages
+
+`npm run test:browser` opens the built site and plays: by keyboard, by the
+touch buttons and by touching the game. It needs Playwright, like the
+pictures. `BROWSER=webkit npm run test:browser` picks another browser; the
+workflow runs Chromium and WebKit, and publishes only if both pass.

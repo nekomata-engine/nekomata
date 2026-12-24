@@ -11,6 +11,10 @@
 //! sends. A click on it opens the Sends tab. Beside the SONG label, `<` and
 //! `>` open the song file before and after, as `Ctrl+PageUp` and
 //! `Ctrl+PageDown` do; they are dimmed while there is only one.
+//! `Ctrl+Shift+R`, or a click on the file's name, renames the open song
+//! file, keeping its undo history, and New (`Ctrl+Shift+N`) opens that
+//! rename on the new file. Game code that loads the file by its old name
+//! isn't changed, so the toast says to fix it.
 //!
 //! # Arrangement screen
 //!
@@ -114,7 +118,7 @@
 mod arrangement;
 
 use super::audition;
-use super::editor_file::{EditorFiles, Event, Outcome};
+use super::editor_file::{self, EditorFiles, Event, Outcome};
 use super::encoder::geometry::{Curve, Scale, Snap};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
 use super::instrument_doc;
@@ -371,6 +375,9 @@ pub(super) struct State {
     entry: Option<TextEntry<Knob>>,
     /// The phrase's new name being typed (`Ctrl+R`).
     naming: Option<String>,
+    /// The open song file's new name being typed (`Ctrl+Shift+R`, a click
+    /// on its name, or New), on either screen.
+    file_naming: Option<String>,
     toast: Option<String>,
 }
 
@@ -399,6 +406,7 @@ impl State {
             turning: None,
             entry: None,
             naming: None,
+            file_naming: None,
             toast: None,
         };
         state.sync(0.0);
@@ -410,11 +418,17 @@ impl State {
         self.knobs.grip()
     }
 
-    /// Whether the tab takes typed text: a phrase name, a step volume, a
+    /// Whether the tab takes typed text: a phrase or file name, a step volume, a
     /// command or a knob's value. `Esc` cancels it.
     pub fn is_typing(&self) -> bool {
+        self.typing.is_some() || self.has_open_box()
+    }
+
+    /// Whether a name, a search or a knob's value is being typed, which the
+    /// header's clicks leave alone.
+    fn has_open_box(&self) -> bool {
         self.naming.is_some()
-            || self.typing.is_some()
+            || self.file_naming.is_some()
             || self.entry.is_some()
             || self.arr.search.is_some()
             || self.arr.renaming.is_some()
@@ -482,12 +496,14 @@ impl State {
             Event::Nothing => {}
             Event::Closed => {
                 self.stop();
+                self.file_naming = None;
                 self.phrase = None;
             }
             Event::Opened => {
                 self.stop();
                 self.typing = None;
                 self.naming = None;
+                self.file_naming = None;
                 self.phrase = None;
                 self.cursor = 0;
                 self.first_step = 0;
@@ -584,25 +600,77 @@ impl State {
         let Some(by) = song_button_at(point) else {
             return false;
         };
-        let typing = self.naming.is_some()
-            || self.entry.is_some()
-            || self.arr.search.is_some()
-            || self.arr.renaming.is_some();
-        if !typing && self.has_other_songs() {
+        if !self.has_open_box() && self.has_other_songs() {
             self.step_song(by);
         }
         true
     }
 
-    /// Saves a new song file and opens it.
+    /// A click at `point`: starts renaming the open song file when it's on
+    /// the file's name in the header, and says whether it was. The click
+    /// does nothing while a name, a search or a knob's value is being typed.
+    fn click_song_name(&mut self, point: Vector2) -> bool {
+        let on_name = song_name_field().check_collision_point_rec(point);
+        if on_name && !self.has_open_box() {
+            self.start_file_rename();
+        }
+        on_name
+    }
+
+    /// Saves a new song file, opens it and starts renaming it, the box
+    /// holding its whole name: Enter on it unchanged, or Escape, keeps the
+    /// name.
     fn new_song(&mut self) {
         match self.files.create() {
             Ok(name) => {
                 self.sync(0.0);
                 self.toast = Some(format!("saved songs/{name}.lua"));
+                self.file_naming = Some(name);
             }
             Err(e) => self.toast = Some(e),
         }
+    }
+
+    /// Starts renaming the open song file, the name box holding its whole
+    /// name. A read-only file can be renamed too.
+    fn start_file_rename(&mut self) {
+        match self.files.open_name() {
+            Some(name) => {
+                self.file_naming = Some(name.to_string());
+                self.typing = None;
+            }
+            None => self.toast = Some(self.no_song()),
+        }
+    }
+
+    /// A character typed into the file name box.
+    fn type_file_name_char(&mut self, c: char) {
+        if let Some(typed) = self.file_naming.as_mut()
+            && editor_file::takes_char(c)
+        {
+            typed.push(c);
+        }
+    }
+
+    /// `Enter` in the file name box: renames the open file to what's typed,
+    /// keeping its undo history, and closes the box; the unchanged name just
+    /// closes it. A refused name keeps the box open, so it can be fixed, and
+    /// the toast says why.
+    fn finish_file_naming(&mut self) {
+        let (Some(new), Some(old)) = (self.file_naming.take(), self.files.open_name()) else {
+            return;
+        };
+        if new == old {
+            return;
+        }
+        let old = old.to_string();
+        self.toast = Some(match self.files.rename(&new) {
+            Ok(()) => editor_file::plain_move_toast("songs", &old, &new),
+            Err(reason) => {
+                self.file_naming = Some(new);
+                reason
+            }
+        });
     }
 
     /// `Ctrl+N`: makes the next `01`, `02`, ... phrase, puts it in the
@@ -1320,6 +1388,13 @@ fn song_button(i: usize) -> Rectangle {
     Rectangle::new(x, HEADER_Y, SONG_BUTTON_W, SONG_BUTTON_H)
 }
 
+/// The open song file's name in the header, under the label row, the same
+/// on both screens. A click on it renames the file.
+fn song_name_field() -> Rectangle {
+    let y = HEADER_Y + 24.0;
+    Rectangle::new(SONG_X, y, SONG_CHARS as f32 * CHAR_W, ROW_H)
+}
+
 /// How far the song button under `point` steps, if one is there.
 fn song_button_at(point: Vector2) -> Option<i32> {
     SONG_BUTTONS
@@ -1367,6 +1442,12 @@ fn row_rect(shown: usize) -> Rectangle {
 
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
     state.sync(dt);
+    if state.file_naming.is_some() {
+        // The box takes the keys, so a held piano key's release goes unheard.
+        leave(state);
+        type_file_name(rl, state);
+        return state.toast.take();
+    }
     if state.screen != Screen::Phrase {
         return arrangement::handle_input(rl, state);
     }
@@ -1419,9 +1500,13 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
             }
         }
         if rl.is_key_pressed(KeyboardKey::KEY_R) {
-            match state.phrase_name() {
-                Some(name) => state.naming = Some(name),
-                None => state.toast = Some(NO_PHRASE.into()),
+            if shift {
+                state.start_file_rename();
+            } else {
+                match state.phrase_name() {
+                    Some(name) => state.naming = Some(name),
+                    None => state.toast = Some(NO_PHRASE.into()),
+                }
             }
         }
         if rl.is_key_pressed(KeyboardKey::KEY_D) {
@@ -1447,13 +1532,13 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     toast.or_else(|| state.toast.take())
 }
 
-/// Clicks on the header's song buttons and INSTRUMENT field, the phrase list and the step
-/// list, and the wheel over the step list.
+/// Clicks on the header's song buttons, song name and INSTRUMENT field, the
+/// phrase list and the step list, and the wheel over the step list.
 fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     let left = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT);
     let right = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT);
-    if left && state.click_song_button(mouse) {
+    if left && (state.click_song_button(mouse) || state.click_song_name(mouse)) {
         return;
     }
     if instrument_field().check_collision_point_rec(mouse) {
@@ -1641,6 +1726,26 @@ fn type_name(rl: &mut RaylibHandle, state: &mut State) {
     }
 }
 
+/// The open file's new name, typed: `Enter` renames, `Esc` cancels.
+fn type_file_name(rl: &mut RaylibHandle, state: &mut State) {
+    while let Some(c) = rl.get_char_pressed() {
+        state.type_file_name_char(c);
+    }
+    if (rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE))
+        && let Some(typed) = state.file_naming.as_mut()
+    {
+        typed.pop();
+    }
+    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
+        state.file_naming = None;
+    } else if rl.is_key_pressed(KeyboardKey::KEY_ENTER)
+        || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER)
+    {
+        state.finish_file_naming();
+    }
+}
+
 /// Follows what plays. Runs every frame, whichever tab shows.
 pub(super) fn tick(state: &mut State) {
     let ended = crate::song_registry::poll();
@@ -1664,6 +1769,8 @@ fn clip(s: &str, max: usize) -> String {
 /// The hint line's keys.
 const HINT: &str = "ctrl+arrows: change  space: play  pgup/pgdn: chain entry  f: follow  \
                     ctrl+r: rename  esc: chain";
+/// The hint line while the song file's name is typed, on both screens.
+const FILE_NAME_HINT: &str = "a-z A-Z 0-9 _ -  enter: rename the song file  esc: cancel";
 
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, space: &Space) {
     d.gui_panel(
@@ -1691,6 +1798,17 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, spa
         return arrangement::draw(d, font, state);
     }
     draw_header(d, font, state);
+    if state.file_naming.is_some() {
+        let y = HINT_Y;
+        text(
+            d,
+            font,
+            FILE_NAME_HINT,
+            PANEL_X + 10.0,
+            y,
+            theme::TEXT_MUTED,
+        );
+    }
     if let Some(read_only) = state.files.read_only() {
         let reason = format!("read-only: {}", read_only.reason);
         text(d, font, &clip(&reason, 96), LIST_X, LIST_Y, theme::DANGER);
@@ -1699,7 +1817,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State, spa
     draw_list(d, font, state);
     draw_steps(d, font, state);
     draw_detail(d, font, state);
-    text(d, font, HINT, PANEL_X + 10.0, HINT_Y, theme::TEXT_MUTED);
+    if state.file_naming.is_none() {
+        text(d, font, HINT, PANEL_X + 10.0, HINT_Y, theme::TEXT_MUTED);
+    }
 }
 
 /// The header's SPACE field, the same on both screens.
@@ -1717,7 +1837,8 @@ fn draw_space(d: &mut RaylibDrawHandle, font: &Font, space: &Space) {
 }
 
 /// The header's SONG field, the same on both screens: the `<` and `>`
-/// buttons, and the open file's name and mark.
+/// buttons, and the open file's name and mark, lit under the mouse, or the
+/// new name being typed.
 fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     text(d, font, "SONG", SONG_X, HEADER_Y, theme::TEXT_MUTED);
     let mouse = d.get_mouse_position();
@@ -1734,13 +1855,29 @@ fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
         d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
         text(d, font, label, r.x + CHAR_W, r.y - 1.0, color);
     }
+    let field = song_name_field();
+    if let Some(typed) = &state.file_naming {
+        // The end of a long name, where the typing is.
+        let skip = (typed.len() + 1).saturating_sub(SONG_CHARS);
+        let r = Rectangle::new(field.x - 4.0, field.y - 2.0, field.width + 8.0, ROW_H + 4.0);
+        d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+        d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
+        let shown = format!("{}_", &typed[skip..]);
+        text(d, font, &shown, field.x, field.y, theme::TEXT);
+        return;
+    }
     let name = state.files.open_name().unwrap_or("-");
     let name = match state.file_mark() {
         Some(mark) => format!("{name} ({mark})"),
         None => name.to_string(),
     };
     let name = clip(&name, SONG_CHARS);
-    text(d, font, &name, SONG_X, HEADER_Y + 24.0, theme::TEXT);
+    let color = if field.check_collision_point_rec(mouse) && !state.has_open_box() {
+        theme::ACCENT
+    } else {
+        theme::TEXT
+    };
+    text(d, font, &name, field.x, field.y, color);
 }
 
 /// The header: song, phrase, encoders, instrument and PLAY.
@@ -2321,6 +2458,104 @@ mod tests {
         assert_eq!(state.phrase.as_deref(), Some("a"));
     }
 
+    /// Types `text` into the open file's name box in place of what it
+    /// holds, and presses `Enter`.
+    fn rename_file(state: &mut State, text: &str) {
+        state.start_file_rename();
+        state.file_naming = Some(String::new());
+        for c in text.chars() {
+            state.type_file_name_char(c);
+        }
+        state.finish_file_naming();
+    }
+
+    #[test]
+    fn renaming_the_file_keeps_its_undo_and_warns_about_game_code() {
+        let (dir, mut state) = opened(CHAINED);
+        state.set_knob(Knob::Bpm, 90.0);
+        rename_file(&mut state, "Boss-1 theme!");
+        assert_eq!(state.files.open_name(), Some("Boss-1theme"));
+        assert_eq!(state.file_naming, None);
+        let toast = state.toast.take().unwrap();
+        assert!(toast.contains("require(\"songs.tune\")"), "{toast}");
+        assert!(!dir.path().join("songs/tune.lua").exists());
+        state.press(Key::Undo);
+        let text = std::fs::read_to_string(dir.path().join("songs/Boss-1theme.lua")).unwrap();
+        assert_eq!(
+            song_doc::load(&text).unwrap().bpm,
+            song_doc::load(CHAINED).unwrap().bpm,
+            "undo reaches the renamed file"
+        );
+    }
+
+    #[test]
+    fn a_new_song_opens_with_its_rename_holding_its_whole_name() {
+        let (dir, mut state) = opened(CHAINED);
+        state.arrange(Arrange::Enter);
+        state.arrange(Arrange::Enter);
+        assert_eq!(state.screen, Screen::Phrase);
+        state.new_song();
+        assert_eq!(state.files.open_name(), Some("song_1"));
+        assert_eq!(state.file_naming.as_deref(), Some("song_1"));
+        assert!(state.is_typing(), "Esc is the name box's");
+        // Enter on the unchanged name keeps it, and the toast New left.
+        state.finish_file_naming();
+        assert_eq!(state.file_naming, None);
+        assert_eq!(state.toast.as_deref(), Some("saved songs/song_1.lua"));
+        assert!(dir.path().join("songs/song_1.lua").exists());
+    }
+
+    #[test]
+    fn a_refused_file_name_keeps_the_box_open_and_says_why() {
+        let (dir, mut state) = opened(CHAINED);
+        state.new_song();
+        rename_file(&mut state, "Tune");
+        assert_eq!(state.file_naming.as_deref(), Some("Tune"), "to be fixed");
+        let toast = state.toast.take().unwrap();
+        assert!(toast.contains("Tune already exists"), "{toast}");
+        rename_file(&mut state, "");
+        assert_eq!(state.file_naming.as_deref(), Some(""));
+        assert!(state.toast.is_some());
+        assert_eq!(state.files.open_name(), Some("song_1"));
+        assert_eq!(on_disk(&dir), CHAINED);
+    }
+
+    #[test]
+    fn a_read_only_song_file_can_be_renamed() {
+        let text = "local x = 1\nreturn { bpm = x }\n";
+        let (dir, mut state) = opened(text);
+        rename_file(&mut state, "verse");
+        assert_eq!(state.files.open_name(), Some("verse"));
+        let moved = std::fs::read_to_string(dir.path().join("songs/verse.lua")).unwrap();
+        assert_eq!(moved, text);
+    }
+
+    #[test]
+    fn with_no_song_open_there_is_nothing_to_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::new(Some(dir.path()), false);
+        state.start_file_rename();
+        assert_eq!(state.file_naming, None);
+        assert_eq!(
+            state.toast.as_deref(),
+            Some("no song open: Ctrl+Shift+N makes one")
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_song_name_starts_renaming_the_file() {
+        let (_dir, mut state) = opened(CHAINED);
+        assert!(!state.click_song_name(Vector2::new(PHRASE_X, HEADER_Y)));
+        assert_eq!(state.file_naming, None);
+        assert!(state.click_song_name(center(song_name_field())));
+        assert_eq!(state.file_naming.as_deref(), Some("tune"));
+        // While a knob's value is typed, the click does nothing.
+        state.file_naming = None;
+        state.entry = Some(TextEntry::new(Knob::Bpm, "120"));
+        assert!(state.click_song_name(center(song_name_field())));
+        assert_eq!(state.file_naming, None);
+    }
+
     #[test]
     fn a_typed_phrase_name_stops_at_8_characters() {
         let (_dir, mut state) = opened(CHAINED);
@@ -2720,6 +2955,10 @@ mod tests {
         state.click_song_button(next);
         assert_eq!(state.files.open_name(), Some("other"));
         state.naming = None;
+        state.start_file_rename();
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("other"));
+        state.file_naming = None;
         state.entry = Some(TextEntry::new(Knob::Bpm, "120"));
         state.click_song_button(next);
         assert_eq!(state.files.open_name(), Some("other"));

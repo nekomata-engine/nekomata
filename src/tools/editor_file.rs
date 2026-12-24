@@ -116,6 +116,15 @@ pub(super) fn plain_move(dir: &Path, old: &str, new: &str) -> Result<(), String>
     .map_err(|e| format!("can't rename {old}: {e}"))
 }
 
+/// The toast after a [`plain_move`] in the project's `folder`: the game
+/// code that loads the file by its old name isn't changed.
+pub(super) fn plain_move_toast(folder: &str, old: &str, new: &str) -> String {
+    format!(
+        "renamed {folder}/{old}.lua to {new}.lua\n\
+         fix require(\"{folder}.{old}\") in game code by hand"
+    )
+}
+
 /// Why a file opens read-only, and its text as it is (empty when it can't
 /// be read), for an editor to show.
 #[derive(Debug, Clone, PartialEq, Eq)]

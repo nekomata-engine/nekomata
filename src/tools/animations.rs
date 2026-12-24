@@ -36,7 +36,7 @@
 //! why, and one changed outside the editor is read again.
 
 use super::anim_doc::{self, AnimationKind, Command};
-use super::editor_file::{ConfirmDelete, EditorFiles, Event};
+use super::editor_file::{ConfirmDelete, EditorFiles, Event, plain_move_toast};
 use super::encoder::{Entry, TextEntry};
 use super::sheet_view::{self, Cell, Highlight, SheetEvent, SheetView};
 use super::timeline::{self, Hit, Timeline};
@@ -320,10 +320,7 @@ impl State {
             return Ok(None);
         }
         self.files.rename(new)?;
-        Ok(Some(format!(
-            "renamed animations/{old}.lua to {new}.lua\n\
-             fix require(\"animations.{old}\") in game code by hand"
-        )))
+        Ok(Some(plain_move_toast("animations", &old, new)))
     }
 
     /// Why the open document refuses `command`, if it does.

@@ -20,8 +20,8 @@ use super::super::step_doc::Step;
 use super::super::theme;
 use super::super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use super::{
-    CHAR_W, Choice, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob, PHRASE_X, Plays,
-    ROW_H, SPACE_X, Screen, State, clip, draw_song_field, text,
+    CHAR_W, Choice, FILE_NAME_HINT, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob,
+    PHRASE_X, Plays, ROW_H, SPACE_X, Screen, State, clip, draw_song_field, text,
 };
 use crate::song::Marker;
 use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, RowMarkers, is_valid_name};
@@ -1326,11 +1326,17 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
             (KeyboardKey::KEY_X, Arrange::Cut),
             (KeyboardKey::KEY_V, Arrange::Paste),
             (KeyboardKey::KEY_D, Arrange::Clone { deep: shift }),
-            (KeyboardKey::KEY_R, Arrange::Rename),
         ];
         for (key, arrange) in ctrl_keys {
             if rl.is_key_pressed(key) {
                 keys.push(arrange);
+            }
+        }
+        if rl.is_key_pressed(KeyboardKey::KEY_R) {
+            if shift {
+                state.start_file_rename();
+            } else {
+                keys.push(Arrange::Rename);
             }
         }
         if rl.is_key_pressed(KeyboardKey::KEY_Z) {
@@ -1355,8 +1361,8 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     state.toast.take()
 }
 
-/// Clicks on the header's song buttons, the row marker slots, the song cells and the chain pane's
-/// lines, and the wheel over the grid.
+/// Clicks on the header's song buttons and song name, the row marker slots,
+/// the song cells and the chain pane's lines, and the wheel over the grid.
 fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     if !rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
@@ -1380,7 +1386,7 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     if state.arr.search.is_some() || state.arr.renaming.is_some() {
         return;
     }
-    if state.click_song_button(mouse) {
+    if state.click_song_button(mouse) || state.click_song_name(mouse) {
         return;
     }
     if let Some((shown, marker)) = marker_at(mouse) {
@@ -1452,9 +1458,13 @@ fn hint(state: &State) -> &'static str {
     }
 }
 
-/// The bottom line: why the open file is read-only, or the hint line for
-/// what the keys do now. `None` with no song open.
+/// The bottom line: the hint for the file's name being typed, else why the
+/// open file is read-only, or the hint line for what the keys do now.
+/// `None` with no song open.
 fn bottom_line(state: &State) -> Option<(String, Color)> {
+    if state.file_naming.is_some() {
+        return Some((FILE_NAME_HINT.to_string(), theme::TEXT_MUTED));
+    }
     if let Some(read_only) = state.files.read_only() {
         return Some((clip(&read_only.refusal(), 96), theme::DANGER));
     }

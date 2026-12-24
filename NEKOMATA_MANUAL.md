@@ -4297,6 +4297,14 @@ Both screens' headers end with **SPACE**: the [space](#spaces) open in the
 sends of its own: in the game it plays through whichever space the game has
 switched to. Click SPACE to open the Sends tab.
 
+`Ctrl+Shift+N` saves a new song file, `song_<n>`, opens it and starts renaming
+it: type a name and press `Enter`, or press `Esc` to keep `song_<n>`. To rename
+the open song file, press `Ctrl+Shift+R` or click its name under SONG (`Enter`
+renames, `Esc` cancels). A name takes letters, digits, `_` and `-`, and
+`Ctrl+Z` still undoes what you did before the rename. `require("songs.<old>")`
+calls in your game code are not changed, and the toast reminds you to fix them
+by hand.
+
 #### Arrangement screen
 
 ![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
@@ -4309,7 +4317,7 @@ switched to. Click SPACE to open the Sends tab.
   them all; one `Ctrl+Z` puts them back. The song plays the same after.
   If the phrase on screen goes, the phrase screen shows the song's first.
   Click `<` or `>` beside SONG, or press `Ctrl+PageUp` / `Ctrl+PageDown`, to
-  open the song file before or after; `Ctrl+Shift+N` saves a new `song_<n>`.
+  open the song file before or after.
 - **Song grid** (left): the song's rows, one **song cell** per track (8),
   each naming a chain or empty, and above each track the row it is playing.
   There is no row limit: the grid scrolls past the last filled row, and the
@@ -4426,8 +4434,7 @@ written from the bottom up.
   [instrument editor's](#instrument-editor) knobs), the
   piano's octave, and the phrase's starting INSTRUMENT: click it for the next
   instrument, right-click for the one before. Click `<` or `>` beside SONG, or
-  press `Ctrl+PageUp` / `Ctrl+PageDown`, to open the song file before or after;
-  `Ctrl+Shift+N` saves a new `song_<n>`.
+  press `Ctrl+PageUp` / `Ctrl+PageDown`, to open the song file before or after.
 - **Chain** (left): the chain the phrase was opened from, with its track and
   row, and the chain entry on screen lit. Click a chain entry, or press
   `PageUp` / `PageDown`, to put its phrase on screen. `F` turns **Follow** on

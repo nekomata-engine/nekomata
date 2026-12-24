@@ -122,6 +122,9 @@ details, no specs.
   to 100 (white). Two colors of one lightness look equally bright
   whatever their hue; HSV's value doesn't promise that.
   _Avoid_: luminance, brightness, value (that is HSV's V).
+- **Color ramp** — a run of neighboring **palette slots** whose colors
+  step evenly from the first to the last.
+  _Avoid_: gradient; "ramp" alone where a sound's could be meant.
 - **Sprite sheet** — the **project**'s **source image** with its
   **palette edits** and then its **cell edits** applied, cut into a grid of equal square cells, each addressed
   by a 1-based **sprite index**. There is only ever one.

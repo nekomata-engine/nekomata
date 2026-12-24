@@ -109,9 +109,10 @@
 //! `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, over every edit of the song
 //! file. `Ctrl+D` (clone) is refused here. `Space` plays the phrase alone,
 //! as `song.play` would, at the song's bpm, and stops it. As on the
-//! arrangement screen, a refused action changes nothing and logs one line.
+//! arrangement screen, a refused action changes nothing and logs one line;
+//! only a refused file name is a toast, and its box stays open.
 //!
-//! Every change saves the whole file at once ([`editor_file`](super::editor_file)); a file
+//! Every change saves the whole file at once ([`editor_file`]); a file
 //! that isn't plain song data, or doesn't compile, opens read-only with
 //! its reason, still drawn.
 
@@ -621,6 +622,9 @@ impl State {
     /// holding its whole name: Enter on it unchanged, or Escape, keeps the
     /// name.
     fn new_song(&mut self) {
+        if self.refuses_mid_turn("new song") {
+            return;
+        }
         match self.files.create() {
             Ok(name) => {
                 self.sync(0.0);
@@ -634,6 +638,9 @@ impl State {
     /// Starts renaming the open song file, the name box holding its whole
     /// name. A read-only file can be renamed too.
     fn start_file_rename(&mut self) {
+        if self.refuses_mid_turn("rename the song file") {
+            return;
+        }
         match self.files.open_name() {
             Some(name) => {
                 self.file_naming = Some(name.to_string());
@@ -641,6 +648,17 @@ impl State {
             }
             None => self.toast = Some(self.no_song()),
         }
+    }
+
+    /// Refuses `action` while a knob turns: until it's let go, its edit is
+    /// open and the open file can't change, and a name box would take the
+    /// input that lets it go.
+    fn refuses_mid_turn(&self, action: &str) -> bool {
+        let turning = self.turning.is_some();
+        if turning {
+            arrangement::refuse(&format!("{action}: let go of the knob first"));
+        }
+        turning
     }
 
     /// A character typed into the file name box.
@@ -1443,7 +1461,6 @@ fn row_rect(shown: usize) -> Rectangle {
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) -> Option<String> {
     state.sync(dt);
     if state.file_naming.is_some() {
-        // The box takes the keys, so a held piano key's release goes unheard.
         leave(state);
         type_file_name(rl, state);
         return state.toast.take();
@@ -1621,8 +1638,8 @@ fn cursor_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) {
     }
 }
 
-/// The tab hears no more input, since another tab or the close dialog
-/// takes it: every voice a piano key holds goes into its release, since
+/// The tab hears no more held keys, since another tab, the close dialog or
+/// the file name box takes the input: every voice a piano key holds goes into its release, since
 /// the key comes up where this tab no longer hears it.
 pub(super) fn leave(state: &mut State) {
     for (_, id) in state.piano_voices.drain(..) {
@@ -1706,23 +1723,39 @@ fn edit_input(rl: &RaylibHandle, state: &mut State, ctrl: bool) -> Option<String
     toast
 }
 
+/// A key that closes a name box.
+enum BoxKey {
+    Enter,
+    Escape,
+}
+
+/// A name box's keys: `Backspace` takes back the last character of `typed`,
+/// and `Enter` or `Esc` is returned.
+fn box_key(rl: &RaylibHandle, typed: Option<&mut String>) -> Option<BoxKey> {
+    let pressed = |key| rl.is_key_pressed(key);
+    if (pressed(KeyboardKey::KEY_BACKSPACE) || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE))
+        && let Some(typed) = typed
+    {
+        typed.pop();
+    }
+    if pressed(KeyboardKey::KEY_ESCAPE) {
+        Some(BoxKey::Escape)
+    } else if pressed(KeyboardKey::KEY_ENTER) || pressed(KeyboardKey::KEY_KP_ENTER) {
+        Some(BoxKey::Enter)
+    } else {
+        None
+    }
+}
+
 /// The phrase's new name, typed: `Enter` renames, `Esc` cancels.
 fn type_name(rl: &mut RaylibHandle, state: &mut State) {
     while let Some(c) = rl.get_char_pressed() {
         state.type_name_char(c);
     }
-    if (rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
-        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE))
-        && let Some(typed) = state.naming.as_mut()
-    {
-        typed.pop();
-    }
-    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
-        state.naming = None;
-    } else if rl.is_key_pressed(KeyboardKey::KEY_ENTER)
-        || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER)
-    {
-        state.finish_naming();
+    match box_key(rl, state.naming.as_mut()) {
+        Some(BoxKey::Escape) => state.naming = None,
+        Some(BoxKey::Enter) => state.finish_naming(),
+        None => {}
     }
 }
 
@@ -1731,18 +1764,10 @@ fn type_file_name(rl: &mut RaylibHandle, state: &mut State) {
     while let Some(c) = rl.get_char_pressed() {
         state.type_file_name_char(c);
     }
-    if (rl.is_key_pressed(KeyboardKey::KEY_BACKSPACE)
-        || rl.is_key_pressed_repeat(KeyboardKey::KEY_BACKSPACE))
-        && let Some(typed) = state.file_naming.as_mut()
-    {
-        typed.pop();
-    }
-    if rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) {
-        state.file_naming = None;
-    } else if rl.is_key_pressed(KeyboardKey::KEY_ENTER)
-        || rl.is_key_pressed(KeyboardKey::KEY_KP_ENTER)
-    {
-        state.finish_file_naming();
+    match box_key(rl, state.file_naming.as_mut()) {
+        Some(BoxKey::Escape) => state.file_naming = None,
+        Some(BoxKey::Enter) => state.finish_file_naming(),
+        None => {}
     }
 }
 
@@ -1836,6 +1861,14 @@ fn draw_space(d: &mut RaylibDrawHandle, font: &Font, space: &Space) {
     text(d, font, &name, field.x, HEADER_Y + 24.0, theme::TEXT);
 }
 
+/// What the file name box shows of `typed`: its end, where the typing is,
+/// and the caret.
+fn name_box_text(typed: &str) -> String {
+    let skip = (typed.chars().count() + 1).saturating_sub(SONG_CHARS);
+    let end: String = typed.chars().skip(skip).collect();
+    format!("{end}_")
+}
+
 /// The header's SONG field, the same on both screens: the `<` and `>`
 /// buttons, and the open file's name and mark, lit under the mouse, or the
 /// new name being typed.
@@ -1857,13 +1890,17 @@ fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
     }
     let field = song_name_field();
     if let Some(typed) = &state.file_naming {
-        // The end of a long name, where the typing is.
-        let skip = (typed.len() + 1).saturating_sub(SONG_CHARS);
         let r = Rectangle::new(field.x - 4.0, field.y - 2.0, field.width + 8.0, ROW_H + 4.0);
         d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
         d.draw_rectangle_lines_ex(r, 2.0, theme::ACCENT);
-        let shown = format!("{}_", &typed[skip..]);
-        text(d, font, &shown, field.x, field.y, theme::TEXT);
+        text(
+            d,
+            font,
+            &name_box_text(typed),
+            field.x,
+            field.y,
+            theme::TEXT,
+        );
         return;
     }
     let name = state.files.open_name().unwrap_or("-");
@@ -2528,6 +2565,30 @@ mod tests {
         assert_eq!(state.files.open_name(), Some("verse"));
         let moved = std::fs::read_to_string(dir.path().join("songs/verse.lua")).unwrap();
         assert_eq!(moved, text);
+    }
+
+    #[test]
+    fn new_and_rename_wait_until_a_turning_knob_is_let_go() {
+        let (dir, mut state) = opened(CHAINED);
+        state.knob(Knob::Bpm, Action::Begin);
+        let warnings = logged(|| {
+            state.new_song();
+            state.start_file_rename();
+        });
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(state.file_naming, None);
+        assert_eq!(state.files.open_name(), Some("tune"));
+        assert!(!dir.path().join("songs/song_1.lua").exists());
+        state.knob(Knob::Bpm, Action::End);
+        state.new_song();
+        assert_eq!(state.file_naming.as_deref(), Some("song_1"));
+    }
+
+    #[test]
+    fn the_name_box_shows_the_end_of_a_long_name_in_any_script() {
+        assert_eq!(name_box_text("verse"), "verse_");
+        assert_eq!(name_box_text("a_song_name_of_20_ch"), "ng_name_of_20_ch_");
+        assert_eq!(name_box_text("夜のテーマ曲"), "夜のテーマ曲_");
     }
 
     #[test]

@@ -4300,7 +4300,8 @@ switched to. Click SPACE to open the Sends tab.
 `Ctrl+Shift+N` saves a new song file, `song_<n>`, opens it and starts renaming
 it: type a name and press `Enter`, or press `Esc` to keep `song_<n>`. To rename
 the open song file, press `Ctrl+Shift+R` or click its name under SONG (`Enter`
-renames, `Esc` cancels). A name takes letters, digits, `_` and `-`, and
+renames, `Esc` cancels). A name takes letters, digits, `_` and `-`; one another
+song file has is refused, and the toast says so and leaves the name to fix.
 `Ctrl+Z` still undoes what you did before the rename. `require("songs.<old>")`
 calls in your game code are not changed, and the toast reminds you to fix them
 by hand.
@@ -4411,7 +4412,7 @@ The editor never leaves a song that `song.compile` refuses. An action it
 refuses changes nothing, shows nothing, and writes one line to the log: a
 clone or rename on an empty song cell, a clone on the phrase screen, removing
 or cutting a chain's last chain entry, a 17th chain entry, a clone with no
-free name left, a rename to a name in use or one outside the rules, a move
+free name left, a chain or phrase rename to a name in use or one outside the rules, a move
 past either end, and a marker that would leave a loop with no chain in it. The phrase screen's refusals are logged the same way. A
 paste cut short logs how many song cells or chain entries
 it dropped.

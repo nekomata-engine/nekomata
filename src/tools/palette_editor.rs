@@ -1,8 +1,10 @@
 //! The palette editor tab (ADR 0035): a swatch for every slot of the
 //! project's **palette**, each beside its **source slot**'s color, the
-//! selected slot's hex field, R, G and B **encoders** and "Reset to
-//! source color", Add, Insert and Delete for slots, and one cell of the
-//! sheet before and after the palette edits ([`palette_preview`]).
+//! selected slot's hex field, its **encoders** (R, G and B or H, S and V,
+//! and its **lightness**) and "Reset to source color", Add, Insert and
+//! Delete for slots, and one cell of the sheet before and after the
+//! palette edits ([`palette_preview`]). A greyscale view draws each
+//! swatch as the grey of its lightness.
 //! Dragging a swatch onto another moves it there. Every finished change
 //! is saved to `palette/edits.lua` at once (with `sprites/edits.lua` when
 //! slots move, its slot numbers following), and the running game
@@ -16,14 +18,16 @@
 //! [`PaletteDoc::import`](super::palette_doc::PaletteDoc::import).
 //!
 //! Keys: C copies the selected slot's number, or its `gfx.COLOR_*` name
-//! while the palette is Pico-8's; Alt+←/→ moves the selected slot one
-//! place; Ctrl+Z undoes.
+//! while the palette is Pico-8's; L turns the greyscale view on and off;
+//! Alt+←/→ moves the selected slot one place; Ctrl+Z undoes.
 //!
 //! The tab's own chrome keeps the theme's colors whatever the palette is;
 //! only the swatches show it.
 
+use super::color_space::grey_of;
 use super::encoder::{self, Action, Encoders, Entry, TextEntry};
-use super::palette_doc::{Channel, Command, PaletteEditor, format_hex, typed_hex};
+use super::palette_dials::{Channel, Dials};
+use super::palette_doc::{Command, PaletteEditor, format_hex, typed_hex};
 use super::palette_preview::{self, Preview};
 use super::{HINT_Y, PANEL_H, PANEL_W, PANEL_X, PANEL_Y, theme};
 use crate::palette::COLOR_NAMES;
@@ -56,7 +60,7 @@ const HEX_Y: f32 = PREVIEW_Y + PREVIEW_H + SMALL + 20.0;
 const HEX_W: f32 = 120.0;
 const FIELD_H: f32 = 30.0;
 const KNOB_RADIUS: f32 = 34.0;
-const KNOB_STEP: f32 = 110.0;
+const KNOB_STEP: f32 = 90.0;
 const KNOB_Y: f32 = HEX_Y + FIELD_H + 40.0 + KNOB_RADIUS;
 const RESET_Y: f32 = KNOB_Y + KNOB_RADIUS + 2.0 * SMALL + 30.0;
 /// The Add, Insert and Delete buttons, under "Reset to source color".
@@ -66,6 +70,13 @@ const WARNINGS_Y: f32 = SLOTS_Y + FIELD_H + 24.0;
 /// The toast when slots moved: Lua code names slots by number.
 const RENUMBERED: &str =
     "slot numbers moved: slot numbers in Lua code (cls(9), ...) now name different colors";
+
+/// Which three channels the first encoders set, in the toggle's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Rgb,
+    Hsv,
+}
 
 /// What a text box is typing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +91,10 @@ pub(super) struct State {
     warnings: Vec<String>,
     /// The selected slot, 1-based.
     selected: i32,
+    /// Never saved, like `greyscale`.
+    mode: Mode,
+    /// Whether the swatches show each slot's **lightness** as a grey.
+    greyscale: bool,
     encoders: Encoders<Channel>,
     entry: Option<TextEntry<Field>>,
     preview: Preview,
@@ -97,6 +112,8 @@ impl State {
             editor,
             warnings,
             selected: 1,
+            mode: Mode::Hsv,
+            greyscale: false,
             encoders: Encoders::new(),
             entry: None,
             preview: Preview::new(sprite_size),
@@ -147,7 +164,12 @@ impl State {
 
     /// Keeps the selection on the palette.
     fn keep_selection(&mut self) {
-        self.selected = self.selected.clamp(1, self.slots().max(1));
+        self.select(self.selected.clamp(1, self.slots().max(1)));
+    }
+
+    fn select(&mut self, slot: i32) {
+        self.selected = slot;
+        self.editor.select(slot);
     }
 
     fn slots(&self) -> i32 {
@@ -161,7 +183,7 @@ impl State {
         if let Err(refusal) = self.editor.run(command) {
             return Some(refusal);
         }
-        self.selected = self.editor.doc().selected_after(command, self.selected);
+        self.select(self.editor.doc().selected_after(command, self.selected));
         self.editor.take_renumbered().then(|| RENUMBERED.to_owned())
     }
 
@@ -203,7 +225,7 @@ impl State {
         let color = doc.color(self.selected)?;
         let text = match field {
             Field::Hex => format_hex(color),
-            Field::Channel(c) => c.get(color).to_string(),
+            Field::Channel(c) => c.shown(doc.dials(self.selected)?.get(c)),
         };
         self.entry = Some(TextEntry::new(field, &text));
         None
@@ -255,13 +277,28 @@ fn slot_at(point: Vector2, count: usize) -> Option<i32> {
     (1..=count as i32).find(|&slot| cell_rect(slot, count).check_collision_point_rec(point))
 }
 
-/// Where the R, G and B encoders sit.
-fn knob_layout() -> [(Channel, Vector2); 3] {
+/// Where the encoders sit: the three of `mode`, then the lightness.
+fn knob_layout(mode: Mode) -> [(Channel, Vector2); 4] {
+    let [a, b, c] = match mode {
+        Mode::Rgb => Channel::RGB,
+        Mode::Hsv => Channel::HSV,
+    };
     let mut x = SIDE_X + KNOB_RADIUS + 10.0 - KNOB_STEP;
-    Channel::ALL.map(|channel| {
+    [a, b, c, Channel::Lightness].map(|channel| {
         x += KNOB_STEP;
         (channel, Vector2::new(x, KNOB_Y))
     })
+}
+
+/// The first button of the RGB and HSV toggle, beside the hex field.
+fn mode_rect() -> Rectangle {
+    Rectangle::new(SIDE_X + 204.0, HEX_Y, 76.0, FIELD_H)
+}
+
+/// The greyscale view's button, under the cell preview, beside the grid.
+fn greyscale_rect() -> Rectangle {
+    let y = GRID_TOP + palette_preview::HEIGHT + 24.0;
+    Rectangle::new(ART_X, y, palette_preview::WIDTH, FIELD_H + 6.0)
 }
 
 fn hex_rect() -> Rectangle {
@@ -284,6 +321,10 @@ fn channel_color(channel: Channel) -> Color {
         Channel::R => Color::new(232, 72, 72, 255),
         Channel::G => Color::new(72, 200, 96, 255),
         Channel::B => Color::new(72, 132, 240, 255),
+        Channel::H => Color::new(184, 112, 232, 255),
+        Channel::S => Color::new(64, 192, 192, 255),
+        Channel::V => Color::new(240, 160, 64, 255),
+        Channel::Lightness => Color::new(224, 224, 224, 255),
     }
 }
 
@@ -291,7 +332,7 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
     Color::new(r, g, b, 255)
 }
 
-/// Turns clicks, the encoders, C and Ctrl+Z into commands; the toast, if
+/// Turns clicks, the encoders, C, L and Ctrl+Z into commands; the toast, if
 /// any.
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
     if rl.is_file_dropped() {
@@ -338,8 +379,12 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         crate::msg::info!("{msg}");
         toast = Some(msg);
     }
+    if !ctrl && rl.is_key_pressed(KeyboardKey::KEY_L) {
+        state.greyscale = !state.greyscale;
+    }
     let slot = state.selected;
-    for (channel, action) in state.encoders.update(rl, &knob_layout(), KNOB_RADIUS) {
+    let layout = knob_layout(state.mode);
+    for (channel, action) in state.encoders.update(rl, &layout, KNOB_RADIUS) {
         let command = match action {
             Action::Begin => Command::Begin,
             Action::Turn {
@@ -373,10 +418,10 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         let mouse = rl.get_mouse_position();
         // Only a swatch drags; a pixel of the preview just selects.
         if let Some(slot) = slot_at(mouse, state.slots() as usize) {
-            state.selected = slot;
+            state.select(slot);
             state.dragging = Some(slot);
         } else if let Some(slot) = palette_preview::slot_at(&state.preview, ART_POS, mouse) {
-            state.selected = slot;
+            state.select(slot);
         } else if hex_rect().check_collision_point_rec(mouse) {
             toast = state.start_typing(Field::Hex);
         }
@@ -446,7 +491,13 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
             band_w,
             swatch.height,
         );
-        d.draw_rectangle_rec(current, palette.lookup(slot));
+        let color = palette.lookup(slot);
+        let color = if state.greyscale {
+            rgb(grey_of((color.r, color.g, color.b)))
+        } else {
+            color
+        };
+        d.draw_rectangle_rec(current, color);
         match doc.source_color(slot) {
             Some(source) => d.draw_rectangle_rec(band, rgb(source)),
             None => {
@@ -563,10 +614,11 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         );
     }
 
-    let layout = knob_layout();
+    let layout = knob_layout(state.mode);
+    let dials = doc.dials(slot).unwrap_or_else(|| Dials::of(current));
     for (channel, c) in &layout {
-        let value = channel.get(current);
-        let n = Channel::scale().to_n(f32::from(value));
+        let value = dials.get(*channel);
+        let n = channel.scale().to_n(value);
         encoder::draw(
             d,
             *c,
@@ -584,10 +636,19 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
             Vector2::new(centred(label, c.x), y),
             theme::TEXT_DIM,
         );
-        let shown = value.to_string();
+        let shown = channel.shown(value);
         let at = Vector2::new(centred(&shown, c.x), y + SMALL + 2.0);
         text(d, &shown, at, theme::TEXT);
     }
+
+    let mut mode = state.mode as i32;
+    d.gui_toggle_group(mode_rect(), "RGB;HSV", &mut mode);
+    if mode != state.mode as i32 {
+        state.mode = if mode == 0 { Mode::Rgb } else { Mode::Hsv };
+        // The box being typed in may belong to an encoder that just left.
+        state.entry = None;
+    }
+    d.gui_toggle(greyscale_rect(), "Greyscale (L)", &mut state.greyscale);
 
     let mut toast = None;
     let recolored = source.is_some_and(|s| s != current);
@@ -628,7 +689,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
     };
     let undo = if doc.can_undo() { "  ^Z undo" } else { "" };
     let hint = format!(
-        "click: select  drag/alt+arrows: move  C: copy {copies}  double-click type  RMB source{undo}"
+        "drag/alt+arrows: move  C: copy {copies}  L: greyscale  double-click type  RMB source{undo}"
     );
     text(
         d,
@@ -637,10 +698,10 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         theme::TEXT_MUTED,
     );
 
-    toast.or_else(|| draw_entry(d, state, &layout))
+    toast.or_else(|| draw_entry(d, state, &knob_layout(state.mode)))
 }
 
-/// Draws an open text box over its field, and sets the typed color once
+/// Draws an open text box over its field, and sets the typed value once
 /// it is committed; the toast, if any.
 fn draw_entry(
     d: &mut RaylibDrawHandle,
@@ -668,13 +729,15 @@ fn draw_entry(
     let field = entry.key;
     state.entry = None;
     let slot = state.selected;
-    let current = state.editor.doc().color(slot)?;
-    let to = match field {
-        Field::Hex => typed_hex(&typed),
-        Field::Channel(channel) => channel.typed(&typed, current),
+    let command = match field {
+        Field::Hex => typed_hex(&typed).map(|to| Command::Recolor { slot, to }),
+        Field::Channel(channel) => {
+            let set = |to| Command::SetChannel { slot, channel, to };
+            channel.typed(&typed).map(set)
+        }
     };
-    match to {
-        Ok(to) => state.run(Command::Recolor { slot, to }),
+    match command {
+        Ok(command) => state.run(command),
         Err(refusal) => Some(refusal),
     }
 }
@@ -699,9 +762,18 @@ mod tests {
 
     #[test]
     fn the_controls_fit_the_panel() {
-        let [_, _, (_, last)] = knob_layout();
-        assert!(last.x + KNOB_RADIUS < PANEL_X + PANEL_W);
-        assert!(knob_layout()[0].1.x - KNOB_RADIUS >= SIDE_X);
+        for mode in [Mode::Rgb, Mode::Hsv] {
+            let knobs = knob_layout(mode);
+            assert!(knobs[0].1.x - KNOB_RADIUS >= SIDE_X);
+            assert!(knobs[3].1.x + KNOB_RADIUS <= SIDE_X + SIDE_W);
+            for pair in knobs.windows(2) {
+                assert!(pair[1].1.x - pair[0].1.x > 2.0 * KNOB_RADIUS);
+            }
+        }
+        // Two buttons, with raygui's gap between them.
+        assert!(hex_rect().x + hex_rect().width < mode_rect().x);
+        assert!(mode_rect().x + 2.0 * mode_rect().width + 4.0 <= SIDE_X + SIDE_W);
+        assert!(greyscale_rect().y + greyscale_rect().height < GRID_BOTTOM);
         assert!(reset_rect().y + reset_rect().height < SLOTS_Y);
         let [_, _, delete] = slot_button_rects();
         assert!(delete.x + delete.width <= SIDE_X + SIDE_W);

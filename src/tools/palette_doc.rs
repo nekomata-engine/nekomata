@@ -21,7 +21,8 @@
 //! [`PaletteDoc::take_renumbered`] says when they now name other colors.
 
 use super::editor_file::Fingerprint;
-use super::encoder::geometry::{self, Curve, Scale, Snap};
+use super::encoder::geometry;
+use super::palette_dials::{Channel, Dials};
 use crate::cell_edits::CellEdits;
 use crate::palette::Palette;
 use crate::palette_edits::{MAX_SLOTS, Slot};
@@ -51,10 +52,16 @@ pub(crate) enum Command {
     },
     /// The drag ends.
     End,
+    /// Slot `slot`'s `channel` takes the value `to`.
+    SetChannel {
+        slot: i32,
+        channel: Channel,
+        to: f32,
+    },
     /// Slot `slot` shows its source slot's color again.
     ResetColor(i32),
     /// Slot `slot`'s `channel` takes its source slot's value again, the
-    /// other two kept.
+    /// others kept.
     ResetChannel {
         slot: i32,
         channel: Channel,
@@ -75,68 +82,6 @@ pub(crate) enum Command {
         to: i32,
     },
     Undo,
-}
-
-/// One of a color's red, green and blue channels, each set by an
-/// **encoder**.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Channel {
-    R,
-    G,
-    B,
-}
-
-impl Channel {
-    pub(crate) const ALL: [Channel; 3] = [Channel::R, Channel::G, Channel::B];
-
-    /// How the encoder's sweep maps onto the channel: 0 to 255, Shift
-    /// snapping to a doubled hex digit (`00`, `11`, … `ff`).
-    pub(crate) fn scale() -> Scale {
-        Scale {
-            curve: Curve::Linear {
-                min: 0.0,
-                max: 255.0,
-            },
-            snap: Snap::Step(17.0),
-            per_unit: 1.0,
-        }
-    }
-
-    /// The channel of `color`.
-    pub(crate) fn get(self, (r, g, b): (u8, u8, u8)) -> u8 {
-        match self {
-            Channel::R => r,
-            Channel::G => g,
-            Channel::B => b,
-        }
-    }
-
-    /// `color` with the channel set to `v`.
-    pub(crate) fn set(self, (r, g, b): (u8, u8, u8), v: u8) -> (u8, u8, u8) {
-        match self {
-            Channel::R => (v, g, b),
-            Channel::G => (r, v, b),
-            Channel::B => (r, g, v),
-        }
-    }
-
-    /// The color `current` with this channel set to the value `typed`
-    /// in its box, or why the text isn't one.
-    pub(crate) fn typed(self, typed: &str, current: (u8, u8, u8)) -> Result<(u8, u8, u8), String> {
-        let typed = typed.trim();
-        typed
-            .parse::<u8>()
-            .map(|v| self.set(current, v))
-            .map_err(|_| format!("`{typed}` isn't 0 to 255"))
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Channel::R => "R",
-            Channel::G => "G",
-            Channel::B => "B",
-        }
-    }
 }
 
 /// The drag in progress: the edits before it, and the unsnapped sweep
@@ -188,6 +133,9 @@ pub(crate) struct PaletteDoc {
     gesture: Option<Gesture>,
     /// Whether the last finished change or undo moved slots.
     renumbered: bool,
+    /// The selected slot and its encoders' values since they last set its
+    /// color: a grey keeps the hue it had. Never saved.
+    dials: Option<(i32, Dials)>,
 }
 
 impl PaletteDoc {
@@ -232,6 +180,7 @@ impl PaletteDoc {
             undo: Vec::new(),
             gesture: None,
             renumbered: false,
+            dials: None,
         };
         (doc, warnings)
     }
@@ -240,6 +189,12 @@ impl PaletteDoc {
     /// should get it), the refusal when it can't run.
     pub(crate) fn run(&mut self, command: Command) -> Result<bool, String> {
         self.writable()?;
+        let changed = self.execute(command)?;
+        self.dials = self.dials_after(command);
+        Ok(changed)
+    }
+
+    fn execute(&mut self, command: Command) -> Result<bool, String> {
         match command {
             Command::Begin => {
                 self.begin();
@@ -273,6 +228,48 @@ impl PaletteDoc {
         }
     }
 
+    /// The remembered dials once `command` ran: an encoder keeps them, a
+    /// moved slot takes them along, and any other change drops them.
+    fn dials_after(&self, command: Command) -> Option<(i32, Dials)> {
+        let (slot, dials) = self.dials?;
+        match command {
+            Command::Begin
+            | Command::Turn { .. }
+            | Command::End
+            | Command::SetChannel { .. }
+            | Command::ResetChannel { .. } => Some((slot, dials)),
+            Command::Move { slot: moved, .. } if moved == slot => {
+                Some((self.selected_after(command, slot), dials))
+            }
+            _ => None,
+        }
+    }
+
+    /// Slot `slot` is the selected one: what another slot's encoders
+    /// remembered is dropped.
+    pub(crate) fn select(&mut self, slot: i32) {
+        self.dials = self.dials.filter(|(s, _)| *s == slot);
+    }
+
+    /// What slot `slot`'s encoders show, `None` past the palette.
+    pub(crate) fn dials(&self, slot: i32) -> Option<Dials> {
+        match self.dials {
+            Some((s, dials)) if s == slot => Some(dials),
+            _ => self.color(slot).map(Dials::of),
+        }
+    }
+
+    /// Sets slot `slot`'s `channel` to `value`.
+    fn dial(&mut self, slot: i32, channel: Channel, value: f32) -> Result<(), String> {
+        let dials = self
+            .dials(slot)
+            .ok_or_else(|| format!("there's no slot {slot}"))?
+            .set(channel, value);
+        self.recolor(slot, Some(dials.rgb()))?;
+        self.dials = Some((slot, dials));
+        Ok(())
+    }
+
     /// The refusal while the file is read-only.
     fn writable(&self) -> Result<(), String> {
         match &self.read_only {
@@ -302,24 +299,20 @@ impl PaletteDoc {
     }
 
     fn turn(&mut self, slot: i32, channel: Channel, travel: f32, fine: bool, snap: bool) {
-        let Some(color) = self.color(slot) else {
+        let Some(dials) = self.dials(slot) else {
             return;
         };
         let Some(gesture) = &mut self.gesture else {
             return;
         };
-        let scale = Channel::scale();
+        let scale = channel.scale();
         let from = match gesture.turning {
             Some((s, c, n)) if (s, c) == (slot, channel) => n,
-            _ => scale.to_n(f32::from(channel.get(color))),
+            _ => scale.to_n(dials.get(channel)),
         };
         let n = geometry::turned(from, travel, fine);
         gesture.turning = Some((slot, channel, n));
-        let v = scale.value_at(n, snap) as u8;
-        let _ = self.apply(Command::Recolor {
-            slot,
-            to: channel.set(color, v),
-        });
+        let _ = self.dial(slot, channel, scale.value_at(n, snap));
     }
 
     /// Ends the gesture; whether it changed anything (one undo step).
@@ -338,27 +331,29 @@ impl PaletteDoc {
     }
 
     fn apply(&mut self, command: Command) -> Result<(), String> {
-        let (slot, color) = match command {
-            Command::Recolor { slot, to } => (slot, Some(to)),
-            Command::ResetColor(slot) => (slot, None),
+        match command {
+            Command::Recolor { slot, to } => self.recolor(slot, Some(to)),
+            Command::ResetColor(slot) => self.recolor(slot, None),
+            Command::SetChannel { slot, channel, to } => self.dial(slot, channel, to),
             Command::ResetChannel { slot, channel } => {
-                let (Some(color), Some(source)) = (self.color(slot), self.source_color(slot))
-                else {
-                    return Err(format!("slot {slot} has no source color"));
-                };
-                (slot, Some(channel.set(color, channel.get(source))))
+                let source = self
+                    .source_color(slot)
+                    .ok_or_else(|| format!("slot {slot} has no source color"))?;
+                self.dial(slot, channel, Dials::of(source).get(channel))
             }
-            Command::Add => return self.insert(self.current.slots.len()),
+            Command::Add => self.insert(self.current.slots.len()),
             Command::Insert { after } => {
                 self.index(after)?;
-                return self.insert(after as usize);
+                self.insert(after as usize)
             }
-            Command::Delete(slot) => return self.delete(slot),
-            Command::Move { slot, to } => return self.move_slot(slot, to),
-            Command::Begin | Command::Turn { .. } | Command::End | Command::Undo => {
-                return Ok(());
-            }
-        };
+            Command::Delete(slot) => self.delete(slot),
+            Command::Move { slot, to } => self.move_slot(slot, to),
+            Command::Begin | Command::Turn { .. } | Command::End | Command::Undo => Ok(()),
+        }
+    }
+
+    /// Gives slot `slot` the color `color`, `None` for its source slot's.
+    fn recolor(&mut self, slot: i32, color: Option<(u8, u8, u8)>) -> Result<(), String> {
         let source = &self.source;
         let Some(s) = usize::try_from(slot)
             .ok()
@@ -514,7 +509,9 @@ impl PaletteDoc {
         let moved_to: Vec<Option<i32>> = (1..=old as i32)
             .map(|s| (s as usize <= colors.len()).then_some(s))
             .collect();
-        self.gesture(|doc| doc.reslot(slots, &moved_to))
+        let changed = self.gesture(|doc| doc.reslot(slots, &moved_to))?;
+        self.dials = None;
+        Ok(changed)
     }
 
     /// Slot `slot`, `None` past the palette.
@@ -794,6 +791,11 @@ impl PaletteEditor {
         &self.doc
     }
 
+    /// Slot `slot` is the selected one: see [`PaletteDoc::select`].
+    pub(crate) fn select(&mut self, slot: i32) {
+        self.doc.select(slot);
+    }
+
     /// Runs `command` on the document and saves the file when it finished
     /// a change: whether it did. The error is the toast: a refusal, or a
     /// failed write.
@@ -1012,11 +1014,197 @@ mod tests {
 
     #[test]
     fn a_typed_channel_value_sets_only_that_channel() {
-        assert_eq!(Channel::G.typed(" 255 ", Y), Ok((0x11, 0xff, 0x33)));
-        for bad in ["256", "-1", "ff", ""] {
-            let refusal = Channel::R.typed(bad, Y).unwrap_err();
-            assert!(refusal.contains("0 to 255"), "{bad}: {refusal}");
+        let mut doc = doc();
+        let set = |channel, to| Command::SetChannel {
+            slot: RED,
+            channel,
+            to,
+        };
+        run(&mut doc, &[Command::Recolor { slot: RED, to: Y }]);
+        assert_eq!(doc.run(set(Channel::G, 255.0)), Ok(true));
+        assert_eq!(doc.color(RED), Some((0x11, 0xff, 0x33)));
+        run(&mut doc, &[Command::Undo, Command::Undo]);
+        // Red is ff004d; its hue turned to green's.
+        run(&mut doc, &[set(Channel::H, 120.0)]);
+        assert_eq!(doc.color(RED), Some((0, 255, 0)));
+    }
+
+    /// Red with its saturation turned down to grey, in one drag.
+    fn greyed() -> PaletteDoc {
+        let mut doc = doc();
+        run(
+            &mut doc,
+            &[Command::Begin, turn(Channel::S, -1.0), Command::End],
+        );
+        assert_eq!(doc.color(RED), Some((255, 255, 255)));
+        doc
+    }
+
+    /// The hue slot `slot` shows, in whole degrees.
+    fn hue(doc: &PaletteDoc, slot: i32) -> String {
+        Channel::H.shown(doc.dials(slot).unwrap().get(Channel::H))
+    }
+
+    #[test]
+    fn a_hue_lost_to_grey_comes_back_in_a_later_drag() {
+        for (channel, travel) in [
+            (Channel::S, -1.0),
+            (Channel::V, -1.0),
+            (Channel::Lightness, -1.0),
+            (Channel::Lightness, 1.0),
+        ] {
+            let mut doc = doc();
+            let drag = |travel| [Command::Begin, turn(channel, travel), Command::End];
+            run(&mut doc, &drag(travel));
+            let (r, g, b) = doc.color(RED).unwrap();
+            assert!(r == g && g == b, "{channel:?} {travel}");
+            assert_eq!(hue(&doc, RED), "342");
+            run(&mut doc, &drag(-travel / 2.0));
+            let hue = Dials::of(doc.color(RED).unwrap()).get(Channel::H);
+            // Lightness keeps OKLab's hue, which drifts a little from HSV's.
+            assert!((325.0..360.0).contains(&hue), "{channel:?} {travel}: {hue}");
         }
+    }
+
+    #[test]
+    fn a_color_set_another_way_or_another_selection_forgets_the_hue() {
+        for command in [
+            Command::Recolor {
+                slot: RED,
+                to: (255, 255, 255),
+            },
+            turn(Channel::R, -0.0),
+            Command::Add,
+            Command::Insert { after: 1 },
+            Command::Delete(1),
+            Command::Move { slot: 1, to: 2 },
+        ] {
+            let mut doc = greyed();
+            run(&mut doc, &[command]);
+            assert!(doc.dials.is_none_or(|(_, d)| d.get(Channel::H) == 0.0));
+        }
+
+        let mut doc = greyed();
+        doc.select(RED);
+        assert_eq!(hue(&doc, RED), "342");
+        doc.select(1);
+        doc.select(RED);
+        assert_eq!(hue(&doc, RED), "0");
+    }
+
+    #[test]
+    fn undo_a_reset_and_an_import_forget_the_hue() {
+        // Two greys, so the color undo goes back to has no hue of its own.
+        let mut doc = greyed();
+        run(&mut doc, &[turn(Channel::V, -0.5), Command::Undo]);
+        assert_eq!(doc.color(RED), Some((255, 255, 255)));
+        assert_eq!(hue(&doc, RED), "0");
+
+        let mut doc = greyed();
+        run(&mut doc, &[Command::ResetColor(RED)]);
+        assert!(doc.dials.is_none());
+
+        let mut doc = greyed();
+        let file = pico8_hex(&[(RED, (255, 255, 255))]).join("\n");
+        assert_eq!(doc.import(file.as_bytes(), "hex"), Ok(false));
+        assert_eq!(hue(&doc, RED), "0");
+    }
+
+    #[test]
+    fn a_moved_slot_takes_its_remembered_hue_along() {
+        let mut doc = greyed();
+        run(&mut doc, &[Command::Move { slot: RED, to: 3 }]);
+        assert_eq!(hue(&doc, 3), "342");
+        assert_eq!(hue(&doc, RED), hue(&self::doc(), RED - 1));
+    }
+
+    #[test]
+    fn a_drag_of_any_encoder_back_to_its_start_is_no_undo_step() {
+        for slot in 1..=16 {
+            for channel in Channel::HSV.into_iter().chain([Channel::Lightness]) {
+                for travel in [0.13, -0.13] {
+                    let mut doc = doc();
+                    let n = channel.scale().to_n(doc.dials(slot).unwrap().get(channel));
+                    if !(0.0..=1.0).contains(&(n + travel)) {
+                        continue;
+                    }
+                    let turn = |travel| Command::Turn {
+                        slot,
+                        channel,
+                        travel,
+                        fine: false,
+                        snap: false,
+                    };
+                    run(&mut doc, &[Command::Begin, turn(travel), turn(-travel)]);
+                    assert_eq!(doc.run(Command::End), Ok(false), "{slot} {channel:?}");
+                    assert!(!doc.can_undo());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snapped_hsv_and_lightness_turns_land_on_their_steps() {
+        for (channel, travel, value) in [
+            // Red is hue 341.9, saturation and value 100, lightness 63.2.
+            (Channel::H, -0.01, 345.0),
+            (Channel::S, -0.09, 90.0),
+            (Channel::V, -0.09, 90.0),
+            (Channel::Lightness, 0.01, 65.0),
+        ] {
+            let mut doc = doc();
+            let snapped = Command::Turn {
+                slot: RED,
+                channel,
+                travel,
+                fine: false,
+                snap: true,
+            };
+            run(&mut doc, &[snapped]);
+            assert_eq!(doc.dials(RED).unwrap().get(channel), value, "{channel:?}");
+        }
+    }
+
+    #[test]
+    fn resetting_hsv_or_lightness_takes_only_it_back_to_the_source_color() {
+        let reset = |channel| Command::ResetChannel { slot: RED, channel };
+        let mut doc = doc();
+        run(
+            &mut doc,
+            &[
+                turn(Channel::H, -0.5),
+                turn(Channel::V, -0.5),
+                reset(Channel::H),
+            ],
+        );
+        assert_eq!(hue(&doc, RED), "342");
+        assert_eq!(doc.dials(RED).unwrap().get(Channel::V), 50.0);
+        run(&mut doc, &[reset(Channel::V)]);
+        assert_eq!(doc.color(RED), Some((255, 0, 77)));
+
+        run(
+            &mut doc,
+            &[turn(Channel::Lightness, 0.2), reset(Channel::Lightness)],
+        );
+        assert_eq!(doc.color(RED), Some((255, 0, 77)));
+
+        run(&mut doc, &[Command::Add]);
+        for channel in Channel::HSV.into_iter().chain([Channel::Lightness]) {
+            let refusal = doc
+                .run(Command::ResetChannel { slot: 17, channel })
+                .unwrap_err();
+            assert!(refusal.contains("no source color"), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn the_file_holds_only_the_color_an_encoder_set() {
+        let doc = greyed();
+        assert!(
+            doc.text().contains("{ from = 9, color = \"ffffff\" },"),
+            "{}",
+            doc.text()
+        );
     }
 
     #[test]

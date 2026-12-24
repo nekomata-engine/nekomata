@@ -345,7 +345,7 @@ impl State {
         let deletes = matches!(command, Command::DeleteAnimation { .. });
         if self.run(command) {
             if let Some(row) = select {
-                self.select_row(row);
+                self.select_row_in_view(row);
                 if duplicates {
                     self.start_animation_rename(row);
                 }
@@ -534,13 +534,19 @@ impl State {
         (ROWS_H / ROW_H) as usize
     }
 
-    /// Selects row `row` and scrolls it into view. Another row's block
-    /// selection doesn't carry over.
+    /// Selects row `row` where it is. Another row's block selection doesn't
+    /// carry over.
     fn select_row(&mut self, row: usize) {
         if row != self.selected {
             self.selected_frame = None;
         }
         self.selected = row;
+    }
+
+    /// Selects row `row` and scrolls it into view, for a selection that
+    /// doesn't come from a click on the row.
+    fn select_row_in_view(&mut self, row: usize) {
+        self.select_row(row);
         // The last row brings the add row after it into view too.
         let shown = Self::rows_shown();
         let bottom = if row + 1 == self.animations().len() {
@@ -621,10 +627,10 @@ pub(super) fn handle_input(
     let rows = state.animations().len();
     if rows > 0 && state.drag.is_none() {
         if rl.is_key_pressed(KeyboardKey::KEY_UP) {
-            state.select_row(state.selected.saturating_sub(1));
+            state.select_row_in_view(state.selected.saturating_sub(1));
         }
         if rl.is_key_pressed(KeyboardKey::KEY_DOWN) {
-            state.select_row((state.selected + 1).min(rows - 1));
+            state.select_row_in_view((state.selected + 1).min(rows - 1));
         }
     }
 
@@ -671,19 +677,27 @@ pub(super) fn handle_input(
     state.toast.take()
 }
 
+/// The table slot under `mouse`: a row, the add row after the last one, or
+/// an empty slot past that. The strip at the table's bottom, too short for
+/// another row, belongs to none.
+fn slot_under(state: &State, mouse: Vector2) -> Option<usize> {
+    let height = State::rows_shown() as f32 * ROW_H;
+    let slots = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, height);
+    inside(slots, mouse).then(|| state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize)
+}
+
 /// A left press at `mouse`: on a row it selects the row and presses what is
 /// under the mouse there, on "+ Add" it opens the new animation's name box,
 /// and outside the table it does nothing.
 fn press_table(state: &mut State, mouse: Vector2, now: f64) {
-    let rows_rect = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, ROWS_H);
-    if !inside(rows_rect, mouse) {
+    let Some(row) = slot_under(state, mouse) else {
         return;
-    }
+    };
     let rows = state.animations().len();
-    let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
     let y = row_y(state, row);
     if row < rows {
-        // Selecting can scroll the table; `y` stays where the row was drawn.
+        // The clicked row is already in view. Scrolling here would move
+        // another row under the second press of a double-click.
         state.select_row(row);
         press_row(state, row, y, mouse, now);
     } else if row == rows && inside(add_rect(y), mouse) {
@@ -691,11 +705,11 @@ fn press_table(state: &mut State, mouse: Vector2, now: f64) {
     }
 }
 
-/// A left press on row `row`, which was drawn at `y` when pressed: on a
-/// block's right edge it starts a retime, on a block it selects it and
-/// starts a move (a second press soon after opens its event's text box),
-/// on the mode toggle it flips loop/once, on a chip it renames, duplicates
-/// or deletes the animation, and elsewhere it clears the block selection.
+/// A left press on row `row`, drawn at `y`: on a block's right edge it
+/// starts a retime, on a block it selects it and starts a move (a second
+/// press soon after opens its event's text box), on the mode toggle it flips
+/// loop/once, on a chip it renames, duplicates or deletes the animation, and
+/// elsewhere it clears the block selection.
 fn press_row(state: &mut State, row: usize, y: f32, mouse: Vector2, now: f64) {
     if let Some(chip) = RowChip::ALL
         .into_iter()
@@ -790,12 +804,10 @@ pub(super) fn cursor(state: &State, mouse: Vector2) -> MouseCursor {
 
 /// Whether `mouse` is on a block's right edge, as `press_row` hit-tests it.
 fn edge_under(state: &State, mouse: Vector2) -> bool {
-    let rows_rect = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, ROWS_H);
-    if !inside(rows_rect, mouse) || mouse.x < TIME_X {
+    if mouse.x < TIME_X {
         return false;
     }
-    let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
-    let Some(named) = state.animations().get(row) else {
+    let Some(named) = slot_under(state, mouse).and_then(|row| state.animations().get(row)) else {
         return false;
     };
     let x = mouse.x - TIME_X + state.timeline.scroll;
@@ -1796,26 +1808,76 @@ mod tests {
         assert_eq!(name_box(&state), Some((Naming::Rename(1), "walk_copy")));
     }
 
-    #[test]
-    fn a_chip_on_the_last_row_works_when_selecting_the_row_scrolls_the_table() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let mut state = opened(&dir);
-        let shown = State::rows_shown();
-        for i in 1..shown {
+    /// Adds animations to `state` until it has `rows`, without scrolling.
+    fn fill_rows(state: &mut State, rows: usize) {
+        for i in state.animations().len()..rows {
             state.run(Command::AddAnimation {
                 name: format!("run_{i}"),
             });
         }
-        assert_eq!((state.animations().len(), state.first_row), (shown, 0));
+        assert_eq!((state.animations().len(), state.first_row), (rows, 0));
+    }
+
+    #[test]
+    fn a_double_click_on_a_block_of_the_last_visible_row_opens_its_event() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        let shown = State::rows_shown();
+        fill_rows(&mut state, shown);
+        let last = shown - 1;
+        state.run(Command::InsertFrames {
+            animation: last,
+            at: 0,
+            sprs: vec![1],
+        });
+
+        let block = state
+            .timeline
+            .blocks(&state.animations()[last].animation.frames)[0];
+        let mouse = Vector2::new(
+            TIME_X + block.x + block.w / 2.0,
+            row_y(&state, last) + ROW_H / 2.0,
+        );
+        press_table(&mut state, mouse, 0.0);
+        assert_eq!((state.selected, state.selected_frame), (last, Some(0)));
+        assert_eq!(state.first_row, 0, "a click doesn't scroll the table");
+
+        press_table(&mut state, mouse, DOUBLE_CLICK_SECS / 2.0);
+        assert_eq!(state.first_row, 0);
+        assert_eq!(state.entry.as_ref().map(|e| e.key), Some((last, 0)));
+    }
+
+    #[test]
+    fn a_press_below_the_last_visible_row_does_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        let shown = State::rows_shown();
+        fill_rows(&mut state, shown + 1);
+
+        let below = ROWS_Y + shown as f32 * ROW_H;
+        assert!(below < ROWS_Y + ROWS_H, "the table has a strip under it");
+        press_table(&mut state, Vector2::new(AREA_X + 1.0, below), 0.0);
+        assert_eq!((state.selected, state.first_row), (0, 0));
+    }
+
+    #[test]
+    fn a_chip_on_the_last_visible_row_works_on_the_first_press() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        let shown = State::rows_shown();
+        fill_rows(&mut state, shown);
 
         let last = shown - 1;
         let dup = chip_rect(row_y(&state, last), RowChip::Duplicate);
         let mouse = Vector2::new(dup.x + dup.width / 2.0, dup.y + dup.height / 2.0);
         press_table(&mut state, mouse, 0.0);
 
-        assert!(state.first_row > 0, "the press scrolled the table");
         assert_eq!(state.animations().len(), shown + 1);
         assert_eq!(state.selected, shown, "the copy is selected");
+        assert!(
+            (state.first_row..state.first_row + shown).contains(&state.selected),
+            "the copy is scrolled into view"
+        );
         let copy = format!("run_{last}_copy");
         assert_eq!(
             name_box(&state),

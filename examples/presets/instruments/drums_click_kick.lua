@@ -2,12 +2,15 @@
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.BASS_DRUM,
-  harmonics = 0.45,
-  timbre = 0.6,
-  morph = 0.45,
-  freq = 55,
+  harmonics = 0.5,
+  timbre = 0.65,
+  morph = 0.5,
+  freq = 52,
   volume = 0.76,
-  pin = 55,
+  pin = 52,
   amp = 1,
   aux = 1,
+  mods = {
+    { shape = synth.DRUM, dest = synth.PITCH, amount = 12, attack = 0, hold = 0, decay = 30 },
+  },
 }

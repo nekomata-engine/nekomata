@@ -2,12 +2,12 @@
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
   model = synth.HI_HAT,
-  harmonics = 0.6,
-  timbre = 0.75,
-  morph = 0.15,
-  freq = 400,
+  harmonics = 0.3,
+  timbre = 0.9,
+  morph = 0.2,
+  freq = 270,
   volume = 1,
-  pin = 400,
-  amp = 1,
-  aux = 1,
+  pin = 270,
+  amp = 2,
+  aux = 0,
 }

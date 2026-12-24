@@ -421,7 +421,8 @@ a sample part's job.
 an `AHD` of 4000 ms; both hats play one open hat, cut by a `DRUM` of 120 ms or
 an `AHD` of 900 ms. The stand-ins in `examples/presets/sfx/` are dry bounces of
 `drums_crash_bright` (its first 2.5 s) and `drums_hat_open` (0.8 s), the last
-30% faded out, normalized to -1 dBFS as recordings usually are.
+30% faded out, normalized to -1 dBFS as recordings usually are; `just stand-ins`
+regenerates them.
 
 **Tom.** `BASS_DRUM` aux 0, unpinned (the note sets the pitch, so one
 preset plays every tom), harmonics 0.2, timbre 0.45, morph 0.45; or

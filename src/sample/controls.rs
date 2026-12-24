@@ -78,8 +78,8 @@ impl PlayMode {
 }
 
 /// A sample part's controls, each set: its play mode, its stretch
-/// (fractions of the sample, or of its slice), how many slices it cuts
-/// the sample into and how far it lowers the sample's rate.
+/// (fractions of the sample, or of its slice) and how many slices it cuts
+/// the sample into.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SampleControls {
     pub(crate) play_mode: PlayMode,
@@ -87,7 +87,6 @@ pub(crate) struct SampleControls {
     pub(crate) loop_start: f32,
     pub(crate) length: f32,
     pub(crate) slices: u8,
-    pub(crate) degrade: f32,
 }
 
 impl SampleControls {
@@ -99,13 +98,11 @@ impl SampleControls {
         loop_start: 0.0,
         length: 1.0,
         slices: 1,
-        degrade: 0.0,
     };
 }
 
 /// A part's sample controls from its Lua table, each optional: the
-/// `play_mode`, `start`, `loop_start`, `length`, `slices` and `degrade`
-/// keys.
+/// `play_mode`, `start`, `loop_start`, `length` and `slices` keys.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct SampleControlOpts {
     pub(crate) play_mode: Option<PlayMode>,
@@ -115,9 +112,6 @@ pub(crate) struct SampleControlOpts {
     /// How many equal slices the part cuts its sample into,
     /// `1..=MAX_SLICES`.
     pub(crate) slices: Option<u8>,
-    /// How far the part lowers its sample's rate; the reader refuses it
-    /// on a model part.
-    pub(crate) degrade: Option<f32>,
 }
 
 impl SampleControlOpts {
@@ -147,7 +141,6 @@ impl SampleControlOpts {
             loop_start: fraction("loop_start")?,
             length: fraction("length")?,
             slices: read_slices(opts)?,
-            degrade: opts.get::<Option<f32>>("degrade")?,
         })
     }
 
@@ -160,7 +153,6 @@ impl SampleControlOpts {
             loop_start: self.loop_start.unwrap_or(d.loop_start),
             length: self.length.unwrap_or(d.length),
             slices: self.slices.unwrap_or(d.slices),
-            degrade: self.degrade.unwrap_or(d.degrade),
         }
     }
 
@@ -175,7 +167,6 @@ impl SampleControlOpts {
             loop_start: Fraction::new(c.loop_start),
             length: Fraction::new(c.length),
             slices: c.slices,
-            degrade: Fraction::new(c.degrade),
         }
     }
 }

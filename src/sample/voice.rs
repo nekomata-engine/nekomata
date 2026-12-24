@@ -12,21 +12,12 @@
 //! level, as it runs a model's output.
 
 use super::{PlayMode, SLICE_BASE_NOTE, SampleData, SampleSettings};
+use crate::degrade::Hold;
 use crate::plaits::semitones_to_ratio;
 use crate::synth::SAMPLE_RATE;
 
 /// The note that plays a sample at the speed it was recorded: C4.
 pub(crate) const ROOT_NOTE: f32 = 60.0;
-
-/// How many octaves full degrade lowers the rate: each frame read is held
-/// for `2^6 = 64` mixer samples, 750 Hz at 48 kHz.
-const DEGRADE_OCTAVES: f32 = 6.0;
-
-/// How many mixer samples a part at `degrade` (`0.0..=1.0`) holds each
-/// frame it reads: 1 at 0, doubling each sixth of the way to 64 at 1.
-pub(crate) fn hold_samples(degrade: f32) -> f32 {
-    (DEGRADE_OCTAVES * degrade).exp2()
-}
 
 /// What a part's modulators add to its stretch's start, loop start and
 /// length this frame, as fractions of the sample (or of its slice).
@@ -80,12 +71,8 @@ pub(crate) struct SampleVoice {
     start: f32,
     loop_start: f32,
     length: f32,
-    /// The part's degrade before modulators.
-    degrade: f32,
-    /// The frame a degraded part holds, and how many mixer samples it
-    /// holds it still; `0` reads a new one.
-    held: (f32, f32),
-    hold_left: f32,
+    /// The frame a degraded part holds.
+    hold: Hold,
 }
 
 impl SampleVoice {
@@ -106,9 +93,7 @@ impl SampleVoice {
             start: 0.0,
             loop_start: 0.0,
             length: 1.0,
-            degrade: 0.0,
-            held: (0.0, 0.0),
-            hold_left: 0.0,
+            hold: Hold::EMPTY,
         }
     }
 
@@ -131,7 +116,6 @@ impl SampleVoice {
             start: settings.start.get(),
             loop_start: settings.loop_start.get(),
             length: settings.length.get(),
-            degrade: settings.degrade.get(),
             ..Self::silent()
         };
         if slices == 1 {
@@ -159,8 +143,7 @@ impl SampleVoice {
             reversed: self.play_mode.starts_reversed(),
             region_begin: frames * k / slices,
             region_end: frames * (k + 1) / slices,
-            held: (0.0, 0.0),
-            hold_left: 0.0,
+            hold: Hold::EMPTY,
             ..*self
         };
         true
@@ -262,14 +245,14 @@ impl SampleVoice {
     /// The next frame, left and right, at `note` (a fractional MIDI
     /// note: [`ROOT_NOTE`] plays the recorded speed, each octave up
     /// twice it), with the stretch moved by `offsets` and the part's
-    /// degrade by `degrade_offset` (its modulators), and moves on.
+    /// `degrade`, modulators included, and moves on.
     /// `None` once the sample has run out.
     #[inline]
     pub(crate) fn next_frame(
         &mut self,
         note: f32,
         offsets: StretchOffsets,
-        degrade_offset: f32,
+        degrade: f32,
     ) -> Option<(f32, f32)> {
         let data = self.data?;
         let speed = self.rate_ratio * semitones_to_ratio(note - ROOT_NOTE);
@@ -294,17 +277,9 @@ impl SampleVoice {
             pos + step
         });
         let i = (pos.max(0.0) as usize).clamp(self.region_begin, self.region_end - 1);
-        // A NaN offset plays undegraded rather than hold forever.
-        let degrade = (self.degrade + degrade_offset).clamp(0.0, 1.0);
-        if degrade > 0.0 {
-            if self.hold_left <= 0.0 {
-                self.held = data.frame(i);
-                self.hold_left += hold_samples(degrade);
-            }
-            self.hold_left -= 1.0;
-            return Some(self.held);
+        if let Some(held) = self.hold.next(degrade, || data.frame(i)) {
+            return Some(held);
         }
-        self.hold_left = 0.0;
         let frac = (pos - i as f64).clamp(0.0, 1.0) as f32;
         let (l0, r0) = data.frame(i);
         let (l1, r1) = if i + 1 < self.region_end {
@@ -352,7 +327,6 @@ mod tests {
             loop_start: Fraction::new(loop_start),
             length: Fraction::new(length),
             slices: 1,
-            degrade: Fraction::new(0.0),
         }
     }
 

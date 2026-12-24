@@ -96,6 +96,13 @@ the sample editor (record, crop, normalise, auto-slice), degrade on model
 parts, bit-depth reduction, compressed sample formats, and a cap on
 sample memory. Removing the Jukebox tab is #381.
 
+**Amendment, 2026-12-24 (degrade on model parts).** A model part has a
+`degrade` too, the same control with the same hold, on what the model
+renders and before the rest of its tone, so a synthesized drum can have an
+early sampling drum machine's low rate without a recording. It is off by
+default, moved by `synth.DEGRADE` modulators and `DEG` as on a sample part,
+and costs next to nothing while off. Bit-depth reduction stays out.
+
 ## Considered options
 
 - **Keep `sfx.play` on raylib beside sample parts.** No breaking change,

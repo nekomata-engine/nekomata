@@ -55,12 +55,14 @@ mod config;
 mod controller;
 mod data_file;
 mod debug;
+mod degrade;
 mod diag;
 mod effect;
 mod error;
 mod font;
 #[cfg(desktop)]
 mod font_bake;
+mod fraction;
 mod frame_dt;
 #[cfg(any(web, test))]
 mod frame_pacer;

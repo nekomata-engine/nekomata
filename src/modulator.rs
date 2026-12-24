@@ -440,8 +440,7 @@ pub enum ModDest {
     Resonance,
     /// The crossfade to the model's aux output, as [`ModDest::Harmonics`].
     Aux,
-    /// A sample part's degrade, as [`ModDest::Harmonics`]. A model part
-    /// has none, so a modulator aimed here moves nothing on one.
+    /// The part's degrade, as [`ModDest::Harmonics`].
     Degrade,
     /// A sample part's start, as a fraction of its sample: offset by
     /// `amount * contour` (amount `-1..=1`), the sum clamped to `0..=1`.
@@ -462,7 +461,7 @@ impl ModDest {
         if sample_part {
             !matches!(self, Harmonics | Timbre | Morph | Aux)
         } else {
-            !matches!(self, Degrade | Start | LoopStart | Length)
+            !matches!(self, Start | LoopStart | Length)
         }
     }
 

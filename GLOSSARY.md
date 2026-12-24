@@ -653,7 +653,8 @@ details, no specs.
   _Avoid_: layer, oscillator, element, partial.
 - **Model** (ADR 0021) — the synthesis method of a **part**, taken
   from Mutable Instruments Plaits (virtual analog, FM, speech, snare, and
-  others), shaped by three controls: harmonics, timbre and morph. Every
+  others) or nekomata's own for a sound no Plaits model makes, shaped by
+  three controls: harmonics, timbre and morph. Every
   part plays one; a part that names none plays virtual analog
   (`synth.VA`).
   _Avoid_: waveform and shape parameter (the five oscillators and their
@@ -673,8 +674,8 @@ details, no specs.
   part cuts its sample into; the note picks which one plays, from C0 up, at
   the sample's own pitch.
   _Avoid_: effect, FX, chop, region.
-- **Degrade** (ADR 0033) — a **sample** part's lowering of its sample
-  rate, for a lo-fi crunch.
+- **Degrade** (ADR 0033) — a **part**'s lowering of its sample rate, for a
+  lo-fi crunch, whether it plays a **model** or a **sample**.
   _Avoid_: effect, FX, bit-crush (that lowers the bit depth, which
   nekomata doesn't do).
 - **DX7 voice** (ADR 0021) — one DX7 sound's parameters (Yamaha's 155-byte

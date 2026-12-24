@@ -36,6 +36,8 @@
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::degrade::Hold;
+use crate::fraction::Fraction;
 use crate::modulator::{
     DEFAULT_LFO_HZ, DEFAULT_TEMPO_BPM, EnvSpec, Envelope, LfoRate, LfoShape, MOD_SLOTS, ModDest,
     ModShape, ModSlots, ModSpec, Modulators, lfo_sync_beats,
@@ -168,9 +170,8 @@ pub struct PartOpts {
     /// the stem of a file under `sfx/`). The reader refuses it beside a
     /// `model`.
     pub(crate) sample: Option<SampleName>,
-    /// A sample part's play mode, stretch, slices and degrade
-    /// (`play_mode`, `start`, `loop_start`, `length`, `slices`,
-    /// `degrade`).
+    /// A sample part's play mode, stretch and slices (`play_mode`,
+    /// `start`, `loop_start`, `length`, `slices`).
     pub(crate) sample_controls: SampleControlOpts,
     pub harmonics: Option<f32>,
     pub timbre: Option<f32>,
@@ -187,6 +188,8 @@ pub struct PartOpts {
     pub resonance: Option<f32>,
     pub amp: Option<f32>,
     pub aux: Option<f32>,
+    /// How far the part lowers its sample rate, whatever it plays.
+    pub degrade: Option<f32>,
     /// Whether the part's low-pass gate is on, with its decay and colour
     /// (`gate_color` in Lua, as the API spells it).
     pub low_pass_gate: Option<bool>,
@@ -379,11 +382,6 @@ impl PartOpts {
             ));
         }
         let sample_controls = SampleControlOpts::from_lua_table(opts)?;
-        if sample_controls.degrade.is_some() && sample.is_none() {
-            return Err(mlua::Error::runtime(
-                "`degrade` belongs to sample parts: a part playing a model has none",
-            ));
-        }
         if let Some(m) = model
             && Model::from_i32(m).is_none()
         {
@@ -419,6 +417,7 @@ impl PartOpts {
             resonance: opts.get::<Option<f32>>("resonance")?,
             amp: opts.get::<Option<f32>>("amp")?,
             aux: opts.get::<Option<f32>>("aux")?,
+            degrade: opts.get::<Option<f32>>("degrade")?,
             low_pass_gate: opts.get::<Option<bool>>("low_pass_gate")?,
             gate_decay: opts.get::<Option<f32>>("gate_decay")?,
             gate_colour: opts.get::<Option<f32>>("gate_color")?,
@@ -478,6 +477,7 @@ impl PartOpts {
                     .unwrap_or(1.0)
                     .clamp(0.0, MAX_PART_AMP),
                 aux: unit(self.aux, 0.0),
+                degrade: Fraction::new(self.degrade.unwrap_or(0.0)),
                 low_pass_gate: self.gated().then(|| self.gate_settings()),
             },
             transpose: finite_or_zero(self.transpose),
@@ -818,8 +818,9 @@ pub struct Part {
 }
 
 /// One of a playing voice's sound controls a song can move (ADR 0024):
-/// a part's ten continuous ones (the model's three, the tone's three,
-/// then a sample's four, ADR 0033), set on every part, then a sample
+/// a part's ten continuous ones (the model's three, the filter's two and
+/// the aux mix, a sample's three, ADR 0033, then the degrade), set on
+/// every part, then a sample
 /// part's two choices, its slice and play mode, then the voice's own pan
 /// offset (ADR 0031) and its two send levels (ADR 0027). A model part
 /// ignores the sample's controls and a sample part the model's. A game
@@ -838,7 +839,8 @@ pub enum SoundControl {
     LoopStart,
     /// How long its stretch is (`LEN`).
     Length,
-    /// How far it lowers its sample's rate (`DEG`).
+    /// How far a part, of a model or a sample, lowers its sample rate
+    /// (`DEG`).
     Degrade,
     /// The slice a sliced sample part plays, from 0, cued from its start
     /// (`SLI`); a slice past its last, or an unsliced part, keeps playing
@@ -927,7 +929,7 @@ impl SoundControl {
             Self::Start => sample(|s| s.start.get()),
             Self::LoopStart => sample(|s| s.loop_start.get()),
             Self::Length => sample(|s| s.length.get()),
-            Self::Degrade => sample(|s| s.degrade.get()),
+            Self::Degrade => part.tone.degrade.get(),
             // Choices, not ramps: `PartVoice::set_sound` sets them.
             Self::Slice | Self::PlayMode => 0.0,
             // The voice's own, not a part's: `Voice::from_patch` starts it
@@ -1162,6 +1164,9 @@ struct PartVoice {
     model_pending: bool,
     /// Where a sample part is in its sample; silent for a model part.
     sample: SampleVoice,
+    /// The frame a degraded model part holds, its main and aux outputs; a
+    /// sample part's is in `sample`.
+    hold: Hold,
     /// What the part does to its model's sound: filter, amp, aux
     /// crossfade, low-pass gate.
     tone: PartTone,
@@ -1331,6 +1336,7 @@ impl PartVoice {
             model: None,
             model_pending: false,
             sample: SampleVoice::silent(),
+            hold: Hold::EMPTY,
             tone: PartTone::silent(),
             mods: Modulators::silent(),
             offset_semitones: 0.0,
@@ -1364,6 +1370,7 @@ impl PartVoice {
             model: sample.is_none().then_some(p.model),
             model_pending: true,
             sample: sample.unwrap_or(SampleVoice::silent()),
+            hold: Hold::EMPTY,
             tone: PartTone::start(p.tone),
             mods: Modulators::new(&p.mods, tempo_bpm),
             offset_semitones: p.transpose + p.detune_cents / 100.0,
@@ -1385,8 +1392,8 @@ impl PartVoice {
     /// them into `out` (a stereo sample into its sides), and advances it. The
     /// voice plays note `freq_hz`, bent on each sample by `glide_semis` (as
     /// long as `out`), with its note held while `gate`. The model plays through
-    /// `renderer` (silent without one), or the sample plays at the note's
-    /// speed, then through the part's own tone, moved by its own modulators.
+    /// `renderer` (silent without one), its frames held while degraded, or the
+    /// sample plays at the note's speed, then through the part's own tone, moved by its own modulators.
     /// Silent while waiting out its delay; clears `active` once its modulators
     /// finish, its sound falls silent or its sample runs out, and returns how
     /// many samples it played until then: all of them while it plays on, none
@@ -1448,6 +1455,7 @@ impl PartVoice {
     ) -> usize {
         let mut level = [0.0f32; BLOCK_SIZE];
         let mut aux_offset = [0.0f32; BLOCK_SIZE];
+        let mut degrade = [0.0f32; BLOCK_SIZE];
         let mut model_gate = [false; BLOCK_SIZE];
         let mut len = out.len();
         let mut done = false;
@@ -1491,6 +1499,7 @@ impl PartVoice {
                 };
             }
             aux_offset[k] = moved(SoundControl::Aux, ModDest::Aux);
+            degrade[k] = ramp(SoundControl::Degrade).value + mods.offset(ModDest::Degrade);
             if sampled {
                 let (base_hz, semis) = self.placed(freq_hz, glide_semis[k]);
                 // A slice plays at the sample's own pitch: the note picked it.
@@ -1508,8 +1517,7 @@ impl PartVoice {
                     loop_start: moved(SoundControl::LoopStart, ModDest::LoopStart),
                     length: moved(SoundControl::Length, ModDest::Length),
                 };
-                let degrade = moved(SoundControl::Degrade, ModDest::Degrade);
-                match self.sample.next_frame(note, stretch, degrade) {
+                match self.sample.next_frame(note, stretch, degrade[k]) {
                     Some((l, r)) => {
                         frames[0][k] = l;
                         frames[1][k] = r;
@@ -1566,7 +1574,18 @@ impl PartVoice {
                 .render(s, s, &aux_offset[..len], || filter, || first_note, raw_left);
         } else if let (Some(_), Some(renderer), Some(controls)) = (&self.model, renderer, controls)
         {
-            let (main, aux) = renderer.take(len, model_gate[0], || controls);
+            let (mut main, mut aux) = renderer.take(len, model_gate[0], || controls);
+            if degrade[..len].iter().any(|&d| d > 0.0) {
+                let [held_main, held_aux] = &mut frames;
+                for k in 0..len {
+                    let frame = (main[k], aux[k]);
+                    (held_main[k], held_aux[k]) =
+                        self.hold.next(degrade[k], || frame).unwrap_or(frame);
+                }
+                (main, aux) = (&held_main[..len], &held_aux[..len]);
+            } else {
+                self.hold = Hold::EMPTY;
+            }
             self.tone.render(
                 main,
                 aux,
@@ -3006,7 +3025,6 @@ pub(crate) mod voice_budget;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sample::Fraction;
 
     /// Slots holding just a level envelope at full amount.
     fn level(shape: ModShape, env: EnvSpec) -> ModSlots {
@@ -3936,32 +3954,87 @@ mod tests {
     }
 
     #[test]
-    fn degrade_belongs_to_sample_parts() {
-        let err = read("return { degrade = 0.5 }").unwrap_err();
-        assert!(
-            err.contains("`degrade` belongs to sample parts"),
-            "a model part: {err}"
-        );
-        let err = read("return { model = synth.FM2, degrade = 0.5 }").unwrap_err();
-        assert!(err.contains("`degrade`"), "a named model: {err}");
+    fn a_part_of_a_model_or_a_sample_reads_its_degrade() {
         let degrade = |table: &str| {
             let part = read(table).unwrap().parts[0].unwrap().resolve();
-            part.sample.unwrap().degrade
+            part.tone.degrade.get()
         };
-        assert_eq!(
-            degrade("return { sample = 'kick' }"),
-            Fraction::new(0.0),
-            "off by default"
+        for source in ["model = synth.FM2", "sample = 'kick'"] {
+            let with = |key: &str| degrade(&format!("return {{ {source}{key} }}"));
+            assert_eq!(with(""), 0.0, "{source}: off by default");
+            assert_eq!(with(", degrade = 0.25"), 0.25, "{source}");
+            assert_eq!(with(", degrade = 3"), 1.0, "{source}: clamped");
+        }
+    }
+
+    /// The first 60 ms of a held, quiet VA part (`fields` added), one float
+    /// a frame.
+    fn degraded_va(fields: &str, posts: &[Event]) -> Vec<f32> {
+        let e = fresh();
+        e.post(Event::NoteOn(instrument(
+            1,
+            &format!(
+                "return {{ model = 0, freq = 220, volume = 0.1, shape = 1, attack = 0,
+                   decay = 0, sustain = 1{fields} }}"
+            ),
+        )));
+        for event in posts {
+            e.post(*event);
+        }
+        render_ms(&e, 60)
+    }
+
+    /// Whether `out`, past the mixer's opening ramps, only moves every
+    /// `step` frames, and does move.
+    fn moves_every(out: &[f32], step: usize) -> bool {
+        let from = frames(20) / step * step;
+        let moved = |k: usize| out[k] != out[k - 1];
+        (from + 1..out.len()).all(|k| k % step == 0 || !moved(k))
+            && (from + step..out.len()).step_by(step).any(moved)
+    }
+
+    #[test]
+    fn a_degraded_model_part_holds_each_sample_for_longer() {
+        for (degrade, step) in [("0.5", 8), ("1", 64)] {
+            let out = degraded_va(&format!(", degrade = {degrade}"), &[]);
+            assert!(moves_every(&out, step), "degrade {degrade}");
+        }
+        assert!(!moves_every(&degraded_va("", &[]), 8), "off by default");
+        assert_eq!(degraded_va(", degrade = 0", &[]), degraded_va("", &[]));
+    }
+
+    #[test]
+    fn a_degraded_model_part_holds_its_aux_output_too() {
+        let out = degraded_va(", aux = 1, degrade = 0.5", &[]);
+        assert!(moves_every(&out, 8));
+    }
+
+    #[test]
+    fn a_modulator_or_a_song_moves_a_model_parts_degrade() {
+        let modulated = degraded_va_mods();
+        assert!(moves_every(&modulated, 8), "a modulator");
+        let set = Event::SetSound {
+            id: 1,
+            control: SoundControl::Degrade,
+            value: Some(1.0),
+        };
+        assert!(
+            moves_every(&degraded_va(", degrade = 0.5", &[set]), 64),
+            "DEG"
         );
-        assert_eq!(
-            degrade("return { sample = 'kick', degrade = 0.25 }"),
-            Fraction::new(0.25)
-        );
-        assert_eq!(
-            degrade("return { sample = 'kick', degrade = 3 }"),
-            Fraction::new(1.0),
-            "clamped"
-        );
+    }
+
+    /// As [`degraded_va`], its degrade lifted from 0 to 0.5 by a held
+    /// envelope.
+    fn degraded_va_mods() -> Vec<f32> {
+        let e = fresh();
+        e.post(Event::NoteOn(instrument(
+            1,
+            "return { model = 0, freq = 220, volume = 0.1, mods = {
+               { shape = 1, attack = 0, decay = 0, sustain = 1 },
+               { shape = 1, attack = 0, decay = 0, sustain = 1, dest = 8, amount = 0.5 } } }",
+        )));
+        render_ms(&e, 60)
     }
 
     #[test]
@@ -5299,7 +5372,7 @@ mod tests {
     fn patch_opts_reads_a_parts_tone_controls() {
         let tone = tone_of(
             "return { model = 0, filter = 1, cutoff = 0.3, resonance = 0.6, amp = 0.5,
-               aux = 0.25, low_pass_gate = true, gate_decay = 0.7, gate_color = 0.2 }",
+               aux = 0.25, degrade = 0.4, low_pass_gate = true, gate_decay = 0.7, gate_color = 0.2 }",
         )
         .unwrap();
         assert_eq!(
@@ -5310,6 +5383,7 @@ mod tests {
                 resonance: 0.6,
                 amp: 0.5,
                 aux: 0.25,
+                degrade: Fraction::new(0.4),
                 low_pass_gate: Some(GateSettings {
                     decay: 0.7,
                     colour: 0.2,

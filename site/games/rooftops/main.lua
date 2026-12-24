@@ -1,0 +1,241 @@
+-- Rooftops: the game on the website's front page. A nekomata hops from roof
+-- to roof and collects lanterns. It plays itself until you press something.
+--
+--   BTN1 (J / A), space or a click: jump. Hold for a higher jump.
+
+-- Try changing these.
+local GRAVITY = 560
+local JUMP = 215
+local START_SPEED = 80
+local CAT_COLOR = gfx.COLOR_TRUE_WHITE -- a tint: gfx.COLOR_PINK, gfx.COLOR_BLUE...
+
+local CAT_X = 72
+local SPR = neko.SPRITE_SIZE
+local Jump = require("instruments.jump")
+local Lantern = require("instruments.lantern")
+local Fall = require("instruments.fall")
+
+function _config()
+  return { name = "Rooftops", touch_buttons = { input.BTN1 } }
+end
+
+local function add_roof(x, y, w)
+  local roof = { x = x, y = y, w = w, lanterns = {}, windows = {} }
+  if x > 0 then
+    for i = 1, math.random(1, 3) do
+      table.insert(roof.lanterns, { x = 14 + i * 18, y = -30 - (i % 2) * 10 })
+    end
+  end
+  for wx = 10, w - 14, 16 do
+    for wy = 20, 100, 20 do
+      if math.random() < 0.45 then table.insert(roof.windows, { x = wx, y = wy }) end
+    end
+  end
+  table.insert(State.roofs, roof)
+end
+
+local function start(demo)
+  State = {
+    demo = demo,
+    best = State and State.best or 0,
+    scroll = 0,
+    speed = START_SPEED,
+    y = 100,
+    vy = 0,
+    grounded = true,
+    score = 0,
+    over = false,
+    roofs = {},
+    sparks = {},
+    stars = {},
+  }
+  for _ = 1, 40 do
+    table.insert(State.stars, { x = math.random(0, 319), y = math.random(0, 90), t = math.random() * 6 })
+  end
+  add_roof(-10, 130, 250)
+end
+
+function _init()
+  math.randomseed(7)
+  start(true)
+end
+
+local function jump_pressed()
+  return input.pressed(input.BTN1) or input.key_pressed(input.KEY_SPACE)
+    or input.mouse_pressed(input.MOUSE_LEFT)
+end
+
+local function jump_held()
+  return input.held(input.BTN1) or input.key_held(input.KEY_SPACE)
+    or input.mouse_held(input.MOUSE_LEFT)
+end
+
+-- The roof under world position `x`, if any.
+local function roof_at(x)
+  for _, r in ipairs(State.roofs) do
+    if x >= r.x and x <= r.x + r.w then return r end
+  end
+end
+
+local function hop()
+  State.vy = -JUMP
+  State.grounded = false
+  if not State.demo then synth.sfx(Jump) end
+end
+
+local function burst(x, y)
+  for i = 1, 8 do
+    local v = util.vec_from_angle(i * math.pi / 4, 50)
+    table.insert(State.sparks, { x = x, y = y, vx = v.x, vy = v.y, life = 0.4 })
+  end
+end
+
+local function update_lanterns(roof)
+  for i = #roof.lanterns, 1, -1 do
+    local l = roof.lanterns[i]
+    local x, y = roof.x + l.x, roof.y + l.y
+    if util.vec_dist({ x = x, y = y }, { x = State.scroll + CAT_X + 8, y = State.y + 8 }) < 15 then
+      table.remove(roof.lanterns, i)
+      State.score = State.score + 1
+      burst(x, y)
+      if not State.demo then synth.sfx(Lantern) end
+    end
+  end
+end
+
+function _update(dt)
+  local pressed = jump_pressed()
+  if State.demo and pressed then
+    start(false)
+    return
+  end
+  if State.over then
+    if pressed then start(false) end
+    return
+  end
+
+  State.speed = math.min(State.speed + dt * 2, 170)
+  State.scroll = State.scroll + State.speed * dt
+  local cat = State.scroll + CAT_X
+
+  -- The next roof is placed within reach at the current speed.
+  local last = State.roofs[#State.roofs]
+  if last.x + last.w < State.scroll + 420 then
+    local gap = State.speed * (0.35 + math.random() * 0.2)
+    local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
+    add_roof(last.x + last.w + gap, y, math.random(90, 170))
+  end
+  if State.roofs[1].x + State.roofs[1].w < State.scroll - 20 then table.remove(State.roofs, 1) end
+
+  -- Either foot on a roof holds the cat up.
+  local roof = roof_at(cat + 3) or roof_at(cat + 11)
+  if State.grounded then
+    local at_edge = not roof_at(cat + 14)
+    if State.demo and at_edge or pressed then hop() end
+    if not roof then State.grounded = false end
+  end
+  if not State.grounded then
+    local short = State.vy < 0 and not State.demo and not jump_held()
+    local before = State.y
+    State.vy = State.vy + GRAVITY * (short and 2.2 or 1) * dt
+    State.y = State.y + State.vy * dt
+    if roof and State.vy >= 0 and before + SPR <= roof.y + 5 and State.y + SPR >= roof.y then
+      State.y, State.vy, State.grounded = roof.y - SPR, 0, true
+    end
+  end
+
+  for _, r in ipairs(State.roofs) do
+    update_lanterns(r)
+  end
+  for i = #State.sparks, 1, -1 do
+    local s = State.sparks[i]
+    s.x, s.y, s.life = s.x + s.vx * dt, s.y + s.vy * dt, s.life - dt
+    if s.life <= 0 then table.remove(State.sparks, i) end
+  end
+
+  if State.y > neko.GAME_H + 10 then
+    if State.demo then
+      start(true)
+      return
+    end
+    State.over = true
+    State.best = math.max(State.best, State.score)
+    effect.screen_shake(0.3, 4)
+    effect.flash(0.1, gfx.COLOR_RED)
+    synth.sfx(Fall)
+  end
+end
+
+-- A row of far-off roofs, `depth` of the way to the horizon.
+local function draw_skyline(depth, base, color, step)
+  local offset = State.scroll * depth
+  local first = math.floor(offset / step)
+  for i = first, first + math.ceil(neko.GAME_W / step) + 1 do
+    local h = (i * 37) % 34
+    local x = i * step - offset
+    gfx.rect_fill(x, base - h, step - 6, 180, color)
+    gfx.tri_fill(x - 4, base - h, x + step - 2, base - h, x + (step - 6) / 2, base - h - 12, color)
+  end
+end
+
+local function draw_roof(r)
+  local x = r.x - State.scroll
+  gfx.rect_fill(x + 4, r.y, r.w - 8, 180, gfx.COLOR_BLACK)
+  for _, w in ipairs(r.windows) do
+    gfx.rect_fill(x + w.x, r.y + w.y, 6, 9, gfx.COLOR_ORANGE)
+    gfx.rect_fill(x + w.x, r.y + w.y, 6, 4, gfx.COLOR_YELLOW)
+  end
+  gfx.rect_fill(x, r.y, r.w, 3, gfx.COLOR_PINK)
+  gfx.rect_fill(x, r.y + 3, r.w, 6, gfx.COLOR_RED)
+  for tx = 4, r.w - 4, 8 do
+    gfx.rect_fill(x + tx, r.y + 5, 2, 6, gfx.COLOR_DARK_PURPLE)
+  end
+  for _, l in ipairs(r.lanterns) do
+    local lx, ly = x + l.x, r.y + l.y + math.sin(neko.elapsed * 3 + l.x) * 2
+    gfx.circ_fill(lx, ly, 9, gfx.COLOR_ORANGE, 0.25)
+    gfx.rect_fill(lx - 2, ly - 6, 4, 12, gfx.COLOR_DARK_PURPLE)
+    gfx.circ_fill(lx, ly, 5, gfx.COLOR_ORANGE)
+    gfx.rect_fill(lx - 1, ly - 3, 3, 6, gfx.COLOR_YELLOW)
+  end
+end
+
+local function centered(text, y, color)
+  gfx.text(text, math.floor((neko.GAME_W - neko.measure_text(text)) / 2), y, color)
+end
+
+function _draw(_dt)
+  gfx.clear(gfx.COLOR_DARK_BLUE)
+  for _, s in ipairs(State.stars) do
+    local on = math.sin(neko.elapsed * 2 + s.t) > -0.4
+    gfx.px(s.x, s.y, on and gfx.COLOR_WHITE or gfx.COLOR_INDIGO)
+  end
+  gfx.circ_fill(232, 62, 44, gfx.COLOR_PEACH, 0.15)
+  gfx.circ_fill(232, 62, 36, gfx.COLOR_PEACH)
+  gfx.circ_fill(222, 52, 6, gfx.COLOR_WHITE)
+  gfx.circ_fill(246, 70, 9, gfx.COLOR_WHITE)
+  draw_skyline(0.15, 118, gfx.COLOR_INDIGO, 46)
+  draw_skyline(0.35, 142, gfx.COLOR_DARK_PURPLE, 62)
+
+  for _, r in ipairs(State.roofs) do
+    draw_roof(r)
+  end
+  for _, s in ipairs(State.sparks) do
+    gfx.rect_fill(s.x - State.scroll, s.y, 2, 2, gfx.COLOR_YELLOW)
+  end
+
+  -- Trotting is a one-pixel bob; the cat tips up as it rises.
+  local bob = State.grounded and math.floor(State.scroll / 10) % 2 or 0
+  local tilt = State.grounded and 0 or util.clamp(State.vy / 900, -0.25, 0.25)
+  gfx.spr_ex(1, CAT_X, State.y - bob, true, false, tilt, CAT_COLOR, 1)
+
+  if State.demo then
+    centered("press J, space or click", 10, gfx.COLOR_WHITE)
+  else
+    gfx.text(tostring(State.score), 8, 6, gfx.COLOR_YELLOW)
+  end
+  if State.over then
+    gfx.rect_fill(90, 66, 140, 48, gfx.COLOR_BLACK)
+    centered(State.score .. " lanterns, best " .. State.best, 74, gfx.COLOR_WHITE)
+    centered("jump to try again", 92, gfx.COLOR_PINK)
+  end
+end

@@ -107,6 +107,10 @@ from Conventional Commit subjects by `just changelog` (git-cliff, `cliff.toml`)
 and never edited by hand; `just ok` fails if it drifts. Only tagged versions
 are rendered, so commits since the last tag appear at release time.
 
+The website is in `site/`: `just site` builds and serves it, and
+`site/README.md` explains it. Its manual and examples come from the latest
+published release, so a change here shows up there once it ships.
+
 ## Local
 
 After cloning, run `just setup` once. It points git at `.githooks/`, so

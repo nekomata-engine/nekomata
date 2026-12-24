@@ -1,0 +1,77 @@
+name: Share with the community
+description: Offer a snippet, library, sound, tune, palette or sprite sheet for the website
+title: "Community: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Your work goes on the website's community page with your name and license on it. If you'd rather open a pull request, see [how to add an item](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md).
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it?
+      options:
+        - Snippet
+        - Library
+        - Sound effect
+        - Tune
+        - Palette
+        - Sprite sheet
+    validations:
+      required: true
+
+  - type: input
+    id: title
+    attributes:
+      label: Title
+    validations:
+      required: true
+
+  - type: input
+    id: description
+    attributes:
+      label: What it does, in a sentence
+    validations:
+      required: true
+
+  - type: input
+    id: author
+    attributes:
+      label: Name to credit
+      description: And a link, if you'd like one.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: license
+    attributes:
+      label: License
+      description: What others may do with it. CC0 asks nothing of them; the CC-BY ones ask for credit. MIT and the others below it suit code.
+      options:
+        - CC0-1.0
+        - CC-BY-4.0
+        - CC-BY-SA-4.0
+        - MIT
+        - Apache-2.0
+        - MIT OR Apache-2.0
+        - Zlib
+        - Unlicense
+    validations:
+      required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: Files
+      description: Paste code between ``` lines, and drop images here. GitHub doesn't take .lua, .wav or .neko files, so put those in a .zip.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: mine
+    attributes:
+      label: Rights
+      options:
+        - label: I made this, or its license lets me share it, and I've named whoever made it.
+          required: true

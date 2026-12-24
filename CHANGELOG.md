@@ -5,6 +5,227 @@ Release history for nekomata, generated from Conventional Commits by
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.0.0] - 2026-12-24
+
+### Added
+
+- **synth:** `synth.space("cave")` switches the reverb and delay to the space in `sends/cave.lua`, and `synth.space()` goes back to `sends.lua`
+- **tools:** the Sends tab picks a space, and the whole tools window plays through the one open there
+- **synth:** live reload covers every space: saving the playing one applies at once, and added or removed `sends/*.lua` files can or can't be switched to
+- **tools:** the Sends tab's New, Rename and Delete create, rename and delete spaces
+- **tools:** the song and phrase screens show the space heard as SPACE in their headers, and a click on it opens the Sends tab
+- **songs:** phrase steps get three command columns, with `ARC` shaping the arpeggio and `PVX` a fast, deep vibrato
+- **tools:** the song editor's CLEAR UNUSED removes the chains and phrases the song grid doesn't reach, in one undoable edit
+- **songs:** `Ctrl+I` on the phrase screen ramps the volume or the command column under the cursor
+- **tools:** hovering an instrument encoder names its field, and a dragged encoder holds the mouse with the cursor locked until release
+- **synth:** instruments pan left and right, moved by synth.set_pan and the PAN step command
+- **init:** new projects get agent guidance in NEKOMATA_AGENTS.md, reached from AGENTS.md and CLAUDE.md
+- **init:** agents in a game project coach or write code, as the developer picks in their first session
+- **cli:** nekomata check runs a game without a window and fails on its first error
+- **tools:** the number keys no longer switch tabs in the tools window; click a tab to switch
+- **songs:** the SRV and SDL step commands set how much of a step's voice feeds the reverb and the delay
+- **presets:** the pad and orchestral factory presets, the choirs, and the ambient demo's bell and mallet carry reverb and delay send levels
+- **tools:** the instrument editor's Play button, left of Delete, plays the instrument at its freq as synth.sfx does; Space is its shortcut
+- **tools:** the Sheet tab flips, turns, recolors, clears and resets a cell, saved as cell edits in sprites/edits.lua that the sprite sheet applies on every platform
+- **util:** util.state_machine runs a table of named states on any object, which keeps only its state's name, so edited states run after a live reload
+- **song:** **Breaking:** HOP ends its phrase and starts the next one at step xx, as on the M8; HOPFF stops the track
+- **tools:** the song overview follows HOPs, ending a phrase's block at its HOP, starting the next on its step, and ending a lane at HOPFF
+- **migrate:** nekomata migrate lists the song files whose phrases use HOP, which now ends the phrase, so you can check how they play
+- **tools:** the instrument editor's Dup copies the open instrument and starts renaming it (#412)
+- **song:** rows line up in time and carry loop start, loop back and stop markers
+- **tools:** the song editor sets loop start, loop back and stop on a row (Ctrl+L, Ctrl+B, Ctrl+E or a click), and its LOOP field goes
+- **song:** song.play takes a row, song.jump changes section on the beat, and song.row reports the row
+- **song:** **Breaking:** nekomata migrate turns a song's loop into a loop back on its last row, and song.compile refuses loop
+- **tools:** the song overview lines its rows up in time and brackets loops, and the song editor's cursor follows loop backs and jumps
+- **palette:** palette/edits.lua recolors, reorders, adds and deletes palette slots, and the sprite sheet, images, cls, tints and pixel reads follow it
+- **tools:** the palette editor tab recolors a slot by hex field or R, G and B encoders, saving to palette/edits.lua so the running game follows, with undo and reset to source color
+- **tools:** the palette editor previews one sheet cell before and after your palette changes, marking off-palette pixels; arrows step through the cells that draw something, and a click on a pixel selects its slot
+- **tools:** the palette editor adds, inserts, deletes and reorders slots (drag a swatch or Alt+←/→), keeping the art and the sheet's cell edits on the same colors
+- **tools:** drop a palette file (.hex, .gpl, .pal, .txt or .png) on the palette editor to import it by position, recoloring the art slot by slot as Pico-8 does
+- **android:** the audio thread asks for a fast enough core with a performance hint (API 33+)
+- **bench:** `just bench-android` also measures the voice budget pinned to the slowest cores and unpinned, in 4 ms buffers
+- **anim:** an animation player's done(name) and playing(name) ask about one animation by name, so a game no longer pairs done() with a check of p.name
+- **synth:** an instrument part can play a sample, `sample = "kick"` playing sfx/kick.wav in the synth's mixer, on its song step and through the sends
+- **synth:** synth.is_playing(id) tells whether a voice still sounds, from the synth.sfx or synth.music call until it runs out, is stolen or is released to silence
+- **synth:** the synth plays up to 32 voices at once, up from 16, so sound effects from samples can share it with songs
+- **synth:** a sample part can cut its sample into slices, `slices = N`, and the note picks which one plays
+- **synth:** a sample part's `degrade` lowers its sample rate for a lo-fi crunch, and modulators aim at it with `synth.DEGRADE`
+- **migrate:** nekomata migrate turns each sfx/*.wav into a sample instrument and sfx.play calls into synth.sfx
+- **tools:** in the instrument editor, a part can play a sample from sfx/, and the screen draws its waveform
+- **synth:** sample parts loop, reverse and ping-pong over a start, loop start and length
+- **tools:** the instrument editor sets a sample part's play mode, start, loop start, length, slices and degrade, marked on its waveform
+- **synth:** **Breaking:** the `sfx` namespace goes: a .wav sound effect is an instrument with a sample part, and `sfx.*` calls fail naming `synth.sfx` and `nekomata migrate`
+- **song:** step commands STA, LOP, LEN, DEG, SLI and PLY set a sample part's controls from a song step
+- **tools:** Esc asks "Close the tools window?" before closing it: Enter closes, Esc stays
+- **tools:** **Breaking:** the tools window drops its Jukebox tab and opens on the instrument editor; it no longer plays the music in music/
+- **tools:** the instrument editor's samples list plays samples as you browse it with Up/Down or clicks, and gives one to the part only on Assign or Enter
+- **synth:** each part of an instrument can have its own pan, added to the instrument's
+- **tools:** the animation editor starts renaming a new file and a duplicated animation at once (#403)
+- **tools:** the Song tab's header has < and > buttons that switch song files, and a file that isn't a song says why the screen is empty
+- **tools:** the palette editor sets a color by hue, saturation and value or by lightness, and L shows the swatches in greyscale to check a ramp
+- **synth:** degrade works on model parts, so synthesized drums can play at an early sampler's low rate
+- **presets:** punchier kick and clap, brighter hats, and two lo-fi drum machine kicks
+- **presets:** more drum machine kicks, snares and a darker clap
+- **synth:** synth.RIDE, a ride cymbal with a clear ping over a wash that darkens as it rings
+- **tools:** crash and hi-hat presets that bring a stand-in sample to replace with your own recording
+- **tools:** the song editor renames the open song file with Ctrl+Shift+R or a click on its name, and starts renaming a new one at once (#479)
+- **tools:** Shift+click in the palette editor makes a color ramp between two slots
+- **tools:** the song editor deletes the open song file with its Del button or Ctrl+Shift+Delete, on a second press (#484)
+- **synth:** modulators can aim at synth.PAN, moving their part's pan (#366)
+- **synth:** a panned voice's delay echoes come from its own side at delay width 0
+- **site:** a website with a playable manual and a community shelf
+- **site:** publish the website at nekomata-engine.github.io
+- **tools:** add 43 game sound effect presets
+- **tools:** add the fx_punch preset and a sharper fx_gunshot
+- **input:** local versus and co-op, each player on their own gamepad or keyboard
+
+### Fixed
+
+- **sends:** the sends reader is desktop and test code, so web and Android builds stay warning-free
+- **spaces:** a sends/default.lua is skipped with a warning, since `default` names the default space
+- **tools:** a space the Sends tab fails to delete stays open and playing
+- **tools:** the Sends tab's warnings about a space name its own file, not sends.lua
+- **tools:** the Sends tab's picker scrolls, so every space can be opened however many there are
+- **tools:** Bounce's wet render reads sends.lua again after merging main
+- **examples:** the band's hat is heard in the mix: louder, with a longer decay
+- **init:** the agent guidance names every command, lints at the level that shows lowercase-global, and refresh reports seeded files as kept
+- **cli:** nekomata check times each callback, and a pcall can't swallow its timeout
+- **presets:** the dark drone no longer clips the ambient demo, and the slow pads play as loud as the other pads
+- **tools:** a voice the instrument editor's Play button holds lets go even when a rename starts mid-hold, and Play locks like Delete under a picker
+- **tools:** a voice held by Space, Play or a piano key lets go when you open another tab, instead of sounding on
+- **tools:** the Sheet tab opens an edits file with an entry it can't read read-only, so a save never drops it
+- **util:** a state machine's exit may change another owner without lifting its own guard, and an exit that raises no longer blocks its owner's next change
+- **song:** song.row and song.position give nothing for a song that was never played
+- **song:** the row-marker refusals count rows from 0, as the song grid and song.play do
+- **tools:** played from the top, the song overview follows a loop back once, so the loop's first repeat shows
+- **migrate:** every run lists every song's uneven rows, names the songs that used to loop with no `loop` and now stop, and the songs it couldn't check
+- **palette:** off-palette pixels and duplicate palette.png colors warn without palette edits too, palette.png keeps to 256 slots, and the palette editor's preview marks and selects pixels by their own slot
+- **song:** the first song a game plays reports its start row from song.play, so a game polling song.row each frame no longer sees it as not playing until the mixer catches up
+- **tools:** the song overview's ruler times snap to whole pixels, so a label on a bar at a half-pixel x (chorus's 0:06) no longer comes out with a mangled first digit
+- **tools:** bounce plays a sample instrument's sample instead of bouncing silence, and never overwrites the sample it plays
+- **migrate:** list every sfx use it leaves, and every wav it can't name an instrument after; setting an sfx field raises like reading one
+- **bench:** the voice budget check holds its 16 voices again: each new note takes the oldest voice's place, where under the 32-voice limit it added one
+- **tools:** a click in the animation editor's file name box no longer presses the Rename or Delete button under it
+- **tools:** the animation editor's last row answers the first click on its loop/once, ren, dup and del
+- **tools:** double-clicking a block on the animation editor's last visible row opens its event name
+- **palette:** **Breaking:** palette slots always draw opaque; a palette.png slot's alpha is ignored with a warning
+- **tools:** the song editor waits for a turning knob before it makes or renames a song file, and long names in any script show in its name box (#479)
+- **tools:** a color ramp keeps the remembered hue of the slots at its ends
+- **site:** games on the website play on touch screens
+- **site:** the cat starts Rooftops on the roof, not above it
+- **site:** the logo has no square behind it
+- **site:** Rooftops starts faster and keeps speeding up
+- **site:** Rooftops takes a jump pressed just before landing
+- **site:** every lantern in Rooftops can be collected
+- **examples:** the playdate example's shader works on web and Android
+
+### Changed
+
+- **spaces:** a Space type replaces Option<&str>, each space's settings keep their mtime, and the spaces' tests share one helper module
+- **song:** one home for row markers, loop starts, HOPFF and a song's row check
+- **bench:** nekomata-synth-bench --model NAME runs one model's busiest scenario, for profiling it on a phone
+- **synth:** modulators step once per 12-sample block and ramp across it, so envelopes and LFOs cost a fraction of what they did on slow phone cores
+- **synth:** each part renders a block at a time through its ramps, tone and filter, so the mixer costs less on slow phone cores; song steps still start on their exact sample
+- **synth:** PARTICLE runs its six band-passes side by side and its diffuser without bounds checks, so it costs less on slow phone cores
+- **synth:** ADDITIVE shares one phase and one harmonic series between its banks and runs each harmonic across the block, so it costs about 40% less on slow phone cores
+- **synth:** WAVETABLE reads its eight neighbouring waves side by side, so it costs less on slow phone cores
+- **synth:** FORMANT computes its two grainlets' shared window once a sample and reads its sines without a general wrap, so it costs less on slow phone cores
+- **synth:** ADDITIVE works out its harmonic levels a stage at a time and ramps them without a buffer, so it costs about 40% less again on slow phone cores
+- **synth:** STRING skips its strike filters between notes, so it costs about a quarter less; it sounds exactly as before
+- **bench:** just bench-android fails when the voice budget pinned to the slowest cores, in 192-frame buffers, is over the slow-core budget (80% mean, 100% p99); the unpinned run stays report only
+- **samples:** bounce reads sample files and words their errors as the game's sample bank does, and a headless link's bank no longer leaks a mixer
+- **samples:** a sample part's controls and their defaults live in one place, and the engine and the instrument editor share what counts as a part shaping its own decay
+- **samples:** which modulator destinations move a sample part or a model part is the engine's word, and a part's sound commands and modulators add up in one place
+- **bench:** the voice budget check renders the budget, 16 voices of two parts, and a scenario of looping stereo samples; 32 is the voice limit
+- **tools:** play_sample's dead-code expectation carries its reason
+- **tools:** the samples picker keeps sample_stems, and play_sample drops its dead-code expectation now that the picker calls it
+- **palette:** the ignored-alpha warning names its slots first, and stale palette comments are corrected
+
+### Documentation
+
+- **adr:** phrase steps get three command columns, adding ARC and PVX
+- **adr:** a game switches between named sends spaces from Lua (ADR 0029)
+- ADR 0029's spaces are marked built, ADR 0027 points to it, and the Sends tab's doc comments match its spaces
+- **examples:** the band example switches between three spaces with BTN3, and its lead, pad, hat and coin send to the reverb and delay so the switch is heard
+- **glossary:** define unused chains and phrases
+- **glossary:** define the encoder, the tools window's dial that holds the mouse while dragged
+- **adr:** instruments pan, and the synth's dry mix becomes stereo
+- **adr:** ADR 0024 and the glossary know about pan, and the PAN row joins ADR 0023's table
+- **adr:** ADR 0031 says a game places a sound with synth.set_pan, since the table synth.sfx takes is the instrument
+- **glossary:** define the document model, a tools window editor's plain-data side
+- **glossary:** a space's file is an editor file, which the Sends tab rewrites
+- **meta:** the meta README names nekomata.lua and the binding modules it mirrors
+- **agents:** project skills for engine work
+- **glossary:** define a gesture, and say how a game names a space's file
+- **meta:** the meta README's gfx example lives with the drawing closures in session.rs
+- the coding standards name the sends tab's document model too
+- **agents:** the project skills' facts match the code, with each editor's rules in its own file
+- **manual:** the lowercase-global lint comes from lua-language-server's defaults, not the shipped .luarc.json
+- **agents:** the writing-examples skill reads the game-side rules from the guidance nekomata init ships
+- **glossary:** a part can sit to one side of its instrument's pan (#351)
+- **glossary:** a modulator can aim at its part's pan (#351)
+- **glossary:** the sends hear each voice after its pan, so a panned voice's echoes come from its side (#351)
+- **adr:** parts pan, pan is a modulator destination, and the delay echoes from a voice's side (#351)
+- **tools:** tighten the tab bar's comments after the number-key removal
+- **adr:** ADR 0023's table gains SRV and SDL, now that the sends give the M8's send commands something to act on
+- **manual:** SRV and SDL say how they hold through ties and glide on a tie, and the six sound commands' rules sit under them again
+- **glossary:** an instrument file's frequency is the pitch synth.sfx and synth.music play it at; a song step plays its own note
+- **manual:** the Instruments tab's screenshot shows the Play button and the new hints
+- **synth:** the voice budget holds on Android's slow cores too, measured there in 4 ms buffers
+- **adr:** the sheet editor flips, turns, recolors and clears cells through cell edits, leaving sprites.png untouched
+- **adr:** samples become instrument parts and replace file sound effects
+- **adr:** ADR 0034 says a state machine keeps only its state's name on the owner, so its states survive live reload
+- **manual:** the tools window screenshots show the Sheet tab (#400)
+- **examples:** scene_switching switches its scenes with a state machine, and a new state_machine example runs one player on two at once
+- **manual:** the Instruments tab's screenshot shows the Dup button and its ^D hint (#420)
+- ADR 0036 is built, a migrated one-shot pattern pads its shorter tracks with rests, and song docs say song cell
+- **examples:** a new sections example plays a level song in sections, an intro, a calm loop, a combat loop and an outro, and switches between them on the bar with song.jump
+- amend ADR 0033 for the palette editor, and bring the glossary, manual and CLAUDE.md up to date with the art compose
+- **manual:** explain each topic once, and fix the pause keys, palette slot 0, a data path, the export targets and the fullscreen and _config notes to match the engine
+- README and manual explain working with coding agents and the coach/code mode
+- **manual:** the Song tab's screenshot shows the row markers, their keys and the overview following a loop back
+- **adr:** note pikutracker's Nekomata Export in ADR 0013 (#440)
+- **claude:** CLAUDE.md names the sample modules and no longer lists the sfx table
+- **manual:** the tools window screenshots show the tab bar without the Jukebox
+- **glossary:** lightness is how bright a color looks to the eye, from 0 to 100
+- **manual:** the phrase screen and the Sheet tab have screenshots, and the arrangement screen's sits beside its text (#431)
+- **manual:** the phrase screen's alt text uses the glossary's step volume and step command
+- **synth:** the manual lists a part's pan wherever it lists a part's fields
+- **glossary:** degrade covers model parts, and a model can be nekomata's own
+- **adr:** nekomata adds models of its own where Plaits has none (ADR 0037)
+- **adr:** the first model of nekomata's own is a ride, and crashes are left to samples (ADR 0037)
+- **glossary:** a color ramp is a run of palette slots whose colors step evenly
+- **manual:** the Palette editor section opens with a screenshot of the tab
+- **adr:** propose how a song bounces to WAV files, whole or one per track
+- **adr:** accept ADR 0038, songs bounce to WAV files
+- **adr:** accept ADR 0039, the website is static and community items are files
+- **site:** plainer text on the website
+- **site:** the community tune is now the Jumper example's music
+- **site:** picture for the Jumper tune
+- **glossary:** define Player
+- **adr:** accept ADR 0040, games read players and devices join by use
+- **input:** say that Android keeps a gamepad's player number, and cap the versus ball
+- **manual:** the Song tab's screenshots show the file buttons, and the pause menu's its confirm and back keys
+
+### Tests
+
+- **game:** an exported game switches spaces from Lua
+- **tools:** an instrument is measured dry, so its send levels leave its level and pitch alone
+- **tools:** an instrument's held parts are measured once they have swelled, so a slow pad reads at the level it plays at
+- **synth:** the voice budget plays every voice through both sends, on desktop, web and Android
+
+### Chores
+
+- start 3.1.0-dev
+- **release:** the wizard names all five screenshots and skips the push's second just ok
+- cache the web smoke job's Ubuntu packages and Playwright browsers
+- **synth:** import Fraction on every target, not only desktop
+- just stand-ins regenerates the stand-in samples from the presets they are bounces of
+- satisfy the lints Rust 1.101's clippy adds
+- satisfy the lints Rust 1.101's clippy adds
+- website and issue form changes skip the engine builds
+- a PR that touches the website has to pass its tests
+
 ## [3.0.0] - 2026-12-19
 
 ### Added

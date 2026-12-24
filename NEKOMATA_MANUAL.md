@@ -34,7 +34,7 @@ a copy there, it tells you how to remove it, so only one `nekomata` is on `PATH`
 Manual download:
 [GitHub Releases](https://github.com/nekomata-engine/nekomata/releases/latest)
 
-Latest release: **v3.0.0**.
+Latest release: **v4.0.0**.
 
 [View the changelog.](https://github.com/nekomata-engine/nekomata/blob/main/CHANGELOG.md)
 

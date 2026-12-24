@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "forward": "node forward.mjs",
     "serve": "node serve.mjs",
     "shots": "node shots.mjs",
     "test": "node --test \"test/*.test.mjs\"",

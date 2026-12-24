@@ -1,9 +1,9 @@
 name: Site
 
-# Builds the website (site/) and publishes it to GitHub Pages. A PR that
-# touches it only builds and tests, which also checks new community items.
-# The manual and examples come from the latest release, so publishing one
-# rebuilds the site too.
+# Builds the website (site/) and publishes it to
+# https://nekomata-engine.github.io/. A PR that touches it only builds and
+# tests, which also checks new community items. The manual and examples come
+# from the latest release, so publishing one rebuilds the site too.
 
 on:
   push:
@@ -66,13 +66,58 @@ jobs:
         env:
           BROWSER: webkit
 
-      - uses: actions/upload-pages-artifact@v3
+      - run: npm run forward
+
+      - uses: actions/upload-artifact@v4
         with:
+          name: site
           path: site/dist
 
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/forward
+
+  # The site's address, https://nekomata-engine.github.io/, belongs to the
+  # repository of that name. This replaces its main branch with one commit
+  # that holds the built site.
   publish:
     needs: build
     if: github.event_name != 'pull_request' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: site
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
+
+      - name: Push the site to its repository
+        working-directory: dist
+        env:
+          # A deploy key of that repository, with write access.
+          KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::The SITE_DEPLOY_KEY secret is missing: see site/README.md"
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/id_ed25519)
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          touch .nojekyll # serve the files as they are
+          echo "The built website. Its source is [site/ in the engine's repository](https://github.com/$GITHUB_REPOSITORY/tree/main/site)." > README.md
+          git init -q -b main
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Built from $GITHUB_REPOSITORY@$GITHUB_SHA"
+          git push --force git@github.com:nekomata-engine/nekomata-engine.github.io.git main
+
+  # This repository's own Pages, /nekomata/, only sends old links there.
+  forward:
+    needs: publish
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

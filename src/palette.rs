@@ -128,7 +128,11 @@ impl Palette {
     /// Each pixel must be a distinct color you want at that slot —
     /// use lospec.com's "1px cells" export rather than the larger
     /// cell-block exports.
-    pub fn from_image_bytes(bytes: &[u8]) -> Result<Self, String> {
+    ///
+    /// A slot is always opaque: a pixel gives it its RGB, and its alpha
+    /// is ignored. The 1-based slots of the pixels that weren't opaque
+    /// come back with the palette, in order, for the caller to warn about.
+    pub(crate) fn from_image_bytes(bytes: &[u8]) -> Result<(Self, Vec<i32>), String> {
         let image = Image::load_image_from_mem(".png", bytes)
             .map_err(|e| format!("decoding palette.png: {e}"))?;
         let w = image.width as usize;
@@ -140,12 +144,17 @@ impl Palette {
         let colors: Vec<Color> = pixels
             .iter()
             .take(w * h)
-            .map(|c| Color::new(c.r, c.g, c.b, c.a))
+            .map(|c| Color::new(c.r, c.g, c.b, 255))
             .collect();
         if colors.is_empty() {
             return Err("palette.png decoded to zero pixels".to_owned());
         }
-        Ok(Self { colors })
+        let translucent = (1..)
+            .zip(pixels.iter().take(w * h))
+            .filter(|(_, c)| c.a < 255)
+            .map(|(slot, _)| slot)
+            .collect();
+        Ok((Self { colors }, translucent))
     }
 
     /// A palette of `colors`, slot 1 first.

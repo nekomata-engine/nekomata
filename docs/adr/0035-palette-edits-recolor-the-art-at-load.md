@@ -4,7 +4,7 @@ Date: 2026-12-21
 
 ## Status
 
-Accepted.
+Accepted. Amended for #467: palette slots are always opaque.
 
 ## Context
 
@@ -70,6 +70,10 @@ return {
   Two slots may share a color. A duplicate in the source palette warns
   at load, with palette edits or without them, and its pixels belong to
   the lower source slot.
+- **Slots are always opaque** (#467). A `palette.png` pixel gives its
+  slot an RGB; its alpha is ignored, with one warning naming the slots.
+  A fully transparent pixel still takes up its slot, so the slots after
+  it keep their numbers. **Alpha** belongs to a draw call.
 
 ## Considered options
 
@@ -88,6 +92,14 @@ return {
 - **Draw off-palette pixels magenta, or snap them to the nearest
   slot.** Magenta is stricter and may follow once the tools make such
   pixels easy to fix. Snapping changes the art without saying so.
+- **Translucent slots** (#467), applied when drawing by slot number, or
+  to the art's pixels too. Rejected: it needs an alpha in the palette
+  edits file and the palette editor, and rules for how a slot's alpha
+  combines with a draw call's, a flash, `gfx.clear` and the art's own
+  pixels. A draw call's alpha already draws a slot translucent.
+- **Keep the source slot's alpha on a recolor** (#467). The smallest fix
+  for a recolored slot turning opaque. Rejected: drawing calls, flashes
+  and the art would still each treat a slot's alpha differently.
 - **Export the source palette (`.gpl`, `.hex`) for art tools.**
   Dropped: `palette.png` already is that file, and art tools load
   palettes from PNGs.

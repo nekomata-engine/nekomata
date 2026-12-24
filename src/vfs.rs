@@ -32,10 +32,10 @@ pub trait VirtualFs {
     fn sprites_mtime(&self) -> Option<SystemTime>;
 
     /// Optional `palette.png` at project root (or bundled). When
-    /// present, overrides the default Pico-8 palette. Format: exactly
-    /// 1px tall, one color per pixel (`crate::palette::Palette::from_image_bytes`
-    /// enforces this). Missing file is fine — engine falls back to
-    /// the Pico-8 default.
+    /// present, overrides the default Pico-8 palette. Format: any
+    /// rectangle, one color per pixel in row-major order (see
+    /// `crate::palette::Palette::from_image_bytes`). Missing file is
+    /// fine — engine falls back to the Pico-8 default.
     fn read_palette(&self) -> Option<Vec<u8>>;
     fn palette_mtime(&self) -> Option<SystemTime>;
 

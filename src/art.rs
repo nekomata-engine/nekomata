@@ -33,10 +33,11 @@ pub(crate) struct CellEditsText<'a> {
 pub(crate) struct Palettes {
     source: Palette,
     applied: crate::palette_edits::Applied,
-    /// A warning for each problem of the palette: the palette edits
-    /// file's and the source palette's duplicate colors. They are the
-    /// same for every art composed with these palettes, so the caller
-    /// logs them once.
+    /// A warning for each problem of the palette: `palette.png`'s own (see
+    /// [`crate::assets::read_source_palette`]), the source palette's
+    /// duplicate colors and the palette edits file's. They are the same
+    /// for every art composed with these palettes, so the caller logs
+    /// them once.
     pub(crate) warnings: Vec<String>,
 }
 

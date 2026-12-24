@@ -796,16 +796,19 @@ slide; blip a short square or saw at a fixed pitch.
 
 ### 7.1 More game sounds
 
-The other `fx_` presets were built from seven patterns:
+The other `fx_` presets were built from these patterns:
 
 | Pattern | How | Presets |
 |---|---|---|
 | A run of notes in one part | `freq` is the last note. Each earlier interval is an AHD on `PITCH` with attack 0 and decay 0, whose hold ends when the next note starts: for C E G C at 90 ms, amounts -4, -3, -5 with holds 90, 180, 270. Three envelopes beside the level give four notes; a second part with `delay` adds four more. | `fx_confirm`, `fx_cancel`, `fx_gem`, `fx_heal`, `fx_secret`, `fx_extra_life`, `fx_level_up`, `fx_game_over` |
 | A slide with a wobble | A ramp on `PITCH` (AHD, hold `FOREVER`) plus an LFO on `PITCH`: slow and shallow for a spring, fast and square for damage | `fx_double_jump`, `fx_powerdown`, `fx_bounce`, `fx_bubble`, `fx_shoot`, `fx_hurt`, `fx_enemy_defeat`, `fx_spell`, `fx_teleport`, `fx_zap`, `fx_charge`, `fx_alarm` |
-| Moving air | `FILTERED_NOISE` band-pass, pinned, with an envelope on `PITCH`: up and back down is a swing, up alone a dash | `fx_swing`, `fx_dash`, `fx_fireball` |
+| Moving air | `FILTERED_NOISE` band-pass, pinned, with an envelope on `PITCH`: up and back down is a swing, up alone a dash | `fx_swing`, `fx_dash` |
 | A thump under noise | Low-passed `FILTERED_NOISE`, its `CUTOFF` falling, over a pinned `BASS_DRUM` | `fx_land`, `fx_footstep`, `fx_punch`, `fx_explosion_small`, `fx_explosion_big`, `fx_thunder` |
-| Noise in two layers | Pinned `FILTERED_NOISE` (no `BASS_DRUM`: with one, a shot reads as a punch): a 70 ms crack over a darkening tail, or a grind gated by an LFO | `fx_gunshot`, `fx_door` |
-| Debris | `PARTICLE`, morph 0.65-0.9: the higher the pin, the more it is glass than wood | `fx_glass_break`, `fx_crate_break`, `fx_footstep_gravel`, `fx_splash`, `fx_freeze`, `fx_fire` |
+| Noise in two layers | Pinned `FILTERED_NOISE` (no `BASS_DRUM`: with one, a shot reads as a punch): a 70 ms crack over a darkening tail | `fx_gunshot` |
+| Two hits in one note | An `LFO_RAMP_DOWN` on `LEVEL` starts full, fades and jumps back to full: at 2.2 Hz the second hit lands 450 ms in. One on `PITCH` at the same rate gives both hits their thump | `fx_fireball` |
+| Something heavy that stops | Resonant `FILTERED_NOISE` (morph 0.76, for a pitch you can hear) sliding up, gated by an LFO for the grind; a `BASS_DRUM` with `delay` is the thud | `fx_door` |
+| Crackle | `PARTICLE` at morph 0.56 and a high pin, so each click lasts a millisecond or two, and timbre near 0.6, so they stay apart (denser or ringing, it's rain), over a low noise bed | `fx_fire` |
+| Debris | `PARTICLE`, morph 0.65-0.9: the higher the pin, the more it is glass than wood | `fx_glass_break`, `fx_crate_break`, `fx_footstep_gravel`, `fx_splash`, `fx_freeze` |
 | Struck metal | Two `FM2` parts at inharmonic ratios (harmonics 0.336 and 0.594), the depth falling faster than the level | `fx_clang` |
 
 Two limits met on the way:

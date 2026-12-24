@@ -2,6 +2,6 @@
   "title": "Iris wipe",
   "author": "Nekomata",
   "license": "MIT",
-  "description": "Close a circle on the player, switch what's behind it, and open it again.",
+  "description": "A circle transition between two scenes, centered on the player.",
   "tags": ["transition", "scenes"]
 }

@@ -170,9 +170,9 @@ class Playground {
         if (this.files.has(name) && EDITABLE.test(name)) this.edits.set(name, String(text));
       }
       this.open(this.edits.keys().next().value ?? this.name);
-      this.screen.onLine("This link changes the example's code. Read it, then press Run.");
+      this.screen.onLine("The code in this link is different from the original. Read it before you press Run.");
     } catch {
-      this.screen.onLine("The code in this link is damaged. This is the original.");
+      this.screen.onLine("I couldn't read the code in this link, so this is the original.");
     }
   }
 

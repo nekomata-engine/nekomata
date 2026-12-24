@@ -2,6 +2,6 @@
   "title": "Typewriter text",
   "author": "Nekomata",
   "license": "MIT",
-  "description": "Dialog that types itself out with a blip per letter, and skips to the end on a press.",
+  "description": "Dialog text that appears one letter at a time, with a sound. Press a button to skip.",
   "tags": ["dialog", "text", "ui"]
 }

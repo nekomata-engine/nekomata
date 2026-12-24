@@ -17,7 +17,7 @@ function palette() {
       ${COLORS.map(([name, hex], i) => html`<li><button type="button" class="swatch" data-copy="gfx.COLOR_${name}" style="--c:#${hex}">
         <span class="chip"></span><span>${i + 1} ${name.toLowerCase().replace("_", " ")}</span></button></li>`)}
     </ul>
-    <figcaption>The default palette, by slot. Click a color to copy its constant.</figcaption>
+    <figcaption>The default palette. Click a color to copy its constant.</figcaption>
   </figure>`;
 }
 
@@ -25,8 +25,8 @@ function loop() {
   const step = (name, note) => html`<li><code>${name}</code><span>${note}</span></li>`;
   return html`<figure class="visual loop">
     <ol>${step("_config()", "once, before the window opens")}${step("_init()", "once, and again on reset")}</ol>
-    <ol class="cycle">${step("_update(dt)", "move things")}${step("_draw(dt)", "draw them")}</ol>
-    <figcaption>The last two repeat every frame. All four are optional.</figcaption>
+    <ol class="cycle">${step("_update(dt)", "update your game")}${step("_draw(dt)", "draw it")}</ol>
+    <figcaption>_update and _draw run every frame. All four are optional.</figcaption>
   </figure>`;
 }
 
@@ -43,14 +43,14 @@ function controls() {
     <div class="keys" role="img" aria-label="Keyboard: W A S D are the directions, J K L and semicolon are BTN1 to BTN4, U and O are L1 and R1, 7 and 9 are L2 and R2, Tab is SELECT">
       ${KEYS.map((row) => html`<div>${row.map(([key, action]) => html`<span class="key${action ? " on" : ""}"><b>${key}</b>${action && html`<i>${action}</i>`}</span>`)}</div>`)}
     </div>
-    <figcaption>The default keys. On a gamepad, BTN1 to BTN4 are the face buttons, starting at the bottom one. Players can remap all of it from the pause menu.</figcaption>
+    <figcaption>The default keys. On a gamepad, BTN1 to BTN4 are the face buttons and BTN1 is the bottom one. Players can remap them in the pause menu.</figcaption>
   </figure>`;
 }
 
 function targets() {
   const out = [
-    ["Linux", "x86_64 and arm64"], ["macOS", "one universal app"], ["Windows", "a single .exe"],
-    ["Web", "unzip and serve"], ["Android", "an APK to install"], [".neko", "runs with nekomata run"],
+    ["Linux", "x86_64 and arm64"], ["macOS", "universal app"], ["Windows", ".exe"],
+    ["Web", "zip with the web files"], ["Android", "APK"], [".neko", "runs with nekomata run"],
   ];
   return html`<figure class="visual targets">
     <code>nekomata export my_game</code>
@@ -75,7 +75,7 @@ function presets({ sounds, prefix }) {
   return html`<figure class="visual board">
     ${[...families].map(([family, list]) => html`<section><h3>${FAMILIES[family] ?? family}</h3>
       <div class="sounds">${list.map((s) => soundButton(s, prefix))}</div></section>`)}
-    <figcaption>The factory instruments, each bounced to a WAV by the engine. The same files come with the instrument editor.</figcaption>
+    <figcaption>The factory instruments. You can also find them in the instrument editor.</figcaption>
   </figure>`;
 }
 

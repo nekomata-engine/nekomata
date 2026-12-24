@@ -1759,8 +1759,10 @@ of `0.5`, a part's `0.75` is hard right. In a one-part table without `parts`,
 
 A centred voice plays exactly as loud as before; a voice keeps the same
 loudness as it moves, so a hard-panned one is a little louder on its side
-(√2, about +3 dB). The reverb and the delay hear every voice before its pan,
-so a panned voice's tail still comes back from both sides. A game moves a
+(√2, about +3 dB). The delay hears every voice where it sits: at a delay
+`width` of `0` a panned voice echoes from its own side, and at `1` the
+ping-pong starts on the left whatever the pan. The reverb's room comes back
+from both sides, a little quieter (3 dB) for a hard-panned voice. A game moves a
 playing voice with `synth.set_pan`, and a song with the `PAN` step command;
 both move every part together. A dry bounce stays centred (the game pans the sound effect when it plays it);
 a wet one keeps the instrument's pan and its parts'. A sample part pans like
@@ -1783,7 +1785,7 @@ return {
     time = 300,     -- 1..2000 ms between echoes
     feedback = 0.4, -- 0..1: one echo to a long trail
     tone = 0.5,     -- 0..1: how bright the echoes stay
-    width = 1,      -- 0..1: echoes in the middle to full ping-pong
+    width = 1,      -- 0..1: echoes from each voice's side to full ping-pong
     level = 0.5,    -- 0..1: how loud the echoes return
   },
 }

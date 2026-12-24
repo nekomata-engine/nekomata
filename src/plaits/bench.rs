@@ -72,7 +72,7 @@ pub(crate) fn report() {
     let mut reverb = Box::new(super::Reverb::new());
     send("reverb send", |input| reverb.next(input));
     let mut delay = Box::new(super::Delay::new());
-    send("delay send", |input| delay.next(input));
+    send("delay send", |input| delay.next((input, -input)));
 }
 
 /// Prints a send's cost per second of audio, in the models' columns: fed

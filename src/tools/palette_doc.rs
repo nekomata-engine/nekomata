@@ -20,6 +20,7 @@
 //! number changes. Slot numbers in the game's Lua code can't follow, so
 //! [`PaletteDoc::take_renumbered`] says when they now name other colors.
 
+use super::color_space::ramp_between;
 use super::editor_file::Fingerprint;
 use super::encoder::geometry;
 use super::palette_dials::{Channel, Dials};
@@ -79,6 +80,12 @@ pub(crate) enum Command {
     /// between shifting to make room.
     Move {
         slot: i32,
+        to: i32,
+    },
+    /// The slots strictly between `from` and `to`, in either order, make
+    /// a **color ramp** from one's color to the other's; both keep theirs.
+    Ramp {
+        from: i32,
         to: i32,
     },
     Undo,
@@ -228,8 +235,9 @@ impl PaletteDoc {
         }
     }
 
-    /// The remembered dials once `command` ran: an encoder keeps them, a
-    /// moved slot takes them along, and any other change drops them.
+    /// The remembered dials once `command` ran: an encoder or a ramp
+    /// from or to the slot keeps them, a moved slot takes them along, and
+    /// any other change drops them.
     fn dials_after(&self, command: Command) -> Option<(i32, Dials)> {
         let (slot, dials) = self.dials?;
         match command {
@@ -238,6 +246,7 @@ impl PaletteDoc {
             | Command::End
             | Command::SetChannel { .. }
             | Command::ResetChannel { .. } => Some((slot, dials)),
+            Command::Ramp { from, to } if slot == from || slot == to => Some((slot, dials)),
             Command::Move { slot: moved, .. } if moved == slot => {
                 Some((self.selected_after(command, slot), dials))
             }
@@ -348,6 +357,7 @@ impl PaletteDoc {
             }
             Command::Delete(slot) => self.delete(slot),
             Command::Move { slot, to } => self.move_slot(slot, to),
+            Command::Ramp { from, to } => self.ramp(from, to),
             Command::Begin | Command::Turn { .. } | Command::End | Command::Undo => Ok(()),
         }
     }
@@ -409,6 +419,26 @@ impl PaletteDoc {
             moved_to[old] = Some(new as i32 + 1);
         }
         self.reslot(slots, &moved_to)
+    }
+
+    /// Recolors the slots strictly between `from` and `to` as a **color
+    /// ramp** between those two's colors; refused with no slot between.
+    fn ramp(&mut self, from: i32, to: i32) -> Result<(), String> {
+        let (first, last) = (from.min(to), from.max(to));
+        let color = |slot| {
+            self.color(slot)
+                .ok_or_else(|| format!("there's no slot {slot}"))
+        };
+        let (start, end) = (color(first)?, color(last)?);
+        let between = first + 1..last;
+        if between.is_empty() {
+            return Err(format!("no slot between {from} and {to} to make a ramp of"));
+        }
+        let colors = ramp_between(start, end, between.len());
+        for (slot, color) in between.zip(colors) {
+            self.recolor(slot, Some(color))?;
+        }
+        Ok(())
     }
 
     /// A slot with no source pixels at 0-based `index`, in the color of
@@ -1111,6 +1141,21 @@ mod tests {
     }
 
     #[test]
+    fn a_ramp_keeps_the_remembered_hue_of_its_ends_only() {
+        for (from, to, kept) in [
+            (RED, 3, "342"),
+            (3, RED, "342"),
+            // Between the ends, the ramp sets its color.
+            (8, 10, "0"),
+        ] {
+            let mut doc = greyed();
+            run(&mut doc, &[Command::Ramp { from, to }]);
+            let remembered = doc.dials.map_or(0.0, |(_, d)| d.get(Channel::H));
+            assert_eq!(Channel::H.shown(remembered), kept, "{from} {to}");
+        }
+    }
+
+    #[test]
     fn a_moved_slot_takes_its_remembered_hue_along() {
         let mut doc = greyed();
         run(&mut doc, &[Command::Move { slot: RED, to: 3 }]);
@@ -1433,6 +1478,112 @@ return {
         assert!(!PaletteDoc::open(other, None, None).0.is_pico8());
     }
 
+    #[test]
+    fn a_ramp_recolors_only_the_slots_between_its_ends() {
+        let mut doc = doc();
+        let ends = [(3, (0x7e, 0x25, 0x53)), (7, (0xff, 0xec, 0x27))];
+        for (slot, to) in ends {
+            run(&mut doc, &[Command::Recolor { slot, to }]);
+        }
+        let before = doc.palette();
+        assert_eq!(doc.run(Command::Ramp { from: 3, to: 7 }), Ok(true));
+        // Worked out apart from this code, from OKLab's published matrices.
+        let between = [(0x9f, 0x59, 0x59), (0xc0, 0x89, 0x57), (0xe0, 0xba, 0x4c)];
+        for (slot, want) in (4..=6).zip(between) {
+            let (r, g, b) = doc.color(slot).unwrap();
+            let off = r
+                .abs_diff(want.0)
+                .max(g.abs_diff(want.1))
+                .max(b.abs_diff(want.2));
+            assert!(off <= 1, "slot {slot}: {:x?}", doc.color(slot));
+        }
+        for slot in (1..=3).chain(7..=16) {
+            assert_eq!(doc.palette().lookup(slot), before.lookup(slot), "{slot}");
+        }
+    }
+
+    #[test]
+    fn a_ramp_is_the_same_from_either_end() {
+        let [mut up, mut down] = [doc(), doc()];
+        run(&mut up, &[Command::Ramp { from: 2, to: 11 }]);
+        run(&mut down, &[Command::Ramp { from: 11, to: 2 }]);
+        assert_eq!(up.palette().colors(), down.palette().colors());
+        assert_ne!(up.palette().colors(), doc().palette().colors());
+    }
+
+    #[test]
+    fn a_ramp_from_black_to_white_is_greys_of_even_lightness() {
+        let mut doc = doc();
+        let white = (255, 255, 255);
+        run(
+            &mut doc,
+            &[
+                Command::Recolor { slot: 5, to: white },
+                Command::Ramp { from: 1, to: 5 },
+            ],
+        );
+        for (slot, lightness) in [(2, 25.0), (3, 50.0), (4, 75.0)] {
+            let (r, g, b) = doc.color(slot).unwrap();
+            assert!(r == g && g == b, "slot {slot}: {r} {g} {b}");
+            let shown = doc.dials(slot).unwrap().get(Channel::Lightness);
+            assert!((shown - lightness).abs() < 0.5, "slot {slot}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_ramp_recolors_an_added_slot() {
+        let mut doc = doc();
+        run(&mut doc, &[Command::Insert { after: 1 }]);
+        let inserted = doc.color(2);
+        assert_eq!(doc.run(Command::Ramp { from: 1, to: 3 }), Ok(true));
+        assert_ne!(doc.color(2), inserted);
+        assert_eq!(doc.source_color(2), None);
+        assert_eq!(doc.palette().len(), 17);
+    }
+
+    #[test]
+    fn one_undo_takes_back_a_whole_ramp() {
+        let mut doc = doc();
+        run(&mut doc, &[Command::Ramp { from: 1, to: 16 }]);
+        assert_eq!(doc.run(Command::Undo), Ok(true));
+        assert_eq!(doc.palette().colors(), Palette::pico8().colors());
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_ramp_that_changes_no_color_is_no_undo_step() {
+        let mut doc = doc();
+        run(&mut doc, &[Command::Ramp { from: 1, to: 5 }]);
+        assert_eq!(doc.run(Command::Ramp { from: 1, to: 5 }), Ok(false));
+        assert_eq!(doc.run(Command::Undo), Ok(true));
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_ramp_needs_a_slot_between_two_slots_on_the_palette() {
+        let mut doc = doc();
+        for (from, to, reason) in [
+            (3, 4, "no slot between"),
+            (4, 3, "no slot between"),
+            (3, 3, "no slot between"),
+            (3, 17, "no slot 17"),
+            (0, 3, "no slot 0"),
+        ] {
+            let refusal = doc.run(Command::Ramp { from, to }).unwrap_err();
+            assert!(refusal.contains(reason), "{from} {to}: {refusal}");
+        }
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn a_ramp_is_refused_while_the_palette_edits_file_is_read_only() {
+        let text = "local c = 1 return { { from = c }, { from = 2 }, { from = 3 } }";
+        let (mut doc, _) = PaletteDoc::open(Palette::pico8(), Some(text), None);
+        let ramp = doc.run(Command::Ramp { from: 1, to: 3 }).unwrap_err();
+        assert!(ramp.starts_with("read-only"), "{ramp}");
+        assert_eq!(doc.run(Command::Recolor { slot: 1, to: Y }), Err(ramp));
+    }
+
     /// The art the game draws from both of the document's saved texts.
     fn game_art_with_cells(doc: &PaletteDoc) -> Vec<Color> {
         composed(Some(&doc.text()), Some(&doc.cells_text())).pixels
@@ -1612,6 +1763,15 @@ return {
         assert_eq!(doc.run(Command::Undo), Ok(true));
         assert_eq!(doc.cells_text(), cells);
         assert_eq!(doc.text(), palette);
+    }
+
+    #[test]
+    fn a_ramp_leaves_the_cell_edits_alone() {
+        let mut doc = doc_with_cells(CELLS);
+        let cells = doc.cells_text();
+        run(&mut doc, &[Command::Ramp { from: 8, to: 14 }]);
+        assert_eq!(doc.cells_text(), cells);
+        assert!(!doc.take_renumbered());
     }
 
     #[test]

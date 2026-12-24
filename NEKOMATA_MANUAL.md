@@ -4538,6 +4538,12 @@ running game recolors as you work.
 - **L**, or the **Greyscale** button, draws each swatch as the grey of its
   lightness, to check that a ramp's steps are even. It's only a view: the
   palette doesn't change, and the source color bands stay in color.
+- **Shift+click** another swatch to make a color ramp: the slots between the
+  selected slot and the clicked one take evenly spaced colors from one to the
+  other, and those two keep theirs. The colors go straight from end to end, so
+  two far-apart hues pass through duller ones. For a ramp that shifts hue, set
+  a color in the middle and ramp each half. With no slot between the two, a
+  toast says so; **Insert** makes room.
 - **Reset to source color** shows the slot's source color again.
 - **Add** puts a new slot at the end of the palette, **Insert** puts one right
   after the selected slot. A new slot has no source pixels and starts in the
@@ -4571,7 +4577,7 @@ running game recolors as you work.
   either image to select the slot it draws in now; an off-palette pixel
   selects nothing. Without a `sprites.png` that draws something, the preview
   says so.
-- Each drag, typed value, button press or move is one undo step (**Ctrl+Z**)
+- Each drag, typed value, button press, move or ramp is one undo step (**Ctrl+Z**)
   and saves the file whole when it ends, with `sprites/edits.lua` when slots
   moved; one undo restores both. Without the file the tab opens on the
   source palette, and the first change creates it.

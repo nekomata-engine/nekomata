@@ -5,13 +5,13 @@
 //! Delete for slots, and one cell of the sheet before and after the
 //! palette edits ([`palette_preview`]). A greyscale view draws each
 //! swatch as the grey of its lightness.
-//! Dragging a swatch onto another moves it there. Every finished change
-//! is saved to `palette/edits.lua` at once (with `sprites/edits.lua` when
-//! slots move, its slot numbers following), and the running game
-//! recolors on its live reload; `palette.png` is never written. The
-//! document lives in
-//! [`palette_doc`](super::palette_doc); this module only turns input into
-//! its commands and draws it.
+//! Dragging a swatch onto another moves it there; Shift+clicking one
+//! makes a **color ramp** of the slots between it and the selected one.
+//! Every finished change is saved to `palette/edits.lua` at once (with
+//! `sprites/edits.lua` when slots move, its slot numbers following), and
+//! the running game recolors on its live reload; `palette.png` is never
+//! written. The document lives in [`palette_doc`](super::palette_doc);
+//! this module only turns input into its commands and draws it.
 //!
 //! Dropping a palette file (`.hex`, `.gpl`, `.pal`, `.txt`, `.png`) on
 //! the window imports it by position: see
@@ -332,6 +332,16 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
     Color::new(r, g, b, 255)
 }
 
+/// The keys and mouse gestures no control names: the greyscale button
+/// shows its own.
+fn hint(pico8: bool, can_undo: bool) -> String {
+    let copies = if pico8 { "gfx.COLOR_*" } else { "slot number" };
+    let undo = if can_undo { "  ^Z undo" } else { "" };
+    format!(
+        "drag/alt+arrows: move  shift+click: ramp  C: copy {copies}  double-click type  RMB source{undo}"
+    )
+}
+
 /// Turns clicks, the encoders, C, L and Ctrl+Z into commands; the toast, if
 /// any.
 pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<String> {
@@ -416,10 +426,20 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
         && rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT)
     {
         let mouse = rl.get_mouse_position();
-        // Only a swatch drags; a pixel of the preview just selects.
+        let shift = rl.is_key_down(KeyboardKey::KEY_LEFT_SHIFT)
+            || rl.is_key_down(KeyboardKey::KEY_RIGHT_SHIFT);
+        // Only a swatch drags or ends a ramp; a pixel of the preview just
+        // selects.
         if let Some(slot) = slot_at(mouse, state.slots() as usize) {
-            state.select(slot);
-            state.dragging = Some(slot);
+            if shift {
+                toast = state.run(Command::Ramp {
+                    from: state.selected,
+                    to: slot,
+                });
+            } else {
+                state.select(slot);
+                state.dragging = Some(slot);
+            }
         } else if let Some(slot) = palette_preview::slot_at(&state.preview, ART_POS, mouse) {
             state.select(slot);
         } else if hex_rect().check_collision_point_rec(mouse) {
@@ -682,18 +702,9 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) -> 
         y += SMALL + 4.0;
     }
 
-    let copies = if doc.is_pico8() {
-        "gfx.COLOR_*"
-    } else {
-        "slot number"
-    };
-    let undo = if doc.can_undo() { "  ^Z undo" } else { "" };
-    let hint = format!(
-        "drag/alt+arrows: move  C: copy {copies}  L: greyscale  double-click type  RMB source{undo}"
-    );
     text(
         d,
-        &hint,
+        &hint(doc.is_pico8(), doc.can_undo()),
         Vector2::new(PANEL_X + 10.0, HINT_Y),
         theme::TEXT_MUTED,
     );
@@ -757,6 +768,15 @@ mod tests {
                 slot_at(Vector2::new(GRID_LEFT + 1.0, GRID_TOP + 1.0), count),
                 Some(1)
             );
+        }
+    }
+
+    #[test]
+    fn the_longest_hint_line_fits_the_panel() {
+        let font = crate::font::bundled_for_measuring();
+        for pico8 in [true, false] {
+            let width = font.measure_text(&hint(pico8, true), SMALL, 0.0).x;
+            assert!(width <= PANEL_W - 20.0, "{width}");
         }
     }
 

@@ -1,5 +1,5 @@
 //! Color conversions for the palette editor, as pure functions: RGB to
-//! HSV and back, and **lightness** through OKLab
+//! HSV and back, and **lightness** and **color ramps** through OKLab
 //! (<https://bottosson.github.io/posts/oklab/>). RGB here is sRGB, each
 //! channel `0..=1` unless it is a stored `u8` color.
 
@@ -132,6 +132,28 @@ pub(crate) fn lch_to_rgb(lch: Lch) -> [f64; 3] {
         c = low;
     }
     lch_to_linear(Lch { c, ..lch }).map(|v| from_linear(v.clamp(0.0, 1.0)))
+}
+
+/// The `count` colors strictly between `from` and `to` on a **color
+/// ramp**: evenly spaced on the straight line between them in OKLab, not
+/// around the hue circle, so a grey end needs no hue. One RGB can't show
+/// fades as in [`lch_to_rgb`].
+pub(crate) fn ramp_between(from: Rgb8, to: Rgb8, count: usize) -> Vec<Rgb8> {
+    let [from, to] = [from, to].map(|c| {
+        let Lch { l, c, h } = rgb_to_lch(to_unit(c));
+        [l, c * h.cos(), c * h.sin()]
+    });
+    (1..=count)
+        .map(|i| {
+            let t = i as f64 / (count + 1) as f64;
+            let [l, a, b] = [0, 1, 2].map(|k| from[k] + (to[k] - from[k]) * t);
+            to_rgb8(lch_to_rgb(Lch {
+                l,
+                c: a.hypot(b),
+                h: b.atan2(a),
+            }))
+        })
+        .collect()
 }
 
 /// The grey that has the **lightness** of `color`.

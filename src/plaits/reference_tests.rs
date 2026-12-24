@@ -659,11 +659,15 @@ fn every_model_matches_its_plaits_reference_recording() {
     }
 }
 
+/// nekomata's own models (ADR 0037): no C++ original to record, so each is
+/// tested by its own measurements in its own file.
+const OWN_MODELS: &[Model] = &[Model::Ride];
+
 #[test]
-fn every_model_has_a_reference_recording() {
+fn every_model_of_plaits_has_a_reference_recording() {
     for &model in Model::ALL {
         assert!(
-            REFERENCES.iter().any(|r| r.model == model),
+            OWN_MODELS.contains(&model) || REFERENCES.iter().any(|r| r.model == model),
             "{model:?} has no reference recording"
         );
     }

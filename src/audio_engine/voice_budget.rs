@@ -83,12 +83,13 @@ const RETRIGGER_FRAMES: usize = 2880;
 const SENT: &str = "reverb = 0.5, delay_send = 0.5,";
 
 /// The models that shape their own decay and ring out to silence.
-const DECAYING: [Model; 5] = [
+const DECAYING: [Model; 6] = [
     Model::String,
     Model::Modal,
     Model::BassDrum,
     Model::Snare,
     Model::HiHat,
+    Model::Ride,
 ];
 
 /// A fresh engine with its part renderers, boxed: it is large.

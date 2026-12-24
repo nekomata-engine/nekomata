@@ -410,6 +410,11 @@ high-passed, with a fast decay; open hats decay longer ([SS37], [SS39]).
 timbre 0.45, morph 0.9 (long); Part B `FILTERED_NOISE` high-pass (harmonics
 0.9), AHD attack 1, decay 1400, `amp` 0.4, for the wash.
 
+**Ride.** `synth.RIDE`, nekomata's own model (ADR 0037): `pin = 262` with
+aux 0.3 for a washy one, `pin = 200` and harmonics 0.1 for the bell. The same
+bands as a crash, without the ping, convinced nobody by ear: a real crash is
+a sample part's job.
+
 **Tom.** `BASS_DRUM` aux 0, unpinned (the note sets the pitch, so one
 preset plays every tom), harmonics 0.2, timbre 0.45, morph 0.45; or
 `MODAL` harmonics 0.28, timbre 0.4, morph 0.4 with a `DRUM` pitch envelope

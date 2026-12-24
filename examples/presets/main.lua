@@ -41,6 +41,8 @@ Presets = {
   "drums_kick_beater",
   "drums_noise_hat",
   "drums_punch_snare",
+  "drums_ride_bell",
+  "drums_ride_wash",
   "drums_shaker",
   "drums_snap_kick",
   "drums_snappy_snare",

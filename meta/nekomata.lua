@@ -535,6 +535,10 @@ function gfx.shader_uniform(name, value) end
 ---  console's sound chip. `harmonics` picks the chord, `timbre` its
 ---  inversion, `morph` the squares' sync, from thin pulses through plain
 ---  squares to buzzy. Aux is a stepped-triangle bass an octave down
+---- RIDE: a ride cymbal, struck on every note-on, nekomata's own model.
+---  `harmonics` takes its wash from pure metal to noise, `timbre` from dark
+---  to bright, `morph` from a short choke to a long ring. Aux is the wash
+---  without the ping
 ---- SIX_OP: 6-op FM, a DX7 voice (`dx7`). `harmonics` is the note's velocity,
 ---  which the voice turns into operator levels as it was designed to;
 ---  `timbre` brightens (above `0.5`) or darkens it; `morph` lengthens
@@ -597,6 +601,7 @@ function gfx.shader_uniform(name, value) end
 ---@field WAVE_TERRAIN integer  19
 ---@field STRING_MACHINE integer  20
 ---@field CHIPTUNE integer  21
+---@field RIDE     integer  22
 ---@field SIX_OP   integer  18
 ---@field LOWPASS  integer  0
 ---@field HIGHPASS integer  1
@@ -666,6 +671,7 @@ synth.PHASE_DISTORTION = 17
 synth.WAVE_TERRAIN = 19
 synth.STRING_MACHINE = 20
 synth.CHIPTUNE = 21
+synth.RIDE = 22
 synth.SIX_OP = 18
 synth.LOWPASS = 0
 synth.HIGHPASS = 1
@@ -750,7 +756,7 @@ synth.NOTCH = 3
 ---  ends once it closes; models that shape their own decay skip the gate.
 ---  `freq` Hz (default 440);
 ---  `volume` `0..1` (default 1); `shape` a `synth.AHD/ADSR/DRUM` envelope (default AHD, but a
----  model that shapes its own decay, STRING to HI_HAT and SIX_OP, given no
+---  model that shapes its own decay, STRING to HI_HAT, SIX_OP and RIDE, given no
 ---  envelope plays at full level, releases its note after a second and
 ---  ends once it falls silent; give it an ADSR to hold longer); `attack`
 ---  `hold` `decay` `release` envelope times in ms; `sustain` `0..1` ADSR

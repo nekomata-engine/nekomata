@@ -201,9 +201,11 @@ pub fn manifest(spec: &ManifestSpec) -> apk::AndroidManifest {
         // Launcher activities must say so explicitly from API 31.
         exported: Some(true),
         // Handle these in-process instead of restarting the activity,
-        // which would tear the session down.
+        // which would tear the session down. A gamepad that connects can
+        // change `navigation`, and `keyboard` on some devices.
         config_changes: Some(
-            "orientation|screenSize|screenLayout|keyboardHidden|density|uiMode".into(),
+            "orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode"
+                .into(),
         ),
         orientation: Some(screen_orientation(spec.orientation).into()),
         // One instance per task: a launch whose intent differs from the
@@ -846,6 +848,17 @@ pub(crate) mod tests {
     fn manifest_keeps_one_game_instance_per_task() {
         let xml = manifest(&hello_spec()).to_string();
         assert!(xml.contains(r#"android:launchMode="singleTask""#), "{xml}");
+    }
+
+    #[test]
+    fn manifest_keeps_the_game_running_when_a_gamepad_connects() {
+        let xml = manifest(&hello_spec()).to_string();
+        let key = r#"android:configChanges=""#;
+        let start = xml.find(key).expect("configChanges") + key.len();
+        let handled: Vec<&str> = xml[start..].split('"').next().unwrap().split('|').collect();
+        for change in ["keyboard", "keyboardHidden", "navigation"] {
+            assert!(handled.contains(&change), "{change} missing: {handled:?}");
+        }
     }
 
     fn orientation_attr(orientation: Orientation) -> Option<String> {

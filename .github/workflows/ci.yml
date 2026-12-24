@@ -281,6 +281,35 @@ jobs:
           cache: npm
           cache-dependency-path: tests/web-smoke/package-lock.json
 
+      # The Ubuntu mirror (about 160 MB of packages) is sometimes so slow that
+      # the install below runs out of time. These two caches keep what it
+      # downloads. apt checks a cached package against the current index and
+      # downloads it again when it doesn't match, so a stale one does no harm.
+      - name: Cache Playwright's browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: web-smoke-browsers-${{ runner.os }}-${{ hashFiles('tests/web-smoke/package-lock.json') }}
+
+      - id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ubuntu packages
+        # A cache is never rewritten under its key, so a new one starts each
+        # week, from the last one, to pick up packages Ubuntu has updated.
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-debs
+          key: web-smoke-debs-ubuntu-22.04-${{ steps.week.outputs.week }}
+          restore-keys: web-smoke-debs-ubuntu-22.04-
+
+      - name: Give apt the cached packages
+        run: |
+          mkdir -p ~/apt-debs
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-debs
+          find ~/apt-debs -name '*.deb' -exec sudo cp -t /var/cache/apt/archives {} +
+          du -sh ~/apt-debs
+
       - name: Install Playwright and its browsers
         # Usually about a minute. A stalled download used to hang here for
         # the job's whole 20 minutes; fail fast so a re-run is quick.
@@ -306,6 +335,14 @@ jobs:
         # GL, but headless Firefox finds no GL driver and the wasm aborts at
         # window creation. Firefox runs headed on Xvfb with Mesa's llvmpipe.
         run: sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0
+
+      - name: Keep apt's packages for the cache
+        # `autoclean` drops the versions Ubuntu no longer offers.
+        run: |
+          sudo apt-get autoclean -y
+          find ~/apt-debs -name '*.deb' -delete
+          find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp -t ~/apt-debs {} +
+          du -sh ~/apt-debs
 
       - name: Smoke test
         env:

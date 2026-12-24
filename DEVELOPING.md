@@ -377,7 +377,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   test](#web-smoke-test) on the runtime from `web`, with the bundle exported
   by the Linux binary from `check`. Starts a PulseAudio null sink first: the
   runner has no sound card, and without an audio server Firefox never starts
-  its `AudioContext`. Skipped by the same filter as `web`.
+  its `AudioContext`. Playwright's browsers (per `package-lock.json`) and the
+  Ubuntu packages (per week) are cached, so a slow mirror doesn't time the
+  install out. Skipped by the same filter as `web`.
 - `android`: tests the symbol audit script, then builds `libnekomata.so` for
   arm64-v8a with NDK r27d and audits it. Skipped by the same filter as `web`.
 - `ci-ok` (check name `ci ok`): passes when every other job succeeded or was

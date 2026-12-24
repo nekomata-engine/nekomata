@@ -806,7 +806,7 @@ The other `fx_` presets were built from these patterns:
 | A thump under noise | Low-passed `FILTERED_NOISE`, its `CUTOFF` falling, over a pinned `BASS_DRUM` | `fx_land`, `fx_footstep`, `fx_punch`, `fx_explosion_small`, `fx_explosion_big`, `fx_thunder` |
 | Noise in two layers | Pinned `FILTERED_NOISE` (no `BASS_DRUM`: with one, a shot reads as a punch): a 70 ms crack over a darkening tail | `fx_gunshot` |
 | A thump and a whoosh | A sine (`FM2`, timbre 0.3) falling 28 semitones under a falling `FILTERED_NOISE` | `fx_fireball` |
-| Crackle | `PARTICLE` at morph 0.56 and a high pin, so each click lasts a millisecond or two, and timbre near 0.6, so they stay apart (denser or ringing, it's rain), over a noise bed so faint it is barely there | `fx_fire` |
+| Crackle | `PARTICLE` at morph 0.56 and a high pin, so each click lasts a millisecond or two, and timbre near 0.45, for about six a second (denser or ringing, it's rain), with a slow LFO on `TIMBRE` to bunch them, over a noise bed so faint it is barely there | `fx_fire` |
 | Debris | `PARTICLE`, morph 0.65-0.9: the higher the pin, the more it is glass than wood | `fx_glass_break`, `fx_crate_break`, `fx_footstep_gravel`, `fx_splash`, `fx_freeze` |
 | Struck metal | Two `FM2` parts at inharmonic ratios (harmonics 0.336 and 0.594), the depth falling faster than the level | `fx_clang` |
 

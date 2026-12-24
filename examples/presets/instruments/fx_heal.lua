@@ -1,7 +1,7 @@
 -- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  freq = 1046.5,
+  freq = 987.77,
   volume = 0.42,
   parts = {
     {
@@ -12,10 +12,10 @@ return {
       amp = 1,
       aux = 0,
       mods = {
-        { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 10, hold = 300, decay = 400 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 90, decay = 0 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -3, attack = 0, hold = 180, decay = 0 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 270, decay = 0 },
+        { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 25, hold = 340, decay = 420 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 105, decay = 0 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -2, attack = 0, hold = 210, decay = 0 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 315, decay = 0 },
       },
     },
     {
@@ -24,14 +24,14 @@ return {
       timbre = 0.25,
       morph = 0.5,
       transpose = 12,
-      delay = 45,
+      delay = 52,
       amp = 0.35,
       aux = 0,
       mods = {
-        { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 10, hold = 300, decay = 400 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 90, decay = 0 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -3, attack = 0, hold = 180, decay = 0 },
-        { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 270, decay = 0 },
+        { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 25, hold = 340, decay = 420 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 105, decay = 0 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -2, attack = 0, hold = 210, decay = 0 },
+        { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 315, decay = 0 },
       },
     },
   },

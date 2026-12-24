@@ -147,6 +147,7 @@ Presets = {
   "fx_notify",
   "fx_powerdown",
   "fx_powerup",
+  "fx_punch",
   "fx_secret",
   "fx_select",
   "fx_shoot",

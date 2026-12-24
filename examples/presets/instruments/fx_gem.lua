@@ -6,13 +6,13 @@ return {
   timbre = 0.25,
   morph = 0.5,
   freq = 2093,
-  volume = 0.44,
+  volume = 0.42,
   amp = 1,
   aux = 0,
   mods = {
-    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1, hold = 150, decay = 260 },
-    { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 45, decay = 0 },
-    { shape = synth.AHD, dest = synth.PITCH, amount = -3, attack = 0, hold = 90, decay = 0 },
-    { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 135, decay = 0 },
+    { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 1, hold = 90, decay = 110 },
+    { shape = synth.AHD, dest = synth.PITCH, amount = -4, attack = 0, hold = 28, decay = 0 },
+    { shape = synth.AHD, dest = synth.PITCH, amount = -3, attack = 0, hold = 56, decay = 0 },
+    { shape = synth.AHD, dest = synth.PITCH, amount = -5, attack = 0, hold = 84, decay = 0 },
   },
 }

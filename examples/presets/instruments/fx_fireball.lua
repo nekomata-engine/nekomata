@@ -1,16 +1,16 @@
 -- Instrument file written by the nekomata instrument editor.
 -- Hand edits that aren't plain data are lost when the editor saves.
 return {
-  freq = 220,
+  freq = 440,
   volume = 1,
   parts = {
     {
       model = synth.FILTERED_NOISE,
-      harmonics = 0.3,
-      timbre = 0.6,
+      harmonics = 0.45,
+      timbre = 0.9,
       morph = 0.3,
-      pin = 500,
-      amp = 1.06,
+      pin = 1300,
+      amp = 1.1,
       aux = 0,
       mods = {
         { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 40, hold = 120, decay = 380 },
@@ -19,13 +19,16 @@ return {
       },
     },
     {
-      model = synth.BASS_DRUM,
-      harmonics = 0.8,
-      timbre = 0.4,
-      morph = 0.4,
-      pin = 65,
-      amp = 0.42,
+      model = synth.PARTICLE,
+      harmonics = 0.7,
+      timbre = 0.75,
+      morph = 0.7,
+      pin = 2600,
+      amp = 0.55,
       aux = 0,
+      mods = {
+        { shape = synth.AHD, dest = synth.LEVEL, amount = 1, attack = 30, hold = 150, decay = 350 },
+      },
     },
   },
 }

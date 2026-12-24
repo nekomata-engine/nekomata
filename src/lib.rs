@@ -80,6 +80,7 @@ mod pattern_player;
 mod pause;
 mod pixels;
 mod plaits;
+mod players;
 mod portable_stdlib;
 mod preprocess;
 mod project_name;

@@ -373,6 +373,7 @@ impl Game {
         crate::song_registry::stop_all();
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
+        self.link.input.players.borrow_mut().clear();
         crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
         let link = self.link.clone();
         let fresh = match Game::build(&self.vfs, self.dev, self.config.lua_vm, move |_| Ok(link)) {
@@ -2256,6 +2257,114 @@ mod tests {
                 .unwrap();
             assert!(leftover.is_nil(), "globals from the old run survive");
             assert_eq!(inits, 1);
+        }
+
+        /// A game whose player 1 joined from the keyboard with BTN1.
+        fn game_with_player_one(vfs: &Rc<dyn VirtualFs>) -> Game {
+            use sola_raylib::prelude::KeyboardKey::KEY_J;
+            let game = build(vfs);
+            let mut controls = crate::controller::ControllerFrame::default();
+            controls.keys_down.insert(KEY_J);
+            controls.keys_pressed.insert(KEY_J);
+            game.link()
+                .input
+                .players
+                .borrow_mut()
+                .update(&crate::players::PlayersFrame {
+                    controls: &controls,
+                    keymap: &Default::default(),
+                    pad_map: &Default::default(),
+                    history: &Default::default(),
+                    overlay: &Default::default(),
+                    paused: false,
+                });
+            game
+        }
+
+        #[test]
+        fn reset_frees_the_player_numbers() {
+            let _audio = crate::audio_engine::lock_engine_for_test();
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = game_with_player_one(&vfs);
+            let joined = |game: &mut Game| -> bool {
+                game.frame()
+                    .lua
+                    .load("return input.joined(1)")
+                    .eval()
+                    .unwrap()
+            };
+            assert!(joined(&mut game));
+            assert!(game.reset());
+            assert!(!joined(&mut game));
+        }
+
+        #[test]
+        fn input_calls_read_one_player_or_anyone() {
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = game_with_player_one(&vfs);
+            game.frame()
+                .lua
+                .load(
+                    r#"
+                    local B = input.BTN1
+                    assert(input.pressed(B, 1) and input.held(B, 1))
+                    assert(not input.released(B, 1))
+                    assert(input.mapping_for(B, 1) == "J")
+                    assert(input.last_source(1) == input.SOURCE_KEYBOARD)
+
+                    -- Player 2 hasn't joined, and nil is anyone (the
+                    -- snapshot, idle here).
+                    assert(not input.joined(2))
+                    assert(input.held(B, 2) == false)
+                    assert(input.mapping_for(B, 2) == nil)
+                    assert(input.last_source(2) == nil)
+                    assert(input.trigger(1, 2) == 0)
+                    local x, y = input.stick(1, 2)
+                    assert(x == 0 and y == 0)
+                    assert(input.held(B, nil) == false)
+
+                    input.clear_players()
+                    assert(not input.joined(1) and not input.held(B, 1))
+                    "#,
+                )
+                .exec()
+                .unwrap();
+        }
+
+        #[test]
+        fn a_bad_player_number_is_an_error_at_the_games_line() {
+            let vfs = project(&[("main.lua", "function _init() end")]);
+            let mut game = build(&vfs);
+            for (call, says) in [
+                (
+                    "held(input.BTN1, 5)",
+                    "#2 to 'input.held' (player 1 to 4 expected, got 5)",
+                ),
+                ("pressed(input.BTN1, 0)", "#2 to 'input.pressed'"),
+                ("released(input.BTN1, 1.5)", "#2 to 'input.released'"),
+                ("mapping_for(input.BTN1, -1)", "#2 to 'input.mapping_for'"),
+                ("stick(1, 5)", "#2 to 'input.stick'"),
+                ("stick(3, 1)", "#1 to 'input.stick' (1 or 2 expected"),
+                ("trigger(1, 0/0)", "#2 to 'input.trigger'"),
+                ("last_source(9)", "#1 to 'input.last_source'"),
+                ("joined(0)", "#1 to 'input.joined'"),
+                ("joined()", "#1 to 'input.joined' (number expected"),
+            ] {
+                let chunk = format!(
+                    "local ok, e = pcall(function() local r = input.{call} return r end) return ok, e"
+                );
+                let (ok, err): (bool, String) = game
+                    .frame()
+                    .lua
+                    .load(chunk)
+                    .set_name("=game.lua")
+                    .eval()
+                    .unwrap();
+                assert!(
+                    !ok && err.contains(says) && err.starts_with("game.lua:1:"),
+                    "{call}: {err}"
+                );
+            }
         }
 
         #[test]

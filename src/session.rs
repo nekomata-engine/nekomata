@@ -1070,6 +1070,19 @@ impl Session {
         self.input_swallow.update(&sampled, capture_swallow);
         self.input_swallow.apply(&mut sampled);
         self.game.link().input.state.set(sampled);
+        self.game
+            .link()
+            .input
+            .players
+            .borrow_mut()
+            .update(&crate::players::PlayersFrame {
+                controls: &controls,
+                keymap: &self.keymap,
+                pad_map: &self.pad_map,
+                history: &self.pad_history,
+                overlay: &overlay_presses,
+                paused: capture_swallow,
+            });
         // Snapshot after this frame's `action_pressed` reads, so next
         // frame compares the live stick against this frame's value.
         self.pad_history.record(&controls);
@@ -3594,6 +3607,64 @@ mod tests {
             .unwrap();
         // 320x180 view on a 960x576 level, the 8 px player at its centre.
         assert_eq!(cams, vec![324.0, 202.0, 0.0, 0.0, 640.0, 396.0]);
+    }
+
+    /// Two pads join as players 1 and 2, move their own paddles, and the
+    /// match waits while one is unplugged.
+    #[test]
+    fn the_versus_example_gives_each_pad_its_own_paddle() {
+        use sola_raylib::prelude::GamepadButton::*;
+        let mut game = load_example("examples/versus.lua");
+        let mut controls = crate::controller::ControllerFrame::default();
+        controls.pads[0].available = true;
+        controls.pads[1].available = true;
+        // Feeds the players one frame, then runs the game's `_update`.
+        let step = |game: &mut Game, controls: &crate::controller::ControllerFrame| {
+            game.link()
+                .input
+                .players
+                .borrow_mut()
+                .update(&crate::players::PlayersFrame {
+                    controls,
+                    keymap: &Default::default(),
+                    pad_map: &Default::default(),
+                    history: &Default::default(),
+                    overlay: &Default::default(),
+                    paused: false,
+                });
+            game.frame().lua.load("_update(1 / 60)").exec().unwrap();
+        };
+        let eval =
+            |game: &mut Game, code: &str| -> String { game.frame().lua.load(code).eval().unwrap() };
+
+        // The pad in slot 1 presses first, so it is player 1.
+        for slot in [1, 0] {
+            assert_eq!(eval(&mut game, "return State.scene"), "join");
+            let mut frame = controls;
+            frame.pads[slot]
+                .buttons_pressed
+                .insert(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+            step(&mut game, &frame);
+        }
+        assert_eq!(eval(&mut game, "return State.scene"), "play");
+
+        let mut moving = controls;
+        moving.pads[1]
+            .buttons_down
+            .insert(GAMEPAD_BUTTON_LEFT_FACE_UP);
+        moving.pads[0]
+            .buttons_down
+            .insert(GAMEPAD_BUTTON_LEFT_FACE_DOWN);
+        step(&mut game, &moving);
+        let paddles = "local a, b = State.paddles[1].y, State.paddles[2].y
+                       return (a < b and math.abs(a + b - (neko.GAME_H - 28)) < 0.01) and 'apart' or 'wrong'";
+        assert_eq!(eval(&mut game, paddles), "apart");
+
+        moving.pads[0].available = false;
+        let ball = "return tostring(State.ball.x)";
+        let before = eval(&mut game, ball);
+        step(&mut game, &moving);
+        assert_eq!(eval(&mut game, ball), before, "the match waits");
     }
 
     /// The Pico-8 shim's `camera` persists as in Pico-8: every shim

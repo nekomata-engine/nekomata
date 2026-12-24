@@ -313,6 +313,37 @@ pub struct ResolvedInput {
 }
 
 impl ResolvedInput {
+    /// Asks `fires` for each action at each edge.
+    fn from_bindings(fires: impl Fn(u32, &Binding, Edge) -> bool) -> Self {
+        let mut out = Self::default();
+        for (i, b) in BINDINGS.iter().enumerate() {
+            let action = (i + 1) as u32;
+            let bit = |edge| u32::from(fires(action, b, edge)) << i;
+            out.actions_down |= bit(Edge::Down);
+            out.actions_pressed |= bit(Edge::Pressed);
+            out.actions_released |= bit(Edge::Released);
+        }
+        out
+    }
+
+    /// The actions either input fires.
+    fn union(self, other: Self) -> Self {
+        Self {
+            actions_down: self.actions_down | other.actions_down,
+            actions_pressed: self.actions_pressed | other.actions_pressed,
+            actions_released: self.actions_released | other.actions_released,
+        }
+    }
+
+    /// Hides the actions in `mask` (bit `i` = action `i + 1`).
+    pub fn without(self, mask: u32) -> Self {
+        Self {
+            actions_down: self.actions_down & !mask,
+            actions_pressed: self.actions_pressed & !mask,
+            actions_released: self.actions_released & !mask,
+        }
+    }
+
     fn bit(mask: u32, action: u32) -> bool {
         action
             .checked_sub(1)
@@ -326,6 +357,10 @@ impl ResolvedInput {
 
     pub fn pressed(&self, action: u32) -> bool {
         Self::bit(self.actions_pressed, action)
+    }
+
+    pub fn released(&self, action: u32) -> bool {
+        Self::bit(self.actions_released, action)
     }
 }
 
@@ -371,60 +406,56 @@ pub(crate) fn axis_past(v: f32, sign: i8) -> bool {
     (sign < 0 && v < -STICK_DEADZONE) || (sign > 0 && v > STICK_DEADZONE)
 }
 
-/// Resolves the frame into action bits. An override replaces this
-/// action's defaults on its own side (Pico-8 "replace" semantics,
-/// applied independently to keyboard and gamepad); a default key or
-/// button claimed as another action's override is suppressed so it
-/// only fires its current owner. Face buttons use each pad's own family,
-/// so a Switch Pro at slot 2 fires BTN1 from its A button even with an
-/// Xbox pad in slot 0. A pad-map override stops the Nintendo south/east
-/// swap: the player picked a physical button and that is what fires.
-/// Overrides only move buttons: the left stick always fires the
-/// directions. `prev` holds last frame's stick readings for the stick edges.
+/// Resolves the frame into action bits: every device's actions together,
+/// whichever **player** each belongs to. The keyboard's come from
+/// [`resolve_keys`] and each pad's from [`resolve_pad`]. `prev` holds last
+/// frame's stick readings for the stick edges.
 pub fn resolve(
     frame: &ControllerFrame,
     keymap: &Keymap,
     pad_map: &PadMap,
     prev: &AnalogHistory,
 ) -> ResolvedInput {
-    let mut out = ResolvedInput::default();
-    for (i, b) in BINDINGS.iter().enumerate() {
-        let action = (i + 1) as u32;
-        let fires = |edge| action_fires(frame, keymap, pad_map, prev, action, b, edge);
-        if fires(Edge::Down) {
-            out.actions_down |= 1 << i;
-        }
-        if fires(Edge::Pressed) {
-            out.actions_pressed |= 1 << i;
-        }
-        if fires(Edge::Released) {
-            out.actions_released |= 1 << i;
-        }
-    }
-    out
+    frame
+        .polled_pads()
+        .map(|(slot, _)| resolve_pad(frame, pad_map, prev, slot))
+        .fold(resolve_keys(frame, keymap), ResolvedInput::union)
 }
 
-fn action_fires(
+/// The actions the keyboard fires. An override replaces the action's
+/// default key (Pico-8 "replace" semantics, applied independently to
+/// keyboard and gamepad); a default key claimed as another action's
+/// override is suppressed so it only fires its current owner.
+pub fn resolve_keys(frame: &ControllerFrame, keymap: &Keymap) -> ResolvedInput {
+    ResolvedInput::from_bindings(|action, b, edge| {
+        let keys = edge.keys(frame);
+        match keymap.override_for(action) {
+            Some(k) => keys.contains(k),
+            None => b
+                .keys
+                .iter()
+                .any(|k| !keymap.is_used_as_override(*k) && keys.contains(*k)),
+        }
+    })
+}
+
+/// The actions the pad at `slot` fires; none when it isn't polled this
+/// frame. Overrides work as in [`resolve_keys`]. Face buttons use the
+/// pad's own family, so a Switch Pro at slot 2 fires BTN1 from its A
+/// button even with an Xbox pad in slot 0. A pad-map override stops the
+/// Nintendo south/east swap: the player picked a physical button and that
+/// is what fires. Overrides only move buttons: the left stick always
+/// fires the directions.
+pub fn resolve_pad(
     frame: &ControllerFrame,
-    keymap: &Keymap,
     pad_map: &PadMap,
     prev: &AnalogHistory,
-    action: u32,
-    b: &Binding,
-    edge: Edge,
-) -> bool {
-    let keys = edge.keys(frame);
-    let key_fires = match keymap.override_for(action) {
-        Some(k) => keys.contains(k),
-        None => b
-            .keys
-            .iter()
-            .any(|k| !keymap.is_used_as_override(*k) && keys.contains(*k)),
+    slot: i32,
+) -> ResolvedInput {
+    let Some((slot, pad)) = frame.polled_pad(Some(slot)) else {
+        return ResolvedInput::default();
     };
-    if key_fires {
-        return true;
-    }
-    frame.polled_pads().any(|(slot, pad)| {
+    ResolvedInput::from_bindings(|action, b, edge| {
         let button = |btn| pad_button_fires(pad, slot, prev, btn, edge);
         let button_fires = match pad_map.override_for(action) {
             Some(btn) => button(btn),
@@ -530,6 +561,28 @@ pub struct Analog {
     pub triggers: [f32; 2],
 }
 
+impl Analog {
+    /// Stick `n` (1 = left, 2 = right) as `x, y` in `-1..1`, or `None`
+    /// for any other `n`.
+    pub fn stick(&self, n: f64) -> Option<Stick> {
+        left_or_right(self.sticks, n)
+    }
+
+    /// Trigger `n` (1 = left, 2 = right) in `0..1`, or `None` for any
+    /// other `n`.
+    pub fn trigger(&self, n: f64) -> Option<f32> {
+        left_or_right(self.triggers, n)
+    }
+}
+
+fn left_or_right<T: Copy>([left, right]: [T; 2], n: f64) -> Option<T> {
+    match n {
+        1.0 => Some(left),
+        2.0 => Some(right),
+        _ => None,
+    }
+}
+
 /// Resolves the sticks and triggers. When the last source is a pad,
 /// they read that pad (`pad`, the slot that drives the glyphs): sticks
 /// through [`radial_deadzone`], triggers through [`trigger_value`] with
@@ -547,7 +600,13 @@ pub fn resolve_analog(
     if let Some(fallback) = action_analog(source, actions_down, arrow_stick(frame, keymap)) {
         return fallback;
     }
-    let Some((slot, p)) = frame.polled_pad(pad) else {
+    pad.map_or_else(Analog::default, |slot| pad_analog(frame, prev, slot))
+}
+
+/// The sticks and triggers of the pad at `slot`; at rest when it isn't
+/// polled this frame.
+pub fn pad_analog(frame: &ControllerFrame, prev: &AnalogHistory, slot: i32) -> Analog {
+    let Some((slot, p)) = frame.polled_pad(Some(slot)) else {
         return Analog::default();
     };
     let stick = |x, y| radial_deadzone(p.axis(x), p.axis(y));
@@ -574,11 +633,16 @@ pub fn resolve_analog(
 /// instead. Touch-overlay presses join
 /// `actions_down` after sampling, so the session re-applies this then.
 pub fn action_analog(source: InputSource, actions_down: u32, arrows: Stick) -> Option<Analog> {
-    (source != InputSource::Gamepad).then(|| Analog {
+    (source != InputSource::Gamepad).then(|| held_analog(actions_down, arrows))
+}
+
+/// Sticks and triggers read from held actions: `arrows` is stick 2.
+pub fn held_analog(actions_down: u32, arrows: Stick) -> Analog {
+    Analog {
         sticks: [direction_stick(actions_down), arrows],
         triggers: [ACTION_L2, ACTION_R2]
             .map(|a| f32::from(u8::from(actions_down & action_bit(a) != 0))),
-    })
+    }
 }
 
 /// Applies the radial deadzone: a stick within [`STICK_DEADZONE`] of the

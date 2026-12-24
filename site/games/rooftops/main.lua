@@ -229,7 +229,7 @@ function _draw(_dt)
   gfx.spr_ex(1, CAT_X, State.y - bob, true, false, tilt, CAT_COLOR, 1)
 
   if State.demo then
-    centered("press J, space or click", 10, gfx.COLOR_WHITE)
+    centered("tap, click or press J", 10, gfx.COLOR_WHITE)
   else
     gfx.text(tostring(State.score), 8, 6, gfx.COLOR_YELLOW)
   end

@@ -40,6 +40,26 @@
         canvas.focus();
         Module.callMain([]);
       });
+
+      // The engine freezes a game while the canvas has no focus. A click
+      // gives focus back, but a tap doesn't (raylib cancels it), and Safari
+      // may refuse focus() in a frame. So the frame's focus goes to the
+      // canvas, and any touch tells the engine it has focus.
+      const wake = () => {
+        canvas.focus({ preventScroll: true });
+        canvas.dispatchEvent(new FocusEvent("focus"));
+      };
+      addEventListener("focus", () => canvas.focus({ preventScroll: true }));
+      addEventListener("touchstart", wake, { capture: true, passive: true });
+
+      // The buttons the site puts under a game press keys through this. The
+      // page calls it directly, not by message, so the browser still counts
+      // it as the player's gesture and lets the sound start.
+      window.pressKey = (keyCode, down) => {
+        wake();
+        for (const ctx of window.__nekoAudioCtxs ?? []) if (ctx.state === "suspended") ctx.resume();
+        dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { keyCode }));
+      };
     </script>
     <script src="nekomata.js"></script>
   </body>

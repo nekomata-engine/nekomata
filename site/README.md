@@ -9,6 +9,7 @@ npm ci
 npm run build   # downloads the latest release once, into ../target/site/
 npm run serve   # http://localhost:3536
 npm test        # unit tests, and a check of every link in dist/
+npm run test:browser   # plays games in the built site, by keyboard and touch
 ```
 
 ## Where things come from
@@ -39,3 +40,16 @@ sends it a `.neko` bundle. To run edited code it unpacks the bundle in the
 browser, swaps the changed files in, and packs it again (`src/bundle.mjs`).
 Only one game runs at a time. "Copy link" puts the edits in the address, so a
 snippet can be shared without uploading it anywhere.
+
+The engine freezes a game while its canvas has no focus, and a tap doesn't
+give focus the way a click does, so `player.html` hands it over on every
+touch. On touch devices a game also gets buttons under its screen, for the
+keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
+`touch_stick` in `_config` has its own on screen and gets none.
+
+## Tests of the pages
+
+`npm run test:browser` opens the built site and plays: by keyboard, by the
+touch buttons and by touching the game. It needs Playwright, like the
+pictures. `BROWSER=webkit npm run test:browser` picks another browser; the
+workflow runs Chromium and WebKit, and publishes only if both pass.

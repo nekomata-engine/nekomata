@@ -7,6 +7,7 @@ import { loadCommunity } from "../lib/community.mjs";
 import { SITE } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
+import { padFor } from "../lib/pad.mjs";
 import { wavPeaks } from "../lib/wav.mjs";
 import { readBundle, writeBundle } from "../src/bundle.mjs";
 import { highlight } from "../src/highlight.mjs";
@@ -98,4 +99,12 @@ test("an item's mistakes are named", () => {
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "run.exe"), "")), /run\.exe: only/);
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "two.wav"), "")), /needs one instrument/);
   assert.match(problemsAfter((dir) => rmSync(join(dir, "item.json"))), /item\.json is missing/);
+});
+
+test("a game gets touch buttons for the keys it reads, unless it brings its own", () => {
+  const labels = (lua) => padFor(lua)?.keys.map((k) => k.label).join("");
+  assert.equal(labels("input.held(input.BTN1) input.key_held(input.KEY_4)"), "J4");
+  assert.deepEqual(padFor("input.held(input.LEFT)").arrows.map((k) => k.code), [65]);
+  assert.equal(padFor("gfx.clear(0) -- input.BTN1"), undefined);
+  assert.equal(padFor("function _config() return { touch_buttons = { input.BTN1 } } end input.BTN1"), undefined);
 });

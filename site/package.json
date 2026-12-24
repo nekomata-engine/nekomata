@@ -6,7 +6,8 @@
     "build": "node build.mjs",
     "serve": "node serve.mjs",
     "shots": "node shots.mjs",
-    "test": "node --test"
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:browser": "node --test test/pages.browser.mjs"
   },
   "engines": {
     "node": ">=22"

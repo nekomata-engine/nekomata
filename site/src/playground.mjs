@@ -15,6 +15,37 @@ class Screen {
     this.el = el;
     this.onLine = () => {};
     el.querySelector(".start").addEventListener("click", () => this.play());
+    const pad = el.querySelector(".pad");
+    if (pad) this.watchPad(pad);
+  }
+
+  /** Presses a pad button's key while a finger is on it. Fingers can slide
+      from one button to the next. */
+  watchPad(pad) {
+    const fingers = new Map(); // pointer id to the button under it
+    const move = (id, button) => {
+      const before = fingers.get(id);
+      if (button === before) return;
+      if (button) fingers.set(id, button);
+      else fingers.delete(id);
+      const held = [...fingers.values()];
+      if (before && !held.includes(before)) this.press(before, false);
+      if (button && held.filter((b) => b === button).length === 1) this.press(button, true);
+    };
+    const under = (e) => {
+      const button = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-key]");
+      return pad.contains(button) ? button : undefined;
+    };
+    pad.addEventListener("pointerdown", (e) => move(e.pointerId, under(e)));
+    pad.addEventListener("pointermove", (e) => fingers.has(e.pointerId) && move(e.pointerId, under(e) ?? fingers.get(e.pointerId)));
+    for (const end of ["pointerup", "pointercancel"]) addEventListener(end, (e) => move(e.pointerId));
+    // Keeps the browser from selecting, zooming or taking the game's focus.
+    for (const start of ["touchstart", "mousedown", "contextmenu"]) pad.addEventListener(start, (e) => e.preventDefault(), { passive: false });
+  }
+
+  press(button, down) {
+    button.classList.toggle("down", down);
+    if (this.el.classList.contains("started")) this.frame.contentWindow.pressKey(Number(button.dataset.key), down);
   }
 
   async bundle() {
@@ -55,11 +86,13 @@ class Screen {
   }
 
   hear(message) {
-    if (message.ready) this.frame.contentWindow.postMessage({ bundle: this.pending }, location.origin);
-    if (message.started) {
-      this.el.classList.add("started");
+    if (message.ready) {
+      // Before the game starts: later, this would take the canvas's focus,
+      // and the engine freezes a game without it.
       this.frame.focus();
+      this.frame.contentWindow.postMessage({ bundle: this.pending }, location.origin);
     }
+    if (message.started) this.el.classList.add("started");
     if (message.line && !ROUTINE.test(message.line)) this.onLine(message.line);
   }
 }
@@ -211,7 +244,8 @@ class Playground {
 
   fullScreen() {
     if (!this.screen.frame) this.run();
-    this.screen.el.requestFullscreen?.();
+    const el = this.screen.el;
+    (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el);
   }
 
   async link(button) {
@@ -234,6 +268,8 @@ export async function copyText(text, button) {
 }
 
 export function startScreens() {
+  // Also shows the pads on a laptop with a touch screen, once it's used.
+  addEventListener("touchstart", () => document.documentElement.classList.add("touch"), { once: true, passive: true });
   for (const el of document.querySelectorAll(".screen")) {
     const screen = new Screen(el);
     const around = el.closest(".playground");

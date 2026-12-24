@@ -52,11 +52,19 @@ jobs:
         # Chromium; the ones in site/shots/ are left alone.
         run: |
           npm install --no-save playwright@1.65.1
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
           npm run shots
           npm run build
 
       - run: npm test
+
+      - name: Test the pages in Chromium
+        run: npm run test:browser
+
+      - name: Test the pages in WebKit, Safari's engine
+        run: npm run test:browser
+        env:
+          BROWSER: webkit
 
       - uses: actions/upload-pages-artifact@v3
         with:

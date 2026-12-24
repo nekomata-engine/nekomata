@@ -88,7 +88,8 @@ impl GrainletPair {
         // Both grainlets scale by `1 / (1 + bleed)`: once a sample for the
         // pair, and once a block while the bleed holds, in place of a
         // divide per grainlet per sample (within a rounding of it).
-        let held_gain = (self.carrier_bleed == carrier_bleed).then(|| 1.0 / (1.0 + carrier_bleed));
+        let held_gain =
+            (self.carrier_bleed == carrier_bleed).then_some(1.0 / (1.0 + carrier_bleed));
 
         let mut carrier_phase = self.carrier_phase;
         // The loop keeps the two grainlets' state in side-by-side locals.
@@ -136,6 +137,8 @@ impl GrainletPair {
 
             let window = carrier(carrier_phase, carrier_shape_modulation.next());
             let bleed = carrier_bleed_modulation.next();
+            // Lazy on purpose: a held gain spares this divide every sample.
+            #[allow(clippy::unnecessary_lazy_evaluations)]
             let gain = held_gain.unwrap_or_else(|| 1.0 / (1.0 + bleed));
             for k in 0..2 {
                 next_sample[k] += window * (sine_below_two(formant_phase[k]) + bleed) * gain;

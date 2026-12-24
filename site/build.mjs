@@ -153,7 +153,7 @@ write("index.html", pages.homePage({
   sounds: HOME_SOUNDS.map((n) => sounds.find((s) => s.name === n)).filter(Boolean),
   examples: HOME_EXAMPLES.map((id) => examples.get(id)).filter(Boolean),
 }));
-write("404.html", pages.notFoundPage({ version, base: process.env.SITE_BASE ?? "/nekomata/" }));
+write("404.html", pages.notFoundPage({ version, base: process.env.SITE_BASE ?? "/" }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));
 manual.chapters.forEach((chapter, i) => {

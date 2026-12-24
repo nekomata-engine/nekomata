@@ -18,7 +18,8 @@ somebody keeps running. The engine has one maintainer.
 ## Decision
 
 **The site is static, built from `site/` and published to GitHub Pages.** Node
-with two small libraries, no framework.
+with two small libraries, no framework. Its source stays here; the built files
+go to the `nekomata-engine.github.io` repository, which gives it that address.
 
 **It documents the latest release.** The manual, examples and web runtime come
 from the release's tag and archives, so nothing on the site is ahead of what

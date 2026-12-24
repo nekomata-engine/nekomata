@@ -2,7 +2,8 @@
 
 A static site: a front page, the manual as chapters, the examples to play and
 edit, and a shelf of community items. `node build.mjs` writes all of it to
-`dist/`, and `.github/workflows/site.yml` publishes that to GitHub Pages.
+`dist/`, and `.github/workflows/site.yml` publishes that to
+<https://nekomata-engine.github.io/>.
 
 ```sh
 npm ci
@@ -53,3 +54,13 @@ keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
 touch buttons and by touching the game. It needs Playwright, like the
 pictures. `BROWSER=webkit npm run test:browser` picks another browser; the
 workflow runs Chromium and WebKit, and publishes only if both pass.
+
+## Publishing
+
+GitHub serves that address from the repository `nekomata-engine.github.io`,
+so the workflow pushes `dist/` there, as one commit that replaces the last. It
+signs in with a deploy key: the public half is on that repository, with write
+access, and the private half is this repository's `SITE_DEPLOY_KEY` secret.
+
+The site was first at `/nekomata/`, which is this repository's own Pages.
+`npm run forward` writes the pages that send those links to the new address.

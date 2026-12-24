@@ -149,6 +149,26 @@ fn a_stereo_sample_stays_stereo_and_pan_balances_it() {
 }
 
 #[test]
+fn a_stereo_sample_part_is_balanced_by_its_own_pan() {
+    let mixer = mixer_with("pair", wav16(48_000, 2, &[6554, 3277].repeat(64)));
+    let part = |pan: f32| format!("{{ sample = 'pair', pan = {pan} }}");
+    mixer.post(Event::NoteOn(instrument(
+        &format!(
+            "return {{ freq = {C4_HZ}, parts = {{ {}, {} }} }}",
+            part(-1.0),
+            part(0.0)
+        ),
+        1,
+    )));
+    let (l, r) = render(&mixer, 10)[9];
+    let left = 0.2 * std::f32::consts::SQRT_2 + 0.2;
+    assert!(
+        close(l, left) && close(r, 0.1),
+        "the first part's left side alone, over both of the second's: {l} {r}"
+    );
+}
+
+#[test]
 fn the_filter_runs_on_each_side_of_a_stereo_sample() {
     // A high-pass takes a steady level away, on both sides.
     let mixer = mixer_with("steady", wav16(48_000, 2, &[8000, -8000].repeat(4800)));

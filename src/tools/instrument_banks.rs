@@ -1,7 +1,8 @@
 //! The instrument editor's encoder banks: which four fields the encoders
 //! turn. A bank's fields depend on the selected part ([`View`]): a filter
 //! and a low-pass gate add their controls, a sample part has a SAMPLE bank
-//! in place of OSC and degrade in place of aux, and a flat envelope has ENV
+//! in place of OSC and degrade in place of aux, one of two parts has a pan
+//! beside its amp, and a flat envelope has ENV
 //! and PITCH banks where a `mods` list has MOD banks for the selected
 //! modulator. No raylib, so the mapping is tested here and the
 //! Instruments tab only draws it.
@@ -22,8 +23,11 @@ pub(crate) enum Bank {
     Sample,
     /// The part's placement: transpose, detune, delay, pin.
     Place,
-    /// The part's filter, amp and aux.
+    /// The part's filter, amp, pan (one of two parts) and aux.
     Tone,
+    /// The aux, or a sample part's degrade, when the filter and the pan
+    /// leave TONE no room for it.
+    Tone2,
     /// The part's low-pass gate.
     Gate,
     Env,
@@ -43,6 +47,8 @@ pub(crate) struct View {
     pub pinned: bool,
     /// The part plays a sample: it has no model controls and no aux.
     pub sample: bool,
+    /// The part is one of two, so it has a pan of its own (ADR 0032).
+    pub paired: bool,
     /// The flat envelope's shape, or `None` when the part uses `mods`.
     pub flat: Option<ModShape>,
     /// The selected modulator, when the part uses `mods` and has one.
@@ -60,6 +66,12 @@ pub(crate) enum ModView {
 }
 
 impl View {
+    /// Whether the filter and the pan fill TONE, so TONE 2 takes the aux or
+    /// degrade.
+    fn tone_overflows(&self) -> bool {
+        self.filter && self.paired
+    }
+
     /// A part with no filter or gate and a flat envelope of `shape`.
     #[cfg(test)]
     pub(crate) fn flat(shape: ModShape) -> Self {
@@ -68,6 +80,7 @@ impl View {
             gate: false,
             pinned: false,
             sample: false,
+            paired: false,
             flat: Some(shape),
             modulator: None,
         }
@@ -88,6 +101,7 @@ impl View {
             gate: part.low_pass_gate,
             pinned: part.pin.is_some(),
             sample: part.sample.is_some(),
+            paired: doc.patch().part_count() == 2,
             flat: part.mods.is_none().then_some(part.shape),
             modulator,
         }
@@ -108,10 +122,15 @@ impl Bank {
             Bank::Place if view.pinned => &[Transpose, Detune, Delay, Pin],
             Bank::Place => &[Transpose, Detune, Delay],
             // A sample part has no aux output to mix: its degrade instead.
-            Bank::Tone if view.sample && view.filter => &[Cutoff, Resonance, Amp, Degrade],
-            Bank::Tone if view.sample => &[Amp, Degrade],
+            Bank::Tone if view.tone_overflows() => &[Cutoff, Resonance, Amp, PartPan],
+            Bank::Tone if view.filter && view.sample => &[Cutoff, Resonance, Amp, Degrade],
             Bank::Tone if view.filter => &[Cutoff, Resonance, Amp, Aux],
+            Bank::Tone if view.paired && view.sample => &[Amp, PartPan, Degrade],
+            Bank::Tone if view.paired => &[Amp, PartPan, Aux],
+            Bank::Tone if view.sample => &[Amp, Degrade],
             Bank::Tone => &[Amp, Aux],
+            Bank::Tone2 if view.sample => &[Degrade],
+            Bank::Tone2 => &[Aux],
             Bank::Gate => &[GateDecay, GateColor],
             Bank::Env => match view.flat {
                 Some(ModShape::Adsr) => &[Attack, Decay, Sustain, Release],
@@ -134,7 +153,7 @@ impl Bank {
     /// The screen drawing this bank drives, outlined while it shows.
     pub(crate) fn element(self) -> Element {
         match self {
-            Bank::Osc | Bank::Sample | Bank::Tone | Bank::Gate => Element::Source,
+            Bank::Osc | Bank::Sample | Bank::Tone | Bank::Tone2 | Bank::Gate => Element::Source,
             // The sends have no drawing of their own; their levels act on
             // the note as it plays and rings out, which the envelope shows.
             Bank::Send | Bank::Env | Bank::Env2 | Bank::Mod | Bank::Mod2 => Element::Envelope,
@@ -151,6 +170,7 @@ impl Bank {
             Bank::Sample => "SAMPLE",
             Bank::Place => "PLACE",
             Bank::Tone => "TONE",
+            Bank::Tone2 => "TONE 2",
             Bank::Gate => "GATE",
             Bank::Env => "ENV",
             Bank::Env2 => "ENV 2",
@@ -177,6 +197,9 @@ pub(crate) fn banks(view: &View) -> Vec<Bank> {
     // A sample part has its sample controls in place of model controls.
     list.push(if view.sample { Sample } else { Osc });
     list.extend([Place, Tone]);
+    if view.tone_overflows() {
+        list.push(Tone2);
+    }
     if view.gate {
         list.push(Gate);
     }
@@ -219,7 +242,7 @@ impl Selection {
     }
 
     /// The bank showing for a part with `view`: a bank the part lacks
-    /// shows as its nearest kin (ENV 2 as ENV, MOD 2 as MOD, OSC as
+    /// shows as its nearest kin (TONE 2 as TONE, ENV 2 as ENV, MOD 2 as MOD, OSC as
     /// SAMPLE on a sample part and back on a model part), else OSC or
     /// SAMPLE, else TONE.
     pub(crate) fn bank(&self, view: &View) -> Bank {
@@ -227,6 +250,7 @@ impl Selection {
         let kin = match self.bank {
             Bank::Env2 | Bank::Pitch => Bank::Env,
             Bank::Mod2 => Bank::Mod,
+            Bank::Tone2 => Bank::Tone,
             Bank::Osc => Bank::Sample,
             Bank::Sample => Bank::Osc,
             other => other,
@@ -467,6 +491,47 @@ mod tests {
             Place.fields(&v),
             [Field::Transpose, Field::Detune, Field::Delay]
         );
+    }
+
+    #[test]
+    fn one_of_two_parts_has_a_pan_beside_its_amp() {
+        use Bank::*;
+        let two = "return { parts = { { model = synth.VA }, { sample = \"kick\" } } }";
+        let v = view(two, &[]);
+        assert_eq!(Tone.fields(&v), [Field::Amp, Field::PartPan, Field::Aux]);
+        assert_eq!(banks(&v), [Inst, Send, Osc, Place, Tone, Env, Pitch]);
+        let v = view(two, &[Command::SelectPart(1)]);
+        assert_eq!(
+            Tone.fields(&v),
+            [Field::Amp, Field::PartPan, Field::Degrade]
+        );
+    }
+
+    #[test]
+    fn a_filtered_part_of_two_turns_its_aux_or_degrade_on_tone_2() {
+        use Bank::*;
+        let two = "return { parts = { { model = synth.VA, filter = synth.LOWPASS }, \
+                   { sample = \"kick\", filter = synth.LOWPASS } } }";
+        let toned = [Field::Cutoff, Field::Resonance, Field::Amp, Field::PartPan];
+        let model = view(two, &[]);
+        assert_eq!(
+            banks(&model),
+            [Inst, Send, Osc, Place, Tone, Tone2, Env, Pitch]
+        );
+        assert_eq!(Tone.fields(&model), toned);
+        assert_eq!(Tone2.fields(&model), [Field::Aux]);
+        let sample = view(two, &[Command::SelectPart(1)]);
+        assert_eq!(Tone.fields(&sample), toned);
+        assert_eq!(Tone2.fields(&sample), [Field::Degrade]);
+
+        // Without the filter, or the other part, TONE holds it again.
+        let mut sel = Selection::new();
+        sel.show(Tone2);
+        assert_eq!(sel.bank(&model), Tone2);
+        for gone in [Command::SetFilter(None), Command::RemovePart] {
+            let v = view(two, &[Command::SelectPart(1), gone]);
+            assert_eq!(sel.bank(&v), Tone);
+        }
     }
 
     #[test]

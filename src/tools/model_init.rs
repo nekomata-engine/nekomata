@@ -7,8 +7,8 @@
 //! A model init sets the part's model controls, aux mix, low-pass gate (on
 //! or off, decay, colour) and modulators, and for `synth.SIX_OP` its DX7
 //! voice; it clears the part's words and flat slide ([`apply`] says why).
-//! It leaves the part's placement (transpose, detune, pin, delay), filter
-//! and amp alone, and the instrument's other part. Every init plays the
+//! It leaves the part's placement (transpose, detune, pin, delay), filter,
+//! amp and pan alone, and the instrument's other part. Every init plays the
 //! model's main output with the low-pass gate off, and a speech part sings
 //! its vowels: the aux output, the gate and words are the author's to
 //! reach for.
@@ -242,7 +242,7 @@ pub(crate) fn apply(part: &mut PartDoc, model: Model) {
 /// Makes `part` play the sample `sfx/<stem>.wav` (ADR 0033). A sample
 /// has no init: from a model the part becomes the bare sample part the
 /// reader plays ([`PartDoc::bare_sample`]: full level while held, no
-/// modulators or gate), keeping its placement, filter, amp and
+/// modulators or gate), keeping its placement, filter, amp, pan and
 /// `slide_ms`, so the
 /// first note plays the file as recorded. From another sample only the
 /// sample changes: the part's envelope was set for a sound like it.
@@ -260,6 +260,7 @@ pub(crate) fn apply_sample(part: &mut PartDoc, stem: &str) {
         cutoff: part.cutoff,
         resonance: part.resonance,
         amp: part.amp,
+        pan: part.pan,
         // A model init leaves the step slide's time too.
         slide_ms: part.slide_ms,
         ..PartDoc::bare_sample(stem)

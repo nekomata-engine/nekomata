@@ -220,9 +220,10 @@ pub(crate) fn mutate_button() -> Rectangle {
     Rectangle::new(EDIT_X + EDIT_W - SIDE_W, KNOB_Y + 4.0, SIDE_W, SIDE_H)
 }
 
-/// The most banks a part has (a gated model part with a flat ADSR).
+/// The most banks a part has (a filtered, gated model part of two with a
+/// flat ADSR).
 #[cfg(test)]
-const MAX_BANKS: usize = 9;
+const MAX_BANKS: usize = 10;
 
 /// The button of the part's `i`th bank.
 pub(crate) fn bank_button(i: usize) -> Rectangle {
@@ -439,10 +440,12 @@ mod tests {
     #[test]
     fn the_bank_row_holds_the_most_banks_a_part_has() {
         use crate::tools::instrument_banks::{View, banks};
-        let gated_adsr = View {
+        let fullest = View {
+            filter: true,
             gate: true,
+            paired: true,
             ..View::flat(crate::modulator::ModShape::Adsr)
         };
-        assert_eq!(banks(&gated_adsr).len(), MAX_BANKS);
+        assert_eq!(banks(&fullest).len(), MAX_BANKS);
     }
 }

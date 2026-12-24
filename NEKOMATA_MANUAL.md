@@ -434,11 +434,13 @@ song.position(handle, track)  -- track 0-7: 0-based row, entry, step; row, nil, 
 
 -- Input -- actions
 
-input.pressed(action)
-input.held(action)
-input.released(action)
-input.mapping_for(action)
-input.last_source()
+input.pressed(action, player?)     -- player 1-4: only their device; none = anyone's
+input.held(action, player?)
+input.released(action, player?)
+input.mapping_for(action, player?)
+input.last_source(player?)
+input.joined(player)               -- true while that player has a device
+input.clear_players()              -- free every number, e.g. as a join screen opens
 
 input.LEFT, input.RIGHT, input.UP, input.DOWN
 input.BTN1, input.BTN2, input.BTN3, input.BTN4
@@ -448,8 +450,8 @@ input.SOURCE_KEYBOARD, input.SOURCE_GAMEPAD
 
 -- Input -- analog sticks and triggers
 
-input.stick(n)                -- x, y in -1..1; n = 1 (left) or 2 (right; arrows on keyboard)
-input.trigger(n)              -- 0..1; n = 1 (L2) or 2 (R2)
+input.stick(n, player?)       -- x, y in -1..1; n = 1 (left) or 2 (right; arrows on keyboard)
+input.trigger(n, player?)     -- 0..1; n = 1 (L2) or 2 (R2)
 
 -- Input -- mouse
 
@@ -1295,7 +1297,8 @@ forcing one shape on everyone hurts more than it helps. Copy and adapt.
 Abstract input actions. Each action is a union over keyboard, gamepad buttons,
 and the left analog stick; any connected gamepad fires every action, so the
 Steam Deck's built-in pad and an external pad both work, and hot-swapping is
-transparent.
+transparent. For a game two or more people play on one machine, see
+[Several players](#several-players).
 
 - `input.pressed(action)` — true only the frame the action first went down. Use
   for one-shot actions (fire, jump, menu select).
@@ -1388,6 +1391,57 @@ gfx.text("Press " .. btn .. " to jump", 10, 10, gfx.COLOR_WHITE)
   pad; when the last source isn't a pad, it reads `1` while the `L2`/`R2` action
   is held (keyboard or touch) and `0` otherwise. Any `n` other than 1 or 2 is an
   argument error.
+
+#### Several players
+
+`pressed`, `held`, `released`, `mapping_for`, `last_source`, `stick` and
+`trigger` take an optional **player** as their last argument, 1 to 4. With it
+they read only that player's device; without it, or with `nil`, they read
+anyone's.
+
+```lua
+function _update(dt)
+  for player = 1, 2 do
+    local fighter = State.fighters[player]
+    if input.held(input.LEFT, player) then fighter:walk(-1, dt) end
+    if input.pressed(input.BTN1, player) then fighter:punch() end
+  end
+end
+```
+
+The keyboard, the touch overlay and each gamepad are one device each. A device
+that belongs to nobody **joins** the first time it presses an action: it becomes
+the lowest free player number, and that press already counts as the player's. A
+gamepad nobody touches never takes a number.
+
+- `input.joined(player)` — true while that player has a device.
+- `input.clear_players()` — frees every number. Call it as a join screen opens,
+  or whoever worked your title screen keeps a number the match needs. Each device
+  joins again on its next press; a button already held doesn't count.
+
+A player who hasn't joined holds nothing: buttons read `false`, sticks and
+triggers `0`, `mapping_for` and `last_source` `nil`. A player number that isn't a
+whole number from 1 to 4 is an argument error.
+
+- **Leave the player out in single-player code.** Someone who starts on the
+  keyboard and picks up a gamepad becomes player 2. A character that keeps its
+  number in a field can serve both: `input.held(input.LEFT, self.player)` reads
+  anyone while `self.player` is `nil`.
+- **A gamepad that disconnects frees its number**, and the next device to join
+  takes the lowest free one, so a player who reconnects gets their number back on
+  their first press. If several drop at once, they get numbers in the order they
+  press. The game keeps running: check `input.joined` to pause it.
+- Presses in the pause menu join nobody, a reset frees every number, and live
+  reload keeps them.
+- Key and gamepad remaps are shared by all players.
+- The arrow keys, the right stick and the touch stick fire no action, so a device
+  can't join with them.
+- A player on the touch overlay reads as `input.SOURCE_KEYBOARD`.
+- On Android every connected gamepad counts as the same device.
+- Two people on one keyboard need [raw keys](#direct-keyboard-if-you-really-need-it).
+
+[`examples/versus.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/versus.lua)
+is a two-player game with a join screen.
 
 #### Mouse
 

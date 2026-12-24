@@ -1167,38 +1167,68 @@ function song.position(handle, track) end
 input = {}
 
 ---Returns true the frame any source bound to `action` first went down.
+---With `player`, only that player's device counts, and a player who
+---hasn't joined (see `input.joined`) reads false.
 ---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
 ---@return boolean
-function input.pressed(action) end
+function input.pressed(action, player) end
 
----Returns true while any source bound to `action` is held.
+---Returns true while any source bound to `action` is held. `player` works
+---as in `input.pressed`.
 ---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
 ---@return boolean
-function input.held(action) end
+function input.held(action, player) end
 
 ---Returns true the frame any source bound to `action` first went up
 ---(transitioned from held to released). Mirrors `input.pressed` for the
----release edge.
+---release edge, `player` included.
 ---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
 ---@return boolean
-function input.released(action) end
+function input.released(action, player) end
 
 ---Label of the active input source's primary binding for `action` (e.g.
 ---"J" on keyboard; "A", "Cross" or "B" for BTN1 on an Xbox, PlayStation
 ---or Switch pad, and "LB", "L1" or "L" for L1). Honors any keymap remap the
 ---player set via the pause menu's Configure Keys flow. Useful for
 ---rendering contextual control prompts. Returns `nil` for unknown
----actions or when the active source has no binding for `action`.
+---actions or when the active source has no binding for `action`. With
+---`player`, labels that player's own device, `nil` until they join.
 ---@param action integer  an input action: input.LEFT / RIGHT / UP / DOWN / BTN1 … BTN4 / L1 / L2 / R1 / R2 / SELECT
+---@param player? integer  1 to 4: only this player's device; omitted or nil = anyone's
 ---@return string?
-function input.mapping_for(action) end
+function input.mapping_for(action, player) end
 
 ---The input source that most recently fired any bound action. Returns
 ---`input.SOURCE_KEYBOARD` ("keyboard") or `input.SOURCE_GAMEPAD`
 ---("gamepad"). Switches only when a *bound* input fires, so menu keys
 ---and idle activity don't flip it.
----@return string  matches one of input.SOURCE_KEYBOARD / input.SOURCE_GAMEPAD
-function input.last_source() end
+---
+---With `player`, the kind of device that player joined with, `nil` until
+---they join. A player on the touch overlay reads as the keyboard.
+---@param player? integer  1 to 4; omitted or nil = anyone
+---@return string  one of input.SOURCE_KEYBOARD / input.SOURCE_GAMEPAD; `nil` only for a `player` who hasn't joined
+function input.last_source(player) end
+
+---True while a player has a device. A device (the keyboard, the touch
+---overlay, or one gamepad) that belongs to nobody joins the first time it
+---presses an action, as the lowest free player number, and that press
+---already counts as the player's. A gamepad that disconnects frees its
+---number. Presses in the pause menu join nobody. The engine doesn't pause
+---when a player leaves: check this to decide.
+---
+---Any `player` that isn't a whole number from 1 to 4 raises an argument
+---error, here and in every input function that takes one.
+---@param player integer  1 to 4
+---@return boolean
+function input.joined(player) end
+
+---Frees every player number, for the moment a join screen opens. Each
+---device joins again on its next press; a button already held doesn't
+---count. A reset does this too, live reload doesn't.
+function input.clear_players() end
 
 ---Analog stick `n` (1 = left, 2 = right) as two values, `x, y`, each in
 ----1..1 (x grows right, y grows down, like screen coords). A radial
@@ -1218,11 +1248,15 @@ function input.last_source() end
 ---analog pad from the fallback, check
 ---`input.last_source() == input.SOURCE_GAMEPAD`.
 ---
+---With `player`, reads that player's own device, and `0, 0` until they
+---join.
+---
 ---Any `n` other than 1 or 2 raises an argument error.
 ---@param n integer  1 (left stick) or 2 (right stick)
+---@param player? integer  1 to 4; omitted or nil = anyone
 ---@return number x  -1 (left) .. 1 (right)
 ---@return number y  -1 (up) .. 1 (down)
-function input.stick(n) end
+function input.stick(n, player) end
 
 ---Analog trigger `n` (1 = left / L2, 2 = right / R2) as a number in
 ---0..1, from released to fully pulled. The `L2` and `R2` actions fire
@@ -1237,10 +1271,13 @@ function input.stick(n) end
 ---Keyboard and touch fallback: when the last source isn't a pad, it
 ---reads 1 while the `L2`/`R2` action is held and 0 otherwise.
 ---
+---With `player`, reads that player's own device, and 0 until they join.
+---
 ---Any `n` other than 1 or 2 raises an argument error.
 ---@param n integer  1 (left trigger) or 2 (right trigger)
+---@param player? integer  1 to 4; omitted or nil = anyone
 ---@return number  0 (released) .. 1 (fully pulled)
-function input.trigger(n) end
+function input.trigger(n, player) end
 
 ---Cursor position in game-space pixels (so it lines up with `gfx.*`
 ---coords regardless of window size or pixel-perfect scaling). Returns

@@ -9,6 +9,9 @@
 //! `_update`, `_draw`) without per-frame `lua.scope` rewiring, and
 //! lets the closures sit alongside `gfx.*` in `_draw` without fighting
 //! the `&mut RaylibHandle` borrow that `begin_texture_mode` holds.
+//!
+//! The snapshot is everyone's input together. What each **player** does
+//! apart is in `crate::players`, refreshed from the same frame.
 
 use crate::controller::{self, ControllerFrame};
 use crate::keymap::Keymap;
@@ -163,8 +166,8 @@ pub const STICK_DEADZONE: f32 = 0.3;
 
 /// Upper bound on gamepad slots to poll. Matches sola-raylib max. Any connected
 /// pad (Steam Deck built-in, external pad over USB/Bluetooth, dongle) fires
-/// every action, independent of slot index. So hot-swapping works no problem.
-/// This is naive but works for what Nekomata needs.
+/// every action, independent of slot index, so hot-swapping works. Which
+/// **player** a pad belongs to is `crate::players`' business, not its slot's.
 pub const MAX_GAMEPADS: i32 = 4;
 
 /// Bindings for a single action: the keyboard keys, gamepad buttons, and
@@ -587,7 +590,7 @@ pub fn mapping_for(
 }
 
 /// `mapping_for` for every action, indexed by `action - 1`.
-fn mapping_table(
+pub(crate) fn mapping_table(
     keymap: &Keymap,
     pad_map: &PadMap,
     source: InputSource,
@@ -1119,21 +1122,13 @@ impl InputState {
     /// Stick `n` (1 = left, 2 = right) as `x, y` in `-1..1`, or `None`
     /// for any other `n`.
     pub fn stick(&self, n: f64) -> Option<controller::Stick> {
-        match n {
-            1.0 => Some(self.analog.sticks[0]),
-            2.0 => Some(self.analog.sticks[1]),
-            _ => None,
-        }
+        self.analog.stick(n)
     }
 
     /// Trigger `n` (1 = left, 2 = right) in `0..1`, or `None` for any
     /// other `n`.
     pub fn trigger(&self, n: f64) -> Option<f32> {
-        match n {
-            1.0 => Some(self.analog.triggers[0]),
-            2.0 => Some(self.analog.triggers[1]),
-            _ => None,
-        }
+        self.analog.trigger(n)
     }
 
     /// Test-only snapshot with both triggers set.

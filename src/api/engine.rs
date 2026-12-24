@@ -8,9 +8,11 @@
 
 use super::{caught, fallible, fallible_at_caller, wrap};
 use crate::assets::MusicLibrary;
+use crate::controller::Analog;
 use crate::effect::Effects;
 use crate::images::ImageIndex;
 use crate::input;
+use crate::players::{MAX_PLAYERS, PlayerInput, Players};
 use mlua::prelude::*;
 use sola_raylib::prelude::*;
 use std::rc::Rc;
@@ -82,16 +84,18 @@ pub(crate) fn register_nekomata_measure_text(lua: &Lua, font: &'static Font) -> 
 }
 
 /// Shared cells that bridge the Lua `input.*` closures to raylib state.
-/// All four are `Rc`s so they can be captured by individual closures
+/// All are `Rc`s so they can be captured by individual closures
 /// while the session also retains them for the per-frame
-/// sample/apply step. `Cell` is enough because Lua is single-threaded
-/// and the values are `Copy`. Bundled into a struct so the session
-/// only holds one field instead of four.
+/// sample/apply step. `Cell` is enough for the `Copy` values because Lua
+/// is single-threaded. Bundled into a struct so the session only holds
+/// one field.
 #[derive(Clone)]
 pub(crate) struct InputBridge {
     /// Latest input snapshot. Refreshed at the top of every frame so
     /// `_update` and `_draw` see the same values.
     pub(crate) state: Rc<std::cell::Cell<input::InputState>>,
+    /// The joined players and their input, refreshed with `state`.
+    pub(crate) players: Rc<std::cell::RefCell<Players>>,
     /// Last visibility the user requested via `input.set_mouse_visible`.
     /// Read by `input.mouse_visible` so it reflects the latest
     /// request even before the session has applied it to raylib.
@@ -107,72 +111,187 @@ impl InputBridge {
     pub(crate) fn new() -> Self {
         Self {
             state: Rc::new(std::cell::Cell::new(input::InputState::default())),
+            players: Rc::default(),
             cursor_visible: Rc::new(std::cell::Cell::new(true)),
             pending_cursor: Rc::new(std::cell::Cell::new(None)),
         }
     }
 }
 
-/// Installs the full `input.*` Lua surface (queries plus cursor
-/// toggles) once at session startup. Closures read from / write to the
-/// shared cells in `InputBridge`, so they're callable from `_init`,
-/// `_update`, and `_draw` without per-frame `lua.scope` rewiring.
-/// Registers `input.<name>(n)` for a stick or trigger: `read` picks
-/// `n` = 1 (left) or 2 (right) from the snapshot, and any other `n`
-/// raises a bad-argument error.
+/// The **player** a call names as its argument `index`, or `None` when it
+/// left it out (or passed `nil`): anyone. Anything but a whole number in
+/// `1..=MAX_PLAYERS` is a bad-argument error.
+fn player_arg(name: &str, index: usize, player: Option<f64>) -> LuaResult<Option<usize>> {
+    let Some(p) = player else { return Ok(None) };
+    if p.fract() == 0.0 && (1.0..=MAX_PLAYERS as f64).contains(&p) {
+        return Ok(Some(p as usize));
+    }
+    Err(LuaError::RuntimeError(format!(
+        "bad argument #{index} to 'input.{name}' (player 1 to {MAX_PLAYERS} expected, got {p})"
+    )))
+}
+
+/// Registers `input.<name>(action, player?)`: `anyone` reads the snapshot
+/// of every device, `one` a joined player. A player who hasn't joined
+/// reads `R`'s default.
+fn set_action_read<R: IntoLuaMulti + Default + 'static>(
+    lua: &Lua,
+    input: &LuaTable,
+    bridge: &InputBridge,
+    name: &'static str,
+    anyone: fn(&input::InputState, u32) -> R,
+    one: fn(&PlayerInput, u32) -> R,
+) -> LuaResult<()> {
+    let s = Rc::clone(&bridge.state);
+    let players = Rc::clone(&bridge.players);
+    let f = lua.create_function(move |_, (action, player): (u32, Option<f64>)| {
+        caught(player_arg(name, 2, player).map(|player| {
+            match player {
+                None => anyone(&s.get(), action),
+                Some(p) => players
+                    .borrow()
+                    .get(p)
+                    .map_or_else(R::default, |i| one(i, action)),
+            }
+        }))
+    })?;
+    let f = fallible_at_caller(lua, f)?;
+    let types = &["u32", "number?"];
+    input.set(name, wrap(lua, f, &format!("input.{name}"), types)?)
+}
+
+/// Registers `input.<name>(n, player?)` for a stick or trigger: `anyone`
+/// and `one` pick `n` = 1 (left) or 2 (right), and any other `n` raises a
+/// bad-argument error, joined player or not.
 fn set_left_or_right<R: IntoLuaMulti + 'static>(
     lua: &Lua,
     input: &LuaTable,
     bridge: &InputBridge,
     name: &'static str,
-    read: fn(&input::InputState, f64) -> Option<R>,
+    anyone: fn(&input::InputState, f64) -> Option<R>,
+    one: fn(&Analog, f64) -> Option<R>,
 ) -> LuaResult<()> {
     let s = Rc::clone(&bridge.state);
-    let f = lua.create_function(move |_, n: f64| {
-        caught(read(&s.get(), n).ok_or_else(|| {
-            LuaError::RuntimeError(format!(
-                "bad argument #1 to 'input.{name}' (1 or 2 expected, got {n})"
-            ))
-        }))
+    let players = Rc::clone(&bridge.players);
+    let f = lua.create_function(move |_, (n, player): (f64, Option<f64>)| {
+        let read = || {
+            let value = match player_arg(name, 2, player)? {
+                None => anyone(&s.get(), n),
+                Some(p) => {
+                    let analog = players.borrow().get(p).map(|i| i.analog);
+                    one(&analog.unwrap_or_default(), n)
+                }
+            };
+            value.ok_or_else(|| {
+                LuaError::RuntimeError(format!(
+                    "bad argument #1 to 'input.{name}' (1 or 2 expected, got {n})"
+                ))
+            })
+        };
+        caught(read())
     })?;
     let f = fallible_at_caller(lua, f)?;
-    input.set(name, wrap(lua, f, &format!("input.{name}"), &["number"])?)
+    let types = &["number", "number?"];
+    input.set(name, wrap(lua, f, &format!("input.{name}"), types)?)
 }
 
-pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<()> {
-    let input: LuaTable = lua.globals().get("input")?;
-
+/// Registers what is about the players themselves: `input.joined`,
+/// `input.clear_players` and `input.last_source`.
+fn register_player_api(lua: &Lua, input: &LuaTable, bridge: &InputBridge) -> LuaResult<()> {
     let s = Rc::clone(&bridge.state);
-    let pressed = lua.create_function(move |_, action: u32| Ok(s.get().action_pressed(action)))?;
-    input.set("pressed", wrap(lua, pressed, "input.pressed", &["u32"])?)?;
-
-    let s = Rc::clone(&bridge.state);
-    let held = lua.create_function(move |_, action: u32| Ok(s.get().action_down(action)))?;
-    input.set("held", wrap(lua, held, "input.held", &["u32"])?)?;
-
-    let s = Rc::clone(&bridge.state);
-    let released =
-        lua.create_function(move |_, action: u32| Ok(s.get().action_released(action)))?;
-    input.set("released", wrap(lua, released, "input.released", &["u32"])?)?;
-
-    let s = Rc::clone(&bridge.state);
-    let mapping_for = lua.create_function(move |_, action: u32| {
-        Ok(s.get().mapping_for(action).map(str::to_string))
+    let players = Rc::clone(&bridge.players);
+    let last_source = lua.create_function(move |_, player: Option<f64>| {
+        caught(
+            player_arg("last_source", 1, player).map(|player| match player {
+                None => Some(s.get().last_source().as_str()),
+                Some(p) => players.borrow().get(p).map(|i| i.source.as_str()),
+            }),
+        )
     })?;
-    input.set(
-        "mapping_for",
-        wrap(lua, mapping_for, "input.mapping_for", &["u32"])?,
-    )?;
-
-    let s = Rc::clone(&bridge.state);
-    let last_source = lua.create_function(move |_, ()| Ok(s.get().last_source().as_str()))?;
+    let last_source = fallible_at_caller(lua, last_source)?;
     input.set(
         "last_source",
-        wrap(lua, last_source, "input.last_source", &[])?,
+        wrap(lua, last_source, "input.last_source", &["number?"])?,
     )?;
 
-    set_left_or_right(lua, &input, bridge, "stick", input::InputState::stick)?;
-    set_left_or_right(lua, &input, bridge, "trigger", input::InputState::trigger)?;
+    let players = Rc::clone(&bridge.players);
+    let joined = lua.create_function(move |_, player: f64| {
+        caught(
+            player_arg("joined", 1, Some(player))
+                .map(|p| p.is_some_and(|p| players.borrow().get(p).is_some())),
+        )
+    })?;
+    let joined = fallible_at_caller(lua, joined)?;
+    input.set("joined", wrap(lua, joined, "input.joined", &["number"])?)?;
+
+    let players = Rc::clone(&bridge.players);
+    let clear = lua.create_function(move |_, ()| {
+        players.borrow_mut().clear();
+        Ok(())
+    })?;
+    input.set(
+        "clear_players",
+        wrap(lua, clear, "input.clear_players", &[])?,
+    )
+}
+
+/// Installs the full `input.*` Lua surface (queries plus cursor
+/// toggles) once at session startup. Closures read from / write to the
+/// shared cells in `InputBridge`, so they're callable from `_init`,
+/// `_update`, and `_draw` without per-frame `lua.scope` rewiring.
+pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<()> {
+    use input::InputState;
+    let input: LuaTable = lua.globals().get("input")?;
+
+    set_action_read(
+        lua,
+        &input,
+        bridge,
+        "pressed",
+        InputState::action_pressed,
+        |i, action| i.actions.pressed(action),
+    )?;
+    set_action_read(
+        lua,
+        &input,
+        bridge,
+        "held",
+        InputState::action_down,
+        |i, action| i.actions.down(action),
+    )?;
+    set_action_read(
+        lua,
+        &input,
+        bridge,
+        "released",
+        InputState::action_released,
+        |i, action| i.actions.released(action),
+    )?;
+    set_action_read(
+        lua,
+        &input,
+        bridge,
+        "mapping_for",
+        InputState::mapping_for,
+        PlayerInput::mapping_for,
+    )?;
+    set_left_or_right(
+        lua,
+        &input,
+        bridge,
+        "stick",
+        InputState::stick,
+        Analog::stick,
+    )?;
+    set_left_or_right(
+        lua,
+        &input,
+        bridge,
+        "trigger",
+        InputState::trigger,
+        Analog::trigger,
+    )?;
+    register_player_api(lua, &input, bridge)?;
 
     let s = Rc::clone(&bridge.state);
     let mouse = lua.create_function(move |_, ()| Ok(s.get().mouse_position()))?;

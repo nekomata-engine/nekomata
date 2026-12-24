@@ -378,6 +378,7 @@ examples:
     just example demoscene
     just example input
     just example input_test
+    just example versus
     just example spr
     just example sound
     just example presets

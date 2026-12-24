@@ -6,7 +6,9 @@
 -- Try changing these.
 local GRAVITY = 560
 local JUMP = 215
-local START_SPEED = 80
+local START_SPEED = 130 -- pixels a second
+local TOP_SPEED = 260
+local SPEED_UP = 4 -- how much faster it gets each second
 local CAT_COLOR = gfx.COLOR_TRUE_WHITE -- a tint: gfx.COLOR_PINK, gfx.COLOR_BLUE...
 
 local CAT_X = 72
@@ -115,7 +117,7 @@ function _update(dt)
     return
   end
 
-  State.speed = math.min(State.speed + dt * 2, 170)
+  State.speed = math.min(State.speed + SPEED_UP * dt, TOP_SPEED)
   State.scroll = State.scroll + State.speed * dt
   local cat = State.scroll + CAT_X
 
@@ -124,7 +126,9 @@ function _update(dt)
   if last.x + last.w < State.scroll + 420 then
     local gap = State.speed * (0.35 + math.random() * 0.2)
     local y = util.clamp(last.y + math.random(-24, 24), 100, 145)
-    add_roof(last.x + last.w + gap, y, math.random(90, 170))
+    -- Longer roofs at speed, so a full jump still lands on them.
+    local w = math.random(90, 170) * State.speed / START_SPEED
+    add_roof(last.x + last.w + gap, y, math.floor(w))
   end
   if State.roofs[1].x + State.roofs[1].w < State.scroll - 20 then table.remove(State.roofs, 1) end
 

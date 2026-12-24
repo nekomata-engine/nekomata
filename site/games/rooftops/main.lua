@@ -10,6 +10,7 @@ local START_SPEED = 80
 local CAT_COLOR = gfx.COLOR_TRUE_WHITE -- a tint: gfx.COLOR_PINK, gfx.COLOR_BLUE...
 
 local CAT_X = 72
+local FIRST_ROOF_Y = 130
 local SPR = neko.SPRITE_SIZE
 local Jump = require("instruments.jump")
 local Lantern = require("instruments.lantern")
@@ -40,7 +41,7 @@ local function start(demo)
     best = State and State.best or 0,
     scroll = 0,
     speed = START_SPEED,
-    y = 100,
+    y = FIRST_ROOF_Y - SPR,
     vy = 0,
     grounded = true,
     score = 0,
@@ -52,7 +53,7 @@ local function start(demo)
   for _ = 1, 40 do
     table.insert(State.stars, { x = math.random(0, 319), y = math.random(0, 90), t = math.random() * 6 })
   end
-  add_roof(-10, 130, 250)
+  add_roof(-10, FIRST_ROOF_Y, 250)
 end
 
 function _init()

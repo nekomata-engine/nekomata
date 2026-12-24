@@ -9,6 +9,8 @@ local JUMP = 215
 local START_SPEED = 130 -- pixels a second
 local TOP_SPEED = 260
 local SPEED_UP = 4 -- how much faster it gets each second
+local EARLY = 0.15 -- seconds a press before landing still counts
+local LATE = 0.08 -- seconds a press after running off a roof still counts
 local CAT_COLOR = gfx.COLOR_TRUE_WHITE -- a tint: gfx.COLOR_PINK, gfx.COLOR_BLUE...
 
 local CAT_X = 72
@@ -46,6 +48,8 @@ local function start(demo)
     y = FIRST_ROOF_Y - SPR,
     vy = 0,
     grounded = true,
+    wants_jump = 0, -- time left to act on the last press
+    can_jump = 0, -- time left to jump since the last roof
     score = 0,
     over = false,
     roofs = {},
@@ -83,6 +87,7 @@ end
 local function hop()
   State.vy = -JUMP
   State.grounded = false
+  State.wants_jump, State.can_jump = 0, 0
   if not State.demo then synth.sfx(Jump) end
 end
 
@@ -134,10 +139,13 @@ function _update(dt)
 
   -- Either foot on a roof holds the cat up.
   local roof = roof_at(cat + 3) or roof_at(cat + 11)
-  if State.grounded then
-    local at_edge = not roof_at(cat + 14)
-    if State.demo and at_edge or pressed then hop() end
-    if not roof then State.grounded = false end
+  State.wants_jump = pressed and EARLY or State.wants_jump - dt
+  State.can_jump = State.grounded and LATE or State.can_jump - dt
+  local at_edge = State.grounded and not roof_at(cat + 14)
+  if State.demo and at_edge or State.wants_jump > 0 and State.can_jump > 0 then
+    hop()
+  elseif not roof then
+    State.grounded = false
   end
   if not State.grounded then
     local short = State.vy < 0 and not State.demo and not jump_held()

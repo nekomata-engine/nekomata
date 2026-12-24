@@ -433,7 +433,7 @@ pub(crate) fn read_source_palette(vfs: &dyn VirtualFs) -> (crate::palette::Palet
     }
     if !translucent.is_empty() {
         warnings.push(format!(
-            "palette.png isn't opaque at slot{} {} and its alpha is ignored; to draw \
+            "palette.png slot{} {}: alpha is ignored, slots are always opaque; to draw \
              translucent, pass an alpha to the draw call",
             if translucent.len() == 1 { "" } else { "s" },
             slot_ranges(&translucent)
@@ -1013,12 +1013,7 @@ mod tests {
 
     #[test]
     fn a_palette_png_past_256_colors_gives_256_slots_and_one_warning() {
-        let colors: Vec<[u8; 4]> = (0..300u32)
-            .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
-            .collect();
-        let mut bundle = crate::bundle::Bundle::new();
-        bundle.insert("palette.png", png(300, &colors));
-        let palettes = read_palettes(&crate::vfs::BundleBacked::new(bundle));
+        let palettes = palettes_of(&colors_300(), None);
         assert_eq!(palettes.palette().len(), crate::palette_edits::MAX_SLOTS);
         assert_eq!(palettes.warnings.len(), 1, "{:?}", palettes.warnings);
         assert!(
@@ -1026,6 +1021,13 @@ mod tests {
             "{:?}",
             palettes.warnings
         );
+    }
+
+    /// 300 distinct opaque colors, more than a palette holds.
+    fn colors_300() -> Vec<[u8; 4]> {
+        (0..300u32)
+            .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
+            .collect()
     }
 
     /// The palettes of a project holding `palette.png` (one row of
@@ -1083,10 +1085,10 @@ mod tests {
         let palettes = palettes_of(&row, None);
         let warnings = translucent_warnings(&palettes);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("slots 2, 4-6 "), "{warnings:?}");
+        assert!(warnings[0].contains("slots 2, 4-6:"), "{warnings:?}");
         let palettes = palettes_of(&row[..2], None);
         let one = translucent_warnings(&palettes);
-        assert!(one[0].contains("slot 2 "), "{one:?}");
+        assert!(one[0].contains("slot 2:"), "{one:?}");
     }
 
     #[test]
@@ -1099,9 +1101,7 @@ mod tests {
 
     #[test]
     fn a_palette_png_past_256_colors_warns_only_of_the_translucent_slots_it_keeps() {
-        let mut colors: Vec<[u8; 4]> = (0..300u32)
-            .map(|i| [(i % 256) as u8, (i / 256) as u8, 7, 255])
-            .collect();
+        let mut colors = colors_300();
         colors[255][3] = 128;
         colors[256][3] = 128;
         colors[299][3] = 0;
@@ -1114,7 +1114,7 @@ mod tests {
         );
         let translucent = translucent_warnings(&palettes);
         assert_eq!(translucent.len(), 1, "{:?}", palettes.warnings);
-        assert!(translucent[0].contains("slot 256 "), "{translucent:?}");
+        assert!(translucent[0].contains("slot 256:"), "{translucent:?}");
         colors[255][3] = 255;
         let dropped = palettes_of(&colors, None);
         assert_eq!(dropped.warnings.len(), 1, "{:?}", dropped.warnings);

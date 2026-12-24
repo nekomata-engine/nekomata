@@ -115,10 +115,10 @@ class Engine {
   /** Bounces a project's instruments. Returns a Map of name to WAV bytes. */
   bounce(project) {
     const work = stage(project);
-    rmSync(join(work, "sfx"), { recursive: true, force: true });
     this.#run("bounce", work);
-    const sfx = join(work, "sfx");
-    const wavs = new Map(readdirSync(sfx).sort().map((f) => [basename(f, ".wav"), readFileSync(join(sfx, f))]));
+    // sfx/ also holds the samples some instruments play: leave those out.
+    const names = readdirSync(join(work, "instruments")).filter((f) => f.endsWith(".lua")).map((f) => basename(f, ".lua")).sort();
+    const wavs = new Map(names.map((n) => [n, join(work, "sfx", `${n}.wav`)]).filter(([, f]) => existsSync(f)).map(([n, f]) => [n, readFileSync(f)]));
     rmSync(dirname(work), { recursive: true });
     return wavs;
   }

@@ -1,6 +1,5 @@
 return {
   bpm = 167,
-  loop = true,
   instruments = {
     bass = require("instruments.bass"),
     pad = require("instruments.pad"),
@@ -18,6 +17,6 @@ return {
     pad3 = { "pad3" },
   },
   rows = {
-    { "bass", "pad1", "pad2", "pad3" },
+    { "bass", "pad1", "pad2", "pad3", loop_back = true },
   },
 }

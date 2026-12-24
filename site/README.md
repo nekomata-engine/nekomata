@@ -18,7 +18,7 @@ npm run test:games     # starts every game on the site
 
 - **The engine, manual and examples** come from the latest published release,
   not from the checkout, so the site describes what people can install.
-  `ENGINE_VERSION=3.0.0 npm run build` picks another release.
+  `ENGINE_VERSION=4.0.0 npm run build` picks another release.
 - **Chapters**: `lib/chapters.mjs` groups the manual's headings. A new heading
   needs no change here: a `###` follows its `##`, and an unknown `##` gets its
   own chapter. A link to a missing heading stops the build.

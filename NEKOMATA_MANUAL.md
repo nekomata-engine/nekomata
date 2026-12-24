@@ -4193,6 +4193,15 @@ aims at START.
   `reverb` and `delay_send` levels, so a copy sounds through your project's
   [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
   `instruments/` folder holds the factory presets.
+- The `drums_sampled_` presets (a crash, a closed and an open hi-hat) are for
+  your own recordings. Picking one, or **New** from it, also adds a
+  **stand-in** to your `sfx/` folder: a sound made with nekomata's synth, so
+  the preset plays at once. Save your recording over it (`sfx/crash.wav`, or
+  `sfx/hat.wav` for both hats: use an open one, the closed preset cuts it
+  short), or press **SAMPLE** and **Assign** another file, which keeps the
+  preset's envelope and `degrade`. A file already there is never overwritten,
+  so a `crash.wav` of yours plays right away. Check that a recording's license
+  lets you ship it: the export packs `sfx/` into your game.
 - **Randomize**, right of the knobs, rolls new values for the instrument's freq
   and volume and the selected part's model, controls, flat envelope, slide and
   shape; **Mutate** nudges those fields a little and keeps the model and shape.

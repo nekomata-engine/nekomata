@@ -36,6 +36,7 @@
 
 use super::instrument_doc::{self, InstrumentDoc, holds_a_part, holds_while_gated, rings_out};
 use crate::audio_engine::{AudioEngine, Bus};
+use crate::sample::{SampleId, SampleName};
 use crate::synth::SAMPLE_RATE;
 
 /// When a held note is released, in ms after its held parts have swelled
@@ -116,7 +117,7 @@ pub(crate) fn swell_ms(doc: &InstrumentDoc) -> usize {
 /// samples as the mixer outputs them, dry (see the module doc), a
 /// sustained instrument's from the note-on to [`SUSTAINED_MS`] past its
 /// [`swell_ms`].
-pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
+fn render(doc: &InstrumentDoc, hz: f32, samples: &[(SampleName, SampleId)]) -> Vec<f32> {
     let played = InstrumentDoc {
         freq: hz,
         reverb: 0.0,
@@ -130,17 +131,28 @@ pub(crate) fn render(doc: &InstrumentDoc, hz: f32) -> Vec<f32> {
     } else {
         swell + SUSTAINED_MS
     };
-    if holds_a_part(doc) {
-        AudioEngine::render_released_for_test(instrument, frames(swell + RELEASE_MS), frames(ms))
+    let held = if holds_a_part(doc) {
+        frames(swell + RELEASE_MS)
     } else {
-        AudioEngine::render_alone_for_test(instrument, frames(ms))
-    }
+        frames(ms)
+    };
+    AudioEngine::render_samples_for_test(instrument, samples, held, frames(ms))
 }
 
-/// Measures `doc` played at `hz` (see the module doc).
+/// Measures `doc` played at `hz` (see the module doc). A sample part is
+/// silent: see [`measure_with`].
 pub(crate) fn measure(doc: &InstrumentDoc, hz: f32) -> Measurement {
+    measure_with(doc, hz, &[])
+}
+
+/// [`measure`], the sample parts playing `samples`.
+pub(crate) fn measure_with(
+    doc: &InstrumentDoc,
+    hz: f32,
+    samples: &[(SampleName, SampleId)],
+) -> Measurement {
     let one_shot = is_one_shot(doc);
-    let rendered = render(doc, hz);
+    let rendered = render(doc, hz, samples);
     // A sustained instrument from its swell on, a one-shot from its
     // note-on (see the module doc).
     let read_from = if one_shot { 0 } else { frames(swell_ms(doc)) };
@@ -371,13 +383,16 @@ mod tests {
         let project = path.parent().and_then(|dir| dir.parent());
         let doc = super::super::instrument_doc::load_in(&text, project)
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        println!("{}", report(&doc, note));
+        let sfx = project.map(|p| p.join("sfx")).unwrap_or_default();
+        let samples = super::super::bounce::load_samples(&sfx, &doc)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        println!("{}", report(&doc, &samples, note));
     }
 
     /// The measuring tool's printout for `doc` at MIDI `note`.
-    fn report(doc: &InstrumentDoc, note: f32) -> String {
+    fn report(doc: &InstrumentDoc, samples: &[(SampleName, SampleId)], note: f32) -> String {
         let hz = 440.0 * 2f32.powf((note - 69.0) / 12.0);
-        let m = measure(doc, hz);
+        let m = measure_with(doc, hz, samples);
         let reference = measure(&super::super::model_init::va_init_instrument(), C4_HZ);
         let pitch = |m: &Measurement, want: f32| match m.pitch_hz {
             Some(got) => format!("{got:8.2} Hz ({:+6.1} cents)", cents(got, want)),
@@ -410,7 +425,10 @@ mod tests {
             pitch(&m, hz),
         );
         for (name, want) in TUNING_NOTES {
-            out.push_str(&format!("  {name} {}\n", pitch(&measure(doc, want), want)));
+            out.push_str(&format!(
+                "  {name} {}\n",
+                pitch(&measure_with(doc, want, samples), want)
+            ));
         }
         out
     }

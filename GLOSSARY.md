@@ -400,6 +400,11 @@ details, no specs.
   _Avoid_: bare "preset" (an **instrument** is not a preset), template,
   category preset (the nine one-part starting points of before factory
   presets).
+- **Stand-in** (ADR 0022) — the **sample** a **factory preset**'s sample
+  part plays until the author puts a recording in its place: a `.wav`
+  rendered from nekomata's own synth, copied into the **project**'s `sfx/`
+  with the preset, never over a file already there.
+  _Avoid_: placeholder, dummy sample.
 - **Instrument file** (ADR 0021) — a **module** under the **project**'s
   `instruments/` folder holding one **instrument**, named after the file,
   linked as `require("instruments.<name>")`. Carries no **bus**: the game

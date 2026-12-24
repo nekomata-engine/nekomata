@@ -6,13 +6,17 @@
 //! Also lists the factory presets (ADR 0022): every `.lua` file in
 //! `examples/presets/instruments/`, their only copy, written to
 //! `$OUT_DIR/factory_presets.rs` as a slice of `(name, text)` pairs that
-//! the instrument editor embeds with `include!`.
+//! the instrument editor embeds with `include!`; and their stand-in
+//! samples, every `.wav` in `examples/presets/sfx/`, written to
+//! `$OUT_DIR/stand_ins.rs` as `(stem, bytes)` pairs.
 
 use cfg_aliases::cfg_aliases;
 use std::path::Path;
 
 /// The factory presets' folder, under the crate root.
 const PRESETS_DIR: &str = "examples/presets/instruments";
+/// The folder of the samples they play, under the crate root.
+const STAND_INS_DIR: &str = "examples/presets/sfx";
 
 fn main() {
     cfg_aliases! {
@@ -25,25 +29,27 @@ fn main() {
     // Cargo scans a directory whole: a file added, removed or edited in it
     // reruns this.
     println!("cargo:rerun-if-changed={PRESETS_DIR}");
-    write_factory_presets();
+    println!("cargo:rerun-if-changed={STAND_INS_DIR}");
+    write_embedded(PRESETS_DIR, "lua", "include_str", "factory_presets.rs");
+    write_embedded(STAND_INS_DIR, "wav", "include_bytes", "stand_ins.rs");
 }
 
-/// Writes `$OUT_DIR/factory_presets.rs`: each preset's name and
-/// `include_str!` of its file, sorted by name.
-fn write_factory_presets() {
+/// Writes `$OUT_DIR/<out>`: a slice of the stem and `<include>!` of every
+/// `.<extension>` file in `dir`, sorted by stem.
+fn write_embedded(dir: &str, extension: &str, include: &str, out_file: &str) {
     let root = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
-    let dir = Path::new(&root).join(PRESETS_DIR);
+    let dir = Path::new(&root).join(dir);
     // The instrument editor needs factory presets: a build from a source
     // tree missing the folder, or with it empty, fails here rather than
     // embed none.
     let entries = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("the factory presets' folder {}: {e}", dir.display()));
+        .unwrap_or_else(|e| panic!("the factory presets' {}: {e}", dir.display()));
     let mut files: Vec<(String, String)> = entries
         .map(|e| {
             e.unwrap_or_else(|e| panic!("listing {}: {e}", dir.display()))
                 .path()
         })
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "lua"))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == extension))
         .map(|p| {
             let utf8 = |s: Option<&str>| {
                 s.unwrap_or_else(|| panic!("{} isn't a UTF-8 path", p.display()))
@@ -57,16 +63,16 @@ fn write_factory_presets() {
         .collect();
     assert!(
         !files.is_empty(),
-        "the factory presets' folder {} holds no .lua file",
+        "the factory presets' {} holds no .{extension} file",
         dir.display()
     );
     files.sort();
     let mut out = String::from("&[\n");
     for (name, path) in files {
-        out.push_str(&format!("    ({name:?}, include_str!({path:?})),\n"));
+        out.push_str(&format!("    ({name:?}, {include}!({path:?})),\n"));
     }
     out.push_str("]\n");
     let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    std::fs::write(Path::new(&out_dir).join("factory_presets.rs"), out)
-        .expect("can't write factory_presets.rs");
+    std::fs::write(Path::new(&out_dir).join(out_file), out)
+        .unwrap_or_else(|e| panic!("can't write {out_file}: {e}"));
 }

@@ -6,7 +6,8 @@ Date: 2026-12-17
 
 Accepted. Builds on ADR 0021 (instruments) and ADR 0014 (editor files
 linked by `require`). Replaces the instrument editor's nine category
-presets.
+presets. Amended 2026-12-24: a preset may play a stand-in sample (see the
+end).
 
 ## Context
 
@@ -103,3 +104,24 @@ applied by the editor alone and never stored as a file.
 - Changing a factory preset is an engine change: it lands in the
   changelog and passes the folder's test.
 - A project made before a preset was retuned keeps its copy as it was.
+
+## Amendment, 2026-12-24 (stand-in samples)
+
+A crash and a sampled drum machine's hats are recordings (ADR 0037), and we
+have none we may ship. A factory preset can still carry what surrounds the
+recording: the envelope, the level and the degrade.
+
+- **A preset may have a sample part (ADR 0033) that plays a stand-in**, a
+  `.wav` in `examples/presets/sfx/`. It is rendered from our own synth, so
+  "our own sound data only" holds: never a recording.
+- **The stand-in is copied with the preset**, by New or by picking the
+  preset over an open instrument, into the project's `sfx/`. A file already
+  there is left alone: it may be the author's recording.
+- **Games don't change.** A part naming a missing file is still an error.
+- **Every engine binary carries the stand-ins**, about 310 KB for the first
+  two, so presets share them: both hats play `hat.wav`. A test fails on one
+  no preset plays.
+
+Rejected: a part that names a model to play until its file exists (a
+mistyped name would play the wrong sound in a shipped game), and a silent
+empty slot (nothing to hear while browsing, and easy to ship).

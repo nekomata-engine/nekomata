@@ -5,14 +5,13 @@
 //! Delete for slots, and one cell of the sheet before and after the
 //! palette edits ([`palette_preview`]). A greyscale view draws each
 //! swatch as the grey of its lightness.
-//! Dragging a swatch onto another moves it there; Shift+clicking one makes
-//! a **color ramp** of the slots between it and the selected one. Every finished change
-//! is saved to `palette/edits.lua` at once (with `sprites/edits.lua` when
-//! slots move, its slot numbers following), and the running game
-//! recolors on its live reload; `palette.png` is never written. The
-//! document lives in
-//! [`palette_doc`](super::palette_doc); this module only turns input into
-//! its commands and draws it.
+//! Dragging a swatch onto another moves it there; Shift+clicking one
+//! makes a **color ramp** of the slots between it and the selected one.
+//! Every finished change is saved to `palette/edits.lua` at once (with
+//! `sprites/edits.lua` when slots move, its slot numbers following), and
+//! the running game recolors on its live reload; `palette.png` is never
+//! written. The document lives in [`palette_doc`](super::palette_doc);
+//! this module only turns input into its commands and draws it.
 //!
 //! Dropping a palette file (`.hex`, `.gpl`, `.pal`, `.txt`, `.png`) on
 //! the window imports it by position: see

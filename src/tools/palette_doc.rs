@@ -235,8 +235,9 @@ impl PaletteDoc {
         }
     }
 
-    /// The remembered dials once `command` ran: an encoder keeps them, a
-    /// moved slot takes them along, and any other change drops them.
+    /// The remembered dials once `command` ran: an encoder or a ramp
+    /// from or to the slot keeps them, a moved slot takes them along, and
+    /// any other change drops them.
     fn dials_after(&self, command: Command) -> Option<(i32, Dials)> {
         let (slot, dials) = self.dials?;
         match command {
@@ -245,6 +246,7 @@ impl PaletteDoc {
             | Command::End
             | Command::SetChannel { .. }
             | Command::ResetChannel { .. } => Some((slot, dials)),
+            Command::Ramp { from, to } if slot == from || slot == to => Some((slot, dials)),
             Command::Move { slot: moved, .. } if moved == slot => {
                 Some((self.selected_after(command, slot), dials))
             }
@@ -422,15 +424,12 @@ impl PaletteDoc {
     /// Recolors the slots strictly between `from` and `to` as a **color
     /// ramp** between those two's colors; refused with no slot between.
     fn ramp(&mut self, from: i32, to: i32) -> Result<(), String> {
-        let [a, b] = [from, to].map(|slot| {
+        let (first, last) = (from.min(to), from.max(to));
+        let color = |slot| {
             self.color(slot)
-                .map(|color| (slot, color))
                 .ok_or_else(|| format!("there's no slot {slot}"))
-        });
-        let ((first, start), (last, end)) = {
-            let (a, b) = (a?, b?);
-            if a.0 <= b.0 { (a, b) } else { (b, a) }
         };
+        let (start, end) = (color(first)?, color(last)?);
         let between = first + 1..last;
         if between.is_empty() {
             return Err(format!("no slot between {from} and {to} to make a ramp of"));
@@ -1142,6 +1141,21 @@ mod tests {
     }
 
     #[test]
+    fn a_ramp_keeps_the_remembered_hue_of_its_ends_only() {
+        for (from, to, kept) in [
+            (RED, 3, "342"),
+            (3, RED, "342"),
+            // Between the ends, the ramp sets its color.
+            (8, 10, "0"),
+        ] {
+            let mut doc = greyed();
+            run(&mut doc, &[Command::Ramp { from, to }]);
+            let remembered = doc.dials.map_or(0.0, |(_, d)| d.get(Channel::H));
+            assert_eq!(Channel::H.shown(remembered), kept, "{from} {to}");
+        }
+    }
+
+    #[test]
     fn a_moved_slot_takes_its_remembered_hue_along() {
         let mut doc = greyed();
         run(&mut doc, &[Command::Move { slot: RED, to: 3 }]);
@@ -1473,6 +1487,7 @@ return {
         }
         let before = doc.palette();
         assert_eq!(doc.run(Command::Ramp { from: 3, to: 7 }), Ok(true));
+        // Worked out apart from this code, from OKLab's published matrices.
         let between = [(0x9f, 0x59, 0x59), (0xc0, 0x89, 0x57), (0xe0, 0xba, 0x4c)];
         for (slot, want) in (4..=6).zip(between) {
             let (r, g, b) = doc.color(slot).unwrap();

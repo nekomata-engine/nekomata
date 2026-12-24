@@ -224,19 +224,4 @@ mod tests {
             assert!((l(grey) - l(c)).abs() < 0.5, "{c:?} {grey:?}");
         }
     }
-
-    #[test]
-    fn a_ramp_steps_evenly_in_a_straight_line_between_its_ends() {
-        // Worked out apart from this code, from OKLab's published matrices.
-        let expected = [(0x9f, 0x59, 0x59), (0xc0, 0x89, 0x57), (0xe0, 0xba, 0x4c)];
-        let ramp = ramp_between((0x7e, 0x25, 0x53), (0xff, 0xec, 0x27), 3);
-        assert_eq!(ramp.len(), 3);
-        for (got, want) in ramp.iter().zip(expected) {
-            let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
-            assert!(
-                near(got.0, want.0) && near(got.1, want.1) && near(got.2, want.2),
-                "{ramp:x?}"
-            );
-        }
-    }
 }

@@ -1,0 +1,7 @@
+{
+  "title": "Jumper",
+  "author": "Andrea D'Amico",
+  "license": "MIT OR Apache-2.0",
+  "description": "The music from the Jumper example: a square wave bass over a pad that goes from Am to Em.",
+  "tags": ["platformer", "loop"]
+}

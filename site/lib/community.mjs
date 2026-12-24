@@ -28,14 +28,14 @@ export const KINDS = [
     id: "snippets",
     title: "Snippets",
     one: "Snippet",
-    blurb: "Small ideas that run as they are.",
+    blurb: "Short examples you can copy into your game.",
     check: (item) => !item.files.includes("main.lua") && "needs a main.lua that runs",
   },
   {
     id: "libraries",
     title: "Libraries",
     one: "Library",
-    blurb: "Files to drop in and require.",
+    blurb: "Lua files you can add to a project and require.",
     check: (item) => {
       if (!item.files.includes("main.lua")) return "needs a main.lua that shows the library at work";
       if (!item.library?.length) return `needs "files" in item.json, naming what to copy into a project`;
@@ -47,28 +47,28 @@ export const KINDS = [
     id: "sounds",
     title: "Sound effects",
     one: "Sound effect",
-    blurb: "Instruments and samples to play from code.",
+    blurb: "Instrument files and .wav samples.",
     check: (item) => files(".lua")(item).length + files(".wav")(item).length !== 1 && "needs one instrument .lua or one .wav",
   },
   {
     id: "tunes",
     title: "Tunes",
     one: "Tune",
-    blurb: "Songs with the instruments they use.",
+    blurb: "Song files with their instruments.",
     check: (item) => files(".lua", "songs/")(item).length !== 1 && "needs one song file under songs/",
   },
   {
     id: "palettes",
     title: "Palettes",
     one: "Palette",
-    blurb: "A palette.png to recolor a whole game.",
+    blurb: "Palettes to use as palette.png.",
     check: (item) => !item.files.includes("palette.png") && "needs a palette.png",
   },
   {
     id: "spritesheets",
     title: "Sprite sheets",
     one: "Sprite sheet",
-    blurb: "Tiles and characters for sprites.png.",
+    blurb: "Tiles and characters to use as sprites.png.",
     check: (item) => !item.files.includes("sprites.png") && "needs a sprites.png",
   },
 ];

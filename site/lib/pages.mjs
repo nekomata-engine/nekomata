@@ -41,7 +41,7 @@ function page({ title, description, prefix = "", here, body, version }) {
 <main id="main">${body}</main>
 <footer class="bottom">
   <div>
-    <p>Nekomata ${version} is free and open source, under MIT or Apache-2.0. It began as a fork of <a href="https://github.com/brettchalupa/usagi">usagi</a> by Brett Chalupa.</p>
+    <p>Nekomata ${version} is open source (MIT or Apache-2.0). It started as a fork of <a href="https://github.com/brettchalupa/usagi">usagi</a> by Brett Chalupa.</p>
     <ul>
       <li><a href="${prefix}manual/index.html">Manual</a></li>
       <li><a href="${prefix}manual/cheatsheet.html">Cheatsheet</a></li>
@@ -85,7 +85,7 @@ function playground(game, prefix) {
         <button type="button" data-do="reset">Undo edits</button>
         <button type="button" data-do="link">Copy link</button>
       </div>
-      <p class="hint">Edit the code and press Run, or Ctrl+Enter. Click the game to give it the keyboard; Esc opens its pause menu.</p>
+      <p class="hint">Press Run or Ctrl+Enter to run your changes. Click the game to use the keyboard. Esc opens the pause menu.</p>
       <pre class="log" hidden></pre>
     </div>
     <div class="editor">
@@ -105,13 +105,13 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
   const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound).slice(0, 5);
   return page({
     version,
-    description: "Make 2D pixel-art games in Lua: live reload, a synth and editors built in, and one command to export to desktop, web and Android.",
+    description: "A small 2D engine for pixel-art games in Lua, with live reload, a built-in synth and export to desktop, web and Android.",
     body: html`
 <section class="hero">
   <div class="wrap">
     <div class="pitch">
       <h1>Make <span>pixel-art</span> games in Lua</h1>
-      <p>Save a file and the running game picks it up. When it's fun, one command exports it to Linux, macOS, Windows, the web and Android.</p>
+      <p>Nekomata is a small 2D engine for prototyping games. Code, sprites and sounds reload when you save, and one command exports the game to Linux, macOS, Windows, web and Android.</p>
       <div class="installer">
         <div class="tabs" role="tablist">
           <button type="button" role="tab" aria-selected="true" data-tab="install-unix">Linux, macOS</button>
@@ -128,68 +128,68 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
 </section>
 
 <section class="wrap">
-  <h2>Change a line and run it</h2>
-  <p class="lead">This is the real engine, in your browser. On your machine it's quicker still: <code>nekomata dev</code> reloads code, sprites and sounds as you save them, and your game keeps its state.</p>
+  <h2>Try it here</h2>
+  <p class="lead">The engine runs in this page: edit the code and press Run. On your computer, <code>nekomata dev</code> reloads the game when you save a file, without losing its state.</p>
   ${playground(demo, "")}
 </section>
 
 <section class="field">
   <div class="wrap split">
     <div>
-      <h2>A synth, not a folder of samples</h2>
-      <p>More than twenty synthesis models, ported from Mutable Instruments Plaits, play your effects and songs. Shape an instrument in the tools window, or write it as a small Lua table. Your own .wav and .ogg files play too.</p>
-      <p><a href="manual/synth.html">Hear every factory sound</a></p>
+      <h2>Built-in synth</h2>
+      <p>You can make sound effects and songs without audio files. The synth has over 20 models ported from Mutable Instruments Plaits. You can edit instruments in the tools window or write them as Lua tables. It also plays .wav and .ogg files.</p>
+      <p><a href="manual/synth.html">Listen to all the factory sounds</a></p>
     </div>
     <div class="sounds big">${sounds.map((s) => soundButton(s, ""))}</div>
   </div>
 </section>
 
 <section class="wrap">
-  <h2>The tools come with it</h2>
-  <p class="lead">Run <code>nekomata tools</code> beside your game. Each edit is saved as plain Lua, and the running game picks it up.</p>
+  <h2>Tools</h2>
+  <p class="lead"><code>nekomata tools</code> opens a window with the editors. They save Lua files, and the running game reloads them.</p>
   <div class="shelf">
-    <figure><img src="images/tools.png" alt="The song editor: five tracks of chains with an overview of the whole song" loading="lazy"><figcaption><b>Songs</b> Arrange phrases in chains, on up to eight tracks.</figcaption></figure>
-    <figure><img src="images/instruments.png" alt="The instrument editor: a part's envelope and knobs" loading="lazy"><figcaption><b>Instruments</b> Turn knobs and play it on your keyboard.</figcaption></figure>
-    <figure><img src="images/anim.png" alt="The animation editor: timelines of a cat's sprites" loading="lazy"><figcaption><b>Animations</b> Lay sprites on a timeline and tag events.</figcaption></figure>
+    <figure><img src="images/tools.png" alt="The song editor: five tracks of chains with an overview of the whole song" loading="lazy"><figcaption><b>Songs</b> Up to eight tracks, with phrases grouped in chains.</figcaption></figure>
+    <figure><img src="images/instruments.png" alt="The instrument editor: a part's envelope and knobs" loading="lazy"><figcaption><b>Instruments</b> Edit a sound with knobs and play it with the keyboard.</figcaption></figure>
+    <figure><img src="images/anim.png" alt="The animation editor: timelines of a cat's sprites" loading="lazy"><figcaption><b>Animations</b> Put sprites on a timeline and add event tags.</figcaption></figure>
   </div>
 </section>
 
 <section class="wrap split">
   <div>
-    <h2>The dull parts are done</h2>
+    <h2>Also included</h2>
     <dl class="facts">
-      <dt>Pause menu</dt><dd>Volume, full screen, and keys and pads your players can remap.</dd>
-      <dt>Saves</dt><dd>Hand <code>neko.save</code> a table. Get it back with <code>neko.load</code>.</dd>
-      <dt>Game feel</dt><dd>Hitstop, screen shake, flash and slow-mo, one call each.</dd>
-      <dt>Limits that help</dt><dd>320×180, a 16×16 sprite grid and 16 colors, all changeable.</dd>
+      <dt>Pause menu</dt><dd>Volume, fullscreen, and remapping for keyboard and gamepad.</dd>
+      <dt>Saves</dt><dd><code>neko.save</code> saves a Lua table and <code>neko.load</code> loads it.</dd>
+      <dt>Effects</dt><dd>Functions for hitstop, screen shake, flash and slow-mo.</dd>
+      <dt>Defaults</dt><dd>320×180 screen, 16×16 sprites and 16 colors. You can change all of them.</dd>
     </dl>
   </div>
   <figure class="frame"><img src="images/menu.png" alt="The built-in pause menu: Continue, Settings, Clear Save Data, Reset Game, Quit" loading="lazy"></figure>
 </section>
 
 <section class="wrap">
-  <h2>Play the examples</h2>
+  <h2>Examples</h2>
   <ul class="cards">${examples.map((g) => card(g, ""))}</ul>
-  <p><a href="play/index.html">All the examples</a></p>
+  <p><a href="play/index.html">See all the examples</a></p>
 </section>
 
 <section class="field">
   <div class="wrap">
-    <h2>Take something, leave something</h2>
-    <p class="lead">Snippets, libraries, sounds, tunes, palettes and sprite sheets to use in your own games. Everything runs on the page before you copy it.</p>
+    <h2>Community</h2>
+    <p class="lead">Snippets, libraries, sounds, tunes, palettes and sprite sheets you can use in your games. You can also share yours.</p>
     <ul class="cards items">${picks.map((i) => itemCard(i, ""))}</ul>
-    <p><a href="community/index.html">Browse the community shelf</a></p>
+    <p><a href="community/index.html">See everything</a></p>
   </div>
 </section>
 
 <section class="wrap split">
   <div>
-    <h2>Is it for you?</h2>
-    <p>Yes, if you want to try an idea tonight, if you're new to making games, if you've hit Pico-8's token limit, or if Love2D asks for more setup than you'd like.</p>
+    <h2>Who it's for</h2>
+    <p>It's for prototyping 2D pixel-art games quickly. It's also a good fit if you're new to game programming, if you've hit Pico-8's token limit, or if you want something simpler than Love2D.</p>
   </div>
   <div class="aside">
-    <h3>When to pick something else</h3>
-    <p>It isn't a fantasy console, and it isn't built for touch-first phone games, VR, or large polished productions.</p>
+    <h3>What it's not for</h3>
+    <p>It's not a fantasy console. I wouldn't use it for touch-first mobile games, VR, or medium to large polished games.</p>
   </div>
 </section>`,
   });
@@ -198,13 +198,13 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
 export function manualIndex({ groups, version }) {
   return page({
     title: "Manual",
-    description: "The Nekomata manual: drawing, input, sound, tools and export, with examples to play on the page.",
+    description: "The Nekomata manual, with examples you can play in the browser.",
     prefix: "../",
     here: "manual",
     version,
     body: html`<div class="wrap">
   <h1>Manual</h1>
-  <p class="lead">For Nekomata ${version}. Chapters with a picture have something to play. Looking for one function? The <a href="cheatsheet.html">cheatsheet</a> lists them all.</p>
+  <p class="lead">This is the manual for Nekomata ${version}. Chapters with a picture have examples you can play. The <a href="cheatsheet.html">cheatsheet</a> lists all the functions.</p>
   ${groups.map((g) => html`<section><h2>${g.title}</h2><ul class="cards chapters">
     ${g.chapters.map((c) => html`<li><a class="card" href="${c.slug}.html">${c.games[0] ? html`<img src="../${c.games[0].shot}" alt="" loading="lazy" width="320" height="180">` : html`<span class="blank" aria-hidden="true">${c.title}</span>`}
       <b>${c.title}</b><span>${c.blurb}</span></a></li>`)}
@@ -233,7 +233,7 @@ export function chapterPage({ chapter, groups, next, sounds, version }) {
     ${chapter.blurb && html`<p class="lead">${chapter.blurb}</p>`}
     ${toc.length > 1 && html`<nav class="toc" aria-label="On this page">${toc.map((t) => html`<a href="#${t.id}">${t.text}</a>`)}</nav>`}
     ${chapter.visual && VISUALS[chapter.visual]({ sounds, prefix: "../" })}
-    ${chapter.games.length > 0 && html`<aside class="try"><h2>Play with it</h2><ul class="cards small">${chapter.games.map((g) => card(g, "../"))}</ul></aside>`}
+    ${chapter.games.length > 0 && html`<aside class="try"><h2>Examples</h2><ul class="cards small">${chapter.games.map((g) => card(g, "../"))}</ul></aside>`}
     <div class="prose">${chapter.body}</div>
     ${next && html`<p class="next"><a class="button" href="${next.slug}.html">Next: ${next.title}</a></p>`}
   </article>
@@ -244,7 +244,7 @@ export function chapterPage({ chapter, groups, next, sounds, version }) {
 export function cheatsheetPage({ cheatsheet, groups, version }) {
   return page({
     title: "Cheatsheet",
-    description: "Every function and constant of the Nekomata Lua API on one searchable page.",
+    description: "All the functions and constants of the Nekomata Lua API.",
     prefix: "../",
     here: "manual",
     version,
@@ -253,7 +253,7 @@ export function cheatsheetPage({ cheatsheet, groups, version }) {
   <article class="sheet">
     <h1 id="cheatsheet">Cheatsheet</h1>
     <label class="search">Find a function <input type="search" id="sheet-search" placeholder="shake, spr, camera…" autocomplete="off"></label>
-    <p id="sheet-none" hidden>Nothing by that name.</p>
+    <p id="sheet-none" hidden>No results.</p>
     ${cheatsheet.map((g) => html`<section><h2>${g.title}</h2><dl>
       ${g.entries.map((e) => html`<div>${e.text && html`<dt><code>${raw(highlight(e.text, "lua"))}</code></dt>`}${e.note && html`<dd>${e.note}</dd>`}</div>`)}
     </dl></section>`)}
@@ -265,13 +265,13 @@ export function cheatsheetPage({ cheatsheet, groups, version }) {
 export function examplesIndex({ groups, version }) {
   return page({
     title: "Examples",
-    description: "Play Nekomata's examples in the browser, and change their code as they run.",
+    description: "Nekomata examples you can play and edit in the browser.",
     prefix: "../",
     here: "play",
     version,
     body: html`<div class="wrap">
   <h1>Examples</h1>
-  <p class="lead">Each one opens beside its code. Change something and run it again.</p>
+  <p class="lead">Open an example to play it. You can edit its code and run it again.</p>
   ${groups.map((g) => html`<section><h2>${g.title}</h2><ul class="cards">${g.games.map((e) => card(e, "../"))}</ul></section>`)}
 </div>`,
   });
@@ -280,7 +280,7 @@ export function examplesIndex({ groups, version }) {
 export function examplePage({ game, version }) {
   return page({
     title: game.title,
-    description: game.blurb || `${game.title}, a Nekomata example to play and edit.`,
+    description: game.blurb || `${game.title}, a Nekomata example.`,
     prefix: "../",
     here: "play",
     version,
@@ -321,7 +321,7 @@ export function communityIndex({ items, version }) {
     version,
     body: html`<div class="wrap">
   <h1>Community</h1>
-  <p class="lead">Things to use in your game. Play them here, take the files, and check the license on each.</p>
+  <p class="lead">You can use these in your games. Each one has its own license, so check it first.</p>
   <div class="filters">
     <label class="search">Search <input type="search" id="item-search" placeholder="jump, night, loop…" autocomplete="off"></label>
     <div class="chips" role="group" aria-label="Kind">
@@ -329,15 +329,15 @@ export function communityIndex({ items, version }) {
       ${kinds.map((k) => html`<button type="button" aria-pressed="false" data-filter="${k.id}">${k.title}</button>`)}
     </div>
   </div>
-  <p id="item-none" hidden>Nothing matches. Maybe it's yours to make?</p>
+  <p id="item-none" hidden>No results.</p>
   ${kinds.map((k) => html`<section class="kind"><h2>${k.title}</h2><p>${k.blurb}</p><ul class="cards items">${k.items.map((i) => itemCard(i, "../"))}</ul></section>`)}
 </div>
 <section class="field" id="share">
   <div class="wrap">
     <h2>Share yours</h2>
     <div class="split">
-      <div><h3>With a form</h3><p>Fill in a GitHub issue and drop your files on it. A maintainer adds it to the shelf with your name on it.</p><p><a class="button" href="${SHARE}">Open the form</a></p></div>
-      <div><h3>With a pull request</h3><p>Add a folder with your files and a short <code>item.json</code>. The checks tell you if something's missing.</p><p><a class="button quiet" href="${GUIDE}">Read how</a></p></div>
+      <div><h3>With a form</h3><p>Open a GitHub issue with the form and attach your files. I'll add them to the site with your name.</p><p><a class="button" href="${SHARE}">Open the form</a></p></div>
+      <div><h3>With a pull request</h3><p>Add a folder with your files and an <code>item.json</code>. The checks will tell you if something is missing.</p><p><a class="button quiet" href="${GUIDE}">Read the guide</a></p></div>
     </div>
   </div>
 </section>`,
@@ -352,9 +352,9 @@ export function itemPage({ item, version }) {
     sounds: item.instrument
       ? html`<p>Save it as <code>instruments/${item.instrument.name}</code> and play it:</p>${codeBlock(`synth.sfx(require("instruments.${item.instrument.name.replace(/\.lua$/, "")}"))`, "lua")}`
       : html`<p>Put the .wav in your project's <code>sfx/</code> folder.</p>`,
-    tunes: html`<p>Copy its folders into your project, then:</p>${codeBlock(`local tune = song.compile(require("songs.${item.song}"))\nsong.play(tune)`, "lua")}`,
-    palettes: html`<p>Put <code>palette.png</code> beside your <code>main.lua</code>. The first 16 colors take the <code>gfx.COLOR_</code> names.</p>`,
-    spritesheets: html`<p>Save it as <code>sprites.png</code> beside your <code>main.lua</code>. The numbers are what <code>gfx.spr</code> takes.</p>`,
+    tunes: html`<p>Copy the folders into your project, then:</p>${codeBlock(`local tune = song.compile(require("songs.${item.song}"))\nsong.play(tune)`, "lua")}`,
+    palettes: html`<p>Put <code>palette.png</code> next to your <code>main.lua</code>. The <code>gfx.COLOR_</code> constants will use its first 16 colors.</p>`,
+    spritesheets: html`<p>Save it as <code>sprites.png</code> next to your <code>main.lua</code>. The numbers are the sprite indexes for <code>gfx.spr</code>.</p>`,
   }[kind.id];
 
   const show = item.sheet
@@ -364,7 +364,7 @@ export function itemPage({ item, version }) {
       ? html`<div class="sounds one">${soundButton({ ...item.sound, title: "Listen" }, "../../")}</div>${item.instrument && codeBlock(item.instrument.text, "lua")}`
       : kind.id === "snippets" || kind.id === "libraries"
         ? playground(item.game, "../../")
-        : html`<div class="frame">${screen(item.game, "../../", item.colors ? "See it on Rooftops" : "Listen")}</div>`;
+        : html`<div class="frame">${screen(item.game, "../../", item.colors ? "Try it in Rooftops" : "Listen")}</div>`;
 
   const swatches = item.colors && html`<ul class="swatches">${item.colors.map((c, i) => html`<li><button type="button" class="swatch" data-copy="#${c}" style="--c:#${c}"><span class="chip"></span><span>${i + 1} #${c}</span></button></li>`)}</ul>`;
   const side = html`<div class="about">
@@ -395,10 +395,10 @@ export function itemPage({ item, version }) {
 
 export function notFoundPage({ version, base }) {
   return page({
-    title: "Not here",
+    title: "Page not found",
     description: "This page doesn't exist.",
     prefix: base,
     version,
-    body: html`<div class="wrap"><h1>Nothing here</h1><p class="lead">The page moved, or never was. Try the <a href="${base}manual/index.html">manual</a> or the <a href="${base}play/index.html">examples</a>.</p></div>`,
+    body: html`<div class="wrap"><h1>Page not found</h1><p class="lead">This page doesn't exist. Try the <a href="${base}manual/index.html">manual</a> or the <a href="${base}play/index.html">examples</a>.</p></div>`,
   });
 }

@@ -2,6 +2,6 @@
   "title": "Coyote jump",
   "author": "Nekomata",
   "license": "MIT",
-  "description": "A platformer jump that forgives: it still works just after a ledge and just before a landing.",
+  "description": "A platformer jump with coyote time and jump buffering.",
   "tags": ["platformer", "movement"]
 }

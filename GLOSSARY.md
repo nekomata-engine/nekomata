@@ -296,6 +296,11 @@ details, no specs.
   controller family), the shoulder buttons `L1` `L2` `R1` `R2`, and
   `SELECT`. Start is not an action: it belongs to the **pause menu**.
   _Avoid_: button (that is the physical control).
+- **Player** — one of the people playing on the same machine, numbered
+  from 1, whose devices fire their own **actions**. An **action** read
+  for no player in particular is fired by anyone's device.
+  _Avoid_: pad number, gamepad slot (a slot can change when a pad
+  reconnects).
 - **Touch point** — one finger currently on a touch screen, addressed by
   a 1-based index it keeps until it lifts, and reported in **game-space
   pixels**. On the **web build** a tap also counts as a mouse press.

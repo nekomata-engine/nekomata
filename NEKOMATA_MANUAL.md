@@ -1753,9 +1753,20 @@ synth.music({
 ```
 
 A part sits at the instrument's pan plus its own plus the voice's
-(`synth.set_pan` or `PAN`), and the sum is clamped to `-1..1`: under a `pan`
-of `0.5`, a part's `0.75` is hard right. In a one-part table without `parts`,
-`pan` is the instrument's.
+(`synth.set_pan` or `PAN`), plus whatever its [modulators](#modulators) aimed
+at `synth.PAN` add, and the sum is clamped to `-1..1`: under a `pan` of `0.5`,
+a part's `0.75` is hard right. In a one-part table without `parts`, `pan` is
+the instrument's. A sine LFO on `PAN` auto-pans the part:
+
+```lua
+synth.music({
+  model = synth.VA,
+  mods = {
+    { shape = synth.ADSR, dest = synth.LEVEL, release = 200 },
+    { lfo = synth.LFO_SINE, rate = 0.5, dest = synth.PAN, amount = 0.8 },
+  },
+})
+```
 
 A centred voice plays exactly as loud as before; a voice keeps the same
 loudness as it moves, so a hard-panned one is a little louder on its side
@@ -1763,7 +1774,7 @@ loudness as it moves, so a hard-panned one is a little louder on its side
 so a panned voice's tail still comes back from both sides. A game moves a
 playing voice with `synth.set_pan`, and a song with the `PAN` step command;
 both move every part together. A dry bounce stays centred (the game pans the sound effect when it plays it);
-a wet one keeps the instrument's pan and its parts'. A sample part pans like
+a wet one keeps the instrument's pan, its parts' and their pan modulators. A sample part pans like
 any other part.
 
 #### Sends settings
@@ -2077,12 +2088,15 @@ Each entry's fields are optional:
   control: `synth.CUTOFF`, `synth.RESONANCE`, `synth.AUX`, or a
   [sample](#samples) part's `synth.DEGRADE`, `synth.START`,
   `synth.LOOP_START` or `synth.LENGTH` (which move nothing on a model
-  part).
+  part), or `synth.PAN`, the part's [pan](#pan).
 - `amount` (number, default `1`): for `LEVEL`, `0..1`: the level is scaled by
   `1 - amount + amount * envelope`, so `1` follows the envelope all the way
   and `0.5` dips to half; several level modulators multiply. For `PITCH`, in
   semitones (`+` up, `-` down). For the model, tone and sample controls,
-  `-1..1`, added to the control and kept within `0..1`. The filter follows its
+  `-1..1`, added to the control and kept within `0..1`. For `PAN`, `-1..1`,
+  added to where the instrument, the part and `synth.set_pan` place it and
+  kept within `-1..1`; pan modulators on one part add up and move only that
+  part. The filter follows its
   modulators every 12 samples (a quarter of a millisecond); `AUX` follows them
   every sample.
 - `attack`, `hold`, `decay`, `sustain`, `release`: the envelope, in ms, with

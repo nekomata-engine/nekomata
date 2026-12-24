@@ -4219,6 +4219,21 @@ return {
     }
 
     #[test]
+    fn a_modulator_aimed_at_pan_keeps_its_amount_within_a_side_and_reloads() {
+        let commands = [
+            Command::SelectMod(1),
+            Command::SetModDest(ModDest::Pan),
+            turn(Field::ModAmount, 2.0, false, false),
+        ];
+        let saved = edit(TWO_PART_FILE, &commands);
+        assert!(saved.contains("dest = synth.PAN, amount = 1 }"), "{saved}");
+        let mods = load(&saved).unwrap().first.mods.unwrap();
+        let m = mods.iter().nth(1).unwrap();
+        assert_eq!((m.dest, m.amount), (ModDest::Pan, 1.0));
+        assert_eq!(edit(&saved, &[]), saved, "it opens and saves unchanged");
+    }
+
+    #[test]
     fn modulators_are_added_up_to_four_and_removed() {
         let doc = document(AHD_FILE, &[Command::AddMod(ModChoice::Lfo)]);
         assert_eq!(doc.at().slot, 2, "the new modulator is selected");
@@ -4927,7 +4942,12 @@ return {
             for d in model_only {
                 assert!(model.contains(&d) && !sample.contains(&d), "{d:?}");
             }
-            for d in [ModDest::Level, ModDest::Pitch, ModDest::Cutoff] {
+            for d in [
+                ModDest::Level,
+                ModDest::Pitch,
+                ModDest::Cutoff,
+                ModDest::Pan,
+            ] {
                 assert!(sample.contains(&d) && model.contains(&d), "{d:?}");
             }
         }

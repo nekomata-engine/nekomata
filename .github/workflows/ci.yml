@@ -13,8 +13,8 @@ jobs:
   changes:
     # Decides whether the expensive jobs need to run. A change that only
     # touches docs (`docs/**` or a top-level `*.md`), examples
-    # (`examples/**`) or the website (`site/**` and site.yml, which
-    # checks it) skips them, and so do the issue forms. Two top-level markdown files are
+    # (`examples/**`) or the website (`site/**` and its
+    # workflows, which the `site` job checks) skips them, and so do the issue forms. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
     # as code. Nothing compiles examples in, but a changed example still
@@ -32,6 +32,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       examples: ${{ steps.filter.outputs.examples }}
+      site: ${{ steps.filter.outputs.site }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,11 +59,12 @@ jobs:
             echo "No usable base commit; running everything."
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "examples=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
-          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^\.github/(workflows/site\.yml$|ISSUE_TEMPLATE/)|^[^/]+\.md$'; \
+          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^\.github/(workflows/site(-build)?\.yml$|ISSUE_TEMPLATE/)|^[^/]+\.md$'; \
                     printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
@@ -70,6 +72,11 @@ jobs:
             echo "examples=true" >> "$GITHUB_OUTPUT"
           else
             echo "examples=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -qE '^site/|^\.github/workflows/site(-build)?\.yml$'; then
+            echo "site=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "site=false" >> "$GITHUB_OUTPUT"
           fi
           if [ "$code" -gt 0 ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -387,6 +394,13 @@ jobs:
       - name: Build arm64 library and audit it
         run: scripts/build_android.sh arm64-v8a
 
+  site:
+    # Builds the website and tests it in browsers. On main, site.yml does
+    # this before it publishes.
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.site == 'true'
+    uses: ./.github/workflows/site-build.yml
+
   ci-ok:
     # The single required status check for `main`. Branch rules can't
     # require the matrix `check (...)` jobs directly: when they are skipped
@@ -395,7 +409,7 @@ jobs:
     # when every job it needs either succeeded or was skipped.
     name: ci ok
     if: always()
-    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android]
+    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android, site]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:

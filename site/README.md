@@ -10,7 +10,8 @@ npm ci
 npm run build   # downloads the latest release once, into ../target/site/
 npm run serve   # http://localhost:3536
 npm test        # unit tests, and a check of every link in dist/
-npm run test:browser   # plays games in the built site, by keyboard and touch
+npm run test:browser   # tries the pages in a browser, by keyboard and touch
+npm run test:games     # starts every game on the site
 ```
 
 ## Where things come from
@@ -51,9 +52,18 @@ keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
 ## Tests of the pages
 
 `npm run test:browser` opens the built site and plays: by keyboard, by the
-touch buttons and by touching the game. It needs Playwright, like the
+touch buttons and by touching the game. It also tries the editor's buttons,
+the searches, the sounds and the copy buttons. It needs Playwright, like the
 pictures. `BROWSER=webkit npm run test:browser` picks another browser; the
-workflow runs Chromium and WebKit, and publishes only if both pass.
+workflow runs Chromium and WebKit.
+
+`npm run test:games` starts every game once, in Chromium. It fails if a game
+doesn't run or the engine reports an error. When an example of the release is
+broken, fix it for the site in `build.mjs` or add it to `SKIP` in
+`lib/examples.mjs`, or the site can't be published.
+
+A PR that touches the site has to pass these tests to be merged, and the site
+is only published when they pass.
 
 ## Publishing
 

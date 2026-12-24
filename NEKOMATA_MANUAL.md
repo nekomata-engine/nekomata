@@ -4764,6 +4764,11 @@ Nekomata:
 - **Sound**:
   - [jsfxr](https://sfxr.me/): 8-bit sound effect generator; download WAVs
   - [1BITDRAGON](https://1bitdragon.com/): an easy-to-use music creation tool
+  - [pikutracker](https://github.com/adamico/pikutracker): a PICO-8 music
+    tracker that also opens `.p8` and `.p8.png` carts and MIDI files (up to 4
+    voices). Its Nekomata Export writes them as songs and instruments into your
+    project, and lists what it couldn't carry over. The 0.1.0 release doesn't
+    have that export yet: build pikutracker from source
 - **Map Editors**:
   - [Tiled](https://www.mapeditor.org/): free and open source map editor with
     Lua export

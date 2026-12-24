@@ -407,7 +407,7 @@ export function changelogPage({ changelog, version }) {
   <p class="lead">These are the changes in Nekomata ${changelog.version}, released on <time datetime="${date}">${day}</time>. The older versions are in <a href="${REPO}/blob/v${changelog.version}/CHANGELOG.md">the full changelog on GitHub</a>.</p>
   <nav class="toc" aria-label="On this page">${groups.map((g) => html`<a href="#${g.id}">${g.title} (${g.entries.length})</a>`)}</nav>
   <div class="prose">${groups.map((g) => html`<h2 id="${g.id}"><a href="#${g.id}">${g.title}</a></h2>
-  <ul>${g.entries.map((e) => html`<li>${e.scope && html`<b>${e.scope}:</b> `}${entryText(e.text)}</li>`)}</ul>`)}</div>
+  <ul>${g.entries.map((e) => html`<li>${e.scope && html`<b>${entryText(e.scope)}:</b> `}${entryText(e.text)}</li>`)}</ul>`)}</div>
 </div>`,
   });
 }

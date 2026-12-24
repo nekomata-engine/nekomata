@@ -502,6 +502,13 @@ if [[ -n "$(release_commit)" && -z "$(tag_commit)" ]]; then
   make_tag "$(release_commit)"
 fi
 if [[ -n "$(release_commit)" ]]; then RESUME_AT_COMMIT=1; fi
+# The changelog section opens with the highlights, and they reach main by pull
+# request, so a missing file stops the release before any manual check.
+if ! tag_exists_remote && ! git cat-file -e "HEAD:docs/releases/$VERSION.md" 2>/dev/null; then
+  warn "docs/releases/$VERSION.md, the release's highlights, isn't on main."
+  warn "Write and merge it first (DEVELOPING.md \"Release Prep\")."
+  exit 1
+fi
 say "Releasing ${BOLD}$TAG${RESET} (Cargo.toml currently says $(cargo_version))."
 pause
 
@@ -790,7 +797,7 @@ else
     exit 1
   fi
   note "all $(expected_assets | grep -vc '\.sha256$') archives and their .sha256 sidecars are attached."
-  changelog_section > "$NOTES_FILE"
+  scripts/release_notes.sh "$VERSION" > "$NOTES_FILE"
   run gh release edit "$TAG" --repo "$REPO" --title "$TAG" --notes-file "$NOTES_FILE"
   open_url "https://github.com/$REPO/releases"
   step "Review the draft's notes and assets on the Releases page."

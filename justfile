@@ -63,7 +63,8 @@ licenses:
 
 [doc("""
 Regenerate CHANGELOG.md from the Conventional Commit history since the
-fork point (config: cliff.toml). Requires `cargo install git-cliff` and
+fork point (config: cliff.toml) and each release's highlights
+(docs/releases/X.Y.Z.md). Requires `cargo install git-cliff` and
 full history plus tags (not a shallow clone). `just ok` and CI fail if
 the committed file drifts from this output.
 
@@ -71,11 +72,12 @@ Only tagged versions are rendered; for cutting a release see
 DEVELOPING.md "Release Prep".
 """)]
 changelog *args:
-    RUST_LOG=warn git-cliff --config cliff.toml --output CHANGELOG.md {{ args }} {{ FORK_POINT }}..HEAD
+    scripts/changelog.sh {{ args }} {{ FORK_POINT }}..HEAD > CHANGELOG.md.new || { rm -f CHANGELOG.md.new; exit 1; }
+    mv CHANGELOG.md.new CHANGELOG.md
 
 # Fail if CHANGELOG.md differs from a fresh `just changelog`. Offline: reads local git history only.
 changelog-check:
-    RUST_LOG=warn git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
+    scripts/changelog.sh {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
 
 # Fail on a broken doc comment: an intra-doc link to nothing, or `<T>` that rustdoc reads as an HTML tag. Both flavors, private items included; desktop cfg only.
 doc-check:

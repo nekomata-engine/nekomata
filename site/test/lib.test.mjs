@@ -147,6 +147,36 @@ test("the changelog keeps the newest version, its breaking changes first and its
   });
 });
 
+test("the changelog shows highlights, breaking changes, then areas in the file's order", () => {
+  const markdown = `# Changelog
+
+## [5.0.0] - 2027-01-01
+
+### Highlights
+
+- **\`nekomata check\`:** runs a game
+
+### Breaking changes
+
+- drop the old names
+
+### Tools window
+
+- a new tab
+- **Fixed:** the old tab
+
+### Lua API
+
+- a new call
+`;
+  assert.deepEqual(parseChangelog(markdown).groups, [
+    { id: "highlights", title: "Highlights", entries: [{ scope: "`nekomata check`", text: "runs a game" }] },
+    { id: "breaking-changes", title: "Breaking changes", entries: [{ scope: undefined, text: "drop the old names" }] },
+    { id: "tools-window", title: "Tools window", entries: [{ scope: undefined, text: "a new tab" }, { scope: "Fixed", text: "the old tab" }] },
+    { id: "lua-api", title: "Lua API", entries: [{ scope: undefined, text: "a new call" }] },
+  ]);
+});
+
 test("a changelog without a dated version stops the build", () => {
   assert.throws(() => parseChangelog("# Changelog\n\n## Unreleased\n"), /dated version: Unreleased/);
 });

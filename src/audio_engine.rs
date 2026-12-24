@@ -2931,8 +2931,22 @@ impl AudioEngine {
         held: usize,
         frames: usize,
     ) -> Vec<f32> {
+        Self::render_samples_for_test(instrument, &[], held, frames)
+    }
+
+    /// Test-only: [`Self::render_released_for_test`], the instrument's
+    /// sample parts playing `samples`.
+    pub(crate) fn render_samples_for_test(
+        instrument: Instrument,
+        samples: &[(SampleName, SampleId)],
+        held: usize,
+        frames: usize,
+    ) -> Vec<f32> {
         let e = Box::new(AudioEngine::new());
         e.install_part_renderers_for_test();
+        for &(name, id) in samples {
+            e.set_sample(name, Some(id));
+        }
         let id = instrument.id;
         e.post(Event::NoteOn(instrument));
         let mut out = e.render_for_test(held.min(frames));

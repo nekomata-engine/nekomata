@@ -40,6 +40,10 @@ fmt:
 cat-art:
     python3 scripts/gen_cat_art.py
 
+# Regenerate the stand-in samples the drums_sampled_ factory presets play (examples/presets/sfx/) from the presets they are bounces of. Run after changing one of those.
+stand-ins:
+    python3 scripts/gen_stand_ins.py
+
 [doc("""
 Regenerate THIRD_PARTY_LICENSES.md from the current Cargo.lock. Requires
 `cargo install cargo-about --features cli`. Run as part of release prep;

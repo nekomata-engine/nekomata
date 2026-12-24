@@ -415,6 +415,15 @@ aux 0.3 for a washy one, `pin = 200` and harmonics 0.1 for the bell. The same
 bands as a crash, without the ping, convinced nobody by ear: a real crash is
 a sample part's job.
 
+**Sampled crash and hats** (`drums_sampled_crash`, `drums_sampled_hat`,
+`drums_sampled_hat_open`). A sample part at its recorded speed (C4), degrade
+0.1 (32 kHz) for an early sampled drum machine's grain. The crash fades with
+an `AHD` of 4000 ms; both hats play one open hat, cut by a `DRUM` of 120 ms or
+an `AHD` of 900 ms. The stand-ins in `examples/presets/sfx/` are dry bounces of
+`drums_crash_bright` (its first 2.5 s) and `drums_hat_open` (0.8 s), the last
+30% faded out, normalized to -1 dBFS as recordings usually are; `just stand-ins`
+regenerates them.
+
 **Tom.** `BASS_DRUM` aux 0, unpinned (the note sets the pitch, so one
 preset plays every tom), harmonics 0.2, timbre 0.45, morph 0.45; or
 `MODAL` harmonics 0.28, timbre 0.4, morph 0.4 with a `DRUM` pitch envelope

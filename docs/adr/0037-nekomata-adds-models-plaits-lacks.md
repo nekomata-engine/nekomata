@@ -49,6 +49,8 @@ and modulated, makes the sound.**
   constant can't be taken back.
 - **Samples in factory presets.** The most realistic cymbals, but they need
   recordings we have the rights to, grow every engine binary, and a copied
-  preset would have to bring its `.wav` along.
+  preset would have to bring its `.wav` along. (ADR 0022's amendment of
+  2026-12-24 lets a preset bring a stand-in rendered from our own synth,
+  for the author's recording to replace; recordings stay out.)
 - **Porting another open-source synth.** None of those we looked at has a
   cymbal we could use.

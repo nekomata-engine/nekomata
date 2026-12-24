@@ -310,7 +310,10 @@ fn bounce_one(
 /// file already registered (the tools window's own, or an earlier
 /// bounce's) keeps its id: registering the same audio twice doesn't copy
 /// it.
-fn load_samples(sfx: &Path, doc: &InstrumentDoc) -> Result<Vec<(SampleName, SampleId)>, String> {
+pub(super) fn load_samples(
+    sfx: &Path,
+    doc: &InstrumentDoc,
+) -> Result<Vec<(SampleName, SampleId)>, String> {
     doc.parts()
         .filter_map(|p| p.sample.as_deref())
         .map(|stem| {

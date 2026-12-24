@@ -278,16 +278,59 @@ impl State {
         library[self.factory_preset.min(library.len() - 1)]
     }
 
+    /// Copies the stand-in samples `preset` plays into the project, for
+    /// its sample parts to play at once. Returns the toast's words on it,
+    /// empty when there was nothing to copy.
+    fn copy_stand_ins(&mut self, preset: &FactoryPreset) -> Result<String, String> {
+        let Some(project) = self.files.kind_mut().project.clone() else {
+            return Ok(String::new());
+        };
+        let written = factory_presets::copy_stand_ins(preset, &project)?;
+        if written.is_empty() {
+            return Ok(String::new());
+        }
+        self.poll_samples();
+        Ok(format!("replace {} with your own", written.join(", ")))
+    }
+
+    /// Picks factory preset `i` of the library for New, and sets the open
+    /// instrument, if any, to it. The toast says which files to replace.
+    fn pick_factory_preset(&mut self, i: usize) {
+        self.factory_preset = i;
+        if self.doc().is_none() {
+            return;
+        }
+        let preset = self.picked_factory_preset();
+        match self.copy_stand_ins(&preset) {
+            Ok(note) => {
+                self.pending.push(Command::FactoryPreset(preset));
+                if !note.is_empty() {
+                    self.toast = Some(note);
+                }
+            }
+            Err(reason) => self.toast = Some(reason),
+        }
+    }
+
     /// New: copies the picked factory preset into the project under the
-    /// next free `<factory preset>_<n>` name, opens it and starts renaming
-    /// it.
+    /// next free `<factory preset>_<n>` name, with the stand-in samples it
+    /// plays, opens it and starts renaming it.
     pub(super) fn create_instrument(&mut self) -> String {
         self.delete.disarm();
-        self.files.kind_mut().factory_preset = self.picked_factory_preset();
-        match self.files.create() {
-            Ok(name) => {
+        let preset = self.picked_factory_preset();
+        self.files.kind_mut().factory_preset = preset;
+        // The samples first: the instrument never exists without them.
+        let created = self
+            .copy_stand_ins(&preset)
+            .and_then(|note| Ok((self.files.create()?, note)));
+        match created {
+            Ok((name, note)) => {
                 self.open_and_rename(&name);
-                format!("new instrument {name}")
+                if note.is_empty() {
+                    format!("new instrument {name}")
+                } else {
+                    format!("new instrument {name}: {note}")
+                }
             }
             Err(reason) => reason,
         }
@@ -1755,11 +1798,7 @@ fn draw_picker(
         Some((_, Pick::BankVoice(i))) => state.picked_voice = Some(*i),
         Some((_, Pick::AddWord(name))) => state.picked_word = Some(name.clone()),
         Some((_, Pick::FactoryPreset(i))) => {
-            state.factory_preset = *i;
-            if state.doc().is_some() {
-                let preset = state.picked_factory_preset();
-                state.pending.push(Command::FactoryPreset(preset));
-            }
+            state.pick_factory_preset(*i);
         }
         // A label stays open: pick a factory preset under it.
         Some((_, Pick::Heading)) => return,
@@ -2299,6 +2338,59 @@ mod tests {
         assert!(exists(&dir, &name));
         assert_eq!(state.files.open_name(), Some(name.as_str()));
         assert_eq!(state.renaming.as_deref(), Some(name.as_str()));
+    }
+
+    fn preset_index(name: &str) -> usize {
+        factory_presets::library()
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn new_from_a_sample_preset_brings_its_stand_in_and_says_to_replace_it() {
+        let (dir, mut state) = project();
+        state.factory_preset = preset_index("drums_sampled_hat");
+        assert_eq!(
+            state.create_instrument(),
+            "new instrument drums_sampled_hat_1: replace sfx/hat.wav with your own"
+        );
+        assert!(dir.path().join("sfx/hat.wav").exists());
+        assert_eq!(state.sample_stems(), ["hat"], "read before the next poll");
+        assert_eq!(
+            state.create_instrument(),
+            "new instrument drums_sampled_hat_2",
+            "the file is there: it may be the author's by now"
+        );
+    }
+
+    #[test]
+    fn picking_a_sample_preset_over_the_open_instrument_brings_its_stand_in() {
+        let (dir, mut state) = project();
+        state.select("bass");
+        state.pick_factory_preset(preset_index("drums_sampled_crash"));
+        assert!(dir.path().join("sfx/crash.wav").exists());
+        assert_eq!(
+            state.toast.as_deref(),
+            Some("replace sfx/crash.wav with your own")
+        );
+        assert!(matches!(
+            state.pending[..],
+            [Command::FactoryPreset(p)] if p.name == "drums_sampled_crash"
+        ));
+    }
+
+    #[test]
+    fn a_stand_in_that_cant_be_saved_leaves_the_instruments_alone() {
+        let (dir, mut state) = project();
+        std::fs::write(dir.path().join("sfx"), "a file, not a folder").unwrap();
+        state.select("bass");
+        let i = preset_index("drums_sampled_crash");
+        state.pick_factory_preset(i);
+        assert!(state.pending.is_empty());
+        let toast = state.create_instrument();
+        assert!(toast.starts_with("can't save sfx/crash.wav: "), "{toast}");
+        assert!(!exists(&dir, "drums_sampled_crash_1"));
     }
 
     #[test]

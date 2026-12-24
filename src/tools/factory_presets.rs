@@ -9,6 +9,14 @@
 //! the engine needs, and its name to the example game's `Presets` list in
 //! `examples/presets/main.lua` (Lua can't list a folder), in [`library`]
 //! order: a session test checks the two agree.
+//!
+//! A preset's **sample** part plays a **stand-in**: a `.wav` in the example
+//! game's `sfx/`, rendered from nekomata's own synth and embedded too.
+//! [`copy_stand_ins`] puts it in the project beside the copied preset, for
+//! the author to replace with a recording.
+
+use super::instrument_doc;
+use std::path::Path;
 
 /// A category of factory presets: the prefix that names its presets, and
 /// its label in the picker.
@@ -74,6 +82,59 @@ pub(crate) struct FactoryPreset {
 /// The embedded files, `(name, text)`, sorted by name.
 const EMBEDDED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/factory_presets.rs"));
 
+/// The embedded stand-ins, `(stem, file)`, sorted by stem.
+const STAND_INS: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/stand_ins.rs"));
+
+/// The stand-ins `preset`'s sample parts play, `(stem, file)`. The library
+/// test checks that every sample a preset names has one.
+fn stand_ins(preset: &FactoryPreset) -> Vec<(&'static str, &'static [u8])> {
+    let Ok(doc) = instrument_doc::load_in(preset.text, None) else {
+        return Vec::new();
+    };
+    STAND_INS
+        .iter()
+        .copied()
+        .filter(|(stem, _)| doc.parts().any(|p| p.sample.as_deref() == Some(*stem)))
+        .collect()
+}
+
+/// Copies the stand-ins `preset` plays into the `sfx/` folder of the
+/// project at `project`, leaving a file already there alone: that one may
+/// be the author's recording. Returns the files it wrote.
+pub(crate) fn copy_stand_ins(
+    preset: &FactoryPreset,
+    project: &Path,
+) -> Result<Vec<String>, String> {
+    let mut written = Vec::new();
+    for (stem, bytes) in stand_ins(preset) {
+        let file = crate::sample::file_of(stem);
+        if write_new(&project.join(&file), bytes).map_err(|e| format!("can't save {file}: {e}"))? {
+            written.push(file);
+        }
+    }
+    Ok(written)
+}
+
+/// Writes `bytes` to a new file at `path`, making its folder; whether it
+/// did (`false`: something is there already). A write that fails partway
+/// leaves no file, which a later copy would take for the author's.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::{ErrorKind, Write};
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = match std::fs::File::create_new(path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        file => file?,
+    };
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(true)
+}
+
 /// The category `name`'s prefix names.
 fn category_of(name: &str) -> Option<Category> {
     CATEGORIES.iter().copied().find(|c| {
@@ -112,9 +173,10 @@ fn sorted(files: &[(&'static str, &'static str)]) -> Vec<FactoryPreset> {
 mod tests {
     use super::*;
     use crate::plaits::Model;
-    use crate::tools::instrument_doc::{self, InstrumentDoc};
+    use crate::sample::{SampleId, SampleName, bank::sample_of};
+    use crate::tools::instrument_doc::InstrumentDoc;
     use crate::tools::measure::{
-        C4_HZ, LOUDNESS_TOLERANCE_DB, Measurement, TUNING_NOTES, cents, db, measure,
+        C4_HZ, LOUDNESS_TOLERANCE_DB, Measurement, TUNING_NOTES, cents, db, measure_with,
     };
 
     /// How far a pitched preset may play from the note, in cents.
@@ -166,6 +228,22 @@ mod tests {
             .unwrap_or_else(|e| panic!("{}: the editor can't read it: {e}", preset.name))
     }
 
+    /// The samples `doc`'s parts play, each its stand-in.
+    fn samples(preset: &FactoryPreset, doc: &InstrumentDoc) -> Vec<(SampleName, SampleId)> {
+        let stand_ins = stand_ins(preset);
+        doc.parts()
+            .filter_map(|p| p.sample.as_deref())
+            .map(|stem| {
+                let (_, bytes) = stand_ins
+                    .iter()
+                    .find(|(s, _)| *s == stem)
+                    .unwrap_or_else(|| panic!("{}: no stand-in for {stem}", preset.name));
+                let id = sample_of(Some(bytes.to_vec())).unwrap();
+                (SampleName::intern(stem).unwrap(), id)
+            })
+            .collect()
+    }
+
     /// Whether the tuning check applies: not a drum ([`UNPITCHED`]) or a
     /// sound effect whose pitch moves ([`PITCH_MOVES`]), no part pinned to
     /// a fixed pitch, and some part playing a single pitch
@@ -186,7 +264,7 @@ mod tests {
         /// For a pitched preset, the pitch read at each of
         /// [`TUNING_NOTES`]; empty for the rest.
         tuning: Vec<(&'static str, f32, Option<f32>)>,
-        /// The model each of its parts plays.
+        /// The model each of its parts plays, but for a sample part.
         models: Vec<Model>,
     }
 
@@ -198,18 +276,24 @@ mod tests {
                 .map(|preset| {
                     s.spawn(move || {
                         let doc = read(preset);
+                        let samples = samples(preset, &doc);
+                        let measure = |hz| measure_with(&doc, hz, &samples);
                         let tuning = if pitched(preset, &doc) {
                             TUNING_NOTES
                                 .iter()
-                                .map(|&(note, hz)| (note, hz, measure(&doc, hz).pitch_hz))
+                                .map(|&(note, hz)| (note, hz, measure(hz).pitch_hz))
                                 .collect()
                         } else {
                             Vec::new()
                         };
-                        let models = doc.parts().map(|p| p.model).collect();
+                        let models = doc
+                            .parts()
+                            .filter(|p| p.sample.is_none())
+                            .map(|p| p.model)
+                            .collect();
                         Heard {
                             preset,
-                            at_c4: measure(&doc, C4_HZ),
+                            at_c4: measure(C4_HZ),
                             tuning,
                             models,
                         }
@@ -352,5 +436,46 @@ mod tests {
             coin.text,
             std::fs::read_to_string("examples/presets/instruments/fx_coin.lua").unwrap()
         );
+    }
+
+    fn preset(name: &str) -> &'static FactoryPreset {
+        library().iter().find(|p| p.name == name).unwrap()
+    }
+
+    #[test]
+    fn a_sample_presets_stand_in_is_copied_and_one_of_models_copies_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = |name| copy_stand_ins(preset(name), dir.path()).unwrap();
+        assert!(copy("drums_hat_open").is_empty());
+        assert!(!dir.path().join("sfx").exists());
+        assert_eq!(copy("drums_sampled_hat"), ["sfx/hat.wav"]);
+        assert!(sample_of(std::fs::read(dir.path().join("sfx/hat.wav")).ok()).is_ok());
+        assert!(
+            copy("drums_sampled_hat_open").is_empty(),
+            "both hats play one file"
+        );
+    }
+
+    #[test]
+    fn a_recording_already_in_the_project_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sfx/crash.wav");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "a recording").unwrap();
+        let written = copy_stand_ins(preset("drums_sampled_crash"), dir.path()).unwrap();
+        assert!(written.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"a recording");
+    }
+
+    #[test]
+    fn every_stand_in_is_played_by_a_preset() {
+        for (stem, _) in STAND_INS {
+            assert!(
+                library()
+                    .iter()
+                    .any(|p| stand_ins(p).iter().any(|(s, _)| s == stem)),
+                "{stem}.wav ships in every engine and no preset plays it"
+            );
+        }
     }
 }

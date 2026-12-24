@@ -558,11 +558,13 @@ pause "Android build OK on the phone? Press Enter"
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Manual screenshots"
-say "Step 8: the README and the manual show five pictures from docs/images."
+say "Step 8: the README and the manual show seven pictures from docs/images."
 say "Each must match the current build. Local copies, with their last commit:"
 for shot in "demo.gif|just example demoscene, the rotating cube" \
             "menu.png|any example's pause menu (Esc)" \
             "tools.png|nekomata tools examples/band, the Song tab on chorus" \
+            "songs-phrase.png|nekomata tools examples/band, the Song tab on chorus, Enter twice to open the bass phrase" \
+            "sheet.png|nekomata tools examples/spr, the Sheet tab with cell 3 selected" \
             "instruments.png|nekomata tools examples/band, the Instruments tab with bass open" \
             "anim.png|nekomata tools examples/animation, the Anim tab with cat"; do
   file=${shot%%|*}
@@ -570,11 +572,11 @@ for shot in "demo.gif|just example demoscene, the rotating cube" \
 done
 note "Open them from the local docs/images/, not GitHub: a picture re-recorded"
 note "on local main isn't on origin until stage 10 pushes the release branch."
-if ! confirm "Are all five images current?"; then
+if ! confirm "Are all seven images current?"; then
   warn "Re-record the stale ones as listed above, commit them on main,"
   warn "and re-run the wizard. Or carry on and fix them after the release."
   confirm_or_stop "Carry on without new screenshots?" "the screenshots need re-recording first"
-  SKIPPED+=("re-record docs/images/demo.gif, menu.png, tools.png, instruments.png and anim.png")
+  SKIPPED+=("re-record docs/images/demo.gif, menu.png, tools.png, songs-phrase.png, sheet.png, instruments.png and anim.png")
 fi
 
 # ── 8 ─────────────────────────────────────────────────────────────────────

@@ -3955,8 +3955,6 @@ browse and adapt.
 
 ## Tools
 
-![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
-
 `nekomata tools [path]` opens a 1280×720 window with a tab bar for the available
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png` and `sfx/`, and the instrument, song
@@ -4249,6 +4247,8 @@ switched to. Click SPACE to open the Sends tab.
 
 #### Arrangement screen
 
+![Nekomata tools window on the Song tab, arranging the band example's chorus: five tracks each starting a chain, the bass chain on the right and the song overview below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/tools.png)
+
 - **Header:** the song file, the song's bpm (an encoder, as on the phrase
   screen), what is playing (for the song, its play time and the tempo it
   is playing at) and CLEAR UNUSED.
@@ -4366,6 +4366,8 @@ phrase screen plays just that chain or phrase, looping, so a song can be
 written from the bottom up.
 
 #### Phrase screen
+
+![The Song tab's phrase screen with the band example's bass phrase open: its chain on the left, the step grid of notes, step volumes, step commands and instruments, and the step under the cursor described below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/songs-phrase.png)
 
 - **Header:** the song file, the phrase on screen, encoders for the phrase's
   steps per beat and length and the song's bpm (they work like the
@@ -4506,6 +4508,8 @@ running game recolors as you work.
   to `palette.png`, reopens it.
 
 ### Sheet editor
+
+![The Sheet tab with the spr example's sprite sheet: eight numbered cells, cell 3 selected and named in the header, and the palette strip below](https://raw.githubusercontent.com/nekomata-engine/nekomata/main/docs/images/sheet.png)
 
 The **Sheet** tab (ADR 0033). Shows your sprite sheet with a 1-based grid
 overlay matching `gfx.spr`. Click a cell to copy its index, or right-drag to

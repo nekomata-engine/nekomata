@@ -440,12 +440,15 @@ finished stages skip themselves.
    touch controls, sound, the pause menu, and that a save survives closing
    the app. Note the phone model and Android version in the release notes.
    (The release workflow only smoke-tests the x86_64 emulator.)
-8. Check that the five pictures in `docs/images/` that the README and the
+8. Check that the seven pictures in `docs/images/` that the README and the
    manual show match the current build, and re-record and commit any stale
    one on `main`:
    - `demo.gif`: `just example demoscene`, the rotating cube
    - `menu.png`: any example's pause menu (Esc)
    - `tools.png`: `nekomata tools examples/band`, the Song tab on `chorus`
+   - `songs-phrase.png`: `nekomata tools examples/band`, the Song tab on
+     `chorus`, Enter twice to open the `bass` phrase
+   - `sheet.png`: `nekomata tools examples/spr`, the Sheet tab with cell 3 selected
    - `instruments.png`: `nekomata tools examples/band`, the Instruments tab with `bass` open
    - `anim.png`: `nekomata tools examples/animation`, the Anim tab with `cat`
 

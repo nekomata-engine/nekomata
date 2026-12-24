@@ -28,4 +28,4 @@ A new behaviour starts in the document model with its test, then gets its contro
 
 - The edit lives in the document model, tested headless, undone in one gesture.
 - `NEKOMATA_MANUAL.md` → `## Tools` → the tab's section says what the user can now do.
-- When the change alters what a tab looks like, the PR body names the stale image in `docs/images/` (`tools.png`, `instruments.png`, `anim.png`) for the release wizard's "Manual screenshots" stage (`scripts/release_wizard.sh`), where a person re-records it.
+- When the change alters what a tab looks like, the PR body names the stale image in `docs/images/` (`tools.png`, `songs-phrase.png`, `sheet.png`, `instruments.png`, `anim.png`) for the release wizard's "Manual screenshots" stage (`scripts/release_wizard.sh`), where a person re-records it.

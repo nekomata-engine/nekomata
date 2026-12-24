@@ -21,7 +21,7 @@ use super::super::theme;
 use super::super::{HINT_Y, PANEL_W, PANEL_X, PANEL_Y};
 use super::{
     CHAR_W, Choice, HEADER_Y, KNOB_LABEL_DX, KNOB_RADIUS, KNOB_Y, Key, Knob, PHRASE_X, Plays,
-    ROW_H, SONG_CHARS, SONG_X, SPACE_X, Screen, State, clip, text,
+    ROW_H, SPACE_X, Screen, State, clip, draw_song_field, text,
 };
 use crate::song::Marker;
 use crate::song::{MAX_CHAIN_ENTRIES, MAX_NAME_LEN, MAX_TRACKS, RowMarkers, is_valid_name};
@@ -1355,7 +1355,7 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State) -> Option<S
     state.toast.take()
 }
 
-/// Clicks on the row marker slots, the song cells and the chain pane's
+/// Clicks on the header's song buttons, the row marker slots, the song cells and the chain pane's
 /// lines, and the wheel over the grid.
 fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
@@ -1378,6 +1378,9 @@ fn mouse_input(rl: &RaylibHandle, state: &mut State) {
         return;
     }
     if state.arr.search.is_some() || state.arr.renaming.is_some() {
+        return;
+    }
+    if state.click_song_button(mouse) {
         return;
     }
     if let Some((shown, marker)) = marker_at(mouse) {
@@ -1449,26 +1452,26 @@ fn hint(state: &State) -> &'static str {
     }
 }
 
+/// The bottom line: why the open file is read-only, or the hint line for
+/// what the keys do now. `None` with no song open.
+fn bottom_line(state: &State) -> Option<(String, Color)> {
+    if let Some(read_only) = state.files.read_only() {
+        return Some((clip(&read_only.refusal(), 96), theme::DANGER));
+    }
+    state.view()?;
+    Some((hint(state).to_string(), theme::TEXT_MUTED))
+}
+
 pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     draw_header(d, font, state);
-    let Some(song) = state.view().cloned() else {
-        return;
-    };
-    let search_at = draw_grid(d, font, state, &song).or(draw_pane(d, font, state, &song));
-    draw_overview(d, font, state, &song);
-    match state.files.read_only() {
-        Some(read_only) => {
-            let line = clip(&read_only.refusal(), 96);
-            text(d, font, &line, PANEL_X + 10.0, HINT_Y, theme::DANGER);
-        }
-        None => text(
-            d,
-            font,
-            hint(state),
-            PANEL_X + 10.0,
-            HINT_Y,
-            theme::TEXT_MUTED,
-        ),
+    // A read-only file with no song to read still gets its bottom line.
+    let mut search_at = None;
+    if let Some(song) = state.view().cloned() {
+        search_at = draw_grid(d, font, state, &song).or(draw_pane(d, font, state, &song));
+        draw_overview(d, font, state, &song);
+    }
+    if let Some((line, color)) = bottom_line(state) {
+        text(d, font, &line, PANEL_X + 10.0, HINT_Y, color);
     }
     if let Some(at) = search_at {
         draw_typed(d, font, state, at);
@@ -1478,20 +1481,7 @@ pub(super) fn draw(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
 /// The header: the song file, the bpm encoder and what plays.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let (label_y, value_y) = (HEADER_Y, HEADER_Y + 24.0);
-    text(d, font, "SONG", SONG_X, label_y, theme::TEXT_MUTED);
-    let name = state.files.open_name().unwrap_or("-").to_string();
-    let name = match state.file_mark() {
-        Some(mark) => format!("{name} ({mark})"),
-        None => name,
-    };
-    text(
-        d,
-        font,
-        &clip(&name, SONG_CHARS),
-        SONG_X,
-        value_y,
-        theme::TEXT,
-    );
+    draw_song_field(d, font, state);
     let Some(song) = state.view() else { return };
     let bpm = song.bpm;
     let center = bpm_knob();

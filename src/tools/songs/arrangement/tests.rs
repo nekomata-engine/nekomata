@@ -635,6 +635,18 @@ fn each_tracks_playhead_shows_the_songs_row_and_its_own_chain_entry() {
 }
 
 #[test]
+fn a_file_with_no_song_to_draw_still_says_why() {
+    let (_dir, state) = project("return { 1, 2, 3 }\n", false);
+    assert!(state.view().is_none());
+    let (line, color) = bottom_line(&state).unwrap();
+    assert_eq!(
+        line,
+        "read-only: it has a number key; a song file's fields are named"
+    );
+    assert_eq!(color, theme::DANGER);
+}
+
+#[test]
 fn every_hint_line_and_the_chain_pane_fit_the_panel() {
     let font = crate::font::bundled_for_measuring();
     let width = |s: &str| font.measure_text(s, super::super::SMALL, 0.0).x;

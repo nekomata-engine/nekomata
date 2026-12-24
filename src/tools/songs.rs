@@ -8,7 +8,9 @@
 //!
 //! Both screens' headers end with SPACE: the [space](crate::spaces) open in
 //! the Sends tab, which the song is heard through, since songs carry no
-//! sends. A click on it opens the Sends tab.
+//! sends. A click on it opens the Sends tab. Beside the SONG label, `<` and
+//! `>` open the song file before and after, as `Ctrl+PageUp` and
+//! `Ctrl+PageDown` do; they are dimmed while there is only one.
 //!
 //! # Arrangement screen
 //!
@@ -566,6 +568,30 @@ impl State {
             self.files.pick(Some((at + by).rem_euclid(n) as usize));
             self.sync(0.0);
         }
+    }
+
+    /// Whether there is another song file for the header's `<` and `>` to
+    /// open.
+    fn has_other_songs(&self) -> bool {
+        self.files.names().len() > 1
+    }
+
+    /// A click at `point`: opens the song file before or after when it's on
+    /// the header's `<` or `>`, and says whether it was. The click does
+    /// nothing while a name, a search or a knob's value is being typed, or
+    /// with no other song file.
+    fn click_song_button(&mut self, point: Vector2) -> bool {
+        let Some(by) = song_button_at(point) else {
+            return false;
+        };
+        let typing = self.naming.is_some()
+            || self.entry.is_some()
+            || self.arr.search.is_some()
+            || self.arr.renaming.is_some();
+        if !typing && self.has_other_songs() {
+            self.step_song(by);
+        }
+        true
     }
 
     /// Saves a new song file and opens it.
@@ -1268,6 +1294,13 @@ const SONG_X: f32 = PANEL_X + 10.0;
 /// How much of the song name and its mark the header shows.
 const SONG_CHARS: usize = 17;
 const PHRASE_X: f32 = SONG_X + (SONG_CHARS + 1) as f32 * CHAR_W;
+/// The `<` and `>` buttons, on the label row after `SONG`, and how far
+/// through the song files each one steps.
+const SONG_BUTTONS: [(&str, i32); 2] = [("<", -1), (">", 1)];
+const SONG_BUTTONS_X: f32 = SONG_X + 5.0 * CHAR_W;
+const SONG_BUTTON_W: f32 = 3.0 * CHAR_W;
+const SONG_BUTTON_H: f32 = 22.0;
+const SONG_BUTTON_GAP: f32 = 4.0;
 const KNOB_X: f32 = PHRASE_X + 10.0 * CHAR_W + KNOB_RADIUS;
 /// Each encoder's distance from the first, in [`Knob::ALL`] order, then the
 /// INSTRUMENT field's: `steps/beat` needs the widest gap, the shorter
@@ -1279,6 +1312,21 @@ const INSTRUMENT_FIELD_X: f32 = KNOB_X + KNOB_DX[4];
 /// the last is where the INSTRUMENT field would put its encoder.
 fn knob_center(i: usize) -> Vector2 {
     Vector2::new(KNOB_X + KNOB_DX[i], KNOB_Y)
+}
+
+/// The rectangle of [`SONG_BUTTONS`]' button `i`, the same on both screens.
+fn song_button(i: usize) -> Rectangle {
+    let x = SONG_BUTTONS_X + i as f32 * (SONG_BUTTON_W + SONG_BUTTON_GAP);
+    Rectangle::new(x, HEADER_Y, SONG_BUTTON_W, SONG_BUTTON_H)
+}
+
+/// How far the song button under `point` steps, if one is there.
+fn song_button_at(point: Vector2) -> Option<i32> {
+    SONG_BUTTONS
+        .iter()
+        .enumerate()
+        .find(|(i, _)| song_button(*i).check_collision_point_rec(point))
+        .map(|(_, (_, by))| *by)
 }
 
 /// The INSTRUMENT field, which a click steps through the instruments.
@@ -1399,12 +1447,15 @@ pub(super) fn handle_input(rl: &mut RaylibHandle, state: &mut State, dt: f32) ->
     toast.or_else(|| state.toast.take())
 }
 
-/// Clicks on the header's INSTRUMENT field, the phrase list and the step
+/// Clicks on the header's song buttons and INSTRUMENT field, the phrase list and the step
 /// list, and the wheel over the step list.
 fn mouse_input(rl: &RaylibHandle, state: &mut State) {
     let mouse = rl.get_mouse_position();
     let left = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT);
     let right = rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT);
+    if left && state.click_song_button(mouse) {
+        return;
+    }
     if instrument_field().check_collision_point_rec(mouse) {
         if left {
             state.cycle_phrase_instrument(1);
@@ -1665,24 +1716,38 @@ fn draw_space(d: &mut RaylibDrawHandle, font: &Font, space: &Space) {
     text(d, font, &name, field.x, HEADER_Y + 24.0, theme::TEXT);
 }
 
+/// The header's SONG field, the same on both screens: the `<` and `>`
+/// buttons, and the open file's name and mark.
+fn draw_song_field(d: &mut RaylibDrawHandle, font: &Font, state: &State) {
+    text(d, font, "SONG", SONG_X, HEADER_Y, theme::TEXT_MUTED);
+    let mouse = d.get_mouse_position();
+    for (i, (label, _)) in SONG_BUTTONS.into_iter().enumerate() {
+        let r = song_button(i);
+        let color = if !state.has_other_songs() {
+            theme::BORDER
+        } else if r.check_collision_point_rec(mouse) {
+            theme::ACCENT
+        } else {
+            theme::TEXT
+        };
+        d.draw_rectangle_rec(r, theme::SURFACE_HIGH);
+        d.draw_rectangle_lines_ex(r, 1.0, theme::BORDER);
+        text(d, font, label, r.x + CHAR_W, r.y - 1.0, color);
+    }
+    let name = state.files.open_name().unwrap_or("-");
+    let name = match state.file_mark() {
+        Some(mark) => format!("{name} ({mark})"),
+        None => name.to_string(),
+    };
+    let name = clip(&name, SONG_CHARS);
+    text(d, font, &name, SONG_X, HEADER_Y + 24.0, theme::TEXT);
+}
+
 /// The header: song, phrase, encoders, instrument and PLAY.
 fn draw_header(d: &mut RaylibDrawHandle, font: &Font, state: &mut State) {
     let label_y = HEADER_Y;
     let value_y = HEADER_Y + 24.0;
-    text(d, font, "SONG", SONG_X, label_y, theme::TEXT_MUTED);
-    let song = state.files.open_name().unwrap_or("-").to_string();
-    let song = match state.file_mark() {
-        Some(mark) => format!("{song} ({mark})"),
-        None => song,
-    };
-    text(
-        d,
-        font,
-        &clip(&song, SONG_CHARS),
-        SONG_X,
-        value_y,
-        theme::TEXT,
-    );
+    draw_song_field(d, font, state);
     text(d, font, "PHRASE", PHRASE_X, label_y, theme::TEXT_MUTED);
     match &state.naming {
         Some(typed) => {
@@ -2599,6 +2664,89 @@ mod tests {
         assert_eq!(state.toast, None, "refusals are logged, not shown");
     }
 
+    /// `opened(CHAINED)` with a second song file, `other`, holding `text`.
+    fn opened_with_other(text: &str) -> (TempDir, State) {
+        let (dir, _) = opened(CHAINED);
+        std::fs::write(dir.path().join("songs/other.lua"), text).unwrap();
+        let state = State::new(Some(dir.path()), false);
+        assert_eq!(state.files.open_name(), Some("other"));
+        (dir, state)
+    }
+
+    fn center(r: Rectangle) -> Vector2 {
+        Vector2::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+    }
+
+    #[test]
+    fn a_point_on_a_song_button_steps_its_way_and_elsewhere_not_at_all() {
+        assert_eq!(song_button_at(center(song_button(0))), Some(-1));
+        assert_eq!(song_button_at(center(song_button(1))), Some(1));
+        let between = song_button(0).x + SONG_BUTTON_W + SONG_BUTTON_GAP / 2.0;
+        for (x, y) in [
+            (SONG_X, HEADER_Y + 10.0),
+            (between, HEADER_Y + 10.0),
+            (SONG_BUTTONS_X + 4.0, HEADER_Y + 30.0),
+            (PHRASE_X, HEADER_Y + 10.0),
+        ] {
+            assert_eq!(song_button_at(Vector2::new(x, y)), None, "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn the_song_buttons_open_the_song_file_before_and_after_and_wrap() {
+        let (_dir, mut state) = opened_with_other(&new_song_text());
+        for (button, name) in [(1, "tune"), (1, "other"), (0, "tune"), (0, "other")] {
+            assert!(state.click_song_button(center(song_button(button))));
+            assert_eq!(state.files.open_name(), Some(name));
+        }
+        assert!(!state.click_song_button(Vector2::new(PHRASE_X, HEADER_Y)));
+        assert_eq!(state.files.open_name(), Some("other"));
+    }
+
+    #[test]
+    fn a_song_button_leaves_a_file_whose_song_cant_be_drawn() {
+        let (_dir, mut state) = opened_with_other("return { 1, 2, 3 }\n");
+        assert!(state.view().is_none());
+        state.click_song_button(center(song_button(1)));
+        assert_eq!(state.files.open_name(), Some("tune"));
+        assert!(state.view().is_some());
+    }
+
+    #[test]
+    fn the_song_buttons_do_nothing_while_typing() {
+        let (_dir, mut state) = opened_with_other(CHAINED);
+        let next = center(song_button(1));
+        state.naming = Some("a".into());
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("other"));
+        state.naming = None;
+        state.entry = Some(TextEntry::new(Knob::Bpm, "120"));
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("other"));
+        state.entry = None;
+        state.arrange(Arrange::Rename);
+        assert!(state.arr.renaming.is_some());
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("other"));
+        state.arrange(Arrange::Escape);
+        state.arrange(Arrange::Char('c'));
+        assert!(state.arr.search.is_some());
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("other"));
+        state.arrange(Arrange::Escape);
+        state.click_song_button(next);
+        assert_eq!(state.files.open_name(), Some("tune"));
+    }
+
+    #[test]
+    fn the_song_buttons_do_nothing_with_one_song_file() {
+        let (_dir, mut state) = opened(CHAINED);
+        assert!(!state.has_other_songs());
+        enter_phrase_screen(&mut state);
+        assert!(state.click_song_button(center(song_button(1))));
+        assert_eq!(state.screen, Screen::Phrase, "the file wasn't reopened");
+    }
+
     #[test]
     fn page_keys_step_through_the_phrases() {
         let (_dir, mut state) = opened(CHAINED);
@@ -2628,6 +2776,10 @@ mod tests {
         let font = crate::font::bundled_for_measuring();
         let width = |s: &str| font.measure_text(s, SMALL, 0.0).x;
         assert!(SONG_X + width(&"m".repeat(SONG_CHARS)) < PHRASE_X);
+        assert!(SONG_X + width("SONG") < song_button(0).x);
+        assert!(song_button(0).x + SONG_BUTTON_W < song_button(1).x);
+        assert!(song_button(1).x + SONG_BUTTON_W < PHRASE_X);
+        const { assert!(SONG_BUTTON_H < 24.0, "the name is drawn 24 below the label") };
         assert!(PHRASE_X + width("12345678") <= knob_center(0).x - KNOB_RADIUS);
         for (i, knob) in Knob::ALL.into_iter().enumerate() {
             let end = knob_center(i).x + KNOB_LABEL_DX + width(knob.label());

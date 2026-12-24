@@ -629,15 +629,8 @@ pub(super) fn handle_input(
     }
 
     let mouse = rl.get_mouse_position();
-    let rows_rect = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, ROWS_H);
-    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) && inside(rows_rect, mouse) {
-        let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
-        if row < rows {
-            state.select_row(row);
-            press_row(state, row, mouse, rl.get_time());
-        } else if row == rows && inside(add_rect(row_y(state, rows)), mouse) {
-            state.naming = Some(TextEntry::new(Naming::Add, ""));
-        }
+    if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+        press_table(state, mouse, rl.get_time());
     }
     drag_input(rl, state, mouse, shift);
 
@@ -678,12 +671,32 @@ pub(super) fn handle_input(
     state.toast.take()
 }
 
-/// A left press on row `row`: on a block's right edge it starts a retime,
-/// on a block it selects it and starts a move (a second press soon after
-/// opens its event's text box), on the mode toggle it flips loop/once,
-/// and elsewhere it clears the block selection.
-fn press_row(state: &mut State, row: usize, mouse: Vector2, now: f64) {
-    let y = ROWS_Y + (row - state.first_row) as f32 * ROW_H;
+/// A left press at `mouse`: on a row it selects the row and presses what is
+/// under the mouse there, on "+ Add" it opens the new animation's name box,
+/// and outside the table it does nothing.
+fn press_table(state: &mut State, mouse: Vector2, now: f64) {
+    let rows_rect = Rectangle::new(AREA_X, ROWS_Y, AREA_R - AREA_X, ROWS_H);
+    if !inside(rows_rect, mouse) {
+        return;
+    }
+    let rows = state.animations().len();
+    let row = state.first_row + ((mouse.y - ROWS_Y) / ROW_H) as usize;
+    let y = row_y(state, row);
+    if row < rows {
+        // Selecting can scroll the table; `y` stays where the row was drawn.
+        state.select_row(row);
+        press_row(state, row, y, mouse, now);
+    } else if row == rows && inside(add_rect(y), mouse) {
+        state.naming = Some(TextEntry::new(Naming::Add, ""));
+    }
+}
+
+/// A left press on row `row`, which was drawn at `y` when pressed: on a
+/// block's right edge it starts a retime, on a block it selects it and
+/// starts a move (a second press soon after opens its event's text box),
+/// on the mode toggle it flips loop/once, on a chip it renames, duplicates
+/// or deletes the animation, and elsewhere it clears the block selection.
+fn press_row(state: &mut State, row: usize, y: f32, mouse: Vector2, now: f64) {
     if let Some(chip) = RowChip::ALL
         .into_iter()
         .find(|&c| inside(chip_rect(y, c), mouse))
@@ -1783,6 +1796,33 @@ mod tests {
         assert_eq!(name_box(&state), Some((Naming::Rename(1), "walk_copy")));
     }
 
+    #[test]
+    fn a_chip_on_the_last_row_works_when_selecting_the_row_scrolls_the_table() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = opened(&dir);
+        let shown = State::rows_shown();
+        for i in 1..shown {
+            state.run(Command::AddAnimation {
+                name: format!("run_{i}"),
+            });
+        }
+        assert_eq!((state.animations().len(), state.first_row), (shown, 0));
+
+        let last = shown - 1;
+        let dup = chip_rect(row_y(&state, last), RowChip::Duplicate);
+        let mouse = Vector2::new(dup.x + dup.width / 2.0, dup.y + dup.height / 2.0);
+        press_table(&mut state, mouse, 0.0);
+
+        assert!(state.first_row > 0, "the press scrolled the table");
+        assert_eq!(state.animations().len(), shown + 1);
+        assert_eq!(state.selected, shown, "the copy is selected");
+        let copy = format!("run_{last}_copy");
+        assert_eq!(
+            name_box(&state),
+            Some((Naming::Rename(shown), copy.as_str()))
+        );
+    }
+
     /// Enter in the open name box, as it stands.
     fn press_enter(state: &mut State) {
         let entry = state.naming.take().expect("a name box is open");
@@ -1910,7 +1950,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let mut state = opened(&dir);
         let edge = on_edge(&state, 0);
-        press_row(&mut state, 0, edge, 0.0);
+        press_table(&mut state, edge, 0.0);
         let far_away = Vector2::new(edge.x + 300.0, edge.y + 200.0);
         assert_eq!(
             cursor(&state, far_away),

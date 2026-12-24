@@ -1,0 +1,8 @@
+{
+  "title": "Tween",
+  "author": "Nekomata",
+  "license": "MIT",
+  "description": "Move any number in a table to a new value over time, with eleven easings and a callback at the end.",
+  "tags": ["animation", "easing", "ui"],
+  "files": ["tween.lua"]
+}

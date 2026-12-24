@@ -12,8 +12,9 @@ env:
 jobs:
   changes:
     # Decides whether the expensive jobs need to run. A change that only
-    # touches docs (`docs/**` or a top-level `*.md`) or examples
-    # (`examples/**`) skips them. Two top-level markdown files are
+    # touches docs (`docs/**` or a top-level `*.md`), examples
+    # (`examples/**`) or the website (`site/**`, checked by site.yml)
+    # skips them. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
     # as code. Nothing compiles examples in, but a changed example still
@@ -61,7 +62,7 @@ jobs:
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
-          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^[^/]+\.md$'; \
+          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^[^/]+\.md$'; \
                     printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)

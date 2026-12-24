@@ -36,6 +36,10 @@ fmt:
     cargo fmt
     deno fmt --ignore=CHANGELOG.md *.md **/*.md **/*.html
 
+# Build the website into site/dist/ and serve it on http://localhost:3536 (needs node 22; see site/README.md).
+site:
+    cd site && npm ci && npm run build && npm run serve
+
 # Regenerate the two-tailed cat pixel art (icon, card logo, example sprite tiles). Requires Pillow; output is deterministic.
 cat-art:
     python3 scripts/gen_cat_art.py

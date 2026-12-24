@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { loadCommunity } from "../lib/community.mjs";
+import { SITE } from "../lib/engine.mjs";
+import { html } from "../lib/html.mjs";
+import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
+import { wavPeaks } from "../lib/wav.mjs";
+import { readBundle, writeBundle } from "../src/bundle.mjs";
+import { highlight } from "../src/highlight.mjs";
+
+const GROUPS = [{ title: "Start", chapters: [{ slug: "begin", title: "Begin", blurb: "", take: ["Install"] }] }];
+const manual = (text, groups = GROUPS) => parseManual(text, groups, []);
+
+test("a bundle reads back as it was written", () => {
+  const files = new Map([["main.lua", new TextEncoder().encode("-- é")], ["data/a.json", new Uint8Array()]]);
+  assert.deepEqual(readBundle(writeBundle(files)), files);
+});
+
+test("bytes that aren't a bundle are refused", () => {
+  assert.throws(() => readBundle(new Uint8Array(20)), /not a \.neko/);
+});
+
+test("html escapes values but not nested html", () => {
+  assert.equal(String(html`<p>${"<b>"}${html`<i>${'"'}</i>`}${false}${["a", "&"]}</p>`), "<p>&lt;b&gt;<i>&quot;</i>a&amp;</p>");
+});
+
+test("highlighting keeps the code's text and escapes it", () => {
+  const code = 'local s = "<b>" -- a > b\nif x < 2 then gfx.clear(1) end';
+  const plain = highlight(code, "lua").replace(/<\/?span[^>]*>/g, "");
+  assert.equal(plain, code.replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
+  assert.match(highlight(code, "lua"), /<span class="t-e">gfx<\/span>/);
+});
+
+test("heading anchors match GitHub's", () => {
+  const slug = makeSlugger();
+  assert.equal(slug("Coming from Pico-8?"), "coming-from-pico-8");
+  assert.equal(slug("Custom palettes (palette.png)"), "custom-palettes-palettepng");
+  assert.equal(slug("Reset"), "reset");
+  assert.equal(slug("Reset"), "reset-1");
+});
+
+test("a manual link finds its section in another chapter", () => {
+  const { chapters } = manual("## Install\n\nSee [New](#new-thing).\n\n## New thing\n\nHi.\n");
+  assert.match(String(chapters[0].body), /href="new-thing\.html#new-thing"/);
+});
+
+test("a section no chapter takes gets a chapter of its own", () => {
+  const { groups } = manual("## Install\n\nA\n\n## New thing\n\nB\n\n### Part\n\nC\n");
+  assert.deepEqual(groups.at(-1).chapters.map((c) => c.title), ["New thing"]);
+  assert.match(String(groups.at(-1).chapters[0].body), /id="part"/);
+});
+
+test("a manual link to a missing section stops the build", () => {
+  assert.throws(() => manual("## Install\n\n[x](#nowhere)\n"), /#nowhere/);
+});
+
+test("the cheatsheet splits into titled groups", () => {
+  const groups = parseCheatsheet("-- Graphics\n\ngfx.clear(color) -- wipe\ngfx.px(x, y)\n\n-- Empty\n\n-- Sound\nmusic.stop()");
+  assert.deepEqual(groups.map((g) => [g.title, g.entries.length]), [["Graphics", 2], ["Sound", 1]]);
+  assert.deepEqual(groups[0].entries[0], { text: "gfx.clear(color)", note: "wipe" });
+});
+
+test("a file that isn't 16-bit PCM has no waveform", () => {
+  assert.equal(wavPeaks(Buffer.from("RIFF0000WAVE"), 4), null);
+});
+
+test("every community item in the repo is valid", () => {
+  assert.ok(loadCommunity(join(SITE, "community")).length > 0);
+});
+
+/** The problems loadCommunity finds after `change` edits the coin sound. */
+function problemsAfter(change) {
+  const root = mkdtempSync(join(tmpdir(), "community-"));
+  const dir = join(root, "sounds/coin");
+  cpSync(join(SITE, "community/sounds/coin"), dir, { recursive: true });
+  try {
+    change(dir);
+    loadCommunity(root);
+    return "";
+  } catch (e) {
+    return e.message;
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+}
+const meta = { title: "Coin", author: "A", license: "MIT", description: "d" };
+const setMeta = (more) => (dir) => writeFileSync(join(dir, "item.json"), JSON.stringify({ ...meta, ...more }));
+
+test("an item's mistakes are named", () => {
+  assert.equal(problemsAfter(setMeta({})), "");
+  assert.match(problemsAfter(setMeta({ license: "mine" })), /sounds\/coin: "license" must be one of/);
+  assert.match(problemsAfter(setMeta({ license: "toString" })), /"license" must be one of/);
+  assert.match(problemsAfter(setMeta({ url: "javascript:alert(1)" })), /"url" must start with https/);
+  assert.match(problemsAfter(setMeta({ title: undefined })), /needs "title"/);
+  assert.match(problemsAfter((dir) => writeFileSync(join(dir, "run.exe"), "")), /run\.exe: only/);
+  assert.match(problemsAfter((dir) => writeFileSync(join(dir, "two.wav"), "")), /needs one instrument/);
+  assert.match(problemsAfter((dir) => rmSync(join(dir, "item.json"))), /item\.json is missing/);
+});

@@ -1,0 +1,145 @@
+// The engine side of the build: the latest published release's binary, web
+// runtime and source tree. The site documents what people can install, so the
+// manual and the examples come from the release's tag, not from the checkout.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const SITE = dirname(dirname(fileURLToPath(import.meta.url)));
+export const ROOT = dirname(SITE);
+export const REPO = "https://github.com/nekomata-engine/nekomata";
+// Under target/, which git and `just lint-lua` skip.
+export const CACHE = join(ROOT, "target/site");
+
+// curl rather than fetch: it honours the machine's proxy settings.
+const curl = (...args) => execFileSync("curl", ["-fsSL", "--retry", "3", ...args], { encoding: "utf8" });
+
+/** The latest published release's version, such as "3.0.0". */
+function latestVersion() {
+  const url = curl("-I", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-w", "%{url_effective}", `${REPO}/releases/latest`);
+  const version = url.trim().match(/\/tag\/v(\d[^/]*)$/)?.[1];
+  if (!version) throw new Error(`no published release found at ${url}`);
+  return version;
+}
+
+/** Downloads a release archive, checks its SHA-256 and unpacks it into `dest`. */
+function unpackRelease(version, archive, dest) {
+  if (existsSync(dest)) return;
+  mkdirSync(CACHE, { recursive: true });
+  const base = `${REPO}/releases/download/v${version}`;
+  const file = join(CACHE, archive);
+  curl("-o", file, `${base}/${archive}`);
+  const expected = curl(`${base}/${archive}.sha256`).trim().split(/\s+/)[0].toLowerCase();
+  const actual = createHash("sha256").update(readFileSync(file)).digest("hex");
+  if (actual !== expected) throw new Error(`${archive}: SHA-256 is ${actual}, expected ${expected}`);
+  const partial = mkdtempSync(join(CACHE, "unpack-"));
+  execFileSync("tar", ["-xf", file, "-C", partial]);
+  rmSync(file);
+  renameSync(partial, dest);
+}
+
+/** Checks the release tag's manual, examples and pictures out into `dest`. */
+function unpackSource(version, dest) {
+  if (existsSync(dest)) return;
+  const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
+  const tag = `v${version}`;
+  try {
+    git("rev-parse", "-q", "--verify", `refs/tags/${tag}`);
+  } catch {
+    git("fetch", "-q", "--depth=1", "origin", `refs/tags/${tag}:refs/tags/${tag}`);
+  }
+  mkdirSync(CACHE, { recursive: true });
+  const partial = mkdtempSync(join(CACHE, "source-"));
+  const tar = git("archive", "--format=tar", tag, "NEKOMATA_MANUAL.md", "examples", "docs/images", "assets");
+  execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
+  renameSync(partial, dest);
+}
+
+const HOSTS = {
+  "linux-x64": "linux-x86_64.tar.gz",
+  "linux-arm64": "linux-aarch64.tar.gz",
+  "darwin-x64": "macos.tar.gz",
+  "darwin-arm64": "macos-aarch64.tar.gz",
+  "win32-x64": "windows-x86_64.zip",
+};
+
+/**
+ * Fetches everything the build needs from the release. `ENGINE_VERSION`
+ * picks another release than the latest.
+ */
+export function loadEngine() {
+  const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+  const host = HOSTS[`${process.platform}-${process.arch}`];
+  if (!host) throw new Error(`no nekomata release for ${process.platform}-${process.arch}`);
+  const dirs = {
+    host: join(CACHE, version, "host"),
+    web: join(CACHE, version, "web"),
+    source: join(CACHE, version, "source"),
+  };
+  mkdirSync(join(CACHE, version), { recursive: true });
+  unpackRelease(version, `nekomata-${version}-${host}`, dirs.host);
+  unpackRelease(version, `nekomata-${version}-wasm.tar.gz`, dirs.web);
+  unpackSource(version, dirs.source);
+  const binary = join(dirs.host, process.platform === "win32" ? "nekomata.exe" : "nekomata");
+  return new Engine(version, binary, dirs.web, dirs.source);
+}
+
+class Engine {
+  constructor(version, binary, web, source) {
+    Object.assign(this, { version, binary, web, source });
+  }
+
+  #run(...args) {
+    try {
+      return execFileSync(this.binary, args, { encoding: "utf8", stdio: "pipe" });
+    } catch (e) {
+      throw new Error(`nekomata ${args.join(" ")} failed:\n${e.stdout}${e.stderr}`);
+    }
+  }
+
+  /**
+   * Bundles a game: a project folder or a single `.lua` file. `extra` maps
+   * file names to paths laid over the project first.
+   */
+  bundle(game, dest, extra = {}) {
+    const work = stage(game, extra);
+    mkdirSync(dirname(dest), { recursive: true });
+    this.#run("export", work, "--target", "bundle", "-o", dest);
+    rmSync(dirname(work), { recursive: true });
+  }
+
+  /** Bounces a project's instruments. Returns a Map of name to WAV bytes. */
+  bounce(project) {
+    const work = stage(project);
+    rmSync(join(work, "sfx"), { recursive: true, force: true });
+    this.#run("bounce", work);
+    const sfx = join(work, "sfx");
+    const wavs = new Map(readdirSync(sfx).sort().map((f) => [basename(f, ".wav"), readFileSync(join(sfx, f))]));
+    rmSync(dirname(work), { recursive: true });
+    return wavs;
+  }
+}
+
+/** Copies a game into a scratch project folder, so the source stays clean. */
+function stage(game, extra = {}) {
+  const work = join(mkdtempSync(join(tmpdir(), "nekomata-site-")), basename(game, ".lua"));
+  if (statSync(game).isDirectory()) {
+    cpSync(game, work, { recursive: true });
+  } else {
+    // A single-file example shares its folder's sprite sheet. Exporting it
+    // in place would bundle every other example beside it.
+    mkdirSync(work);
+    cpSync(game, join(work, "main.lua"));
+    const sheet = join(dirname(game), "sprites.png");
+    if (existsSync(sheet)) cpSync(sheet, join(work, "sprites.png"));
+  }
+  for (const [name, path] of Object.entries(extra)) {
+    mkdirSync(dirname(join(work, name)), { recursive: true });
+    cpSync(path, join(work, name), { recursive: true });
+  }
+  return work;
+}

@@ -4213,6 +4213,13 @@ aims at START.
   `reverb` and `delay_send` levels, so a copy sounds through your project's
   [sends](#sends); the rest are dry. To hear them all, run `examples/presets`, whose
   `instruments/` folder holds the factory presets.
+- The `fx_` presets cover menus (`fx_select`, `fx_confirm`, `fx_error`),
+  pickups and progress (`fx_gem`, `fx_heal`, `fx_level_up`), movement
+  (`fx_dash`, `fx_footstep`, `fx_splash`), combat (`fx_shoot`, `fx_swing`,
+  `fx_hurt`), magic (`fx_spell`, `fx_freeze`) and the world (`fx_door`,
+  `fx_glass_break`, `fx_thunder`). Four of them, `fx_charge`, `fx_alarm`,
+  `fx_engine` and `fx_fire`, sound until your game stops them: keep the voice
+  `synth.sfx` returns and pass it to `synth.stop`.
 - The `drums_sampled_` presets (a crash, a closed and an open hi-hat) are for
   your own recordings. Picking one, or **New** from it, also adds a
   **stand-in** to your `sfx/` folder: a sound made with nekomata's synth, so

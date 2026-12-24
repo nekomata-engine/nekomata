@@ -190,19 +190,51 @@ mod tests {
     /// preset there still has to sound, not clip and sit at its category's
     /// loudness; only the tuning check skips it.
     const UNPITCHED: [&str; 1] = ["drums"];
-    /// Sound effects that move off the note on purpose, so the tuning
-    /// check skips them (the other checks still apply); every other FX
-    /// preset that plays a pitch is checked like an instrument. (The hit
-    /// and the explosion pin their thump to a fixed pitch, which skips
-    /// them already.)
-    const PITCH_MOVES: [(&str, &str); 4] = [
+    /// Sound effects that leave the note on purpose (a slide, a run of
+    /// notes, a clash), so the tuning check skips them (the other checks
+    /// still apply); every other FX preset that plays a pitch is checked
+    /// like an instrument. One more plays its note, but too briefly to read
+    /// a low pitch from. (Those that pin a part to a fixed pitch, such as
+    /// the hit and the explosions, are skipped already.)
+    const PITCH_MOVES: [(&str, &str); 29] = [
+        ("fx_alarm", "two notes, back and forth"),
+        ("fx_bounce", "falls onto its note and wobbles around it"),
+        ("fx_bubble", "two chirps, each sliding up"),
+        ("fx_cancel", "two notes, down a fourth"),
+        ("fx_charge", "climbs for as long as it holds"),
+        ("fx_clang", "inharmonic partials: struck metal"),
         (
             "fx_coin",
             "a second part a fourth up, 60 ms late: two notes",
         ),
+        ("fx_confirm", "two notes, up a fifth"),
+        ("fx_double_jump", "a step up, sliding an octave on top"),
+        ("fx_enemy_defeat", "falls 28 semitones into a noise"),
+        ("fx_error", "two parts a semitone apart, to clash"),
+        ("fx_extra_life", "a run of notes"),
+        ("fx_freeze", "inharmonic partials, sliding up"),
+        ("fx_game_over", "a run of notes down"),
+        ("fx_gem", "an arpeggio up to its note"),
+        ("fx_heal", "an arpeggio up to its note"),
+        ("fx_hurt", "falls 16 semitones, shaking"),
         ("fx_jump", "slides an octave up over its note"),
         ("fx_laser", "falls 30 semitones over its note"),
+        ("fx_level_up", "an arpeggio up to a chord"),
+        (
+            "fx_notify",
+            "a second part a fifth up, 120 ms late: two notes",
+        ),
+        ("fx_powerdown", "falls two octaves, wobbling"),
         ("fx_powerup", "a tritone up, sliding an octave and trilling"),
+        ("fx_secret", "a run of notes"),
+        ("fx_shoot", "falls two octaves over its note"),
+        ("fx_spell", "slides an octave up in fast ramps"),
+        ("fx_teleport", "climbs 30 semitones, wobbling"),
+        (
+            "fx_text",
+            "30 ms long: under two cycles of the lowest notes",
+        ),
+        ("fx_zap", "jumps around its note, as a spark does"),
     ];
     /// Models that play no single pitch: a chord, a swarm of detuned
     /// grains, noise, or the noisy kit pieces. A preset all of whose parts

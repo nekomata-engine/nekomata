@@ -794,6 +794,28 @@ slide; blip a short square or saw at a fixed pitch.
 | `fx_laser_zap` (extra) | `PHASE_DISTORTION` aux 1 (free-running, clangy), timbre 0.6, AHD `PITCH` -24 attack 100 hold `FOREVER`. |
 | `fx_select` (extra) | `WAVETABLE` harmonics 0.9 (snapped waves), timbre 0.3, aux 1 (5-bit), AHD decay 60. |
 
+### 7.1 More game sounds
+
+The other `fx_` presets were built from six patterns:
+
+| Pattern | How | Presets |
+|---|---|---|
+| A run of notes in one part | `freq` is the last note. Each earlier interval is an AHD on `PITCH` with attack 0 and decay 0, whose hold ends when the next note starts: for C E G C at 90 ms, amounts -4, -3, -5 with holds 90, 180, 270. Three envelopes beside the level give four notes; a second part with `delay` adds four more. | `fx_confirm`, `fx_cancel`, `fx_gem`, `fx_heal`, `fx_secret`, `fx_extra_life`, `fx_level_up`, `fx_game_over` |
+| A slide with a wobble | A ramp on `PITCH` (AHD, hold `FOREVER`) plus an LFO on `PITCH`: slow and shallow for a spring, fast and square for damage | `fx_double_jump`, `fx_powerdown`, `fx_bounce`, `fx_bubble`, `fx_shoot`, `fx_hurt`, `fx_enemy_defeat`, `fx_spell`, `fx_teleport`, `fx_zap`, `fx_charge`, `fx_alarm` |
+| Moving air | `FILTERED_NOISE` band-pass, pinned, with an envelope on `PITCH`: up and back down is a swing, up alone a dash | `fx_swing`, `fx_dash`, `fx_fireball` |
+| A thump under noise | Low-passed `FILTERED_NOISE`, its `CUTOFF` falling, over a pinned `BASS_DRUM` | `fx_land`, `fx_footstep`, `fx_gunshot`, `fx_explosion_small`, `fx_explosion_big`, `fx_thunder`, `fx_door` |
+| Debris | `PARTICLE`, morph 0.65-0.9: the higher the pin, the more it is glass than wood | `fx_glass_break`, `fx_crate_break`, `fx_footstep_gravel`, `fx_splash`, `fx_freeze`, `fx_fire` |
+| Struck metal | Two `FM2` parts at inharmonic ratios (harmonics 0.336 and 0.594), the depth falling faster than the level | `fx_clang` |
+
+Two limits met on the way:
+
+- **A narrow `VA` pulse carries a constant offset**, which counts as loudness
+  and can't be heard. With morph 1, timbre 0 is almost all offset, and even
+  0.3 has plenty. Put a `HIGHPASS` at cutoff 0.3 (128 Hz) on a pulse away from
+  timbre 0.5, and use `CHIPTUNE` aux for a triangle bass.
+- **`MODAL` peaks far above its ring**, so a short metal hit clips before it
+  reaches the FX loudness. `FM2` doesn't.
+
 **Sources.** [sfxr]; [SS10] (pitch modulation as an effect).
 
 ## 8. Voice

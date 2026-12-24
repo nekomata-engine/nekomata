@@ -29,8 +29,8 @@ pub(crate) mod bank;
 mod controls;
 pub(crate) mod voice;
 
-#[cfg(desktop)]
 pub(crate) use crate::fraction::Fraction;
+#[cfg(desktop)]
 pub(crate) use controls::SampleControls;
 pub(crate) use controls::{PlayMode, SampleControlOpts};
 pub(crate) mod wav;

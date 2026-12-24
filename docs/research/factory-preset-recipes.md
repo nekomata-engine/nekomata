@@ -517,6 +517,14 @@ with a click (909), long tail for 808 ([SS33], [SS34]).
 
 - **808:** `BASS_DRUM` aux 0, `pin = 50`, harmonics 0.1 (soft attack),
   timbre 0.3, morph 0.75 (long boom).
+- **What shipped for the 909** (`drums_click_kick` and its variants): a
+  `DRUM` envelope on `PITCH`, amount 12-14 and decay 24-45, gives the punch
+  the model lacks alone. Longer morph and a lower pin make it deep,
+  harmonics 0.85 drives it, amount 24 sweeps it, and a 10 ms noise part adds
+  a beater's snap.
+- **Early sampling drum machines** (`drums_dry_kick`, `drums_tight_kick`,
+  `drums_dry_snare`): a short aux kick or snare at `degrade` 1/6, which
+  plays it at 24 kHz.
 - **909:** `BASS_DRUM` aux 1, `pin = 55`, harmonics 0.45 (sharp attack with
   self-FM), timbre 0.6, morph 0.45. Harder: harmonics 0.7 (overdrive).
 - **FM kick** (two parts' worth): `FM2` harmonics 0.235, timbre 0.6, `DRUM`
@@ -531,14 +539,19 @@ with a click (909), long tail for 808 ([SS33], [SS34]).
 - **808:** `SNARE` aux 0, `pin = 180`, harmonics 0.5, timbre 0.4, morph 0.4.
 - **909:** `SNARE` aux 1, `pin = 200`, harmonics 0.75, timbre 0.55, morph
   0.45.
+- **Brighter:** a high-passed `FILTERED_NOISE` part at `pin` 5000-5500, a
+  `DRUM` decay of 110-120 on `LEVEL` (`drums_analog_snare_bright`,
+  `drums_crack_snare`).
 
 **Sources.** [SS35], [SS36].
 
 ### 5.3 Hats (`drums_808_hat`, `drums_808_hat_open`, `drums_hat_fm`)
 
-- **Closed:** `HI_HAT` aux 0, `pin = 400`, harmonics 0.3 (metallic),
-  timbre 0.75 (higher high-pass), morph 0.15.
-- **Open:** same, morph 0.55.
+- **Closed:** `HI_HAT` aux 0, `pin = 270`, harmonics 0.3 (metallic),
+  timbre 0.9, morph 0.2. Timbre 0.75 puts the band near 3.4 kHz, too low
+  for an 808's.
+- **Open:** same, morph 0.6.
+- **Noisier, towards a 909:** `pin = 400`, harmonics 0.6, timbre 0.95.
 - **Ring-mod hat:** `HI_HAT` aux 1, harmonics 0.2, timbre 0.8, morph 0.25.
 - **Noise hat (lo-fi):** `PARTICLE` `pin = 14000` (as the example band's
   hat), or `FILTERED_NOISE` high-pass with a `DRUM` decay of 35.
@@ -555,7 +568,9 @@ techniques of [SS35]/[SS36] applied as described.
 - **Part A (the bursts): `FILTERED_NOISE`**, `pin = 1200`, harmonics 0.5
   (band-pass), timbre 1, morph 0.35. Modulators: `LFO_SQUARE` 90 Hz on
   `LEVEL` amount 1 (an 11 ms on/off chop) and an AHD on `LEVEL` attack 1,
-  hold 25, decay 10, so three or so bursts pass.
+  hold 25, decay 10, so three or so bursts pass. The square never lets a
+  burst fade: the shipped claps use two `LFO_RAMP_DOWN`s at 100-115 Hz,
+  which multiply to a curved decay per burst.
 - **Part B (the tail):** the same noise, `delay` 25, `DRUM` decay 160,
   `amp` 0.7.
 - **Alternative:** `SNARE` harmonics 1 (all wire), timbre 0.8, morph 0.35,

@@ -4627,8 +4627,9 @@ The tab has three parts:
 The preview calls the same `anim` functions as a game, so it plays exactly as
 the game does.
 
-- **Up** / **Down** select a row. **P** plays or pauses the preview, **Home**
-  restarts it.
+- **Up** / **Down** select a row, scrolling the rows when it is out of view;
+  **Down** on the last row brings **+ Add** into view. **P** plays or pauses
+  the preview, **Home** restarts it.
 - Click a sheet cell to add it as an animation frame to the selected row,
   after the selected block (or at the end). Drag across cells to add the run in
   drag order. A new block takes the duration of the row's last one (100 ms in

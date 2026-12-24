@@ -44,11 +44,29 @@ filter_commits = false
 tag_pattern = "v[0-9].*"
 topo_order = false
 sort_commits = "oldest"
+# Subjects that reached main without a Conventional Commit type, or without
+# the `!` of a breaking change, reworded so the changelog reports them.
+commit_preprocessors = [
+  # 4.0.0
+  { pattern = '^Sample parts loop, reverse', replace = "feat(synth): sample parts loop, reverse" },
+  { pattern = '^Step commands STA,', replace = "feat(song): step commands STA," },
+  { pattern = '^Instrument editor: a part can play', replace = "feat(tools): in the instrument editor, a part can play" },
+  { pattern = "^Instrument editor: a sample part's play mode, start, loop start, length, slices and degrade, marked", replace = "feat(tools): the instrument editor sets a sample part's play mode, start, loop start, length, slices and degrade, marked" },
+  { pattern = '^Instrument editor: Dup copies', replace = "feat(tools): the instrument editor's Dup copies" },
+  { pattern = "^Bounce plays a sample instrument's", replace = "fix(tools): bounce plays a sample instrument's" },
+  { pattern = '^feat\(song\): nekomata migrate turns a song.s loop', replace = "feat(song)!: nekomata migrate turns a song's loop" },
+  { pattern = '^fix\(palette\): palette slots always draw opaque', replace = "fix(palette)!: palette slots always draw opaque" },
+]
 commit_parsers = [
   # STRING's branch-free three-string loop (4ef83e5) and its revert
   # (7eebfa5) cancel out: neither is a change to report.
   { sha = "4ef83e521876a5258dd48c7ce24dd34398b977e7", skip = true },
   { sha = "7eebfa53d627c7339f88c847dee95d7f63876f03", skip = true },
+  # Retouches of the game sound presets 4.0.0 adds, one of which (fx_door)
+  # went again before the release.
+  { sha = "2fd12d197412ee97d3c8a7c17fecc506c7ab5a3c", skip = true },
+  { sha = "609f9d8044d287063d92954ab9e0ee36a594a09c", skip = true },
+  { sha = "af0671680a00183997595df4f18a3e787275d8cb", skip = true },
   { message = "^chore\\(release\\): v?[0-9]", skip = true },
   # Drop diverge-scoped tracker bookkeeping (e.g. `docs(diverge): ...`), any type.
   { message = "^[a-z]+\\(diverge\\)", skip = true },

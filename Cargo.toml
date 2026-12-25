@@ -204,5 +204,5 @@ panic = "abort"
 #   the slot when the gamepad disconnects (#501).
 # Drop this once a sola-raylib release ships all three.
 [patch.crates-io]
-sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "claude/project-thread-gmxqgn" }
-sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "claude/project-thread-gmxqgn" }
+sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
+sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

@@ -194,13 +194,15 @@ panic = "abort"
 [profile.release]
 panic = "abort"
 
-# nekomata-engine's sola-raylib fork carries two changes upstream lacks:
+# nekomata-engine's sola-raylib fork carries three changes upstream lacks:
 # - Its raylib submodule clamps the touch point count in the web touch
 #   callback (EmscriptenTouchCallback). Without it, lifting a finger while
 #   more than 8 are down on the web reads past the end of raylib's touch
 #   arrays and reports a phantom touch point (#73).
 # - The `audio_48khz` feature, which pins raylib's AUDIO_DEVICE_SAMPLE_RATE.
-# Drop this once a sola-raylib release ships both.
+# - On Android its raylib submodule gives each gamepad its own slot, and frees
+#   the slot when the gamepad disconnects (#501).
+# Drop this once a sola-raylib release ships all three.
 [patch.crates-io]
 sola-raylib = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }
 sola-raylib-sys = { git = "https://github.com/nekomata-engine/sola-raylib", branch = "fix/web-touch-bounds" }

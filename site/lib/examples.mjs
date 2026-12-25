@@ -54,6 +54,7 @@ export const EXAMPLE_GROUPS = [
       mouse: ["Mouse", "Position, buttons and wheel."],
       mouse_ui: ["Mouse UI", "Buttons, color swatches, a menu and a draggable box."],
       mouse_physics: ["Mouse physics", "Drag the boxes and they push each other."],
+      versus: ["Versus", "Two players on one machine, each with a gamepad or the keyboard."],
       touch: ["Touch", "Touch points and on-screen buttons."],
       keyboard: ["Keyboard", "Shows the keys you are pressing."],
     },

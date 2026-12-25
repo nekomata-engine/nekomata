@@ -1,6 +1,8 @@
 // The engine side of the build: the latest published release's binary, web
 // runtime and source tree. The site documents what people can install, so the
 // manual and the examples come from the release's tag, not from the checkout.
+// `ENGINE=checkout` builds it from the checkout instead, to try a release
+// before it is tagged.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -42,19 +44,30 @@ function unpackRelease(version, archive, dest) {
   renameSync(partial, dest);
 }
 
-/** Checks the release tag's manual, examples and pictures out into `dest`. */
+const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
+
+// What the site takes from the source tree.
+const SOURCES = ["NEKOMATA_MANUAL.md", "CHANGELOG.md", "examples", "docs/images", "assets"];
+
+/** Checks the release tag's `SOURCES` out into `dest`. */
 function unpackSource(version, dest) {
-  if (existsSync(dest)) return;
-  const git = (...args) => execFileSync("git", ["-C", ROOT, ...args], { maxBuffer: 1 << 28 });
+  if (SOURCES.every((path) => existsSync(join(dest, path)))) return;
+  // It may be there from before a path joined the list.
+  rmSync(dest, { recursive: true, force: true });
   const tag = `v${version}`;
   try {
     git("rev-parse", "-q", "--verify", `refs/tags/${tag}`);
   } catch {
     git("fetch", "-q", "--depth=1", "origin", `refs/tags/${tag}:refs/tags/${tag}`);
   }
+  unpackCommit(tag, dest);
+}
+
+/** Checks a commit's `SOURCES` out into `dest`. */
+function unpackCommit(commit, dest) {
   mkdirSync(CACHE, { recursive: true });
   const partial = mkdtempSync(join(CACHE, "source-"));
-  const tar = git("archive", "--format=tar", tag, "NEKOMATA_MANUAL.md", "examples", "docs/images", "assets");
+  const tar = git("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
   renameSync(partial, dest);
 }
@@ -68,10 +81,29 @@ const HOSTS = {
 };
 
 /**
+ * The engine as the checkout has it: the release builds `just site-check`
+ * leaves in target/, and the last commit's `SOURCES`.
+ */
+function loadCheckout() {
+  const version = readFileSync(join(ROOT, "Cargo.toml"), "utf8").match(/^version = "(.*)"/m)[1];
+  const binary = join(ROOT, "target/release", process.platform === "win32" ? "nekomata.exe" : "nekomata");
+  const runtime = join(ROOT, "target/wasm32-unknown-emscripten/release");
+  const dir = join(CACHE, "checkout");
+  const web = join(dir, "web");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(web, { recursive: true });
+  for (const f of ["nekomata.js", "nekomata.wasm"]) cpSync(join(runtime, f), join(web, f));
+  cpSync(join(ROOT, "THIRD_PARTY_LICENSES.md"), join(web, "THIRD_PARTY_LICENSES.md"));
+  unpackCommit("HEAD", join(dir, "source"));
+  return new Engine(version, binary, web, join(dir, "source"));
+}
+
+/**
  * Fetches everything the build needs from the release. `ENGINE_VERSION`
- * picks another release than the latest.
+ * picks another release than the latest, `ENGINE=checkout` this checkout.
  */
 export function loadEngine() {
+  if (process.env.ENGINE === "checkout") return loadCheckout();
   const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
   const host = HOSTS[`${process.platform}-${process.arch}`];
   if (!host) throw new Error(`no nekomata release for ${process.platform}-${process.arch}`);
@@ -115,10 +147,10 @@ class Engine {
   /** Bounces a project's instruments. Returns a Map of name to WAV bytes. */
   bounce(project) {
     const work = stage(project);
-    rmSync(join(work, "sfx"), { recursive: true, force: true });
     this.#run("bounce", work);
-    const sfx = join(work, "sfx");
-    const wavs = new Map(readdirSync(sfx).sort().map((f) => [basename(f, ".wav"), readFileSync(join(sfx, f))]));
+    // sfx/ also holds the samples some instruments play: leave those out.
+    const names = readdirSync(join(work, "instruments")).filter((f) => f.endsWith(".lua")).map((f) => basename(f, ".lua")).sort();
+    const wavs = new Map(names.map((n) => [n, join(work, "sfx", `${n}.wav`)]).filter(([, f]) => existsSync(f)).map(([n, f]) => [n, readFileSync(f)]));
     rmSync(dirname(work), { recursive: true });
     return wavs;
   }

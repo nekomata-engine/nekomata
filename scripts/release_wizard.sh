@@ -212,6 +212,8 @@ finish() {
 # `release/vX.Y.Z`, one PR merged with a merge commit.
 
 REPO="nekomata-engine/nekomata"
+SITE_URL="https://nekomata-engine.github.io/"
+SITE_PREVIEW="http://localhost:3536"
 
 # A run can sit at a prompt for hours. Bash holds the code it started with, so
 # if the script changes meanwhile (a pull, a merged fix) this run carries on
@@ -383,6 +385,29 @@ release_state() {
   fi
 }
 
+# site_runs: the runs of site.yml since $TAG was published, newest first, one
+# "ID<tab>STATUS<tab>CONCLUSION" line each. Publishing starts one; a push to
+# site/ on main or a run by hand builds from the latest release too.
+site_runs() {
+  local since
+  since=$(gh release view "$TAG" --repo "$REPO" --json publishedAt --jq .publishedAt) || return 0
+  gh run list --repo "$REPO" --workflow site.yml --limit 20 \
+    --json databaseId,status,conclusion,createdAt,event \
+    --jq ".[] | select(.event != \"pull_request\" and .createdAt >= \"$since\") |
+      [.databaseId, .status, .conclusion] | @tsv" 2>/dev/null || true
+}
+
+# wait_site_run SEEN: the newest site run other than SEEN, waiting up to two
+# minutes for it to appear; empty if none does.
+wait_site_run() {
+  local id
+  for _ in $(seq 1 24); do
+    id=$(site_runs | head -n1 | cut -f1)
+    if [[ -n "$id" && "$id" != "$1" ]]; then echo "$id"; return; fi
+    sleep 5
+  done
+}
+
 # Archive names the release workflow (.github/workflows/release.yml) uploads.
 expected_assets() {
   local a
@@ -406,7 +431,8 @@ fi
 TAG="v$VERSION"
 RELEASE_BRANCH="release/$TAG"
 NOTES_FILE="$(mktemp)"
-trap 'rm -f "$NOTES_FILE"' EXIT
+site_server=""  # stage 5's local website, while it's up
+trap 'rm -f "$NOTES_FILE"; [[ -z "$site_server" ]] || kill "$site_server" 2>/dev/null || true' EXIT
 
 banner "Release nekomata $TAG"
 
@@ -420,7 +446,6 @@ need git-cliff "cargo install git-cliff"
 need cargo-about "cargo install cargo-about --features cli"
 need gh       "GitHub CLI, for the release"
 if ! gh auth status >/dev/null 2>&1; then warn "gh is not logged in: run 'gh auth login'"; exit 1; fi
-have butler || note "butler not found: the itch.io stages will be skipped"
 [[ -f Cargo.toml && -f DEVELOPING.md ]] || { warn "run this from the nekomata repo root"; exit 1; }
 
 branch=$(git rev-parse --abbrev-ref HEAD)
@@ -477,6 +502,13 @@ if [[ -n "$(release_commit)" && -z "$(tag_commit)" ]]; then
   make_tag "$(release_commit)"
 fi
 if [[ -n "$(release_commit)" ]]; then RESUME_AT_COMMIT=1; fi
+# The changelog section opens with the highlights, and they reach main by pull
+# request, so a missing file stops the release before any manual check.
+if ! tag_exists_remote && ! git cat-file -e "HEAD:docs/releases/$VERSION.md" 2>/dev/null; then
+  warn "docs/releases/$VERSION.md, the release's highlights, isn't on main."
+  warn "Write and merge it first (DEVELOPING.md \"Release Prep\")."
+  exit 1
+fi
 say "Releasing ${BOLD}$TAG${RESET} (Cargo.toml currently says $(cargo_version))."
 pause
 
@@ -528,19 +560,31 @@ step "then open the pause menu and remap a button."
 pause "Tools and gamepad OK? Press Enter"
 
 # ── 5 ─────────────────────────────────────────────────────────────────────
-stage "Web build on itch"
-say "Step 5: push notetris to the private web-test page and play it there."
-if have butler; then
-  if confirm "Run 'just push-web-test notetris' now? (builds wasm, needs emcc)"; then
-    run just push-web-test notetris
+stage "Website and web build"
+say "Step 5: build the website from this code, start every game on it, and play one."
+note "The site rebuilds itself from the release once it's published. A failure"
+note "here is what would fail then. Needs emcc and node 22."
+if confirm "Run 'just site-check' now?"; then
+  check_fresh
+  if just site-check; then
+    (cd site && exec node serve.mjs) &
+    site_server=$!
+    sleep 1
+    open_url "$SITE_PREVIEW/play/notetris.html"
+    step "Play a round: audio, input, the pause menu and saving after a reload."
+    pause "Web build OK? Press Enter"
+    kill "$site_server" 2>/dev/null || true
+    wait "$site_server" 2>/dev/null || true
+    site_server=""
+  else
+    warn "the website doesn't build or pass its tests with this code."
+    note "Fix it first, unless the fix only works with $TAG itself, such as a"
+    note "community item using something new: then fix it once $TAG is published."
+    confirm_or_stop "Carry on with a broken website?" "the website needs fixing first"
+    SKIPPED+=("fix the website for $TAG: it failed 'just site-check'")
   fi
-  step "Open the adamico/nekomata-web-test page on itch.io and play a round:"
-  step "audio, input, the pause menu and saving after a reload."
-  pause "Web build OK? Press Enter"
 else
-  warn "butler not installed: test the web build by hand (just build-web, just serve-web)."
-  SKIPPED+=("web build tested on itch (needs butler)")
-  pause
+  SKIPPED+=("website and web build tested (just site-check)")
 fi
 
 # ── 6 ─────────────────────────────────────────────────────────────────────
@@ -753,7 +797,7 @@ else
     exit 1
   fi
   note "all $(expected_assets | grep -vc '\.sha256$') archives and their .sha256 sidecars are attached."
-  changelog_section > "$NOTES_FILE"
+  scripts/release_notes.sh "$VERSION" > "$NOTES_FILE"
   run gh release edit "$TAG" --repo "$REPO" --title "$TAG" --notes-file "$NOTES_FILE"
   open_url "https://github.com/$REPO/releases"
   step "Review the draft's notes and assets on the Releases page."
@@ -774,20 +818,44 @@ done < <(expected_assets)
 pause
 
 # ── 13 ────────────────────────────────────────────────────────────────────
-stage "itch.io"
-if ! have butler || ! have ruby; then
-  note "butler or ruby isn't installed: no itch.io push."
-elif confirm "Push the $TAG archives to itch.io (just push-itch $TAG)?"; then
-  run just push-itch "$TAG"
-  if [[ -x examples/notetris/push.rb ]] && confirm "Push a new notetris build to itch.io?"; then
-    run ./examples/notetris/push.rb
+stage "Website"
+say "Publishing $TAG started a run of site.yml, which rebuilds the website from it."
+seen=""
+while true; do
+  runs=$(site_runs)
+  if [[ "$(cut -f3 <<<"$runs")" == *success* ]]; then
+    note "The website is published, built from $TAG."
+    open_url "$SITE_URL"
+    break
   fi
-  step "Write a devlog post on the itch.io page with the changelog section."
-  open_url "https://itch.io/dashboard"
-  pause "Devlog posted (or skipped)? Press Enter"
-else
-  note "No itch.io push this time."
-fi
+  # The newest run, unless it is the one that failed before a re-run.
+  if [[ -z "$runs" || "$(head -n1 <<<"$runs" | cut -f1)" == "$seen" ]]; then
+    note "Waiting for the run to appear..."
+    if [[ -z "$(wait_site_run "$seen")" ]]; then
+      warn "no website run found: https://github.com/$REPO/actions/workflows/site.yml"
+      if ! confirm "Start one from main?"; then
+        SKIPPED+=("publish the website: gh workflow run site.yml --ref main"); break
+      fi
+      run gh workflow run site.yml --repo "$REPO" --ref main
+    fi
+    continue
+  fi
+  IFS=$'\t' read -r site_run site_status _ <<<"$runs"
+  if [[ "$site_status" != "completed" ]]; then
+    gh run watch "$site_run" --repo "$REPO" || true
+    sleep 2
+    continue
+  fi
+  warn "the website run failed, so the site still shows the previous release:"
+  warn "https://github.com/$REPO/actions/runs/$site_run"
+  note "If site/ needs a fix, merge it into main first: that publishes the site too."
+  if ! confirm "Run it again from main?"; then
+    SKIPPED+=("publish the website: gh workflow run site.yml --ref main"); break
+  fi
+  seen="$site_run"
+  run gh workflow run site.yml --repo "$REPO" --ref main
+done
+pause
 
 # ── 14 ────────────────────────────────────────────────────────────────────
 stage "Close issues and announce"

@@ -68,3 +68,11 @@ cross-frame globals, `SCREAMING_SNAKE_CASE` constants, `State` set only in
 
 Commit subjects are the changelog text (Conventional Commits, `cliff.toml`):
 written for a reader of release notes, saying what changed for them.
+
+- Keep a `feat`, `fix` or `perf` subject to about 100 characters and one
+  change; details go in the body.
+- Give it a scope `cliff.toml` knows (`tools`, `synth`, `song`, `input`, ...),
+  or it lands under "Other". Use `perf` for a speedup a player could notice:
+  `refactor` is left out of the changelog.
+- End the message with a `Changelog: skip` line when the commit fixes
+  something no release has shipped yet, or another entry covers it.

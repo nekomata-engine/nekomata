@@ -2,6 +2,7 @@
 // the way back to the site's root, so the site works at any address.
 
 import { REPO } from "./engine.mjs";
+import { entryText } from "./changelog.mjs";
 import { html, raw } from "./html.mjs";
 import { KINDS, LICENSES } from "./community.mjs";
 import { codeBlock } from "./manual.mjs";
@@ -46,7 +47,7 @@ function page({ title, description, prefix = "", here, body, version }) {
       <li><a href="${prefix}manual/index.html">Manual</a></li>
       <li><a href="${prefix}manual/cheatsheet.html">Cheatsheet</a></li>
       <li><a href="${REPO}/releases/latest">Downloads</a></li>
-      <li><a href="${REPO}/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="${prefix}changelog.html">Changelog</a></li>
       <li><a href="${REPO}/issues/new/choose">Report a bug</a></li>
     </ul>
   </div>
@@ -389,6 +390,24 @@ export function itemPage({ item, version }) {
   <h1>${item.title}</h1>
   <p class="lead">${item.description}</p>
   ${wide ? html`${show}${side}` : html`<div class="split item"><div>${show}${swatches}</div>${side}</div>`}
+</div>`,
+  });
+}
+
+/** The newest release's changes. The older versions' are on GitHub. */
+export function changelogPage({ changelog, version }) {
+  const { date, groups } = changelog;
+  const day = new Date(date).toLocaleDateString("en-US", { dateStyle: "long", timeZone: "UTC" });
+  return page({
+    title: "Changelog",
+    description: `What changed in Nekomata ${changelog.version}.`,
+    version,
+    body: html`<div class="wrap">
+  <h1>Changelog</h1>
+  <p class="lead">These are the changes in Nekomata ${changelog.version}, released on <time datetime="${date}">${day}</time>. The older versions are in <a href="${REPO}/blob/main/CHANGELOG.md">the full changelog on GitHub</a>.</p>
+  <nav class="toc" aria-label="On this page">${groups.map((g) => html`<a href="#${g.id}">${g.title} (${g.entries.length})</a>`)}</nav>
+  <div class="prose">${groups.map((g) => html`<h2 id="${g.id}"><a href="#${g.id}">${g.title}</a></h2>
+  <ul>${g.entries.map((e) => html`<li>${e.scope && html`<b>${entryText(e.scope)}:</b> `}${entryText(e.text)}</li>`)}</ul>`)}</div>
 </div>`,
   });
 }

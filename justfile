@@ -63,7 +63,8 @@ licenses:
 
 [doc("""
 Regenerate CHANGELOG.md from the Conventional Commit history since the
-fork point (config: cliff.toml). Requires `cargo install git-cliff` and
+fork point (config: cliff.toml) and each release's highlights
+(docs/releases/X.Y.Z.md). Requires `cargo install git-cliff` and
 full history plus tags (not a shallow clone). `just ok` and CI fail if
 the committed file drifts from this output.
 
@@ -71,11 +72,12 @@ Only tagged versions are rendered; for cutting a release see
 DEVELOPING.md "Release Prep".
 """)]
 changelog *args:
-    RUST_LOG=warn git-cliff --config cliff.toml --output CHANGELOG.md {{ args }} {{ FORK_POINT }}..HEAD
+    scripts/changelog.sh {{ args }} {{ FORK_POINT }}..HEAD > CHANGELOG.md.new || { rm -f CHANGELOG.md.new; exit 1; }
+    mv CHANGELOG.md.new CHANGELOG.md
 
 # Fail if CHANGELOG.md differs from a fresh `just changelog`. Offline: reads local git history only.
 changelog-check:
-    RUST_LOG=warn git-cliff --config cliff.toml {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
+    scripts/changelog.sh {{ FORK_POINT }}..HEAD | diff -u CHANGELOG.md - || { echo "[nekomata] CHANGELOG.md is stale; run 'just changelog' and commit" >&2; exit 1; }
 
 # Fail on a broken doc comment: an intra-doc link to nothing, or `<T>` that rustdoc reads as an HTML tag. Both flavors, private items included; desktop cfg only.
 doc-check:
@@ -124,6 +126,16 @@ install, run `source emsdk_env.sh` in your shell so `emcc` is on PATH.
 setup-web:
     rustup target add wasm32-unknown-emscripten
     cargo install simple-http-server
+
+[doc("""
+Build the website from this checkout instead of the latest release, and
+test it: its links, and that every game on it starts. Shows what the next
+release would break on the site. Leaves it in site/dist/; `cd site && npm
+run serve` serves it on http://localhost:3536. Needs `emcc` and node 22.
+""")]
+site-check: build-web-release
+    cd site && npm ci && npm install --no-save playwright@1.65.1 && npx playwright install chromium
+    cd site && ENGINE=checkout npm run build && npm test && npm run test:games
 
 build:
     cargo build
@@ -230,34 +242,10 @@ package-web-zip name:
     cd target/web && rm -f ../{{ name }}-web.zip && zip -q ../{{ name }}-web.zip index.html nekomata.js nekomata.wasm game.neko
     @echo "[nekomata] target/{{ name }}-web.zip"
 
-[doc("""
-Package and push a named example to adamico/nekomata-web-test on
-itch via butler. Pair with the release checklist in DEVELOPING.md
-to validate web behavior in the actual itch wrapper before tagging
-an engine release. Requires `butler login` once. Example:
-`just push-web-test notetris`.
-""")]
-push-web-test name:
-    just package-web-zip {{ name }}
-    butler push target/{{ name }}-web.zip adamico/nekomata-web-test:html
-
 # Smoke-test a `.neko` bundle: export it, then run via `nekomata run`. Drops the bundle file in the cwd. Example: `just bundle snake`.
 bundle name:
     cargo run --quiet -- export examples/{{ name }} --target bundle
     cargo run --quiet -- run {{ name }}.neko
-
-[doc("""
-Push nekomata release archives to itch.io via butler. Defaults to the latest
-published GitHub release; pass a tag to push a different version. Use
---dry-run to download archives without pushing.
-
-Examples:
-  just push-itch
-  just push-itch v0.6.0
-  just push-itch --dry-run
-""")]
-push-itch *args:
-    ruby scripts/push_itch.rb {{ args }}
 
 # Release-build `nekomata` and `nekomata-jit` (LuaJIT) and copy both to ~/.local/bin/ for testing.
 install:

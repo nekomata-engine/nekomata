@@ -103,8 +103,10 @@ there. `README.md` is the repo's front page: a pitch, install and hello world
 that link into the manual. It names no version, so releases don't touch it.
 
 `CHANGELOG.md` contains a list of changes for each version. It is generated
-from Conventional Commit subjects by `just changelog` (git-cliff, `cliff.toml`)
-and never edited by hand; `just ok` fails if it drifts. Only tagged versions
+by `just changelog` and never edited by hand; `just ok` fails if it drifts. Each
+version has its highlights (`docs/releases/X.Y.Z.md`), its breaking changes, then
+the commit subjects by area, which `cliff.toml` reads from the commit's scope.
+Documentation, tests, chores and refactors are left out. Only tagged versions
 are rendered, so commits since the last tag appear at release time.
 
 The website is in `site/`: `just site` builds and serves it, and
@@ -253,9 +255,8 @@ running from the repo root, so you don't need to stage it. Pass
 `--web-shell PATH` (or drop a `shell.html` next to your script) to use a custom
 one.
 
-`just push-web-test EXAMPLE_NAME` can be used to push an example game's web
-build to a private testing project on itch.io to ensure web builds work. Best
-used with `notetris`.
+`just site-check` builds the whole website with the checkout's web runtime and
+starts every game on it, and `cd site && npm run serve` then serves it.
 
 ### Web smoke test
 
@@ -428,6 +429,17 @@ walks through everything below, from Release Prep to Post Release: it runs the
 commands, pauses for the manual checks, and can be stopped and re-run, since
 finished stages skip themselves.
 
+Before running it, tidy the changelog in a pull request. Preview it with
+`scripts/changelog.sh --tag vX.Y.Z $(just --evaluate FORK_POINT)..HEAD`, then:
+
+- Write the highlights, 3 to 6 bullets on the major changes, in
+  `docs/releases/X.Y.Z.md`. The website's changelog page marks up only a
+  `**bold:**` lead and `code`. The wizard stops without this file.
+- In `cliff.toml`, skip the fixes to things new in this release, merge the
+  entries about one feature and shorten the long ones.
+
+The steps:
+
 1. Run `just ok` to ensure all checks pass. macOS, Windows and Linux arm64
    are tested by the release workflow itself (see
    [Platforms](#platforms-githubworkflowsplatformsyml))
@@ -438,8 +450,9 @@ finished stages skip themselves.
    instrument and turn a knob. In Song, play a phrase of `songs/verse.lua`,
    write a note and undo it. Open
    `examples/animation` for the Anim tab
-5. Verify web builds work with `just push-web-test notetris` and test at
-   [https://github.com/nekomata-engine/nekomata](https://github.com/nekomata-engine/nekomata)
+5. Run `just site-check`: it builds the website from the code about to be
+   released and starts every game on it. Then `cd site && npm run serve`, and
+   play a round of <http://localhost:3536/play/notetris.html>
 6. Verify gamepads work
 7. Check Android on a real phone. Build the template and export a game from
    it, with nothing but the template (no SDK in the environment):
@@ -512,8 +525,9 @@ Linux arm64 checks (`check.yml`); if one fails, there's no draft. A job GitHub
 couldn't place on a runner shows as cancelled: `gh run rerun <id> --failed`. Once the
 workflow finishes, there will be a draft release.
 
-Copy the Changelog notes and assets on the Releases page, then click Publish to
-make it public. Tags containing a hyphen (`v0.1.0-rc.1`) are flagged as
+Paste the output of `scripts/release_notes.sh X.Y.Z` (the changelog section, its
+areas folded) on the Releases page, check the assets, then click Publish to make
+it public. Tags containing a hyphen (`v0.1.0-rc.1`) are flagged as
 prereleases following semver convention.
 
 ### Release Artifacts
@@ -574,10 +588,13 @@ boot never reaches a draft release. Run the smoke test locally against any
 emulator or device with
 `scripts/android_smoke_test.sh <apk> com.nekomata.hello_nekomata`.
 
-### Update itch.io
+### The Website
 
-1. `just push-itch`
-2. Publish a devlog with the changes
+Publishing the release starts `site.yml`, which rebuilds
+<https://nekomata-engine.github.io/> from it. If that run fails, the site keeps
+showing the previous release: fix `site/` on `main`, which publishes the site
+again, or start the workflow by hand with
+`gh workflow run site.yml --ref main`.
 
 ### Post Release
 
@@ -588,8 +605,6 @@ Share the release:
 - 
 - YouTube post
 - Discord
-
-Push a new version of notetris to itch.io: `./examples/notetris/push.rb`
 
 The next `-dev` version needs no step of its own: it's the commit on top of
 the release commit in the release PR (Release Prep step 13).

@@ -11,6 +11,9 @@ the running game picks it up without losing state. One command exports to
 Linux, macOS, Windows, the web and Android, and a pause menu with input
 remapping comes built in.
 
+**Website:** <https://nekomata-engine.github.io/> has example games you can
+play in the browser, the manual, and snippets, sounds and art to reuse.
+
 ![Rotating cube demo](docs/images/demo.gif)
 
 ## Install
@@ -108,10 +111,13 @@ file or a folder with a `main.lua`. Good places to start:
 nekomata dev examples/snake
 ```
 
+You can also [play some of them in the browser](https://nekomata-engine.github.io/play/).
+
 ## Learn more
 
-The manual, [`NEKOMATA_MANUAL.md`](NEKOMATA_MANUAL.md), covers everything.
-Every project also carries a copy for its own engine version.
+The manual, [`NEKOMATA_MANUAL.md`](NEKOMATA_MANUAL.md), covers everything. You
+can also [read it on the website](https://nekomata-engine.github.io/manual/).
+Every project carries a copy for its own engine version.
 
 - [Project layout](NEKOMATA_MANUAL.md#project-layout)
 - [Lua API cheatsheet](NEKOMATA_MANUAL.md#cheatsheet)

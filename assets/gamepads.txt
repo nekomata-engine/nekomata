@@ -1,0 +1,11 @@
+# Gamepad mappings nekomata adds to sola-raylib's gamecontrollerdb, in the
+# same SDL_GameControllerDB format: GUID, name, then what each control reads.
+# A line here wins over the database's line with the same GUID.
+
+# Amazon Luna over Bluetooth: Linux reports no vendor or product ID for it, so
+# its GUID is the bus (05) and the first 11 bytes of its name, "Luna Gamepa".
+050000004c756e612047616d65706100,Luna Gamepad,a:b0,b:b1,x:b2,y:b3,leftshoulder:b4,rightshoulder:b5,start:b6,leftstick:b7,rightstick:b8,leftx:a0,lefty:a1,rightx:a2,righty:a3,righttrigger:a4,lefttrigger:a5,dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,platform:Linux,
+
+# Steam Controller (2026) on its wireless puck, 28de:1304. The triggers read
+# their buttons, on or off: GLFW refuses the axes the Steam Deck's line uses.
+03000000de2800000413000011010000,Steam Controller,a:b3,b:b4,x:b5,y:b6,back:b11,guide:b13,start:b12,leftshoulder:b7,rightshoulder:b8,leftstick:b14,rightstick:b15,dpup:b16,dpdown:b17,dpleft:b18,dpright:b19,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:b9,righttrigger:b10,platform:Linux,

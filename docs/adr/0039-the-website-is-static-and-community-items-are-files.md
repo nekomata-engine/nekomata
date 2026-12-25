@@ -23,7 +23,8 @@ go to the `nekomata-engine.github.io` repository, which gives it that address.
 
 **It documents the latest release.** The manual, examples and web runtime come
 from the release's tag and archives, so nothing on the site is ahead of what
-the installer fetches.
+the installer fetches. The changelog page shows that release too, but reads its
+notes from `main`, where they can be edited after the tag.
 
 **A community item is a folder in `site/community/`**, added by pull request,
 or by a maintainer from an issue form. The build checks each one, names its

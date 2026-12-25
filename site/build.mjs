@@ -2,9 +2,10 @@
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
 import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
-import { CACHE, SITE, loadEngine } from "./lib/engine.mjs";
+import { CACHE, ROOT, SITE, loadEngine } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
 import { padFor } from "./lib/pad.mjs";
@@ -56,12 +57,8 @@ function makeGame({ id, path, title, blurb = "", page, extra, main = "main.lua" 
 
 const exampleDir = join(engine.source, "examples");
 const available = new Map(readdirSync(exampleDir).map((f) => [basename(f, extname(f)), f]));
-// Release 3.0.0 has this shader under a name the engine doesn't look for on
-// the web. Later releases have it right, so this can go with the next one.
-const oldShader = join(exampleDir, "playdate/shaders/playdate_palette_es2.fs");
-const fixes = existsSync(oldShader) ? { playdate: { "shaders/playdate_palette_es.fs": oldShader } } : {};
 const makeExample = (id, [title, blurb]) => ({
-  ...makeGame({ id, path: join(exampleDir, available.get(id)), title, blurb, page: `play/${id}.html`, extra: fixes[id] }),
+  ...makeGame({ id, path: join(exampleDir, available.get(id)), title, blurb, page: `play/${id}.html` }),
   path: available.get(id),
 });
 const exampleGroups = EXAMPLE_GROUPS.map((g) => ({
@@ -158,6 +155,11 @@ write("index.html", pages.homePage({
   examples: HOME_EXAMPLES.map((id) => examples.get(id)).filter(Boolean),
 }));
 write("404.html", pages.notFoundPage({ version, base: process.env.SITE_BASE ?? "/" }));
+// The checkout's changelog first: a release's notes can be edited after its
+// tag. A release is published before main has its section, so then the tag's.
+const changelogs = [ROOT, engine.source].map((dir) => readFileSync(join(dir, "CHANGELOG.md"), "utf8"));
+const changelog = parseChangelog(changelogFrom(changelogs, version));
+write("changelog.html", pages.changelogPage({ changelog, version }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));
 manual.chapters.forEach((chapter, i) => {

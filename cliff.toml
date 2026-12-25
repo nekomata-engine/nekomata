@@ -114,6 +114,7 @@ commit_preprocessors = [
   { pattern = '^docs\(examples\): scene_switching switches its scenes with a state.*', replace = "feat(examples): the state_machine example runs one player on two state machines at once" },
   { pattern = '^docs\(examples\): a new sections example plays a level song in sections,.*', replace = "feat(examples): the sections example switches a level song between its sections on the bar" },
   { pattern = '''^fix\(examples\): the band's hat is heard in the mix: louder, with.*''', replace = "fix(examples): the band's hat is heard in the mix" },
+  { pattern = '^feat\(input\): local versus and co-op, each player on their own gamepad.*', replace = "feat(input): local versus, each player on their own gamepad or keyboard" },
 ]
 commit_parsers = [
   # A fix to something new in the same release, or a change another entry

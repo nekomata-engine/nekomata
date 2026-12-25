@@ -14,7 +14,7 @@ Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 - **Samples join the synth:** a .wav plays as part of an instrument, with loops, slices and lo-fi `degrade`, in songs and through the reverb and delay.
 - **Recolor your art in the tools window:** the new palette editor and Sheet tab change colors and sprite cells without touching your PNG files.
 - **Songs in sections:** loop part of a song and jump to another section on the beat with `song.jump`.
-- **Local versus and co-op:** each player on their own gamepad or keyboard.
+- **Local versus:** each player on their own gamepad or keyboard.
 - **`nekomata check`:** run a game without a window to catch its first error, handy for CI and coding agents.
 - **A website:** https://nekomata-engine.github.io has a playable manual and a community shelf.
 
@@ -79,7 +79,7 @@ Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 
 ### Input
 
-- local versus and co-op, each player on their own gamepad or keyboard
+- local versus, each player on their own gamepad or keyboard
 
 ### Lua API
 

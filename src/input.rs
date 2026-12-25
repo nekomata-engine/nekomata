@@ -350,7 +350,8 @@ impl GamepadFamily {
 /// connect / disconnect / hot-swap events exactly once. Connection
 /// events include the raw name and the detected family, which is
 /// what you want when a controller's face buttons feel wrong: the
-/// name is the only knob `GamepadFamily::detect` reads.
+/// name is the only knob `GamepadFamily::detect` reads. A gamepad with no
+/// button mapping also gets a warning (`warn_if_unmapped`).
 ///
 /// Cheap to call every frame: the inner state is `MAX_GAMEPADS`
 /// `Option<String>`s and the comparison is a string equality test
@@ -379,10 +380,12 @@ impl GamepadProbe {
                 (None, Some(name)) => {
                     let family = GamepadFamily::detect(name);
                     crate::msg::info!("gamepad {pad} connected: '{name}' (family: {family:?})");
+                    warn_if_unmapped(rl, pad, name);
                 }
                 (Some(prev), Some(name)) if prev != name => {
                     let family = GamepadFamily::detect(name);
                     crate::msg::info!("gamepad {pad} changed: '{name}' (family: {family:?})");
+                    warn_if_unmapped(rl, pad, name);
                 }
                 (Some(prev), None) => {
                     crate::msg::info!("gamepad {pad} disconnected: '{prev}'");
@@ -393,6 +396,21 @@ impl GamepadProbe {
         }
     }
 }
+
+/// Warns that a gamepad's buttons will do nothing because no mapping fits
+/// it, with the GUID a new mapping needs.
+#[cfg(desktop)]
+fn warn_if_unmapped(rl: &RaylibHandle, pad: i32, name: &str) {
+    if let Some(guid) = crate::gamepad_mappings::unmapped_guid(rl, pad) {
+        crate::msg::warn!(
+            "gamepad {pad} ('{name}') has no button mapping, so its buttons and sticks are ignored (GUID {guid})"
+        );
+    }
+}
+
+/// The web and Android read gamepads without GLFW's mappings.
+#[cfg(not(desktop))]
+fn warn_if_unmapped(_rl: &RaylibHandle, _pad: i32, _name: &str) {}
 
 impl Default for GamepadProbe {
     fn default() -> Self {

@@ -1330,6 +1330,16 @@ never an action; Guide and the stick clicks fire nothing. The arrow keys fire no
 action either: on keyboard they are stick 2 (see `input.stick` below), and they
 also move through the pause menu.
 
+**When a gamepad does nothing.** On desktop, nekomata needs a button mapping for
+each gamepad model. When a connected one has none, the terminal shows
+`gamepad 0 ('…') has no button mapping`, with a GUID: open an issue with that line
+to get the gamepad added.
+
+**Steam Controller (2026) on Linux without Steam.** It starts as a keyboard and
+mouse. Hold its menu button (≡) for about half a second to switch it to gamepad
+mode, before you launch the game: the hold also sends Escape and Start, which open
+the pause menu. L2 and R2 are on or off, with no half pull.
+
 **Nintendo Switch face-button swap.** When a Switch pad is connected, BTN1 fires
 from the A button (east face) and BTN2 from the B button (south face), matching
 Nintendo's "A confirms, B cancels" convention. BTN3, BTN4 and the shoulder

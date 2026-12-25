@@ -712,6 +712,7 @@ impl Boot {
         #[cfg(desktop)]
         {
             builder.resizable();
+            builder.gamepad_mappings(crate::gamepad_mappings::EXTRA);
             // macOS needs high-DPI so sizes report as logical points; without
             // it the game renders huge. Off on Windows/Linux, where fractional
             // scaling would re-smear the integer-scaled frame.

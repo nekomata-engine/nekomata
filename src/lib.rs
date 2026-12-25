@@ -67,6 +67,8 @@ mod frame_dt;
 #[cfg(any(web, test))]
 mod frame_pacer;
 mod game;
+#[cfg(desktop)]
+mod gamepad_mappings;
 mod icon;
 mod images;
 mod input;

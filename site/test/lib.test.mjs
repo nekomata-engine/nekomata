@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { entryText, parseChangelog } from "../lib/changelog.mjs";
+import { changelogFrom, entryText, parseChangelog } from "../lib/changelog.mjs";
 import { loadCommunity } from "../lib/community.mjs";
 import { SITE } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
@@ -153,4 +153,17 @@ test("a changelog without a dated version stops the build", () => {
 
 test("a changelog entry marks up its code and nothing else", () => {
   assert.equal(String(html`${entryText("`a<b>` in Option<T>, sfx/*.wav")}`), "<code>a&lt;b&gt;</code> in Option&lt;T&gt;, sfx/*.wav");
+});
+
+test("the changelog page shows the published release, with main's wording when main has it", () => {
+  const section = (version, text) => `\n## [${version}] - 2027-01-01\n\n### Added\n\n- ${text}\n`;
+  const main = `# Changelog\n${section("2.0.0", "next")}${section("1.0.0", "edited")}`;
+  const tag = `# Changelog\n${section("1.0.0", "as tagged")}`;
+  const shown = (files, version) => {
+    const { version: found, groups } = parseChangelog(changelogFrom(files, version));
+    return [found, groups[0].entries[0].text];
+  };
+  assert.deepEqual(shown([main, tag], "1.0.0"), ["1.0.0", "edited"]);
+  assert.deepEqual(shown([tag, main], "2.0.0"), ["2.0.0", "next"]);
+  assert.deepEqual(shown([main, tag], "3.0.0-dev"), ["2.0.0", "next"]);
 });

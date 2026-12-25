@@ -2,10 +2,10 @@
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
-import { parseChangelog } from "./lib/changelog.mjs";
+import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
 import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
-import { CACHE, SITE, loadEngine } from "./lib/engine.mjs";
+import { CACHE, ROOT, SITE, loadEngine } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
 import { padFor } from "./lib/pad.mjs";
@@ -155,7 +155,10 @@ write("index.html", pages.homePage({
   examples: HOME_EXAMPLES.map((id) => examples.get(id)).filter(Boolean),
 }));
 write("404.html", pages.notFoundPage({ version, base: process.env.SITE_BASE ?? "/" }));
-const changelog = parseChangelog(readFileSync(join(engine.source, "CHANGELOG.md"), "utf8"));
+// The checkout's changelog first: a release's notes can be edited after its
+// tag. A release is published before main has its section, so then the tag's.
+const changelogs = [ROOT, engine.source].map((dir) => readFileSync(join(dir, "CHANGELOG.md"), "utf8"));
+const changelog = parseChangelog(changelogFrom(changelogs, version));
 write("changelog.html", pages.changelogPage({ changelog, version }));
 write("manual/index.html", pages.manualIndex({ groups: manual.groups, version }));
 write("manual/cheatsheet.html", pages.cheatsheetPage({ ...manual, version }));

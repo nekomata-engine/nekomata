@@ -43,3 +43,13 @@ export function parseChangelog(markdown) {
  * Markdown: a subject can name `Option<T>` or sfx/*.wav without backticks.
  */
 export const entryText = (text) => text.split(/`([^`]+)`/).map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
+
+/**
+ * The changelog from `version`'s section on, taken from the first of `files`
+ * (their text) that has it. If none does, the first file as it is.
+ */
+export function changelogFrom(files, version) {
+  const heading = `\n## [${version}] `;
+  const file = files.find((text) => text.includes(heading));
+  return file ? file.slice(file.indexOf(heading)) : files[0];
+}

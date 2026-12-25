@@ -16,7 +16,10 @@ npm run test:games     # starts every game on the site
 
 ## Where things come from
 
-- **The engine, manual, examples and changelog** come from the latest published release,
+- **The changelog's text** comes from the checkout's `CHANGELOG.md`, at the
+  latest release's section, so edits made after the release show. Until `main`
+  has that section, it comes from the release's tag.
+- **The engine, manual and examples** come from the latest published release,
   not from the checkout, so the site describes what people can install.
   `ENGINE_VERSION=4.0.0 npm run build` picks another release.
   `just site-check` builds and tests the site with the checkout's engine and

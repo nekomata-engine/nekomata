@@ -3,12 +3,12 @@ name: Site
 # Builds the website (site/) and publishes it to
 # https://nekomata-engine.github.io/. PRs are tested by ci.yml. The manual and
 # examples come from the latest release, so publishing one rebuilds the site
-# too.
+# too. So does a change to CHANGELOG.md, which the changelog page shows.
 
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/site.yml", ".github/workflows/site-build.yml"]
+    paths: ["site/**", "CHANGELOG.md", ".github/workflows/site.yml", ".github/workflows/site-build.yml"]
   release:
     types: [published]
   workflow_dispatch:

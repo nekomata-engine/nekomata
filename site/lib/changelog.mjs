@@ -1,17 +1,20 @@
-// Reads the newest version's section of CHANGELOG.md, which git-cliff writes
-// from commit subjects (../cliff.toml).
+// Reads the newest version's section of CHANGELOG.md, which `just changelog`
+// writes (../cliff.toml, ../docs/releases/): highlights, breaking changes, then
+// an area per heading. The tags up to v4.0.0 hold an older layout, with Added,
+// Fixed and Changed groups that mark their breaking changes.
 
 import { html } from "./html.mjs";
 
-// The groups the page shows. The others (documentation, tests, chores) are
-// about the repository, so they stay in the file.
-const SHOWN = ["Added", "Fixed", "Changed"];
+// The older layout's groups about the repository, which stay in the file.
+const LEFT_OUT = ["Documentation", "Tests", "Chores"];
+const HIGHLIGHTS = "Highlights";
 const BREAKING = "Breaking changes";
 
 /**
  * The newest version's `{ version, date, groups }`, each group
- * `{ id, title, entries }` and each entry `{ scope, text }`. Breaking
- * changes, from any group, come first in a group of their own.
+ * `{ id, title, entries }` and each entry `{ scope, text }`, `scope` being
+ * its bold lead. Highlights come first, then the breaking changes of every
+ * group, then the groups in the file's order.
  *
  * The version is the file's own: before a release is tagged,
  * `just site-check` builds a checkout whose version has no section yet.
@@ -20,7 +23,7 @@ export function parseChangelog(markdown) {
   const [heading, ...lines] = markdown.split(/^## /m)[1]?.split("\n") ?? [];
   const [, version, date] = heading?.match(/^\[(.+)\] - (\d{4}-\d{2}-\d{2})$/) ?? [];
   if (!version) throw new Error(`CHANGELOG.md doesn't start with a dated version: ${heading}`);
-  const groups = new Map([BREAKING, ...SHOWN].map((title) => [title, []]));
+  const groups = new Map([[HIGHLIGHTS, []], [BREAKING, []]]);
   let title;
   for (const line of lines) {
     title = line.match(/^### (.+)/)?.[1] ?? title;
@@ -29,7 +32,10 @@ export function parseChangelog(markdown) {
     const [, scope, breaking, text] = entry;
     // Without a scope, the first bold word is "Breaking" itself.
     const unscoped = scope === "Breaking";
-    groups.get(breaking || unscoped ? BREAKING : title)?.push({ scope: unscoped ? undefined : scope, text });
+    const group = breaking || unscoped ? BREAKING : title;
+    if (LEFT_OUT.includes(group)) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ scope: unscoped ? undefined : scope, text });
   }
   return {
     version,

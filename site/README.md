@@ -21,9 +21,10 @@ npm run test:games     # starts every game on the site
   `ENGINE_VERSION=4.0.0 npm run build` picks another release.
   `just site-check` builds and tests the site with the checkout's engine and
   last commit instead, which shows what the next release would break here.
-- **The changelog page** shows the newest version in `CHANGELOG.md`: breaking
-  changes first, then what was added, fixed and changed. The older versions,
-  and the documentation, tests and chores, are only in the file.
+- **The changelog page** shows the newest version in `CHANGELOG.md`: its
+  highlights, its breaking changes, then each area. Releases up to 4.0.0 group
+  their entries as added, fixed and changed instead. The older versions are
+  only in the file.
 - **Chapters**: `lib/chapters.mjs` groups the manual's headings. A new heading
   needs no change here: a `###` follows its `##`, and an unknown `##` gets its
   own chapter. A link to a missing heading stops the build.

@@ -103,8 +103,10 @@ there. `README.md` is the repo's front page: a pitch, install and hello world
 that link into the manual. It names no version, so releases don't touch it.
 
 `CHANGELOG.md` contains a list of changes for each version. It is generated
-from Conventional Commit subjects by `just changelog` (git-cliff, `cliff.toml`)
-and never edited by hand; `just ok` fails if it drifts. Only tagged versions
+by `just changelog` and never edited by hand; `just ok` fails if it drifts. Each
+version has its highlights (`docs/releases/X.Y.Z.md`), its breaking changes, then
+the commit subjects by area, which `cliff.toml` reads from the commit's scope.
+Documentation, tests, chores and refactors are left out. Only tagged versions
 are rendered, so commits since the last tag appear at release time.
 
 The website is in `site/`: `just site` builds and serves it, and
@@ -427,6 +429,17 @@ walks through everything below, from Release Prep to Post Release: it runs the
 commands, pauses for the manual checks, and can be stopped and re-run, since
 finished stages skip themselves.
 
+Before running it, tidy the changelog in a pull request. Preview it with
+`scripts/changelog.sh --tag vX.Y.Z $(just --evaluate FORK_POINT)..HEAD`, then:
+
+- Write the highlights, 3 to 6 bullets on the major changes, in
+  `docs/releases/X.Y.Z.md`. The website's changelog page marks up only a
+  `**bold:**` lead and `code`. The wizard stops without this file.
+- In `cliff.toml`, skip the fixes to things new in this release, merge the
+  entries about one feature and shorten the long ones.
+
+The steps:
+
 1. Run `just ok` to ensure all checks pass. macOS, Windows and Linux arm64
    are tested by the release workflow itself (see
    [Platforms](#platforms-githubworkflowsplatformsyml))
@@ -512,8 +525,9 @@ Linux arm64 checks (`check.yml`); if one fails, there's no draft. A job GitHub
 couldn't place on a runner shows as cancelled: `gh run rerun <id> --failed`. Once the
 workflow finishes, there will be a draft release.
 
-Copy the Changelog notes and assets on the Releases page, then click Publish to
-make it public. Tags containing a hyphen (`v0.1.0-rc.1`) are flagged as
+Paste the output of `scripts/release_notes.sh X.Y.Z` (the changelog section, its
+areas folded) on the Releases page, check the assets, then click Publish to make
+it public. Tags containing a hyphen (`v0.1.0-rc.1`) are flagged as
 prereleases following semver convention.
 
 ### Release Artifacts

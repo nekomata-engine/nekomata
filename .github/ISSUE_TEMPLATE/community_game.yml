@@ -1,11 +1,14 @@
 name: Share a game
 description: Offer a full game for the website, or a new version of one that's there
 title: "Game: "
+labels: ["community-game"]
 body:
   - type: markdown
     attributes:
       value: |
         People will play your game on the website's community page. It has to be playable from start to end, and its source has to be in a public repository. If you'd rather open a pull request, see [how to add a game](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games).
+
+        A comment on your issue will tell you if something is missing.
 
   - type: dropdown
     id: what
@@ -28,10 +31,16 @@ body:
     id: repository
     attributes:
       label: Repository
-      description: Its address, and the folder with main.lua if that isn't the root.
+      description: Its address. It has to be public.
       placeholder: https://github.com/you/your-game
     validations:
       required: true
+
+  - type: input
+    id: folder
+    attributes:
+      label: Folder
+      description: Where main.lua is in the repository. Leave it empty if it's at the root.
 
   - type: input
     id: commit
@@ -44,7 +53,7 @@ body:
     id: engine
     attributes:
       label: Nekomata version it runs on
-      description: 4.0.0 or later. The game stays on this version.
+      description: 4.0.0 or later. The game stays on this version when new ones come out.
       placeholder: 4.0.0
     validations:
       required: true
@@ -53,13 +62,27 @@ body:
     id: description
     attributes:
       label: What it is, in a sentence
-      description: Leave it empty for a new version, unless it changed.
+      description: Up to 200 characters. A new game needs one. For a new version, leave empty what didn't change.
 
   - type: input
     id: author
     attributes:
       label: Name to credit
-      description: And a link, if you'd like one.
+      description: A new game needs one.
+
+  - type: input
+    id: url
+    attributes:
+      label: Your link
+      description: Optional. Your name will link to it.
+      placeholder: https://example.com
+
+  - type: input
+    id: tags
+    attributes:
+      label: Tags
+      description: Optional. Up to five short words, with commas between them.
+      placeholder: puzzle, one button
 
   - type: input
     id: license

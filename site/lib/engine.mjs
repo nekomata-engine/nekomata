@@ -20,9 +20,10 @@ export const CACHE = join(ROOT, "target/site");
 // curl rather than fetch: it honours the machine's proxy settings.
 const curl = (...args) => execFileSync("curl", ["-fsSL", "--retry", "3", ...args], { encoding: "utf8" });
 
-/** Where each submodule comes from: its path to its repository's address. */
-export function submodules() {
-  const file = join(ROOT, ".gitmodules");
+/** Where each submodule of the checkout at `root` comes from: its path to its
+    repository's address. */
+export function submodules(root = ROOT) {
+  const file = join(root, ".gitmodules");
   if (!existsSync(file)) return new Map();
   const entries = git("config", "-z", "-f", file, "--list").toString().split("\0").filter(Boolean).map((entry) => {
     const [key, value] = entry.split("\n");
@@ -33,12 +34,28 @@ export function submodules() {
   return new Map(entries.filter((e) => e.field === "path").map((e) => [e.value, urls.get(e.name)]));
 }
 
+/** The commit a checkout has a submodule at. */
+export const submoduleCommit = (root, path) => execFileSync("git", ["-C", root, "ls-files", "-s", "--", path], { encoding: "utf8" }).split(/\s/)[1];
+
+const NOWHERE = process.platform === "win32" ? "NUL" : "/dev/null";
+
 /** The latest published release's version, such as "3.0.0". */
 function latestVersion() {
-  const url = curl("-I", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-w", "%{url_effective}", `${REPO}/releases/latest`);
+  const url = curl("-I", "-o", NOWHERE, "-w", "%{url_effective}", `${REPO}/releases/latest`);
   const version = url.trim().match(/\/tag\/v(\d[^/]*)$/)?.[1];
   if (!version) throw new Error(`no published release found at ${url}`);
   return version;
+}
+
+/** Whether a version is a published release with a web runtime. */
+export function isRelease(version) {
+  try {
+    curl("--no-show-error", "-o", NOWHERE, "-w", "%{http_code}", `${REPO}/releases/download/v${version}/nekomata-${version}-wasm.tar.gz.sha256`);
+    return true;
+  } catch (e) {
+    if (e.stdout === "404") return false;
+    throw e; // GitHub didn't say
+  }
 }
 
 /** Downloads a release archive, checks its SHA-256 and unpacks it into `dest`. */

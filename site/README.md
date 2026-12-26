@@ -51,6 +51,40 @@ The games in `games/` belong to the site: the small one beside the editor, and
 the player that wraps a tune. The front page's game is the community game
 Rooftops, on the latest release.
 
+## Accepting a community game
+
+A game comes in as an issue from the "Share a game" form, or as a pull request
+that its author opened.
+
+1. **The check.** `.github/workflows/community-game.yml` checks a new or edited
+   issue, and comments with what to fix, or with links to the source and to what
+   changed since the listed version.
+2. **Read the game's code**, at the commit the comment links to. Building the
+   site exports the game, and exporting runs its Lua with full access to the
+   computer. The check only reads the files, so it can't tell you if the code is
+   safe.
+3. **Accept it**: add the `accept-game` label to the issue. That opens a pull
+   request with the submodule and its `item.json`, at the commit that was
+   checked. If the author edited the issue since then, nothing is opened and a
+   comment says why. `just add-game 123` does it for issue 123 from your
+   computer. It takes the commit that the form's tag is at now, and shows you
+   that commit and the `item.json` before it opens anything.
+4. **Run the checks**: press "Approve and run workflows" on the pull request.
+   GitHub asks for it because a workflow opened it, or because it's the
+   author's first one. A pull request from `just add-game` doesn't need it.
+5. **Play it** from start to end: `just try-game 456` builds pull request 456
+   in a temporary folder and opens the game.
+6. **Merge it.** That publishes the game and closes the issue.
+
+Accepting an issue again replaces its pull request's branch, and any change
+made there by hand.
+
+The workflow needs the labels `community-game` and `accept-game`, and "Allow
+GitHub Actions to create and approve pull requests" in the repository's Actions
+settings. `submission.mjs` is what it and `just add-game` run, and
+`lib/submission.mjs` reads the form: a field renamed in the form has to be
+renamed there too.
+
 ## How a game runs on a page
 
 `src/player.html` hosts the web runtime in an iframe. `src/playground.mjs`

@@ -64,7 +64,7 @@ jobs:
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
-          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^\.github/(workflows/site(-build)?\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
+          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^\.github/(workflows/(site(-build)?|community-game)\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
                     printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
@@ -73,7 +73,7 @@ jobs:
           else
             echo "examples=false" >> "$GITHUB_OUTPUT"
           fi
-          if printf '%s\n' "$changed" | grep -qE '^site/|^\.github/workflows/site(-build)?\.yml$'; then
+          if printf '%s\n' "$changed" | grep -qE '^site/|^\.github/(workflows/site(-build)?|ISSUE_TEMPLATE/community_game)\.yml$'; then
             echo "site=true" >> "$GITHUB_OUTPUT"
           else
             echo "site=false" >> "$GITHUB_OUTPUT"

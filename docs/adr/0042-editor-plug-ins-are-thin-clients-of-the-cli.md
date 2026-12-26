@@ -4,8 +4,7 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save, the errors of a
-running game, the completion of asset names and the color swatches, and the
+Accepted. Built so far: all of the language server's features below, and the
 plug-in for Zed.
 
 ## Context

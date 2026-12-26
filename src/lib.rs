@@ -257,14 +257,16 @@ enum Command {
     /// editors). Defaults to the current directory.
     Tools {
         /// Path to the game project (dir or .lua file). Defaults to ".".
-        /// Tools use this to locate sprites.png, sfx/, etc.
+        /// Tools use this to locate sprites.png, sfx/, etc. An instrument,
+        /// song or animation file of a project opens in its tab.
         path: Option<String>,
     },
     /// Start the language server, for a code editor to connect to: it
     /// speaks the Language Server Protocol over standard input and output.
     /// It checks a project when you save one of its Lua files, and marks
-    /// the script error on its line. It marks those of a running
-    /// `nekomata dev` too.
+    /// the script error on its line, and those of a running `nekomata dev`.
+    /// It also completes asset names, shows the project's colors and opens
+    /// instrument, song and animation files in the tools window.
     Lsp,
     /// Inspect or wipe the local template cache.
     Templates {
@@ -494,7 +496,7 @@ pub fn main() -> ExitCode {
             Some(Command::Init { path, editor }) => {
                 init::run(path.as_deref().unwrap_or("."), editor)
             }
-            Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
+            Some(Command::Tools { path }) => tools::run(path.as_deref().unwrap_or(".")),
             Some(Command::Lsp) => lsp::run(),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
             Some(Command::Export {

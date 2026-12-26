@@ -220,6 +220,8 @@ Run with:
   Useful for launchers.
 - `nekomata tools [path]` opens the Nekomata tools window (instrument and
   song editors, palette, sheet editor, animation editor, save inspector).
+  Pass an instrument, song or animation file to open it right away, as in
+  `nekomata tools path/to/my_game/songs/boss.lua`.
   See the **Tools** section below.
 - `nekomata lsp` is for your code editor to run, not you: it marks script
   errors in your code. See
@@ -324,6 +326,15 @@ one.
 - After you change the palette, the new colors come the next time your code
   editor asks for them, usually at your next edit.
 - Neovim shows them from version 0.12.
+
+#### Opening a file in the tools window
+
+In a file right in `instruments/`, `songs/` or `animations/`, `nekomata lsp`
+offers the code action **Open in the tools window**. It opens the file in its
+tab, in a new window even when one is already open. It opens the file as it's
+saved, so save your changes first. Code editors list code actions in their
+"quick fix" or "code actions" menu: **Ctrl+.** (**Cmd+.** on macOS) in VS Code
+and Zed, and `gra` in Neovim.
 
 #### Zed
 
@@ -4220,8 +4231,16 @@ browse and adapt.
 tools. The path is optional; pass a project directory (or a `.lua` file) to load
 its assets: `sprites.png`, `palette.png` and `sfx/`, and the instrument, song
 and animation files under `instruments/`, `songs/` and `animations/`.
-Without a path the tools open with empty state. The window opens on the Instr
-tab.
+Without a path the tools open the current directory. The window opens on the
+Instr tab.
+
+To start on one file, pass it: `nekomata tools my_game/instruments/kick.lua`
+opens the project in `my_game` with the kick in the Instr tab. A song file
+opens in the Song tab and an animation file in the Anim tab. The file has to be
+right in the project's `instruments/`, `songs/` or `animations/` folder; any
+other file of a project but `main.lua` is an error. Your code editor can do the
+same, see
+[Opening a file in the tools window](#opening-a-file-in-the-tools-window).
 
 Switch tools by clicking the tab buttons, left to right:
 

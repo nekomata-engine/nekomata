@@ -23,6 +23,17 @@ use std::time::SystemTime;
 /// tools window show up.
 const RESCAN_SECS: f32 = 1.0;
 
+/// A row of a list: raygui's default item height and spacing.
+pub(super) const LIST_ROW_H: f32 = 28.0 + 2.0;
+
+/// The first row a list of `len` rows showing `rows` at a time scrolls to
+/// for `row` to be in view, moving no further than it must from `scroll`.
+pub(super) fn scroll_to(row: usize, scroll: i32, rows: usize, len: usize) -> i32 {
+    let (row, rows, len) = (row as i32, rows as i32, len as i32);
+    let last = (len - rows).max(0);
+    scroll.clamp((row + 1 - rows).max(0), row).min(last)
+}
+
 /// An editor file kind: instrument, song or animation. The adapter between
 /// [`EditorFiles`] and one kind's document model.
 pub(super) trait Kind {
@@ -362,6 +373,14 @@ impl<K: Kind> EditorFiles<K> {
             self.picked = found;
         }
         found.is_some()
+    }
+
+    /// The scroll that brings the picked file into view in a list `height`
+    /// high, from `scroll`.
+    pub fn scroll_to_picked(&self, scroll: i32, height: f32) -> i32 {
+        let rows = (height / LIST_ROW_H) as usize;
+        self.picked
+            .map_or(scroll, |row| scroll_to(row, scroll, rows, self.names.len()))
     }
 
     /// The open file's name.
@@ -760,6 +779,19 @@ mod tests {
             .unwrap()
             .modified()
             .unwrap()
+    }
+
+    #[test]
+    fn a_picked_file_below_the_list_scrolls_into_view() {
+        let names: Vec<String> = (0..20).map(|n| format!("s{n:02}")).collect();
+        let files: Vec<_> = names.iter().map(|n| (n.as_str(), "return {}")).collect();
+        let (_dir, mut files) = songs(&files);
+        let five_rows = 5.5 * LIST_ROW_H;
+        assert_eq!(files.scroll_to_picked(0, five_rows), 0, "nothing picked");
+        files.pick_name("s04");
+        assert_eq!(files.scroll_to_picked(0, five_rows), 0);
+        files.pick_name("s12");
+        assert_eq!(files.scroll_to_picked(0, five_rows), 8);
     }
 
     #[test]

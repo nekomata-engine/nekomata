@@ -13,8 +13,8 @@
 //!   same projects, as [`marks`] too;
 //! - [`completion`]: the names of the project's images, music and samples;
 //! - [`colors`]: the project's color beside each `gfx.COLOR_*`;
-//! - [`code_actions`]: its place is
-//!   ready, and nothing is offered yet.
+//! - [`code_actions`]: opening an instrument, song or animation file in the
+//!   **tools window**.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
 //! text in the code editor, saved or not), [`text`] (positions in it),
@@ -73,7 +73,8 @@ pub(crate) fn run() -> crate::Result<()> {
         connection,
         documents: Documents::default(),
         marks: Marks::default(),
-        checks: Checks::new(nekomata),
+        checks: Checks::new(nekomata.clone()),
+        nekomata,
         running_games: RunningGames::default(),
         check_on_save: check_on_save(&params["initializationOptions"]).unwrap_or(true),
         told: BTreeMap::new(),
@@ -149,6 +150,9 @@ enum End {
 
 struct Server {
     connection: Connection,
+    /// This engine's file, looked up at the start: `nekomata update` can
+    /// replace it while the server runs.
+    nekomata: PathBuf,
     documents: Documents,
     marks: Marks,
     checks: Checks,
@@ -224,7 +228,16 @@ impl Server {
                 reply::<lt::CodeActionRequest>(request, |p| code_actions::answer(documents, &p))
             }
             LspRequestMethod::WorkspaceExecuteCommand => {
-                reply::<lt::ExecuteCommandRequest>(request, |p| code_actions::execute(&p))
+                let id = request.id.clone();
+                let mut done = Ok(());
+                let response = reply::<lt::ExecuteCommandRequest>(request, |p| {
+                    done = code_actions::execute(&self.nekomata, &p);
+                    None
+                });
+                match done {
+                    Ok(()) => response,
+                    Err(why) => Response::new_err(id, ErrorCode::RequestFailed as i32, why),
+                }
             }
             _ => Response::new_err(
                 request.id,

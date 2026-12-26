@@ -17,6 +17,7 @@
 //!
 //! Under the file list, the bounce row: Bounce, Bounce all and WET.
 
+use super::super::editor_file::LIST_ROW_H;
 use super::super::{HINT_Y, PANEL_Y};
 use sola_raylib::prelude::{Rectangle, Vector2};
 
@@ -134,11 +135,8 @@ pub(crate) fn picker() -> Rectangle {
     )
 }
 
-/// A row of the picker's list: raygui's default item height and spacing.
-const PICKER_ROW_H: f32 = 28.0 + 2.0;
-
 /// How many whole rows the picker's list shows.
-pub(crate) const PICKER_ROWS: usize = ((SCREEN.height - 16.0) / PICKER_ROW_H) as usize;
+pub(crate) const PICKER_ROWS: usize = ((SCREEN.height - 16.0) / LIST_ROW_H) as usize;
 
 /// Assigns the samples picker's highlighted sample to the part, right of
 /// the list.

@@ -85,6 +85,11 @@ class Screen {
     if (running === this) running = undefined;
   }
 
+  /** Fills the display with the game's screen. */
+  fill() {
+    (this.el.requestFullscreen ?? this.el.webkitRequestFullscreen)?.call(this.el);
+  }
+
   hear(message) {
     if (message.ready) {
       // Before the game starts: later, this would take the canvas's focus,
@@ -114,6 +119,13 @@ const unpack = (packed) => {
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
 };
 
+/** Shows what a game prints in `log`, the last 40 lines of it. */
+const logTo = (log) => (line) => {
+  log.hidden = false;
+  log.textContent = `${log.textContent}${line}\n`.split("\n").slice(-40).join("\n");
+  log.scrollTop = log.scrollHeight;
+};
+
 class Playground {
   constructor(el, screen) {
     this.screen = screen;
@@ -131,11 +143,7 @@ class Playground {
 
     const actions = { run: () => this.run(), stop: () => screen.stop(), full: () => this.fullScreen(), reset: () => this.reset(), link: (b) => this.link(b) };
     el.querySelector(".bar").addEventListener("click", (e) => actions[e.target.dataset.do]?.(e.target));
-    screen.onLine = (line) => {
-      this.log.hidden = false;
-      this.log.textContent = `${this.log.textContent}${line}\n`.split("\n").slice(-40).join("\n");
-      this.log.scrollTop = this.log.scrollHeight;
-    };
+    screen.onLine = logTo(this.log);
     // The play button on the picture runs the edited code too.
     const start = el.querySelector(".start");
     start.replaceWith((this.start = start.cloneNode(true)));
@@ -244,8 +252,7 @@ class Playground {
 
   fullScreen() {
     if (!this.screen.frame) this.run();
-    const el = this.screen.el;
-    (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el);
+    this.screen.fill();
   }
 
   async link(button) {
@@ -274,5 +281,14 @@ export function startScreens() {
     const screen = new Screen(el);
     const around = el.closest(".playground");
     if (around) new Playground(around, screen);
+    const theater = el.closest(".theater");
+    if (theater) {
+      screen.onLine = logTo(theater.querySelector(".log"));
+      theater.querySelector('[data-do="full"]').addEventListener("click", () => {
+        if (!screen.frame) screen.play();
+        screen.fill();
+      });
+      theater.querySelector('[data-do="stop"]').addEventListener("click", () => screen.stop());
+    }
   }
 }

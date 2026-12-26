@@ -1,0 +1,78 @@
+name: Share a game
+description: Offer a full game for the website, or a new version of one that's there
+title: "Game: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        People will play your game on the website's community page. It has to be playable from start to end, and its source has to be in a public repository. If you'd rather open a pull request, see [how to add a game](https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games).
+
+  - type: dropdown
+    id: what
+    attributes:
+      label: What is it?
+      options:
+        - A new game
+        - A new version of a game on the site
+    validations:
+      required: true
+
+  - type: input
+    id: title
+    attributes:
+      label: Title
+    validations:
+      required: true
+
+  - type: input
+    id: repository
+    attributes:
+      label: Repository
+      description: Its address, and the folder with main.lua if that isn't the root.
+      placeholder: https://github.com/you/your-game
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or tag to publish
+    validations:
+      required: true
+
+  - type: input
+    id: engine
+    attributes:
+      label: Nekomata version it runs on
+      description: 4.0.0 or later. The game stays on this version.
+      placeholder: 4.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: description
+    attributes:
+      label: What it is, in a sentence
+      description: Leave it empty for a new version, unless it changed.
+
+  - type: input
+    id: author
+    attributes:
+      label: Name to credit
+      description: And a link, if you'd like one.
+
+  - type: input
+    id: license
+    attributes:
+      label: License
+      description: Any license, as your repository states it.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: mine
+    attributes:
+      label: Rights
+      options:
+        - label: I made this game or can speak for whoever did, and the website may host a playable copy of it.
+          required: true

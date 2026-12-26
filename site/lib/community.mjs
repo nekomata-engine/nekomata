@@ -1,6 +1,7 @@
 // Community items: community/<kind>/<slug>/ holds an item.json and the
 // item's files. This reads and checks them; a mistake stops the build with
 // every problem listed, so a pull request that adds one is checked by CI.
+// A community game is an item.json beside its repository, a submodule.
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
@@ -18,12 +19,22 @@ export const LICENSES = {
 };
 
 const MAX_BYTES = 2 * 1024 * 1024;
+export const MAX_GAME_BYTES = 20 * 1024 * 1024;
+// The first release a game can stay on.
+const FIRST_ENGINE = 4;
 const EXTENSIONS = [".lua", ".png", ".wav", ".ogg", ".mp3", ".json", ".txt", ".csv", ".fs", ".md"];
 
 const files = (ext, folder = "") => (item) => item.files.filter((f) => f.startsWith(folder) && extname(f) === ext);
 
 /** The kinds, in the order the page lists them. `check` returns a problem or nothing. */
 export const KINDS = [
+  {
+    id: "games",
+    title: "Games",
+    one: "Game",
+    blurb: "Full games made with Nekomata. You can play them here and read their source.",
+    read: readGame,
+  },
   {
     id: "snippets",
     title: "Snippets",
@@ -93,7 +104,36 @@ export function pngSize(path) {
   return { width, height };
 }
 
-function readItem(root, kind, slug, problem) {
+/** The first symbolic link under `dir`: it could bundle a file from outside
+    the game. */
+function findLink(dir) {
+  const entries = readdirSync(dir, { withFileTypes: true, recursive: true }).filter((e) => e.name !== ".git");
+  const link = entries.find((e) => e.isSymbolicLink());
+  return link && relative(dir, join(link.parentPath, link.name));
+}
+
+/** Checks a game. `missing` marks one whose repository wasn't fetched. */
+function readGame(item, repos, problem) {
+  const extra = readdirSync(item.dir).filter((f) => f !== "item.json" && f !== "source");
+  if (extra.length) problem(`${extra.join(", ")}: the game's files belong in its own repository`);
+  const repo = repos.get(item.id);
+  if (!repo) problem(`needs the game's repository: git submodule add <address> site/community/${item.id}/source`);
+  else if (!/^https:\/\//.test(repo)) problem("the submodule's address must start with https://");
+  if (!/^\d+\.\d+\.\d+$/.test(item.engine) || parseInt(item.engine) < FIRST_ENGINE) {
+    problem(`"engine" is the release the game runs on, "${FIRST_ENGINE}.0.0" or later`);
+  }
+  const folder = item.folder ?? ".";
+  const source = join(item.dir, "source");
+  const game = { ...item, repo, project: join(source, String(folder)) };
+  if (!existsSync(source) || readdirSync(source).length === 0) return { ...game, missing: true };
+  const link = findLink(source);
+  if (link) problem(`${link}: a game can't have symbolic links`);
+  else if (relative(source, game.project).startsWith("..")) problem(`"folder" must be inside the game's repository`);
+  else if (!existsSync(join(game.project, "main.lua"))) problem(`has no main.lua in ${folder === "." ? "its repository" : folder}: "folder" in item.json says where it is`);
+  return game;
+}
+
+function readItem(root, repos, kind, slug, problem) {
   const dir = join(root, kind.id, slug);
   const file = join(dir, "item.json");
   if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) problem(`${slug}: folder names use a-z, 0-9 and single hyphens`);
@@ -112,12 +152,15 @@ function readItem(root, kind, slug, problem) {
   text("title", 40);
   text("author", 60);
   text("description", 200);
-  if (!Object.hasOwn(LICENSES, meta.license)) problem(`"license" must be one of ${Object.keys(LICENSES).join(", ")}`);
+  // A game is there to be played, not reused, so it can have any license.
+  if (kind.read) text("license", 60);
+  else if (!Object.hasOwn(LICENSES, meta.license)) problem(`"license" must be one of ${Object.keys(LICENSES).join(", ")}`);
   if (meta.url !== undefined && !/^https:\/\//.test(meta.url)) problem(`"url" must start with https://`);
   const tags = meta.tags ?? [];
   if (!Array.isArray(tags) || tags.length > 5 || tags.some((t) => typeof t !== "string" || t.length > 20)) {
     problem(`"tags" is a list of up to 5 short words`);
   }
+  if (kind.read) return kind.read({ ...meta, tags, kind, slug, dir, id: `${kind.id}/${slug}` }, repos, problem);
   if (meta.files !== undefined && !(Array.isArray(meta.files) && meta.files.every((f) => typeof f === "string"))) {
     return void problem(`"files" is a list of file names`);
   }
@@ -142,7 +185,8 @@ function readItem(root, kind, slug, problem) {
   return item;
 }
 
-export function loadCommunity(root) {
+/** Reads every item. `repos` maps a game's id to its repository's address. */
+export function loadCommunity(root, repos = new Map()) {
   const problems = [];
   for (const e of readdirSync(root, { withFileTypes: true })) {
     if (e.isDirectory() && !KINDS.some((k) => k.id === e.name)) problems.push(`${e.name}/: not a kind of item`);
@@ -152,7 +196,7 @@ export function loadCommunity(root) {
     if (!existsSync(dir)) return [];
     return readdirSync(dir, { withFileTypes: true })
       .filter((e) => e.isDirectory())
-      .map((e) => readItem(root, kind, e.name, (p) => problems.push(`${kind.id}/${e.name}: ${p}`)));
+      .map((e) => readItem(root, repos, kind, e.name, (p) => problems.push(`${kind.id}/${e.name}: ${p}`)));
   });
   if (problems.length) throw new Error(`community items need fixing:\n  ${problems.join("\n  ")}`);
   return items;

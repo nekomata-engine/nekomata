@@ -4,7 +4,8 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted.
+Accepted. Extended by ADR 0041: a community game is a submodule, and runs
+on the release it names.
 
 ## Context
 

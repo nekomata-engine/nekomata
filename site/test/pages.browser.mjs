@@ -32,7 +32,7 @@ function _draw() gfx.clear(1) end`;
 const desktop = { viewport: { width: 1280, height: 800 } };
 const phone = { viewport: { width: 390, height: 844 } };
 
-for (const path of ["", "changelog.html", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html"]) {
+for (const path of ["", "changelog.html", "manual/", "manual/input.html", "manual/cheatsheet.html", "play/", "play/snake.html", "community/", "community/snippets/coyote-jump.html", "community/games/rooftops.html"]) {
   test(`/${path} opens, and fits a phone`, () =>
     visit(path, phone, async (page) => {
       assert.ok(await page.locator("h1").first().isVisible());
@@ -94,6 +94,16 @@ test("the front page's game starts with a tap and moves", () =>
     const before = await picture();
     await page.waitForTimeout(500);
     assert.notEqual(await picture(), before);
+  }));
+
+test("a community game runs on the engine it names, until Stop", () =>
+  visit("community/games/rooftops.html", desktop, async (page) => {
+    await page.locator(".start").click();
+    await page.locator(".screen.started").waitFor();
+    assert.ok(page.frames().some((f) => /\/engine\/\d+\.\d+\.\d+\/player\.html$/.test(f.url())));
+    await page.locator('[data-do="stop"]').click();
+    assert.equal(await page.locator(".screen iframe").count(), 0);
+    assert.ok(await page.locator(".start").isVisible());
   }));
 
 test("an error in the code shows under the game", () =>

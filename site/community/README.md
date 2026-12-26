@@ -1,7 +1,7 @@
 # Add something to the community page
 
 Each item is a folder, `<kind>/<name>/`, with your files and an `item.json`.
-Open a pull request that adds yours. If you'd rather not use git, fill in
+A full game works differently: see [Games](#games). Open a pull request that adds yours. If you'd rather not use git, fill in
 [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_item.yml).
 
 | Kind           | Files it needs                                                                       |
@@ -32,8 +32,51 @@ Open a pull request that adds yours. If you'd rather not use git, fill in
   `Apache-2.0`, `MIT OR Apache-2.0`, `Zlib` or `Unlicense`.
 - Folder names use `a-z`, `0-9` and hyphens. An item can be up to 2 MB.
 
+## Games
+
+The page also has full games, which people play there. A game can be small, but
+it has to be playable from start to end. Prototypes and tech demos don't fit.
+
+The game stays in your own public repository, and this one links to it as a
+submodule. From the root of this repository:
+
+```sh
+git submodule add https://github.com/you/your-game site/community/games/your-game/source
+```
+
+Then add `site/community/games/your-game/item.json`:
+
+```json
+{
+  "title": "Your game",
+  "author": "Your name",
+  "license": "MIT, art CC-BY-NC-4.0",
+  "description": "One sentence, up to 200 characters.",
+  "engine": "4.0.0"
+}
+```
+
+- `engine` is the Nekomata release your game runs on, 4.0.0 or later. The game
+  stays on it when new versions come out, so they can't break it.
+- `folder` is where `main.lua` is, if it isn't at the root of your repository.
+- `license` can be any license. State it in your repository too. By adding the
+  game, you let the site host a playable copy of it.
+- `url` and `tags` work as for the other items.
+- Set `game_id` in the game's `_config`, so its saves don't mix with another
+  game's.
+- The bundled game can be up to 20 MB. It can't have symbolic links.
+
+To publish a new version, open a pull request that moves the submodule to its
+commit, and changes `engine` if the game needs it. You can also ask for it with
+[the games form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml),
+which adds new games too.
+
+If your repository is deleted or made private, the game leaves the site.
+
+## For all of them
+
 Share what you made, or what its license lets you share, and name whoever made
-it. Items run on the latest released engine.
+it. Items other than games run on the latest released engine.
 
 To see it on the page, run `npm ci && npm run build && npm run serve` in
 `site/`. The same build runs on your pull request and names anything that's

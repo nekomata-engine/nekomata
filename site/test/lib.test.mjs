@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { changelogFrom, entryText, parseChangelog } from "../lib/changelog.mjs";
 import { loadCommunity } from "../lib/community.mjs";
-import { SITE } from "../lib/engine.mjs";
+import { SITE, submodules } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
 import { padFor } from "../lib/pad.mjs";
@@ -70,7 +70,8 @@ test("a file that isn't 16-bit PCM has no waveform", () => {
 });
 
 test("every community item in the repo is valid", () => {
-  assert.ok(loadCommunity(join(SITE, "community")).length > 0);
+  const repos = new Map([...submodules()].map(([path, url]) => [path.slice("site/community/".length, -"/source".length), url]));
+  assert.ok(loadCommunity(join(SITE, "community"), repos).length > 0);
 });
 
 /** The problems loadCommunity finds after `change` edits the coin sound. */
@@ -100,6 +101,46 @@ test("an item's mistakes are named", () => {
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "run.exe"), "")), /run\.exe: only/);
   assert.match(problemsAfter((dir) => writeFileSync(join(dir, "two.wav"), "")), /needs one instrument/);
   assert.match(problemsAfter((dir) => rmSync(join(dir, "item.json"))), /item\.json is missing/);
+});
+
+/** Loads a game after `change` edits it: the item, or the problems found. */
+function gameAfter({ more, repo = "https://example.com/hop.git", change = () => {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "community-"));
+  const dir = join(root, "games/hop");
+  mkdirSync(join(dir, "source/src"), { recursive: true });
+  writeFileSync(join(dir, "source/main.lua"), "");
+  setMeta({ license: "All rights reserved", engine: "4.0.0", ...more })(dir);
+  try {
+    change(dir);
+    return loadCommunity(root, new Map(repo && [["games/hop", repo]]))[0];
+  } catch (e) {
+    return e.message;
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+}
+
+test("a game takes any license and stays on the engine it names", () => {
+  const game = gameAfter();
+  assert.equal(game.license, "All rights reserved");
+  assert.equal(game.engine, "4.0.0");
+  assert.equal(game.missing, undefined);
+});
+
+test("a game whose repository isn't there is marked, not refused", () => {
+  assert.equal(gameAfter({ change: (dir) => rmSync(join(dir, "source"), { recursive: true }) }).missing, true);
+});
+
+test("a game's mistakes are named", () => {
+  assert.match(gameAfter({ repo: null }), /git submodule add/);
+  assert.match(gameAfter({ repo: "git@github.com:a/hop.git" }), /must start with https/);
+  assert.match(gameAfter({ more: { engine: undefined } }), /"engine" is the release/);
+  assert.match(gameAfter({ more: { engine: "3.0.0" } }), /"4\.0\.0" or later/);
+  assert.match(gameAfter({ more: { engine: "../../4.0.0" } }), /"engine" is the release/);
+  assert.match(gameAfter({ more: { folder: "src" } }), /has no main\.lua in src/);
+  assert.match(gameAfter({ more: { folder: "../../.." } }), /must be inside/);
+  assert.match(gameAfter({ change: (dir) => writeFileSync(join(dir, "main.lua"), "") }), /belong in its own repository/);
+  assert.match(gameAfter({ change: (dir) => symlinkSync("/etc/hosts", join(dir, "source/src/hosts.txt")) }), /src.hosts\.txt: a game can't have symbolic links/);
 });
 
 test("a game gets touch buttons for the keys it reads, unless it brings its own", () => {

@@ -1,0 +1,3 @@
+[submodule "site/community/games/rooftops/source"]
+	path = site/community/games/rooftops/source
+	url = https://github.com/nekomata-engine/rooftops.git

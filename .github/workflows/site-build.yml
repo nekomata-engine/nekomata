@@ -22,6 +22,9 @@ jobs:
         with:
           # A release event checks out its tag; the site lives on main.
           ref: ${{ github.event_name == 'release' && 'main' || '' }}
+          # fetch-games.mjs compares a PR with its base. It also fetches the
+          # community games' submodules.
+          fetch-depth: 2
 
       - uses: actions/setup-node@v4
         with:

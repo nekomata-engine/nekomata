@@ -267,6 +267,21 @@ details, no specs.
   release key is given. Good for sideloading; a store needs the game
   maker's own key, kept the same across updates.
 
+## Website
+
+- **Community item** — something a person shares on the website's community
+  page for others to use in their games: a snippet, library, sound effect,
+  tune, palette or sprite sheet. It runs on the latest release.
+- **Community game** — a complete game made with nekomata, playable on the
+  website from start to end, whose source is its author's public
+  repository. It is there to be played, not reused, and stays on its
+  **pinned engine**. A small jam game is one; a prototype or a tech demo
+  isn't.
+  _Avoid_: example (those teach the engine and ship with it), demo.
+- **Pinned engine** — the engine release a **community game** names and
+  keeps running on after newer ones come out. It changes only when the
+  author asks.
+
 ## Platform
 
 - **Platform** — the build target a game is running on (`web`, `macos`,

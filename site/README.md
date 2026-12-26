@@ -40,9 +40,16 @@ npm run test:games     # starts every game on the site
 - **Sounds** are bounced from the factory presets with `nekomata bounce`.
 - **Community items** are folders under `community/`: see
   [its README](community/README.md).
+- **Community games** are submodules under `community/games/`, which
+  `npm run build` fetches with `fetch-games.mjs`. A game whose repository is
+  gone is left out with a warning. Each one is bundled by the release its
+  `item.json` names and runs on that release's web runtime, from
+  `engine/<version>/`. See ADR 0041. To try a newer commit of a game, check it
+  out in its `source/` folder: the build leaves it there.
 
-The games in `games/` belong to the site: the front page's, the small one
-beside the editor, and the player that wraps a tune.
+The games in `games/` belong to the site: the small one beside the editor, and
+the player that wraps a tune. The front page's game is the community game
+Rooftops, on the latest release.
 
 ## How a game runs on a page
 

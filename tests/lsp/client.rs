@@ -289,8 +289,11 @@ fn read_message(from: &mut impl BufRead) -> Option<Value> {
             break;
         }
         let (name, value) = line.split_once(": ")?;
-        if name == "Content-Length" {
-            length = Some(value.parse().ok()?);
+        match name {
+            "Content-Length" => length = Some(value.parse().ok()?),
+            "Content-Type" => {}
+            // A log line can look like a header.
+            _ => return None,
         }
     }
     let mut body = vec![0; length?];

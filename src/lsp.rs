@@ -10,7 +10,8 @@
 //! - [`checks`]: a **check** on each save, whose script error [`marks`]
 //!   shows on its line;
 //! - [`completion`]: the names of the project's images, music and samples;
-//! - [`running_games`], [`colors`] and [`code_actions`]: their place is
+//! - [`colors`]: the project's color beside each `gfx.COLOR_*`;
+//! - [`running_games`] and [`code_actions`]: their place is
 //!   ready, and none is offered yet.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
@@ -40,6 +41,7 @@ use std::time::Duration;
 use gen_lsp_types as lt;
 use gen_lsp_types::{LspNotificationMethod, LspRequestMethod};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use sola_raylib::consts::TraceLogLevel;
 
 use checks::{Checks, Outcome};
 use documents::Documents;
@@ -56,6 +58,11 @@ pub(crate) fn run() -> crate::Result<()> {
     let error = |e: String| crate::Error::Cli(format!("language server: {e}"));
     let nekomata = std::env::current_exe()
         .map_err(|e| error(format!("locating the nekomata executable: {e}")))?;
+    // raylib, which decodes the palette, logs to standard output.
+    // SAFETY: only sets the level, before anything else calls raylib.
+    unsafe {
+        sola_raylib::ffi::SetTraceLogLevel(TraceLogLevel::LOG_NONE as i32);
+    }
     let (connection, io_threads) = Connection::stdio();
     let (id, params) = connection
         .initialize_start()

@@ -293,6 +293,22 @@ A few things to know:
 - Saving again replaces a check that is still running.
 - The setting `checkOnSave` turns the check on save off. It's on by default.
 
+#### Colors beside `gfx.COLOR_*`
+
+`nekomata lsp` also gives your code editor the color of each `gfx.COLOR_*` in
+the code, to show as a swatch beside it. It is the color your game draws: the
+constant's slot in your [`palette.png`](#custom-palettes-palettepng) with its
+[palette edits](#palette-edits-paletteeditslua), or in Pico-8's palette without
+one.
+
+- A constant whose slot your palette doesn't have gets no swatch.
+  `gfx.COLOR_TRUE_WHITE` is always white.
+- Swatches only show a color. Picking another one in your code editor doesn't
+  change the code or the palette.
+- After you change the palette, the new colors come the next time your code
+  editor asks for them, usually at your next edit.
+- Neovim shows them from version 0.12.
+
 #### Zed
 
 Nekomata's plug-in for Zed starts `nekomata lsp` for you. It isn't in Zed's

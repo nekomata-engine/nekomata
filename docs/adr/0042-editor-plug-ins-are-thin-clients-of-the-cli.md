@@ -5,7 +5,7 @@ Date: 2026-12-26
 ## Status
 
 Accepted. Built so far: `nekomata lsp` with the check on save and the
-completion of asset names, and the plug-in for Zed.
+completion of asset names and the color swatches, and the plug-in for Zed.
 
 ## Context
 

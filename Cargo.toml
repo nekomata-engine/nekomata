@@ -108,6 +108,14 @@ cfg_aliases = "0.2"
 # not. Called once lazily from `src/msg.rs`.
 [target.'cfg(windows)'.dependencies]
 enable-ansi-support = "0.3"
+# Job objects, so killing `nekomata` also ends the `nekomata-jit` it runs a
+# `luajit` game in (`src/jit_handoff/job.rs`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 # Raw JNI bindings (no code, just the C types) for the Android-only calls
 # into the activity's Java side, such as hiding the system bars.

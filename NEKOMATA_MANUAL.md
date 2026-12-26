@@ -207,6 +207,12 @@ Run with:
   save of its own that starts empty, so your saved game is never touched.
   Loading the game and `_init`, or any one `_update` or `_draw`, running over
   10 seconds fails as a hang. Takes a `.neko` bundle too.
+  `--report FILE` also writes the result to `FILE` as JSON, for a program
+  that marks errors in your code. `status` is `"ok"`, `"script_error"` or
+  `"not_run"` (no game there to check). A script error has a `phase`
+  (`"load"`, `"_config"`, `"_init"`, `"_update"` or `"_draw"`), a `message`,
+  and the full path of the `file` and the `line` it happened on, both `null`
+  when it has none, as for a hang. A check that is killed writes no file.
 - Pass `--fullscreen` to `nekomata dev` or `nekomata run` (or to an exported
   game, `./my_game --fullscreen`) to launch fullscreen, overriding the player's
   saved preference for that run only; the saved setting is left unchanged.

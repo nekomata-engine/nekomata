@@ -123,6 +123,10 @@ pub(crate) struct Game {
     /// The latest script error, for the on-screen overlay. Script errors
     /// never fail the build.
     last_error: Option<String>,
+    /// The first script error of the build. A failed load can break
+    /// `_config` or `_init` too, whose error then replaces it as the last.
+    #[cfg(desktop)]
+    build_error: Option<String>,
     vfs: Rc<dyn VirtualFs>,
     /// When the project's files last changed, for **live reload**. `None`
     /// when live reload is off: outside dev mode, or on a VFS that can't
@@ -240,7 +244,11 @@ impl Game {
             "initial load",
             load_script(&lua, vfs.as_ref()),
         );
+        #[cfg(desktop)]
+        let load_error = last_error.clone();
         let parsed = read_config(&lua, &mut last_error);
+        #[cfg(desktop)]
+        let config_error = last_error.clone();
         if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
             crate::msg::warn!("{notice}");
         }
@@ -269,6 +277,8 @@ impl Game {
             callbacks,
             config,
             link,
+            #[cfg(desktop)]
+            build_error: load_error.or(config_error).or_else(|| last_error.clone()),
             last_error,
             vfs: vfs.clone(),
             reload: (dev && vfs.supports_reload()).then(|| ReloadClock::start(vfs.as_ref())),
@@ -305,6 +315,27 @@ impl Game {
     /// The latest script error, as the error overlay shows it.
     pub(crate) fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    /// The first script error since the game was built, taken apart. Its
+    /// file is an absolute path, or for a bundled game the name of a file
+    /// in the **bundle**. Unlike [`Game::last_error`], a load that failed
+    /// isn't hidden by the `_init` it broke.
+    #[cfg(desktop)]
+    pub(crate) fn first_error(&self) -> Option<crate::script_error::ScriptError> {
+        let text = self.build_error.as_ref().or(self.last_error.as_ref())?;
+        let mut error = crate::script_error::ScriptError::parse(
+            text,
+            &crate::assets::loaded_files(&self.lua),
+            |module| Some(self.vfs.read_module(module)?.1.into()),
+        );
+        if self.vfs.as_bundle().is_none()
+            && let Some(place) = &mut error.place
+            && let Ok(absolute) = std::path::absolute(&place.file)
+        {
+            place.file = absolute;
+        }
+        Some(error)
     }
 
     /// The settings `_config` gave the game when it was built.
@@ -392,6 +423,10 @@ impl Game {
         self.lua = fresh.lua;
         self.callbacks = fresh.callbacks;
         self.last_error = fresh.last_error;
+        #[cfg(desktop)]
+        {
+            self.build_error = fresh.build_error;
+        }
         if self.last_error.is_none() {
             crate::msg::info!("reset");
         }

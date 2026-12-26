@@ -1,0 +1,89 @@
+name: Community game
+
+# Handles issues from the "Share a game" form (site/submission.mjs). A new or
+# edited one is checked, and a comment says what the check found. The
+# `accept-game` label, which only people with triage access can add, opens
+# the pull request that adds the game.
+#
+# An issue's text is a stranger's: the script reads it through the API, and
+# only the issue's number is ever put in a command here. The game's files are
+# read, never run.
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions: {}
+
+jobs:
+  check:
+    if: >-
+      github.event.action != 'labeled' && github.event.issue.state == 'open' &&
+      contains(github.event.issue.labels.*.name, 'community-game')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: community-game-check-${{ github.event.issue.number }}
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      - run: node submission.mjs check "$ISSUE"
+        working-directory: site
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Say that it failed
+        if: failure() || cancelled()
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="Something went wrong while checking this game, which isn't your fault. The maintainer has to look at it. See [the log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+
+  accept:
+    if: >-
+      github.event.action == 'labeled' && github.event.label.name == 'accept-game' &&
+      contains(github.event.issue.labels.*.name, 'community-game')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: community-game-accept-${{ github.event.issue.number }}
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      - name: Open the pull request
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node submission.mjs accept "$ISSUE"
+        working-directory: site
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Say that it failed
+        if: failure() || cancelled()
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="Something went wrong while accepting this game. See [the log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$ISSUE/labels/accept-game"
+        env:
+          ISSUE: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}

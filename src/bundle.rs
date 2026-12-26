@@ -121,7 +121,8 @@ impl Bundle {
     /// `font.png` if present, any `sfx/*.wav`, `images/*.png`, `shaders/*.fs|.vs`,
     /// recognized `music/*` files, and the entire `data/` tree (any
     /// file shape, any depth) so `neko.read_json` / `neko.read_text`
-    /// resolve identically in dev and exported builds.
+    /// resolve identically in dev and exported builds. The website counts a
+    /// community game's size by the same list (`site/lib/community.mjs`).
     #[cfg(desktop)]
     pub fn from_project(script_path: &Path) -> io::Result<Self> {
         let mut bundle = Self::new();

@@ -53,5 +53,9 @@ agrees to the site hosting a playable copy.
 - The site's page around a game (`player.html`) has to keep working with every
   runtime since 4.0.0. The test that starts every game checks it.
 - Each engine version in use adds about 3 MB to the published site.
+- Building the site exports each game, and exporting runs its `_config` with
+  full access to the machine. So a game's code is read before it's built
+  anywhere but in CI, whose build job holds no secrets, and the check of a
+  submitted game never exports it: it counts the size from the files.
 - The games share the site's origin, so two with the same **game id** share
   their **save data**.

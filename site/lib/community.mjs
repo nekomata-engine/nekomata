@@ -19,7 +19,7 @@ export const LICENSES = {
 };
 
 const MAX_BYTES = 2 * 1024 * 1024;
-export const MAX_GAME_BYTES = 20 * 1024 * 1024;
+const MAX_GAME_BYTES = 20 * 1024 * 1024;
 // The first release a game can stay on.
 const FIRST_ENGINE = 4;
 const EXTENSIONS = [".lua", ".png", ".wav", ".ogg", ".mp3", ".json", ".txt", ".csv", ".fs", ".md"];
@@ -112,6 +112,21 @@ function findLink(dir) {
   return link && relative(dir, join(link.parentPath, link.name));
 }
 
+/** Whether a game can name this version as its pinned engine. */
+export const canPin = (version) => /^\d+\.\d+\.\d+$/.test(version) && parseInt(version) >= FIRST_ENGINE;
+
+// What the engine bundles from a project: `Bundle::from_project` in
+// src/bundle.rs.
+const BUNDLED = /\.lua$|^(sprites|palette|font)\.png$|^sfx\/[^/]+\.wav$|^images\/[^/]+\.png$|^shaders\/[^/]+\.(fs|vs)$|^music\/[^/]+\.(ogg|mp3|wav|flac)$|^data\//i;
+
+/** The size of what a bundle takes from a game's folder. Counted from the
+    files, because exporting a game runs its Lua. */
+function bundledBytes(project) {
+  return walk(project)
+    .filter((f) => BUNDLED.test(f))
+    .reduce((n, f) => n + statSync(join(project, f)).size, 0);
+}
+
 /** Checks a game. `missing` marks one whose repository wasn't fetched. */
 function readGame(item, repos, problem) {
   const extra = readdirSync(item.dir).filter((f) => f !== "item.json" && f !== "source");
@@ -119,7 +134,7 @@ function readGame(item, repos, problem) {
   const repo = repos.get(item.id);
   if (!repo) problem(`needs the game's repository: git submodule add <address> site/community/${item.id}/source`);
   else if (!/^https:\/\//.test(repo)) problem("the submodule's address must start with https://");
-  if (!/^\d+\.\d+\.\d+$/.test(item.engine) || parseInt(item.engine) < FIRST_ENGINE) {
+  if (!canPin(item.engine)) {
     problem(`"engine" is the release the game runs on, "${FIRST_ENGINE}.0.0" or later`);
   }
   const folder = item.folder ?? ".";
@@ -129,7 +144,10 @@ function readGame(item, repos, problem) {
   const link = findLink(source);
   if (link) problem(`${link}: a game can't have symbolic links`);
   else if (relative(source, game.project).startsWith("..")) problem(`"folder" must be inside the game's repository`);
-  else if (!existsSync(join(game.project, "main.lua"))) problem(`has no main.lua in ${folder === "." ? "its repository" : folder}: "folder" in item.json says where it is`);
+  else if (!existsSync(join(game.project, "main.lua"))) problem(`has no main.lua in ${folder === "." ? "its repository" : folder}: "folder" says where it is`);
+  else if (bundledBytes(game.project) > MAX_GAME_BYTES) {
+    problem(`the game is ${(bundledBytes(game.project) / 1024 / 1024).toFixed(1)} MB, over ${MAX_GAME_BYTES / 1024 / 1024} MB`);
+  }
   return game;
 }
 
@@ -198,6 +216,6 @@ export function loadCommunity(root, repos = new Map()) {
       .filter((e) => e.isDirectory())
       .map((e) => readItem(root, repos, kind, e.name, (p) => problems.push(`${kind.id}/${e.name}: ${p}`)));
   });
-  if (problems.length) throw new Error(`community items need fixing:\n  ${problems.join("\n  ")}`);
+  if (problems.length) throw Object.assign(new Error(`community items need fixing:\n  ${problems.join("\n  ")}`), { problems });
   return items;
 }

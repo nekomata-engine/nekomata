@@ -7,6 +7,12 @@ which keeps giving you completion and docs for Nekomata's API.
 [Script errors when you save](../../NEKOMATA_MANUAL.md#script-errors-when-you-save)
 in the manual says how the check on save works.
 
+It also offers completion snippets: type `neko` in a Lua file to insert a
+callback, a timer, a state machine, a song and more.
+[Completion snippets](../../NEKOMATA_MANUAL.md#completion-snippets) in the manual
+lists them. Tab goes to a snippet's next blank. When a completion list is open,
+the first Tab picks from the list and the next one moves on.
+
 It isn't in Zed's extension list yet, so you install it from this folder.
 
 ## Install

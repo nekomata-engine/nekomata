@@ -375,8 +375,9 @@ and Zed, and `gra` in Neovim.
 
 #### Zed
 
-Nekomata's plug-in for Zed starts `nekomata lsp` for you. It isn't in Zed's
-extension list yet:
+Nekomata's plug-in for Zed starts `nekomata lsp` for you and adds the
+[completion snippets](#completion-snippets). It isn't in Zed's extension list
+yet:
 [its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/zed/README.md)
 says how to install it from a local folder.
 
@@ -402,6 +403,34 @@ vim.lsp.config("nekomata", {
 })
 vim.lsp.enable("nekomata")
 ```
+
+### Completion snippets
+
+Nekomata's editor plug-ins offer short pieces of Lua as you type. Type `neko`
+in a Lua file, pick one, and press Tab to go through its blanks. Each one runs
+as it is inserted, and keeps working through
+[live reload](#writing-reload-friendly-scripts).
+
+| Type | To insert | Where |
+|---|---|---|
+| `nekoconfig`, `nekoinit`, `nekoupdate`, `nekodraw` | a [callback](#callbacks) | the top level of `main.lua` |
+| `nekomodule` | a module for one kind of object, with `new` and `update` | a new file |
+| `nekotimer` | something that happens every 2 seconds ([timer](#util)) | `_update` |
+| `nekocooldown` | an action on a held button, with a [cooldown](#util) | `_update` |
+| `nekomachine` | a [state machine](#util) with one state | the top level of a file |
+| `nekostate` | one more state | the table of a state machine |
+| `nekomenu` | a [pause menu item](#neko) | the top level of a file |
+| `nekosave` | `neko.save` with one value from `State` | where there is something new to keep |
+| `nekoload` | the saved value, or a default on the first run | `_init`, after `State` is set |
+| `nekosfx` | a [synth](#synth) sound effect | where it happens |
+| `nekomusic` | a [music](#music) file on a loop | `_init` |
+| `nekosong` | a synth [song](#song) on a loop | `_update` |
+
+Your code editor offers them in every Lua file, in a Nekomata project or not,
+which is why their names all start with `neko`. They come with the plug-in, not
+with `nekomata lsp`: a code editor you
+[connect by hand](#connecting-another-code-editor) doesn't have them. The plug-in
+for [Zed](#zed) does.
 
 ## Working with Coding Agents
 

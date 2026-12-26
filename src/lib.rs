@@ -169,6 +169,8 @@ mod lsp;
 mod macos_app;
 #[cfg(desktop)]
 mod refresh;
+#[cfg(all(test, desktop))]
+mod snippet_tests;
 #[cfg(desktop)]
 mod templates;
 #[cfg(desktop)]

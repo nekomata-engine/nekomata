@@ -1,11 +1,14 @@
 id = "nekomata"
 name = "Nekomata"
-description = "Marks script errors in games made with the Nekomata engine."
+description = "Script errors and completion snippets for games made with the Nekomata engine."
 # The plug-in's own version, apart from the engine's.
 version = "0.1.0"
 schema_version = 1
 authors = ["Andrea D'Amico <andrea.damico@gmail.com>"]
 repository = "https://github.com/nekomata-engine/nekomata"
+# A copy of ../snippets/lua.json, made by `just snippets`. Zed reads the
+# language from the file's name.
+snippets = ["./snippets/lua.json"]
 
 # "Lua" is defined by Zed's Lua extension, which the user installs too.
 [language_servers.nekomata]

@@ -29,8 +29,13 @@ use crate::vfs::VirtualFs;
 /// runs it here. The declared VM is [`declared_lua_vm`]'s decision,
 /// which [`handoff`] asks for only when it matters.
 pub fn maybe_hand_off(game: &Rc<dyn VirtualFs>) -> Result<()> {
+    hand_off_declared(|| declared_lua_vm(game))
+}
+
+/// [`maybe_hand_off`] for a game whose Lua VM `declared` gives.
+pub(crate) fn hand_off_declared(declared: impl FnOnce() -> LuaVm) -> Result<()> {
     let has_luajit = Target::host().is_some_and(Target::has_luajit);
-    match handoff(LuaVm::RUNNING, has_luajit, || declared_lua_vm(game)) {
+    match handoff(LuaVm::RUNNING, has_luajit, declared) {
         Handoff::Stay => Ok(()),
         Handoff::StayOnLua55 => {
             crate::msg::info!(

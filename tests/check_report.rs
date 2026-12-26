@@ -86,3 +86,38 @@ fn a_check_reports_to_its_file_and_prints_as_it_does_without_one() {
     assert_eq!(report, json!({ "status": "ok" }));
     assert_eq!(output.status.code(), Some(0));
 }
+
+/// Every check empties the same save first, so two that overlapped would
+/// each read what the other did to it.
+#[test]
+fn a_check_waits_for_one_that_already_runs() {
+    let main = "\
+        function _init() neko.save({ mine = MINE }) end\n\
+        function _update()\n\
+        \x20 local t = os.clock()\n\
+        \x20 while os.clock() - t < 0.01 do end\n\
+        \x20 assert(neko.load().mine == MINE, 'another check changed the save')\n\
+        end\n";
+    let games = ["one", "two", "three"].map(|name| {
+        let dir = tempfile::TempDir::new().unwrap();
+        let main = format!("MINE = '{name}'\n{main}");
+        std::fs::write(dir.path().join("main.lua"), main).unwrap();
+        dir
+    });
+    let checks: Vec<_> = games
+        .iter()
+        .map(|game| {
+            Command::new(NEKOMATA)
+                .arg("check")
+                .arg(game.path())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for check in checks {
+        let output = check.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}

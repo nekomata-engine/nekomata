@@ -224,8 +224,9 @@ Run with:
   `nekomata tools path/to/my_game/songs/boss.lua`.
   See the **Tools** section below.
 - `nekomata lsp` is for your code editor to run, not you: it marks script
-  errors in your code. See
-  [Script errors in your code editor](#script-errors-in-your-code-editor).
+  errors, completes asset names, shows your palette's colors and opens files in
+  the tools window. See
+  [Nekomata in your code editor](#nekomata-in-your-code-editor).
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
   turns its patterns' step slides into `PSL` glides, writes a song file
@@ -273,23 +274,36 @@ The tasks use the `nekomata` on your `PATH`. The file is yours to edit:
 `.zed/tasks.json`, `init` leaves it alone and says it skipped it; delete it and
 run the command again to get nekomata's.
 
-### Script errors in your code editor
+### Nekomata in your code editor
 
 `nekomata lsp` is a language server: a program your code editor starts and
-talks to while you work. When you save one of a project's Lua files, it runs
-`nekomata check` on the project and marks the script error on its line, in the
-file it comes from. The mark says in which phase the error happened, such as
-`_update: attempt to index a nil value`, and goes away once a check passes. A
-game that hangs is marked at the top of `main.lua`.
+talks to while you work. It gives your code editor:
+
+- the script errors [a check finds when you save](#script-errors-when-you-save)
+  and those [of a running game](#errors-of-a-running-game), marked in the code;
+- [completion of asset names](#asset-names);
+- [the project's color](#colors-beside-gfxcolor_) beside each `gfx.COLOR_*`;
+- [a way to open](#opening-a-file-in-the-tools-window) instrument, song and
+  animation files in the tools window.
 
 It runs beside lua-language-server, which gives completion and docs for
 Nekomata's API, and doesn't replace it.
 
-A few things to know:
+It works in projects made with `nekomata init`: a file belongs to the nearest
+folder above it that has both `main.lua` and `meta/nekomata.lua`. Other files,
+such as a LÖVE project's or a single-file game, are left alone.
 
-- It works in projects made with `nekomata init`: a file belongs to the nearest
-  folder above it that has both `main.lua` and `meta/nekomata.lua`. Other
-  files, such as a LÖVE project's or a single-file game, are left alone.
+To set it up, see [Zed](#zed) or
+[Connecting another code editor](#connecting-another-code-editor).
+
+#### Script errors when you save
+
+When you save one of a project's Lua files, `nekomata lsp` runs `nekomata check`
+on the project and marks the script error on its line, in the file it comes
+from. The mark says in which phase the error happened, such as
+`_update: attempt to index a nil value`, and goes away once a check passes. A
+game that hangs is marked at the top of `main.lua`.
+
 - A check runs your game's code on every save. It stops at the first error, so
   one error is marked at a time.
 - Saving again replaces a check that is still running.
@@ -311,9 +325,32 @@ where you started the game: a terminal of its own works.
 - It works with `checkOnSave` off too. Games started with `nekomata run` and
   exported games are never marked.
 
+#### Asset names
+
+`nekomata lsp` completes the names of a project's files while you type
+them. The list opens when you type the quote, or when you ask your code editor
+for completion inside the string:
+
+| Where | What is offered |
+|---|---|
+| the image name in `gfx.img`, `gfx.img_ex`, `gfx.img_sspr`, `gfx.img_sspr_ex`, `gfx.img_size` and `gfx.has_img` | the images in `images/` |
+| the track in `music.play`, `music.loop` and `music.play_ex` | the tracks in `music/` |
+| a `sample` field, as in `{ sample = "jump" }` | the sounds in `sfx/` |
+
+A file you add is in the list the next time it opens, without restarting
+anything. Only a name written right there is completed, not one inside a longer
+expression such as `gfx.img(hurt and "hero_hurt" or "hero")`.
+
+The name of an instrument file in `require "instruments.jump"` comes from
+lua-language-server, which completes every module of the project. Without it,
+nothing completes there.
+
+In any other string, and beside these names, lua-language-server offers words
+from the file. Neovim's built-in completion can list those words first.
+
 #### Colors beside `gfx.COLOR_*`
 
-`nekomata lsp` also gives your code editor the color of each `gfx.COLOR_*` in
+`nekomata lsp` gives your code editor the color of each `gfx.COLOR_*` in
 the code, to show as a swatch beside it. It is the color your game draws: the
 constant's slot in your [`palette.png`](#custom-palettes-palettepng) with its
 [palette edits](#palette-edits-paletteeditslua), or in Pico-8's palette without
@@ -365,29 +402,6 @@ vim.lsp.config("nekomata", {
 })
 vim.lsp.enable("nekomata")
 ```
-
-### Asset names in your code editor
-
-`nekomata lsp` also completes the names of a project's files while you type
-them. The list opens when you type the quote, or when you ask your code editor
-for completion inside the string:
-
-| Where | What is offered |
-|---|---|
-| the image name in `gfx.img`, `gfx.img_ex`, `gfx.img_sspr`, `gfx.img_sspr_ex`, `gfx.img_size` and `gfx.has_img` | the images in `images/` |
-| the track in `music.play`, `music.loop` and `music.play_ex` | the tracks in `music/` |
-| a `sample` field, as in `{ sample = "jump" }` | the sounds in `sfx/` |
-
-A file you add is in the list the next time it opens, without restarting
-anything. Only a name written right there is completed, not one inside a longer
-expression such as `gfx.img(hurt and "hero_hurt" or "hero")`.
-
-The name of an instrument file in `require "instruments.jump"` comes from
-lua-language-server, which completes every module of the project. Without it,
-nothing completes there.
-
-In any other string, and beside these names, lua-language-server offers words
-from the file. Neovim's built-in completion can list those words first.
 
 ## Working with Coding Agents
 

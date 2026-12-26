@@ -4,7 +4,7 @@ This plug-in marks the script errors in your
 [Nekomata](https://github.com/nekomata-engine/nekomata) game when you save. It
 starts the engine's language server, `nekomata lsp`, beside lua-language-server,
 which keeps giving you completion and docs for Nekomata's API.
-[Script errors in your code editor](../../NEKOMATA_MANUAL.md#script-errors-in-your-code-editor)
+[Script errors when you save](../../NEKOMATA_MANUAL.md#script-errors-when-you-save)
 in the manual says how the check on save works.
 
 It isn't in Zed's extension list yet, so you install it from this folder.

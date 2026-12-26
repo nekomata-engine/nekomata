@@ -107,16 +107,27 @@ fn open_and_check(path_arg: &str, frames: u32) -> Result<Outcome, Failure> {
     crate::jit_handoff::hand_off_declared(|| lua_vm).map_err(Failure::Build)?;
     // After the hand-off, so the `nekomata` that waits for its
     // `nekomata-jit` on Windows doesn't keep the turn from it.
-    let _turn = take_turn();
-    check_on(&vfs, lua_vm, frames, DEADLINE)
+    let turn = Turn::take();
+    check_on(&turn, &vfs, lua_vm, frames, DEADLINE)
 }
 
-/// Waits until no other check runs, and keeps the next one waiting while
-/// the file it returns is open: every check has the same save, and each
-/// one empties it. The system lets go of the lock when a check is killed.
-/// `None` where the file can't be locked, such as a home folder that can't
-/// be written: the check runs all the same, but can overlap another.
-fn take_turn() -> Option<std::fs::File> {
+/// A check's turn: no other check runs while it lasts, whichever process
+/// started it. Every check has the same save, and each one empties it. The
+/// system lets go of the lock when a check is killed. It holds no file
+/// where that can't be locked, such as a home folder that can't be written:
+/// the check runs all the same, but can overlap another.
+struct Turn {
+    _lock: Option<std::fs::File>,
+}
+
+impl Turn {
+    /// Waits until no other check runs.
+    fn take() -> Self {
+        Self { _lock: lock_save() }
+    }
+}
+
+fn lock_save() -> Option<std::fs::File> {
     let dir = crate::save::save_dir(&save_id()).ok()?;
     std::fs::create_dir_all(&dir).ok()?;
     let file = std::fs::File::create(dir.join("check.lock")).ok()?;
@@ -205,8 +216,10 @@ fn declared_lua_vm(vfs: &Rc<dyn VirtualFs>, within: Duration) -> Result<LuaVm, F
 }
 
 /// Checks the game `vfs` holds, which declares `lua_vm`, for `frames`
-/// frames, failing as a hang when a phase runs past `deadline`.
+/// frames, failing as a hang when a phase runs past `deadline`. It empties
+/// the checks' save, so it needs a `Turn`.
 fn check_on(
+    _turn: &Turn,
     vfs: &Rc<dyn VirtualFs>,
     lua_vm: LuaVm,
     frames: u32,
@@ -435,8 +448,17 @@ mod tests {
         frames: u32,
         deadline: Duration,
     ) -> Result<Outcome, Failure> {
+        check_in(&Turn::take(), vfs, frames, deadline)
+    }
+
+    fn check_in(
+        turn: &Turn,
+        vfs: &Rc<dyn VirtualFs>,
+        frames: u32,
+        deadline: Duration,
+    ) -> Result<Outcome, Failure> {
         let lua_vm = declared_lua_vm(vfs, deadline)?;
-        check_on(vfs, lua_vm, frames, deadline)
+        check_on(turn, vfs, lua_vm, frames, deadline)
     }
 
     fn project(main: &str) -> Rc<dyn VirtualFs> {
@@ -611,8 +633,11 @@ mod tests {
                  end",
             ),
         ] {
+            // Taken first, so the wait for it doesn't count.
+            let turn = Turn::take();
             let started = std::time::Instant::now();
-            let err = script_error(check_within(&project(main), 60, Duration::from_millis(200)));
+            let within = Duration::from_millis(200);
+            let err = script_error(check_in(&turn, &project(main), 60, within));
             assert!(err.starts_with(&format!("{phase}: ")), "{phase}: {err}");
             assert!(
                 err.contains("check timed out after 0.2 s"),
@@ -624,8 +649,6 @@ mod tests {
 
     #[test]
     fn every_check_starts_without_a_save_and_keeps_off_the_games_own() {
-        // The examples test saves under the same id: hold the lock it holds.
-        let _audio = crate::audio_engine::lock_engine_for_test();
         let main = "function _config() return { game_id = 'com.nekomata.check-test-game' } end\n\
                     function _init()\n\
                     \x20 assert(neko.load() == nil, 'a save survived')\n\

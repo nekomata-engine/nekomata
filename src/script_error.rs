@@ -9,21 +9,28 @@
 
 use std::path::PathBuf;
 
-/// The phases a **check** runs, as the error text names each and as
-/// [`ScriptError::phase`] does.
-const PHASES: [(&str, &str); 5] = [
+/// The phases an error comes from, as its text names each and as
+/// [`ScriptError::phase`] does. A **check** runs the first five; the
+/// others need a session.
+const PHASES: [(&str, &str); 8] = [
     ("initial load", "load"),
     ("_config", "_config"),
     ("_init", "_init"),
     ("_update", "_update"),
     ("_draw", "_draw"),
+    // The same phase for a **live reload** as for the start, so an error a
+    // check finds there too reads the same.
+    ("reload", "load"),
+    ("reload skipped", "load"),
+    ("menu_item callback", "neko.menu_item"),
 ];
 
 /// A script error, in parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScriptError {
     /// `load` (running the main script and what it requires), or the
-    /// **lifecycle callback** that raised it. `None` for an error from
+    /// **lifecycle callback** or the **menu item** (`neko.menu_item`) that
+    /// raised it. `None` for an error from
     /// elsewhere, whose label stays in the message.
     pub(crate) phase: Option<&'static str>,
     /// What went wrong, without the phase, the position or the

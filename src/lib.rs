@@ -156,6 +156,8 @@ mod export;
 #[cfg(desktop)]
 mod export_gate;
 #[cfg(desktop)]
+mod game_record;
+#[cfg(desktop)]
 mod init;
 #[cfg(desktop)]
 mod jit_handoff;
@@ -261,7 +263,8 @@ enum Command {
     /// Start the language server, for a code editor to connect to: it
     /// speaks the Language Server Protocol over standard input and output.
     /// It checks a project when you save one of its Lua files, and marks
-    /// the script error on its line.
+    /// the script error on its line. It marks those of a running
+    /// `nekomata dev` too.
     Lsp,
     /// Inspect or wipe the local template cache.
     Templates {

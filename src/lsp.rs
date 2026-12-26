@@ -9,10 +9,12 @@
 //!
 //! - [`checks`]: a **check** on each save, whose script error [`marks`]
 //!   shows on its line;
+//! - [`running_games`]: the script errors of the `nekomata dev`s on the
+//!   same projects, as [`marks`] too;
 //! - [`completion`]: the names of the project's images, music and samples;
 //! - [`colors`]: the project's color beside each `gfx.COLOR_*`;
-//! - [`running_games`] and [`code_actions`]: their place is
-//!   ready, and none is offered yet.
+//! - [`code_actions`]: its place is
+//!   ready, and nothing is offered yet.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
 //! text in the code editor, saved or not), [`text`] (positions in it),
@@ -187,7 +189,7 @@ impl Server {
             if let Some((project, outcome)) = self.checks.finished() {
                 self.on_checked(&project, outcome)?;
             }
-            self.running_games.poll(&mut self.marks);
+            self.running_games.poll(&self.documents, &mut self.marks);
             for changed in self.marks.changes(&self.documents) {
                 self.notify::<lt::PublishDiagnosticsNotification>(changed)?;
             }

@@ -61,6 +61,12 @@ impl Documents {
         Some((Project::of(&path)?, &document.text))
     }
 
+    /// The project of each open file that is in one. The same one can come
+    /// several times.
+    pub(super) fn projects(&self) -> impl Iterator<Item = Project> {
+        self.open.keys().filter_map(|path| Project::of(path))
+    }
+
     /// The text of the file at `path`: the code editor's when it's open
     /// there, else the saved one. Empty when there is none.
     pub(super) fn text_at(&self, path: &Path) -> String {

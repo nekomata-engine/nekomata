@@ -4,8 +4,9 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save and the
-completion of asset names and the color swatches, and the plug-in for Zed.
+Accepted. Built so far: `nekomata lsp` with the check on save, the errors of a
+running game, the completion of asset names and the color swatches, and the
+plug-in for Zed.
 
 ## Context
 
@@ -86,6 +87,13 @@ managers install whole repositories. Each plug-in has its own version number.
 - Checks take turns, whichever process starts them: they share one save, and
   Neovim starts a server per project. A file lock beside that save does it, so
   a `nekomata check` in a terminal waits too.
+- A `nekomata dev` leaves its script error in a file in the user's cache
+  folder, and holds a lock on another one beside it while it runs. The language
+  server reads these files a few times a second. A game that was killed leaves
+  its file, but the system frees the lock. The two are apart because Windows
+  lets nobody read a locked file. The server and the game can be different
+  engine versions (`nekomata-jit`, a server started before an update), so the
+  format can grow but not change.
 - A Zed extension can't stay out of a folder: with no engine installed, Zed shows
   the plug-in's error in LÖVE projects too.
 - In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.

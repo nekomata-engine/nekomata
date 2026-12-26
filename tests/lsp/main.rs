@@ -5,3 +5,4 @@ mod check_on_save;
 mod client;
 mod colors;
 mod completion;
+mod running_games;

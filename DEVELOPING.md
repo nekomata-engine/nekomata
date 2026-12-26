@@ -423,8 +423,8 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `android`: tests the symbol audit script, then builds `libnekomata.so` for
   arm64-v8a with NDK r27d and audits it. Skipped by the same filter as `web`.
 - `site`: `site-build.yml` builds the website and tests its pages and games in
-  browsers. Runs on a PR that touches `site/**` or its workflows. On `main`,
-  `site.yml` runs the same before it publishes.
+  browsers. Runs on a PR that touches `site/**`, its workflows or the "Share a
+  game" form. On `main`, `site.yml` runs the same before it publishes.
 - `zed` (check name `zed plug-in`): `just check-zed`, on a change to
   `editors/zed/**`, the justfile or `ci.yml`.
 - `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to

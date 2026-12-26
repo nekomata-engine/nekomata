@@ -1,10 +1,10 @@
 // Builds the website into dist/. See README.md.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
-import { MAX_GAME_BYTES, loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
+import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
 import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
@@ -119,8 +119,6 @@ function describe(item) {
   if (item.kind.id === "games") {
     item.game = makeGame({ ...shared, path: item.project, on: pinnedEngine(item.engine), player: `engine/${item.engine}/player.html` });
     item.shot = item.game.shot;
-    const size = statSync(join(OUT, item.game.bundle)).size;
-    if (size > MAX_GAME_BYTES) throw new Error(`${item.id}: the game is ${(size / 1024 / 1024).toFixed(1)} MB, over ${MAX_GAME_BYTES / 1024 / 1024} MB`);
     return;
   }
   item.zip = `community/${item.id}.zip`;

@@ -40,6 +40,14 @@ fmt:
 site:
     cd site && npm ci && npm run build && npm run serve
 
+# Open the pull request that adds a game submitted with the "Share a game" form, by its issue's number. Asks first (needs `gh`; see site/README.md).
+add-game issue:
+    cd site && npm ci --silent && node submission.mjs add {{ issue }}
+
+# Play the community game of a pull request before merging it. Builds the site in a temporary checkout; read the game's code first.
+try-game pr:
+    cd site && npm ci --silent && node try-game.mjs {{ pr }}
+
 # Regenerate the two-tailed cat pixel art (icon, card logo, example sprite tiles). Requires Pillow; output is deterministic.
 cat-art:
     python3 scripts/gen_cat_art.py

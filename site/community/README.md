@@ -71,6 +71,10 @@ commit, and changes `engine` if the game needs it. You can also ask for it with
 [the games form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml),
 which adds new games too.
 
+After you send the form, a comment tells you if something has to be fixed. Edit
+the issue to fix it, and it's checked again. Then I read the game's code and
+play it before I add it. The issue closes when the game is on the site.
+
 If your repository is deleted or made private, the game leaves the site.
 
 ## For all of them

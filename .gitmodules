@@ -4,3 +4,6 @@
 [submodule "site/community/games/obsi/source"]
 	path = site/community/games/obsi/source
 	url = https://github.com/adamico/obsi-nekomata.git
+[submodule "site/community/games/geoarena/source"]
+	path = site/community/games/geoarena/source
+	url = https://github.com/adamico/geoarena-nekomata

@@ -262,8 +262,9 @@ jobs:
 
   # Loads the wasm runtime from `web` in headless Chromium, Firefox and
   # WebKit with a game that plays a sound on its first frame, and fails if
-  # the wasm aborts or no audio reaches the speakers. Mirrors `just
-  # web-smoke`. The bundle is exported with the Linux binary from `check`.
+  # the wasm aborts or no audio reaches the speakers, then with a game that
+  # talks to a local WebSocket server. Mirrors `just web-smoke`. The bundles
+  # are exported with the Linux binary from `check`.
   web-smoke:
     name: web smoke
     needs: [changes, check, web]

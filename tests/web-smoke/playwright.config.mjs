@@ -5,10 +5,12 @@ import { defineConfig, devices } from "@playwright/test";
 const dir = process.env.WEB_SMOKE_DIR;
 if (!dir) throw new Error("WEB_SMOKE_DIR is not set; run scripts/web_smoke_test.sh");
 const port = Number(process.env.WEB_SMOKE_PORT || 3536);
+// net-game/main.lua names this port too, and expects nothing on the next one.
+const ECHO_PORT = 3537;
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "smoke.spec.mjs",
+  testMatch: "*.spec.mjs",
   timeout: 60_000,
   retries: 0,
   reporter: [["list"]],
@@ -17,11 +19,18 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     headless: true,
   },
-  webServer: {
-    command: `node serve.mjs "${dir}" ${port}`,
-    url: `http://127.0.0.1:${port}/index.html`,
-    reuseExistingServer: false,
-  },
+  webServer: [
+    {
+      command: `node serve.mjs "${dir}" ${port}`,
+      url: `http://127.0.0.1:${port}/index.html`,
+      reuseExistingServer: false,
+    },
+    {
+      command: `node echo.mjs ${ECHO_PORT}`,
+      port: ECHO_PORT,
+      reuseExistingServer: false,
+    },
+  ],
   // Each engine with autoplay allowed, so the AudioContext may start
   // without waiting on the browser's gesture heuristics.
   projects: [

@@ -85,3 +85,10 @@ Limits and lifetime:
   game dropped but Lua hasn't collected yet. `net.connect` doesn't collect
   garbage to make room: that would hide a game that reconnects every frame.
 - The largest message a game can receive is 16 MiB, the cap on unread bytes.
+- On the web a connection goes through `web/neko_net.js`, not emscripten's
+  WebSocket library, which lets the exception of a browser that refuses a
+  connection out of `new WebSocket`. Here it becomes `error`, then `close`.
+- Browsers don't tell a page why a connection failed, so the `error` there is
+  general. The browser's own console says more.
+- A server gets 2 s to answer a close on every platform. A browser may wait much
+  longer (Chromium over 15 s), so on the web the engine stops waiting itself.

@@ -164,7 +164,7 @@ See `justfile` for the full list of recipes.
   (requires `emcc` on PATH; see
   [Web Build Notes](#web-build-wasm32-unknown-emscripten-notes))
 - `just web-smoke` - load the web build in headless browsers and check that
-  audio starts (see [Web smoke test](#web-smoke-test))
+  audio starts and connections work (see [Web smoke test](#web-smoke-test))
 - `just measure-instrument <file> [note]` - render an instrument file
   headless and print its peak, RMS (and its distance from the VA model
   init's), and the pitch it plays at `note` and from C2 to C6, measured as
@@ -272,7 +272,14 @@ fails if:
 - an `AnalyserNode` spliced in front of the audio destination reads no signal
   within 10 seconds.
 
-It needs node. The first run installs Playwright and its browsers under
+A second game, `tests/web-smoke/net-game`, checks connections through the
+browser's own WebSocket. It sends a text and a binary message to a Node `ws`
+echo server (`tests/web-smoke/echo.mjs`, on port 3537) and closes, then
+connects where nothing listens (port 3538). Each engine fails if a message
+comes back different, an event is missing or out of order, or the game stops
+running after the `error` and `close`.
+
+It needs node. The first run installs Playwright, `ws` and the browsers under
 `tests/web-smoke/` (the browsers' own system libraries come from
 `npx playwright install-deps` on Ubuntu; other distros may lack WebKit's).
 Extra arguments go to Playwright: `just web-smoke --project firefox` runs one
@@ -282,7 +289,7 @@ binary, as CI does.
 
 To check the test still catches what it guards, `NEKO_SMOKE_FAULT=abort`
 calls emscripten's abort as the game first connects audio to the speakers, and
-`NEKO_SMOKE_FAULT=silent` drops that connection. Each must fail every engine:
+`NEKO_SMOKE_FAULT=silent` drops that connection. Each must fail the audio test in every engine:
 
 ```sh
 NEKO_SMOKE_FAULT=abort scripts/web_smoke_test.sh   # fails: the wasm aborted

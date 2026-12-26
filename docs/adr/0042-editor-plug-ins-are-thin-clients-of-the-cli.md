@@ -1,0 +1,89 @@
+# 42. Editor plug-ins are thin clients of the CLI
+
+Date: 2026-12-26
+
+## Status
+
+Accepted. Not built yet.
+
+## Context
+
+`nekomata init` gives a project API completion and hover docs through
+`meta/nekomata.lua` and `.luarc.json`, in any code editor that runs
+lua-language-server. Running the CLI, completion snippets and script errors
+marked in the code are still missing. So are the features that need to know the
+project: its palette's colors, its asset names, and which file belongs to which
+tools window tab.
+
+VS Code, Zed and Neovim come first. They don't offer the same things. A VS Code
+or Neovim plug-in can add commands and mark errors itself. Zed takes its error
+marks from language servers only, and we found no way for a Zed extension to add
+commands.
+
+## Decision
+
+**The logic lives in the `nekomata` CLI**, and an editor plug-in only connects a
+code editor to it. What the code editor shows while the developer works comes
+from **a language server, `nekomata lsp`**, that runs beside
+lua-language-server and never repeats what that one does.
+
+**The language server** gives:
+
+- the error `check` finds, marked on its line. It checks on each save of a
+  project's Lua file, and a setting turns that off;
+- the errors of any `nekomata dev` running on the project, however it was
+  started;
+- completion of the project's sound, music, image and instrument names;
+- a swatch of the project's own color beside each `gfx.COLOR_*`;
+- opening an instrument, song or animation file in its tools window tab. This
+  starts a new tools window, even when one is open.
+
+**The plug-ins** add commands for `init`, `dev`, `run`, `check`, `tools`,
+`export` and `refresh`, and about 15 completion snippets. In VS Code nothing
+runs on save in an untrusted folder, because a check executes the game's code.
+
+**In Zed, the commands are tasks.** `nekomata init --editor zed` writes
+`.zed/tasks.json` when asked, and never overwrites one.
+
+**The snippets cover nekomata patterns only**, from one source file shared by
+the three plug-ins. Their names start with `neko`, because they are offered in
+every Lua file, nekomata project or not.
+
+**A project is the nearest folder above the open file with both `main.lua` and
+`meta/nekomata.lua`.** LÖVE projects have a `main.lua` too. A single-file game
+can be run and checked by command, never on save.
+
+**A plug-in uses the `nekomata` on the PATH, or the one its setting names.** It
+never downloads the engine. When the engine is missing or too old, it says so
+and links to the install instructions.
+
+**The source is in this repository, under `editors/`.** A workflow copies the
+Neovim plug-in to a `nekomata.nvim` repository, because Neovim's plug-in
+managers install whole repositories. Each plug-in has its own version number.
+
+## Considered options
+
+- **Machine-readable output from `check`, shown by each plug-in**: the first
+  plan, and enough for error marks alone. Colors, completion and `dev`'s errors
+  would each be written once per code editor, and Zed would get none of them.
+- **Logic in each plug-in**, reading the CLI's text output: needs no engine
+  change, but every feature is written three times and breaks when a message is
+  reworded.
+- **One repository per plug-in**: the usual layout, but an API change would
+  need several pull requests, and CI couldn't check the snippets against the
+  engine they are for.
+- **`init` always writing Zed's tasks**: no option to learn, but every project
+  gets a folder that only Zed users need.
+
+## Consequences
+
+- The plug-ins need the engine release that adds `nekomata lsp`. Later features
+  of the language server reach them through an engine update.
+- `check` stops at the first error, so it marks one error at a time.
+- A single-file project gets no check on save.
+- Color swatches need a code editor that shows colors from a language server,
+  which Neovim does from 0.12.
+- The VS Code plug-in brings the Lua language server extension with it, as one
+  the developer can remove. The others document how to add it.
+- Nothing is published before the three plug-ins have been tried from local
+  files.

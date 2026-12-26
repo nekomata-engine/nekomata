@@ -376,7 +376,7 @@ offers the code action **Open in the tools window**. It opens the file in its
 tab, in a new window even when one is already open. It opens the file as it's
 saved, so save your changes first. Code editors list code actions in their
 "quick fix" or "code actions" menu: **Ctrl+.** (**Cmd+.** on macOS) in VS Code
-and Zed, and `gra` in Neovim.
+and Zed, and your own key for code actions in Neovim, often `<leader>ca`.
 
 #### Zed
 

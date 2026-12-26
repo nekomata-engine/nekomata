@@ -1,5 +1,6 @@
 name: Share with the community
 description: Offer a snippet, library, sound, tune, palette or sprite sheet for the website
+labels: ["community-item"]
 title: "Community: "
 body:
   - type: markdown

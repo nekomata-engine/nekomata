@@ -1,7 +1,7 @@
 name: Share a game
 description: Offer a full game for the website, or a new version of one that's there
-title: "Game: "
 labels: ["community-game"]
+title: "Game: "
 body:
   - type: markdown
     attributes:

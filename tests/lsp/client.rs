@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 #[cfg(not(luajit))]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata");
+pub const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata");
 #[cfg(luajit)]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata-jit");
+pub const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata-jit");
 
 /// How long to wait for a message before the test fails. A hang takes 10 s
 /// to be found, and on Windows other tests' checks can come first.
@@ -84,8 +84,13 @@ impl Server {
     /// A server with the settings a code editor starts it with, `null` for
     /// none.
     pub fn start(settings: Value) -> Self {
+        Self::start_at(Path::new(NEKOMATA), settings)
+    }
+
+    /// The same with the engine at `nekomata`.
+    pub fn start_at(nekomata: &Path, settings: Value) -> Self {
         let home = tempfile::TempDir::new().unwrap();
-        let mut process = Command::new(NEKOMATA)
+        let mut process = Command::new(nekomata)
             .arg("lsp")
             .env("HOME", home.path())
             .env("XDG_DATA_HOME", home.path().join("data"))

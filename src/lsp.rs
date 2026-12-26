@@ -9,8 +9,10 @@
 //!
 //! - [`checks`]: a **check** on each save, whose script error [`marks`]
 //!   shows on its line;
-//! - [`running_games`], [`completion`], [`colors`] and [`code_actions`]:
-//!   their place is ready, and none is offered yet.
+//! - [`code_actions`]: opening an instrument, song or animation file in the
+//!   **tools window**;
+//! - [`running_games`], [`completion`] and [`colors`]: their place is
+//!   ready, and none is offered yet.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
 //! text in the code editor, saved or not), [`text`] (positions in it) and
@@ -62,7 +64,8 @@ pub(crate) fn run() -> crate::Result<()> {
         connection,
         documents: Documents::default(),
         marks: Marks::default(),
-        checks: Checks::new(nekomata),
+        checks: Checks::new(nekomata.clone()),
+        nekomata,
         running_games: RunningGames::default(),
         check_on_save: check_on_save(&params["initializationOptions"]).unwrap_or(true),
         told: BTreeMap::new(),
@@ -138,6 +141,9 @@ enum End {
 
 struct Server {
     connection: Connection,
+    /// This engine's file, looked up at the start: `nekomata update` can
+    /// replace it while the server runs.
+    nekomata: PathBuf,
     documents: Documents,
     marks: Marks,
     checks: Checks,
@@ -213,7 +219,16 @@ impl Server {
                 reply::<lt::CodeActionRequest>(request, |p| code_actions::answer(documents, &p))
             }
             LspRequestMethod::WorkspaceExecuteCommand => {
-                reply::<lt::ExecuteCommandRequest>(request, |p| code_actions::execute(&p))
+                let id = request.id.clone();
+                let mut done = Ok(());
+                let response = reply::<lt::ExecuteCommandRequest>(request, |p| {
+                    done = code_actions::execute(&self.nekomata, &p);
+                    None
+                });
+                match done {
+                    Ok(()) => response,
+                    Err(why) => Response::new_err(id, ErrorCode::RequestFailed as i32, why),
+                }
             }
             _ => Response::new_err(
                 request.id,

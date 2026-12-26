@@ -3,3 +3,4 @@
 
 mod check_on_save;
 mod client;
+mod open_in_tools;

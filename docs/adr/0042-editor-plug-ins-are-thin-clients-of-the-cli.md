@@ -4,7 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save.
+Accepted. Built so far: `nekomata lsp` with the check on save, and opening a
+file in the tools window.
 
 ## Context
 

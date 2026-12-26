@@ -4,3 +4,6 @@
 [submodule "site/community/games/obsi/source"]
 	path = site/community/games/obsi/source
 	url = https://github.com/adamico/obsi-nekomata.git
+[submodule "site/community/games/tsuki-defender/source"]
+	path = site/community/games/tsuki-defender/source
+	url = https://github.com/adamico/tsuki-defender

@@ -264,13 +264,15 @@ In Zed, run **task: spawn** from the command palette and pick one:
 
 - `nekomata dev`, `nekomata run`, `nekomata check`, `nekomata tools`,
   `nekomata export` and `nekomata refresh` work on the project. They run in the
-  folder that is open in Zed, so open the project's own folder, not one above
-  it.
+  folder that is open in Zed, not in the project of the file you are editing.
+  So open the project's own folder: from a folder above it, they find no game.
 - `nekomata run (open file)` and `nekomata check (open file)` take the file you
   are editing as a single-file game. Zed lists them only while a file is open,
   and they read the file from disk, so save it first.
 
-The tasks use the `nekomata` on your `PATH`. The file is yours to edit:
+The tasks use the `nekomata` on your `PATH`, even when the [plug-in](#zed)'s
+`path` setting names another one. To use that one here too, write its full path
+as each task's `command`. The file is yours to edit:
 `nekomata refresh` never adds or changes it. If the project already has a
 `.zed/tasks.json`, `init` leaves it alone and says it skipped it; delete it and
 run the command again to get nekomata's.

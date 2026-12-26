@@ -107,6 +107,10 @@ managers install whole repositories. Each plug-in has its own version number.
 - In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.
   Zed starts its own `binary.path` without asking the plug-in, so nothing would
   say that the engine is too old.
+- Zed's tasks know neither the open file's project nor that setting. They run
+  in the folder that is open in Zed, so with several projects in one folder the
+  developer opens the project's own, and they use the `nekomata` on the PATH.
+  `.zed/tasks.json` can be edited to name another one.
 - In Neovim the settings are one table, `vim.g.nekomata`, with the same names as
   in Zed (`path`, `checkOnSave`). The commands need the path too, and Neovim
   skips a server whose command is missing without a word, so the plug-in looks
@@ -116,9 +120,10 @@ managers install whole repositories. Each plug-in has its own version number.
   `package.json`, and the workflow tags it.
 - Without lua-language-server, nothing completes a `require` of an instrument
   file.
-- The VS Code plug-in finds the open file's project itself, by the same rule as
-  the server: its commands need the folder, and it starts no server and shows no
-  message before a project's file is open.
+- The VS Code and Neovim plug-ins find the open file's project themselves, by
+  the same rule as the server: their commands need the folder. In VS Code the
+  plug-in also starts no server and shows no message before a project's file is
+  open.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

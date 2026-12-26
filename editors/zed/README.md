@@ -1,14 +1,22 @@
 # Nekomata for Zed
 
-This plug-in marks the script errors in your
-[Nekomata](https://github.com/nekomata-engine/nekomata) game when you save. It
-starts the engine's language server, `nekomata lsp`, beside lua-language-server,
-which keeps giving you completion and docs for Nekomata's API.
-[Script errors when you save](../../NEKOMATA_MANUAL.md#script-errors-when-you-save)
-in the manual says how the check on save works.
+This plug-in helps you write [Nekomata](https://github.com/nekomata-engine/nekomata)
+games in Zed:
 
-It also offers completion snippets: type `neko` in a Lua file to insert a
-callback, a timer, a state machine, a song and more.
+- **Script errors** are marked in the code when you save, and while
+  `nekomata dev` runs.
+- **Names** of images, music and samples complete as you type them.
+- **Colors** show beside each `gfx.COLOR_*`, from your project's palette.
+- **Instrument, song and animation files** open in the tools window, with a
+  code action.
+- **Completion snippets**: type `neko` in a Lua file to insert a callback, a
+  timer, a state machine, a song and more.
+
+It starts the engine's language server, `nekomata lsp`, beside
+lua-language-server, which keeps giving you completion and docs for Nekomata's
+API. [Nekomata in your code editor](../../NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+in the manual says how each of these works.
+
 [Completion snippets](../../NEKOMATA_MANUAL.md#completion-snippets) in the manual
 lists them. Tab goes to a snippet's next blank. When a completion list is open,
 the first Tab picks from the list and the next one moves on.
@@ -55,6 +63,16 @@ nekomata init --editor zed
 Then pick one with **task: spawn** in the command palette. See
 [Zed tasks](../../NEKOMATA_MANUAL.md#zed-tasks) in the manual.
 
+Two things to know:
+
+- They run in the folder that is open in Zed, not in the project of the open
+  file. In a folder with several projects, open one project's own folder to use
+  them.
+- They use the `nekomata` on your `PATH`, not the plug-in's
+  [`path`](#settings). If you set that, write the same path as each task's
+  `command` in `.zed/tasks.json`, or the marks and the tasks come from two
+  engines.
+
 ## Settings
 
 In Zed's settings file (**zed: open settings file**), or a project's
@@ -74,8 +92,8 @@ In Zed's settings file (**zed: open settings file**), or a project's
 ```
 
 - `path`: the engine to use, as a full path (`~` doesn't work). Without it, the
-  plug-in uses the `nekomata` on your `PATH`. After you change it, run
-  **editor: restart language server**.
+  plug-in uses the `nekomata` on your `PATH`. The [tasks](#commands) don't read
+  it. After you change it, run **editor: restart language server**.
 - `checkOnSave`: `false` turns the check on save off. It's on by default, and a
   change works right away.
 

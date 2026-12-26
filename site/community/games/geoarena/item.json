@@ -1,0 +1,12 @@
+{
+  "title": "Geoarena",
+  "author": "kc00l",
+  "url": "https://github.com/adamico",
+  "license": "MIT",
+  "description": "A puzzle shooter where you capture the board cell by cell while monsters hunt you. Hide on your own ground, grow into new shapes, find the door and beat the boss.",
+  "tags": [
+    "puzzle",
+    "shooter"
+  ],
+  "engine": "4.0.0"
+}

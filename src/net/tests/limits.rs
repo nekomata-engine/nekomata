@@ -163,17 +163,20 @@ fn a_reset_frees_every_place() {
 #[test]
 fn connections_that_failed_take_no_place() {
     let url = unreachable_url();
+    // As many as may be open, twice. All at once, because Windows takes 2
+    // seconds to call an address unreachable.
     let mut game = Online::run(&format!(
         "function _config() return {{ network = true }} end\n\
-         function _init() Conns = {{}} end\n\
+         function _init() Rounds = 0; Conns = {{}} end\n\
          function _update()\n\
-         \x20 local last = Conns[#Conns]\n\
-         \x20 if not last or last.status == 'closed' then\n\
-         \x20   Conns[#Conns + 1] = net.connect({url:?})\n\
+         \x20 for _, conn in ipairs(Conns) do\n\
+         \x20   if conn.status ~= 'closed' then return end\n\
          \x20 end\n\
+         \x20 for i = 1, 8 do Conns[i] = net.connect({url:?}) end\n\
+         \x20 Rounds = Rounds + 1\n\
          end"
     ));
-    game.step_until("#Conns == 12");
+    game.step_until("Rounds == 2");
 }
 
 /// A server that sends `count` messages of `size` bytes each time the

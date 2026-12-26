@@ -41,6 +41,12 @@ const BATCH_BYTES: usize = 64 << 10;
 /// leads nowhere.
 const HEAD_START: Duration = Duration::from_millis(250);
 
+/// How many bytes one call hands the system. Windows takes a send whole,
+/// however big, while its socket's buffer has any room: one message would
+/// count as sent long before it is, and go on being sent once the game
+/// dropped the connection.
+const SEND_BYTES: usize = 64 << 10;
+
 /// How often an ending connection looks whether the server still takes what
 /// was sent: nothing wakes the thread for that.
 const GLANCE: Duration = Duration::from_millis(100);
@@ -217,7 +223,7 @@ impl IoThread {
         &self,
         addrs: impl Iterator<Item = SocketAddr>,
     ) -> io::Result<Option<Wire>> {
-        let mut addrs = addrs.peekable();
+        let mut addrs = addrs.enumerate().peekable();
         let mut trying: Vec<Wire> = Vec::new();
         let mut next_at = Instant::now();
         let mut failure = io::Error::new(ErrorKind::NotFound, "the host has no address");
@@ -226,24 +232,14 @@ impl IoThread {
                 return Ok(None);
             }
             if Instant::now() >= next_at
-                && let Some(addr) = addrs.next()
+                && let Some((key, addr)) = addrs.next()
             {
-                match Wire::connecting(addr, Arc::clone(&self.poller)) {
+                match Wire::connecting(addr, Arc::clone(&self.poller), key) {
                     Ok(wire) => {
                         trying.push(wire);
                         next_at = Instant::now() + HEAD_START;
                     }
                     Err(e) => failure = e,
-                }
-            }
-            for wire in std::mem::take(&mut trying) {
-                match wire.has_connected() {
-                    Ok(true) => return Ok(Some(wire)),
-                    Ok(false) => trying.push(wire),
-                    Err(e) => {
-                        failure = e;
-                        next_at = Instant::now();
-                    }
                 }
             }
             let more = addrs.peek().is_some();
@@ -254,12 +250,28 @@ impl IoThread {
                 return Err(failure);
             }
             for wire in &trying {
-                // The socket takes writes once it has connected or failed.
                 wire.write_blocked.set(true);
                 wire.wake_when_ready()?;
             }
             let left = more.then(|| next_at.saturating_duration_since(Instant::now()));
-            self.poller.wait(&mut Events::new(), left)?;
+            let mut events = Events::new();
+            self.poller.wait(&mut events, left)?;
+            for wire in std::mem::take(&mut trying) {
+                // The socket takes writes once it has connected or failed,
+                // and not before. Asking for the server's address instead
+                // doesn't tell: Windows gives it while still connecting.
+                if !events.iter().any(|e| e.key == wire.key && e.writable) {
+                    trying.push(wire);
+                    continue;
+                }
+                match wire.tcp.take_error() {
+                    Ok(None) => return Ok(Some(wire)),
+                    Ok(Some(e)) | Err(e) => {
+                        failure = e;
+                        next_at = Instant::now();
+                    }
+                }
+            }
         }
     }
 
@@ -302,6 +314,24 @@ impl IoThread {
         // server takes nothing more.
         let mut grace: Option<Grace> = None;
         loop {
+            // Before any writing: what the server said before it hung up can
+            // still be there, and on Windows not for long.
+            let mut idle = false;
+            match socket.read() {
+                Ok(tungstenite::Message::Text(text)) => {
+                    self.inbox.message(Message::Text(text.as_str().to_owned()));
+                }
+                Ok(tungstenite::Message::Binary(bytes)) => {
+                    self.inbox.message(Message::Binary(bytes.into()));
+                }
+                Ok(tungstenite::Message::Close(frame)) => {
+                    self.answer_close(&mut socket, wire);
+                    return Ok(Ending::Closed(frame));
+                }
+                Ok(_) => {}
+                Err(e) if is_blocked(&e) => idle = true,
+                Err(e) => return Err(e),
+            }
             // It opened too late, or its last message didn't fit.
             if self.inbox.status() == Status::Closed {
                 self.outbox.say_goodbye(socket, wire);
@@ -329,22 +359,6 @@ impl IoThread {
             self.outbox.write(&mut socket)?;
             if wire.write_failed.get() {
                 grace.get_or_insert_with(|| Grace::new(wire));
-            }
-            let mut idle = false;
-            match socket.read() {
-                Ok(tungstenite::Message::Text(text)) => {
-                    self.inbox.message(Message::Text(text.as_str().to_owned()));
-                }
-                Ok(tungstenite::Message::Binary(bytes)) => {
-                    self.inbox.message(Message::Binary(bytes.into()));
-                }
-                Ok(tungstenite::Message::Close(frame)) => {
-                    self.answer_close(&mut socket, wire);
-                    return Ok(Ending::Closed(frame));
-                }
-                Ok(_) => {}
-                Err(e) if is_blocked(&e) => idle = true,
-                Err(e) => return Err(e),
             }
             // Also while messages keep coming: they don't extend it.
             let left = grace.as_mut().map(|grace| grace.left(wire));
@@ -559,6 +573,8 @@ impl From<Message> for tungstenite::Message {
 struct Wire {
     tcp: TcpStream,
     poller: Arc<Poller>,
+    /// Which of the poller's sockets it is.
+    key: usize,
     /// Whether a write found the socket full since the last rest.
     write_blocked: Cell<bool>,
     /// Whether the server takes nothing more. What it said before may still
@@ -569,18 +585,16 @@ struct Wire {
 }
 
 impl Wire {
-    /// The sockets on the poller share it: a wait's events aren't read.
-    const KEY: usize = 0;
-
-    fn new(tcp: TcpStream, poller: Arc<Poller>) -> io::Result<Self> {
+    fn new(tcp: TcpStream, poller: Arc<Poller>, key: usize) -> io::Result<Self> {
         tcp.set_nonblocking(true)?;
         // A game's messages are small and shouldn't wait to be grouped.
         tcp.set_nodelay(true)?;
         // SAFETY: `Drop` takes the socket off the poller before closing it.
-        unsafe { poller.add(&tcp, polling::Event::none(Self::KEY))? };
+        unsafe { poller.add(&tcp, polling::Event::none(key))? };
         Ok(Self {
             tcp,
             poller,
+            key,
             write_blocked: Cell::new(false),
             write_failed: Cell::new(false),
             written: Cell::new(0),
@@ -588,20 +602,12 @@ impl Wire {
     }
 
     /// One that starts connecting to `addr`.
-    fn connecting(addr: SocketAddr, poller: Arc<Poller>) -> io::Result<Self> {
+    fn connecting(addr: SocketAddr, poller: Arc<Poller>, key: usize) -> io::Result<Self> {
         let tcp = socket2::Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
-        let wire = Self::new(tcp.into(), poller)?;
+        let wire = Self::new(tcp.into(), poller, key)?;
         match SockRef::from(&wire.tcp).connect(&addr.into()) {
             Err(e) if !is_under_way(&e) => Err(e),
             _ => Ok(wire),
-        }
-    }
-
-    /// Whether it has connected yet, or why it can't.
-    fn has_connected(&self) -> io::Result<bool> {
-        match self.tcp.take_error()? {
-            Some(e) => Err(e),
-            None => Ok(self.tcp.peer_addr().is_ok()),
         }
     }
 
@@ -612,7 +618,8 @@ impl Wire {
 
     /// How many bytes the system took and the server's hasn't confirmed: on
     /// a slow network that can be seconds' worth. Windows doesn't say, so
-    /// there it is 0.
+    /// there it is 0: it holds little more than [`SEND_BYTES`] unless the
+    /// network is fast.
     fn unconfirmed(&self) -> u64 {
         #[cfg(any(target_os = "linux", android))]
         {
@@ -658,7 +665,7 @@ impl Wire {
     /// Has the poller's next wait end when the socket is ready, as
     /// [`rest`](Self::rest) says.
     fn wake_when_ready(&self) -> io::Result<()> {
-        let interest = polling::Event::new(Self::KEY, true, self.write_blocked.take());
+        let interest = polling::Event::new(self.key, true, self.write_blocked.take());
         self.poller.modify(&self.tcp, interest)
     }
 
@@ -705,7 +712,7 @@ impl Write for Socket {
         if wire.write_failed.get() {
             return Ok(buf.len());
         }
-        match (&wire.tcp).write(buf) {
+        match send_in_pieces(buf, |piece| (&wire.tcp).write(piece)) {
             Ok(written) => {
                 wire.written.set(wire.written.get() + written as u64);
                 Ok(written)
@@ -726,11 +733,33 @@ impl Write for Socket {
     }
 }
 
+/// Has `send` take `buf`, at most [`SEND_BYTES`] a call, until it takes no
+/// more. Returns how much it took; an error only when that is nothing.
+fn send_in_pieces(
+    buf: &[u8],
+    mut send: impl FnMut(&[u8]) -> io::Result<usize>,
+) -> io::Result<usize> {
+    let mut taken = 0;
+    for piece in buf.chunks(SEND_BYTES) {
+        match send(piece) {
+            Ok(sent) => {
+                taken += sent;
+                if sent < piece.len() {
+                    break;
+                }
+            }
+            // The next write meets it again.
+            Err(_) if taken > 0 => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(taken)
+}
+
 // Not through a game: that takes a host name with two addresses, and no name
 // has the same two on every machine.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, desktop))]
 mod tests {
-    use super::super::tests::full_server;
     use super::*;
 
     fn thread() -> (IoThread, Sender<Order>) {
@@ -758,15 +787,18 @@ mod tests {
         Ok(wire.tcp.peer_addr().unwrap().port())
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_address_that_never_answers_doesnt_keep_the_next_one_waiting() {
-        let (dead, _full) = full_server();
+        let (dead, _full) = super::super::tests::full_server();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let live = server.local_addr().unwrap().port();
         assert_eq!(first_of(&[dead, live]).unwrap(), live);
         assert_eq!(first_of(&[live, dead]).unwrap(), live);
     }
 
+    // Windows tries a refused address for 2 seconds, so there it is also one
+    // that is slow to answer.
     #[test]
     fn a_refused_address_moves_on_to_the_next_until_none_is_left() {
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -777,5 +809,23 @@ mod tests {
         assert_eq!(first_of(&[refused, live]).unwrap(), live);
         let error = first_of(&[refused, refused]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+    }
+    #[test]
+    fn a_system_that_takes_any_send_whole_still_gets_a_big_message_bit_by_bit() {
+        // Winsock's rule: a send fits while less than the buffer's size waits.
+        const BUFFER: usize = 128 << 10;
+        let mut waiting = 0;
+        let mut send = |piece: &[u8]| {
+            if waiting >= BUFFER {
+                return Err(ErrorKind::WouldBlock.into());
+            }
+            waiting += piece.len();
+            Ok(piece.len())
+        };
+        let message = vec![0; 12_000_000];
+        let taken = send_in_pieces(&message, &mut send).unwrap();
+        assert!((BUFFER..BUFFER + SEND_BYTES).contains(&taken), "{taken}");
+        let full = send_in_pieces(&message[taken..], &mut send).unwrap_err();
+        assert_eq!(full.kind(), ErrorKind::WouldBlock);
     }
 }

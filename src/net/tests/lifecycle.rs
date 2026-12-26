@@ -287,8 +287,16 @@ fn a_server_in_the_middle_of_sending_still_hears_the_close() {
     std::thread::sleep(Duration::from_millis(100));
     dropped.send(()).unwrap();
     let first = heard.recv_timeout(PATIENCE).unwrap();
+    // The server is still sending when the game's side is gone, which resets
+    // the connection. Windows then throws away what the server hadn't read,
+    // the close included, so there it may only hear that the game left.
+    let cut_off = cfg!(windows)
+        && matches!(&first, Err(tungstenite::Error::Io(e)) if matches!(
+            e.kind(),
+            std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+        ));
     assert!(
-        matches!(first, Ok(tungstenite::Message::Close(Some(_)))),
+        cut_off || matches!(first, Ok(tungstenite::Message::Close(Some(_)))),
         "{first:?}"
     );
 }

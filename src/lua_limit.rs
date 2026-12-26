@@ -49,8 +49,10 @@ return function() sethook(raise, "", 1) end
         LuaHookTriggers::new().every_nth_instruction(LIMIT_EVERY),
         move |lua, _| {
             if passed() {
-                lua.named_registry_value::<LuaFunction>(RAISE_FROM_NOW)?
-                    .call::<()>(())?;
+                // It fails only without memory, and the next call tries again.
+                let _ = lua
+                    .named_registry_value::<LuaFunction>(RAISE_FROM_NOW)
+                    .and_then(|raise_from_now| raise_from_now.call::<()>(()));
             }
             Ok(LuaVmState::Continue)
         },

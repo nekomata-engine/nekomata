@@ -9,12 +9,13 @@
 //!
 //! - [`checks`]: a **check** on each save, whose script error [`marks`]
 //!   shows on its line;
-//! - [`running_games`], [`completion`], [`colors`] and [`code_actions`]:
-//!   their place is ready, and none is offered yet.
+//! - [`completion`]: the names of the project's images, music and samples;
+//! - [`running_games`], [`colors`] and [`code_actions`]: their place is
+//!   ready, and none is offered yet.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
-//! text in the code editor, saved or not), [`text`] (positions in it) and
-//! [`uri`].
+//! text in the code editor, saved or not), [`text`] (positions in it),
+//! [`lua_text`] (its tokens) and [`uri`].
 //!
 //! Standard output belongs to the protocol. Nothing in this process may
 //! print there, so nothing here may log with `msg::info!` or run a game's
@@ -25,6 +26,7 @@ mod code_actions;
 mod colors;
 mod completion;
 mod documents;
+mod lua_text;
 mod marks;
 mod project;
 mod running_games;

@@ -323,6 +323,29 @@ vim.lsp.config("nekomata", {
 vim.lsp.enable("nekomata")
 ```
 
+### Asset names in your code editor
+
+`nekomata lsp` also completes the names of a project's files while you type
+them. The list opens when you type the quote, or when you ask your code editor
+for completion inside the string:
+
+| Where | What is offered |
+|---|---|
+| the image name in `gfx.img`, `gfx.img_ex`, `gfx.img_sspr`, `gfx.img_sspr_ex`, `gfx.img_size` and `gfx.has_img` | the images in `images/` |
+| the track in `music.play`, `music.loop` and `music.play_ex` | the tracks in `music/` |
+| a `sample` field, as in `{ sample = "jump" }` | the sounds in `sfx/` |
+
+A file you add is in the list the next time it opens, without restarting
+anything. Only a name written right there is completed, not one inside a longer
+expression such as `gfx.img(hurt and "hero_hurt" or "hero")`.
+
+The name of an instrument file in `require "instruments.jump"` comes from
+lua-language-server, which completes every module of the project. Without it,
+nothing completes there.
+
+In any other string, and beside these names, lua-language-server offers words
+from the file. Neovim's built-in completion can list those words first.
+
 ## Working with Coding Agents
 
 Every project carries guidance for coding agents, so an agent that opens the

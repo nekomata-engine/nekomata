@@ -4,8 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save, and the plug-in
-for Zed.
+Accepted. Built so far: `nekomata lsp` with the check on save and the
+completion of asset names, and the plug-in for Zed.
 
 ## Context
 
@@ -34,7 +34,8 @@ lua-language-server and never repeats what that one does.
   project's Lua file, and a setting turns that off;
 - the errors of any `nekomata dev` running on the project, however it was
   started;
-- completion of the project's sound, music, image and instrument names;
+- completion of the project's image, music and sample names. A `require` of an
+  instrument file is left to lua-language-server, which already completes it;
 - a swatch of the project's own color beside each `gfx.COLOR_*`;
 - opening an instrument, song or animation file in its tools window tab. This
   starts a new tools window, even when one is open.
@@ -90,6 +91,8 @@ managers install whole repositories. Each plug-in has its own version number.
 - In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.
   Zed starts its own `binary.path` without asking the plug-in, so nothing would
   say that the engine is too old.
+- Without lua-language-server, nothing completes a `require` of an instrument
+  file.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

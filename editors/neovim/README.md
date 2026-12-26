@@ -40,7 +40,9 @@ With Neovim 0.12's own plug-in manager:
 vim.pack.add({ "https://github.com/nekomata-engine/nekomata.nvim" })
 ```
 
-From a local copy of the engine's repository, with lazy.nvim:
+From a local copy of the engine's repository, run `scripts/setup_neovim.sh` there:
+it finds your config, sets the plug-in and the engine's path up, and connects
+LuaSnip or blink.cmp to the snippets. Or do it by hand, with lazy.nvim:
 
 ```lua
 { dir = "/full/path/to/nekomata/editors/neovim", lazy = false }

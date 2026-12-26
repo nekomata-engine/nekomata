@@ -195,6 +195,11 @@ build (`just build-vscode`) takes the file from there.
 lints it against the API of the `nvim` on your `PATH`; CI uses 0.11.0, the
 oldest version it supports, so a function that came later fails there.
 
+`scripts/setup_neovim.sh` sets your own Neovim up to use the plug-in and the
+debug engine of this checkout. It shows you the one file it adds to your config,
+connects LuaSnip or blink.cmp to the completion snippets, and tests the result.
+Delete that file to undo it.
+
 `.github/workflows/neovim.yml` copies it to
 [nekomata.nvim](https://github.com/nekomata-engine/nekomata.nvim) when it changes
 on `main`, and tags the `version` in its `package.json` when that is a new one.

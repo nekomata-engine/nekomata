@@ -81,7 +81,9 @@ impl Opening {
     ///   - an instrument, song or animation file of a project opens in it;
     ///   - `main.lua`, or a script outside any project, stands for the
     ///     folder it's in;
-    ///   - any other file in a project is an error;
+    ///   - any other file in a project is an error. A file deeper in is in
+    ///     the nearest folder with `main.lua` and `meta/nekomata.lua`, as for
+    ///     the language server;
     ///   - a path to nothing opens no project, unless it points into one.
     pub(super) fn of(arg: &str) -> Result<Self, String> {
         let project = |dir: &Path| Self {
@@ -105,7 +107,10 @@ impl Opening {
         let main = absolute
             .ancestors()
             .skip(1)
-            .map(|dir| dir.join("main.lua"))
+            .enumerate()
+            // Further up, a `main.lua` alone can be any Lua program's.
+            .filter(|(up, dir)| *up == 0 || dir.join("meta/nekomata.lua").is_file())
+            .map(|(_, dir)| dir.join("main.lua"))
             .find(|main| main.is_file());
         match (script, main) {
             (Ok(script), main) if main.as_ref().is_none_or(|main| *main == absolute) => {
@@ -207,9 +212,18 @@ mod tests {
     }
 
     #[test]
+    fn a_main_script_further_up_does_not_take_over_a_single_file_game() {
+        let dir = folder(&["main.lua", "games/pong/pong.lua"]);
+        let opening = open(&dir, "games/pong/pong.lua").unwrap();
+        let pong = dir.path().join("games").join("pong");
+        assert_eq!(opening.project_dir, Some(pong));
+    }
+
+    #[test]
     fn another_file_in_a_project_is_an_error_that_says_what_opens() {
         let dir = folder(&[
             "main.lua",
+            "meta/nekomata.lua",
             "enemy.lua",
             "world/tiles.lua",
             "sends/cave.lua",
@@ -234,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_missing_from_a_project_is_an_error() {
-        let dir = folder(&["main.lua", "songs/boss.lua"]);
+        let dir = folder(&["main.lua", "meta/nekomata.lua", "songs/boss.lua"]);
         let error = open(&dir, "songs/bos.lua").unwrap_err();
         assert!(error.contains("there is no file"), "{error}");
     }

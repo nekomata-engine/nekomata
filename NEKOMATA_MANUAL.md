@@ -293,7 +293,14 @@ A few things to know:
 - Saving again replaces a check that is still running.
 - The setting `checkOnSave` turns the check on save off. It's on by default.
 
-#### Connecting a code editor
+#### Zed
+
+Nekomata's plug-in for Zed starts `nekomata lsp` for you. It isn't in Zed's
+extension list yet:
+[its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/zed/README.md)
+says how to install it from a local folder.
+
+#### Connecting another code editor
 
 Any code editor that can run a language server works. Give it:
 

@@ -64,6 +64,10 @@ subdirs. Key modules:
 
 `runtime/nekomata.lua` + `runtime/util.lua` are Lua shipped into every game.
 
+`editors/` holds the editor plug-ins, thin clients of `nekomata lsp` and the CLI
+(ADR 0042). `editors/zed` is a crate of its own that no cargo command at the root
+builds: `just check-zed` does.
+
 ### Platform gating
 
 Gate on the cfg aliases `build.rs` defines, never on a raw `target_os`

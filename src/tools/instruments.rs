@@ -59,7 +59,7 @@ mod screen;
 
 use super::audition;
 use super::bounce;
-use super::editor_file::{self, ConfirmDelete, EditorFiles, Event};
+use super::editor_file::{self, ConfirmDelete, EditorFiles, Event, scroll_to};
 use super::encoder::{self, Action, Encoders, Entry, TextEntry, geometry};
 use super::factory_presets::{self, FactoryPreset};
 use super::instrument_banks::{self, Selection, View};
@@ -256,12 +256,18 @@ impl State {
         }
     }
 
-    /// Opens instrument `name`.
-    #[cfg(test)]
+    /// Opens instrument file `name`, as picking it in the list does.
     pub(super) fn select(&mut self, name: &str) {
         self.files.rescan();
         self.files.pick_name(name);
+        self.scroll = self.files.scroll_to_picked(self.scroll, LIST_H);
         self.sync(0.0);
+    }
+
+    /// The open file's name, and whether it's read-only.
+    #[cfg(test)]
+    pub(super) fn open_file(&self) -> Option<(&str, bool)> {
+        Some((self.files.open_name()?, self.files.read_only().is_some()))
     }
 
     /// A seed for the next Randomize or Mutate.
@@ -1805,14 +1811,6 @@ fn draw_picker(
         None => {}
     }
     state.close_picker();
-}
-
-/// The first row a list of `len` rows showing `rows` at a time scrolls to
-/// for `row` to be in view, moving no further than it must from `scroll`.
-fn scroll_to(row: usize, scroll: i32, rows: usize, len: usize) -> i32 {
-    let (row, rows, len) = (row as i32, rows as i32, len as i32);
-    let last = (len - rows).max(0);
-    scroll.clamp((row + 1 - rows).max(0), row).min(last)
 }
 
 /// Assign, beside the samples picker's list: gives the part the

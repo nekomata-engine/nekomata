@@ -89,6 +89,17 @@ Bring your own sprite editor, map editor and `.wav` sound tools.
 
 ![Pause menu showing Continue, Settings, Clear Save Data, Reset Game, and Quit](docs/images/menu.png)
 
+## In your code editor
+
+Plug-ins for [VS Code](editors/vscode/README.md), [Zed](editors/zed/README.md)
+and [Neovim](editors/neovim/README.md) mark script errors on their line when you
+save and while `nekomata dev` runs. They also complete image, music and sample
+names, show your palette's colors beside `gfx.COLOR_*`, and add completion
+snippets. [More](NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
+
+They need an engine newer than v4.0.0. Each plug-in's README says how to install
+it.
+
 ## Who it's for
 
 Nekomata is for rapid 2D pixel-art prototyping in Lua. It's a good fit if you

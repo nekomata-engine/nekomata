@@ -1,0 +1,42 @@
+[
+  {
+    "label": "nekomata dev",
+    "command": "nekomata",
+    "args": ["dev"]
+  },
+  {
+    "label": "nekomata run",
+    "command": "nekomata",
+    "args": ["run"]
+  },
+  {
+    "label": "nekomata check",
+    "command": "nekomata",
+    "args": ["check"]
+  },
+  {
+    "label": "nekomata tools",
+    "command": "nekomata",
+    "args": ["tools"]
+  },
+  {
+    "label": "nekomata export",
+    "command": "nekomata",
+    "args": ["export"]
+  },
+  {
+    "label": "nekomata refresh",
+    "command": "nekomata",
+    "args": ["refresh"]
+  },
+  {
+    "label": "nekomata run (open file)",
+    "command": "nekomata",
+    "args": ["run", "$ZED_FILE"]
+  },
+  {
+    "label": "nekomata check (open file)",
+    "command": "nekomata",
+    "args": ["check", "$ZED_FILE"]
+  }
+]

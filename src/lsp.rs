@@ -37,7 +37,8 @@ mod text;
 mod uri;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use gen_lsp_types as lt;
@@ -111,7 +112,7 @@ pub(crate) fn run() -> crate::Result<()> {
 }
 
 /// What the server can do, as the code editor is told once at the start.
-/// Each feature gives its own part, `None` until it's built.
+/// Each feature gives its own part.
 fn capabilities() -> lt::ServerCapabilities {
     lt::ServerCapabilities {
         text_document_sync: Some(
@@ -123,12 +124,29 @@ fn capabilities() -> lt::ServerCapabilities {
             }
             .into(),
         ),
-        completion_provider: completion::capability(),
-        color_provider: colors::capability(),
-        code_action_provider: code_actions::capability(),
-        execute_command_provider: code_actions::command_capability(),
+        completion_provider: Some(completion::capability()),
+        color_provider: Some(colors::capability()),
+        code_action_provider: Some(code_actions::capability()),
+        execute_command_provider: Some(code_actions::command_capability()),
         ..Default::default()
     }
+}
+
+/// A `nekomata` to start beside the server, which nobody sees or hears:
+/// standard output belongs to the protocol, and on Windows a console would
+/// open, because a code editor has none.
+fn quiet_command(nekomata: &Path) -> Command {
+    let mut command = Command::new(nekomata);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    command
 }
 
 /// The `checkOnSave` setting in `settings`, the code editor's settings for

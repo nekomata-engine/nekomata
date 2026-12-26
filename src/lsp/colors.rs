@@ -11,8 +11,8 @@ use super::lua_text::{self, Kind, Token};
 use super::text;
 use crate::palette::{COLOR_NAMES, Palette};
 
-pub(super) fn capability() -> Option<lt::ColorProvider> {
-    Some(true.into())
+pub(super) fn capability() -> lt::ColorProvider {
+    true.into()
 }
 
 pub(super) fn answer(

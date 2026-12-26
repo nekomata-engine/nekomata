@@ -209,6 +209,26 @@ The workflow pushes with a deploy key: its public half is in `nekomata.nvim`, wi
 write access, and the private half is this repository's `NVIM_DEPLOY_KEY` secret.
 Without the secret, the workflow ends without doing anything.
 
+## Publishing the editor plug-ins
+
+Each plug-in has its own version, apart from the engine's. One that needs
+something new in the engine waits for the engine's release. #543, #544 and #545
+have the steps for the first time: the accounts, keys and names.
+
+- **Neovim**: raise `version` in `editors/neovim/package.json`. Once that is on
+  `main`, the workflow above does the rest.
+- **VS Code**: raise `version` in `editors/vscode/package.json` and run
+  `npm install` there to update the lock file. From `main`, run
+  `just build-vscode`. Upload the `.vsix` on the
+  [Marketplace's publisher page](https://marketplace.visualstudio.com/manage),
+  then send the same file to Open VSX:
+  `npx ovsx publish editors/vscode/nekomata-<version>.vsix -p <token>`.
+- **Zed**: raise `version` in `editors/zed/extension.toml`. Once that is on
+  `main`, open a pull request to
+  [zed-industries/extensions](https://github.com/zed-industries/extensions) that
+  moves the `extensions/nekomata` submodule to that commit and changes `version`
+  in `extensions.toml`. Its checks need the license files in `editors/zed`.
+
 ## Adding Lua API bindings
 
 Every Rust callback exposed to user Lua (anything registered with

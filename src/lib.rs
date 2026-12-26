@@ -237,6 +237,10 @@ enum Command {
     Init {
         /// Directory to initialize. Defaults to ".". Created if missing.
         path: Option<String>,
+        /// Also write the files this code editor needs. `zed` adds
+        /// `.zed/tasks.json`, nekomata's commands as Zed tasks.
+        #[arg(long, value_enum)]
+        editor: Option<init::CodeEditor>,
     },
     /// Open the Nekomata tools window (instrument, song, sheet and other
     /// editors). Defaults to the current directory.
@@ -468,7 +472,9 @@ pub fn main() -> ExitCode {
             Some(Command::Check { path, frames }) => {
                 check::run(path.as_deref().unwrap_or("."), frames)
             }
-            Some(Command::Init { path }) => init::run(path.as_deref().unwrap_or(".")),
+            Some(Command::Init { path, editor }) => {
+                init::run(path.as_deref().unwrap_or("."), editor)
+            }
             Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
             Some(Command::Export {
@@ -838,6 +844,27 @@ mod tests {
         assert!(
             matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5 }) if p == "game")
         );
+    }
+
+    #[test]
+    fn init_takes_a_code_editor_it_knows() {
+        let cli = Cli::try_parse_from(["nekomata", "init"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                path: None,
+                editor: None
+            })
+        ));
+        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                path: Some(p),
+                editor: Some(init::CodeEditor::Zed)
+            }) if p == "game"
+        ));
+        assert!(Cli::try_parse_from(["nekomata", "init", "--editor", "nano"]).is_err());
     }
 
     #[test]

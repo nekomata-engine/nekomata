@@ -293,7 +293,7 @@ It works in projects made with `nekomata init`: a file belongs to the nearest
 folder above it that has both `main.lua` and `meta/nekomata.lua`. Other files,
 such as a LÖVE project's or a single-file game, are left alone.
 
-To set it up, see [Zed](#zed) or
+To set it up, see [Zed](#zed), [VS Code](#vs-code) or
 [Connecting another code editor](#connecting-another-code-editor).
 
 #### Script errors when you save
@@ -381,6 +381,16 @@ yet:
 [its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/zed/README.md)
 says how to install it from a local folder.
 
+#### VS Code
+
+Nekomata's plug-in for VS Code starts `nekomata lsp` for you and adds the
+[completion snippets](#completion-snippets) and commands: type `Nekomata` in the
+command palette to start `dev`, `run`, `check`, `tools`, `export`, `refresh` or
+`init` in VS Code's terminal. In a folder you haven't trusted, nothing is checked
+when you save. The plug-in isn't in the Marketplace yet:
+[its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/vscode/README.md)
+says how to install it from a file.
+
 #### Connecting another code editor
 
 Any code editor that can run a language server works. Give it:
@@ -430,7 +440,7 @@ Your code editor offers them in every Lua file, in a Nekomata project or not,
 which is why their names all start with `neko`. They come with the plug-in, not
 with `nekomata lsp`: a code editor you
 [connect by hand](#connecting-another-code-editor) doesn't have them. The plug-in
-for [Zed](#zed) does.
+for [Zed](#zed) does, and so does the one for [VS Code](#vs-code).
 
 ## Working with Coding Agents
 

@@ -175,7 +175,8 @@ See `justfile` for the full list of recipes.
 
 The snippets the editor plug-ins offer are in `editors/snippets/lua.json`, in
 the VS Code snippet format. Edit only that file, then run `just snippets` to
-update the copies the plug-ins have committed.
+update the copies the plug-ins have committed. The VS Code plug-in has none: its
+build (`just build-vscode`) takes the file from there.
 
 - The body keeps to what VS Code, Zed and Neovim all read: blanks are
   `${1:default}`, and `$0` is where the cursor ends. Repeat a blank with its
@@ -409,6 +410,9 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   `site.yml` runs the same before it publishes.
 - `zed` (check name `zed plug-in`): `just check-zed`, on a change to
   `editors/zed/**`, the justfile or `ci.yml`.
+- `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to
+  `editors/vscode/**`, the snippets, the justfile or `ci.yml`. Uploads the
+  installable `.vsix` as `nekomata-vscode`.
 - `ci-ok` (check name `ci ok`): passes when every other job succeeded or was
   skipped. It is the only status check the `main` ruleset requires, because
   skipped matrix jobs never report their per-OS names.

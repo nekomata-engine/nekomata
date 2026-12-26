@@ -1,0 +1,143 @@
+{
+  "name": "nekomata",
+  "displayName": "Nekomata",
+  "description": "Script errors, commands and completion snippets for games made with the Nekomata engine.",
+  "version": "0.1.0",
+  "publisher": "nekomata-engine",
+  "license": "SEE LICENSE IN dist/LICENSE.txt",
+  "homepage": "https://nekomata-engine.github.io/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nekomata-engine/nekomata",
+    "directory": "editors/vscode"
+  },
+  "bugs": "https://github.com/nekomata-engine/nekomata/issues",
+  "icon": "icon.png",
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Extension Packs"
+  ],
+  "keywords": [
+    "game engine",
+    "lua",
+    "pixel art"
+  ],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:lua"
+  ],
+  "extensionPack": [
+    "sumneko.lua"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Until you trust the folder, saving a file doesn't check the game, because a check runs its code.",
+      "restrictedConfigurations": [
+        "nekomata.path"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "nekomata.init",
+        "category": "Nekomata",
+        "title": "Init"
+      },
+      {
+        "command": "nekomata.dev",
+        "category": "Nekomata",
+        "title": "Dev"
+      },
+      {
+        "command": "nekomata.run",
+        "category": "Nekomata",
+        "title": "Run"
+      },
+      {
+        "command": "nekomata.runFile",
+        "category": "Nekomata",
+        "title": "Run Open File"
+      },
+      {
+        "command": "nekomata.check",
+        "category": "Nekomata",
+        "title": "Check"
+      },
+      {
+        "command": "nekomata.checkFile",
+        "category": "Nekomata",
+        "title": "Check Open File"
+      },
+      {
+        "command": "nekomata.tools",
+        "category": "Nekomata",
+        "title": "Tools"
+      },
+      {
+        "command": "nekomata.export",
+        "category": "Nekomata",
+        "title": "Export"
+      },
+      {
+        "command": "nekomata.refresh",
+        "category": "Nekomata",
+        "title": "Refresh"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "nekomata.runFile",
+          "when": "editorLangId == lua"
+        },
+        {
+          "command": "nekomata.checkFile",
+          "when": "editorLangId == lua"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Nekomata",
+      "properties": {
+        "nekomata.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The engine to use, as a full path (`~` doesn't work). When it's empty, the plug-in uses the `nekomata` on your `PATH`."
+        },
+        "nekomata.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Check the project when you save one of its Lua files, and mark the script error. A check runs the game's code. In a folder you haven't trusted, it's always off."
+        }
+      }
+    },
+    "snippets": [
+      {
+        "language": "lua",
+        "path": "./dist/snippets.json"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc",
+    "build": "node build.mjs",
+    "package": "npm run check && npm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vscode-languageclient": "^12.0.0"
+  }
+}

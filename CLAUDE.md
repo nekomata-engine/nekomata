@@ -67,7 +67,8 @@ subdirs. Key modules:
 
 `editors/` holds the editor plug-ins, thin clients of `nekomata lsp` and the CLI
 (ADR 0042). `editors/zed` is a crate of its own that no cargo command at the root
-builds: `just check-zed` does.
+builds: `just check-zed` does. `editors/vscode` is a Node package that `just build-vscode`
+builds into its `.vsix`.
 
 ### Platform gating
 

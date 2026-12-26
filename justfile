@@ -115,6 +115,10 @@ check-zed:
     cd editors/zed && cargo clippy --release --locked --target wasm32-wasip2 -- -D warnings
     cd editors/zed && cargo build --release --locked --target wasm32-wasip2
 
+# Type check and build the VS Code plug-in (editors/vscode) into the file that installs it, editors/vscode/nekomata-<version>.vsix. Needs node 22.
+build-vscode:
+    cd editors/vscode && npm ci && npm run package
+
 # Copy the completion snippets (editors/snippets/lua.json) into each editor plug-in that has a copy. A test in `just ok` fails when one differs.
 snippets:
     for copy in editors/*/snippets/lua.json; do cp editors/snippets/lua.json "$copy"; done

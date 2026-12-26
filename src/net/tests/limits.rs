@@ -1,0 +1,294 @@
+//! The fixed limits: how long connecting takes, how many connections are
+//! open, and how much waits to be read or sent.
+
+use std::sync::mpsc::channel;
+
+use super::*;
+
+#[test]
+fn a_connection_that_doesnt_open_in_time_gives_an_error_then_a_close() {
+    // Accepts, never answers the handshake, and says when the client left.
+    let (left, client_left) = channel();
+    let server = TestServer::tcp(move |mut stream| {
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        let _ = left.send(());
+    });
+    let timeout = Duration::from_millis(500);
+    let mut game = Online::with(
+        &bundled(&logger(&server.url(), "")),
+        Connections::with_connect_timeout(timeout),
+    );
+    assert_eq!(game.eval::<String>("Conn.status"), "connecting");
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "error the connection didn't open within 0.5 seconds",
+            "close nil '' unclean"
+        ]
+    );
+    assert_eq!(game.eval::<String>("Conn.status"), "closed");
+    client_left
+        .recv_timeout(PATIENCE)
+        .expect("the server still has the client");
+}
+
+#[test]
+fn a_server_that_answers_too_late_finds_the_connection_closed() {
+    let timeout = Duration::from_millis(200);
+    let (heard, server_heard) = channel();
+    let server = TestServer::tcp(move |stream| {
+        std::thread::sleep(timeout * 2);
+        let mut client = tungstenite::accept(stream).unwrap();
+        let _ = heard.send(client.read());
+    });
+    let mut game = Online::with(
+        &bundled(&logger(&server.url(), "")),
+        Connections::with_connect_timeout(timeout),
+    );
+    // The game reads nothing until the server has answered.
+    let last = server_heard.recv_timeout(PATIENCE).unwrap();
+    assert!(
+        matches!(last, Ok(tungstenite::Message::Close(_))),
+        "{last:?}"
+    );
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "error the connection didn't open within 0.2 seconds",
+            "close nil '' unclean"
+        ]
+    );
+}
+
+#[test]
+fn an_open_connection_outlives_the_connect_timeout() {
+    let server = TestServer::echo();
+    let timeout = Duration::from_secs(1);
+    let mut game = Online::with(
+        &bundled(&logger(&server.url(), "")),
+        Connections::with_connect_timeout(timeout),
+    );
+    game.step_until("#Log == 1");
+    std::thread::sleep(timeout);
+    game.eval::<()>("Conn:send('still here')");
+    game.step_until("#Log == 2");
+    assert_eq!(game.events(), ["open", "text still here"]);
+}
+
+#[test]
+fn a_ninth_connection_raises_until_another_closes() {
+    let server = TestServer::echo();
+    let mut game = Online::run(&format!(
+        "function _config() return {{ network = true }} end\n\
+         function _init() Conns = {{}} end\n\
+         function _update() end\n\
+         function Connect()\n\
+         \x20 local ok, conn = pcall(net.connect, {:?})\n\
+         \x20 if ok then Conns[#Conns + 1] = conn end\n\
+         \x20 return ok or conn\n\
+         end",
+        server.url()
+    ));
+    for _ in 0..8 {
+        assert!(game.eval::<bool>("Connect() == true"));
+    }
+    let error: String = game.eval("Connect()");
+    assert!(
+        error.contains("net.connect: 8 connections are already open"),
+        "{error}"
+    );
+
+    game.step_until("Conns[3].status == 'open'");
+    game.eval::<()>("Conns[3]:close()");
+    game.step_until("Conns[3].status == 'closed'");
+    assert!(game.eval::<bool>("Connect() == true"));
+    assert!(game.eval::<bool>("Connect() ~= true"), "one place was free");
+}
+
+#[test]
+fn connections_that_failed_take_no_place() {
+    // Nothing listens there once the listener is gone.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}", free.local_addr().unwrap());
+    drop(free);
+    let mut game = Online::run(&format!(
+        "function _config() return {{ network = true }} end\n\
+         function _init() Conns = {{}} end\n\
+         function _update()\n\
+         \x20 local last = Conns[#Conns]\n\
+         \x20 if not last or last.status == 'closed' then\n\
+         \x20   Conns[#Conns + 1] = net.connect({url:?})\n\
+         \x20 end\n\
+         end"
+    ));
+    game.step_until("#Conns == 12");
+}
+
+/// A server that sends `count` messages of `size` bytes each time the
+/// client asks.
+fn sender(count: usize, size: usize) -> TestServer {
+    TestServer::websocket(move |client| {
+        while let Ok(tungstenite::Message::Text(_)) = client.read() {
+            for _ in 0..count {
+                if client.send("x".repeat(size).into()).is_err() {
+                    return;
+                }
+            }
+        }
+    })
+}
+
+/// A game that asks the server for messages when it opens, and logs only
+/// how many came.
+const ASKS_ONCE: &str = "function On_event(e)\n\
+    \x20 if e.type == 'open' then Conn:send('go') end\n\
+    \x20 if e.type == 'message' then table.remove(Log); Got = (Got or 0) + 1 end\n\
+    end";
+
+/// Waits for the connection to close while the game reads no events.
+#[track_caller]
+fn close_unread(game: &mut Online) {
+    let started = Instant::now();
+    while game.eval::<String>("Conn.status") != "closed" {
+        assert!(started.elapsed() < PATIENCE, "still open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn too_many_unread_events_close_the_connection_and_stay_readable() {
+    let server = sender(2000, 1);
+    let mut game = Online::log(&server.url(), ASKS_ONCE);
+    game.step_until("#Log == 1");
+    close_unread(&mut game);
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "open",
+            "error more than 1024 events were waiting to be read; \
+             read conn:events() every frame",
+            "close nil '' unclean"
+        ]
+    );
+    // The messages up to the cap are still there.
+    assert!(game.eval::<bool>("Got <= 1024 and Got >= 1000"));
+}
+
+#[test]
+fn too_many_unread_bytes_close_the_connection() {
+    let server = sender(20, 1 << 20);
+    let mut game = Online::log(&server.url(), ASKS_ONCE);
+    game.step_until("#Log == 1");
+    close_unread(&mut game);
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "open",
+            "error more than 16 MiB of messages were waiting to be read; \
+             read conn:events() every frame",
+            "close nil '' unclean"
+        ]
+    );
+    assert_eq!(game.eval::<usize>("Got"), 16);
+}
+
+#[test]
+fn messages_the_game_read_dont_count_as_unread() {
+    // Three rounds: 1800 events and 18 MB in all, a third of it at a time.
+    let server = sender(600, 10_000);
+    let mut game = Online::log(
+        &server.url(),
+        "Got = 0\n\
+         function On_event(e)\n\
+         \x20 if e.type == 'message' then Got = Got + 1 end\n\
+         \x20 if e.type ~= 'close' and Got % 600 == 0 and Got < 1800 then Conn:send('go') end\n\
+         end",
+    );
+    game.step_until("Got == 1800");
+    assert_eq!(game.eval::<String>("Conn.status"), "open");
+}
+
+#[test]
+fn a_message_over_the_cap_on_its_own_says_so() {
+    let server = sender(1, (16 << 20) + 1);
+    let mut game = Online::log(&server.url(), ASKS_ONCE);
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "open",
+            "error the server sent a message over 16 MiB, the most a game can receive",
+            "close nil '' unclean"
+        ]
+    );
+}
+
+/// A server that completes the handshake, then reads nothing.
+fn deaf() -> TestServer {
+    TestServer::websocket(|_client| std::thread::sleep(PATIENCE * 2))
+}
+
+#[test]
+fn sending_to_a_server_that_stopped_reading_never_blocks_and_closes_at_the_cap() {
+    // More than the cap and what the system buffers for a socket together.
+    let server = deaf();
+    let mut game = Online::log(
+        &server.url(),
+        "Sent = 0\n\
+         function On_event(e)\n\
+         \x20 if e.type ~= 'open' then return end\n\
+         \x20 local chunk = ('x'):rep(1024 * 1024)\n\
+         \x20 while Sent < 64 and Conn:send(chunk) do Sent = Sent + 1 end\n\
+         \x20 After = Conn.status\n\
+         end",
+    );
+    let started = Instant::now();
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "open",
+            "error more than 16 MiB of sent messages were waiting for the network; \
+             send less, or less often",
+            "close nil '' unclean"
+        ]
+    );
+    assert!(started.elapsed() < PATIENCE, "a send waited for the server");
+    assert_eq!(game.eval::<String>("After"), "closed");
+    let sent: usize = game.eval("Sent");
+    assert!((16..64).contains(&sent), "{sent} messages were queued");
+}
+
+#[test]
+fn messages_that_went_out_dont_count_as_unsent() {
+    // The server acknowledges each of 40 messages of 1 MiB. The game keeps
+    // 4 on their way, so the queue is never empty and never near the cap.
+    let server = TestServer::websocket(|client| {
+        while client.read().is_ok() {
+            if client.send("got".into()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut game = Online::log(
+        &server.url(),
+        "Got = 0\n\
+         local chunk = ('x'):rep(1024 * 1024)\n\
+         function On_event(e)\n\
+         \x20 if e.type == 'open' then for _ = 1, 4 do Conn:send(chunk) end end\n\
+         \x20 if e.type == 'message' then Got = Got + 1; Conn:send(chunk) end\n\
+         end",
+    );
+    game.step_until("Got >= 40");
+    assert_eq!(game.eval::<String>("Conn.status"), "open");
+}
+
+#[test]
+fn closing_ends_even_with_messages_the_server_wont_read() {
+    let server = deaf();
+    let mut game = Online::log(
+        &server.url(),
+        "function On_event(e)\n\
+         \x20 if e.type == 'open' then Conn:send(('x'):rep(15000000)); Conn:close() end\n\
+         end",
+    );
+    assert_eq!(game.events_until_close(), ["open", "close nil '' unclean"]);
+}

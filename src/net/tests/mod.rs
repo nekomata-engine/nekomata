@@ -2,6 +2,7 @@
 //! a [`TestServer`] and reads what the game logged.
 
 mod arguments;
+mod limits;
 mod messages;
 
 use std::rc::Rc;
@@ -47,6 +48,18 @@ function _update()
 end
 "#;
 
+/// [`LOGGER`] connecting to `url`, after `extra`.
+fn logger(url: &str, extra: &str) -> String {
+    format!("Url = {url:?}\n{extra}\n{LOGGER}")
+}
+
+/// A project that is only a `main.lua`.
+fn bundled(main: &str) -> Rc<dyn VirtualFs> {
+    let mut bundle = crate::bundle::Bundle::new();
+    bundle.insert("main.lua", main.as_bytes().to_vec());
+    Rc::new(crate::vfs::BundleBacked::new(bundle))
+}
+
 /// A Lua game on an engine link that reaches the network, with no window.
 struct Online {
     game: Game,
@@ -55,18 +68,19 @@ struct Online {
 impl Online {
     /// Runs `main` as the game's `main.lua`.
     fn run(main: &str) -> Self {
-        let mut bundle = crate::bundle::Bundle::new();
-        bundle.insert("main.lua", main.as_bytes().to_vec());
-        let vfs: Rc<dyn VirtualFs> = Rc::new(crate::vfs::BundleBacked::new(bundle));
-        Self::on(&vfs)
+        Self::on(&bundled(main))
     }
 
     /// Runs the project in `vfs`: one on disk can be edited for a reset or
     /// a live reload.
     fn on(vfs: &Rc<dyn VirtualFs>) -> Self {
+        Self::with(vfs, Connections::new())
+    }
+
+    fn with(vfs: &Rc<dyn VirtualFs>, connections: Connections) -> Self {
         let id = crate::game_id::GameId::resolve(Some("com.nekomata.test"), None, None);
         let link = EngineLink {
-            net: Rc::new(Connections::new()),
+            net: Rc::new(connections),
             ..EngineLink::headless(id)
         };
         let lua_vm = crate::config::declared_lua_vm(vfs);
@@ -76,7 +90,7 @@ impl Online {
 
     /// Runs [`LOGGER`] connecting to `url`, after `extra`.
     fn log(url: &str, extra: &str) -> Self {
-        let online = Self::run(&format!("Url = {url:?}\n{extra}\n{LOGGER}"));
+        let online = Self::run(&logger(url, extra));
         assert_eq!(online.game.last_error(), None);
         online
     }
@@ -96,7 +110,7 @@ impl Online {
             assert!(
                 started.elapsed() < PATIENCE,
                 "never saw `{done}`; the log is {:?}",
-                self.events()
+                self.eval::<Option<Vec<String>>>("Log")
             );
             self.step();
             std::thread::sleep(Duration::from_millis(1));

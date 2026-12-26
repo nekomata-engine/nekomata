@@ -3776,7 +3776,7 @@ end
 - **`net.connect(url, opts)`** returns a connection at once and connects in the
   background. `opts.protocols` is a list of subprotocols to offer the server.
   It raises an error for an invalid URL, a malformed or repeated subprotocol,
-  or a game without `network = true`. A network failure never raises: it
+  a game without `network = true`, or a ninth open connection. A network failure never raises: it
   arrives as events.
 - **`conn:events()`** iterates over the events that arrived since the last
   time:
@@ -3794,6 +3794,18 @@ end
   code is `1000` or `3000` to `4999`, and the reason at most 123 bytes of
   UTF-8. Anything else raises an error.
 - **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`.
+
+The limits are fixed:
+
+- At most 8 connections are open at once, counting those still connecting or
+  closing. A closed one frees its place. Close a connection you're done with:
+  one you only stop referencing keeps its place until Lua collects it.
+- A connection that hasn't opened after 30 seconds gives `error`, then `close`.
+- At most 1024 events, or 16 MiB of messages, wait to be read. One more closes
+  the connection, so read `conn:events()` every frame. What was waiting is
+  still there to read, then an `error` that says why, then the `close`.
+- At most 16 MiB of sent messages wait for the network. A send that goes over
+  returns `false` and closes the connection the same way.
 
 `wss://` URLs, and every connection in a web build, don't work yet: they give
 `error`, then `close`. `nekomata check` never touches the network, so there

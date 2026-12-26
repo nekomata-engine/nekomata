@@ -18,5 +18,9 @@ impl Link {
 
     pub(super) fn send(&self, _message: Message) {}
 
+    pub(super) fn unsent(&self) -> usize {
+        0
+    }
+
     pub(super) fn close(&self, _code: Option<u16>, _reason: String) {}
 }

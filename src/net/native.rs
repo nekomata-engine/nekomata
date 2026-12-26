@@ -7,28 +7,35 @@
 //! socket is ready or an order comes, so nothing waits on a slow server.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use polling::{Events, Poller};
 use tungstenite::client::IntoClientRequest;
-use tungstenite::error::ProtocolError;
+use tungstenite::error::{CapacityError, ProtocolError};
 use tungstenite::handshake::HandshakeError;
 use tungstenite::handshake::client::Request as Handshake;
-use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, WebSocket};
 
-use super::inbox::Inbox;
+use super::inbox::{self, Inbox, Status};
 use super::{Message, Request};
 
 /// How long the server gets to answer a close before the connection ends
 /// without its answer, as browsers do.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// How many bytes of messages go to the WebSocket together. The next ones
+/// wait until these are on the wire, so that `unsent` counts down as they
+/// leave.
+const BATCH_BYTES: usize = 64 << 10;
 
 /// What the game's side asks of the I/O thread.
 enum Order {
@@ -43,6 +50,8 @@ enum Order {
 pub(super) struct Link {
     orders: Sender<Order>,
     poller: Arc<Poller>,
+    /// The size of the messages ordered and not yet on the wire.
+    unsent: Arc<AtomicUsize>,
 }
 
 impl Link {
@@ -53,10 +62,16 @@ impl Link {
             let (orders, receiver) = channel();
             let thread_poller = Arc::clone(&poller);
             let thread_inbox = Arc::clone(&inbox);
+            let unsent = Arc::new(AtomicUsize::new(0));
+            let outbox = Outbox::new(Arc::clone(&unsent));
             std::thread::Builder::new()
                 .name("nekomata-net".into())
-                .spawn(move || run(&request, &thread_inbox, &receiver, thread_poller))?;
-            Ok(Self { orders, poller })
+                .spawn(move || run(&request, &thread_inbox, &receiver, outbox, thread_poller))?;
+            Ok(Self {
+                orders,
+                poller,
+                unsent,
+            })
         };
         start()
             .map_err(|e| inbox.failed(format!("can't start the connection: {e}")))
@@ -64,7 +79,12 @@ impl Link {
     }
 
     pub(super) fn send(&self, message: Message) {
+        self.unsent.fetch_add(message.len(), Ordering::Relaxed);
         self.order(Order::Send(message));
+    }
+
+    pub(super) fn unsent(&self) -> usize {
+        self.unsent.load(Ordering::Relaxed)
     }
 
     pub(super) fn close(&self, code: Option<u16>, reason: String) {
@@ -89,14 +109,21 @@ impl Drop for Link {
 enum Ending {
     /// Both sides closed it, with what the server's close said.
     Closed(Option<CloseFrame>),
-    /// The game dropped it, so nobody reads how it ended.
+    /// The game dropped it, or its inbox ended it, so there is nothing to
+    /// report.
     Abandoned,
 }
 
 /// The I/O thread: connects, talks until the connection ends, and reports
 /// the ending.
-fn run(request: &Request, inbox: &Inbox, orders: &Receiver<Order>, poller: Arc<Poller>) {
-    match connect_and_talk(request, inbox, orders, poller) {
+fn run(
+    request: &Request,
+    inbox: &Inbox,
+    orders: &Receiver<Order>,
+    outbox: Outbox,
+    poller: Arc<Poller>,
+) {
+    match connect_and_talk(request, inbox, orders, outbox, poller) {
         Ok(Ending::Closed(frame)) => {
             let (code, reason) = frame.map_or((None, String::new()), |f| {
                 (Some(f.code.into()), f.reason.to_string())
@@ -112,6 +139,7 @@ fn connect_and_talk(
     request: &Request,
     inbox: &Inbox,
     orders: &Receiver<Order>,
+    outbox: Outbox,
     poller: Arc<Poller>,
 ) -> Result<Ending, String> {
     if request.url.scheme_str() == Some("wss") {
@@ -130,7 +158,7 @@ fn connect_and_talk(
         return Ok(Ending::Abandoned);
     };
     inbox.opened();
-    talk(&mut socket, &wire, inbox, orders).map_err(|e| describe(&e))
+    talk(&mut socket, &wire, inbox, orders, outbox).map_err(|e| describe(&e))
 }
 
 /// The WebSocket handshake's HTTP request.
@@ -166,7 +194,11 @@ fn shake_hands<S: Read + Write>(
     wire: &Wire,
     orders: &Receiver<Order>,
 ) -> Result<Option<WebSocket<S>>, String> {
-    let mut step = tungstenite::client(request, stream);
+    // A bigger message fails as it arrives, not once it is all in memory.
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(inbox::MAX_UNREAD_BYTES))
+        .max_frame_size(Some(inbox::MAX_UNREAD_BYTES));
+    let mut step = tungstenite::client::client_with_config(request, stream, Some(config));
     loop {
         match step {
             Ok((socket, _response)) => return Ok(Some(socket)),
@@ -190,34 +222,36 @@ fn talk<S: Read + Write>(
     wire: &Wire,
     inbox: &Inbox,
     orders: &Receiver<Order>,
+    mut outbox: Outbox,
 ) -> Result<Ending, Error> {
     let mut close_by: Option<Instant> = None;
     loop {
+        // It opened too late, or its last message didn't fit.
+        if inbox.status() == Status::Closed {
+            outbox.say_goodbye(socket);
+            return Ok(Ending::Abandoned);
+        }
         loop {
             match orders.try_recv() {
-                Ok(Order::Send(message)) => {
-                    unless_blocked(socket.write(message.into()))?;
-                }
+                Ok(Order::Send(message)) => outbox.waiting.push_back(Outgoing::Message(message)),
                 Ok(Order::Close(code, reason)) => {
                     let frame = code.map(|code| CloseFrame {
                         code: code.into(),
                         reason: reason.into(),
                     });
-                    unless_blocked(socket.close(frame))?;
+                    outbox.waiting.push_back(Outgoing::Close(frame));
+                    // From now, not from when the close goes out: a server
+                    // that stopped reading may never let it.
                     close_by = Some(Instant::now() + CLOSE_GRACE);
                 }
                 Ok(Order::Abandon) | Err(TryRecvError::Disconnected) => {
-                    // Tells the server if the wire takes it, without waiting.
-                    let _ = socket.close(Some(CloseFrame {
-                        code: CloseCode::Normal,
-                        reason: "".into(),
-                    }));
+                    outbox.say_goodbye(socket);
                     return Ok(Ending::Abandoned);
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
-        unless_blocked(socket.flush())?;
+        outbox.write(socket)?;
         match socket.read() {
             Ok(tungstenite::Message::Text(text)) => {
                 inbox.message(Message::Text(text.as_str().to_owned()));
@@ -239,6 +273,79 @@ fn talk<S: Read + Write>(
             }
             Err(e) => return Err(e),
         }
+    }
+}
+
+/// What goes out to the server.
+enum Outgoing {
+    Message(Message),
+    Close(Option<CloseFrame>),
+}
+
+/// What the game sent, in order, until the wire takes it.
+struct Outbox {
+    waiting: VecDeque<Outgoing>,
+    /// The size of the messages the WebSocket is writing.
+    writing: usize,
+    /// What [`Link::unsent`] reads.
+    unsent: Arc<AtomicUsize>,
+}
+
+impl Outbox {
+    fn new(unsent: Arc<AtomicUsize>) -> Self {
+        Self {
+            waiting: VecDeque::new(),
+            writing: 0,
+            unsent,
+        }
+    }
+
+    /// Writes as much as the wire takes without blocking.
+    fn write<S: Read + Write>(&mut self, socket: &mut WebSocket<S>) -> Result<(), Error> {
+        loop {
+            match socket.flush() {
+                Err(e) if is_blocked(&e) => return Ok(()),
+                other => other?,
+            }
+            self.unsent.fetch_sub(self.writing, Ordering::Relaxed);
+            self.writing = 0;
+            if self.waiting.is_empty() {
+                return Ok(());
+            }
+            while self.writing < BATCH_BYTES
+                && let Some(next) = self.waiting.pop_front()
+            {
+                self.write_one(socket, next)?;
+            }
+        }
+    }
+
+    fn write_one<S: Read + Write>(
+        &mut self,
+        socket: &mut WebSocket<S>,
+        next: Outgoing,
+    ) -> Result<(), Error> {
+        unless_blocked(match next {
+            Outgoing::Message(message) => {
+                self.writing += message.len();
+                socket.write(message.into())
+            }
+            Outgoing::Close(frame) => socket.close(frame),
+        })
+    }
+
+    /// Sends what is waiting and tells the server the connection is over,
+    /// as far as the wire takes it without waiting.
+    fn say_goodbye<S: Read + Write>(mut self, socket: &mut WebSocket<S>) {
+        while let Some(next) = self.waiting.pop_front() {
+            if self.write_one(socket, next).is_err() {
+                return;
+            }
+        }
+        let _ = socket.close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            reason: "".into(),
+        }));
     }
 }
 
@@ -276,6 +383,7 @@ fn describe(error: &Error) -> String {
         Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
             "the connection was lost".into()
         }
+        Error::Capacity(CapacityError::MessageTooLong { .. }) => inbox::too_big(),
         Error::Io(e) => format!("the connection was lost: {e}"),
         other => other.to_string(),
     }

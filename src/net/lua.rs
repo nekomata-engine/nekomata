@@ -78,9 +78,10 @@ pub(crate) fn register_api(lua: &Lua, connections: &Rc<Connections>) -> LuaResul
     let connections = Rc::clone(connections);
     let connect = lua.create_function(move |lua, (url, opts): (LuaString, Option<LuaTable>)| {
         let handle = request(&connections, &url, opts)
+            .and_then(|request| connections.connect(request).map_err(LuaError::RuntimeError))
             .map_err(|e| named("net.connect", e))
-            .and_then(|request| {
-                let held = lua.create_userdata(Held(connections.connect(request)))?;
+            .and_then(|connection| {
+                let held = lua.create_userdata(Held(connection))?;
                 new_handle.call::<LuaTable>(held)
             });
         caught(handle)

@@ -24,6 +24,7 @@
 
 use mlua::prelude::*;
 
+use crate::game::PhaseWatch;
 use crate::lua_vm::LuaVm;
 
 /// Game render dimensions in pixels. Travels as a unit through every
@@ -347,31 +348,22 @@ impl Config {
 /// game names `lua_vm` in code ([`crate::preprocess::names_in_code`]), so
 /// a `lua55` game's `main.lua` runs once at startup, as it always has.
 pub fn declared_lua_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaVm {
-    declared_lua_vm_with(vfs, |_| Ok(())).unwrap_or_default()
+    declared_lua_vm_with(vfs, &()).unwrap_or_default()
 }
 
-/// [`declared_lua_vm`], with `prepare` run on the throwaway VM before any
-/// of the game's code: `nekomata check` arms its deadline there, so a game
-/// that hangs can't hang this. A failed read is the `Err`.
+/// [`declared_lua_vm`], with `watch` told of the throwaway VM and of each
+/// phase that runs the game's code: a `nekomata check` of a game that hangs
+/// mustn't hang here. A failed read is the `Err`.
 pub(crate) fn declared_lua_vm_with(
     vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>,
-    prepare: impl FnOnce(&Lua) -> LuaResult<()>,
-) -> Result<LuaVm, UnreadConfig> {
+    watch: &impl PhaseWatch,
+) -> Result<LuaVm, LuaError> {
     if !names_lua_vm(vfs.as_ref()) {
         return Ok(LuaVm::Lua55);
     }
-    let failed_in = |phase| move |error| UnreadConfig { phase, error };
-    let lua = throwaway_vm(vfs, prepare).map_err(failed_in("initial load"))?;
-    let config = Config::try_read_from_lua(&lua, None).map_err(failed_in("_config"))?;
-    Ok(config.lua_vm)
-}
-
-/// Why [`declared_lua_vm_with`] couldn't read a game's `_config()`.
-#[cfg_attr(not(desktop), expect(dead_code, reason = "only a check reads it"))]
-pub(crate) struct UnreadConfig {
-    /// The phase that failed, as the session's error text names it.
-    pub(crate) phase: &'static str,
-    pub(crate) error: LuaError,
+    let lua = throwaway_vm(vfs, watch)?;
+    watch.enter("_config");
+    Ok(Config::try_read_from_lua(&lua, None)?.lua_vm)
 }
 
 /// Whether any `.lua` file of the game names `lua_vm` in code.
@@ -385,7 +377,7 @@ fn names_lua_vm(vfs: &dyn crate::vfs::VirtualFs) -> bool {
 /// `_config()`. Loading the script or calling `_config()` failing is the
 /// `Err`.
 fn read_in_throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResult<Config> {
-    Config::try_read_from_lua(&throwaway_vm(vfs, |_| Ok(()))?, None)
+    Config::try_read_from_lua(&throwaway_vm(vfs, &())?, None)
 }
 
 /// A VM that has run the project's `main.lua`, for reading `_config()`
@@ -393,21 +385,22 @@ fn read_in_throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResu
 /// (`unsafe_new`, so file-scope `debug.*` works) with the `luajit`
 /// environment, so a `luajit` game that uses `bit` at file scope loads on
 /// `lua55` too. `print` goes nowhere: the session's own load prints.
-/// `prepare` runs on it before anything else.
+/// `watch` is told of it and of the load.
 fn throwaway_vm(
     vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>,
-    prepare: impl FnOnce(&Lua) -> LuaResult<()>,
+    watch: &impl PhaseWatch,
 ) -> LuaResult<Lua> {
     use crate::api::{register_data_api, setup_api};
     use crate::assets::{install_require, load_script};
 
     let lua = unsafe { Lua::unsafe_new() };
-    prepare(&lua)?;
+    watch.prepare(&lua)?;
     setup_api(&lua, false, LuaVm::Luajit)?;
     let quiet = lua.create_function(|_, _: LuaMultiValue| Ok(()))?;
     lua.globals().set("print", quiet)?;
     install_require(&lua, vfs.clone())?;
     register_data_api(&lua, vfs.clone())?;
+    watch.enter("initial load");
     load_script(&lua, vfs.as_ref())?;
     Ok(lua)
 }

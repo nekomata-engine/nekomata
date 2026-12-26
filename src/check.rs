@@ -14,19 +14,22 @@
 //! A file of its own keeps it apart from what the game prints. It appears
 //! whole once the check is over, so a check that was killed, or a game
 //! that ended the process itself, leaves none.
-use std::cell::Cell;
+mod deadline;
+
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use mlua::prelude::*;
 
 use crate::api::draw_fns::{PIXEL_READS, StandIns};
 use crate::config::Config;
-use crate::game::{EngineLink, Game};
+use crate::game::{EngineLink, Game, PhaseWatch};
 use crate::lua_vm::LuaVm;
 use crate::script_error::ScriptError;
 use crate::vfs::VirtualFs;
+use deadline::Deadline;
 
 /// The fixed frame time a check steps the game by.
 const DT: f32 = 1.0 / 60.0;
@@ -46,15 +49,9 @@ enum Outcome {
 enum Failure {
     /// A script error, named by the phase it came from
     /// (`_init: main.lua:3: ...`), in `frame`: 0 for the initial load,
-    /// `_config` and `_init`. It was already printed as it happened.
+    /// `_config` and `_init`. It's printed as it happens, by whatever
+    /// found it.
     Script {
-        #[cfg_attr(
-            not(test),
-            expect(
-                dead_code,
-                reason = "the CLI prints it as it happens; tests read it here"
-            )
-        )]
         error: String,
         /// The first error, in parts. A hang has no place.
         parts: ScriptError,
@@ -65,7 +62,7 @@ enum Failure {
 }
 
 /// How long one phase of a check may run before it fails as a hang.
-const DEADLINE: Duration = Duration::from_secs(10);
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// `nekomata check [path] [--frames N] [--report FILE]`: checks the game
 /// at `path_arg` and says how it went, in `report` too when there is one.
@@ -81,7 +78,16 @@ pub(crate) fn run(path_arg: &str, frames: u32, report: Option<&Path>) -> crate::
             _ => {}
         }
     }
-    let result = open_and_check(path_arg, frames);
+    let deadline = Deadline::new(LIMIT);
+    deadline::watch_over(deadline.clone(), report.map(Path::to_path_buf));
+    let result = open_and_check(path_arg, frames, &deadline);
+    deadline.over();
+    conclude(result, report)
+}
+
+/// Writes how a check went to `report`, when there is one, and gives what
+/// is left to say of it: an `Err` for one that failed.
+fn conclude(result: Result<Outcome, Failure>, report: Option<&Path>) -> crate::Result<()> {
     if let Some(file) = report {
         write_report(file, &report_json(&result)).map_err(|e| report_error(file, &e))?;
     }
@@ -98,14 +104,18 @@ pub(crate) fn run(path_arg: &str, frames: u32, report: Option<&Path>) -> crate::
 /// Checks the game at `path_arg` for `frames` frames. A `luajit` game goes
 /// on in `nekomata-jit`, which gets the same arguments and writes the
 /// report.
-fn open_and_check(path_arg: &str, frames: u32) -> Result<Outcome, Failure> {
+fn open_and_check(
+    path_arg: &str,
+    frames: u32,
+    deadline: &Arc<Deadline>,
+) -> Result<Outcome, Failure> {
     let vfs = crate::open_game(path_arg, true).map_err(Failure::Build)?;
-    let lua_vm = declared_lua_vm(&vfs, DEADLINE)?;
+    let lua_vm = declared_lua_vm_within(deadline, &vfs)?;
     crate::jit_handoff::hand_off_declared(|| lua_vm).map_err(Failure::Build)?;
     // After the hand-off, so the `nekomata` that waits for its
     // `nekomata-jit` on Windows doesn't keep the turn from it.
     let turn = Turn::take();
-    check_on(&turn, &vfs, lua_vm, frames, DEADLINE)
+    check_on(&turn, &vfs, lua_vm, frames, deadline)
 }
 
 /// A check's turn: no other check runs while it lasts, whichever process
@@ -191,43 +201,38 @@ fn failure_line(frame: u32) -> String {
 }
 
 /// The **Lua VM** the game in `vfs` declares, failing as a hang when
-/// reading it, which runs the main script and `_config`, takes longer
-/// than `within`. Any other failure to read it reads `lua55`, and the
-/// check that follows shows the real error.
-fn declared_lua_vm(vfs: &Rc<dyn VirtualFs>, within: Duration) -> Result<LuaVm, Failure> {
-    let deadline = Deadline::new(within);
-    let read = crate::config::declared_lua_vm_with(vfs, |lua| arm_deadline(lua, deadline.clone()));
-    match read {
-        Ok(lua_vm) => Ok(lua_vm),
-        Err(e) if e.error.to_string().contains(&deadline.message()) => {
-            let error = format!("{}: {}", e.phase, deadline.message());
+/// reading it, which runs the main script and `_config`, runs past
+/// `deadline`. Any other failure to read it reads `lua55`, and the check
+/// that follows shows the real error.
+fn declared_lua_vm_within(
+    deadline: &Arc<Deadline>,
+    vfs: &Rc<dyn VirtualFs>,
+) -> Result<LuaVm, Failure> {
+    let declared = crate::config::declared_lua_vm_with(vfs, deadline);
+    deadline.leave();
+    if let Some(hang) = deadline.hang() {
+        if let Failure::Script { error, .. } = &hang {
             crate::msg::err!("{error}");
-            Err(Failure::Script {
-                parts: ScriptError::parse(&error, &[], |_| None),
-                error,
-                frame: 0,
-            })
         }
-        Err(_) => Ok(LuaVm::Lua55),
+        return Err(hang);
     }
+    Ok(declared.unwrap_or_default())
 }
 
 /// Checks the game `vfs` holds, which declares `lua_vm`, for `frames`
-/// frames, failing as a hang when a phase runs past `deadline`. It empties
+/// frames, failing as a hang when a phase runs past `deadline`, which stays
+/// on for what the game does as its Lua state closes. It empties
 /// the checks' save, so it needs a `Turn`.
 fn check_on(
     _turn: &Turn,
     vfs: &Rc<dyn VirtualFs>,
     lua_vm: LuaVm,
     frames: u32,
-    deadline: Duration,
+    deadline: &Arc<Deadline>,
 ) -> Result<Outcome, Failure> {
-    let deadline = Deadline::new(deadline);
-    let mut game = Game::build_with(vfs, true, lua_vm, headless_link, |lua| {
-        arm_deadline(lua, deadline.clone())
-    })
-    .map_err(Failure::Build)?;
-    fail_on_error(&game, 0, &deadline)?;
+    let mut game =
+        Game::build_with(vfs, true, lua_vm, headless_link, deadline).map_err(Failure::Build)?;
+    fail_on_error(&game, 0, deadline)?;
     if quit_requested(&game) {
         return Ok(Outcome::Quit { frame: 0 });
     }
@@ -239,21 +244,21 @@ fn check_on(
         let update_dt = game.advance_effects(DT);
         let frame = game.frame();
         if let (Some(update), Some(dt)) = (frame.callbacks.update.as_ref(), update_dt) {
-            deadline.restart();
+            deadline.start("_update", n);
             let result = with_fns(frame.lua, stand_ins.fns(Some(PIXEL_READS)), || {
                 update.call::<()>(dt)
             });
             crate::api::record_err(frame.last_error, "_update", result);
         }
-        fail_on_error(&game, n, &deadline)?;
+        fail_on_error(&game, n, deadline)?;
         let frame = game.frame();
         if let Some(draw) = frame.callbacks.draw.as_ref() {
             stand_ins.reset_camera();
-            deadline.restart();
+            deadline.start("_draw", n);
             let result = with_fns(frame.lua, stand_ins.fns(None), || draw.call::<()>(DT));
             crate::api::record_err(frame.last_error, "_draw", result);
         }
-        fail_on_error(&game, n, &deadline)?;
+        fail_on_error(&game, n, deadline)?;
         if quit_requested(&game) {
             return Ok(Outcome::Quit { frame: n });
         }
@@ -287,44 +292,6 @@ fn engine_error(e: LuaError) -> Failure {
     Failure::Build(crate::Error::Cli(format!("setting up the check: {e}")))
 }
 
-/// How long each phase of a check may run: the build (initial load,
-/// `_config` and `_init`), then each `_update` and each `_draw`. Past it,
-/// the game fails as a hang.
-struct Deadline {
-    within: Duration,
-    at: Cell<Instant>,
-}
-
-impl Deadline {
-    fn new(within: Duration) -> Rc<Self> {
-        Rc::new(Self {
-            within,
-            at: Cell::new(Instant::now() + within),
-        })
-    }
-
-    /// Starts the next phase's time.
-    fn restart(&self) {
-        self.at.set(Instant::now() + self.within);
-    }
-
-    fn passed(&self) -> bool {
-        Instant::now() >= self.at.get()
-    }
-
-    fn message(&self) -> String {
-        format!("check timed out after {} s", self.within.as_secs_f64())
-    }
-}
-
-/// Makes Lua code still running once `deadline` passes raise `check timed
-/// out after <within> s`, so a game stuck in a loop fails the check
-/// instead of hanging it.
-fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
-    let message = deadline.message();
-    crate::lua_limit::limit(lua, &message, move || deadline.passed())
-}
-
 /// Whether the game called `neko.quit()`.
 fn quit_requested(game: &Game) -> bool {
     game.link().quit_requested.get()
@@ -335,9 +302,11 @@ fn fail_on_error(game: &Game, frame: u32, deadline: &Deadline) -> Result<(), Fai
     let (Some(error), Some(mut parts)) = (game.last_error(), game.first_error()) else {
         return Ok(());
     };
-    // The line a hang was stopped at isn't what is wrong with the game.
-    if parts.message.contains(&deadline.message()) {
-        parts.place = None;
+    // The first error is an earlier phase's when that failed too.
+    if let Some(Failure::Script { parts: hang, .. }) = deadline.hang()
+        && hang.phase == parts.phase
+    {
+        parts = hang;
     }
     Err(Failure::Script {
         error: error.to_string(),
@@ -369,7 +338,7 @@ mod tests {
     use super::*;
 
     fn check(vfs: &Rc<dyn VirtualFs>, frames: u32) -> Result<Outcome, Failure> {
-        check_within(vfs, frames, DEADLINE)
+        check_within(vfs, frames, LIMIT)
     }
 
     fn check_within(
@@ -386,8 +355,9 @@ mod tests {
         frames: u32,
         deadline: Duration,
     ) -> Result<Outcome, Failure> {
-        let lua_vm = declared_lua_vm(vfs, deadline)?;
-        check_on(turn, vfs, lua_vm, frames, deadline)
+        let deadline = Deadline::new(deadline);
+        let lua_vm = declared_lua_vm_within(&deadline, vfs)?;
+        check_on(turn, vfs, lua_vm, frames, &deadline)
     }
 
     fn project(main: &str) -> Rc<dyn VirtualFs> {

@@ -148,6 +148,30 @@ pub(crate) struct FrameBorrow<'a> {
     pub(crate) last_error: &'a mut Option<String>,
 }
 
+/// Follows a game's code as a build runs it: `nekomata check` limits how
+/// long each phase takes. `()` lets it run.
+pub(crate) trait PhaseWatch {
+    /// `lua` is fresh: no code ran on it.
+    fn prepare(&self, lua: &Lua) -> LuaResult<()>;
+
+    /// The game's code runs from here on, in `phase`, named as an error's
+    /// text names it. The phase before it, if any, is over.
+    fn enter(&self, phase: &'static str);
+
+    /// Only the engine's own work runs until the next phase.
+    fn leave(&self);
+}
+
+impl PhaseWatch for () {
+    fn prepare(&self, _lua: &Lua) -> LuaResult<()> {
+        Ok(())
+    }
+
+    fn enter(&self, _phase: &'static str) {}
+
+    fn leave(&self) {}
+}
+
 impl Game {
     /// Turns a **project** into a ready game, with no window and no audio
     /// device of its own: creates the Lua VM, installs the runtime Lua,
@@ -176,19 +200,18 @@ impl Game {
         lua_vm: LuaVm,
         link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
     ) -> crate::Result<Self> {
-        Self::build_with(vfs, dev, lua_vm, link, |_| Ok(()))
+        Self::build_with(vfs, dev, lua_vm, link, &())
     }
 
-    /// [`Game::build`], with `prepare` run on the fresh Lua VM, before
-    /// the engine API is set up (and the portable standard library hides
-    /// `jit`) and any game code runs: `nekomata check` arms its deadline
-    /// there.
+    /// [`Game::build`], with `watch` told of the fresh Lua VM, before the
+    /// engine API is set up (and the portable standard library hides
+    /// `jit`), and of each phase that runs the game's code.
     pub(crate) fn build_with(
         vfs: &Rc<dyn VirtualFs>,
         dev: bool,
         lua_vm: LuaVm,
         link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
-        prepare: impl FnOnce(&Lua) -> LuaResult<()>,
+        watch: &impl PhaseWatch,
     ) -> crate::Result<Self> {
         // Unsafe mode opens the full standard library, including `debug`.
         // User scripts (logging, traceback rendering, third-party debuggers
@@ -211,7 +234,7 @@ impl Game {
         lua.gc_inc(GC_PAUSE, GC_STEPMUL, GC_STEPSIZE);
         // The environment follows the declared Lua VM from the script's first
         // line, so it was decided before this VM runs any game code.
-        prepare(&lua)?;
+        watch.prepare(&lua)?;
         setup_api(&lua, dev, lua_vm)?;
         install_require(&lua, vfs.clone())
             .map_err(|e| crate::Error::Cli(format!("installing require: {e}")))?;
@@ -240,6 +263,7 @@ impl Game {
             set_chunk_dialect(&lua, lua_vm);
         }
         let mut last_error: Option<String> = None;
+        watch.enter("initial load");
         record_err(
             &mut last_error,
             "initial load",
@@ -247,7 +271,9 @@ impl Game {
         );
         #[cfg(desktop)]
         let load_error = last_error.clone();
+        watch.enter("_config");
         let parsed = read_config(&lua, &mut last_error);
+        watch.leave();
         #[cfg(desktop)]
         let config_error = last_error.clone();
         if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
@@ -268,6 +294,7 @@ impl Game {
             .append(&mut staged_menu_items.borrow_mut());
         register_engine_apis(&lua, &link, &config)?;
 
+        watch.enter("_init");
         if let Ok(init) = lua.globals().get::<LuaFunction>("_init") {
             record_err(&mut last_error, "_init", init.call::<()>(()));
         }

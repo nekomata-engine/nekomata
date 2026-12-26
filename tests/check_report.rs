@@ -44,6 +44,57 @@ fn a_hang_is_reported() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// Lua code that stays in one call of a C function for years, so nothing
+/// that runs between two Lua instructions can stop it.
+const STUCK_IN_C: &str = "('a'):rep(99):find(('a-'):rep(30) .. 'b')";
+
+/// The check runs in another process than a language server's, which can be
+/// gone by then, so it must end by itself.
+#[test]
+fn a_game_stuck_inside_one_call_is_reported_as_a_hang() {
+    let dir = tempfile::TempDir::new().unwrap();
+    for (main, phase, ends_with) in [
+        (
+            format!(
+                "io.write('mine')\n\
+                 local n = 0\n\
+                 function _draw()\n\
+                 \x20 n = n + 1\n\
+                 \x20 if n == 2 then {STUCK_IN_C} end\n\
+                 end\n"
+            ),
+            "_draw",
+            "check failed at frame 2",
+        ),
+        (
+            // Read once before the check, to pick the Lua VM.
+            format!("function _config() {STUCK_IN_C} return {{ lua_vm = 'lua55' }} end"),
+            "_config",
+            "check failed before the first frame",
+        ),
+    ] {
+        let (output, report) = check(dir.path(), &main);
+        assert_eq!(
+            report,
+            json!({
+                "status": "script_error",
+                "phase": phase,
+                "message": "check timed out after 10 s",
+                "file": null,
+                "line": null,
+            })
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = said.lines().collect();
+        let hang = format!("[nekomata] {phase}: check timed out after 10 s");
+        assert_eq!(lines, [&hang, &format!("[nekomata] {ends_with}")]);
+        assert_eq!(output.status.code(), Some(1));
+        // What the game wrote before isn't lost.
+        let wrote = if phase == "_draw" { "mine" } else { "" };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), wrote);
+    }
+}
+
 #[test]
 fn a_check_reports_to_its_file_and_prints_as_it_does_without_one() {
     let (vm, version) = if cfg!(luajit) {

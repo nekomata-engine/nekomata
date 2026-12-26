@@ -88,7 +88,13 @@ managers install whole repositories. Each plug-in has its own version number.
 - A single-file project gets no check on save.
 - Checks take turns, whichever process starts them: they share one save, and
   Neovim starts a server per project. A file lock beside that save does it, so
-  a `nekomata check` in a terminal waits too.
+  a `nekomata check` in a terminal waits too. So a check has to end by itself,
+  also after its server was killed: a Lua error stops a phase that runs past
+  10 s, and a thread ends the process when the game is stuck where no error
+  reaches it, inside one call of a C function.
+- The server reads `palette/edits.lua` for the swatches, also in a folder the
+  developer hasn't trusted. That is Lua code, so it runs with no function to
+  call, and with a limit on its work and memory.
 - A `nekomata dev` leaves its script error in a file in the user's cache
   folder, and holds a lock on another one beside it while it runs. The language
   server reads these files a few times a second. A game that was killed leaves

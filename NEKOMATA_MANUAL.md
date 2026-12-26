@@ -205,9 +205,10 @@ Run with:
   button is pressed, so a clean check means the game runs, not that it plays
   right. The game runs as under `nekomata dev` (`neko.IS_DEV` is true), on a
   save of its own that starts empty, so your saved game is never touched.
-  Loading the game and `_init`, or any one `_update` or `_draw`, running over
-  10 seconds fails as a hang. All checks share that save, so a check waits for
-  one that already runs. Takes a `.neko` bundle too.
+  Loading the game, `_config`, `_init`, or any one `_update` or `_draw`,
+  running over 10 seconds fails as a hang, also when it's stuck inside one call
+  such as `os.execute`. All checks share that save, so a check waits for one
+  that already runs. Takes a `.neko` bundle too.
   `--report FILE` also writes the result to `FILE` as JSON, for a program
   that marks errors in your code. `status` is `"ok"`, `"script_error"` or
   `"not_run"` (no game there to check). A script error has a `phase`

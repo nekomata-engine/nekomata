@@ -19,6 +19,8 @@ pub(crate) const LIMIT_EVERY: u32 = 10_000;
 /// `error` jumps through Lua and C frames only. A test build unwinds and
 /// can't show the difference; `tests/check_report.rs` runs the binary.
 ///
+/// It can't stop code that stays inside one call of a C function.
+///
 /// `lua` needs the `debug` library. LuaJIT calls no hooks from compiled
 /// code, so its compiler is turned off.
 pub(crate) fn limit(

@@ -5,7 +5,7 @@ Date: 2026-12-26
 ## Status
 
 Accepted. Built so far: all of the language server's features below, the
-completion snippets, and the plug-in for Zed.
+completion snippets, and the plug-ins for Zed and VS Code.
 
 ## Context
 
@@ -52,6 +52,7 @@ the three plug-ins. Their names start with `neko`, because they are offered in
 every Lua file, nekomata project or not. The source is
 `editors/snippets/lua.json`. A plug-in that is installed straight from its
 folder, as Zed's is, has its copy committed, and a test fails when it differs.
+The VS Code one gets its copy when it's packaged.
 
 **A project is the nearest folder above the open file with both `main.lua` and
 `meta/nekomata.lua`.** LÖVE projects have a `main.lua` too. A single-file game
@@ -102,6 +103,9 @@ managers install whole repositories. Each plug-in has its own version number.
   say that the engine is too old.
 - Without lua-language-server, nothing completes a `require` of an instrument
   file.
+- The VS Code plug-in finds the open file's project itself, by the same rule as
+  the server: its commands need the folder, and it starts no server and shows no
+  message before a project's file is open.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

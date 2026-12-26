@@ -268,8 +268,8 @@ enum Command {
     /// speaks the Language Server Protocol over standard input and output.
     /// It checks a project when you save one of its Lua files, and marks
     /// the script error on its line, and those of a running `nekomata dev`.
-    /// It also completes asset names, shows the project's colors and opens
-    /// instrument, song and animation files in the tools window.
+    /// It also completes asset names, shows the project's images and colors
+    /// and opens instrument, song and animation files in the tools window.
     Lsp,
     /// Inspect or wipe the local template cache.
     Templates {

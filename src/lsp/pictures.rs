@@ -8,6 +8,7 @@
 
 use base64::Engine;
 use gen_lsp_types as lt;
+use sola_raylib::consts::PixelFormat;
 use sola_raylib::prelude::Image;
 
 use super::completion::{self, Asset};
@@ -71,7 +72,7 @@ pub(super) fn hover(documents: &Documents, params: &lt::HoverParams) -> Option<l
         .asset
         .files(&project)
         .into_iter()
-        .find(|(name, _)| string.is(name))?;
+        .find(|(name, _)| string.names(name))?;
     let mut shown = format!("`{file}`");
     if let Some(picture) = markdown(&project, &name) {
         shown = format!("{shown}\n\n{picture}");
@@ -91,12 +92,14 @@ fn in_markdown(value: String) -> lt::MarkupContent {
 fn markdown(project: &Project, name: &str) -> Option<String> {
     let files = FsBacked::from_project_dir(project.root().to_path_buf());
     let bytes = files.read_image(name)?;
-    let header = png::Decoder::new(&bytes[..]).read_info().ok()?;
-    let (width, height) = header.info().size();
+    let (width, height) = crate::images::png_size(&bytes)?;
     if width.max(height) > LONGEST_SIDE {
         return None;
     }
-    let image = Image::load_image_from_mem(".png", &bytes).ok()?;
+    let mut image = Image::load_image_from_mem(".png", &bytes).ok()?;
+    // First: scaled as grayscale, some colors come out one too dark.
+    image.set_format(PixelFormat::PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    let file = format!("images/{name}.png");
     let palettes = crate::assets::read_palettes(&files);
     // Smaller until it's short enough: noise and photos hardly compress.
     let rooms = std::iter::successors(Some(ROOM), |(w, h)| Some((w * 3 / 4, h * 3 / 4)));
@@ -108,7 +111,7 @@ fn markdown(project: &Project, name: &str) -> Option<String> {
             picture.resize_nn(width, height);
             // The nearest pixel keeps its color, so the palette edits find
             // it. Their warnings are the game's to give.
-            crate::assets::compose_image(&palettes, name, &mut picture, None);
+            crate::assets::compose_image(&palettes, &file, &mut picture, None);
             let png = picture.export_image_to_memory(".png").ok()?;
             let data = base64::prelude::BASE64_STANDARD.encode(&png[..]);
             Some(format!("![](data:image/png;base64,{data})"))

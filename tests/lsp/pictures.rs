@@ -152,6 +152,29 @@ fn the_picture_has_the_projects_palette_edits() {
 }
 
 #[test]
+fn a_grayscale_image_has_the_palette_edits_too() {
+    let game = Folder::project(&[("main.lua", ""), ("images/x.png", "")]);
+    let write = |name: &str, color, pixels: &[u8], width| {
+        let file = std::fs::File::create(game.path(name)).unwrap();
+        let mut png = png::Encoder::new(file, width, 1);
+        png.set_color(color);
+        png.write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+    };
+    // 85 is a gray that a conversion can round to 84.
+    write("palette.png", png::ColorType::Rgb, &[85; 3], 1);
+    write("images/x.png", png::ColorType::Grayscale, &[85], 1);
+    game.write(
+        "palette/edits.lua",
+        "return { { from = 1, color = \"abcdef\" } }\n",
+    );
+    let picture = Typing::in_folder(&game).beside_list("x").unwrap();
+    assert_eq!(picture.pixels[0], [0xab, 0xcd, 0xef, 0xff]);
+}
+
+#[test]
 fn a_changed_image_shows_as_it_is_now() {
     let game = Folder::project(&[("main.lua", "")]);
     write_image(&game, "hero", 1, &[RED]);

@@ -225,8 +225,8 @@ Run with:
   `nekomata tools path/to/my_game/songs/boss.lua`.
   See the **Tools** section below.
 - `nekomata lsp` is for your code editor to run, not you: it marks script
-  errors, completes asset names, shows your palette's colors and opens files in
-  the tools window. See
+  errors, completes asset names, shows your images and your palette's colors and
+  opens files in the tools window. See
   [Nekomata in your code editor](#nekomata-in-your-code-editor).
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,

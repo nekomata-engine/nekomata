@@ -111,7 +111,7 @@ impl AssetString<'_> {
     }
 
     /// Whether it names the asset `name`.
-    pub(super) fn is(&self, name: &str) -> bool {
+    pub(super) fn names(&self, name: &str) -> bool {
         self.text[self.name.clone()] == escaped(name, self.quote)
     }
 }

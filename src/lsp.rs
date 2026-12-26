@@ -63,7 +63,7 @@ pub(crate) fn run() -> crate::Result<()> {
     let error = |e: String| crate::Error::Cli(format!("language server: {e}"));
     let nekomata = std::env::current_exe()
         .map_err(|e| error(format!("locating the nekomata executable: {e}")))?;
-    // raylib, which decodes the palette, logs to standard output.
+    // raylib, which decodes the palette and the images, logs to standard output.
     // SAFETY: only sets the level, before anything else calls raylib.
     unsafe {
         sola_raylib::ffi::SetTraceLogLevel(TraceLogLevel::LOG_NONE as i32);

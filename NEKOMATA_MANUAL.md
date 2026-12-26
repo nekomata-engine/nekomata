@@ -141,6 +141,8 @@ my_game/
   main.lua           -- required: your game's entry point
   .luarc.json        -- written by init, updated by refresh: Lua LSP settings
   .gitignore         -- written by init
+  .zed/
+    tasks.json       -- written by init --editor zed, then yours: nekomata's commands as Zed tasks
   meta/
     nekomata.lua     -- written by init, updated by refresh: API type stubs
   NEKOMATA_MANUAL.md -- written by init, updated by refresh: this manual
@@ -190,7 +192,8 @@ Run with:
   [Working with Coding Agents](#working-with-coding-agents)), and empty `sfx/`,
   `music/`, `data/`, `images/` folders.
   Run it again in an existing project to add the files it lacks; it never
-  overwrites one.
+  overwrites one. `--editor zed` also adds nekomata's commands to the Zed code
+  editor (see [Zed tasks](#zed-tasks)).
 - `nekomata dev path/to/my_game` for live-reload development (script, sprites,
   images and sfx reload on save; [Reset](#reset) re-runs `_init`).
 - `nekomata run path/to/my_game` to run without live-reload.
@@ -235,6 +238,28 @@ file onto it and Nekomata runs it like `nekomata run`.
 
 You can also run Nekomata commands without a path to have them run in the current
 directory, like `nekomata dev` or `nekomata export`.
+
+### Zed tasks
+
+`nekomata init --editor zed` also writes `.zed/tasks.json`, so you can start
+nekomata's commands from the [Zed](https://zed.dev) code editor. In a project
+you already have, run it in the project's folder: it adds the tasks file (and
+anything else `init` writes that is missing) and changes no existing file.
+
+In Zed, run **task: spawn** from the command palette and pick one:
+
+- `nekomata dev`, `nekomata run`, `nekomata check`, `nekomata tools`,
+  `nekomata export` and `nekomata refresh` work on the project. They run in the
+  folder that is open in Zed, so open the project's own folder, not one above
+  it.
+- `nekomata run (open file)` and `nekomata check (open file)` take the file you
+  are editing as a single-file game. Zed lists them only while a file is open,
+  and they read the file from disk, so save it first.
+
+The tasks use the `nekomata` on your `PATH`. The file is yours to edit:
+`nekomata refresh` never adds or changes it. If the project already has a
+`.zed/tasks.json`, `init` leaves it alone and says it skipped it; delete it and
+run the command again to get nekomata's.
 
 ## Working with Coding Agents
 

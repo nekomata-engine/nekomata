@@ -442,6 +442,37 @@ mod tests {
     }
 
     #[test]
+    fn a_check_connects_to_nothing_and_the_game_reads_error_then_close() {
+        let server = crate::net::test_server::TestServer::echo();
+        let vfs = project(&format!(
+            "function _config() return {{ network = true }} end\n\
+             function _init() Conn = net.connect('{}'); Seen = {{}} end\n\
+             function _update()\n\
+             \x20 for e in Conn:events() do Seen[#Seen + 1] = e.type end\n\
+             \x20 assert(table.concat(Seen, ' ') == 'error close', table.concat(Seen, ' '))\n\
+             \x20 assert(Conn.status == 'closed' and not Conn:send('hi'))\n\
+             end\n",
+            server.url()
+        ));
+        assert_eq!(check(&vfs, 60).unwrap(), Outcome::Ran { frames: 60 });
+        assert_eq!(server.clients(), 0);
+    }
+
+    #[test]
+    fn a_check_still_fails_a_bad_url_and_a_game_without_network_access() {
+        let err = script_error(check(
+            &project("function _init() net.connect('nope') end"),
+            1,
+        ));
+        assert!(err.contains("bad URL"), "{err}");
+        let err = script_error(check(
+            &project("function _init() net.connect('ws://127.0.0.1:1') end"),
+            1,
+        ));
+        assert!(err.contains("network = true"), "{err}");
+    }
+
+    #[test]
     fn every_check_starts_without_a_save_and_keeps_off_the_games_own() {
         // The examples test saves under the same id: hold the lock it holds.
         let _audio = crate::audio_engine::lock_engine_for_test();

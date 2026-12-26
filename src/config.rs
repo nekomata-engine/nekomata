@@ -109,6 +109,9 @@ pub struct Config {
     /// keeps playing. Set via `_config().pause_on_focus_lost = false` for
     /// games that should keep running in the background, e.g. idle games.
     pub pause_on_focus_lost: bool,
+    /// **Network access**: whether the game may open **connections** with
+    /// `net.connect`. Off by default. Set via `_config().network = true`.
+    pub network: bool,
     /// Actions the **touch overlay** shows buttons for, as a bitmask in
     /// the same layout as the input snapshot's action bits (bit `i` =
     /// action `i + 1`). Set via `_config().touch_buttons = { input.LEFT,
@@ -188,6 +191,7 @@ impl Default for Config {
             pause_menu: true,
             initial_fullscreen: false,
             pause_on_focus_lost: true,
+            network: false,
             touch_buttons: 0,
             touch_stick: false,
             max_fps: DEFAULT_MAX_FPS,
@@ -271,6 +275,9 @@ impl Config {
         }
         if let Some(b) = strict_bool(&tbl, "pause_on_focus_lost", error_sink.as_deref_mut()) {
             config.pause_on_focus_lost = b;
+        }
+        if let Some(b) = strict_bool(&tbl, "network", error_sink.as_deref_mut()) {
+            config.network = b;
         }
         config.touch_buttons = touch_buttons(&tbl, error_sink.as_deref_mut());
         if let Some(b) = strict_bool(&tbl, "touch_stick", error_sink.as_deref_mut()) {

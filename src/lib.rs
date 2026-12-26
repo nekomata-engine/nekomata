@@ -75,6 +75,7 @@ mod input;
 mod lua_vm;
 mod modulator;
 mod msg;
+mod net;
 mod palette;
 mod palette_edits;
 mod pattern;

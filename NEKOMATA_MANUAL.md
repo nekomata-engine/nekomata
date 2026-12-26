@@ -302,7 +302,7 @@ names, and table fields. `SCREAMING_SNAKE_CASE` for file-scope constants
 (`local TICK = 0.12`, `gfx.COLOR_*`). Cross-frame globals are **`Capitalized`**.
 The canonical game-state container is `State`, set inside `_init`. Module
 imports kept as globals are `Player = require("player")`. Engine API (`gfx`,
-`input`, `music`, `synth`, `song`, `effect`, `neko`, `util`, `anim`) stays
+`input`, `music`, `synth`, `song`, `effect`, `net`, `neko`, `util`, `anim`) stays
 lowercase. A lint flags lowercase globals as a missing `local`: see
 [Catching stray globals](#catching-stray-globals).
 
@@ -490,6 +490,15 @@ effect.flash(time, color)
 effect.slow_mo(time, scale)
 effect.stop() -- stop all running effects
 
+-- Connections (WebSocket; needs network = true in _config)
+
+net.connect(url, opts?) -- opts: { protocols = { "name", ... } }; returns a connection
+conn:events() -- iterate over new events: open, message, close, error
+conn:send(s) -- text; true if queued, false if the connection isn't open
+conn:send_binary(s)
+conn:close(code?, reason?)
+conn.status -- "connecting" | "open" | "closing" | "closed"
+
 -- Util -- math
 
 util.clamp(v, lo, hi)
@@ -671,6 +680,10 @@ Supported fields:
   default is kept. On the web, audio is also suspended while the browser tab is
   hidden and resumes when the player returns, whatever this field says.
   Optional.
+- `network` (default `false`): network access. Set it to `true` to open
+  [connections](#net) with `net.connect`, which raises an error without it.
+  Must be a boolean; any other type is reported as an error and the default is
+  kept. Optional.
 - `max_fps` (default `60`): the frame cap, the most frames per second the game
   runs. A positive whole number, e.g. `30` or `120`; there is no uncapped value.
   It replaces the old fixed 60 on desktop, and on Android a 120 Hz phone now
@@ -754,6 +767,7 @@ function _config()
     -- pause_menu = false, -- optional; default true
     -- initial_fullscreen = true, -- optional; default false
     -- pause_on_focus_lost = false, -- optional; default true
+    -- network = true,     -- optional; default false
     -- max_fps = 30,       -- optional; default 60
     -- touch_buttons = { input.LEFT, input.RIGHT, input.BTN1 }, -- optional
     -- android_version_code = 2,       -- optional; default 1
@@ -3730,6 +3744,60 @@ the game is held.
 See
 [`examples/effect.lua`](https://github.com/nekomata-engine/nekomata/blob/main/examples/effect.lua)
 for a runnable demo (one key per primitive plus a combo button).
+
+### `net`
+
+A connection is an outgoing WebSocket link to a server, carrying text and
+binary messages both ways. The game declares network access, connects, and
+reads the connection's events when it likes, usually in `_update`:
+
+```lua
+function _config()
+  return { network = true }
+end
+
+function _init()
+  State = { conn = net.connect("ws://localhost:8080"), reply = "" }
+end
+
+function _update(dt)
+  for e in State.conn:events() do
+    if e.type == "open" then
+      State.conn:send("hello")
+    elseif e.type == "message" then
+      State.reply = e.data
+    elseif e.type == "error" then
+      print("connection failed: " .. e.message)
+    end
+  end
+end
+```
+
+- **`net.connect(url, opts)`** returns a connection at once and connects in the
+  background. `opts.protocols` is a list of subprotocols to offer the server.
+  It raises an error for an invalid URL, a malformed or repeated subprotocol,
+  or a game without `network = true`. A network failure never raises: it
+  arrives as events.
+- **`conn:events()`** iterates over the events that arrived since the last
+  time:
+  - `{ type = "open" }`: the connection is ready to send.
+  - `{ type = "message", data = "...", binary = false }`.
+  - `{ type = "error", message = "..." }`: it failed. A `close` follows.
+  - `{ type = "close", code = 1000, reason = "...", clean = true }`: it ended,
+    and this is its last event. `code` is `nil` when the server sent none.
+    `clean` is `false` when it was lost or never opened.
+- **`conn:send(s)`** and **`conn:send_binary(s)`** queue a text or a binary
+  message without waiting. They return `false`, and send nothing, when the
+  connection isn't open. `send` raises an error for text that isn't valid
+  UTF-8.
+- **`conn:close(code, reason)`** closes the connection; both are optional. The
+  code is `1000` or `3000` to `4999`, and the reason at most 123 bytes of
+  UTF-8. Anything else raises an error.
+- **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`.
+
+`wss://` URLs, and every connection in a web build, don't work yet: they give
+`error`, then `close`. `nekomata check` never touches the network, so there
+every connection does the same.
 
 ### Shaders (advanced)
 

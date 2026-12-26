@@ -1,0 +1,324 @@
+//! Opening a connection, exchanging messages and closing it.
+
+use super::*;
+
+#[test]
+fn a_text_message_comes_back_from_an_echo_server() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        "function On_event(e) if e.type == 'open' then Conn:send('h\\u{e9}llo') end end",
+    );
+    game.step_until("#Log == 2");
+    assert_eq!(game.events(), ["open", "text h\u{e9}llo"]);
+}
+
+/// Lua that runs `on_open` once the connection opens.
+fn once_open(on_open: &str) -> String {
+    format!("function On_event(e) if e.type == 'open' then {on_open} end end")
+}
+
+/// A URL on `127.0.0.1` that nothing listens on.
+fn unreachable_url() -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("ws://{}", free.local_addr().unwrap())
+}
+
+#[test]
+fn a_binary_message_keeps_every_byte() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        &once_open("Conn:send_binary('\\0\\255\\n\\128')"),
+    );
+    game.step_until("#Log == 2");
+    assert!(game.eval::<bool>("Log[2] == 'binary \\0\\255\\n\\128'"));
+}
+
+#[test]
+fn messages_arrive_in_the_order_they_were_sent() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        &once_open("for i = 1, 50 do Conn:send('m' .. i) end"),
+    );
+    game.step_until("#Log == 51");
+    let expected: Vec<String> = (1..=50).map(|i| format!("text m{i}")).collect();
+    assert_eq!(game.events()[1..], expected);
+}
+
+#[test]
+fn a_message_bigger_than_the_socket_takes_at_once_arrives_whole() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        "function On_event(e)\n\
+         \x20 if e.type == 'open' then Big = ('x'):rep(8000000); Conn:send(Big) end\n\
+         \x20 if e.type == 'message' then Same = e.data == Big end\n\
+         end",
+    );
+    game.step_until("Same ~= nil");
+    assert!(game.eval::<bool>("Same"));
+}
+
+#[test]
+fn the_game_closing_hears_the_servers_answer() {
+    let server = TestServer::echo();
+    let mut game = Online::log(&server.url(), &once_open("Conn:close(4001, 'bye')"));
+    assert_eq!(
+        game.events_until_close(),
+        ["open", "close 4001 'bye' clean"]
+    );
+}
+
+#[test]
+fn closing_needs_no_code_or_reason() {
+    let server = TestServer::echo();
+    let mut game = Online::log(&server.url(), &once_open("Conn:close()"));
+    assert_eq!(game.events_until_close(), ["open", "close nil '' clean"]);
+
+    let mut game = Online::log(&server.url(), &once_open("Conn:close(nil, 'done')"));
+    assert_eq!(
+        game.events_until_close(),
+        ["open", "close 1000 'done' clean"]
+    );
+}
+
+#[test]
+fn messages_sent_before_a_close_still_reach_the_server() {
+    // The server closes on the text, saying what it got.
+    let server = TestServer::websocket(|client| {
+        while let Ok(message) = client.read() {
+            if let tungstenite::Message::Text(text) = message {
+                let _ = client.close(Some(tungstenite::protocol::CloseFrame {
+                    code: 4002.into(),
+                    reason: format!("got {text}").into(),
+                }));
+            }
+        }
+    });
+    let mut game = Online::log(&server.url(), &once_open("Conn:send('last'); Conn:close()"));
+    assert_eq!(
+        game.events_until_close(),
+        ["open", "close 4002 'got last' clean"]
+    );
+}
+
+#[test]
+fn the_server_closing_gives_its_code_and_reason() {
+    let server = TestServer::websocket(|client| {
+        let _ = client.close(Some(tungstenite::protocol::CloseFrame {
+            code: 3005.into(),
+            reason: "full".into(),
+        }));
+        while client.read().is_ok() {}
+    });
+    let mut game = Online::log(&server.url(), "");
+    assert_eq!(
+        game.events_until_close(),
+        ["open", "close 3005 'full' clean"]
+    );
+}
+
+#[test]
+fn a_server_that_never_answers_a_close_still_ends_unclean() {
+    let server = TestServer::websocket(|client| {
+        // Reads the close off the wire but never replies to it.
+        let _ = std::io::copy(client.get_mut(), &mut std::io::sink());
+    });
+    let mut game = Online::log(&server.url(), &once_open("Conn:close(1000)"));
+    assert_eq!(game.events_until_close(), ["open", "close nil '' unclean"]);
+}
+
+#[test]
+fn a_lost_connection_gives_an_error_then_an_unclean_close() {
+    let server = TestServer::websocket(|_client| {});
+    let mut game = Online::log(&server.url(), "");
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "open",
+            "error the connection was lost",
+            "close nil '' unclean"
+        ]
+    );
+}
+
+#[test]
+fn an_unreachable_server_gives_an_error_then_a_close() {
+    let url = unreachable_url();
+    let mut game = Online::log(&url, "");
+    let events = game.events_until_close();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        events[0].starts_with(&format!("error can't connect to {url}")),
+        "{events:?}"
+    );
+    assert_eq!(events[1], "close nil '' unclean");
+}
+
+#[test]
+fn a_server_that_isnt_a_websocket_one_gives_an_error_naming_its_answer() {
+    let server = TestServer::tcp(|mut stream| {
+        use std::io::{Read, Write};
+        let _ = stream.read(&mut [0; 4096]);
+        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+    });
+    let mut game = Online::log(&server.url(), "");
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "error the server refused the connection: it answered HTTP 404 Not Found",
+            "close nil '' unclean"
+        ]
+    );
+}
+
+#[test]
+fn a_wss_url_gives_an_error_then_a_close() {
+    let mut game = Online::log("wss://127.0.0.1:1", "");
+    let events = game.events_until_close();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(events[0].starts_with("error "), "{events:?}");
+}
+
+#[test]
+fn status_follows_the_connections_life() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        &once_open("Opened = Conn.status; Conn:close(); Closing = Conn.status"),
+    );
+    // `_init` connected, and nothing has been read since.
+    let first: String = game.eval("Conn.status");
+    assert!(first == "connecting" || first == "open", "{first}");
+    game.events_until_close();
+    assert_eq!(game.eval::<String>("Opened"), "open");
+    assert_eq!(game.eval::<String>("Closing"), "closing");
+    assert_eq!(game.eval::<String>("Conn.status"), "closed");
+}
+
+#[test]
+fn a_connection_that_hasnt_opened_is_connecting_and_closes_at_once() {
+    // Accepts, then never answers the handshake.
+    let server = TestServer::tcp(|mut stream| {
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+    });
+    let mut game = Online::log(&server.url(), "");
+    assert_eq!(game.eval::<String>("Conn.status"), "connecting");
+    game.eval::<()>("Conn:close(1000, 'never mind')");
+    assert_eq!(game.eval::<String>("Conn.status"), "closed");
+    assert_eq!(game.events_until_close(), ["close nil '' unclean"]);
+}
+
+#[test]
+fn send_returns_whether_the_message_was_queued() {
+    let server = TestServer::echo();
+    let mut game = Online::log(
+        &server.url(),
+        &once_open(
+            "Sent = { Conn:send('a'), Conn:send_binary('b') }\n\
+             Conn:close()\n\
+             Unsent = { Conn:send('c'), Conn:send_binary('d') }",
+        ),
+    );
+    game.events_until_close();
+    assert_eq!(game.eval::<Vec<bool>>("Sent"), [true, true]);
+    assert_eq!(game.eval::<Vec<bool>>("Unsent"), [false, false]);
+    assert_eq!(
+        game.eval::<Vec<bool>>("{ Conn:send('e'), Conn:send_binary('f') }"),
+        [false, false],
+        "after the close"
+    );
+    let silent = TestServer::tcp(|mut stream| {
+        let _ = std::io::copy(&mut stream, &mut std::io::sink());
+    });
+    let mut game = Online::log(&silent.url(), "");
+    assert!(!game.eval::<bool>("Conn:send('early')"));
+}
+
+#[test]
+#[allow(clippy::result_large_err, reason = "tungstenite's callback type")]
+fn the_server_picks_one_of_the_subprotocols_offered() {
+    use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    // Picks the last one offered and says what the offer was.
+    let server = TestServer::tcp(|stream| {
+        let mut offer = String::new();
+        let pick = |request: &Request, mut response: Response| -> Result<_, ErrorResponse> {
+            let header = &request.headers()["Sec-WebSocket-Protocol"];
+            offer = header.to_str().unwrap().to_owned();
+            let last = offer.rsplit(", ").next().unwrap();
+            response
+                .headers_mut()
+                .insert("Sec-WebSocket-Protocol", last.parse().unwrap());
+            Ok(response)
+        };
+        let mut client = tungstenite::accept_hdr(stream, pick).unwrap();
+        let _ = client.send(offer.into());
+        while client.read().is_ok() {}
+    });
+    let mut game = Online::log(
+        &server.url(),
+        "Opts = { protocols = { 'chat.v2', 'chat.v1' } }",
+    );
+    game.step_until("#Log == 2");
+    assert_eq!(game.events(), ["open", "text chat.v2, chat.v1"]);
+}
+
+#[test]
+fn a_server_ping_is_answered_without_the_game_seeing_it() {
+    let server = TestServer::websocket(|client| {
+        client
+            .send(tungstenite::Message::Ping("are you there".into()))
+            .unwrap();
+        while let Ok(message) = client.read() {
+            if let tungstenite::Message::Pong(data) = message {
+                let text = String::from_utf8(data.to_vec()).unwrap();
+                let _ = client.send(format!("pong: {text}").into());
+            }
+        }
+    });
+    let mut game = Online::log(&server.url(), "");
+    game.step_until("#Log == 2");
+    assert_eq!(game.events(), ["open", "text pong: are you there"]);
+}
+
+#[test]
+fn events_left_unread_by_a_broken_loop_are_there_next_time() {
+    let server = TestServer::websocket(|client| {
+        for text in ["one", "two", "three"] {
+            client.send(text.into()).unwrap();
+        }
+        while client.read().is_ok() {}
+    });
+    let mut game = Online::run(&format!(
+        "function _config() return {{ network = true }} end\n\
+         function _init() Log = {{}}; Conn = net.connect({:?}) end\n\
+         function _update()\n\
+         \x20 for e in Conn:events() do Log[#Log + 1] = e.data or e.type; break end\n\
+         end",
+        server.url()
+    ));
+    game.step_until("#Log == 4");
+    assert_eq!(game.events(), ["open", "one", "two", "three"]);
+}
+
+#[test]
+fn the_path_and_query_reach_the_server() {
+    use std::io::{BufRead, BufReader};
+    let (seen, lines) = std::sync::mpsc::channel();
+    let server = TestServer::tcp(move |stream| {
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        seen.send(line).unwrap();
+    });
+    for (suffix, target) in [
+        ("", "/"),
+        ("/room?token=a%20b", "/room?token=a%20b"),
+        ("?x=1", "/?x=1"),
+    ] {
+        let _game = Online::log(&format!("{}{suffix}", server.url()), "");
+        let line = lines.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(line, format!("GET {target} HTTP/1.1\r\n"));
+    }
+}

@@ -65,3 +65,13 @@ Limits and lifetime:
   growing memory without bound.
 - Adding callbacks or headers later is additive. Removing them would not
   be, which is why the narrow surface comes first.
+- What a browser rejects with an exception raises a Lua error on every
+  platform: a close code other than 1000 or 3000–4999, a close reason over
+  123 bytes, a malformed or repeated subprotocol, and text that isn't UTF-8.
+- A `close` event's `code` is `nil` when the server sent none, where a
+  browser reports 1005 or 1006.
+- An I/O thread sleeps on its socket and on a wake-up from the game's side
+  at once, through the `polling` crate, so a send goes out immediately and
+  nothing polls on a timer.
+- `nekomata check` never connects: every connection there gives `error`,
+  then `close`.

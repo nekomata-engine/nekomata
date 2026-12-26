@@ -77,6 +77,8 @@ lazy_static = "1"
 # The Lua VM (`lua55` or `luajit`) comes from this crate's features above.
 mlua = { version = "0.11", features = ["vendored", "serde"] }
 serde_json = "1"
+# Parses the URL a game gives `net.connect`, the same way on every target.
+http = "1"
 # Used for SHA-256 verification of downloaded templates against published
 # sidecars and game_id hash fallback.
 sha2 = "0.11"
@@ -122,9 +124,17 @@ libc = "0.2"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+# Desktop and Android: what a connection runs on (ADR 0019). The web uses
+# the browser's own WebSocket.
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+tungstenite = "0.30"
+# Lets a connection's I/O thread sleep until its socket is ready or the game
+# has something to send.
+polling = "3"
+
 # Desktop-only deps: this table is the `desktop` alias spelled out.
-# Target tables can't see the `build.rs` cfg aliases, so this is the one
-# place that names `target_os` directly (ADR 0009). Android is excluded
+# Target tables can't see the `build.rs` cfg aliases, so this file is the
+# one place that names `target_os` directly (ADR 0009). Android is excluded
 # too: it has no CLI, so none of these are reachable there, and `ring`,
 # `freetype` and `directories` don't build or don't work on it.
 [target.'cfg(not(any(target_os = "emscripten", target_os = "android")))'.dependencies]

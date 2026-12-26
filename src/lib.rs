@@ -674,15 +674,26 @@ fn is_bundle_path(path_arg: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("neko"))
 }
 
+/// [`open_game`], with a `luajit` game handed to `nekomata-jit` where the
+/// platform has it (ADR 0012): this returns only when the game runs in
+/// this process.
+#[cfg(not(android))]
+fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
+    let vfs = open_game(path_arg, case_check)?;
+    // Bundles and source projects both hand off. Fused mode never
+    // does: it runs on the runtime it was fused onto.
+    #[cfg(desktop)]
+    jit_handoff::maybe_hand_off(&vfs)?;
+    Ok(vfs)
+}
+
 /// The game `path_arg` names, as `run`, `dev` and `check` take it: a
 /// `.neko` bundle, a `.lua` file or a directory with `main.lua`.
 /// `case_check` warns when a source project's `require` differs from a
-/// file's name only in case. A `luajit` game is handed to `nekomata-jit`
-/// where the platform has it (ADR 0012): this returns only when the game
-/// runs in this process.
+/// file's name only in case.
 #[cfg(not(android))]
-fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
-    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = if is_bundle_path(path_arg) {
+fn open_game(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
+    Ok(if is_bundle_path(path_arg) {
         let bundle = Bundle::load_from_path(Path::new(path_arg))
             .map_err(|e| Error::Cli(format!("loading bundle from {path_arg}: {e}")))?;
         std::rc::Rc::new(BundleBacked::new(bundle))
@@ -693,12 +704,7 @@ fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs:
             game = game.with_case_check();
         }
         std::rc::Rc::new(game)
-    };
-    // Bundles and source projects both hand off. Fused mode never
-    // does: it runs on the runtime it was fused onto.
-    #[cfg(desktop)]
-    jit_handoff::maybe_hand_off(&vfs)?;
-    Ok(vfs)
+    })
 }
 
 /// Runs a game from a bundle: fused mode and the bundle in an Android APK.

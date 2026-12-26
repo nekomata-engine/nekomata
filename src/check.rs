@@ -24,6 +24,7 @@ use mlua::prelude::*;
 use crate::api::draw_fns::{PIXEL_READS, StandIns};
 use crate::config::Config;
 use crate::game::{EngineLink, Game};
+use crate::lua_vm::LuaVm;
 use crate::script_error::ScriptError;
 use crate::vfs::VirtualFs;
 
@@ -83,11 +84,7 @@ pub(crate) fn run(path_arg: &str, frames: u32, report: Option<&Path>) -> crate::
             _ => {}
         }
     }
-    // A `luajit` game goes on in `nekomata-jit`, which gets the same
-    // arguments and writes the report.
-    let result = crate::open_project(path_arg, true)
-        .map_err(Failure::Build)
-        .and_then(|vfs| check(&vfs, frames));
+    let result = open_and_check(path_arg, frames);
     if let Some(file) = report {
         write_report(file, &report_json(&result)).map_err(|e| report_error(file, &e))?;
     }
@@ -99,6 +96,16 @@ pub(crate) fn run(path_arg: &str, frames: u32, report: Option<&Path>) -> crate::
         Err(Failure::Build(e)) => Err(e),
         Err(Failure::Script { frame, .. }) => Err(crate::Error::Cli(failure_line(frame))),
     }
+}
+
+/// Checks the game at `path_arg` for `frames` frames. A `luajit` game goes
+/// on in `nekomata-jit`, which gets the same arguments and writes the
+/// report.
+fn open_and_check(path_arg: &str, frames: u32) -> Result<Outcome, Failure> {
+    let vfs = crate::open_game(path_arg, true).map_err(Failure::Build)?;
+    let lua_vm = declared_lua_vm(&vfs, DEADLINE)?;
+    crate::jit_handoff::hand_off_declared(|| lua_vm).map_err(Failure::Build)?;
+    check_on(&vfs, lua_vm, frames, DEADLINE)
 }
 
 /// How a check went, for another program: `status` is
@@ -159,18 +166,36 @@ fn failure_line(frame: u32) -> String {
     }
 }
 
-/// Checks the game `vfs` holds for `frames` frames.
-fn check(vfs: &Rc<dyn VirtualFs>, frames: u32) -> Result<Outcome, Failure> {
-    check_within(vfs, frames, DEADLINE)
+/// The **Lua VM** the game in `vfs` declares, failing as a hang when
+/// reading it, which runs the main script and `_config`, takes longer
+/// than `within`. Any other failure to read it reads `lua55`, and the
+/// check that follows shows the real error.
+fn declared_lua_vm(vfs: &Rc<dyn VirtualFs>, within: Duration) -> Result<LuaVm, Failure> {
+    let deadline = Deadline::new(within);
+    let read = crate::config::declared_lua_vm_with(vfs, |lua| arm_deadline(lua, deadline.clone()));
+    match read {
+        Ok(lua_vm) => Ok(lua_vm),
+        Err(e) if e.error.to_string().contains(&deadline.message()) => {
+            let error = format!("{}: {}", e.phase, deadline.message());
+            crate::msg::err!("{error}");
+            Err(Failure::Script {
+                parts: ScriptError::parse(&error, &[], |_| None),
+                error,
+                frame: 0,
+            })
+        }
+        Err(_) => Ok(LuaVm::Lua55),
+    }
 }
 
-/// [`check`], failing as a hang when a phase runs past `deadline`.
-fn check_within(
+/// Checks the game `vfs` holds, which declares `lua_vm`, for `frames`
+/// frames, failing as a hang when a phase runs past `deadline`.
+fn check_on(
     vfs: &Rc<dyn VirtualFs>,
+    lua_vm: LuaVm,
     frames: u32,
     deadline: Duration,
 ) -> Result<Outcome, Failure> {
-    let lua_vm = crate::config::declared_lua_vm(vfs);
     let deadline = Deadline::new(deadline);
     let mut game = Game::build_with(vfs, true, lua_vm, headless_link, |lua| {
         arm_deadline(lua, deadline.clone())
@@ -271,10 +296,11 @@ impl Deadline {
 /// instead of hanging it. From then on every instruction of the game's
 /// raises it, so a `pcall` round the stuck code can't swallow it: the
 /// first instruction back outside the `pcall` raises again. The engine's
-/// own chunks still run, so the build can finish and report the error.
+/// own chunks still run, so the build can finish and report the error. The
+/// hook is the global one, which the game's coroutines get too.
 #[cfg(not(luajit))]
 fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
-    lua.set_hook(
+    lua.set_global_hook(
         LuaHookTriggers::new().every_nth_instruction(DEADLINE_EVERY),
         move |lua, _| {
             if !deadline.passed() {
@@ -282,7 +308,7 @@ fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
             }
             let message = deadline.message();
             let raise = message.clone();
-            lua.set_hook(
+            lua.set_global_hook(
                 LuaHookTriggers::new().every_nth_instruction(1),
                 move |_, debug| {
                     if is_engine_chunk(debug.source().source.as_deref().unwrap_or("")) {
@@ -367,7 +393,7 @@ fn fail_on_error(game: &Game, frame: u32, deadline: &Deadline) -> Result<(), Fai
 /// emptied first, so every check starts as a fresh install would and
 /// none touches the developer's save.
 fn headless_link(_config: &Config) -> crate::Result<EngineLink> {
-    let id = crate::game_id::GameId::resolve(Some(CHECK_GAME_ID), None, None);
+    let id = save_id();
     crate::save::clear_save(&id)
         .map_err(|e| crate::Error::Cli(format!("clearing the check's save: {e}")))?;
     let link = EngineLink::headless(id);
@@ -376,12 +402,26 @@ fn headless_link(_config: &Config) -> crate::Result<EngineLink> {
 }
 
 /// The game id every check saves under.
-const CHECK_GAME_ID: &str = "com.nekomata.check";
+fn save_id() -> crate::game_id::GameId {
+    crate::game_id::GameId::resolve(Some("com.nekomata.check"), None, None)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lua_vm::LuaVm;
+
+    fn check(vfs: &Rc<dyn VirtualFs>, frames: u32) -> Result<Outcome, Failure> {
+        check_within(vfs, frames, DEADLINE)
+    }
+
+    fn check_within(
+        vfs: &Rc<dyn VirtualFs>,
+        frames: u32,
+        deadline: Duration,
+    ) -> Result<Outcome, Failure> {
+        let lua_vm = declared_lua_vm(vfs, deadline)?;
+        check_on(vfs, lua_vm, frames, deadline)
+    }
 
     fn project(main: &str) -> Rc<dyn VirtualFs> {
         let mut bundle = crate::bundle::Bundle::new();
@@ -532,6 +572,27 @@ mod tests {
             (
                 "_update",
                 "function _update() while true do pcall(function() while true do end end) end end",
+            ),
+            // Naming `lua_vm` runs the main script once more, to read it.
+            (
+                "initial load",
+                "function _config() return { lua_vm = 'lua55' } end\nwhile true do end",
+            ),
+            (
+                "_config",
+                "function _config() while true do end return { lua_vm = 'lua55' } end",
+            ),
+            (
+                "_init",
+                "function _init() coroutine.wrap(function() while true do end end)() end",
+            ),
+            (
+                "_init",
+                "function _init()\n\
+                 \x20 while true do\n\
+                 \x20   pcall(coroutine.wrap(function() while true do end end))\n\
+                 \x20 end\n\
+                 end",
             ),
         ] {
             let started = std::time::Instant::now();

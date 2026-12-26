@@ -1,16 +1,14 @@
 //! `nekomata check --report` through the built binary, as another program
-//! runs it: `nekomata` in the `lua55` flavor, `nekomata-jit` in the
-//! `luajit` one.
+//! runs it.
+
+mod binary;
 
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-#[cfg(not(luajit))]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata");
-#[cfg(luajit)]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata-jit");
+use binary::NEKOMATA;
 
 /// Checks a game whose main script is `main`; its output and its report.
 fn check(dir: &Path, main: &str) -> (Output, Value) {

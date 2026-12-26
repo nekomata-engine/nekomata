@@ -11,10 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-#[cfg(not(luajit))]
-pub const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata");
-#[cfg(luajit)]
-pub const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata-jit");
+use crate::binary::NEKOMATA;
 
 /// How long to wait for a message before the test fails. A hang takes 10 s
 /// to be found, and on Windows other tests' checks can come first.

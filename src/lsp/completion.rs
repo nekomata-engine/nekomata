@@ -13,12 +13,12 @@ use super::project::Project;
 use super::text::{offset_at, position_at};
 use crate::vfs::{FsBacked, VirtualFs};
 
-pub(super) fn capability() -> Option<lt::CompletionOptions> {
-    Some(lt::CompletionOptions {
+pub(super) fn capability() -> lt::CompletionOptions {
+    lt::CompletionOptions {
         // VS Code doesn't ask by itself inside a string.
         trigger_characters: Some(vec!["\"".into(), "'".into()]),
         ..Default::default()
-    })
+    }
 }
 
 pub(super) fn answer(
@@ -157,4 +157,73 @@ fn escaped(name: &str, quote: char) -> String {
         written.push(c);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use mlua::prelude::*;
+
+    use super::*;
+    use crate::api::draw_fns::StandIns;
+    use crate::game::{EngineLink, Game};
+    use crate::lua_vm::LuaVm;
+
+    /// The functions of `gfx` and `music` whose first argument is a string
+    /// that names no asset.
+    const NOT_AN_ASSET: [&str; 1] = ["gfx.shader_uniform"];
+
+    /// The functions of `gfx` and `music` that take a string first, as a
+    /// game finds them in `_draw`.
+    fn functions_with_a_string_first() -> Vec<String> {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_project_dir(dir.path().into()));
+        let id = crate::game_id::GameId::resolve(Some("com.nekomata.completion-test"), None, None);
+        let link = |_: &_| Ok(EngineLink::headless(id));
+        let mut game = Game::build(&vfs, true, LuaVm::Lua55, link).unwrap();
+        let lua = game.frame().lua;
+        let gfx: LuaTable = lua.globals().get("gfx").unwrap();
+        for (name, f) in StandIns::new(lua).unwrap().fns(None) {
+            gfx.set(*name, f).unwrap();
+        }
+        // The argument check says what it wanted instead of a table.
+        lua.load(
+            r#"
+            local found = {}
+            for table_name, functions in pairs({ gfx = gfx, music = music }) do
+              for name, f in pairs(functions) do
+                if type(f) == "function" then
+                  local ok, e = pcall(f, {})
+                  if not ok and tostring(e):find("argument .1 to '.*' %(string") then
+                    found[#found + 1] = table_name .. "." .. name
+                  end
+                end
+              end
+            end
+            return found
+            "#,
+        )
+        .eval()
+        .unwrap()
+    }
+
+    #[test]
+    fn every_function_that_takes_an_image_or_a_track_completes_its_name() {
+        let mut functions = functions_with_a_string_first();
+        functions.sort();
+        assert!(functions.contains(&"gfx.img".into()), "{functions:?}");
+        let without_names: Vec<_> = functions
+            .iter()
+            .filter(|function| {
+                let call = format!("{function}(");
+                asset_named_after(&call, &tokens(&call)).is_none()
+            })
+            .collect();
+        assert_eq!(
+            without_names, NOT_AN_ASSET,
+            "a function that takes an asset's name goes in `asset_named_after`, any other here"
+        );
+    }
 }

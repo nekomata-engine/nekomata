@@ -40,8 +40,14 @@ With Neovim 0.12's own plug-in manager:
 vim.pack.add({ "https://github.com/nekomata-engine/nekomata.nvim" })
 ```
 
-From a local copy of the engine's repository, with any Neovim, in your
-`init.lua`:
+From a local copy of the engine's repository, with lazy.nvim:
+
+```lua
+{ dir = "/full/path/to/nekomata/editors/neovim", lazy = false }
+```
+
+or without a plug-in manager, in your `init.lua` (lazy.nvim would drop this
+line's folder):
 
 ```lua
 vim.opt.rtp:prepend("/full/path/to/nekomata/editors/neovim")

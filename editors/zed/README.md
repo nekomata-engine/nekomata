@@ -22,25 +22,21 @@ in the manual says how each of these works.
 lists them. Tab goes to a snippet's next blank. When a completion list is open,
 the first Tab picks from the list and the next one moves on.
 
-It isn't in Zed's extension list yet, so you install it from this folder.
-
 ## Install
 
 You need:
 
-- An engine that has the `nekomata lsp` command. v4.0.0 doesn't have it: until
-  the next release, build the engine from this repository with `cargo build` and
-  [set its path](#settings).
-- Rust, installed with [rustup](https://rustup.rs). Zed builds the plug-in with
-  it.
+- An engine newer than v4.0.0, which has no `nekomata lsp` command. To use one
+  that isn't on your `PATH`, [set its path](#settings).
+- Zed's **Lua** extension, which brings the Lua language and
+  lua-language-server. Without it this plug-in never starts.
 
 Then, in Zed:
 
 1. Open the Extensions page (**zed: extensions** in the command palette) and
-   install **Lua**. It brings the Lua language and lua-language-server, and
-   without it this plug-in never starts.
-2. On the same page, click **Install Dev Extension** and pick this folder,
-   `editors/zed`. The first build takes a minute or more.
+   install **Lua**.
+2. On the same page, search for **Nekomata** and install it. If it isn't in the
+   list, [install it from a folder](#install-from-a-folder).
 3. Open your project's folder. If Zed asks whether you trust it, say yes: Zed
    starts no language server in a folder you haven't trusted. A check runs the
    game's code, so trust only projects whose code you'd run.
@@ -48,7 +44,15 @@ Then, in Zed:
 To see it work, write `local x = nil + 1` in `_update` and save. The line is
 marked, and the mark goes away when you delete the line and save again.
 
-After you update this folder, click **Rebuild** beside Nekomata on the
+### Install from a folder
+
+For a version that isn't in Zed's list, such as one you're changing, you need a
+checkout of [the repository](https://github.com/nekomata-engine/nekomata) and
+Rust, installed with [rustup](https://rustup.rs), which Zed builds the plug-in
+with. On the Extensions page, click **Install Dev Extension** and pick the
+folder `editors/zed`. The first build takes a minute or more.
+
+After you update that folder, click **Rebuild** beside Nekomata on the
 Extensions page, then run **editor: restart language server** in a Lua file: Zed
 stops the server for the rebuild and doesn't start it again.
 

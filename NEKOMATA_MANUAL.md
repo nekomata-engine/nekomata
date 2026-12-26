@@ -403,10 +403,9 @@ and Zed, and your own key for code actions in Neovim, often `<leader>ca`.
 #### Zed
 
 Nekomata's plug-in for Zed starts `nekomata lsp` for you and adds the
-[completion snippets](#completion-snippets). It isn't in Zed's extension list
-yet:
-[its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/zed/README.md)
-says how to install it from a local folder.
+[completion snippets](#completion-snippets).
+[Its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/zed/README.md)
+says how to install it.
 
 #### VS Code
 
@@ -414,9 +413,9 @@ Nekomata's plug-in for VS Code starts `nekomata lsp` for you and adds the
 [completion snippets](#completion-snippets) and commands: type `Nekomata` in the
 command palette to start `dev`, `run`, `check`, `tools`, `export`, `refresh` or
 `init` in VS Code's terminal. In a folder you haven't trusted, nothing is checked
-when you save. The plug-in isn't in the Marketplace yet:
-[its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/vscode/README.md)
-says how to install it from a file.
+when you save.
+[Its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/vscode/README.md)
+says how to install it.
 
 #### Neovim
 

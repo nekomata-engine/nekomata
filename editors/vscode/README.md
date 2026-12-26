@@ -26,30 +26,37 @@ and the rest keeps working.
 
 ## Install
 
-The plug-in isn't in the Marketplace yet, so you install it from a file. You
-need an engine that has the `nekomata lsp` command. v4.0.0 doesn't have it:
-until the next release, build the engine from its repository with `cargo build`
-and [set its path](#settings).
+You need an engine newer than v4.0.0, which has no `nekomata lsp` command. To use
+one that isn't on your `PATH`, [set its path](#settings).
 
-1. Get the `.vsix` file. In a checkout of the repository, with
-   [Node.js](https://nodejs.org) 22 or newer:
-
-   ```sh
-   cd editors/vscode
-   npm ci
-   npm run package
-   ```
-
-   That writes `nekomata-0.1.0.vsix` in the same folder. GitHub also keeps the
-   file each CI run builds: open a run of the **CI** workflow and download
-   `nekomata-vscode` under **Artifacts**.
-2. In VS Code, run **Extensions: Install from VSIX...** in the command palette
-   and pick the file.
-3. Open your project's folder. If VS Code asks whether you trust it, say yes if
+1. In VS Code, open the Extensions panel (**Ctrl+Shift+X**, **Cmd+Shift+X** on
+   macOS), search for **Nekomata** and install it. If it isn't there,
+   [install it from a file](#install-from-a-file).
+2. Open your project's folder. If VS Code asks whether you trust it, say yes if
    it's a project whose code you'd run.
 
 To see it work, write `local x = nil + 1` in `_update` and save. The line is
 marked, and the mark goes away when you delete the line and save again.
+
+### Install from a file
+
+For a version that isn't in the Marketplace, such as one you're changing, get
+its `.vsix` file. In a checkout of
+[the repository](https://github.com/nekomata-engine/nekomata), with
+[Node.js](https://nodejs.org) 22 or newer:
+
+```sh
+cd editors/vscode
+npm ci
+npm run package
+```
+
+That writes `nekomata-<version>.vsix` in the same folder. GitHub also keeps the
+file each CI run builds: open a run of the **CI** workflow and download
+`nekomata-vscode` under **Artifacts**.
+
+Then run **Extensions: Install from VSIX...** in VS Code's command palette and
+pick the file.
 
 ## Commands
 

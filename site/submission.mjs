@@ -86,7 +86,7 @@ async function accept(issue) {
       console.log(propose(issue, game, dir).html_url);
     } catch (e) {
       if (!/not permitted to create or approve pull requests/.test(e.stderr)) throw e;
-      refuse(`GitHub Actions can't open pull requests here. Turn on "Allow GitHub Actions to create and approve pull requests" in the [repository's settings](${REPO}/settings/actions), and add the label again.`);
+      refuse(`GitHub Actions can't open pull requests here. Turn on "Allow GitHub Actions to create and approve pull requests" in the [organization's settings](https://github.com/organizations/nekomata-engine/settings/actions), then in the [repository's](${REPO}/settings/actions), and add the label again.`);
     }
   });
 }

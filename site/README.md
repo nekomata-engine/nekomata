@@ -80,8 +80,9 @@ Accepting an issue again replaces its pull request's branch, and any change
 made there by hand.
 
 The workflow needs the labels `community-game` and `accept-game`, and "Allow
-GitHub Actions to create and approve pull requests" in the repository's Actions
-settings. `submission.mjs` is what it and `just add-game` run, and
+GitHub Actions to create and approve pull requests" in the organization's
+Actions settings, then in the repository's: the repository's box stays greyed
+out until the organization's is ticked. `submission.mjs` is what it and `just add-game` run, and
 `lib/submission.mjs` reads the form: a field renamed in the form has to be
 renamed there too.
 

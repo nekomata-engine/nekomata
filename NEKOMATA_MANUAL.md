@@ -336,6 +336,9 @@ The name of an instrument file in `require "instruments.jump"` comes from
 lua-language-server, which completes every module of the project. Without it,
 nothing completes there.
 
+In any other string, and beside these names, lua-language-server offers words
+from the file. Neovim's built-in completion can list those words first.
+
 ## Working with Coding Agents
 
 Every project carries guidance for coding agents, so an agent that opens the

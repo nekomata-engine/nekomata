@@ -54,8 +54,11 @@ pub(super) fn answer(
         lt::CompletionItem {
             kind: Some(lt::CompletionItemKind::File),
             // Before the words of the file, which lua-language-server
-            // offers in any string and sorts by number.
+            // offers in any string and sorts by number. Neovim sorts each
+            // server's list apart unless it's given a `cmp`.
             sort_text: Some(format!("!{name}")),
+            // The label by default, but Neovim 0.11 filters by this alone.
+            filter_text: Some(name.clone()),
             text_edit: Some(lt::TextEdit::new(range, written).into()),
             label: name,
             ..Default::default()

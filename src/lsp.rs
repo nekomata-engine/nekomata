@@ -9,12 +9,13 @@
 //!
 //! - [`checks`]: a **check** on each save, whose script error [`marks`]
 //!   shows on its line;
-//! - [`running_games`], [`completion`], [`colors`] and [`code_actions`]:
-//!   their place is ready, and none is offered yet.
+//! - [`colors`]: the project's color beside each `gfx.COLOR_*`;
+//! - [`running_games`], [`completion`] and [`code_actions`]: their place is
+//!   ready, and none is offered yet.
 //!
 //! They share [`project`] (which project a file is in), [`documents`] (the
-//! text in the code editor, saved or not), [`text`] (positions in it) and
-//! [`uri`].
+//! text in the code editor, saved or not), [`text`] (positions in it),
+//! [`lua_text`] (its tokens) and [`uri`].
 //!
 //! Standard output belongs to the protocol. Nothing in this process may
 //! print there, so nothing here may log with `msg::info!` or run a game's
@@ -25,6 +26,7 @@ mod code_actions;
 mod colors;
 mod completion;
 mod documents;
+mod lua_text;
 mod marks;
 mod project;
 mod running_games;
@@ -38,6 +40,7 @@ use std::time::Duration;
 use gen_lsp_types as lt;
 use gen_lsp_types::{LspNotificationMethod, LspRequestMethod};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use sola_raylib::consts::TraceLogLevel;
 
 use checks::{Checks, Outcome};
 use documents::Documents;
@@ -54,6 +57,11 @@ pub(crate) fn run() -> crate::Result<()> {
     let error = |e: String| crate::Error::Cli(format!("language server: {e}"));
     let nekomata = std::env::current_exe()
         .map_err(|e| error(format!("locating the nekomata executable: {e}")))?;
+    // raylib, which decodes the palette, logs to standard output.
+    // SAFETY: only sets the level, before anything else calls raylib.
+    unsafe {
+        sola_raylib::ffi::SetTraceLogLevel(TraceLogLevel::LOG_NONE as i32);
+    }
     let (connection, io_threads) = Connection::stdio();
     let (id, params) = connection
         .initialize_start()

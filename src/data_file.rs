@@ -1,12 +1,13 @@
 //! Plain-data Lua files the engine reads at load: the **cell edits**
-//! (`sprites/edits.lua`) and the **palette edits** (`palette/edits.lua`).
+//! (`sprites/edits.lua`), the **palette edits** (`palette/edits.lua`) and
+//! the **spaces** (`sends.lua`, `sends/<name>.lua`).
 //! Each runs in an empty Lua state, with no standard library and a bound
 //! on its work, and must return a table.
 
-/// Lua instructions a file may run before it counts as stuck, in steps
-/// of [`HOOK_STEP`].
-const HOOK_STEP: u32 = 10_000;
-const MAX_HOOK_STEPS: u32 = 100;
+/// How often a file may reach [`crate::lua_limit::LIMIT_EVERY`] Lua
+/// instructions before it counts as stuck.
+const MAX_STEPS: u32 = 100;
+const TOO_LONG: &str = "it runs too long";
 
 /// Runs `text` (named `file` in its errors) and hands the table it
 /// returns to `read`. An error means the file as a whole doesn't read:
@@ -16,26 +17,24 @@ pub(crate) fn read_table<R>(
     text: &str,
     read: impl FnOnce(mlua::Table) -> Result<R, String>,
 ) -> Result<R, String> {
-    let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::new())
-        .map_err(|e| e.to_string())?;
+    // SAFETY: `debug`, which `limit` needs, is out of the file's reach
+    // before the file runs.
+    let lua = unsafe { mlua::Lua::unsafe_new_with(mlua::StdLib::DEBUG, mlua::LuaOptions::new()) };
     let steps = std::cell::Cell::new(0u32);
-    lua.set_hook(
-        mlua::HookTriggers::new().every_nth_instruction(HOOK_STEP),
-        move |_, _| {
-            steps.set(steps.get() + 1);
-            if steps.get() > MAX_HOOK_STEPS {
-                Err(mlua::Error::runtime("it runs too long"))
-            } else {
-                Ok(mlua::VmState::Continue)
-            }
-        },
-    )
+    crate::lua_limit::limit(&lua, TOO_LONG, move || {
+        steps.set(steps.get() + 1);
+        steps.get() > MAX_STEPS
+    })
+    .and_then(|()| lua.globals().raw_remove("debug"))
     .map_err(|e| e.to_string())?;
-    let value: mlua::Value = lua
-        .load(text)
-        .set_name(format!("={file}"))
-        .eval()
-        .map_err(|e| e.to_string())?;
+    let value: mlua::Value =
+        lua.load(text)
+            .set_name(format!("={file}"))
+            .eval()
+            .map_err(|e| match e.to_string() {
+                e if e.contains(TOO_LONG) => TOO_LONG.into(),
+                e => e,
+            })?;
     let mlua::Value::Table(root) = value else {
         return Err("it doesn't return a table".into());
     };

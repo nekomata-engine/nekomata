@@ -72,6 +72,7 @@ mod gamepad_mappings;
 mod icon;
 mod images;
 mod input;
+mod lua_limit;
 mod lua_vm;
 mod modulator;
 mod msg;

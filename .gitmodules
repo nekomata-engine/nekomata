@@ -1,3 +1,6 @@
 [submodule "site/community/games/rooftops/source"]
 	path = site/community/games/rooftops/source
 	url = https://github.com/nekomata-engine/rooftops.git
+[submodule "site/community/games/obsi/source"]
+	path = site/community/games/obsi/source
+	url = https://github.com/adamico/obsi-nekomata.git

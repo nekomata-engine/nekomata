@@ -1,0 +1,9 @@
+{
+  "title": "OBSI: One Button Stellar Incursion",
+  "author": "kc00l",
+  "url": "https://github.com/adamico",
+  "license": "MIT, art and sound CC-BY-NC-4.0",
+  "description": "A one-button space shooter. Tap to turn around and fire, hold to charge a bigger shot, and survive endless waves and bosses.",
+  "tags": ["shooter", "one button"],
+  "engine": "4.0.0"
+}

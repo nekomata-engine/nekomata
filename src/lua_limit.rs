@@ -19,6 +19,8 @@ pub(crate) const LIMIT_EVERY: u32 = 10_000;
 /// `error` jumps through Lua and C frames only. A test build unwinds and
 /// can't show the difference; `tests/check_report.rs` runs the binary.
 ///
+/// It can't stop code that stays inside one call of a C function.
+///
 /// `lua` needs the `debug` library. LuaJIT calls no hooks from compiled
 /// code, so its compiler is turned off.
 pub(crate) fn limit(
@@ -49,8 +51,10 @@ return function() sethook(raise, "", 1) end
         LuaHookTriggers::new().every_nth_instruction(LIMIT_EVERY),
         move |lua, _| {
             if passed() {
-                lua.named_registry_value::<LuaFunction>(RAISE_FROM_NOW)?
-                    .call::<()>(())?;
+                // It fails only without memory, and the next call tries again.
+                let _ = lua
+                    .named_registry_value::<LuaFunction>(RAISE_FROM_NOW)
+                    .and_then(|raise_from_now| raise_from_now.call::<()>(()));
             }
             Ok(LuaVmState::Continue)
         },

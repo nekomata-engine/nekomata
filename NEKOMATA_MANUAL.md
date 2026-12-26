@@ -205,9 +205,10 @@ Run with:
   button is pressed, so a clean check means the game runs, not that it plays
   right. The game runs as under `nekomata dev` (`neko.IS_DEV` is true), on a
   save of its own that starts empty, so your saved game is never touched.
-  Loading the game and `_init`, or any one `_update` or `_draw`, running over
-  10 seconds fails as a hang. All checks share that save, so a check waits for
-  one that already runs. Takes a `.neko` bundle too.
+  Loading the game, `_config`, `_init`, or any one `_update` or `_draw`,
+  running over 10 seconds fails as a hang, also when it's stuck inside one call
+  such as `os.execute`. All checks share that save, so a check waits for one
+  that already runs. Takes a `.neko` bundle too.
   `--report FILE` also writes the result to `FILE` as JSON, for a program
   that marks errors in your code. `status` is `"ok"`, `"script_error"` or
   `"not_run"` (no game there to check). A script error has a `phase`
@@ -263,13 +264,15 @@ In Zed, run **task: spawn** from the command palette and pick one:
 
 - `nekomata dev`, `nekomata run`, `nekomata check`, `nekomata tools`,
   `nekomata export` and `nekomata refresh` work on the project. They run in the
-  folder that is open in Zed, so open the project's own folder, not one above
-  it.
+  folder that is open in Zed, not in the project of the file you are editing.
+  So open the project's own folder: from a folder above it, they find no game.
 - `nekomata run (open file)` and `nekomata check (open file)` take the file you
   are editing as a single-file game. Zed lists them only while a file is open,
   and they read the file from disk, so save it first.
 
-The tasks use the `nekomata` on your `PATH`. The file is yours to edit:
+The tasks use the `nekomata` on your `PATH`, even when the [plug-in](#zed)'s
+`path` setting names another one. To use that one here too, write its full path
+as each task's `command`. The file is yours to edit:
 `nekomata refresh` never adds or changes it. If the project already has a
 `.zed/tasks.json`, `init` leaves it alone and says it skipped it; delete it and
 run the command again to get nekomata's.

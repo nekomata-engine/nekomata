@@ -15,7 +15,7 @@ A new behaviour starts in the document model with its test, then gets its contro
 
 ## Branches
 
-- **A new tab**: a module with `State` + `handle_input` + `draw` (`tools/mod.rs`'s header), a `Tool` variant, and its place in `TABS` in `tools/mod.rs`; `every_tool_has_one_tab` checks every `Tool` has one. No key switches tabs. A tab for a new folder of editor files also goes in `FOLDERS` in `tools/opening.rs`, so `nekomata tools <file>` and the language server open them.
+- **A new tab**: a module with `State` + `handle_input` + `draw` (`tools/mod.rs`'s header), a `Tool` variant, and its place in `TABS` in `tools/mod.rs`; `every_tool_has_one_tab` checks every `Tool` has one. No key switches tabs. A tab for a new folder of editor files also goes in `ListTab` and `FOLDERS` in `tools/opening.rs`, so `nekomata tools <file>` and the language server open them.
 - **A new value to set**: an **encoder** (`tools/encoder/`) unless the value is a choice. Every dial in the window is an encoder.
 - **A keyboard shortcut**: read the tab's module header for the keys it already takes. Escape opens the close dialog (`close_dialog.rs`) except while a tab is typing, an instrument picker is open, or the Songs tab takes it to go up a level or drop a selection; a tab that needs Escape joins `State::tab_takes_escape` in `tools/mod.rs`. List the shortcut in the manual.
 - **One editor's own rules**: read its sibling file before changing it:

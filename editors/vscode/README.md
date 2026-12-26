@@ -66,7 +66,9 @@ Open the command palette (**Ctrl+Shift+P**, **Cmd+Shift+P** on macOS) and type
 
 They run in VS Code's terminal, on the open file's project: the nearest folder
 above it with `main.lua` and `meta/nekomata.lua`. When the open file isn't in
-one, they use the project you opened as a folder. VS Code saves your files
+one, they use the project you opened as a folder. They also work with only a file
+open, and no folder; the game then runs in your home folder, which matters only
+if it opens files with Lua's own `io` functions. VS Code saves your files
 first, unless you changed its `task.saveBeforeRun` setting.
 
 With several projects in one folder, the commands and marks work, but the Lua

@@ -3,28 +3,27 @@
 //! `nekomata tools` on the file. It's a new window each time.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use gen_lsp_types as lt;
 
 use super::documents::Documents;
 use super::uri;
-use crate::tools::EditorFile;
+use crate::tools::ListedFile;
 
 /// Takes the file's URI.
 const OPEN_IN_TOOLS: &str = "nekomata.openInToolsWindow";
 
-pub(super) fn capability() -> Option<lt::CodeActionProvider> {
-    Some(true.into())
+pub(super) fn capability() -> lt::CodeActionProvider {
+    true.into()
 }
 
 /// The commands the actions run, which the code editor sends back to
 /// [`execute`].
-pub(super) fn command_capability() -> Option<lt::ExecuteCommandOptions> {
-    Some(lt::ExecuteCommandOptions {
+pub(super) fn command_capability() -> lt::ExecuteCommandOptions {
+    lt::ExecuteCommandOptions {
         commands: vec![OPEN_IN_TOOLS.into()],
         ..Default::default()
-    })
+    }
 }
 
 pub(super) fn answer(
@@ -39,7 +38,7 @@ pub(super) fn answer(
     }
     let uri = &params.text_document.uri;
     documents.in_project(uri)?;
-    EditorFile::at(&uri::to_path(uri)?)?;
+    ListedFile::at(&uri::to_path(uri)?)?;
     let title = "Open in the tools window";
     let command = lt::Command::new(
         title.into(),
@@ -66,7 +65,7 @@ pub(super) fn execute(nekomata: &Path, params: &lt::ExecuteCommandParams) -> Res
         return Err(format!("{OPEN_IN_TOOLS} needs the file to open"));
     };
     let path = uri::to_path(&file.to_string().into())
-        .filter(|path| EditorFile::at(path).is_some())
+        .filter(|path| ListedFile::at(path).is_some())
         .ok_or_else(|| format!("{file} isn't an instrument, song or animation file"))?;
     start_tools(nekomata, &path)
         .map_err(|e| format!("nekomata couldn't start the tools window: {e}"))
@@ -74,13 +73,8 @@ pub(super) fn execute(nekomata: &Path, params: &lt::ExecuteCommandParams) -> Res
 
 /// Starts a tools window on `path` that stays open when the server ends.
 fn start_tools(nekomata: &Path, path: &Path) -> std::io::Result<()> {
-    let mut command = Command::new(nekomata);
-    command
-        .arg("tools")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    let mut command = super::quiet_command(nekomata);
+    command.arg("tools").arg(path);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -88,12 +82,7 @@ fn start_tools(nekomata: &Path, path: &Path) -> std::io::Result<()> {
         command.process_group(0);
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // A code editor has no console, and `nekomata` would open one.
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        keep_own_streams();
-    }
+    keep_own_streams();
     let mut child = command.spawn()?;
     // On Unix an ended process stays listed until someone waits for it.
     std::thread::spawn(move || child.wait());

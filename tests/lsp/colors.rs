@@ -139,6 +139,29 @@ fn a_palette_that_cant_be_read_leaves_pico8s_colors() {
     }
 }
 
+/// The server reads it in a folder the developer doesn't trust too.
+#[test]
+fn palette_edits_that_do_harm_leave_the_server_running() {
+    let text = "return gfx.COLOR_RED\n";
+    let game = Folder::project(&[("main.lua", text)]);
+    let main = game.path("main.lua");
+    let mut server = Server::start(Value::Null);
+    server.open(&main, text);
+    for edits in [
+        "local s = 'x' while true do s = s .. s end",
+        "while true do end",
+        "print('Content-Length: 2\\r\\n\\r\\n{}') return {}",
+        "return dofile('main.lua')",
+    ] {
+        game.write("palette/edits.lua", edits);
+        assert_eq!(
+            swatches(&mut server, &main, text),
+            [swatch(1, "gfx.COLOR_RED", "ff004d")],
+            "{edits}"
+        );
+    }
+}
+
 #[test]
 fn only_the_constants_in_the_code_have_a_swatch() {
     let text = "-- gfx.COLOR_RED\n\

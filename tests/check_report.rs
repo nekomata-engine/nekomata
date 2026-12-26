@@ -1,16 +1,14 @@
 //! `nekomata check --report` through the built binary, as another program
-//! runs it: `nekomata` in the `lua55` flavor, `nekomata-jit` in the
-//! `luajit` one.
+//! runs it.
+
+mod binary;
 
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
-#[cfg(not(luajit))]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata");
-#[cfg(luajit)]
-const NEKOMATA: &str = env!("CARGO_BIN_EXE_nekomata-jit");
+use binary::NEKOMATA;
 
 /// Checks a game whose main script is `main`; its output and its report.
 fn check(dir: &Path, main: &str) -> (Output, Value) {
@@ -44,6 +42,57 @@ fn a_hang_is_reported() {
         })
     );
     assert_eq!(output.status.code(), Some(1));
+}
+
+/// Lua code that stays in one call of a C function for years, so nothing
+/// that runs between two Lua instructions can stop it.
+const STUCK_IN_C: &str = "('a'):rep(99):find(('a-'):rep(30) .. 'b')";
+
+/// The check runs in another process than a language server's, which can be
+/// gone by then, so it must end by itself.
+#[test]
+fn a_game_stuck_inside_one_call_is_reported_as_a_hang() {
+    let dir = tempfile::TempDir::new().unwrap();
+    for (main, phase, ends_with) in [
+        (
+            format!(
+                "io.write('mine')\n\
+                 local n = 0\n\
+                 function _draw()\n\
+                 \x20 n = n + 1\n\
+                 \x20 if n == 2 then {STUCK_IN_C} end\n\
+                 end\n"
+            ),
+            "_draw",
+            "check failed at frame 2",
+        ),
+        (
+            // Read once before the check, to pick the Lua VM.
+            format!("function _config() {STUCK_IN_C} return {{ lua_vm = 'lua55' }} end"),
+            "_config",
+            "check failed before the first frame",
+        ),
+    ] {
+        let (output, report) = check(dir.path(), &main);
+        assert_eq!(
+            report,
+            json!({
+                "status": "script_error",
+                "phase": phase,
+                "message": "check timed out after 10 s",
+                "file": null,
+                "line": null,
+            })
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = said.lines().collect();
+        let hang = format!("[nekomata] {phase}: check timed out after 10 s");
+        assert_eq!(lines, [&hang, &format!("[nekomata] {ends_with}")]);
+        assert_eq!(output.status.code(), Some(1));
+        // What the game wrote before isn't lost.
+        let wrote = if phase == "_draw" { "mine" } else { "" };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), wrote);
+    }
 }
 
 #[test]

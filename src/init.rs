@@ -147,8 +147,8 @@ pub fn run(path: &str, editor: Option<CodeEditor>) -> Result<()> {
 
     let mut created = 0usize;
     let mut skipped = 0usize;
-    let editor_files = editor.map(CodeEditor::files).unwrap_or_default();
-    for tf in template_files().into_iter().chain(editor_files) {
+    let code_editor_files = editor.map(CodeEditor::files).unwrap_or_default();
+    for tf in template_files().into_iter().chain(code_editor_files) {
         let target = dir.join(tf.rel);
         if target.exists() {
             crate::msg::info!("skipped {} (already exists)", tf.rel);

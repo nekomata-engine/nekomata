@@ -125,7 +125,7 @@ fn picking_the_action_starts_the_tools_window_on_the_file() {
     let stand_in = bin.path("stand-in");
     std::fs::set_permissions(&stand_in, PermissionsExt::from_mode(0o755)).unwrap();
     let nekomata = bin.path("nekomata");
-    std::fs::copy(crate::client::NEKOMATA, &nekomata).unwrap();
+    std::fs::copy(crate::binary::NEKOMATA, &nekomata).unwrap();
 
     let folder = project();
     let mut server = Server::start_at(&nekomata, Value::Null);

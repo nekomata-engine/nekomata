@@ -88,7 +88,13 @@ managers install whole repositories. Each plug-in has its own version number.
 - A single-file project gets no check on save.
 - Checks take turns, whichever process starts them: they share one save, and
   Neovim starts a server per project. A file lock beside that save does it, so
-  a `nekomata check` in a terminal waits too.
+  a `nekomata check` in a terminal waits too. So a check has to end by itself,
+  also after its server was killed: a Lua error stops a phase that runs past
+  10 s, and a thread ends the process when the game is stuck where no error
+  reaches it, inside one call of a C function.
+- The server reads `palette/edits.lua` for the swatches, also in a folder the
+  developer hasn't trusted. That is Lua code, so it runs with no function to
+  call, and with a limit on its work and memory.
 - A `nekomata dev` leaves its script error in a file in the user's cache
   folder, and holds a lock on another one beside it while it runs. The language
   server reads these files a few times a second. A game that was killed leaves
@@ -101,6 +107,10 @@ managers install whole repositories. Each plug-in has its own version number.
 - In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.
   Zed starts its own `binary.path` without asking the plug-in, so nothing would
   say that the engine is too old.
+- Zed's tasks know neither the open file's project nor that setting. They run
+  in the folder that is open in Zed, so with several projects in one folder the
+  developer opens the project's own, and they use the `nekomata` on the PATH.
+  `.zed/tasks.json` can be edited to name another one.
 - In Neovim the settings are one table, `vim.g.nekomata`, with the same names as
   in Zed (`path`, `checkOnSave`). The commands need the path too, and Neovim
   skips a server whose command is missing without a word, so the plug-in looks
@@ -110,9 +120,10 @@ managers install whole repositories. Each plug-in has its own version number.
   `package.json`, and the workflow tags it.
 - Without lua-language-server, nothing completes a `require` of an instrument
   file.
-- The VS Code plug-in finds the open file's project itself, by the same rule as
-  the server: its commands need the folder, and it starts no server and shows no
-  message before a project's file is open.
+- The VS Code and Neovim plug-ins find the open file's project themselves, by
+  the same rule as the server: their commands need the folder. In VS Code the
+  plug-in also starts no server and shows no message before a project's file is
+  open.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

@@ -5,7 +5,7 @@
 //! other.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus};
 
 use super::marks::Mark;
 use super::project::Project;
@@ -114,23 +114,14 @@ impl Running {
 impl Process {
     fn start(nekomata: &Path, project: &Project) -> std::io::Result<Self> {
         let dir = tempfile::TempDir::new()?;
-        let mut command = Command::new(nekomata);
+        let mut command = super::quiet_command(nekomata);
         command
             .args(["check", "--report"])
             .arg(report_in(&dir))
             .arg(project.root())
             // As in a terminal opened on the project, for a game that
             // opens files of its own.
-            .current_dir(project.root())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // A code editor has no console, and a check would open one.
-            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
+            .current_dir(project.root());
         let child = command.spawn()?;
         Ok(Self { child, dir })
     }

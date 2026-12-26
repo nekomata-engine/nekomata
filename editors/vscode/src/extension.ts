@@ -109,14 +109,15 @@ async function init(): Promise<void> {
 }
 
 async function runOnProject(name: string): Promise<void> {
-  if (!workspace.workspaceFolders) {
-    // VS Code's terminal can't run in the project's folder then.
-    window.showErrorMessage("Open the project's folder in VS Code first.");
-    return;
-  }
   const project = openProject();
   if (project) {
-    await runInTerminal(name, [name], project);
+    if (workspace.workspaceFolders) {
+      await runInTerminal(name, [name], project);
+    } else {
+      // The terminal runs in the home folder then, where a plain `export` would write its files.
+      const output = name === "export" ? ["--output", join(project, "export")] : [];
+      await runInTerminal(name, [name, project, ...output], homedir());
+    }
     return;
   }
   const orOpenFile =
@@ -133,7 +134,7 @@ async function runOnOpenFile(name: string): Promise<void> {
     return;
   }
   const file = document.uri.fsPath;
-  // With no folder open, VS Code's terminal runs only in the home folder.
+  // With no folder open, a task runs only in the home folder.
   const cwd = workspace.workspaceFolders ? dirname(file) : homedir();
   await runInTerminal(`${name} ${basename(file)}`, [name, file], cwd);
 }

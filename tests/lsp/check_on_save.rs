@@ -134,6 +134,19 @@ fn a_game_that_hangs_is_marked_at_the_top_of_its_main_script() {
     assert_eq!(server.marks(), hang);
 }
 
+#[test]
+fn a_game_stuck_inside_one_call_is_marked_and_the_next_check_runs() {
+    let stuck = "function _init() ('a'):rep(99):find(('a-'):rep(30) .. 'b') end\n";
+    let game = Folder::project(&[("main.lua", stuck)]);
+    let mut server = Server::start(Value::Null);
+    server.save(&game.path("main.lua"));
+    let hang = one(&game, "main.lua", 1, "_init: check timed out after 10 s");
+    assert_eq!(server.marks(), hang);
+    game.write("main.lua", PASSES);
+    server.save(&game.path("main.lua"));
+    assert_eq!(server.marks(), none(&game, "main.lua"));
+}
+
 /// A game that writes `beat` as long as it runs, for up to 5 seconds, then
 /// raises `message`.
 fn slow_game(message: &str) -> String {

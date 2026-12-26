@@ -15,9 +15,9 @@ use crate::vfs::{FsBacked, VirtualFs};
 
 const SOURCE: &str = "editors/snippets/lua.json";
 
-/// Every snippet, by the word that offers it, and where the developer
+/// Every completion snippet, by the word that offers it, and where the developer
 /// inserts it.
-const SNIPPETS: [(&str, Place); 15] = [
+const COMPLETION_SNIPPETS: [(&str, Place); 15] = [
     ("nekoconfig", Place::TopLevel),
     ("nekoinit", Place::TopLevel),
     ("nekoupdate", Place::TopLevel),
@@ -52,16 +52,16 @@ enum Place {
 /// One entry of the source file, with the keys all three code editors read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Snippet {
+struct CompletionSnippet {
     /// One string: Zed reads only the first of a list.
     prefix: String,
     body: Vec<String>,
     description: String,
 }
 
-fn snippets() -> BTreeMap<String, Snippet> {
+fn snippets() -> BTreeMap<String, CompletionSnippet> {
     let source = std::fs::read_to_string(SOURCE).unwrap();
-    let by_name: BTreeMap<String, Snippet> = serde_json::from_str(&source).unwrap();
+    let by_name: BTreeMap<String, CompletionSnippet> = serde_json::from_str(&source).unwrap();
     by_name
         .into_values()
         .map(|snippet| (snippet.prefix.clone(), snippet))
@@ -70,7 +70,7 @@ fn snippets() -> BTreeMap<String, Snippet> {
 
 /// The Lua a code editor inserts when the developer keeps every default:
 /// `${1:text}` becomes `text`, and `$0`, where the cursor ends, nothing.
-fn inserted(snippet: &Snippet) -> String {
+fn inserted(snippet: &CompletionSnippet) -> String {
     let body = snippet.body.join("\n");
     let mut defaults = BTreeMap::new();
     let mut lua = String::new();
@@ -142,7 +142,7 @@ fn engine_names(lua: &str) -> Vec<String> {
 
 /// A new project in `dir` with the ones of `snippets` that `prefixes`
 /// names inserted, and the code a developer adds to use them.
-fn project(dir: &Path, snippets: &BTreeMap<String, Snippet>, prefixes: &[&str]) {
+fn project(dir: &Path, snippets: &BTreeMap<String, CompletionSnippet>, prefixes: &[&str]) {
     crate::init::run(dir.to_str().unwrap(), None).unwrap();
     let main_lua = dir.join("main.lua");
     let mut main = std::fs::read_to_string(&main_lua).unwrap();
@@ -153,7 +153,7 @@ fn project(dir: &Path, snippets: &BTreeMap<String, Snippet>, prefixes: &[&str]) 
     init.push_str("  input.pressed = input.held\n");
     let mut callbacks = String::new();
     let mut engine = String::new();
-    for &(prefix, place) in &SNIPPETS {
+    for &(prefix, place) in &COMPLETION_SNIPPETS {
         // A state goes in a machine, so it brings one.
         let needed = prefix == "nekomachine" && prefixes.contains(&"nekostate");
         if !prefixes.contains(&prefix) && !needed {
@@ -221,13 +221,19 @@ fn check(dir: &Path) -> Option<String> {
 }
 
 #[test]
-fn every_snippet_passes_the_check_in_a_new_project() {
+fn every_completion_snippet_passes_the_check_in_a_new_project() {
     // The songs play on the one engine.
     let _audio = crate::audio_engine::lock_engine_for_test();
     let snippets = snippets();
-    let mut placed: Vec<&str> = SNIPPETS.iter().map(|(prefix, _)| *prefix).collect();
+    let mut placed: Vec<&str> = COMPLETION_SNIPPETS
+        .iter()
+        .map(|(prefix, _)| *prefix)
+        .collect();
     placed.sort_unstable();
-    assert!(snippets.keys().eq(&placed), "SNIPPETS says where each goes");
+    assert!(
+        snippets.keys().eq(&placed),
+        "COMPLETION_SNIPPETS says where each goes"
+    );
     for prefix in placed {
         assert!(!snippets[prefix].description.is_empty(), "{prefix}");
         let dir = tempfile::tempdir().unwrap();
@@ -239,7 +245,7 @@ fn every_snippet_passes_the_check_in_a_new_project() {
 }
 
 #[test]
-fn a_snippet_that_names_something_the_engine_lacks_fails_even_in_code_that_never_runs() {
+fn a_completion_snippet_that_names_something_the_engine_lacks_fails_even_in_code_that_never_runs() {
     let _audio = crate::audio_engine::lock_engine_for_test();
     let mut snippets = snippets();
     let menu = snippets.get_mut("nekomenu").unwrap();
@@ -258,10 +264,10 @@ fn save_id() -> crate::game_id::GameId {
 /// A game stays as it was across a save: its objects and its timers go on,
 /// and its song plays again.
 #[test]
-fn the_snippets_together_survive_live_reload() {
+fn the_completion_snippets_together_survive_live_reload() {
     let _audio = crate::audio_engine::lock_engine_for_test();
     let dir = tempfile::tempdir().unwrap();
-    let prefixes = SNIPPETS.map(|(prefix, _)| prefix);
+    let prefixes = COMPLETION_SNIPPETS.map(|(prefix, _)| prefix);
     project(dir.path(), &snippets(), &prefixes);
     let main_lua = dir.path().join("main.lua");
     let vfs: Rc<dyn VirtualFs> = Rc::new(FsBacked::from_script_path(&main_lua));
@@ -300,7 +306,7 @@ fn the_snippets_together_survive_live_reload() {
 
 /// Each plug-in ships a copy, which `just snippets` makes.
 #[test]
-fn every_copy_of_the_snippets_is_the_source_file() {
+fn every_copy_of_the_completion_snippets_is_the_source_file() {
     let source = std::fs::read_to_string(SOURCE).unwrap();
     let copies: Vec<_> = std::fs::read_dir("editors")
         .unwrap()

@@ -50,8 +50,8 @@ mod waveform;
 
 use crate::vfs::FsBacked;
 use close_dialog::CloseDialog;
-pub(crate) use opening::EditorFile;
-use opening::Opening;
+pub(crate) use opening::ListedFile;
+use opening::{ListTab, Opening};
 use sola_raylib::prelude::*;
 use std::path::Path;
 
@@ -149,14 +149,22 @@ impl State {
     }
 
     /// Shows `file` in its tab, as picked there.
-    fn open(&mut self, file: &EditorFile) {
-        match file.tool {
-            Tool::Instruments => self.instruments.select(&file.name),
-            Tool::Songs => self.songs.select(&file.name),
-            Tool::Animations => self.animations.select(&file.name),
-            Tool::SheetEditor | Tool::SaveInspector | Tool::PaletteEditor | Tool::Sends => return,
-        }
-        switch_tab(self, file.tool);
+    fn open(&mut self, file: &ListedFile) {
+        let tool = match file.tab {
+            ListTab::Instruments => {
+                self.instruments.select(&file.name);
+                Tool::Instruments
+            }
+            ListTab::Songs => {
+                self.songs.select(&file.name);
+                Tool::Songs
+            }
+            ListTab::Animations => {
+                self.animations.select(&file.name);
+                Tool::Animations
+            }
+        };
+        switch_tab(self, tool);
     }
 
     /// Whether the open tab takes `Esc` itself: it cancels typed text or

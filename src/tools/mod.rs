@@ -21,6 +21,7 @@ mod master_volume;
 pub(crate) mod measure;
 pub(crate) mod migrate;
 mod model_init;
+mod opening;
 mod palette_dials;
 mod palette_doc;
 mod palette_editor;
@@ -49,8 +50,10 @@ mod waveform;
 
 use crate::vfs::FsBacked;
 use close_dialog::CloseDialog;
+pub(crate) use opening::ListedFile;
+use opening::{ListTab, Opening};
 use sola_raylib::prelude::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Tools UI is drawn at fixed canvas dimensions into a render texture and
 /// scaled (with letterboxing) to whatever size the user resizes the window
@@ -145,6 +148,25 @@ impl State {
         }
     }
 
+    /// Shows `file` in its tab, as picked there.
+    fn open(&mut self, file: &ListedFile) {
+        let tool = match file.tab {
+            ListTab::Instruments => {
+                self.instruments.select(&file.name);
+                Tool::Instruments
+            }
+            ListTab::Songs => {
+                self.songs.select(&file.name);
+                Tool::Songs
+            }
+            ListTab::Animations => {
+                self.animations.select(&file.name);
+                Tool::Animations
+            }
+        };
+        switch_tab(self, tool);
+    }
+
     /// Whether the open tab takes `Esc` itself: it cancels typed text or
     /// an instrument picker, and in the Songs tab goes up a level from the
     /// chain pane and phrase screen or drops a selection on the song grid.
@@ -191,8 +213,15 @@ fn mouse_held(rl: &RaylibHandle) -> bool {
     .any(|button| rl.is_mouse_button_down(button))
 }
 
-pub fn run(project_path: Option<&str>) -> crate::Result<()> {
-    let project_dir = project_path.and_then(resolve_project_dir);
+/// Opens the window on `path`: a project, a single-file game, or a
+/// project's instrument, song or animation file, in its tab.
+pub fn run(path: &str) -> crate::Result<()> {
+    let Opening {
+        project_path,
+        project_dir,
+        file,
+    } = Opening::of(path).map_err(crate::Error::Cli)?;
+    let project_path = project_path.as_deref();
     let vfs = project_dir
         .as_ref()
         .map(|d| FsBacked::from_project_dir(d.clone()));
@@ -282,6 +311,9 @@ pub fn run(project_path: Option<&str>) -> crate::Result<()> {
             .unwrap_or_default(),
         audio.is_some(),
     );
+    if let Some(file) = &file {
+        state.open(file);
+    }
 
     // Track the palette files' mtimes so the sheet editor's palette
     // live-reloads when the user edits / drops in / removes one
@@ -638,21 +670,6 @@ fn fit_initial_window(rl: &mut RaylibHandle) {
     let cx = pos.x as i32 + (mw - w) / 2;
     let cy = pos.y as i32 + (mh - h) / 2;
     rl.set_window_position(cx, cy);
-}
-
-/// Resolves the `nekomata tools <path>` arg to a project directory:
-///   - a directory is used directly
-///   - anything that resolves via `cli::resolve_script_path` uses its parent dir
-///   - otherwise None (tools open with no project loaded)
-fn resolve_project_dir(path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    if p.is_dir() {
-        return Some(p.to_path_buf());
-    }
-    let script = crate::cli::resolve_script_path(path).ok()?;
-    Path::new(&script)
-        .parent()
-        .map(|parent| parent.to_path_buf())
 }
 
 /// Dark theme for the tools window. Reads colors from `theme.rs` so
@@ -1030,5 +1047,65 @@ mod tab_bar_tests {
             last.x + last.width,
             master_volume::left_edge(font)
         );
+    }
+}
+
+#[cfg(test)]
+mod open_file_tests {
+    use super::*;
+
+    /// A project whose folders each hold `a.lua`, which a tab opens by
+    /// itself, and `b.lua` with `text`; and the window opened on
+    /// `<folder>/b.lua`.
+    fn opened_on(folder: &str, text: &str) -> (tempfile::TempDir, State) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.lua"), "").unwrap();
+        for f in ["instruments", "songs", "animations"] {
+            std::fs::create_dir(dir.path().join(f)).unwrap();
+            std::fs::write(dir.path().join(f).join("a.lua"), "return {}").unwrap();
+        }
+        let path = dir.path().join(folder).join("b.lua");
+        std::fs::write(&path, text).unwrap();
+        let opening = Opening::of(path.to_str().unwrap()).unwrap();
+        let palette = crate::palette::Palette::pico8();
+        let project = opening.project_dir.as_deref();
+        let mut state = State::new(opening.project_path.as_deref(), project, 16, palette, false);
+        state.open(&opening.file.unwrap());
+        (dir, state)
+    }
+
+    #[test]
+    fn an_instrument_file_opens_in_the_instr_tab() {
+        let text = include_str!("../../examples/band/instruments/bass.lua");
+        let (_dir, state) = opened_on("instruments", text);
+        assert_eq!(state.active, Tool::Instruments);
+        assert_eq!(state.instruments.open_file(), Some(("b", false)));
+    }
+
+    #[test]
+    fn a_song_file_opens_in_the_song_tab() {
+        let text = song_doc::save(&song_doc::new_song());
+        let (_dir, state) = opened_on("songs", &text);
+        assert_eq!(state.active, Tool::Songs);
+        assert_eq!(state.songs.open_file(), Some(("b", false)));
+    }
+
+    #[test]
+    fn an_animation_file_opens_in_the_anim_tab() {
+        let text = include_str!("../../examples/animation/animations/cat.lua");
+        let (_dir, state) = opened_on("animations", text);
+        assert_eq!(state.active, Tool::Animations);
+        assert_eq!(state.animations.open_file(), Some(("b", false)));
+    }
+
+    #[test]
+    fn a_file_that_is_not_plain_data_opens_read_only() {
+        let text = "local x = math.random()\nreturn { x }\n";
+        let (_dir, state) = opened_on("instruments", text);
+        assert_eq!(state.instruments.open_file(), Some(("b", true)));
+        let (_dir, state) = opened_on("songs", text);
+        assert_eq!(state.songs.open_file(), Some(("b", true)));
+        let (_dir, state) = opened_on("animations", text);
+        assert_eq!(state.animations.open_file(), Some(("b", true)));
     }
 }

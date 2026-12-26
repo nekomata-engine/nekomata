@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn dry_run_writes_nothing_on_clean_project() {
         let dir = tempdir().unwrap();
-        crate::init::run(dir.path().to_str().unwrap()).unwrap();
+        crate::init::run(dir.path().to_str().unwrap(), None).unwrap();
         let before: Vec<_> = init::template_files()
             .into_iter()
             .filter(|t| t.ownership == Ownership::Engine)
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn yes_overwrites_diverged_engine_files_but_leaves_user_files() {
         let dir = tempdir().unwrap();
-        crate::init::run(dir.path().to_str().unwrap()).unwrap();
+        crate::init::run(dir.path().to_str().unwrap(), None).unwrap();
         // Diverge an engine-managed file and a user file.
         let nekomata_md = dir.path().join("NEKOMATA_MANUAL.md");
         let main_lua = dir.path().join("main.lua");
@@ -357,5 +357,17 @@ mod tests {
         run(dir.path().to_str().unwrap(), true, false).unwrap();
         assert!(!dir.path().join("main.lua").exists());
         assert!(!dir.path().join(".gitignore").exists());
+    }
+
+    #[test]
+    fn yes_neither_adds_nor_changes_zed_tasks() {
+        let dir = tempdir().unwrap();
+        run(dir.path().to_str().unwrap(), true, false).unwrap();
+        assert!(!dir.path().join(".zed").exists());
+        let tasks = dir.path().join(".zed/tasks.json");
+        fs::create_dir(dir.path().join(".zed")).unwrap();
+        fs::write(&tasks, "[]").unwrap();
+        run(dir.path().to_str().unwrap(), true, false).unwrap();
+        assert_eq!(fs::read_to_string(&tasks).unwrap(), "[]");
     }
 }

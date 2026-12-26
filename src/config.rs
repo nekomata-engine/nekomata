@@ -24,6 +24,7 @@
 
 use mlua::prelude::*;
 
+use crate::game::PhaseWatch;
 use crate::lua_vm::LuaVm;
 
 /// Game render dimensions in pixels. Travels as a unit through every
@@ -347,10 +348,22 @@ impl Config {
 /// game names `lua_vm` in code ([`crate::preprocess::names_in_code`]), so
 /// a `lua55` game's `main.lua` runs once at startup, as it always has.
 pub fn declared_lua_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaVm {
+    declared_lua_vm_with(vfs, &()).unwrap_or_default()
+}
+
+/// [`declared_lua_vm`], with `watch` told of the throwaway VM and of each
+/// phase that runs the game's code: a `nekomata check` of a game that hangs
+/// mustn't hang here. A failed read is the `Err`.
+pub(crate) fn declared_lua_vm_with(
+    vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>,
+    watch: &impl PhaseWatch,
+) -> Result<LuaVm, LuaError> {
     if !names_lua_vm(vfs.as_ref()) {
-        return LuaVm::Lua55;
+        return Ok(LuaVm::Lua55);
     }
-    read_in_throwaway_vm(vfs).map_or(LuaVm::Lua55, |config| config.lua_vm)
+    let lua = throwaway_vm(vfs, watch)?;
+    watch.enter("_config");
+    Ok(Config::try_read_from_lua(&lua, None)?.lua_vm)
 }
 
 /// Whether any `.lua` file of the game names `lua_vm` in code.
@@ -364,7 +377,7 @@ fn names_lua_vm(vfs: &dyn crate::vfs::VirtualFs) -> bool {
 /// `_config()`. Loading the script or calling `_config()` failing is the
 /// `Err`.
 fn read_in_throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResult<Config> {
-    Config::try_read_from_lua(&throwaway_vm(vfs)?, None)
+    Config::try_read_from_lua(&throwaway_vm(vfs, &())?, None)
 }
 
 /// A VM that has run the project's `main.lua`, for reading `_config()`
@@ -372,16 +385,22 @@ fn read_in_throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResu
 /// (`unsafe_new`, so file-scope `debug.*` works) with the `luajit`
 /// environment, so a `luajit` game that uses `bit` at file scope loads on
 /// `lua55` too. `print` goes nowhere: the session's own load prints.
-fn throwaway_vm(vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>) -> LuaResult<Lua> {
+/// `watch` is told of it and of the load.
+fn throwaway_vm(
+    vfs: &std::rc::Rc<dyn crate::vfs::VirtualFs>,
+    watch: &impl PhaseWatch,
+) -> LuaResult<Lua> {
     use crate::api::{register_data_api, setup_api};
     use crate::assets::{install_require, load_script};
 
     let lua = unsafe { Lua::unsafe_new() };
+    watch.prepare(&lua)?;
     setup_api(&lua, false, LuaVm::Luajit)?;
     let quiet = lua.create_function(|_, _: LuaMultiValue| Ok(()))?;
     lua.globals().set("print", quiet)?;
     install_require(&lua, vfs.clone())?;
     register_data_api(&lua, vfs.clone())?;
+    watch.enter("initial load");
     load_script(&lua, vfs.as_ref())?;
     Ok(lua)
 }

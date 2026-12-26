@@ -1,4 +1,4 @@
-//! The `nekomata` -> `nekomata-jit` hand-off for `run` and `dev` (ADR 0012).
+//! The `nekomata` -> `nekomata-jit` hand-off for `run`, `dev` and `check` (ADR 0012).
 //!
 //! A source project or `.neko` bundle that declares `lua_vm = "luajit"` is
 //! handed to `nekomata-jit`, with the same arguments, on platforms that have
@@ -9,7 +9,11 @@
 //! The decision itself is [`crate::lua_vm::handoff`]; this module is the
 //! process side. On Unix the hand-off replaces this process (`exec`); on
 //! Windows, which has no `exec`, it runs `nekomata-jit` as a child and
-//! exits with its exit code.
+//! exits with its exit code. That child ends when this process does, so
+//! killing `nekomata` stops the game on both.
+
+#[cfg(windows)]
+mod job;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,8 +29,13 @@ use crate::vfs::VirtualFs;
 /// runs it here. The declared VM is [`declared_lua_vm`]'s decision,
 /// which [`handoff`] asks for only when it matters.
 pub fn maybe_hand_off(game: &Rc<dyn VirtualFs>) -> Result<()> {
+    hand_off_declared(|| declared_lua_vm(game))
+}
+
+/// [`maybe_hand_off`] for a game whose Lua VM `declared` gives.
+pub(crate) fn hand_off_declared(declared: impl FnOnce() -> LuaVm) -> Result<()> {
     let has_luajit = Target::host().is_some_and(Target::has_luajit);
-    match handoff(LuaVm::RUNNING, has_luajit, || declared_lua_vm(game)) {
+    match handoff(LuaVm::RUNNING, has_luajit, declared) {
         Handoff::Stay => Ok(()),
         Handoff::StayOnLua55 => {
             crate::msg::info!(
@@ -103,13 +112,23 @@ fn replace_process(jit: &Path) -> Error {
 }
 
 /// Windows has no `exec`: run `jit` as a child with this process's
-/// arguments and exit with its exit code. Returns only on failure.
-#[cfg(not(unix))]
+/// arguments and exit with its exit code. Killing this process ends the
+/// child too. Returns only on failure.
+#[cfg(windows)]
 fn replace_process(jit: &Path) -> Error {
-    match std::process::Command::new(jit)
-        .args(std::env::args_os().skip(1))
-        .status()
-    {
+    let run = || {
+        let mut child = std::process::Command::new(jit)
+            .args(std::env::args_os().skip(1))
+            .spawn()?;
+        // Without the tie the game still runs; only a kill would miss it.
+        let tie = job::EndsWithUs::tie(&child);
+        let status = child.wait()?;
+        if let Ok(tie) = tie {
+            tie.release();
+        }
+        Ok::<_, std::io::Error>(status)
+    };
+    match run() {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(err) => Error::Cli(format!("starting {}: {err}", jit.display())),
     }

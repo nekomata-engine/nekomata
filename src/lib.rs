@@ -72,6 +72,7 @@ mod gamepad_mappings;
 mod icon;
 mod images;
 mod input;
+mod lua_limit;
 mod lua_vm;
 mod modulator;
 mod msg;
@@ -90,6 +91,8 @@ mod render;
 mod reset_debounce;
 mod sample;
 mod save;
+#[cfg(desktop)]
+mod script_error;
 mod sends;
 mod session;
 mod shader;
@@ -154,15 +157,21 @@ mod export;
 #[cfg(desktop)]
 mod export_gate;
 #[cfg(desktop)]
+mod game_record;
+#[cfg(desktop)]
 mod init;
 #[cfg(desktop)]
 mod jit_handoff;
 #[cfg(desktop)]
 mod launcher;
 #[cfg(desktop)]
+mod lsp;
+#[cfg(desktop)]
 mod macos_app;
 #[cfg(desktop)]
 mod refresh;
+#[cfg(all(test, desktop))]
+mod snippet_tests;
 #[cfg(desktop)]
 mod templates;
 #[cfg(desktop)]
@@ -230,6 +239,11 @@ enum Command {
         /// How many frames to run.
         #[arg(long, default_value_t = 60)]
         frames: u32,
+        /// Also write how the check went to this file, as JSON, for
+        /// another program to read: the error's phase, message, file and
+        /// line. Replaces the file.
+        #[arg(long, value_name = "FILE")]
+        report: Option<std::path::PathBuf>,
     },
     /// Bootstrap a new project (main.lua, .luarc.json, .gitignore, LSP
     /// stubs, embedded docs, agent guidance). Defaults to the current
@@ -237,14 +251,26 @@ enum Command {
     Init {
         /// Directory to initialize. Defaults to ".". Created if missing.
         path: Option<String>,
+        /// Also write the files this code editor needs. `zed` adds
+        /// `.zed/tasks.json`, nekomata's commands as Zed tasks.
+        #[arg(long, value_enum)]
+        editor: Option<init::CodeEditor>,
     },
     /// Open the Nekomata tools window (instrument, song, sheet and other
     /// editors). Defaults to the current directory.
     Tools {
         /// Path to the game project (dir or .lua file). Defaults to ".".
-        /// Tools use this to locate sprites.png, sfx/, etc.
+        /// Tools use this to locate sprites.png, sfx/, etc. An instrument,
+        /// song or animation file of a project opens in its tab.
         path: Option<String>,
     },
+    /// Start the language server, for a code editor to connect to: it
+    /// speaks the Language Server Protocol over standard input and output.
+    /// It checks a project when you save one of its Lua files, and marks
+    /// the script error on its line, and those of a running `nekomata dev`.
+    /// It also completes asset names, shows the project's colors and opens
+    /// instrument, song and animation files in the tools window.
+    Lsp,
     /// Inspect or wipe the local template cache.
     Templates {
         #[command(subcommand)]
@@ -465,11 +491,16 @@ pub fn main() -> ExitCode {
             Some(Command::Dev { path, fullscreen }) => {
                 start_session(path.as_deref().unwrap_or("."), true, fullscreen)
             }
-            Some(Command::Check { path, frames }) => {
-                check::run(path.as_deref().unwrap_or("."), frames)
+            Some(Command::Check {
+                path,
+                frames,
+                report,
+            }) => check::run(path.as_deref().unwrap_or("."), frames, report.as_deref()),
+            Some(Command::Init { path, editor }) => {
+                init::run(path.as_deref().unwrap_or("."), editor)
             }
-            Some(Command::Init { path }) => init::run(path.as_deref().unwrap_or(".")),
-            Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
+            Some(Command::Tools { path }) => tools::run(path.as_deref().unwrap_or(".")),
+            Some(Command::Lsp) => lsp::run(),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
             Some(Command::Export {
                 path,
@@ -659,15 +690,26 @@ fn is_bundle_path(path_arg: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("neko"))
 }
 
+/// [`open_game`], with a `luajit` game handed to `nekomata-jit` where the
+/// platform has it (ADR 0012): this returns only when the game runs in
+/// this process.
+#[cfg(not(android))]
+fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
+    let vfs = open_game(path_arg, case_check)?;
+    // Bundles and source projects both hand off. Fused mode never
+    // does: it runs on the runtime it was fused onto.
+    #[cfg(desktop)]
+    jit_handoff::maybe_hand_off(&vfs)?;
+    Ok(vfs)
+}
+
 /// The game `path_arg` names, as `run`, `dev` and `check` take it: a
 /// `.neko` bundle, a `.lua` file or a directory with `main.lua`.
 /// `case_check` warns when a source project's `require` differs from a
-/// file's name only in case. A `luajit` game is handed to `nekomata-jit`
-/// where the platform has it (ADR 0012): this returns only when the game
-/// runs in this process.
+/// file's name only in case.
 #[cfg(not(android))]
-fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
-    let vfs: std::rc::Rc<dyn vfs::VirtualFs> = if is_bundle_path(path_arg) {
+fn open_game(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs::VirtualFs>> {
+    Ok(if is_bundle_path(path_arg) {
         let bundle = Bundle::load_from_path(Path::new(path_arg))
             .map_err(|e| Error::Cli(format!("loading bundle from {path_arg}: {e}")))?;
         std::rc::Rc::new(BundleBacked::new(bundle))
@@ -678,12 +720,7 @@ fn open_project(path_arg: &str, case_check: bool) -> Result<std::rc::Rc<dyn vfs:
             game = game.with_case_check();
         }
         std::rc::Rc::new(game)
-    };
-    // Bundles and source projects both hand off. Fused mode never
-    // does: it runs on the runtime it was fused onto.
-    #[cfg(desktop)]
-    jit_handoff::maybe_hand_off(&vfs)?;
-    Ok(vfs)
+    })
 }
 
 /// Runs a game from a bundle: fused mode and the bundle in an Android APK.
@@ -831,13 +868,35 @@ mod tests {
             cli.command,
             Some(Command::Check {
                 path: None,
-                frames: 60
+                frames: 60,
+                report: None,
             })
         ));
         let cli = Cli::try_parse_from(["nekomata", "check", "game", "--frames", "5"]).unwrap();
         assert!(
-            matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5 }) if p == "game")
+            matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5, .. }) if p == "game")
         );
+    }
+
+    #[test]
+    fn init_takes_a_code_editor_it_knows() {
+        let cli = Cli::try_parse_from(["nekomata", "init"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                path: None,
+                editor: None
+            })
+        ));
+        let cli = Cli::try_parse_from(["nekomata", "init", "game", "--editor", "zed"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Init {
+                path: Some(p),
+                editor: Some(init::CodeEditor::Zed)
+            }) if p == "game"
+        ));
+        assert!(Cli::try_parse_from(["nekomata", "init", "--editor", "nano"]).is_err());
     }
 
     #[test]

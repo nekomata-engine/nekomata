@@ -171,6 +171,39 @@ See `justfile` for the full list of recipes.
   the model init tests measure (`src/tools/measure.rs`). For tuning model
   inits and factory presets by numbers before listening.
 
+## Completion snippets
+
+The snippets the editor plug-ins offer are in `editors/snippets/lua.json`, in
+the VS Code snippet format. Edit only that file, then run `just snippets` to
+update the copies the plug-ins have committed. The VS Code plug-in has none: its
+build (`just build-vscode`) takes the file from there.
+
+- The body keeps to what VS Code, Zed and Neovim all read: blanks are
+  `${1:default}`, and `$0` is where the cursor ends. Repeat a blank with its
+  default (`${1:Enemy}` each time, not `$1`), or Zed leaves the repeats empty.
+- The default values must run in a new project. `src/snippet_tests.rs` inserts
+  each snippet into one and runs `nekomata check` on it, looks for engine names
+  that don't exist, and live-reloads them all together. A new snippet needs its
+  line in `SNIPPETS` there, which says where it goes, and a row in the manual's
+  "Completion snippets".
+- `just lint-lua` doesn't read them, so check the Lua style by eye.
+
+## Neovim plug-in
+
+`editors/neovim` is the whole plug-in: try it by adding that folder to
+`runtimepath`, as its README says. It has no automatic tests. `just check-neovim`
+lints it against the API of the `nvim` on your `PATH`; CI uses 0.11.0, the
+oldest version it supports, so a function that came later fails there.
+
+`.github/workflows/neovim.yml` copies it to
+[nekomata.nvim](https://github.com/nekomata-engine/nekomata.nvim) when it changes
+on `main`, and tags the `version` in its `package.json` when that is a new one.
+Never edit that repository by hand: the next copy overwrites it.
+
+The workflow pushes with a deploy key: its public half is in `nekomata.nvim`, with
+write access, and the private half is this repository's `NVIM_DEPLOY_KEY` secret.
+Without the secret, the workflow ends without doing anything.
+
 ## Adding Lua API bindings
 
 Every Rust callback exposed to user Lua (anything registered with
@@ -360,17 +393,19 @@ cancelled, which used to fail unrelated PRs. The native macOS, Windows and
 Linux arm64 runs live in `platforms.yml` (below). Jobs:
 
 - `changes`: decides whether the build jobs need to run. A change that only
-  touches `docs/**` or top-level `*.md` files skips `check`, `web`,
-  `web-smoke` and `android`. A PR is compared with the base branch as it is
+  touches `docs/**`, `editors/**` or top-level `*.md` files skips `check`,
+  `web`, `web-smoke` and `android`. A PR is compared with the base branch as it is
   now (the first parent of GitHub's merge commit), so commits merged into
   `main` after the PR opened don't count as its changes.
   `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
-  so changing them runs everything.
+  so changing them runs everything. So does changing the completion snippets
+  (`editors/snippets/`) or a plug-in's copy: the engine's tests run them.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
   runs.
-- `lint`: `just check-cfg` (no raw `target_os` gate in Rust code) and
+- `lint`: `just check-cfg` (no raw `target_os` gate in Rust code),
   `just lint-lua` (lua-language-server, pinned in the job, against
-  `.luarc.json`). Always runs.
+  `.luarc.json`) and `just check-neovim` (the [Neovim
+  plug-in](#neovim-plug-in), on the oldest Neovim it supports). Always runs.
 - `check`: `check.yml` on `ubuntu-22.04`. Runs fmt, clippy, tests, and a
   release build. Uploads the binary as an artifact.
 - `check-jit`: `check.yml` again with `vm: luajit`. Runs clippy, tests and a
@@ -390,6 +425,11 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `site`: `site-build.yml` builds the website and tests its pages and games in
   browsers. Runs on a PR that touches `site/**`, its workflows or the "Share a
   game" form. On `main`, `site.yml` runs the same before it publishes.
+- `zed` (check name `zed plug-in`): `just check-zed`, on a change to
+  `editors/zed/**`, the justfile or `ci.yml`.
+- `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to
+  `editors/vscode/**`, the snippets, the justfile or `ci.yml`. Uploads the
+  installable `.vsix` as `nekomata-vscode`.
 - `ci-ok` (check name `ci ok`): passes when every other job succeeded or was
   skipped. It is the only status check the `main` ruleset requires, because
   skipped matrix jobs never report their per-OS names.

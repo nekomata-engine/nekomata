@@ -14,8 +14,9 @@ A *binding* is a Rust callback or value that user Lua reaches through an engine 
    - A `_draw`-time binding, or a bad argument raised at the game's line: in `src/session.rs`'s tests, as `a_bad_synth_table_is_a_catchable_error_at_the_games_line` does.
 4. **Mirror it in `meta/nekomata.lua`.** `meta/README.md` maps each kind of Rust change to its annotation. Done when the `---@param` / `---@return` lines match the Rust signature, optional arguments included.
 5. **Document it in `NEKOMATA_MANUAL.md`**, under the table's `### \`<table>\`` section of `## Lua API`, and in its Cheatsheet when the table lists its functions there.
-6. **Use the glossary's words** (`GLOSSARY.md`) in the binding's name, its doc comment, the meta entry and the manual.
-7. **Run `just ok`** and read its output for `lint-lua`: it checks the Lua against the new meta entry, and is skipped without lua-language-server. When it was skipped, say so. A binding inside gated code also needs `just build-web` and `just build-android` (CLAUDE.md → Platform gating).
+6. **Offer its asset names.** When a parameter names an image, a music track or a sample, add the function to `asset_named_after` in `src/lsp/completion.rs`, a line to `tests/lsp/completion.rs`, and its row in the manual's "Asset names" table. A unit test there fails for a `gfx` or `music` function that takes a string first and is in neither list.
+7. **Use the glossary's words** (`GLOSSARY.md`) in the binding's name, its doc comment, the meta entry and the manual.
+8. **Run `just ok`** and read its output for `lint-lua`: it checks the Lua against the new meta entry, and is skipped without lua-language-server. When it was skipped, say so. A binding inside gated code also needs `just build-web` and `just build-android` (CLAUDE.md → Platform gating).
 
 ## Done
 

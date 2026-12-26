@@ -108,6 +108,14 @@ cfg_aliases = "0.2"
 # not. Called once lazily from `src/msg.rs`.
 [target.'cfg(windows)'.dependencies]
 enable-ansi-support = "0.3"
+# Job objects, so killing `nekomata` also ends the `nekomata-jit` it runs a
+# `luajit` game in (`src/jit_handoff/job.rs`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 # Raw JNI bindings (no code, just the C types) for the Android-only calls
 # into the activity's Java side, such as hiding the system bars.
@@ -160,6 +168,15 @@ p12-keystore = "0.4"
 pem = "1"
 # Wipes the decrypted signing key from memory once `apk::Signer` has it.
 zeroize = "1"
+# The language server (`nekomata lsp`): the protocol's transport and its
+# types. `gen-lsp-types`' `url` feature stays off, because it adds about 27
+# crates; `src/lsp/uri.rs` turns file URIs into paths with
+# `percent-encoding`.
+gen-lsp-types = "0.11"
+lsp-server = "0.10"
+percent-encoding = "2"
+# Reads the report of the check the language server runs.
+serde = { version = "1", features = ["derive"] }
 # Per-OS cache directory resolver for runtime templates.
 directories = "6"
 # ICNS encoder for macOS .app bundles. Pure Rust, encodes a multi-

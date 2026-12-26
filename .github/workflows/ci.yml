@@ -13,11 +13,14 @@ jobs:
   changes:
     # Decides whether the expensive jobs need to run. A change that only
     # touches docs (`docs/**` or a top-level `*.md`), examples
-    # (`examples/**`) or the website (`site/**` and its
-    # workflows, which the `site` job checks) skips them, and so do the issue forms. Two top-level markdown files are
+    # (`examples/**`), the website (`site/**` and its
+    # workflows, which the `site` job checks) or an editor plug-in
+    # (`editors/**`, not part of the engine's build) skips them, and so do the issue forms. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
-    # as code. Nothing compiles examples in, but a changed example still
+    # as code. So do the completion snippets and the plug-ins' copies
+    # (`editors/snippets/`, `editors/*/snippets/`): the engine's tests run
+    # them, on both Lua VMs. Nothing compiles examples in, but a changed example still
     # gets the `examples` parse job below. Manual runs, new branches and
     # anything unexpected run everything.
     #
@@ -33,6 +36,8 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       examples: ${{ steps.filter.outputs.examples }}
       site: ${{ steps.filter.outputs.site }}
+      zed: ${{ steps.filter.outputs.zed }}
+      vscode: ${{ steps.filter.outputs.vscode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,12 +65,14 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "examples=true" >> "$GITHUB_OUTPUT"
             echo "site=true" >> "$GITHUB_OUTPUT"
+            echo "zed=true" >> "$GITHUB_OUTPUT"
+            echo "vscode=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
-          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^\.github/(workflows/(site(-build)?|community-game)\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
-                    printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
+          code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^editors/|^\.github/(workflows/(site(-build)?|community-game)\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
+                    printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md|editors/([^/]+/)?snippets/.+'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
           if [ "$examples" -gt 0 ]; then
@@ -78,10 +85,22 @@ jobs:
           else
             echo "site=false" >> "$GITHUB_OUTPUT"
           fi
+          # `just check-zed` is in the justfile, so a change there runs it too.
+          if printf '%s\n' "$changed" | grep -qE '^editors/zed/|^justfile$|^\.github/workflows/ci\.yml$'; then
+            echo "zed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "zed=false" >> "$GITHUB_OUTPUT"
+          fi
+          # Its package has a copy of the snippets.
+          if printf '%s\n' "$changed" | grep -qE '^editors/(vscode|snippets)/|^justfile$|^\.github/workflows/ci\.yml$'; then
+            echo "vscode=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "vscode=false" >> "$GITHUB_OUTPUT"
+          fi
           if [ "$code" -gt 0 ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Docs- or examples-only change; skipping build, test, web and android jobs."
+            echo "No engine change; skipping build, test, web and android jobs."
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -107,13 +126,14 @@ jobs:
 
   lint:
     # `just check-cfg` (no raw `target_os` gates) and `just lint-lua`
-    # (lua-language-server against .luarc.json). Seconds, so it runs on
-    # every change.
+    # (lua-language-server against .luarc.json), and `just check-neovim` (the
+    # same for the Neovim plug-in). Seconds, so it runs on every change.
     name: lint
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
       LUALS_VERSION: 3.19.2
+      NVIM_VERSION: 0.11.0
     steps:
       - uses: actions/checkout@v4
 
@@ -135,6 +155,17 @@ jobs:
 
       - name: Lua lint
         run: just lint-lua
+
+      # The oldest Neovim the plug-in supports, so newer API fails here.
+      - name: Install Neovim
+        run: |
+          mkdir -p "$RUNNER_TEMP/nvim"
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v$NVIM_VERSION/nvim-linux-x86_64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/nvim" --strip-components=1
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
+
+      - name: Neovim plug-in lint
+        run: just check-neovim
 
   check:
     # fmt, clippy, docs, tests and a release build on Linux x86_64. The native
@@ -401,15 +432,69 @@ jobs:
     if: github.event_name != 'push' && needs.changes.outputs.site == 'true'
     uses: ./.github/workflows/site-build.yml
 
+  zed:
+    # The Zed plug-in is a crate of its own that no other job builds.
+    name: zed plug-in
+    needs: changes
+    if: needs.changes.outputs.zed == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: editors/zed
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - run: just check-zed
+
+  vscode:
+    # Builds the file that installs the VS Code plug-in, and keeps it with the
+    # run. Publishes nothing.
+    name: vs code plug-in
+    needs: changes
+    if: needs.changes.outputs.vscode == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - run: just build-vscode
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nekomata-vscode
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
+
   ci-ok:
     # The single required status check for `main`. Branch rules can't
     # require the matrix `check (...)` jobs directly: when they are skipped
-    # for a docs- or examples-only change, GitHub reports them under the unexpanded name
+    # for a change that touches no engine code, GitHub reports them under the unexpanded name
     # and the required checks never appear. This job always runs and passes
     # when every job it needs either succeeded or was skipped.
     name: ci ok
     if: always()
-    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android, site]
+    needs: [changes, changelog, lint, check, check-jit, examples, web, web-smoke, android, site, zed, vscode]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:

@@ -2445,9 +2445,28 @@ pub fn run(vfs: Rc<dyn VirtualFs>, dev: bool, force_fullscreen: bool) -> crate::
     #[cfg(not(web))]
     {
         let mut session = session;
-        while session.frame() {}
+        #[cfg(desktop)]
+        let mut record = dev.then(|| start_record(&session)).flatten();
+        while session.frame() {
+            #[cfg(desktop)]
+            if let Some(record) = &mut record {
+                record.update(&session.game, std::time::Instant::now());
+            }
+        }
         Ok(())
     }
+}
+
+/// Starts the **game record** of a `nekomata dev`, which a code editor marks
+/// script errors from. `None` where the cache folder can't hold one: the
+/// game runs all the same.
+#[cfg(desktop)]
+fn start_record(session: &Session) -> Option<crate::game_record::GameRecord> {
+    let script = session.vfs.script_file()?;
+    let records = crate::game_record::records_dir().ok()?;
+    crate::game_record::GameRecord::start(&records, &script)
+        .inspect_err(|e| crate::msg::dbg!("no script errors for a code editor: {e}"))
+        .ok()
 }
 
 #[cfg(web)]

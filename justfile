@@ -101,6 +101,7 @@ Lint the repo's Lua (examples, runtime/, meta/, templates) with
 lua-language-server against `.luarc.json`: Information level and up, so
 `lowercase-global` (a global that isn't `Capitalized`) fails it. Skips
 with a note when lua-language-server isn't installed; CI always runs it.
+The Neovim plug-in has its own check, `just check-neovim`.
 """)]
 lint-lua:
     #!/usr/bin/env bash
@@ -111,11 +112,37 @@ lint-lua:
       exit 0
     fi
     tmp=$(mktemp -d)
-    "$lls" --check=. --checklevel=Information --check_format=pretty --logpath="$tmp" >"$tmp/out" 2>&1
+    # `init` writes .luarc.json into projects, so what to leave out of the
+    # lint is added to a copy.
+    sed '1s#^{#{ "workspace.ignoreDir": [".vscode", "editors/neovim"],#' .luarc.json >"$tmp/luarc.json"
+    "$lls" --check=. --configpath="$tmp/luarc.json" --checklevel=Information --check_format=pretty --logpath="$tmp" >"$tmp/out" 2>&1
     status=$?
     tr '\r' '\n' <"$tmp/out" | grep -vE '^ *(>|=|Initializing)|^ *$'
     rm -rf "$tmp"
     exit $status
+
+# Format check, clippy and build of the Zed plug-in (editors/zed), a crate of its own that `just ok` and every cargo command here leave out. Needs `rustup target add wasm32-wasip2`.
+check-zed:
+    cd editors/zed && cargo fmt --check
+    cd editors/zed && cargo clippy --release --locked --target wasm32-wasip2 -- -D warnings
+    cd editors/zed && cargo build --release --locked --target wasm32-wasip2
+
+# Type check and build the VS Code plug-in (editors/vscode) into the file that installs it, editors/vscode/nekomata-<version>.vsix. Needs node 22.
+build-vscode:
+    cd editors/vscode && npm ci && npm run package
+
+# Lint the Neovim plug-in (editors/neovim) with lua-language-server against the API of the `nvim` on the PATH. CI runs it on 0.11.0, the oldest version the plug-in supports.
+check-neovim:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export VIMRUNTIME=$(nvim --clean --headless -c 'lua io.stdout:write(vim.env.VIMRUNTIME)' -c quit)
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    lua-language-server --check=editors/neovim --checklevel=Information --check_format=pretty --logpath="$tmp"
+
+# Copy the completion snippets (editors/snippets/lua.json) into each editor plug-in that has a copy. A test in `just ok` fails when one differs.
+snippets:
+    for copy in editors/*/snippets/lua.json; do cp editors/snippets/lua.json "$copy"; done
 
 # Open the Nekomata tools window. Optional path is forwarded to `nekomata tools`.
 

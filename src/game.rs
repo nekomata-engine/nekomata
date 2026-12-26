@@ -120,9 +120,8 @@ pub(crate) struct Game {
     /// game restarts.
     config: Config,
     link: EngineLink,
-    /// The latest script error, for the on-screen overlay. Script errors
-    /// never fail the build.
-    last_error: Option<String>,
+    /// Script errors never fail the build.
+    errors: Errors,
     vfs: Rc<dyn VirtualFs>,
     /// When the project's files last changed, for **live reload**. `None`
     /// when live reload is off: outside dev mode, or on a VFS that can't
@@ -133,6 +132,39 @@ pub(crate) struct Game {
     dev: bool,
 }
 
+/// A game's script errors.
+#[derive(Default)]
+struct Errors {
+    /// The latest one, for the on-screen overlay.
+    last: Option<String>,
+    /// The first one of the last load: the build, or a **live reload**
+    /// since. A failed one can break `_config` or a **lifecycle callback**
+    /// too, whose error then replaces it as the last.
+    #[cfg(desktop)]
+    of_load: Option<String>,
+}
+
+impl Errors {
+    /// Those of a load that failed with `error`.
+    fn failed_load(error: String) -> Self {
+        let mut errors = Self {
+            last: Some(error),
+            ..Self::default()
+        };
+        errors.after_load_step();
+        errors
+    }
+
+    /// A step of a load is done: its error is the load's first one, unless
+    /// an earlier step failed.
+    fn after_load_step(&mut self) {
+        #[cfg(desktop)]
+        if self.of_load.is_none() {
+            self.of_load.clone_from(&self.last);
+        }
+    }
+}
+
 /// The frame loop's borrow of a [`Game`], to run `_update` / `_draw` and
 /// set per-frame globals such as `neko.elapsed`: the Lua state, its bound
 /// callbacks and the error slot they report into. The engine link is
@@ -141,6 +173,30 @@ pub(crate) struct FrameBorrow<'a> {
     pub(crate) lua: &'a Lua,
     pub(crate) callbacks: &'a mut Callbacks,
     pub(crate) last_error: &'a mut Option<String>,
+}
+
+/// Follows a game's code as a build runs it: `nekomata check` limits how
+/// long each phase takes. `()` lets it run.
+pub(crate) trait PhaseWatch {
+    /// `lua` is fresh: no code ran on it.
+    fn prepare(&self, lua: &Lua) -> LuaResult<()>;
+
+    /// The game's code runs from here on, in `phase`, named as an error's
+    /// text names it. The phase before it, if any, is over.
+    fn enter(&self, phase: &'static str);
+
+    /// Only the engine's own work runs until the next phase.
+    fn leave(&self);
+}
+
+impl PhaseWatch for () {
+    fn prepare(&self, _lua: &Lua) -> LuaResult<()> {
+        Ok(())
+    }
+
+    fn enter(&self, _phase: &'static str) {}
+
+    fn leave(&self) {}
 }
 
 impl Game {
@@ -171,19 +227,18 @@ impl Game {
         lua_vm: LuaVm,
         link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
     ) -> crate::Result<Self> {
-        Self::build_with(vfs, dev, lua_vm, link, |_| Ok(()))
+        Self::build_with(vfs, dev, lua_vm, link, &())
     }
 
-    /// [`Game::build`], with `prepare` run on the fresh Lua VM, before
-    /// the engine API is set up (and the portable standard library hides
-    /// `jit`) and any game code runs: `nekomata check` arms its deadline
-    /// there.
+    /// [`Game::build`], with `watch` told of the fresh Lua VM, before the
+    /// engine API is set up (and the portable standard library hides
+    /// `jit`), and of each phase that runs the game's code.
     pub(crate) fn build_with(
         vfs: &Rc<dyn VirtualFs>,
         dev: bool,
         lua_vm: LuaVm,
         link: impl FnOnce(&Config) -> crate::Result<EngineLink>,
-        prepare: impl FnOnce(&Lua) -> LuaResult<()>,
+        watch: &impl PhaseWatch,
     ) -> crate::Result<Self> {
         // Unsafe mode opens the full standard library, including `debug`.
         // User scripts (logging, traceback rendering, third-party debuggers
@@ -206,7 +261,7 @@ impl Game {
         lua.gc_inc(GC_PAUSE, GC_STEPMUL, GC_STEPSIZE);
         // The environment follows the declared Lua VM from the script's first
         // line, so it was decided before this VM runs any game code.
-        prepare(&lua)?;
+        watch.prepare(&lua)?;
         setup_api(&lua, dev, lua_vm)?;
         install_require(&lua, vfs.clone())
             .map_err(|e| crate::Error::Cli(format!("installing require: {e}")))?;
@@ -234,13 +289,18 @@ impl Game {
         if dev {
             set_chunk_dialect(&lua, lua_vm);
         }
-        let mut last_error: Option<String> = None;
+        let mut errors = Errors::default();
+        watch.enter("initial load");
         record_err(
-            &mut last_error,
+            &mut errors.last,
             "initial load",
             load_script(&lua, vfs.as_ref()),
         );
-        let parsed = read_config(&lua, &mut last_error);
+        errors.after_load_step();
+        watch.enter("_config");
+        let parsed = read_config(&lua, &mut errors.last);
+        watch.leave();
+        errors.after_load_step();
         if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
             crate::msg::warn!("{notice}");
         }
@@ -259,9 +319,11 @@ impl Game {
             .append(&mut staged_menu_items.borrow_mut());
         register_engine_apis(&lua, &link, &config)?;
 
+        watch.enter("_init");
         if let Ok(init) = lua.globals().get::<LuaFunction>("_init") {
-            record_err(&mut last_error, "_init", init.call::<()>(()));
+            record_err(&mut errors.last, "_init", init.call::<()>(()));
         }
+        errors.after_load_step();
 
         let callbacks = Callbacks::bind(&lua);
         Ok(Self {
@@ -269,7 +331,7 @@ impl Game {
             callbacks,
             config,
             link,
-            last_error,
+            errors,
             vfs: vfs.clone(),
             reload: (dev && vfs.supports_reload()).then(|| ReloadClock::start(vfs.as_ref())),
             dev,
@@ -304,7 +366,34 @@ impl Game {
 
     /// The latest script error, as the error overlay shows it.
     pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+        self.errors.last.as_deref()
+    }
+
+    /// The text behind [`Game::first_error`].
+    #[cfg(desktop)]
+    pub(crate) fn first_error_text(&self) -> Option<&str> {
+        self.errors.of_load.as_deref().or(self.last_error())
+    }
+
+    /// The first script error since the game was built or last reloaded,
+    /// taken apart. Its file is an absolute path, or for a bundled game the
+    /// name of a file in the **bundle**. Unlike [`Game::last_error`], a load
+    /// that failed isn't hidden by the callback it broke.
+    #[cfg(desktop)]
+    pub(crate) fn first_error(&self) -> Option<crate::script_error::ScriptError> {
+        let text = self.first_error_text()?;
+        let mut error = crate::script_error::ScriptError::parse(
+            text,
+            &crate::assets::loaded_files(&self.lua),
+            |module| Some(self.vfs.read_module(module)?.1.into()),
+        );
+        if self.vfs.as_bundle().is_none()
+            && let Some(place) = &mut error.place
+            && let Ok(absolute) = std::path::absolute(&place.file)
+        {
+            place.file = absolute;
+        }
+        Some(error)
     }
 
     /// The settings `_config` gave the game when it was built.
@@ -322,7 +411,7 @@ impl Game {
         FrameBorrow {
             lua: &self.lua,
             callbacks: &mut self.callbacks,
-            last_error: &mut self.last_error,
+            last_error: &mut self.errors.last,
         }
     }
 }
@@ -384,15 +473,15 @@ impl Game {
                 self.link.menu_items.borrow_mut().clear();
                 let msg = format!("reset: {e}");
                 crate::msg::err!("{msg}");
-                self.last_error = Some(msg);
+                self.errors.last = Some(msg);
                 return false;
             }
         };
         warn_config_changes(&self.config, &fresh.config);
         self.lua = fresh.lua;
         self.callbacks = fresh.callbacks;
-        self.last_error = fresh.last_error;
-        if self.last_error.is_none() {
+        self.errors = fresh.errors;
+        if self.last_error().is_none() {
             crate::msg::info!("reset");
         }
         true
@@ -427,7 +516,7 @@ impl Game {
             Err(e) => {
                 let msg = format!("menu_item callback: {e}");
                 crate::msg::err!("{msg}");
-                self.last_error = Some(msg);
+                self.errors.last = Some(msg);
                 false
             }
         }
@@ -553,13 +642,13 @@ impl Game {
                     self.vfs.script_name()
                 );
                 clock.lua_reloaded = lua_now;
-                self.last_error = None;
+                self.errors = Errors::default();
                 crate::song_registry::stop_all();
             }
             failed => {
                 let msg = failed.to_string();
                 crate::msg::err!("{msg}");
-                self.last_error = Some(msg);
+                self.errors = Errors::failed_load(msg);
             }
         }
         outcome

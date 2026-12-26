@@ -1,0 +1,56 @@
+name: Neovim plug-in
+
+# Copies the Neovim plug-in (editors/neovim) to
+# https://github.com/nekomata-engine/nekomata.nvim, because Neovim's plug-in
+# managers install whole repositories. Without a key for that repository, it
+# does nothing. DEVELOPING.md, "Neovim plug-in", says how to set it up.
+
+on:
+  push:
+    branches: [main]
+    paths: ["editors/neovim/**", "LICENSE-*", ".github/workflows/neovim.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: neovim-plug-in
+    steps:
+      - uses: actions/checkout@v4
+
+      # Adds a commit instead of replacing the history, as site.yml does: a
+      # plug-in manager updates the copy it has. The version in package.json
+      # gets its tag the first time it's seen.
+      - name: Push the plug-in to its repository
+        env:
+          # A deploy key of that repository, with write access.
+          KEY: ${{ secrets.NVIM_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::notice::Nothing published: there is no NVIM_DEPLOY_KEY secret. See DEVELOPING.md, \"Neovim plug-in\"."
+            exit 0
+          fi
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/id_ed25519)
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' > ~/.ssh/known_hosts
+          copy="$RUNNER_TEMP/nekomata.nvim"
+          git clone -q git@github.com:nekomata-engine/nekomata.nvim.git "$copy"
+          git -C "$copy" rm -rq --ignore-unmatch .
+          cp -R editors/neovim/. LICENSE-MIT LICENSE-APACHE "$copy"
+          cd "$copy"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+          else
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Update from $GITHUB_REPOSITORY@$GITHUB_SHA"
+          fi
+          tag="v$(jq -r .version package.json)"
+          git rev-parse -q --verify "refs/tags/$tag" || git tag "$tag"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$tag"

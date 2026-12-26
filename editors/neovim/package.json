@@ -1,0 +1,10 @@
+{
+  "name": "nekomata.nvim",
+  "version": "0.1.0",
+  "description": "Script errors, commands and completion snippets for games made with the Nekomata engine.",
+  "license": "MIT OR Apache-2.0",
+  "repository": "https://github.com/nekomata-engine/nekomata",
+  "contributes": {
+    "snippets": [{ "language": "lua", "path": "./snippets/lua.json" }]
+  }
+}

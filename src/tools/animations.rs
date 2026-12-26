@@ -257,6 +257,20 @@ impl State {
         }
     }
 
+    /// Opens animation file `name`, as picking it in the list does.
+    pub(super) fn select(&mut self, name: &str) {
+        self.files.rescan();
+        self.files.pick_name(name);
+        self.scroll = self.files.scroll_to_picked(self.scroll, LIST_H);
+        self.sync(0.0);
+    }
+
+    /// The open file's name, and whether it's read-only.
+    #[cfg(test)]
+    pub(super) fn open_file(&self) -> Option<(&str, bool)> {
+        Some((self.files.open_name()?, self.files.read_only().is_some()))
+    }
+
     /// `sprites.png` was reloaded at `sheet_w`×`sheet_h`. Zoom, pan and
     /// the selected animation stay; cells the new sheet lacks simply
     /// aren't highlighted.

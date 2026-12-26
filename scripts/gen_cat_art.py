@@ -13,6 +13,7 @@ Writes (dimensions/format/mode match what the engine and docs expect):
 - docs/images/card-logo.png     776x258 RGBA, README banner
 - docs/images/org-avatar.png    500x500 RGB, GitHub organization avatar
                                 (uploaded by hand: GitHub has no API)
+- editors/vscode/icon.png       256x256 RGBA, the VS Code plug-in's icon
 - examples/sprites.png          32x16 RGBA, tiles 1-2 (happy/dazed cat)
 - examples/animation/sprites.png  the same sheet, for the animation example
 - examples/spr/sprites.png      tiles 1-2 (cat, robo-cat ship) patched
@@ -258,6 +259,7 @@ def main():
         "examples/pico8/sprites.png": patch_sheet(ROOT / "examples/pico8/sprites.png"),
         "docs/images/card-logo.png": card_logo(),
         "docs/images/org-avatar.png": org_avatar(),
+        "editors/vscode/icon.png": upscale(icon(), 16),
     }
     for rel, img in outputs.items():
         img.save(ROOT / rel, optimize=True)

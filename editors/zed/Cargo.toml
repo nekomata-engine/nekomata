@@ -1,0 +1,17 @@
+[package]
+name = "zed_nekomata"
+# No version here: the plug-in's is in extension.toml.
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Nekomata's editor plug-in for Zed"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+# Its own workspace: no cargo command at the repository's root reaches this
+# crate, and this one doesn't look for a workspace above it.
+[workspace]

@@ -36,7 +36,8 @@ pub fn set_chunk_dialect(lua: &Lua, vm: LuaVm) {
 /// Chunk names of the files the game has loaded (main script and every
 /// `require`d module), kept in the Lua state's app data. The live-reload
 /// pre-check compiles only these: a flat-file game shares its folder with
-/// other scripts it never loads. Compared as paths, so `/` and `\` match
+/// other scripts it never loads. A check's report finds the file of an
+/// error among them. Compared as paths, so `/` and `\` match
 /// on Windows.
 #[derive(Default)]
 struct LoadedFiles(std::collections::HashSet<std::path::PathBuf>);
@@ -55,6 +56,14 @@ fn note_loaded(lua: &Lua, chunk_name: &str) {
 fn is_loaded(lua: &Lua, chunk_name: &str) -> bool {
     lua.app_data_ref::<LoadedFiles>()
         .is_some_and(|loaded| loaded.0.contains(std::path::Path::new(chunk_name)))
+}
+
+/// The files the game has loaded so far, by chunk name: the main script
+/// and every `require`d module, those that failed to load included.
+#[cfg(desktop)]
+pub(crate) fn loaded_files(lua: &Lua) -> Vec<std::path::PathBuf> {
+    lua.app_data_ref::<LoadedFiles>()
+        .map_or_else(Vec::new, |loaded| loaded.0.iter().cloned().collect())
 }
 
 /// Prepares `bytes`, the file behind chunk `chunk_name`, for loading

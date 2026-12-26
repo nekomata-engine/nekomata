@@ -105,7 +105,23 @@ fn open_and_check(path_arg: &str, frames: u32) -> Result<Outcome, Failure> {
     let vfs = crate::open_game(path_arg, true).map_err(Failure::Build)?;
     let lua_vm = declared_lua_vm(&vfs, DEADLINE)?;
     crate::jit_handoff::hand_off_declared(|| lua_vm).map_err(Failure::Build)?;
+    // After the hand-off, so the `nekomata` that waits for its
+    // `nekomata-jit` on Windows doesn't keep the turn from it.
+    let _turn = take_turn();
     check_on(&vfs, lua_vm, frames, DEADLINE)
+}
+
+/// Waits until no other check runs, and keeps the next one waiting while
+/// the file it returns is open: every check has the same save, and each
+/// one empties it. The system lets go of the lock when a check is killed.
+/// `None` where the file can't be locked, such as a home folder that can't
+/// be written: the check runs all the same, but can overlap another.
+fn take_turn() -> Option<std::fs::File> {
+    let dir = crate::save::save_dir(&save_id()).ok()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::File::create(dir.join("check.lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// How a check went, for another program: `status` is

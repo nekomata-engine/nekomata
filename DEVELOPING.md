@@ -945,6 +945,8 @@ installs over the last one.
 - **`_config()` sets the version and orientation**: `android_version_code`,
   `android_version_name` and `orientation` (`landscape` →
   `sensorLandscape`, `portrait`, `sensor` → `fullUser`).
+- **`INTERNET` is the only permission**, and only for a game with
+  `network = true` in `_config()`.
 - **Immersive mode is always on** (`src/android/immersive.rs`). Hiding the
   navigation bar takes `View.setSystemUiVisibility` on the UI thread, which
   runs no code of ours in a NativeActivity, except the activity's native

@@ -5150,8 +5150,13 @@ like the others.
   `android_version_name` and `orientation` (landscape by default). The
   launcher icon is your `icon` sprite tile, or the nekomata cat. The game
   runs full-screen, with the status and navigation bars hidden.
-- **Permissions.** A game that sets `network = true` in [`_config`](#_config)
-  asks for the internet permission, so it can open [connections](#net).
+- **Network access.** The APK asks for Android's `INTERNET` permission only
+  when [`_config`](#_config) sets `network = true`, so an offline game asks for
+  nothing. Android grants it on install, without a prompt. Your
+  [connections](#net) stay open while the app is in the background, but the
+  game doesn't run there, and Android or the server may drop one meanwhile.
+  The game then reads its `close` event when the player returns, and can
+  connect again.
 
 **Try it on a device (sideloading).** Either:
 

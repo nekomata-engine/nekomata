@@ -156,6 +156,8 @@ pub struct ManifestSpec<'a> {
     pub version_name: &'a str,
     /// `_config().orientation`.
     pub orientation: Orientation,
+    /// `_config().network`: whether the APK asks for `INTERNET`.
+    pub network: bool,
 }
 
 /// The activity's `android:screenOrientation` for a game's orientation.
@@ -184,7 +186,7 @@ const TARGET_SDK: u32 = 30;
 /// The binary manifest's source: one NativeActivity (no DEX) that loads
 /// `libnekomata.so` and is the launcher entry.
 pub fn manifest(spec: &ManifestSpec) -> apk::AndroidManifest {
-    use apk::manifest::{Activity, IntentFilter, MetaData, Sdk};
+    use apk::manifest::{Activity, IntentFilter, MetaData, Permission, Sdk};
     let mut m = apk::AndroidManifest::default();
     m.package = Some(spec.package.to_owned());
     m.version_code = Some(spec.version_code);
@@ -194,6 +196,12 @@ pub fn manifest(spec: &ManifestSpec) -> apk::AndroidManifest {
         target_sdk_version: Some(TARGET_SDK),
         max_sdk_version: None,
     };
+    if spec.network {
+        m.uses_permission = vec![Permission {
+            name: "android.permission.INTERNET".into(),
+            max_sdk_version: None,
+        }];
+    }
     m.application.label = Some(spec.label.to_owned());
     m.application.has_code = Some(false);
     m.application.activities = vec![Activity {
@@ -621,7 +629,7 @@ pub(crate) mod tests {
         zip.file_names().map(|n| n.unwrap().into_owned()).collect()
     }
 
-    fn apk_entry_bytes(apk: &Path, name: &str) -> Vec<u8> {
+    pub(crate) fn apk_entry_bytes(apk: &Path, name: &str) -> Vec<u8> {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(apk).unwrap()).unwrap();
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut bytes).unwrap();
@@ -825,6 +833,7 @@ pub(crate) mod tests {
             version_code: 1,
             version_name: "1.0",
             orientation: Orientation::Landscape,
+            network: false,
         }
     }
 
@@ -895,6 +904,24 @@ pub(crate) mod tests {
             orientation_attr(Orientation::Sensor).as_deref(),
             Some("fullUser")
         );
+    }
+
+    #[test]
+    fn manifest_asks_for_internet_only_with_network_access() {
+        let xml = |network| {
+            manifest(&ManifestSpec {
+                network,
+                ..hello_spec()
+            })
+            .to_string()
+        };
+        let online = xml(true);
+        assert!(
+            online.contains(r#"<uses-permission android:name="android.permission.INTERNET"/>"#),
+            "{online}"
+        );
+        let offline = xml(false);
+        assert!(!offline.contains("uses-permission"), "{offline}");
     }
 
     #[test]

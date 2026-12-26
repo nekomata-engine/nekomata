@@ -24,7 +24,7 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error, WebSocket};
 
 use super::inbox::Inbox;
-use super::{Message, Request};
+use super::{Message, Request, tls};
 
 /// How long the server gets to answer a close before the connection ends
 /// without its answer, as browsers do.
@@ -114,23 +114,34 @@ fn connect_and_talk(
     orders: &Receiver<Order>,
     poller: Arc<Poller>,
 ) -> Result<Ending, String> {
-    if request.url.scheme_str() == Some("wss") {
-        return Err(format!(
-            "can't connect to {}: wss:// isn't supported yet",
-            request.url
-        ));
-    }
     let handshake = handshake_request(request).map_err(|e| describe(&e))?;
     let wire = connect_tcp(&request.url)
         .and_then(|tcp| Wire::new(tcp, poller))
         .map_err(|e| format!("can't connect to {}: {e}", request.url))?;
     let wire = Rc::new(wire);
     let stream = Socket(Rc::clone(&wire));
-    let Some(mut socket) = shake_hands(handshake, stream, &wire, orders)? else {
+    if request.url.scheme_str() == Some("wss") {
+        let stream = tls::secure(&request.url, stream)?;
+        open_and_talk(handshake, stream, &wire, inbox, orders)
+    } else {
+        open_and_talk(handshake, stream, &wire, inbox, orders)
+    }
+}
+
+/// Opens the WebSocket over `stream`, whose bytes travel on `wire`, and
+/// talks until the connection ends.
+fn open_and_talk<S: Read + Write>(
+    handshake: Handshake,
+    stream: S,
+    wire: &Wire,
+    inbox: &Inbox,
+    orders: &Receiver<Order>,
+) -> Result<Ending, String> {
+    let Some(mut socket) = shake_hands(handshake, stream, wire, orders)? else {
         return Ok(Ending::Abandoned);
     };
     inbox.opened();
-    talk(&mut socket, &wire, inbox, orders).map_err(|e| describe(&e))
+    talk(&mut socket, wire, inbox, orders).map_err(|e| describe(&e))
 }
 
 /// The WebSocket handshake's HTTP request.
@@ -276,7 +287,7 @@ fn describe(error: &Error) -> String {
         Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
             "the connection was lost".into()
         }
-        Error::Io(e) => format!("the connection was lost: {e}"),
+        Error::Io(e) => tls::explain(e).unwrap_or_else(|| format!("the connection was lost: {e}")),
         other => other.to_string(),
     }
 }

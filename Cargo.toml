@@ -97,11 +97,6 @@ png = "0.17"
 [build-dependencies]
 cfg_aliases = "0.2"
 
-# Export-only deps. The wasm runtime never reaches `nekomata export`
-# (there's no CLI on web), and `ureq`'s rustls dep transitively pulls in
-# `ring`, which doesn't build for wasm32-unknown-emscripten. Gating the
-# whole export+templates dep chain keeps the wasm build green and the
-# wasm binary smaller.
 # Enables ANSI virtual-terminal processing on Windows so the colorized
 # `[nekomata]` log prefix renders correctly in cmd.exe. Modern Win10+ conhost
 # supports VT sequences but only after a process opts in via
@@ -131,12 +126,20 @@ tungstenite = "0.30"
 # Lets a connection's I/O thread sleep until its socket is ready or the game
 # has something to send.
 polling = "3"
+# TLS for `wss://`. `ring` is the only crypto provider here: it builds for
+# Android without extra tools, where the default `aws-lc-rs` also wants
+# CMake. `ring` doesn't build for wasm32-unknown-emscripten, so this table
+# must keep excluding the web.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The root certificates `wss://` trusts, in place of the operating system's
+# store: every player's machine trusts the same servers.
+webpki-roots = "1"
 
 # Desktop-only deps: this table is the `desktop` alias spelled out.
 # Target tables can't see the `build.rs` cfg aliases, so this file is the
-# one place that names `target_os` directly (ADR 0009). Android is excluded
-# too: it has no CLI, so none of these are reachable there, and `ring`,
-# `freetype` and `directories` don't build or don't work on it.
+# one place that names `target_os` directly (ADR 0009). They serve the CLI,
+# the tools and capture, which the web and Android don't have, and
+# `freetype` and `directories` don't build or don't work on Android.
 [target.'cfg(not(any(target_os = "emscripten", target_os = "android")))'.dependencies]
 # Archive extraction for `nekomata export --template-path`. Pure-Rust gzip
 # (no system zlib needed); zip with only the deflate codec to keep size
@@ -151,7 +154,7 @@ zip = { version = "9", default-features = false, features = ["deflate", "time"] 
 time = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3"
 # HTTP fetcher for `nekomata export --template-url`. Sync (no tokio) and
-# rustls-only (no system openssl). Default features are heavy (cookies,
+# rustls-only (no system openssl), on the same rustls connections use. Default features are heavy (cookies,
 # brotli, json, etc.) and we don't need any of them.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # APK writer for `nekomata export --target android`: compiles the binary
@@ -193,6 +196,10 @@ self-replace = "1"
 # which most pixel fonts (ttfautohint output) require for crisp mono
 # rasterization.
 freetype-rs = { version = "0.38", default-features = false, features = ["bundled"] }
+
+# Makes the certificates of the connection tests' TLS server.
+[target.'cfg(not(any(target_os = "emscripten", target_os = "android")))'.dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 
 # Smaller binaries on all targets. Cargo automatically uses panic=unwind
 # for the test profile so `cargo test` is unaffected. Note this does NOT

@@ -3795,9 +3795,14 @@ end
   UTF-8. Anything else raises an error.
 - **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`.
 
-`wss://` URLs, and every connection in a web build, don't work yet: they give
-`error`, then `close`. `nekomata check` never touches the network, so there
-every connection does the same.
+On desktop and Android, `wss://` trusts a fixed list of public certificate
+authorities that ships with the engine, not the operating system's. A server
+with a self-signed certificate gives `error`, then `close`; use `ws://` for a
+local server.
+
+Connections in a web build don't work yet: they give `error`, then `close`.
+`nekomata check` never touches the network, so there every connection does the
+same.
 
 ### Shaders (advanced)
 

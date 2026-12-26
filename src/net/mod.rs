@@ -26,6 +26,8 @@ mod native;
 pub(crate) mod test_server;
 #[cfg(all(test, desktop))]
 mod tests;
+#[cfg(not(web))]
+mod tls;
 #[cfg(web)]
 mod web;
 

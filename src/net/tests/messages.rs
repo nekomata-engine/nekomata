@@ -175,14 +175,6 @@ fn a_server_that_isnt_a_websocket_one_gives_an_error_naming_its_answer() {
 }
 
 #[test]
-fn a_wss_url_gives_an_error_then_a_close() {
-    let mut game = Online::log("wss://127.0.0.1:1", "");
-    let events = game.events_until_close();
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert!(events[0].starts_with("error "), "{events:?}");
-}
-
-#[test]
 fn status_follows_the_connections_life() {
     let server = TestServer::echo();
     let mut game = Online::log(

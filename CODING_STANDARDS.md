@@ -20,7 +20,7 @@ Gate on the `cfg` aliases `build.rs` defines (`web`, `android`, `desktop`,
   desktop-gated caller carries the same gate. There is no crate-wide allow.
 - A new dependency compiles on wasm and Android, or is gated in a
   `Cargo.toml` target table (the one place that names `target_os`), as
-  `ureq`/`ring` are.
+  `rustls` (not on the web) and `ureq` (desktop only) are.
 
 Web and Android are real targets: a diff touching gated code or deps needs
 `just build-web` and `just build-android` green, not only `just ok`.

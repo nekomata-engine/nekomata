@@ -222,7 +222,7 @@ fn check(dir: &Path) -> Option<String> {
 
 #[test]
 fn every_snippet_passes_the_check_in_a_new_project() {
-    // Checks share one save and play their songs on the one engine.
+    // The songs play on the one engine.
     let _audio = crate::audio_engine::lock_engine_for_test();
     let snippets = snippets();
     let mut placed: Vec<&str> = SNIPPETS.iter().map(|(prefix, _)| *prefix).collect();

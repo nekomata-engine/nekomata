@@ -282,6 +282,20 @@ details, no specs.
   keeps running on after newer ones come out. It changes only when the
   author asks.
 
+## Code editors
+
+- **Code editor** — the program a developer writes a **project**'s Lua in,
+  such as VS Code, Zed or Neovim. Never part of the engine: the engine's own
+  editors are tabs of the **tools window**.
+  _Avoid_: editor alone (that is a tools window editor), IDE.
+- **Editor plug-in** — an add-on for one **code editor** that brings the
+  nekomata commands, **completion snippets** and script errors into it.
+  _Avoid_: extension, add-on, engine plug-in.
+- **Completion snippet** — a short piece of Lua an **editor plug-in** offers
+  as the developer types, with blanks to fill in. Distinct from a snippet
+  shared on the website, which is a **community item**.
+  _Avoid_: snippet alone, template.
+
 ## Platform
 
 - **Platform** — the build target a game is running on (`web`, `macos`,

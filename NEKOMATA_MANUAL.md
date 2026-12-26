@@ -424,7 +424,7 @@ the [completion snippets](#completion-snippets), and has a command for each of
 `dev`, `run`, `check`, `tools`, `export`, `refresh` and `init`, such as
 `:NekomataDev`. They run in a terminal inside Neovim, on the project of the open
 file. For a single-file game, use `:NekomataRun %` and `:NekomataCheck %`.
-[Its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/neovim/README.md)
+Its repository, [nekomata.nvim](https://github.com/nekomata-engine/nekomata.nvim),
 says how to install it.
 
 #### Connecting another code editor

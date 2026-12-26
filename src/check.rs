@@ -67,9 +67,6 @@ enum Failure {
 /// How long one phase of a check may run before it fails as a hang.
 const DEADLINE: Duration = Duration::from_secs(10);
 
-/// How many Lua instructions run between looks at the deadline.
-const DEADLINE_EVERY: u32 = 10_000;
-
 /// `nekomata check [path] [--frames N] [--report FILE]`: checks the game
 /// at `path_arg` and says how it went, in `report` too when there is one.
 /// A script error fails it, after the error itself was printed.
@@ -322,78 +319,10 @@ impl Deadline {
 
 /// Makes Lua code still running once `deadline` passes raise `check timed
 /// out after <within> s`, so a game stuck in a loop fails the check
-/// instead of hanging it. From then on every instruction of the game's
-/// raises it, so a `pcall` round the stuck code can't swallow it: the
-/// first instruction back outside the `pcall` raises again. The engine's
-/// own chunks still run, so the build can finish and report the error. The
-/// hook is the global one, which the game's coroutines get too.
-#[cfg(not(luajit))]
+/// instead of hanging it.
 fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
-    lua.set_global_hook(
-        LuaHookTriggers::new().every_nth_instruction(DEADLINE_EVERY),
-        move |lua, _| {
-            if !deadline.passed() {
-                return Ok(LuaVmState::Continue);
-            }
-            let message = deadline.message();
-            let raise = message.clone();
-            lua.set_global_hook(
-                LuaHookTriggers::new().every_nth_instruction(1),
-                move |_, debug| {
-                    if is_engine_chunk(debug.source().source.as_deref().unwrap_or("")) {
-                        Ok(LuaVmState::Continue)
-                    } else {
-                        Err(LuaError::runtime(&raise))
-                    }
-                },
-            )?;
-            Err(LuaError::runtime(message))
-        },
-    )
-}
-
-/// `arm_deadline` on LuaJIT. The hook is a Lua function: an error a Rust
-/// hook returns ends the whole process there, because LuaJIT can't unwind
-/// the Rust frames of a binary built with `panic = "abort"`. LuaJIT also
-/// calls no hooks from compiled code, so its compiler is turned off: a
-/// check is about errors, not speed.
-#[cfg(luajit)]
-fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
-    const HOOK: &str = r#"
-jit.off()
-local passed, is_engine_chunk, message, every = ...
-local sethook, getinfo, error = debug.sethook, debug.getinfo, error
-local function raise()
-  if not is_engine_chunk(getinfo(2, "S").source) then
-    error(message, 0)
-  end
-end
-sethook(function()
-  if passed() then
-    sethook(raise, "", 1)
-    error(message, 0)
-  end
-end, "", every)
-"#;
     let message = deadline.message();
-    let passed = lua.create_function(move |_, ()| Ok(deadline.passed()))?;
-    let is_engine_chunk =
-        lua.create_function(|_, source: LuaString| Ok(is_engine_chunk(&source.to_string_lossy())))?;
-    lua.load(HOOK).set_name("=nekomata/deadline.lua").call((
-        passed,
-        is_engine_chunk,
-        message,
-        DEADLINE_EVERY,
-    ))
-}
-
-/// Whether `source` (a chunk name) is one of the engine's own: the Lua
-/// shipped in `runtime/` and the validators `wrap` builds, all named
-/// `nekomata/...`.
-fn is_engine_chunk(source: &str) -> bool {
-    source
-        .trim_start_matches(['=', '@'])
-        .starts_with("nekomata/")
+    crate::lua_limit::limit(lua, &message, move || deadline.passed())
 }
 
 /// Whether the game called `neko.quit()`.

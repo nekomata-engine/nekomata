@@ -203,13 +203,9 @@ impl Deadline {
 /// instead of hanging it. From then on every instruction of the game's
 /// raises it, so a `pcall` round the stuck code can't swallow it: the
 /// first instruction back outside the `pcall` raises again. The engine's
-/// own chunks still run, so the build can finish and report the error. LuaJIT calls no hooks from
-/// compiled code, so its compiler is turned off: a check is about errors,
-/// not speed.
+/// own chunks still run, so the build can finish and report the error.
+#[cfg(not(luajit))]
 fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
-    if cfg!(luajit) {
-        lua.load("jit.off()").exec()?;
-    }
     lua.set_hook(
         LuaHookTriggers::new().every_nth_instruction(DEADLINE_EVERY),
         move |lua, _| {
@@ -231,6 +227,41 @@ fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
             Err(LuaError::runtime(message))
         },
     )
+}
+
+/// `arm_deadline` on LuaJIT. The hook is a Lua function: an error a Rust
+/// hook returns ends the whole process there, because LuaJIT can't unwind
+/// the Rust frames of a binary built with `panic = "abort"`. LuaJIT also
+/// calls no hooks from compiled code, so its compiler is turned off: a
+/// check is about errors, not speed.
+#[cfg(luajit)]
+fn arm_deadline(lua: &Lua, deadline: Rc<Deadline>) -> LuaResult<()> {
+    const HOOK: &str = r#"
+jit.off()
+local passed, is_engine_chunk, message, every = ...
+local sethook, getinfo, error = debug.sethook, debug.getinfo, error
+local function raise()
+  if not is_engine_chunk(getinfo(2, "S").source) then
+    error(message, 0)
+  end
+end
+sethook(function()
+  if passed() then
+    sethook(raise, "", 1)
+    error(message, 0)
+  end
+end, "", every)
+"#;
+    let message = deadline.message();
+    let passed = lua.create_function(move |_, ()| Ok(deadline.passed()))?;
+    let is_engine_chunk =
+        lua.create_function(|_, source: LuaString| Ok(is_engine_chunk(&source.to_string_lossy())))?;
+    lua.load(HOOK).set_name("=nekomata/deadline.lua").call((
+        passed,
+        is_engine_chunk,
+        message,
+        DEADLINE_EVERY,
+    ))
 }
 
 /// Whether `source` (a chunk name) is one of the engine's own: the Lua

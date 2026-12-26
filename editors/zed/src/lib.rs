@@ -39,6 +39,15 @@ impl zed::Extension for Nekomata {
         })
     }
 
+    /// Zed can draw the pictures of the project's images.
+    fn language_server_initialization_options(
+        &mut self,
+        _id: &LanguageServerId,
+        _worktree: &Worktree,
+    ) -> Result<Option<serde_json::Value>> {
+        Ok(Some(serde_json::json!({ "pictures": true })))
+    }
+
     /// Zed sends this when the server starts and when the settings change.
     fn language_server_workspace_configuration(
         &mut self,

@@ -12,6 +12,7 @@
 //! - [`running_games`]: the script errors of the `nekomata dev`s on the
 //!   same projects, as [`marks`] too;
 //! - [`completion`]: the names of the project's images, music and samples;
+//! - [`pictures`]: the image itself beside its listed name, and on hover;
 //! - [`colors`]: the project's color beside each `gfx.COLOR_*`;
 //! - [`code_actions`]: opening an instrument, song or animation file in the
 //!   **tools window**.
@@ -31,6 +32,7 @@ mod completion;
 mod documents;
 mod lua_text;
 mod marks;
+mod pictures;
 mod project;
 mod running_games;
 mod text;
@@ -61,7 +63,7 @@ pub(crate) fn run() -> crate::Result<()> {
     let error = |e: String| crate::Error::Cli(format!("language server: {e}"));
     let nekomata = std::env::current_exe()
         .map_err(|e| error(format!("locating the nekomata executable: {e}")))?;
-    // raylib, which decodes the palette, logs to standard output.
+    // raylib, which decodes the palette and the images, logs to standard output.
     // SAFETY: only sets the level, before anything else calls raylib.
     unsafe {
         sola_raylib::ffi::SetTraceLogLevel(TraceLogLevel::LOG_NONE as i32);
@@ -70,6 +72,8 @@ pub(crate) fn run() -> crate::Result<()> {
     let (id, params) = connection
         .initialize_start()
         .map_err(|e| error(e.to_string()))?;
+    let settings = &params["initializationOptions"];
+    let pictures = settings["pictures"].as_bool().unwrap_or(false);
     let mut server = Server {
         connection,
         documents: Documents::default(),
@@ -77,12 +81,13 @@ pub(crate) fn run() -> crate::Result<()> {
         checks: Checks::new(nekomata.clone()),
         nekomata,
         running_games: RunningGames::default(),
-        check_on_save: check_on_save(&params["initializationOptions"]).unwrap_or(true),
+        check_on_save: check_on_save(settings).unwrap_or(true),
+        pictures,
         told: BTreeMap::new(),
         shut_down: false,
     };
     let about = lt::InitializeResult::new(
-        capabilities(),
+        capabilities(pictures),
         Some(lt::ServerInfo::new(
             "nekomata".into(),
             Some(env!("CARGO_PKG_VERSION").into()),
@@ -112,8 +117,8 @@ pub(crate) fn run() -> crate::Result<()> {
 }
 
 /// What the server can do, as the code editor is told once at the start.
-/// Each feature gives its own part.
-fn capabilities() -> lt::ServerCapabilities {
+/// Each feature gives its own part. `pictures` is whether it asked for them.
+fn capabilities(pictures: bool) -> lt::ServerCapabilities {
     lt::ServerCapabilities {
         text_document_sync: Some(
             lt::TextDocumentSyncOptions {
@@ -124,7 +129,8 @@ fn capabilities() -> lt::ServerCapabilities {
             }
             .into(),
         ),
-        completion_provider: Some(completion::capability()),
+        completion_provider: Some(completion::capability(pictures)),
+        hover_provider: pictures.then(|| true.into()),
         color_provider: Some(colors::capability()),
         code_action_provider: Some(code_actions::capability()),
         execute_command_provider: Some(code_actions::command_capability()),
@@ -176,6 +182,8 @@ struct Server {
     checks: Checks,
     running_games: RunningGames,
     check_on_save: bool,
+    /// The code editor asked for pictures, so it can draw them.
+    pictures: bool,
     /// Per project root, what the developer was last told about a check
     /// that gave no result, so that each save doesn't repeat it.
     told: BTreeMap<PathBuf, String>,
@@ -235,6 +243,12 @@ impl Server {
             }
             LspRequestMethod::TextDocumentCompletion => {
                 reply::<lt::CompletionRequest>(request, |p| completion::answer(documents, &p))
+            }
+            LspRequestMethod::CompletionItemResolve if self.pictures => {
+                reply::<lt::CompletionResolveRequest>(request, pictures::resolve)
+            }
+            LspRequestMethod::TextDocumentHover if self.pictures => {
+                reply::<lt::HoverRequest>(request, |p| pictures::hover(documents, &p))
             }
             LspRequestMethod::TextDocumentDocumentColor => {
                 reply::<lt::DocumentColorRequest>(request, |p| colors::answer(documents, &p))

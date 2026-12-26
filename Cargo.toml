@@ -175,6 +175,8 @@ zeroize = "1"
 gen-lsp-types = "0.11"
 lsp-server = "0.10"
 percent-encoding = "2"
+# Writes a picture into the Markdown the language server answers with.
+base64 = "0.22"
 # Reads the report of the check the language server runs.
 serde = { version = "1", features = ["derive"] }
 # Per-OS cache directory resolver for runtime templates.

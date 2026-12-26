@@ -6,6 +6,9 @@ games in VS Code:
 - **Script errors** are marked in the code when you save, and while
   `nekomata dev` runs.
 - **Names** of images, music and samples complete as you type them.
+- **Images** show when you hover over their name, and beside the completion list:
+  press **Ctrl+Space** once while the list is open, and VS Code keeps showing
+  them there.
 - **Colors** show beside each `gfx.COLOR_*`, from your project's palette.
 - **Instrument, song and animation files** open in the tools window: press
   **Ctrl+.** (**Cmd+.** on macOS) in one.

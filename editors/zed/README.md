@@ -6,6 +6,7 @@ games in Zed:
 - **Script errors** are marked in the code when you save, and while
   `nekomata dev` runs.
 - **Names** of images, music and samples complete as you type them.
+- **Images** show beside the completion list, and when you hover over their name.
 - **Colors** show beside each `gfx.COLOR_*`, from your project's palette.
 - **Instrument, song and animation files** open in the tools window, with a
   code action.

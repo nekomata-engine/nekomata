@@ -5,16 +5,22 @@
 //! at each request, so a new file is offered at once. A `require`d
 //! **instrument file** isn't completed here: lua-language-server does it.
 
+use std::ops::Range;
+
 use gen_lsp_types as lt;
 
 use super::documents::Documents;
 use super::lua_text::{Kind, Token, tokens};
+use super::pictures;
 use super::project::Project;
 use super::text::{offset_at, position_at};
 use crate::vfs::{FsBacked, VirtualFs};
 
-pub(super) fn capability() -> lt::CompletionOptions {
+/// With `pictures`, the code editor asks for each name's when it's
+/// selected ([`pictures::resolve`]).
+pub(super) fn capability(pictures: bool) -> lt::CompletionOptions {
     lt::CompletionOptions {
+        resolve_provider: Some(pictures),
         // VS Code doesn't ask by itself inside a string.
         trigger_characters: Some(vec!["\"".into(), "'".into()]),
         ..Default::default()
@@ -27,30 +33,13 @@ pub(super) fn answer(
 ) -> Option<lt::CompletionResponse> {
     let at = &params.text_document_position_params;
     let (project, text) = documents.in_project(&at.text_document.uri)?;
-    let cursor = offset_at(text, at.position);
-    let tokens = tokens(text);
-    let index = tokens.iter().position(|token| {
-        matches!(token.kind, Kind::String { .. })
-            && (token.range.start..=token.range.end).contains(&cursor)
-    })?;
-    let string = &tokens[index];
-    let asset = asset_named_after(text, &tokens[..index])?;
-
-    // What follows the cursor in a string that isn't closed is code, or
-    // the rest of the file.
-    let contents = &text[string.range.clone()];
-    let whole = string.kind == Kind::String { closed: true } && !contents.contains('\n');
-    let end = if whole { string.range.end } else { cursor };
-    let range = lt::Range {
-        start: position_at(text, string.range.start),
-        end: position_at(text, end),
-    };
+    let string = asset_string(text, at.position)?;
+    let range = string.range();
     if range.start.line != range.end.line {
         return None;
     }
-    let quote = text[..string.range.start].chars().next_back()?;
     let item = |(name, file): (String, String)| {
-        let written = escaped(&name, quote);
+        let written = escaped(&name, string.quote);
         lt::CompletionItem {
             kind: Some(lt::CompletionItemKind::File),
             // Tells the name from the words of the file beside it. Zed
@@ -67,16 +56,68 @@ pub(super) fn answer(
             // The label by default, but Neovim 0.11 filters by this alone.
             filter_text: Some(name.clone()),
             text_edit: Some(lt::TextEdit::new(range, written).into()),
+            data: match string.asset {
+                Asset::Image => pictures::listed(&at.text_document.uri, &name),
+                Asset::Music | Asset::Sample => None,
+            },
             label: name,
             ..Default::default()
         }
     };
-    let items: Vec<_> = asset.files(&project).into_iter().map(item).collect();
+    let items: Vec<_> = string.asset.files(&project).into_iter().map(item).collect();
     Some(items.into())
 }
 
+/// A string that names an asset, as it is written in `text`.
+pub(super) struct AssetString<'a> {
+    pub asset: Asset,
+    text: &'a str,
+    /// The bytes of the name, or of its start in a string that isn't
+    /// closed.
+    name: Range<usize>,
+    /// The character that opens the string.
+    quote: char,
+}
+
+/// The string at `position` when it names an asset.
+pub(super) fn asset_string(text: &str, position: lt::Position) -> Option<AssetString<'_>> {
+    let cursor = offset_at(text, position);
+    let tokens = tokens(text);
+    let index = tokens.iter().position(|token| {
+        matches!(token.kind, Kind::String { .. })
+            && (token.range.start..=token.range.end).contains(&cursor)
+    })?;
+    let string = &tokens[index];
+    let asset = asset_named_after(text, &tokens[..index])?;
+    // What follows the cursor in a string that isn't closed is code, or
+    // the rest of the file.
+    let contents = &text[string.range.clone()];
+    let whole = string.kind == Kind::String { closed: true } && !contents.contains('\n');
+    let end = if whole { string.range.end } else { cursor };
+    Some(AssetString {
+        asset,
+        text,
+        name: string.range.start..end,
+        quote: text[..string.range.start].chars().next_back()?,
+    })
+}
+
+impl AssetString<'_> {
+    pub(super) fn range(&self) -> lt::Range {
+        lt::Range {
+            start: position_at(self.text, self.name.start),
+            end: position_at(self.text, self.name.end),
+        }
+    }
+
+    /// Whether it names the asset `name`.
+    pub(super) fn names(&self, name: &str) -> bool {
+        self.text[self.name.clone()] == escaped(name, self.quote)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
-enum Asset {
+pub(super) enum Asset {
     Image,
     Music,
     Sample,
@@ -85,7 +126,7 @@ enum Asset {
 impl Asset {
     /// The name of each asset the project has, and the file it is, from
     /// the project's folder.
-    fn files(self, project: &Project) -> Vec<(String, String)> {
+    pub(super) fn files(self, project: &Project) -> Vec<(String, String)> {
         let files = FsBacked::from_project_dir(project.root().to_path_buf());
         let in_folder = |folder: &str, extension: &str, names: Vec<String>| {
             let file = |name: String| {

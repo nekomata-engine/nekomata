@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 /// Native `(width, height)` from a PNG's header, without decoding the
 /// pixels. None when `bytes` isn't a PNG.
-fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .ok()?;

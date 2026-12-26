@@ -49,10 +49,17 @@ pub(super) fn answer(
         return None;
     }
     let quote = text[..string.range.start].chars().next_back()?;
-    let item = |name: String| {
+    let item = |(name, file): (String, String)| {
         let written = escaped(&name, quote);
         lt::CompletionItem {
             kind: Some(lt::CompletionItemKind::File),
+            // Tells the name from the words of the file beside it. Zed
+            // lists `detail`, VS Code lists the description.
+            detail: Some(file.clone()),
+            label_details: Some(lt::CompletionItemLabelDetails {
+                description: Some(file),
+                ..Default::default()
+            }),
             // Before the words of the file, which lua-language-server
             // offers in any string and sorts by number. Neovim sorts each
             // server's list apart unless it's given a `cmp`.
@@ -64,7 +71,7 @@ pub(super) fn answer(
             ..Default::default()
         }
     };
-    let items: Vec<_> = asset.names(&project).into_iter().map(item).collect();
+    let items: Vec<_> = asset.files(&project).into_iter().map(item).collect();
     Some(items.into())
 }
 
@@ -76,17 +83,33 @@ enum Asset {
 }
 
 impl Asset {
-    fn names(self, project: &Project) -> Vec<String> {
+    /// The name of each asset the project has, and the file it is, from
+    /// the project's folder.
+    fn files(self, project: &Project) -> Vec<(String, String)> {
         let files = FsBacked::from_project_dir(project.root().to_path_buf());
-        let mut names = match self {
-            Asset::Image => files.image_names(),
-            Asset::Music => files.music_entries().into_iter().map(|(n, _)| n).collect(),
-            Asset::Sample => files.sfx_stems(),
+        let in_folder = |folder: &str, extension: &str, names: Vec<String>| {
+            let file = |name: String| {
+                let path = format!("{folder}/{name}.{extension}");
+                (name, path)
+            };
+            names.into_iter().map(file).collect()
         };
-        names.sort();
+        let mut found: Vec<_> = match self {
+            Asset::Image => in_folder("images", "png", files.image_names()),
+            Asset::Music => files
+                .music_entries()
+                .into_iter()
+                .map(|(name, extension)| {
+                    let path = format!("music/{name}.{extension}");
+                    (name, path)
+                })
+                .collect(),
+            Asset::Sample => in_folder("sfx", "wav", files.sfx_stems()),
+        };
+        found.sort();
         // A track can be there in two formats.
-        names.dedup();
-        names
+        found.dedup_by(|a, b| a.0 == b.0);
+        found
     }
 }
 

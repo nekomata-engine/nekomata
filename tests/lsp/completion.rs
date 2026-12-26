@@ -123,6 +123,26 @@ fn each_place_offers_the_names_of_its_kind() {
 }
 
 #[test]
+fn each_name_says_which_file_it_is() {
+    let game = Folder::project(&[
+        ("main.lua", ""),
+        ("images/title.png", ""),
+        ("music/theme.ogg", ""),
+        ("sfx/jump.wav", ""),
+    ]);
+    let mut typing = Typing::in_folder(&game);
+    for (code, file) in [
+        (r#"gfx.img("|")"#, "images/title.png"),
+        (r#"music.play("|")"#, "music/theme.ogg"),
+        (r#"return { sample = "|" }"#, "sfx/jump.wav"),
+    ] {
+        let item = typing.ask(code)[0].take();
+        assert_eq!(item["detail"], file, "{code}");
+        assert_eq!(item["labelDetails"]["description"], file, "{code}");
+    }
+}
+
+#[test]
 fn names_are_offered_however_the_string_is_written() {
     let game = project();
     let mut typing = Typing::in_folder(&game);

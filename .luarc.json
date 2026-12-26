@@ -3,6 +3,7 @@
   "runtime.version": "Lua 5.5",
   "runtime.nonstandardSymbol": ["+=", "-=", "*=", "/=", "%="],
   "workspace.library": ["./meta"],
+  "completion.showWord": "Disable",
   "format.defaultConfig": {
     "indent_style": "space",
     "indent_size": "2"

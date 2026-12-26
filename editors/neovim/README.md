@@ -7,7 +7,7 @@ Lua. In a Nekomata project it gives you:
 - script errors marked on their line, when you save and while `nekomata dev`
   runs;
 - completion of image, music and sample names, in your completion plug-in or with
-  Ctrl+X Ctrl+O, which lists them after the words of the file;
+  Ctrl+X Ctrl+O;
 - the project's color beside each `gfx.COLOR_*`, from Neovim 0.12;
 - a code action (`gra`) that opens an instrument, song or animation file in the
   tools window;

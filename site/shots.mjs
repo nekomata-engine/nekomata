@@ -1,7 +1,9 @@
 // Takes each game's picture into shots/, at the game's own size, by playing
 // the built site's bundles in Chromium. Run after `npm run build`, then
 // build again. Names on the command line pick some; without any, it takes
-// the ones that are missing. Needs Playwright: `npm i --no-save playwright`.
+// the ones that are missing, and those of the community games, whose
+// pictures aren't in git: they'd show an old version after an update.
+// Needs Playwright: `npm i --no-save playwright`.
 
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,7 +29,8 @@ const SCRIPTS = {
 };
 
 const picked = process.argv.slice(2);
-const wanted = gamesOnPages().filter(({ name }) => (picked.length ? picked.includes(name) : !existsSync(join(SITE, "shots", `${name}.png`))));
+const isStale = (name) => name.startsWith("community-games-") || !existsSync(join(SITE, "shots", `${name}.png`));
+const wanted = gamesOnPages().filter(({ name }) => (picked.length ? picked.includes(name) : isStale(name)));
 
 const server = await serve(0);
 const origin = `http://127.0.0.1:${server.address().port}`;

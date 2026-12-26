@@ -42,9 +42,10 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Take pictures of new games
+      - name: Take pictures of community games and new items
         # Community items arrive without a picture. This plays each one in
-        # Chromium; the ones in site/shots/ are left alone.
+        # Chromium. A game gets a new picture every time, so that it shows
+        # its current version; the others in site/shots/ are left alone.
         run: |
           npm install --no-save playwright@1.65.1
           npx playwright install --with-deps chromium webkit

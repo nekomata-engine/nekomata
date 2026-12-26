@@ -9,8 +9,9 @@ Lua. In a Nekomata project it gives you:
 - completion of image, music and sample names, in your completion plug-in or with
   Ctrl+X Ctrl+O;
 - the project's color beside each `gfx.COLOR_*`, from Neovim 0.12;
-- a code action (`gra`) that opens an instrument, song or animation file in the
-  tools window;
+- a code action that opens an instrument, song or animation file in the tools
+  window. Neovim's key for code actions is `gra`; your setup may use another one,
+  such as `<leader>ca` in LazyVim;
 - [commands](#commands) for `nekomata dev`, `check`, `export` and more;
 - [completion snippets](#completion-snippets).
 

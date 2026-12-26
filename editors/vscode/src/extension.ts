@@ -72,7 +72,7 @@ async function startServer(): Promise<LanguageClient | undefined> {
     { command, args: ["lsp"], options: { cwd: homedir() } },
     {
       documentSelector: [{ scheme: "file", language: "lua" }],
-      initializationOptions: () => ({ checkOnSave: checkOnSave() }),
+      initializationOptions: () => ({ checkOnSave: checkOnSave(), pictures: true }),
     },
   );
   try {

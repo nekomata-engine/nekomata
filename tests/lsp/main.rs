@@ -8,4 +8,5 @@ mod client;
 mod colors;
 mod completion;
 mod open_in_tools;
+mod pictures;
 mod running_games;

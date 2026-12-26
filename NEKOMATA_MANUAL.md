@@ -285,6 +285,7 @@ talks to while you work. It gives your code editor:
 - the script errors [a check finds when you save](#script-errors-when-you-save)
   and those [of a running game](#errors-of-a-running-game), marked in the code;
 - [completion of asset names](#asset-names);
+- [the image itself](#pictures-of-images) beside its name;
 - [the project's color](#colors-beside-gfxcolor_) beside each `gfx.COLOR_*`;
 - [a way to open](#opening-a-file-in-the-tools-window) instrument, song and
   animation files in the tools window.
@@ -353,6 +354,27 @@ your code are listed among the names, the project's `.luarc.json` is from an
 older engine: `nekomata refresh` updates it, and lua-language-server then stops
 offering them.
 
+#### Pictures of images
+
+In VS Code and Zed, an image name shows the image itself:
+
+- **while you pick it**, beside the completion list. In VS Code, press
+  **Ctrl+Space** once while the list is open: it keeps that panel closed until
+  you do, and then remembers it.
+- **when you hover** over a name already written in one of the image calls above,
+  as in `gfx.img("title", 0, 0)`.
+
+It is the image as your game draws it, with your
+[palette edits](#palette-edits-paletteeditslua). Small images are drawn larger,
+with whole pixels, and large ones smaller, to fit in 320x180. A photo or a noisy
+image can be smaller still. After you change the image or the palette, the next
+picture is the new one.
+
+An image that can't be read, or with a side over 4096 pixels, has no picture. Its
+name still completes.
+
+Neovim shows no pictures: its completion and hover windows hold only text.
+
 #### Colors beside `gfx.COLOR_*`
 
 `nekomata lsp` gives your code editor the color of each `gfx.COLOR_*` in
@@ -416,6 +438,9 @@ Any code editor that can run a language server works. Give it:
   initialization options. A code editor that sends changed settings to a
   running server (`workspace/didChangeConfiguration`) can also set
   `nekomata.checkOnSave` there, without a restart.
+- to get [pictures of images](#pictures-of-images), `"pictures": true` in the
+  initialization options. Ask only if your code editor draws images in Markdown
+  whose address is a `data:` URL: another one shows the data as text.
 
 In Neovim 0.11 or newer, without the [plug-in](#neovim), that is this in your
 `init.lua`:

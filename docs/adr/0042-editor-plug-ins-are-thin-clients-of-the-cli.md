@@ -36,6 +36,8 @@ lua-language-server and never repeats what that one does.
   started;
 - completion of the project's image, music and sample names. A `require` of an
   instrument file is left to lua-language-server, which already completes it;
+- the picture of an image beside its listed name, and on hover over a written
+  one (#542);
 - a swatch of the project's own color beside each `gfx.COLOR_*`;
 - opening an instrument, song or animation file in its tools window tab. This
   starts a new tools window, even when one is open.
@@ -124,6 +126,13 @@ managers install whole repositories. Each plug-in has its own version number.
   the same rule as the server: their commands need the folder. In VS Code the
   plug-in also starts no server and shows no message before a project's file is
   open.
+- A plug-in asks for pictures with an initialization option, `pictures`. A code
+  editor that can't draw one shows its data as text, and nothing it tells the
+  server about itself says which kind it is. The VS Code and Zed plug-ins ask,
+  Neovim's doesn't, and then the server offers no hover at all.
+- VS Code cuts long Markdown, so a picture is made smaller until it fits.
+- The server decodes a project's PNG files, also in a folder the developer
+  hasn't trusted. It reads their size first and leaves out the largest.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

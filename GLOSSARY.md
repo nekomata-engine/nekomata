@@ -298,10 +298,10 @@ details, no specs.
 
 - **Language server** — `nekomata lsp`, the program a **code editor**
   starts and talks to while the developer works on a **project**: it marks
-  script errors, completes asset names, shows the **palette**'s colors and
-  opens files in the **tools window**. It runs beside lua-language-server,
-  which knows Lua and the engine's API; say that name in full where both
-  could be meant.
+  script errors, completes asset names, shows **images** and the
+  **palette**'s colors, and opens files in the **tools window**. It runs
+  beside lua-language-server, which knows Lua and the engine's API; say that
+  name in full where both could be meant.
   _Avoid_: LSP (that is the protocol), backend.
 - **Game record** — what a running `nekomata dev` leaves on the developer's
   machine for the **language server**: the **project** it runs, and the

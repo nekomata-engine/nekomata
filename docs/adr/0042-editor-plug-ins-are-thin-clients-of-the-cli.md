@@ -5,7 +5,7 @@ Date: 2026-12-26
 ## Status
 
 Accepted. Built so far: all of the language server's features below, the
-completion snippets, and the plug-ins for Zed and VS Code.
+completion snippets, and the plug-ins for Zed, VS Code and Neovim.
 
 ## Context
 
@@ -101,6 +101,13 @@ managers install whole repositories. Each plug-in has its own version number.
 - In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.
   Zed starts its own `binary.path` without asking the plug-in, so nothing would
   say that the engine is too old.
+- In Neovim the settings are one table, `vim.g.nekomata`, with the same names as
+  in Zed (`path`, `checkOnSave`). The commands need the path too, and Neovim
+  skips a server whose command is missing without a word, so the plug-in looks
+  for the engine itself.
+- The `nekomata.nvim` repository keeps its history, unlike the website's:
+  plug-in managers update the copy they have. The plug-in's version is in its
+  `package.json`, and the workflow tags it.
 - Without lua-language-server, nothing completes a `require` of an instrument
   file.
 - The VS Code plug-in finds the open file's project itself, by the same rule as

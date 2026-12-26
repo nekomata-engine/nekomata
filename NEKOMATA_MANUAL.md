@@ -293,7 +293,7 @@ It works in projects made with `nekomata init`: a file belongs to the nearest
 folder above it that has both `main.lua` and `meta/nekomata.lua`. Other files,
 such as a LÖVE project's or a single-file game, are left alone.
 
-To set it up, see [Zed](#zed), [VS Code](#vs-code) or
+To set it up, see [Zed](#zed), [VS Code](#vs-code), [Neovim](#neovim) or
 [Connecting another code editor](#connecting-another-code-editor).
 
 #### Script errors when you save
@@ -391,6 +391,16 @@ when you save. The plug-in isn't in the Marketplace yet:
 [its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/vscode/README.md)
 says how to install it from a file.
 
+#### Neovim
+
+Nekomata's plug-in for Neovim 0.11 or newer starts `nekomata lsp` for you, adds
+the [completion snippets](#completion-snippets), and has a command for each of
+`dev`, `run`, `check`, `tools`, `export`, `refresh` and `init`, such as
+`:NekomataDev`. They run in a terminal inside Neovim, on the project of the open
+file. For a single-file game, use `:NekomataRun %` and `:NekomataCheck %`.
+[Its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/neovim/README.md)
+says how to install it.
+
 #### Connecting another code editor
 
 Any code editor that can run a language server works. Give it:
@@ -402,7 +412,8 @@ Any code editor that can run a language server works. Give it:
   running server (`workspace/didChangeConfiguration`) can also set
   `nekomata.checkOnSave` there, without a restart.
 
-In Neovim 0.11 or newer, that is this in your `init.lua`:
+In Neovim 0.11 or newer, without the [plug-in](#neovim), that is this in your
+`init.lua`:
 
 ```lua
 vim.lsp.config("nekomata", {
@@ -440,7 +451,8 @@ Your code editor offers them in every Lua file, in a Nekomata project or not,
 which is why their names all start with `neko`. They come with the plug-in, not
 with `nekomata lsp`: a code editor you
 [connect by hand](#connecting-another-code-editor) doesn't have them. The plug-in
-for [Zed](#zed) does, and so does the one for [VS Code](#vs-code).
+for [Zed](#zed) does, and so do the ones for [VS Code](#vs-code) and
+[Neovim](#neovim), in Neovim through your snippet plug-in.
 
 ## Working with Coding Agents
 

@@ -188,6 +188,22 @@ build (`just build-vscode`) takes the file from there.
   "Completion snippets".
 - `just lint-lua` doesn't read them, so check the Lua style by eye.
 
+## Neovim plug-in
+
+`editors/neovim` is the whole plug-in: try it by adding that folder to
+`runtimepath`, as its README says. It has no automatic tests. `just check-neovim`
+lints it against the API of the `nvim` on your `PATH`; CI uses 0.11.0, the
+oldest version it supports, so a function that came later fails there.
+
+`.github/workflows/neovim.yml` copies it to
+[nekomata.nvim](https://github.com/nekomata-engine/nekomata.nvim) when it changes
+on `main`, and tags the `version` in its `package.json` when that is a new one.
+Never edit that repository by hand: the next copy overwrites it.
+
+The workflow pushes with a deploy key: its public half is in `nekomata.nvim`, with
+write access, and the private half is this repository's `NVIM_DEPLOY_KEY` secret.
+Without the secret, the workflow ends without doing anything.
+
 ## Adding Lua API bindings
 
 Every Rust callback exposed to user Lua (anything registered with
@@ -386,9 +402,10 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   (`editors/snippets/`) or a plug-in's copy: the engine's tests run them.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
   runs.
-- `lint`: `just check-cfg` (no raw `target_os` gate in Rust code) and
+- `lint`: `just check-cfg` (no raw `target_os` gate in Rust code),
   `just lint-lua` (lua-language-server, pinned in the job, against
-  `.luarc.json`). Always runs.
+  `.luarc.json`) and `just check-neovim` (the [Neovim
+  plug-in](#neovim-plug-in), on the oldest Neovim it supports). Always runs.
 - `check`: `check.yml` on `ubuntu-22.04`. Runs fmt, clippy, tests, and a
   release build. Uploads the binary as an artifact.
 - `check-jit`: `check.yml` again with `vm: luajit`. Runs clippy, tests and a

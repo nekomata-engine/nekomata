@@ -126,13 +126,14 @@ jobs:
 
   lint:
     # `just check-cfg` (no raw `target_os` gates) and `just lint-lua`
-    # (lua-language-server against .luarc.json). Seconds, so it runs on
-    # every change.
+    # (lua-language-server against .luarc.json), and `just check-neovim` (the
+    # same for the Neovim plug-in). Seconds, so it runs on every change.
     name: lint
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
       LUALS_VERSION: 3.19.2
+      NVIM_VERSION: 0.11.0
     steps:
       - uses: actions/checkout@v4
 
@@ -154,6 +155,17 @@ jobs:
 
       - name: Lua lint
         run: just lint-lua
+
+      # The oldest Neovim the plug-in supports, so newer API fails here.
+      - name: Install Neovim
+        run: |
+          mkdir -p "$RUNNER_TEMP/nvim"
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v$NVIM_VERSION/nvim-linux-x86_64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/nvim" --strip-components=1
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
+
+      - name: Neovim plug-in lint
+        run: just check-neovim
 
   check:
     # fmt, clippy, docs, tests and a release build on Linux x86_64. The native

@@ -58,7 +58,7 @@ function page({ title, description, prefix = "", here, body, version }) {
 
 /** A game's screen: its picture, and a button that swaps in the real thing. */
 function screen(game, prefix, label = "Play") {
-  return html`<div class="screen" data-bundle="${prefix}${game.bundle}" data-player="${prefix}engine/player.html" data-title="${game.title}">
+  return html`<div class="screen" data-bundle="${prefix}${game.bundle}" data-player="${prefix}${game.player}" data-title="${game.title}">
     <img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
     <button type="button" class="start">${label}</button>
     ${game.pad && touchPad(game.pad)}
@@ -102,8 +102,8 @@ const card = (game, prefix) => html`<li><a class="card" href="${prefix}${game.pa
 const install = (id, name, command, on) => html`<div class="install"${!on && raw(" hidden")} id="install-${id}" data-name="${name}">${codeBlock(command, "sh")}</div>`;
 
 export function homePage({ hero, demo, sounds, examples, items, version }) {
-  // One of each kind that has a picture.
-  const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound).slice(0, 5);
+  // One of each kind that has a picture and can be used in a game.
+  const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound && i.kind.id !== "games").slice(0, 5);
   return page({
     version,
     description: "A small 2D engine for pixel-art games in Lua, with live reload, a built-in synth and export to desktop, web and Android.",
@@ -310,19 +310,20 @@ function itemCard(item, prefix) {
 }
 
 const SHARE = `${REPO}/issues/new?template=community_item.yml`;
+const SHARE_GAME = `${REPO}/issues/new?template=community_game.yml`;
 const GUIDE = `${REPO}/blob/main/site/community/README.md`;
 
 export function communityIndex({ items, version }) {
   const kinds = KINDS.map((k) => ({ ...k, items: items.filter((i) => i.kind.id === k.id) })).filter((k) => k.items.length);
   return page({
     title: "Community",
-    description: "Snippets, libraries, sound effects, tunes, palettes and sprite sheets for Nekomata games.",
+    description: "Games made with Nekomata, and snippets, libraries, sound effects, tunes, palettes and sprite sheets to use in yours.",
     prefix: "../",
     here: "community",
     version,
     body: html`<div class="wrap">
   <h1>Community</h1>
-  <p class="lead">You can use these in your games. Each one has its own license, so check it first.</p>
+  <p class="lead">Games made with Nekomata, and code, sounds and art you can use in your own. Each one has its own license, so check it before you use it.</p>
   <div class="filters">
     <label class="search">Search <input type="search" id="item-search" placeholder="jump, night, loop…" autocomplete="off"></label>
     <div class="chips" role="group" aria-label="Kind">
@@ -337,15 +338,51 @@ export function communityIndex({ items, version }) {
   <div class="wrap">
     <h2>Share yours</h2>
     <div class="split">
-      <div><h3>With a form</h3><p>Open a GitHub issue with the form and attach your files. I'll add them to the site with your name.</p><p><a class="button" href="${SHARE}">Open the form</a></p></div>
-      <div><h3>With a pull request</h3><p>Add a folder with your files and an <code>item.json</code>. The checks will tell you if something is missing.</p><p><a class="button quiet" href="${GUIDE}">Read the guide</a></p></div>
+      <div><h3>With a form</h3><p>Open a GitHub issue with the form and attach your files. I'll add them to the site with your name.</p><p>For a full game, give me the address of its public repository instead.</p><p><a class="button" href="${SHARE}">Open the form</a> <a class="button quiet" href="${SHARE_GAME}">Share a game</a></p></div>
+      <div><h3>With a pull request</h3><p>Add a folder with your files and an <code>item.json</code>. A game's repository goes in as a submodule. The checks will tell you if something is missing.</p><p><a class="button quiet" href="${GUIDE}">Read the guide</a></p></div>
     </div>
   </div>
 </section>`,
   });
 }
 
+const credit = (item) => html`<dt>By</dt><dd>${item.url ? html`<a href="${item.url}" rel="nofollow ugc">${item.author}</a>` : item.author}</dd>`;
+const tagList = (item) => item.tags.length > 0 && html`<dt>Tags</dt><dd>${item.tags.join(", ")}</dd>`;
+
+function gamePage({ item, version }) {
+  return page({
+    title: item.title,
+    description: item.description,
+    prefix: "../../",
+    here: "community",
+    version,
+    body: html`<div class="wrap">
+  <p class="crumb"><a href="../index.html">Community</a> / ${item.kind.title}</p>
+  <h1>${item.title}</h1>
+  <p class="lead">${item.description}</p>
+  <div class="theater">
+    ${screen(item.game, "../../")}
+    <div class="bar">
+      <button type="button" data-do="full">Full screen</button>
+      <button type="button" data-do="stop">Stop</button>
+    </div>
+    <pre class="log" hidden></pre>
+  </div>
+  <div class="about">
+    <dl class="facts">
+      ${credit(item)}
+      <dt>Source</dt><dd><a href="${item.repo}" rel="nofollow ugc">${item.repo.replace(/^https:\/\/|\.git$/g, "")}</a></dd>
+      <dt>License</dt><dd>${item.license}</dd>
+      ${tagList(item)}
+      <dt>Engine</dt><dd>Nekomata ${item.engine}</dd>
+    </dl>
+  </div>
+</div>`,
+  });
+}
+
 export function itemPage({ item, version }) {
+  if (item.kind.id === "games") return gamePage({ item, version });
   const { kind } = item;
   const use = {
     snippets: html`<p>Copy the parts you need into your game.</p>`,
@@ -372,9 +409,9 @@ export function itemPage({ item, version }) {
     <h2>Use it</h2>${use}
     <p><a class="button" href="../../${item.zip}" download>Download .zip</a></p>
     <dl class="facts">
-      <dt>By</dt><dd>${item.url ? html`<a href="${item.url}" rel="nofollow ugc">${item.author}</a>` : item.author}</dd>
+      ${credit(item)}
       <dt>License</dt><dd><a href="${LICENSES[item.license]}">${item.license}</a></dd>
-      ${item.tags.length > 0 && html`<dt>Tags</dt><dd>${item.tags.join(", ")}</dd>`}
+      ${tagList(item)}
       <dt>Files</dt><dd><a href="${REPO}/tree/main/site/community/${item.id}">On GitHub</a></dd>
     </dl>
   </div>`;

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
+    "build": "node fetch-games.mjs && node build.mjs",
     "forward": "node forward.mjs",
     "serve": "node serve.mjs",
     "shots": "node shots.mjs",

@@ -20,6 +20,19 @@ export const CACHE = join(ROOT, "target/site");
 // curl rather than fetch: it honours the machine's proxy settings.
 const curl = (...args) => execFileSync("curl", ["-fsSL", "--retry", "3", ...args], { encoding: "utf8" });
 
+/** Where each submodule comes from: its path to its repository's address. */
+export function submodules() {
+  const file = join(ROOT, ".gitmodules");
+  if (!existsSync(file)) return new Map();
+  const entries = git("config", "-z", "-f", file, "--list").toString().split("\0").filter(Boolean).map((entry) => {
+    const [key, value] = entry.split("\n");
+    const [, name, field] = key.match(/^submodule\.(.+)\.([^.]+)$/) ?? [];
+    return { name, field, value };
+  });
+  const urls = new Map(entries.filter((e) => e.field === "url").map((e) => [e.name, e.value]));
+  return new Map(entries.filter((e) => e.field === "path").map((e) => [e.value, urls.get(e.name)]));
+}
+
 /** The latest published release's version, such as "3.0.0". */
 function latestVersion() {
   const url = curl("-I", "-o", process.platform === "win32" ? "NUL" : "/dev/null", "-w", "%{url_effective}", `${REPO}/releases/latest`);
@@ -41,6 +54,7 @@ function unpackRelease(version, archive, dest) {
   const partial = mkdtempSync(join(CACHE, "unpack-"));
   execFileSync("tar", ["-xf", file, "-C", partial]);
   rmSync(file);
+  mkdirSync(dirname(dest), { recursive: true });
   renameSync(partial, dest);
 }
 
@@ -69,6 +83,7 @@ function unpackCommit(commit, dest) {
   const partial = mkdtempSync(join(CACHE, "source-"));
   const tar = git("archive", "--format=tar", commit, ...SOURCES);
   execFileSync("tar", ["-xf", "-", "-C", partial], { input: tar });
+  mkdirSync(dirname(dest), { recursive: true });
   renameSync(partial, dest);
 }
 
@@ -105,19 +120,27 @@ function loadCheckout() {
 export function loadEngine() {
   if (process.env.ENGINE === "checkout") return loadCheckout();
   const version = process.env.ENGINE_VERSION?.replace(/^v/, "") || latestVersion();
+  const source = join(CACHE, version, "source");
+  unpackSource(version, source);
+  return new Engine(version, ...unpackRuntimes(version), source);
+}
+
+/** A release's engine alone, for the community games that stay on it. */
+export function loadPinnedEngine(version) {
+  return new Engine(version, ...unpackRuntimes(version));
+}
+
+/** Fetches a release's binary for this machine and its web runtime. */
+function unpackRuntimes(version) {
   const host = HOSTS[`${process.platform}-${process.arch}`];
   if (!host) throw new Error(`no nekomata release for ${process.platform}-${process.arch}`);
   const dirs = {
     host: join(CACHE, version, "host"),
     web: join(CACHE, version, "web"),
-    source: join(CACHE, version, "source"),
   };
-  mkdirSync(join(CACHE, version), { recursive: true });
   unpackRelease(version, `nekomata-${version}-${host}`, dirs.host);
   unpackRelease(version, `nekomata-${version}-wasm.tar.gz`, dirs.web);
-  unpackSource(version, dirs.source);
-  const binary = join(dirs.host, process.platform === "win32" ? "nekomata.exe" : "nekomata");
-  return new Engine(version, binary, dirs.web, dirs.source);
+  return [join(dirs.host, process.platform === "win32" ? "nekomata.exe" : "nekomata"), dirs.web];
 }
 
 class Engine {

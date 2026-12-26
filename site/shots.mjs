@@ -3,9 +3,10 @@
 // build again. Names on the command line pick some; without any, it takes
 // the ones that are missing. Needs Playwright: `npm i --no-save playwright`.
 
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
+import { gamesOnPages } from "./lib/dist.mjs";
 import { SITE } from "./lib/engine.mjs";
 import { serve } from "./serve.mjs";
 
@@ -15,6 +16,7 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 // wait after it, in ms.
 const SCRIPTS = {
   rooftops: { wait: 4300 },
+  "community-games-rooftops": { wait: 4300 },
   notetris: { keys: ["j", "j", "a", "a", "j", "d", "d", "j", "j", "a"], wait: 1500 },
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },
@@ -23,22 +25,22 @@ const SCRIPTS = {
   "community-snippets-typewriter-text": { wait: 1500 },
 };
 
-const names = readdirSync(join(SITE, "dist/games"), { recursive: true }).filter((f) => f.endsWith(".neko")).map((f) => basename(f, ".neko"));
-const wanted = process.argv.length > 2 ? process.argv.slice(2) : names.filter((n) => !existsSync(join(SITE, "shots", `${n}.png`)));
+const picked = process.argv.slice(2);
+const wanted = gamesOnPages().filter(({ name }) => (picked.length ? picked.includes(name) : !existsSync(join(SITE, "shots", `${name}.png`))));
 
 const server = await serve(0);
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch();
-for (const name of wanted) {
+for (const { name, bundle, player } of wanted) {
   const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
   // The player talks to the page around it; here it's its own parent.
   await page.addInitScript(() => addEventListener("message", (e) => (globalThis.ready ||= e.data.ready)));
-  await page.goto(`${origin}/engine/player.html`);
+  await page.goto(`${origin}/${player}`);
   await page.waitForFunction(() => globalThis.ready, null, { timeout: 60000 });
   await page.evaluate(async (url) => {
     const bundle = new Uint8Array(await (await fetch(url)).arrayBuffer());
     postMessage({ bundle }, location.origin);
-  }, `${origin}/games/${name}.neko`);
+  }, `${origin}/${bundle}`);
   const { keys = [], wait = 1200 } = SCRIPTS[name] ?? {};
   await page.waitForTimeout(700);
   for (const key of keys) {

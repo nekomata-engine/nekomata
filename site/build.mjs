@@ -1,11 +1,11 @@
 // Builds the website into dist/. See README.md.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
-import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
-import { CACHE, ROOT, SITE, loadEngine } from "./lib/engine.mjs";
+import { MAX_GAME_BYTES, loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
+import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
 import { padFor } from "./lib/pad.mjs";
@@ -17,7 +17,10 @@ const OUT = join(SITE, "dist");
 const HOME_SOUNDS = ["fx_coin", "fx_laser", "fx_powerup", "fx_explosion", "keys_epiano", "bass_acid", "pluck_mallet", "voice_robot"];
 const HOME_EXAMPLES = ["snake", "notetris", "jumper", "band", "scrolling", "mouse_physics", "effect", "demoscene"];
 
-const community = loadCommunity(join(SITE, "community"));
+const repos = new Map([...submodules()].map(([path, url]) => [path.match(/^site\/community\/(.+)\/source$/)?.[1], url]));
+const allItems = loadCommunity(join(SITE, "community"), repos);
+const community = allItems.filter((i) => !i.missing);
+for (const i of allItems) if (i.missing) console.warn(`left out, its repository isn't here: ${i.id}`);
 const engine = loadEngine();
 const { version } = engine;
 console.log(`nekomata ${version}`);
@@ -29,6 +32,12 @@ function write(path, data) {
   writeFileSync(file, data);
 }
 const copy = (from, to) => cpSync(from, join(OUT, to), { recursive: true });
+
+/** The page that hosts a game, and the web runtime it loads. */
+function copyRuntime(engine, to) {
+  copy(join(SITE, "src/player.html"), `${to}/player.html`);
+  for (const f of ["nekomata.js", "nekomata.wasm", "THIRD_PARTY_LICENSES.md"]) copy(join(engine.web, f), `${to}/${f}`);
+}
 
 // A picture is taken with `npm run shots`; until then a game shows the
 // placeholder, and the build says which ones are missing.
@@ -46,11 +55,11 @@ function luaText(path) {
 }
 
 /** Bundles a game and describes it for the pages. */
-function makeGame({ id, path, title, blurb = "", page, extra, main = "main.lua" }) {
+function makeGame({ id, path, title, blurb = "", page, extra, on = engine, player = "engine/player.html" }) {
   const bundle = `games/${id}.neko`;
-  engine.bundle(path, join(OUT, bundle), extra);
-  const file = extname(path) === ".lua" ? path : join(path, main);
-  return { id, title, blurb, bundle, page, shot: shotOf(id), pad: padFor(luaText(path)), source: { name: main, text: readFileSync(file, "utf8") } };
+  on.bundle(path, join(OUT, bundle), extra);
+  const file = extname(path) === ".lua" ? path : join(path, "main.lua");
+  return { id, title, blurb, bundle, player, page, shot: shotOf(id), pad: padFor(luaText(path)), source: { name: "main.lua", text: readFileSync(file, "utf8") } };
 }
 
 // --- Examples ---
@@ -88,14 +97,35 @@ const sounds = [...engine.bounce(join(exampleDir, "presets"))].map(([name, wav])
 
 // --- Community ---
 
-const ROOFTOPS = join(SITE, "games/rooftops");
+// The front page's game is a community game too. There it runs on the latest
+// release, like the rest of the site.
+const rooftops = community.find((i) => i.id === "games/rooftops");
+if (!rooftops) throw new Error("the front page needs Rooftops: git submodule update --init site/community/games/rooftops/source");
+const ROOFTOPS = rooftops.project;
+const pinned = new Map(); // version to its engine
+function pinnedEngine(version) {
+  if (!pinned.has(version)) {
+    const engine = loadPinnedEngine(version);
+    copyRuntime(engine, `engine/${version}`);
+    pinned.set(version, engine);
+  }
+  return pinned.get(version);
+}
+
 function describe(item) {
   const file = (name) => join(item.dir, name);
   item.page = `community/${item.id}.html`;
+  const shared = { id: `community-${item.kind.id}-${item.slug}`, title: item.title };
+  if (item.kind.id === "games") {
+    item.game = makeGame({ ...shared, path: item.project, on: pinnedEngine(item.engine), player: `engine/${item.engine}/player.html` });
+    item.shot = item.game.shot;
+    const size = statSync(join(OUT, item.game.bundle)).size;
+    if (size > MAX_GAME_BYTES) throw new Error(`${item.id}: the game is ${(size / 1024 / 1024).toFixed(1)} MB, over ${MAX_GAME_BYTES / 1024 / 1024} MB`);
+    return;
+  }
   item.zip = `community/${item.id}.zip`;
   write(item.zip, zip(item.files.map((f) => [`${item.slug}/${f}`, readFileSync(file(f))])));
 
-  const shared = { id: `community-${item.kind.id}-${item.slug}`, title: item.title };
   switch (item.kind.id) {
     case "snippets":
     case "libraries":
@@ -173,8 +203,7 @@ for (const item of community) write(item.page, pages.itemPage({ item, version })
 // --- Files served as they are ---
 
 for (const f of ["site.css", "site.js", "playground.mjs", "bundle.mjs", "highlight.mjs"]) copy(join(SITE, "src", f), f);
-copy(join(SITE, "src/player.html"), "engine/player.html");
-for (const f of ["nekomata.js", "nekomata.wasm", "THIRD_PARTY_LICENSES.md"]) copy(join(engine.web, f), `engine/${f}`);
+copyRuntime(engine, "engine");
 copy(join(engine.source, "docs/images"), "images");
 copy(join(engine.source, "assets/icon.png"), "images/icon.png");
 copy(join(SITE, "src/art"), "images");

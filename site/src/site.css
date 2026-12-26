@@ -305,6 +305,9 @@ td code { overflow-wrap: normal; }
 .item { align-items: start; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin-top: 24px; }
 .about h2 { font-size: 32px; margin-bottom: 12px; }
 .playground + .about { margin-top: 40px; max-width: 640px; }
+/* As big as fits in the window with its buttons. */
+.theater { width: min(100%, max(320px, (100vh - 140px) * 16 / 9)); margin-top: 28px; background: var(--deep); color: #e6e7f2; }
+.theater + .about { margin-top: 32px; max-width: 640px; }
 .sheetview { position: relative; background: var(--night); max-width: 640px; }
 .sheetview img { width: 100%; image-rendering: pixelated; }
 .sheetview ol { position: absolute; inset: 0; margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(var(--cols), 1fr); grid-auto-rows: 1fr; }

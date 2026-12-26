@@ -681,7 +681,8 @@ Supported fields:
   hidden and resumes when the player returns, whatever this field says.
   Optional.
 - `network` (default `false`): network access. Set it to `true` to open
-  [connections](#net) with `net.connect`, which raises an error without it.
+  [connections](#net) with `net.connect`, which raises an error without it. An
+  Android export asks for the internet permission only when it's `true`.
   Must be a boolean; any other type is reported as an error and the default is
   kept. Optional.
 - `max_fps` (default `60`): the frame cap, the most frames per second the game
@@ -3747,9 +3748,13 @@ for a runnable demo (one key per primitive plus a combo button).
 
 ### `net`
 
-A connection is an outgoing WebSocket link to a server, carrying text and
-binary messages both ways. The game declares network access, connects, and
-reads the connection's events when it likes, usually in `_update`:
+A connection is an outgoing WebSocket link from your game to a server, carrying
+text and binary messages both ways. The same code works on every platform. A
+game only connects out: it can't accept connections, so two copies of a game
+talk through a server you run.
+
+The game declares network access, connects, and reads the connection's events
+when it likes, usually in `_update`:
 
 ```lua
 function _config()
@@ -3768,60 +3773,169 @@ function _update(dt)
       State.reply = e.data
     elseif e.type == "error" then
       print("connection failed: " .. e.message)
+    elseif e.type == "close" then
+      State.offline = true -- show it, and offer to connect again
     end
   end
 end
 ```
 
+See
+[`examples/echo`](https://github.com/nekomata-engine/nekomata/tree/main/examples/echo)
+for a runnable demo with its own small server: it shows the status, sends
+messages, and offers to try again when the server can't be reached.
+
+#### Network access
+
+`network = true` in [`_config`](#_config) declares that the game talks to the
+network. Without it, `net.connect` raises an error. A change to it applies when
+you restart the game, not on a reset.
+
+It also decides what an Android export asks for: the APK has the internet
+permission only when the game sets `network = true`. Android grants that
+permission at install, without asking the player.
+
+#### Connections
+
 - **`net.connect(url, opts)`** returns a connection at once and connects in the
-  background. `opts.protocols` is a list of subprotocols to offer the server.
-  It raises an error for an invalid URL, a malformed or repeated subprotocol,
-  a game without `network = true`, or a ninth open connection. A network
-  failure never raises: it arrives as events.
+  background. The URL starts with `ws://` or `wss://` (encrypted).
+  `opts.protocols` is a list of subprotocols to offer the server, for a server
+  that wants one.
 - **`conn:events()`** iterates over the events that arrived since the last
-  time:
-  - `{ type = "open" }`: the connection is ready to send.
-  - `{ type = "message", data = "...", binary = false }`.
-  - `{ type = "error", message = "..." }`: it failed. A `close` follows.
-  - `{ type = "close", code = 1000, reason = "...", clean = true }`: it ended,
-    and this is its last event. `code` is `nil` when the server sent none.
-    `clean` is `false` when it was lost or never opened.
+  time, oldest first.
 - **`conn:send(s)`** and **`conn:send_binary(s)`** queue a text or a binary
-  message without waiting. They return `false`, and send nothing, when the
-  connection isn't open. `send` raises an error for text that isn't valid
-  UTF-8.
-- **`conn:close(code, reason)`** closes the connection; both are optional. The
-  code is `1000` or `3000` to `4999`, and the reason at most 123 bytes of
-  UTF-8. Anything else raises an error.
-- **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`.
+  message without waiting. They return `true` when the message was queued, which
+  doesn't mean it arrived, and `false` when the connection isn't open: the
+  message is dropped, so wait for the `open` event before you send.
+- **`conn:close(code, reason)`** sends what is queued, then closes the
+  connection. Both arguments are optional. The code is `1000` (a normal close,
+  the default with a reason) or `3000` to `4999`, and the reason at most 123
+  bytes of UTF-8. The `close` event comes once the server answers, and messages
+  that arrive until then are dropped. A connection that is still connecting
+  closes at once.
+- **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`. It is
+  the status right now, so it can say `"closed"` while the last events still
+  wait to be read.
 
-The limits are fixed:
+A connection that closed never opens again, and the engine doesn't reconnect for
+you: call `net.connect` for a new one. Do that on a button press or after a
+delay, not every frame.
 
-- At most 8 connections are open at once, counting those still connecting or
-  closing. A closed one frees its place. Close a connection you're done with:
-  one you only stop referencing keeps its place until Lua collects it.
-- A connection that hasn't opened after 30 seconds gives `error`, then `close`.
-- At most 1024 events, or 16 MiB of messages, wait to be read. One more closes
-  the connection, so read `conn:events()` every frame. What was waiting is
-  still there to read, then an `error` that says why, then the `close`.
-- At most 16 MiB of sent messages wait for the network. A send that goes over
-  returns `false` and closes the connection the same way.
+Messages are plain Lua strings. [`neko.to_json`](#encoding-a-lua-table-as-json)
+turns a table into one, but the engine has no function that reads JSON from a
+string: use a JSON library in Lua, or a simpler text format your game splits
+itself. For compact binary messages, Lua 5.5 has `string.pack` and
+`string.unpack`; LuaJIT doesn't.
 
-A connection stays open through a [live reload](#writing-reload-friendly-scripts), and a handle kept
-in `State` still works after it. It also stays open while the game is paused, by
-the pause menu or by losing focus: its events wait for the next `_update`. A
-[reset](#reset) closes every connection, and so does quitting. A connection your
-game no longer refers to closes when Lua collects it, so call `conn:close()`
-when you want it closed right away.
+#### Events
 
-On desktop and Android, `wss://` trusts a fixed list of public certificate
-authorities that ships with the engine, not the operating system's. A server
-with a self-signed certificate gives `error`, then `close`; use `ws://` for a
-local server.
+Each event is a table with a `type`:
 
-Connections in a web build don't work yet: they give `error`, then `close`.
-`nekomata check` never touches the network, so there every connection does the
-same.
+- `{ type = "open" }`: the connection is ready to send.
+- `{ type = "message", data = "...", binary = false }`: a message from the
+  server. `binary` is `true` for a binary message and `false` for text.
+- `{ type = "error", message = "..." }`: the connection failed, and `message`
+  says why. A `close` always follows. In a browser the message is vague about a
+  failed connection, because browsers hide the cause from the page.
+- `{ type = "close", code = 1000, reason = "...", clean = true }`: the connection
+  ended, and this is its last event. `code` and `reason` are what the server
+  sent; without them, `code` is `nil` and `reason` is `""`. `clean` is `true` when
+  both sides closed it, and `false` when it failed, was lost or never opened.
+
+So you can handle every ending in `close`, and use `error` for logging.
+
+#### Lua errors and network failures
+
+A mistake in the code raises a Lua error. A problem with the network never does:
+it arrives as an `error` event, then `close`. These raise:
+
+- `net.connect` with an invalid URL (anything but `ws://` or `wss://`, or one with
+  spaces, a `#` fragment or a user name), or with a malformed or repeated
+  subprotocol.
+- `net.connect` in a game without network access.
+- `net.connect` with 8 connections open already.
+- `conn:send` with text that isn't valid UTF-8. `send_binary` takes any bytes.
+- `conn:close` with another code, or a reason that is too long or isn't UTF-8.
+
+#### Limits
+
+The limits are the same on every platform, and fixed:
+
+- **8 connections at once**, counting those still connecting or closing. A closed
+  one frees its place. Close a connection you're done with: one you only stop
+  referencing keeps its place until Lua collects it.
+- **30 seconds to connect.** A connection that hasn't opened by then fails.
+- **1024 events, or 16 MiB of messages, waiting to be read.** One more and the
+  connection fails, so read `conn:events()` every frame. What was waiting is
+  still there to read, before the `error` and the `close`. 16 MiB is also the
+  largest message a game can receive.
+- **16 MiB of sent messages waiting for the network.** A send that goes over
+  returns `false`, and the connection fails.
+
+#### What closes a connection
+
+- `conn:close()`, the server, or a failure.
+- A [reset](#reset), which closes every connection before `_init` runs again.
+  Quitting does too.
+- Lua collecting a connection your game no longer refers to. That can take a
+  while, so call `conn:close()` when you want it closed right away.
+
+These leave it open:
+
+- A [live reload](#writing-reload-friendly-scripts). A connection kept in `State`
+  carries on where it was.
+- Any pause: the pause menu, the window losing focus, or an Android app in the
+  background. `_update` doesn't run then, so events wait until the game
+  resumes, and a server that sends a lot can go over the limit meanwhile.
+  Android may also drop the connection of an app in the background: the game
+  reads its `close` when it resumes, and can connect again.
+
+#### `ws://` or `wss://`
+
+Use `wss://` for a server on the internet. A web build on an HTTPS page, such as
+on itch.io, needs it: browsers block `ws://` from there, and the connection gives
+`error`, then `close`.
+
+Use `ws://` for a server on your own machine or network. On desktop and Android,
+`wss://` trusts a fixed list of public certificate authorities that ships with
+the engine, not the operating system's, so a self-signed certificate fails.
+
+On a phone, `localhost` is the phone itself. To reach a server on your computer
+over a USB cable, run `adb reverse tcp:8080 tcp:8080` first.
+
+#### Passing an auth token
+
+Custom headers aren't supported, because browsers don't let a page set them. Send
+a token as the first message instead, and have the server ignore everything else
+until it gets one it accepts:
+
+```lua
+if e.type == "open" then
+  State.conn:send(neko.to_json({ type = "auth", token = State.token }))
+end
+```
+
+Or put it in the URL, if the server must know who connects before it accepts.
+Servers often log URLs, so prefer a token that expires soon:
+
+```lua
+-- Percent-encodes what a URL can't hold as it is.
+local function url_encode(s)
+  return (s:gsub("[^%w%-_.~]", function(c)
+    return string.format("%%%02X", c:byte())
+  end))
+end
+
+State.conn = net.connect("wss://example.com/play?token=" .. url_encode(State.token))
+```
+
+Either way, use `wss://`, so nobody on the way can read the token.
+
+#### `nekomata check`
+
+[`nekomata check`](#how-agents-check-their-work) never connects: every connection
+there gives `error`, then `close`. So a check passes with no server running, and
+it runs your game's offline path.
 
 ### Shaders (advanced)
 
@@ -5036,6 +5150,8 @@ like the others.
   `android_version_name` and `orientation` (landscape by default). The
   launcher icon is your `icon` sprite tile, or the nekomata cat. The game
   runs full-screen, with the status and navigation bars hidden.
+- **Permissions.** A game that sets `network = true` in [`_config`](#_config)
+  asks for the internet permission, so it can open [connections](#net).
 
 **Try it on a device (sideloading).** Either:
 

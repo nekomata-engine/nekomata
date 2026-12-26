@@ -412,5 +412,6 @@ examples:
     just example to_json
     just example catmark
     just example pixel_perfect
+    just example echo
     just example luajit
     NEKOMATA_VERBOSE=1 just example diagnostics

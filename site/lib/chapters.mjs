@@ -123,6 +123,12 @@ export const GROUPS = [
         take: ["Loading game data: JSON and text", "Encoding a Lua table as JSON"],
         games: ["level_from_json", "level_from_csv", "localization"],
       },
+      {
+        slug: "connections",
+        title: "Connections",
+        blurb: "Talking to a server over WebSocket.",
+        take: ["`net`"],
+      },
     ],
   },
   {

@@ -20,6 +20,7 @@ const SCRIPTS = {
   rooftops: { wait: 4300 },
   "community-games-rooftops": { wait: 4300 },
   "community-games-obsi": { keys: ["j"], wait: 5000, size: { width: 480, height: 270 } },
+  "community-games-tsuki-defender": { keys: ["j"], wait: 6000, size: { width: 320, height: 320 } },
   notetris: { keys: ["j", "j", "a", "a", "j", "d", "d", "j", "j", "a"], wait: 1500 },
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },

@@ -7,3 +7,6 @@
 [submodule "site/community/games/tsuki-defender/source"]
 	path = site/community/games/tsuki-defender/source
 	url = https://github.com/adamico/tsuki-defender
+[submodule "site/community/games/geoarena/source"]
+	path = site/community/games/geoarena/source
+	url = https://github.com/adamico/geoarena-nekomata

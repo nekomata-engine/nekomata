@@ -81,3 +81,7 @@ Limits and lifetime:
   reach the system, and never for a server.
 - `nekomata check` never connects: every connection there gives `error`,
   then `close`.
+- The 8 connections include those still connecting or closing, and those a
+  game dropped but Lua hasn't collected yet. `net.connect` doesn't collect
+  garbage to make room: that would hide a game that reconnects every frame.
+- The largest message a game can receive is 16 MiB, the cap on unread bytes.

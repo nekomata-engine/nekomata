@@ -2235,8 +2235,9 @@ net = {}
 
 ---Starts connecting to a `ws://` or `wss://` URL and returns the connection
 ---at once. A failure to connect arrives as events, never as a Lua error.
----Raises an error for an invalid URL, a malformed or repeated subprotocol,
----and a game without network access. `nekomata check` never touches the
+---Raises an error for an invalid URL, a malformed or repeated subprotocol, a
+---game without network access, and a ninth connection while 8 are open. One
+---that hasn't opened after 30 seconds fails. `nekomata check` never touches the
 ---network: there, the connection gives `error`, then `close`.
 ---@param url string
 ---@param opts? Nekomata.ConnectOpts
@@ -2252,19 +2253,21 @@ local Connection = {}
 
 ---Iterates over the events that arrived since they were last read, oldest
 ---first, taking each off the queue:
----`for e in conn:events() do ... end`.
+---`for e in conn:events() do ... end`. Read them every frame: the connection
+---fails when more than 1024 events or 16 MiB of messages wait.
 ---@return fun(): Nekomata.ConnectionEvent?
 function Connection:events() end
 
 ---Queues a text message, without blocking. Raises an error if `s` isn't
----valid UTF-8.
+---valid UTF-8. The connection fails when more than 16 MiB wait to go out.
 ---@param s string
----@return boolean queued  false if the connection isn't open
+---@return boolean queued  false if the connection isn't open, or just failed
 function Connection:send(s) end
 
----Queues a binary message, without blocking. `s` holds any bytes.
+---Queues a binary message, without blocking. `s` holds any bytes. The
+---connection fails when more than 16 MiB wait to go out.
 ---@param s string
----@return boolean queued  false if the connection isn't open
+---@return boolean queued  false if the connection isn't open, or just failed
 function Connection:send_binary(s) end
 
 ---Closes the connection, after sending what is queued. Its `close` event

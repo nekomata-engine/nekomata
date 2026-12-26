@@ -1,8 +1,6 @@
 //! How long a connection lives: resets, live reload, pauses, garbage
 //! collection and quitting.
 
-use std::sync::mpsc::{Receiver, channel};
-
 use super::*;
 use crate::game::ScriptReload;
 
@@ -189,45 +187,6 @@ fn assert_drops_promptly(game: Online) {
     assert!(took < PROMPT, "dropping the game took {took:?}");
 }
 
-/// A bare server that says when each client hangs up, however it does.
-fn silent_server() -> (TestServer, Receiver<()>) {
-    let (hung_up, hangups) = channel();
-    let server = TestServer::tcp(move |mut stream| {
-        let _ = std::io::copy(&mut stream, &mut std::io::sink());
-        let _ = hung_up.send(());
-    });
-    (server, hangups)
-}
-
-/// Whether some socket on this machine is still trying to connect to
-/// `port`, read from Linux's table of sockets.
-#[cfg(target_os = "linux")]
-fn someone_is_connecting_to(port: u16) -> bool {
-    const SYN_SENT: &str = "02";
-    let port = format!(":{port:04X}");
-    let sockets = std::fs::read_to_string("/proc/net/tcp").unwrap();
-    sockets.lines().any(|line| {
-        let mut fields = line.split_whitespace().skip(2);
-        fields.next().is_some_and(|remote| remote.ends_with(&port))
-            && fields.next() == Some(SYN_SENT)
-    })
-}
-
-/// A server whose queue of clients is full: connecting to it neither
-/// succeeds nor fails. The sockets keep it that way.
-#[cfg(target_os = "linux")]
-fn full_server() -> (u16, [socket2::Socket; 2]) {
-    use socket2::{Domain, Socket, Type};
-    let any = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    listener.bind(&any.into()).unwrap();
-    listener.listen(0).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let only_client = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    only_client.connect(&addr).unwrap();
-    (addr.as_socket().unwrap().port(), [listener, only_client])
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn dropping_a_game_ends_a_connection_stuck_reaching_its_server() {
@@ -380,14 +339,5 @@ fn quitting_never_waits_for_a_server() {
         let took = started.elapsed();
         assert!(took < PROMPT, "quitting took {took:?}");
         assert_drops_promptly(game);
-    }
-}
-
-#[track_caller]
-fn wait_until(done: impl Fn() -> bool) {
-    let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < PATIENCE, "waited too long");
-        std::thread::sleep(Duration::from_millis(5));
     }
 }

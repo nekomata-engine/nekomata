@@ -87,11 +87,6 @@ const fn unit(section: Section, key: &'static str, field: fn(&mut Sends) -> &mut
     }
 }
 
-/// Lua instructions the file may run before it counts as stuck, in
-/// steps of [`HOOK_STEP`].
-const HOOK_STEP: u32 = 10_000;
-const MAX_HOOK_STEPS: u32 = 100;
-
 /// [`read_named`], for `sends.lua`.
 #[cfg(any(desktop, test))]
 pub(crate) fn read(text: &str) -> (Sends, Vec<String>) {
@@ -127,45 +122,24 @@ fn read_into(
     sends: &mut Sends,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    let lua = mlua::Lua::new_with(mlua::StdLib::NONE, mlua::LuaOptions::new())
-        .map_err(|e| e.to_string())?;
-    let steps = std::cell::Cell::new(0u32);
-    lua.set_hook(
-        mlua::HookTriggers::new().every_nth_instruction(HOOK_STEP),
-        move |_, _| {
-            steps.set(steps.get() + 1);
-            if steps.get() > MAX_HOOK_STEPS {
-                Err(mlua::Error::runtime("it runs too long"))
-            } else {
-                Ok(mlua::VmState::Continue)
-            }
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    let value: mlua::Value = lua
-        .load(text)
-        .set_name(format!("={file}"))
-        .eval()
-        .map_err(|e| e.to_string())?;
-    let mlua::Value::Table(root) = value else {
-        return Err("it doesn't return a table".into());
-    };
-    for pair in root.pairs::<mlua::Value, mlua::Value>() {
-        let (key, value) = pair.map_err(|e| e.to_string())?;
-        let name = key_name(&key);
-        let Some(&section) = Section::ALL.iter().find(|s| s.key() == name) else {
-            warnings.push(format!("{file}: unknown key `{name}`, ignored"));
-            continue;
-        };
-        let mlua::Value::Table(table) = value else {
-            warnings.push(format!(
-                "{file}: `{name}` isn't a table; using its defaults"
-            ));
-            continue;
-        };
-        read_section(file, section, &table, sends, warnings)?;
-    }
-    Ok(())
+    crate::data_file::read_table(file, text, |root| {
+        for pair in root.pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = pair.map_err(|e| e.to_string())?;
+            let name = key_name(&key);
+            let Some(&section) = Section::ALL.iter().find(|s| s.key() == name) else {
+                warnings.push(format!("{file}: unknown key `{name}`, ignored"));
+                continue;
+            };
+            let mlua::Value::Table(table) = value else {
+                warnings.push(format!(
+                    "{file}: `{name}` isn't a table; using its defaults"
+                ));
+                continue;
+            };
+            read_section(file, section, &table, sends, warnings)?;
+        }
+        Ok(())
+    })
 }
 
 /// Reads one section's `table` into `sends`.

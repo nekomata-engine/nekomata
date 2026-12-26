@@ -77,7 +77,7 @@ pub struct Server {
     /// The user's data folders, where checks keep their save and their
     /// lock, so that tests don't wait for each other. Windows has no
     /// variable for them.
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 impl Server {
@@ -111,7 +111,7 @@ impl Server {
             skipped: VecDeque::new(),
             last_id: 0,
             about: Value::Null,
-            _home: home,
+            home,
         };
         let answer = server.request(
             "initialize",
@@ -125,6 +125,21 @@ impl Server {
         server.about = answer["result"].clone();
         server.notify("initialized", json!({}));
         server
+    }
+
+    /// The cache folder of the server and of any `nekomata` with the same
+    /// `HOME`. Windows has only the user's own.
+    pub fn cache(&self) -> PathBuf {
+        if cfg!(windows) {
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+            local.join("nekomata").join("nekomata").join("cache")
+        } else if cfg!(target_os = "macos") {
+            self.home
+                .path()
+                .join("Library/Caches/com.nekomata.nekomata")
+        } else {
+            self.home.path().join("cache").join("nekomata")
+        }
     }
 
     pub fn notify(&mut self, method: &str, params: Value) {

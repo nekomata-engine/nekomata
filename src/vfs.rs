@@ -162,6 +162,12 @@ pub trait VirtualFs {
         None
     }
 
+    /// The main script's file. None for a bundle, which has no files.
+    #[cfg(desktop)]
+    fn script_file(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Borrow the bundle that backs this vfs, if any. `BundleBacked`
     /// returns Some so `game_id::resolve` can hash the bundle as a
     /// last-resort fallback; `FsBacked` returns None because the project
@@ -495,6 +501,11 @@ impl FsBacked {
 
 #[cfg(not(android))]
 impl VirtualFs for FsBacked {
+    #[cfg(desktop)]
+    fn script_file(&self) -> Option<PathBuf> {
+        self.script_path()
+    }
+
     fn script_name(&self) -> String {
         self.script_path()
             .map(|p| p.to_string_lossy().into_owned())

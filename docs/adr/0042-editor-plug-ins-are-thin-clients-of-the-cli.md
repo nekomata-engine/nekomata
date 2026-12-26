@@ -4,7 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save.
+Accepted. Built so far: `nekomata lsp` with the check on save
+and the errors of a running game.
 
 ## Context
 
@@ -84,6 +85,13 @@ managers install whole repositories. Each plug-in has its own version number.
 - Checks take turns, whichever process starts them: they share one save, and
   Neovim starts a server per project. A file lock beside that save does it, so
   a `nekomata check` in a terminal waits too.
+- A `nekomata dev` leaves its script error in a file in the user's cache
+  folder, and holds a lock on another one beside it while it runs. The language
+  server reads these files a few times a second. A game that was killed leaves
+  its file, but the system frees the lock. The two are apart because Windows
+  lets nobody read a locked file. The server and the game can be different
+  engine versions (`nekomata-jit`, a server started before an update), so the
+  format can grow but not change.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

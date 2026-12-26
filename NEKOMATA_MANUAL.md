@@ -293,6 +293,22 @@ A few things to know:
 - Saving again replaces a check that is still running.
 - The setting `checkOnSave` turns the check on save off. It's on by default.
 
+#### Errors of a running game
+
+A check never presses a button, so it misses errors that need one. While
+`nekomata dev` runs on the project, the script error of the running game is
+marked too, as soon as it happens and without saving a file. It doesn't matter
+where you started the game: a terminal of its own works.
+
+- The mark goes away when live reload or a reset (F5) fixes the error, and when
+  the game closes or crashes.
+- Several games on the same project each have their error marked. An error a
+  check finds too is marked once.
+- Like the error the game shows on its screen, the mark stays while the code is
+  unchanged, even if the error happened only once.
+- It works with `checkOnSave` off too. Games started with `nekomata run` and
+  exported games are never marked.
+
 #### Connecting a code editor
 
 Any code editor that can run a language server works. Give it:

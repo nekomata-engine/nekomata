@@ -18,7 +18,6 @@ pub(super) enum Source {
     /// The check on save.
     Check,
     /// A `nekomata dev` on the project.
-    #[cfg_attr(not(test), expect(dead_code, reason = "running_games isn't built yet"))]
     RunningGame,
 }
 

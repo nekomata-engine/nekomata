@@ -123,10 +123,11 @@ pub(crate) struct Game {
     /// The latest script error, for the on-screen overlay. Script errors
     /// never fail the build.
     last_error: Option<String>,
-    /// The first script error of the build. A failed load can break
-    /// `_config` or `_init` too, whose error then replaces it as the last.
+    /// The first script error of the last load: the build, or a **live
+    /// reload** since. A failed one can break `_config` or a **lifecycle
+    /// callback** too, whose error then replaces it as the last.
     #[cfg(desktop)]
-    build_error: Option<String>,
+    load_error: Option<String>,
     vfs: Rc<dyn VirtualFs>,
     /// When the project's files last changed, for **live reload**. `None`
     /// when live reload is off: outside dev mode, or on a VFS that can't
@@ -278,7 +279,7 @@ impl Game {
             config,
             link,
             #[cfg(desktop)]
-            build_error: load_error.or(config_error).or_else(|| last_error.clone()),
+            load_error: load_error.or(config_error).or_else(|| last_error.clone()),
             last_error,
             vfs: vfs.clone(),
             reload: (dev && vfs.supports_reload()).then(|| ReloadClock::start(vfs.as_ref())),
@@ -317,13 +318,19 @@ impl Game {
         self.last_error.as_deref()
     }
 
-    /// The first script error since the game was built, taken apart. Its
-    /// file is an absolute path, or for a bundled game the name of a file
-    /// in the **bundle**. Unlike [`Game::last_error`], a load that failed
-    /// isn't hidden by the `_init` it broke.
+    /// The text behind [`Game::first_error`].
+    #[cfg(desktop)]
+    pub(crate) fn first_error_text(&self) -> Option<&str> {
+        self.load_error.as_deref().or(self.last_error())
+    }
+
+    /// The first script error since the game was built or last reloaded,
+    /// taken apart. Its file is an absolute path, or for a bundled game the
+    /// name of a file in the **bundle**. Unlike [`Game::last_error`], a load
+    /// that failed isn't hidden by the callback it broke.
     #[cfg(desktop)]
     pub(crate) fn first_error(&self) -> Option<crate::script_error::ScriptError> {
-        let text = self.build_error.as_ref().or(self.last_error.as_ref())?;
+        let text = self.first_error_text()?;
         let mut error = crate::script_error::ScriptError::parse(
             text,
             &crate::assets::loaded_files(&self.lua),
@@ -425,7 +432,7 @@ impl Game {
         self.last_error = fresh.last_error;
         #[cfg(desktop)]
         {
-            self.build_error = fresh.build_error;
+            self.load_error = fresh.load_error;
         }
         if self.last_error.is_none() {
             crate::msg::info!("reset");
@@ -589,11 +596,19 @@ impl Game {
                 );
                 clock.lua_reloaded = lua_now;
                 self.last_error = None;
+                #[cfg(desktop)]
+                {
+                    self.load_error = None;
+                }
                 crate::song_registry::stop_all();
             }
             failed => {
                 let msg = failed.to_string();
                 crate::msg::err!("{msg}");
+                #[cfg(desktop)]
+                {
+                    self.load_error = Some(msg.clone());
+                }
                 self.last_error = Some(msg);
             }
         }

@@ -11,27 +11,39 @@ Accepted. Not built yet.
 `nekomata init` gives a project API completion and hover docs through
 `meta/nekomata.lua` and `.luarc.json`, in any code editor that runs
 lua-language-server. Running the CLI, completion snippets and script errors
-marked in the code are still missing.
+marked in the code are still missing. So are the features that need to know the
+project: its palette's colors, its asset names, and which file belongs to which
+tools window tab.
 
 VS Code, Zed and Neovim come first. They don't offer the same things. A VS Code
-or Neovim plug-in can add commands and mark errors. Zed takes its error marks
-from language servers only, and we found no way for a Zed extension to add
+or Neovim plug-in can add commands and mark errors itself. Zed takes its error
+marks from language servers only, and we found no way for a Zed extension to add
 commands.
 
 ## Decision
 
-**The logic lives in the `nekomata` CLI.** An editor plug-in calls it and shows
-the result. `nekomata check` gets a machine-readable output for this.
+**The logic lives in the `nekomata` CLI**, and an editor plug-in only connects a
+code editor to it. What the code editor shows while the developer works comes
+from **a language server, `nekomata lsp`**, that runs beside
+lua-language-server and never repeats what that one does.
 
-**The first version** has commands for `init`, `dev`, `run`, `check`, `tools`,
-`export` and `refresh`, about 15 completion snippets, and the error `check`
-finds marked on its line. In VS Code and Neovim, `check` runs on each save of a
-project's Lua file, and a setting turns that off. In VS Code it doesn't run on
-save in an untrusted folder, because a check executes the game's code.
+**The language server** gives:
+
+- the error `check` finds, marked on its line. It checks on each save of a
+  project's Lua file, and a setting turns that off;
+- the errors of any `nekomata dev` running on the project, however it was
+  started;
+- completion of the project's sound, music, image and instrument names;
+- a swatch of the project's own color beside each `gfx.COLOR_*`;
+- opening an instrument, song or animation file in its tools window tab. This
+  starts a new tools window, even when one is open.
+
+**The plug-ins** add commands for `init`, `dev`, `run`, `check`, `tools`,
+`export` and `refresh`, and about 15 completion snippets. In VS Code nothing
+runs on save in an untrusted folder, because a check executes the game's code.
 
 **In Zed, the commands are tasks.** `nekomata init --editor zed` writes
-`.zed/tasks.json` when asked, and never overwrites one. A check's error shows in
-the terminal.
+`.zed/tasks.json` when asked, and never overwrites one.
 
 **The snippets cover nekomata patterns only**, from one source file shared by
 the three plug-ins. Their names start with `neko`, because they are offered in
@@ -51,12 +63,12 @@ managers install whole repositories. Each plug-in has its own version number.
 
 ## Considered options
 
+- **Machine-readable output from `check`, shown by each plug-in**: the first
+  plan, and enough for error marks alone. Colors, completion and `dev`'s errors
+  would each be written once per code editor, and Zed would get none of them.
 - **Logic in each plug-in**, reading the CLI's text output: needs no engine
   change, but every feature is written three times and breaks when a message is
   reworded.
-- **A nekomata language server**: would mark errors in Zed too. It is much more
-  work, and would run beside lua-language-server. The machine-readable output
-  is a first step towards it.
 - **One repository per plug-in**: the usual layout, but an API change would
   need several pull requests, and CI couldn't check the snippets against the
   engine they are for.
@@ -65,10 +77,12 @@ managers install whole repositories. Each plug-in has its own version number.
 
 ## Consequences
 
-- Error marks need the engine release that adds the machine-readable output.
-- `check` stops at the first error, so one error is marked at a time.
-- Zed has no error marks until there is a language server.
+- The plug-ins need the engine release that adds `nekomata lsp`. Later features
+  of the language server reach them through an engine update.
+- `check` stops at the first error, so it marks one error at a time.
 - A single-file project gets no check on save.
+- Color swatches need a code editor that shows colors from a language server,
+  which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one
   the developer can remove. The others document how to add it.
 - Nothing is published before the three plug-ins have been tried from local

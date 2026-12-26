@@ -13,10 +13,11 @@ import { serve } from "./serve.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
 // Games whose first seconds don't show much: what to press, and how long to
-// wait after it, in ms.
+// wait after it, in ms. `size` is for a game that isn't 320x180.
 const SCRIPTS = {
   rooftops: { wait: 4300 },
   "community-games-rooftops": { wait: 4300 },
+  "community-games-obsi": { keys: ["j"], wait: 5000, size: { width: 480, height: 270 } },
   notetris: { keys: ["j", "j", "a", "a", "j", "d", "d", "j", "j", "a"], wait: 1500 },
   mouse_physics: { wait: 1500 },
   snake: { keys: ["s"], wait: 500 },
@@ -32,7 +33,8 @@ const server = await serve(0);
 const origin = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch();
 for (const { name, bundle, player } of wanted) {
-  const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
+  const { keys = [], wait = 1200, size = { width: 320, height: 180 } } = SCRIPTS[name] ?? {};
+  const page = await browser.newPage({ viewport: size });
   // The player talks to the page around it; here it's its own parent.
   await page.addInitScript(() => addEventListener("message", (e) => (globalThis.ready ||= e.data.ready)));
   await page.goto(`${origin}/${player}`);
@@ -41,7 +43,6 @@ for (const { name, bundle, player } of wanted) {
     const bundle = new Uint8Array(await (await fetch(url)).arrayBuffer());
     postMessage({ bundle }, location.origin);
   }, `${origin}/${bundle}`);
-  const { keys = [], wait = 1200 } = SCRIPTS[name] ?? {};
   await page.waitForTimeout(700);
   for (const key of keys) {
     await page.keyboard.press(key, { delay: 60 });

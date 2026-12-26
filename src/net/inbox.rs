@@ -126,6 +126,12 @@ impl Inbox {
         state
     }
 
+    /// Moves the connect deadline as if `time` had gone by.
+    #[cfg(all(test, desktop))]
+    pub(super) fn pretend_later(&self, time: Duration) {
+        self.state().connect_by -= time;
+    }
+
     pub(super) fn status(&self) -> Status {
         self.state().status
     }

@@ -1,5 +1,7 @@
 //! Opening a connection, exchanging messages and closing it.
 
+use std::io::{Read, Write};
+
 use super::*;
 
 #[test]
@@ -16,12 +18,6 @@ fn a_text_message_comes_back_from_an_echo_server() {
 /// Lua that runs `on_open` once the connection opens.
 fn once_open(on_open: &str) -> String {
     format!("function On_event(e) if e.type == 'open' then {on_open} end end")
-}
-
-/// A URL on `127.0.0.1` that nothing listens on.
-fn unreachable_url() -> String {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("ws://{}", free.local_addr().unwrap())
 }
 
 #[test]
@@ -131,6 +127,69 @@ fn a_server_that_never_answers_a_close_still_ends_unclean() {
 }
 
 #[test]
+fn closing_goes_on_sending_what_is_queued_to_a_server_that_reads_slowly() {
+    // Read over well more than the time a server gets to answer a close.
+    const SIZE: usize = 12_000_000;
+    const READS: usize = 40;
+    // The message's header and, after it, a close without a code: both
+    // masked.
+    const HEADER: usize = 14;
+    const CLOSE: usize = 6;
+    let server = TestServer::websocket(|client| {
+        let stream = client.get_mut();
+        // Leaves most of the message with the game's side.
+        let small = socket2::SockRef::from(&*stream).set_recv_buffer_size(256 << 10);
+        small.unwrap();
+        let mut chunk = vec![0; SIZE / READS];
+        for _ in 0..READS {
+            std::thread::sleep(Duration::from_millis(100));
+            stream.read_exact(&mut chunk).unwrap();
+        }
+        stream.read_exact(&mut chunk[..HEADER + CLOSE]).unwrap();
+        assert_eq!(chunk[HEADER], 0x88, "a close frame");
+        let _ = stream.write_all(&[0x88, 0]);
+    });
+    let mut game = Online::log(
+        &server.url(),
+        &once_open(&format!("Conn:send(('x'):rep({SIZE})); Conn:close()")),
+    );
+    assert_eq!(game.events_until_close(), ["open", "close nil '' clean"]);
+}
+
+#[test]
+fn a_server_that_never_stops_sending_cant_hold_up_a_close() {
+    let server = TestServer::websocket(|client| {
+        // Once the close is there, unread: an endless run of small messages.
+        client.get_ref().peek(&mut [0]).unwrap();
+        let messages = [0x82, 2, 7, 7].repeat(4096);
+        while client.get_mut().write_all(&messages).is_ok() {}
+    });
+    let mut game = Online::log(&server.url(), &once_open("Conn:close()"));
+    assert_eq!(game.events_until_close(), ["open", "close nil '' unclean"]);
+}
+
+#[test]
+fn what_the_server_said_before_it_hung_up_arrives_even_when_sending_fails() {
+    const COUNT: usize = 900;
+    let server = TestServer::websocket(|client| {
+        // The game is in the middle of sending more than it can.
+        client.get_ref().peek(&mut [0]).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut last_words = [0x81, 2, b'h', b'i'].repeat(COUNT);
+        last_words.extend([0x89, 0]); // a ping
+        last_words.extend([0x88, 6, 0x0b, 0xbd]); // a close with 3005
+        last_words.extend(b"full");
+        client.get_mut().write_all(&last_words).unwrap();
+        // Hanging up without reading resets the connection, so the game's
+        // sending fails with most of this still to read.
+    });
+    let mut game = Online::log(&server.url(), &once_open("Conn:send(('x'):rep(15000000))"));
+    let events = game.events_until_close();
+    assert_eq!(events.last().unwrap(), "close 3005 'full' clean");
+    assert_eq!(events.len(), COUNT + 2);
+}
+
+#[test]
 fn a_lost_connection_gives_an_error_then_an_unclean_close() {
     let server = TestServer::websocket(|_client| {});
     let mut game = Online::log(&server.url(), "");
@@ -160,7 +219,6 @@ fn an_unreachable_server_gives_an_error_then_a_close() {
 #[test]
 fn a_server_that_isnt_a_websocket_one_gives_an_error_naming_its_answer() {
     let server = TestServer::tcp(|mut stream| {
-        use std::io::{Read, Write};
         let _ = stream.read(&mut [0; 4096]);
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
     });

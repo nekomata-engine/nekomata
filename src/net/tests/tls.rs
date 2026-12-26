@@ -110,30 +110,6 @@ fn a_server_without_tls_gives_an_error_then_a_close() {
 }
 
 #[test]
-fn sending_too_much_closes_at_the_cap() {
-    let server = TestServer::tls(Identity::trusted("127.0.0.1"), |_client| {
-        std::thread::sleep(PATIENCE * 2);
-    });
-    let mut game = Online::log(
-        &server.url(),
-        "function On_event(e)\n\
-         \x20 if e.type ~= 'open' then return end\n\
-         \x20 local chunk, sent = ('x'):rep(1024 * 1024), 0\n\
-         \x20 while sent < 64 and Conn:send(chunk) do sent = sent + 1 end\n\
-         end",
-    );
-    assert_eq!(
-        game.events_until_close(),
-        [
-            "open",
-            "error more than 16 MiB of sent messages were waiting for the network; \
-             send less, or less often",
-            "close nil '' unclean"
-        ]
-    );
-}
-
-#[test]
 fn quitting_sends_what_is_queued_and_both_goodbyes() {
     let (quit, quits) = channel::<()>();
     let quits = std::sync::Mutex::new(quits);

@@ -116,19 +116,20 @@ fn request(
 /// The Lua function that turns a [`Held`] connection into a handle.
 fn handle_builder(lua: &Lua) -> LuaResult<LuaFunction> {
     let raw = lua.create_table()?;
-    raw.set(
-        "status",
-        lua.create_function(|_, link: LuaUserDataRef<Held>| Ok(link.0.status().as_str()))?,
-    )?;
-    raw.set(
-        "unread",
-        lua.create_function(|_, link: LuaUserDataRef<Held>| Ok(link.0.unread()))?,
-    )?;
+    let status =
+        lua.create_function(|_, link: LuaUserDataRef<Held>| Ok(link.0.status().as_str()))?;
+    raw.set("status", wrap(lua, status, "connection.status", &["any"])?)?;
+
+    let unread = lua.create_function(|_, link: LuaUserDataRef<Held>| Ok(link.0.unread()))?;
+    raw.set("unread", wrap(lua, unread, "connection:events", &["any"])?)?;
+
+    let next_event = lua.create_function(|lua, link: LuaUserDataRef<Held>| {
+        caught(link.0.next_event().map(|e| event_table(lua, e)).transpose())
+    })?;
+    let next_event = fallible_at_caller(lua, next_event)?;
     raw.set(
         "next_event",
-        lua.create_function(|lua, link: LuaUserDataRef<Held>| {
-            link.0.next_event().map(|e| event_table(lua, e)).transpose()
-        })?,
+        wrap(lua, next_event, "connection:events", &["any"])?,
     )?;
 
     let send = lua.create_function(|_, (s, link): (LuaString, LuaUserDataRef<Held>)| {

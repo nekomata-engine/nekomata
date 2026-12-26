@@ -28,6 +28,19 @@ fn assert_raises(call: &str, expected: &str) {
     assert!(error.contains(expected), "`{call}`: {error}");
 }
 
+#[test]
+fn the_urls_scheme_may_be_in_any_case() {
+    use super::super::test_server::{Identity, echo};
+    let secure = TestServer::tls(Identity::trusted("127.0.0.1"), echo);
+    for (server, scheme) in [(TestServer::echo(), "WS"), (secure, "Wss")] {
+        let url = server.url();
+        let (_, rest) = url.split_once(':').unwrap();
+        let mut game = Online::log(&format!("{scheme}:{rest}"), "");
+        game.step_until("#Log > 0");
+        assert_eq!(game.events(), ["open"]);
+    }
+}
+
 /// A connection for a call that fails its argument checks: it needs no
 /// server.
 const CONN: &str = "local conn = net.connect('ws://127.0.0.1:1');";

@@ -2271,8 +2271,9 @@ function Connection:send(s) end
 function Connection:send_binary(s) end
 
 ---Closes the connection, after sending what is queued. Its `close` event
----comes once the server answers. One still connecting closes at once. Does
----nothing if it's already closing or closed.
+---comes once the server answers, or 2 seconds after the server last took some
+---of what was queued. One still connecting closes at once. Does nothing if it's
+---already closing or closed.
 ---@param code? integer  1000 (a normal close) or 3000 to 4999; any other raises an error
 ---@param reason? string  at most 123 bytes of UTF-8; without a code, sent with 1000
 function Connection:close(code, reason) end

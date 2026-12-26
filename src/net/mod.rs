@@ -17,8 +17,8 @@
 //!   `finish` does the same but lets its last bytes leave the process.
 //!
 //! The fixed limits are on the neutral side too: how many connections are
-//! open and how much waits to be sent here, the connect timeout and how
-//! much waits to be read in `inbox.rs`.
+//! open, how long one has to open and how much waits to be sent here, how
+//! much waits to be read in `inbox.rs`, which also keeps the time to open.
 //!
 //! [`Connections`] belongs to the engine link, so it outlives a **reset**,
 //! which closes every connection. **Live reload** and pauses don't touch
@@ -89,12 +89,34 @@ struct Request {
     protocols: Vec<String>,
 }
 
+/// Where a transport that opens its own sockets connects to.
+#[cfg(not(web))]
+impl Request {
+    /// Whether the connection runs over TLS.
+    fn is_secure(&self) -> bool {
+        self.url.scheme_str() == Some("wss")
+    }
+
+    /// The server's name or address.
+    fn host(&self) -> &str {
+        // The brackets round an IPv6 address are the URL's, not the address's.
+        let host = self.url.host().unwrap_or_default();
+        host.trim_start_matches('[').trim_end_matches(']')
+    }
+
+    fn port(&self) -> u16 {
+        let default = if self.is_secure() { 443 } else { 80 };
+        self.url.port_u16().unwrap_or(default)
+    }
+}
+
 /// The close code of a connection that simply ends. A browser lets a page
 /// send no other the protocol defines.
 const NORMAL_CLOSE: u16 = 1000;
 
 /// How long the server gets to answer a close before the connection ends
-/// without its answer.
+/// without its answer. It starts over while the server still takes what was
+/// queued before the close.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// How long quitting may take to hand every connection's last bytes to the
@@ -141,6 +163,15 @@ impl Connections {
         Self {
             connect_timeout: timeout,
             ..Self::new()
+        }
+    }
+
+    /// Has every connection still connecting see `time` go by, for tests
+    /// that can't wait [`CONNECT_TIMEOUT`].
+    #[cfg(all(test, desktop))]
+    fn pretend_later(&self, time: Duration) {
+        for connection in self.held.borrow().iter().filter_map(Weak::upgrade) {
+            connection.inbox.pretend_later(time);
         }
     }
 
@@ -225,17 +256,21 @@ struct Connection {
 
 impl Connection {
     fn status(&self) -> Status {
-        let status = self.inbox.status();
-        if status == Status::Closed {
-            // The inbox can end the connection without the transport.
+        self.drop_link_if_closed();
+        self.inbox.status()
+    }
+
+    /// Lets go of the transport's side once the connection is closed: the
+    /// inbox can end it without the transport.
+    fn drop_link_if_closed(&self) {
+        if self.inbox.status() == Status::Closed {
             *self.link.borrow_mut() = None;
         }
-        status
     }
 
     /// How many events wait to be read.
     fn unread(&self) -> usize {
-        self.status();
+        self.drop_link_if_closed();
         self.inbox.unread()
     }
 

@@ -88,9 +88,12 @@ fn a_reset_closes_every_connection_and_init_opens_new_ones() {
     game.eval::<()>("(function() Second = net.connect(Url) end)()");
     game.step_until("Log[1] == 'open' and Second.status == 'open'");
 
+    // Keeps the old run's handles, so collecting them can't be what closes.
+    let old_run = game.game.frame().lua.clone();
     assert!(game.game.reset());
     assert_ends(&endings, "close 1000");
     assert_ends(&endings, "close 1000");
+    drop(old_run);
 
     game.step_until("Log[1] == 'open'");
     game.eval::<bool>("Conn:send('fresh')");

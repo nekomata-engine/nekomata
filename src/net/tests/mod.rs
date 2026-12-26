@@ -140,6 +140,12 @@ impl Online {
     }
 }
 
+/// A URL on `127.0.0.1` that nothing listens on.
+fn unreachable_url() -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("ws://{}", free.local_addr().unwrap())
+}
+
 /// A bare server that says when each client hangs up, however it does.
 fn silent_server() -> (TestServer, Receiver<()>) {
     let (hung_up, hangups) = channel();
@@ -167,7 +173,7 @@ fn someone_is_connecting_to(port: u16) -> bool {
 /// A server whose queue of clients is full: connecting to it neither
 /// succeeds nor fails. The sockets keep it that way.
 #[cfg(target_os = "linux")]
-fn full_server() -> (u16, [socket2::Socket; 2]) {
+pub(super) fn full_server() -> (u16, [socket2::Socket; 2]) {
     use socket2::{Domain, Socket, Type};
     let any = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let listener = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();

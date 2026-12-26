@@ -72,7 +72,7 @@ Limits and lifetime:
   browser reports 1005 or 1006.
 - An I/O thread sleeps on its socket and on a wake-up from the game's side
   at once, through the `polling` crate, so a send goes out immediately and
-  nothing polls on a timer.
+  nothing polls on a timer, except while a connection is closing.
 - An I/O thread ends as soon as the game lets go of its connection, even
   one still connecting, without waiting for the server. The exception is a
   thread looking up the host's name: the system call can't be cancelled, so
@@ -90,5 +90,15 @@ Limits and lifetime:
   connection out of `new WebSocket`. Here it becomes `error`, then `close`.
 - Browsers don't tell a page why a connection failed, so the `error` there is
   general. The browser's own console says more.
-- A server gets 2 s to answer a close on every platform. A browser may wait much
-  longer (Chromium over 15 s), so on the web the engine stops waiting itself.
+- A server gets 2 s to answer a close on every platform, counted from the last
+  time some of what was queued before the close went out. So a slow network
+  doesn't cut a message off, and a server that stopped reading still can't hold
+  the connection. A browser may wait much longer (Chromium over 15 s), so on the
+  web the engine stops waiting itself. "Went out" is what each system tells:
+  confirmed by the server's side on Linux, Android and macOS, handed to the
+  system on Windows and in a browser.
+- When sending fails, what the server said before is still read, its close
+  included, for at most those 2 s.
+- A host with several addresses has them tried 250 ms apart, the earlier ones
+  going on meanwhile, so an IPv6 address that leads nowhere doesn't use up the
+  30 s. Browsers do the same.

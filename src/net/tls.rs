@@ -10,17 +10,16 @@ use std::sync::{Arc, OnceLock};
 use rustls::pki_types::ServerName;
 use rustls::{CertificateError, ClientConfig, ClientConnection, RootCertStore};
 
-/// A TLS stream to `url`'s server over `under`. The TLS handshake runs with
+use super::Request;
+
+/// A TLS stream to `request`'s server over `under`. The TLS handshake runs with
 /// the first reads and writes, so a failure in it comes from those:
 /// [`explain`] words it.
-pub(super) fn secure<S: Read + Write>(url: &http::Uri, under: S) -> Result<TlsStream<S>, String> {
-    let host = url.host().unwrap_or_default();
-    // The brackets round an IPv6 address are the URL's, not the name's.
-    let name = host.trim_start_matches('[').trim_end_matches(']');
-    let tls = ServerName::try_from(name.to_owned())
+pub(super) fn secure<S: Read + Write>(request: &Request, under: S) -> Result<TlsStream<S>, String> {
+    let tls = ServerName::try_from(request.host().to_owned())
         .map_err(|e| e.to_string())
         .and_then(|name| ClientConnection::new(config(), name).map_err(|e| e.to_string()))
-        .map_err(|e| format!("can't connect to {url}: {e}"))?;
+        .map_err(|e| format!("can't connect to {}: {e}", request.url))?;
     Ok(TlsStream { tls, under })
 }
 

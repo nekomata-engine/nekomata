@@ -4113,6 +4113,9 @@ The limits are the same on every platform, and fixed:
   one frees its place. Close a connection you're done with: one you only stop
   referencing keeps its place until Lua collects it.
 - **30 seconds to connect.** A connection that hasn't opened by then fails.
+- **2 seconds to answer `conn:close()`.** They start over as long as the server
+  still takes what you sent before the close, so a slow network doesn't cut it
+  off. A server that hasn't answered by then gives an unclean `close`.
 - **1024 events, or 16 MiB of messages, waiting to be read.** One more and the
   connection fails, so read `conn:events()` every frame. What was waiting is
   still there to read, before the `error` and the `close`. 16 MiB is also the

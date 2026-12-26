@@ -31,6 +31,22 @@ fn a_connection_that_doesnt_open_in_time_gives_an_error_then_a_close() {
 }
 
 #[test]
+fn a_connection_has_30_seconds_to_open() {
+    let (server, _hangups) = silent_server();
+    let mut game = Online::log(&server.url(), "");
+    game.game.link().net.pretend_later(Duration::from_secs(25));
+    assert_eq!(game.eval::<String>("Conn.status"), "connecting");
+    game.game.link().net.pretend_later(Duration::from_secs(5));
+    assert_eq!(
+        game.events_until_close(),
+        [
+            "error the connection didn't open within 30 seconds",
+            "close nil '' unclean"
+        ]
+    );
+}
+
+#[test]
 fn the_connect_timeout_covers_the_tls_handshake() {
     let (server, hangups) = silent_server();
     let _game = assert_times_out(&server.url().replace("ws://", "wss://"));
@@ -146,10 +162,7 @@ fn a_reset_frees_every_place() {
 
 #[test]
 fn connections_that_failed_take_no_place() {
-    // Nothing listens there once the listener is gone.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("ws://{}", free.local_addr().unwrap());
-    drop(free);
+    let url = unreachable_url();
     let mut game = Online::run(&format!(
         "function _config() return {{ network = true }} end\n\
          function _init() Conns = {{}} end\n\
@@ -266,10 +279,10 @@ fn deaf() -> TestServer {
     TestServer::websocket(|_client| std::thread::sleep(PATIENCE * 2))
 }
 
-#[test]
-fn sending_to_a_server_that_stopped_reading_never_blocks_and_closes_at_the_cap() {
-    // More than the cap and what the system buffers for a socket together.
-    let server = deaf();
+/// Sends far more than the cap to a `server` that doesn't read. More than
+/// the cap and what the system buffers for a socket together.
+#[track_caller]
+fn assert_sending_closes_at_the_cap(server: &TestServer) {
     let mut game = Online::log(
         &server.url(),
         "Sent = 0\n\
@@ -294,6 +307,20 @@ fn sending_to_a_server_that_stopped_reading_never_blocks_and_closes_at_the_cap()
     assert_eq!(game.eval::<String>("After"), "closed");
     let sent: usize = game.eval("Sent");
     assert!((16..64).contains(&sent), "{sent} messages were queued");
+}
+
+#[test]
+fn sending_to_a_server_that_stopped_reading_never_blocks_and_closes_at_the_cap() {
+    assert_sending_closes_at_the_cap(&deaf());
+}
+
+#[test]
+fn sending_too_much_over_tls_closes_at_the_cap_too() {
+    use super::super::test_server::Identity;
+    assert_sending_closes_at_the_cap(&TestServer::tls(
+        Identity::trusted("127.0.0.1"),
+        |_client| std::thread::sleep(PATIENCE * 2),
+    ));
 }
 
 #[test]

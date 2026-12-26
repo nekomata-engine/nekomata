@@ -53,7 +53,7 @@ mergeInto(LibraryManager.library, {
       var link = nekoNet.links[listener];
       if (!link) return;
       delete nekoNet.links[listener];
-      clearTimeout(link.timer);
+      clearInterval(link.timer);
       var socket = link.socket;
       socket.onopen = socket.onmessage = socket.onclose = null;
       // Does nothing on one already closing or closed.
@@ -112,8 +112,9 @@ mergeInto(LibraryManager.library, {
   },
 
   // Starts the closing handshake; `code` is 0 for none. The connection is
-  // lost when the server hasn't answered after `grace_ms`: a browser may wait
-  // much longer (Chromium over 15 s), and the connection keeps its place.
+  // lost when the server hasn't answered `grace_ms` after the browser last
+  // got some of what was queued out: a browser may wait much longer (Chromium
+  // over 15 s), and the connection keeps its place.
   neko_net_close__deps: ["$nekoNet"],
   neko_net_close: function (listener, code, reason, reason_len, grace_ms) {
     var link = nekoNet.links[listener];
@@ -123,9 +124,17 @@ mergeInto(LibraryManager.library, {
     } else {
       link.socket.close();
     }
-    link.timer = setTimeout(function () {
-      nekoNet.report(listener, link.report, nekoNet.LOST, "", 0);
-    }, grace_ms);
+    var unsent = link.socket.bufferedAmount;
+    var by = performance.now() + grace_ms;
+    link.timer = setInterval(function () {
+      var left = link.socket.bufferedAmount;
+      if (left < unsent) {
+        unsent = left;
+        by = performance.now() + grace_ms;
+      } else if (performance.now() >= by) {
+        nekoNet.report(listener, link.report, nekoNet.LOST, "", 0);
+      }
+    }, 100);
   },
 
   neko_net_end__deps: ["$nekoNet"],

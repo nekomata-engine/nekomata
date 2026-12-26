@@ -12,11 +12,13 @@ const MAX_REASON: usize = 123;
 /// The characters HTTP keeps out of a token, which a subprotocol is.
 const SEPARATORS: &[u8] = b"()<>@,;:\\\"/[]?={}";
 
-/// Checks a connection's URL.
+/// Checks a connection's URL. The one returned has its scheme in lowercase:
+/// a URL's may be in any case, and the transports compare it.
 pub(super) fn url(text: &str) -> Result<http::Uri, String> {
     let bad = |why: &str| format!("bad URL {text:?}: {why}");
-    let scheme = text.split_once("://").map(|(scheme, _)| scheme);
-    if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("ws") || s.eq_ignore_ascii_case("wss")) {
+    let (scheme, rest) = text.split_once("://").unwrap_or_default();
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "ws" && scheme != "wss" {
         return Err(bad("it must start with ws:// or wss://"));
     }
     if !text.bytes().all(|b| b.is_ascii_graphic()) {
@@ -27,7 +29,8 @@ pub(super) fn url(text: &str) -> Result<http::Uri, String> {
     if text.contains('#') {
         return Err(bad("it can't hold a # fragment"));
     }
-    let url: http::Uri = text
+    let normal = format!("{scheme}://{rest}");
+    let url: http::Uri = normal
         .parse()
         .map_err(|e: http::uri::InvalidUri| bad(&e.to_string()))?;
     let authority = url.authority().map_or("", |a| a.as_str());
@@ -49,7 +52,7 @@ pub(super) fn url(text: &str) -> Result<http::Uri, String> {
         .path_and_query()
         .is_some_and(|p| p.as_str().starts_with('?'))
     {
-        return text
+        return normal
             .replacen('?', "/?", 1)
             .parse()
             .map_err(|e: http::uri::InvalidUri| bad(&e.to_string()));

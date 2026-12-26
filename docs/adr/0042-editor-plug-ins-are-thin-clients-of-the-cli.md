@@ -4,7 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: `nekomata lsp` with the check on save.
+Accepted. Built so far: `nekomata lsp` with the check on save, and the plug-in
+for Zed.
 
 ## Context
 
@@ -84,6 +85,11 @@ managers install whole repositories. Each plug-in has its own version number.
 - Checks take turns, whichever process starts them: they share one save, and
   Neovim starts a server per project. A file lock beside that save does it, so
   a `nekomata check` in a terminal waits too.
+- A Zed extension can't stay out of a folder: with no engine installed, Zed shows
+  the plug-in's error in LÖVE projects too.
+- In Zed the engine's path is a setting of ours, `lsp.nekomata.settings.path`.
+  Zed starts its own `binary.path` without asking the plug-in, so nothing would
+  say that the engine is too old.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

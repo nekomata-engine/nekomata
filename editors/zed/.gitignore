@@ -1,0 +1,3 @@
+/target
+# Zed writes it when it installs the folder as a dev extension.
+/extension.wasm

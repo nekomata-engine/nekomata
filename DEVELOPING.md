@@ -360,8 +360,8 @@ cancelled, which used to fail unrelated PRs. The native macOS, Windows and
 Linux arm64 runs live in `platforms.yml` (below). Jobs:
 
 - `changes`: decides whether the build jobs need to run. A change that only
-  touches `docs/**` or top-level `*.md` files skips `check`, `web`,
-  `web-smoke` and `android`. A PR is compared with the base branch as it is
+  touches `docs/**`, `editors/**` or top-level `*.md` files skips `check`,
+  `web`, `web-smoke` and `android`. A PR is compared with the base branch as it is
   now (the first parent of GitHub's merge commit), so commits merged into
   `main` after the PR opened don't count as its changes.
   `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
@@ -390,6 +390,8 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `site`: `site-build.yml` builds the website and tests its pages and games in
   browsers. Runs on a PR that touches `site/**` or its workflows. On `main`,
   `site.yml` runs the same before it publishes.
+- `zed` (check name `zed plug-in`): `just check-zed`, on a change to
+  `editors/zed/**`, the justfile or `ci.yml`.
 - `ci-ok` (check name `ci ok`): passes when every other job succeeded or was
   skipped. It is the only status check the `main` ruleset requires, because
   skipped matrix jobs never report their per-OS names.

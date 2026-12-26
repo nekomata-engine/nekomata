@@ -109,6 +109,12 @@ lint-lua:
     rm -rf "$tmp"
     exit $status
 
+# Format check, clippy and build of the Zed plug-in (editors/zed), a crate of its own that `just ok` and every cargo command here leave out. Needs `rustup target add wasm32-wasip2`.
+check-zed:
+    cd editors/zed && cargo fmt --check
+    cd editors/zed && cargo clippy --release --locked --target wasm32-wasip2 -- -D warnings
+    cd editors/zed && cargo build --release --locked --target wasm32-wasip2
+
 # Open the Nekomata tools window. Optional path is forwarded to `nekomata tools`.
 
 # Example: `just tools examples/spr`.

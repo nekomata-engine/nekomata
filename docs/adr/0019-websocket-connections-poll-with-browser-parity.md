@@ -98,7 +98,9 @@ Limits and lifetime:
   confirmed by the server's side on Linux, Android and macOS, handed to the
   system on Windows and in a browser.
 - When sending fails, what the server said before is still read, its close
-  included, for at most those 2 s.
+  included, for at most those 2 s. A Windows system discards it when the other
+  side resets the connection, so there it can be lost, on whichever side of the
+  connection the Windows system is.
 - A host with several addresses has them tried 250 ms apart, the earlier ones
   going on meanwhile, so an IPv6 address that leads nowhere doesn't use up the
   30 s. Browsers do the same.

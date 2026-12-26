@@ -810,6 +810,7 @@ mod tests {
         let error = first_of(&[refused, refused]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
     }
+
     #[test]
     fn a_system_that_takes_any_send_whole_still_gets_a_big_message_bit_by_bit() {
         // Winsock's rule: a send fits while less than the buffer's size waits.

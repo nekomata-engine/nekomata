@@ -185,6 +185,16 @@ fn what_the_server_said_before_it_hung_up_arrives_even_when_sending_fails() {
     });
     let mut game = Online::log(&server.url(), &once_open("Conn:send(('x'):rep(15000000))"));
     let events = game.events_until_close();
+    // On Windows the reset also discards what had arrived and wasn't read
+    // yet, so there the game may only learn that the connection was lost.
+    if cfg!(windows) && events.last().unwrap() == "close nil '' unclean" {
+        let error = &events[events.len() - 2];
+        assert!(
+            error.starts_with("error the connection was lost"),
+            "{error}"
+        );
+        return;
+    }
     assert_eq!(events.last().unwrap(), "close 3005 'full' clean");
     assert_eq!(events.len(), COUNT + 2);
 }

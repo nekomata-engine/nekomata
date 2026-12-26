@@ -8,7 +8,14 @@
 //! `_update` runs, then `_draw` runs against stand-ins for the drawing
 //! functions that check their arguments and draw nothing. No button is
 //! ever pressed.
+//!
+//! With `--report <file>`, a check also writes how it went to that file as
+//! JSON ([`report_json`]), for a program that marks the error in the code.
+//! A file of its own keeps it apart from what the game prints. It appears
+//! whole once the check is over, so a check that was killed, or a game
+//! that ended the process itself, leaves none.
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +24,7 @@ use mlua::prelude::*;
 use crate::api::draw_fns::{PIXEL_READS, StandIns};
 use crate::config::Config;
 use crate::game::{EngineLink, Game};
+use crate::script_error::ScriptError;
 use crate::vfs::VirtualFs;
 
 /// The fixed frame time a check steps the game by.
@@ -47,6 +55,8 @@ enum Failure {
             )
         )]
         error: String,
+        /// The first error, in parts. A hang has no place.
+        parts: ScriptError,
         frame: u32,
     },
     /// The project couldn't be built at all.
@@ -59,12 +69,29 @@ const DEADLINE: Duration = Duration::from_secs(10);
 /// How many Lua instructions run between looks at the deadline.
 const DEADLINE_EVERY: u32 = 10_000;
 
-/// `nekomata check [path] [--frames N]`: checks the game at `path_arg`
-/// and says how it went. A script error fails it, after the error itself
-/// was printed.
-pub(crate) fn run(path_arg: &str, frames: u32) -> crate::Result<()> {
-    let vfs = crate::open_project(path_arg, true)?;
-    match check(&vfs, frames) {
+/// `nekomata check [path] [--frames N] [--report FILE]`: checks the game
+/// at `path_arg` and says how it went, in `report` too when there is one.
+/// A script error fails it, after the error itself was printed.
+pub(crate) fn run(path_arg: &str, frames: u32, report: Option<&Path>) -> crate::Result<()> {
+    if let Some(file) = report {
+        // Before anything can end the check early: an earlier check's
+        // report must not pass for this one's.
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(report_error(file, &e));
+            }
+            _ => {}
+        }
+    }
+    // A `luajit` game goes on in `nekomata-jit`, which gets the same
+    // arguments and writes the report.
+    let result = crate::open_project(path_arg, true)
+        .map_err(Failure::Build)
+        .and_then(|vfs| check(&vfs, frames));
+    if let Some(file) = report {
+        write_report(file, &report_json(&result)).map_err(|e| report_error(file, &e))?;
+    }
+    match result {
         Ok(outcome) => {
             crate::msg::info!("{}", outcome_line(&outcome));
             Ok(())
@@ -72,6 +99,47 @@ pub(crate) fn run(path_arg: &str, frames: u32) -> crate::Result<()> {
         Err(Failure::Build(e)) => Err(e),
         Err(Failure::Script { frame, .. }) => Err(crate::Error::Cli(failure_line(frame))),
     }
+}
+
+/// How a check went, for another program: `status` is
+///
+/// - `ok`: it found no error;
+/// - `script_error`: with the `phase` (`load`, `_config`, `_init`,
+///   `_update` or `_draw`), the `message`, and the `file` and `line`,
+///   both null when the error has none, as a hang;
+/// - `not_run`: the game couldn't be checked at all, with a `message`.
+fn report_json(result: &Result<Outcome, Failure>) -> serde_json::Value {
+    match result {
+        Ok(_) => serde_json::json!({ "status": "ok" }),
+        Err(Failure::Script { parts, .. }) => serde_json::json!({
+            "status": "script_error",
+            "phase": parts.phase,
+            "message": parts.message,
+            "file": parts.place.as_ref().map(|p| p.file.to_string_lossy()),
+            "line": parts.place.as_ref().map(|p| p.line),
+        }),
+        Err(Failure::Build(e)) => serde_json::json!({
+            "status": "not_run",
+            "message": e.to_string(),
+        }),
+    }
+}
+
+/// Writes `report` to `file` in one step, so a reader finds all of it or
+/// no file.
+fn write_report(file: &Path, report: &serde_json::Value) -> std::io::Result<()> {
+    let dir = match file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let mut whole = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut whole, report)?;
+    whole.persist(file)?;
+    Ok(())
+}
+
+fn report_error(file: &Path, e: &std::io::Error) -> crate::Error {
+    crate::Error::Cli(format!("writing the report {}: {e}", file.display()))
 }
 
 /// The line a passing check ends on.
@@ -108,7 +176,7 @@ fn check_within(
         arm_deadline(lua, deadline.clone())
     })
     .map_err(Failure::Build)?;
-    fail_on_error(&game, 0)?;
+    fail_on_error(&game, 0, &deadline)?;
     if quit_requested(&game) {
         return Ok(Outcome::Quit { frame: 0 });
     }
@@ -126,7 +194,7 @@ fn check_within(
             });
             crate::api::record_err(frame.last_error, "_update", result);
         }
-        fail_on_error(&game, n)?;
+        fail_on_error(&game, n, &deadline)?;
         let frame = game.frame();
         if let Some(draw) = frame.callbacks.draw.as_ref() {
             stand_ins.reset_camera();
@@ -134,7 +202,7 @@ fn check_within(
             let result = with_fns(frame.lua, stand_ins.fns(None), || draw.call::<()>(DT));
             crate::api::record_err(frame.last_error, "_draw", result);
         }
-        fail_on_error(&game, n)?;
+        fail_on_error(&game, n, &deadline)?;
         if quit_requested(&game) {
             return Ok(Outcome::Quit { frame: n });
         }
@@ -279,14 +347,19 @@ fn quit_requested(game: &Game) -> bool {
 }
 
 /// The game's error so far, as a failure in `frame`.
-fn fail_on_error(game: &Game, frame: u32) -> Result<(), Failure> {
-    match game.last_error() {
-        Some(err) => Err(Failure::Script {
-            error: err.to_string(),
-            frame,
-        }),
-        None => Ok(()),
+fn fail_on_error(game: &Game, frame: u32, deadline: &Deadline) -> Result<(), Failure> {
+    let (Some(error), Some(mut parts)) = (game.last_error(), game.first_error()) else {
+        return Ok(());
+    };
+    // The line a hang was stopped at isn't what is wrong with the game.
+    if parts.message.contains(&deadline.message()) {
+        parts.place = None;
     }
+    Err(Failure::Script {
+        error: error.to_string(),
+        parts,
+        frame,
+    })
 }
 
 /// The engine link a check builds the game on: no window, no audio
@@ -528,7 +601,7 @@ mod tests {
                 }
                 match check(&vfs, 60) {
                     Ok(_) => None,
-                    Err(Failure::Script { error, frame }) => {
+                    Err(Failure::Script { error, frame, .. }) => {
                         Some(format!("{}: frame {frame}: {error}", main.display()))
                     }
                     Err(Failure::Build(e)) => Some(format!("{}: {e}", main.display())),
@@ -546,5 +619,223 @@ mod tests {
         );
         assert!(script_error(check(&vfs, 60)).contains("late"));
         assert_eq!(check(&vfs, 29).unwrap(), Outcome::Ran { frames: 29 });
+    }
+
+    // ---- the report ----
+
+    use serde_json::{Value, json};
+
+    /// What a check of `vfs` reports, for another program to read.
+    fn report(vfs: &Rc<dyn VirtualFs>) -> Value {
+        report_json(&check_within(vfs, 60, Duration::from_millis(500)))
+    }
+
+    /// A project on disk under `dir`, with `files` in it.
+    fn project_in(dir: &std::path::Path, files: &[(&str, &str)]) -> Rc<dyn VirtualFs> {
+        for (name, source) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        Rc::new(crate::vfs::FsBacked::from_script_path(
+            &dir.join("main.lua"),
+        ))
+    }
+
+    /// `dir`'s file `name` as a report names it.
+    fn path_in(dir: &std::path::Path, name: &str) -> String {
+        let path = name.split('/').fold(dir.to_path_buf(), |p, s| p.join(s));
+        path.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_report_gives_the_phase_message_file_and_line_of_an_error() {
+        for (phase, main) in [
+            ("load", "\nerror('boom')"),
+            ("_config", "\nfunction _config() error('boom') end"),
+            ("_init", "\nfunction _init() error('boom') end"),
+            ("_update", "\nfunction _update() error('boom') end"),
+            ("_draw", "\nfunction _draw() error('boom') end"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            assert_eq!(
+                report(&project_in(dir.path(), &[("main.lua", main)])),
+                json!({
+                    "status": "script_error",
+                    "phase": phase,
+                    "message": "boom",
+                    "file": path_in(dir.path(), "main.lua"),
+                    "line": 2,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_places_a_syntax_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let got = report(&project_in(dir.path(), &[("main.lua", "\n\nlocal = 1\n")]));
+        assert_eq!(got["phase"], "load");
+        assert_eq!(got["file"], path_in(dir.path(), "main.lua"));
+        assert_eq!(got["line"], 3);
+        let message = got["message"].as_str().unwrap();
+        assert!(message.contains("expected near '='"), "{message}");
+        assert!(!message.contains("main.lua"), "{message}");
+    }
+
+    #[test]
+    fn a_report_names_the_module_an_error_comes_from() {
+        for (module, line, contains) in [
+            ("return {}\n\nlocal = 1", 1, "expected near"),
+            ("\nlocal = 1", 2, "expected near '='"),
+            ("\n\nerror('boom')", 3, "boom"),
+            (
+                "function _update()\n  local x = nil\n  x.y = 1\nend",
+                3,
+                "attempt to index",
+            ),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let got = report(&project_in(
+                dir.path(),
+                &[
+                    ("main.lua", "require('world.level')"),
+                    ("world/level.lua", "require('world.enemy')"),
+                    ("world/enemy.lua", module),
+                ],
+            ));
+            assert_eq!(got["file"], path_in(dir.path(), "world/enemy.lua"), "{got}");
+            let message = got["message"].as_str().unwrap();
+            assert!(message.contains(contains), "{message}");
+            assert!(!message.contains("enemy"), "{message}");
+            // LuaJIT reports the statement after a `return` on its own line.
+            if line != 1 {
+                assert_eq!(got["line"], line, "{got}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_places_an_error_whose_message_has_no_position() {
+        for (main, line) in [
+            ("function _init()\n  assert(false, 'boom')\nend", 2),
+            ("function _init()\n  error('boom', 0)\nend", 2),
+            ("function _init()\n  require('missing')\nend", 2),
+            // The engine's own Lua is not where a game's error is.
+            ("function _init()\n  gfx.rgb('red')\nend", 2),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let got = report(&project_in(dir.path(), &[("main.lua", main)]));
+            assert_eq!(got["file"], path_in(dir.path(), "main.lua"), "{got}");
+            assert_eq!(got["line"], line, "{got}");
+            let message = got["message"].as_str().unwrap();
+            assert!(!message.contains("traceback"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_report_names_the_whole_path_where_lua_shortens_it() {
+        // Lua keeps the last 56 bytes or so: with a two-byte letter all
+        // along the path, one of these cuts a letter in half.
+        for pad in ["", "x"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let root = dir.path().join("é".repeat(60)).join(pad);
+            let long = format!("{}{pad}/enemy", "é".repeat(40));
+            let main = format!("require('{}')", long.replace('/', "."));
+            let module = format!("{long}.lua");
+            for source in ["\nerror('boom')", "\nlocal = 1"] {
+                let files = [("main.lua", main.as_str()), (&module, source)];
+                let got = report(&project_in(&root, &files));
+                assert_eq!(got["file"], path_in(&root, &module), "{got}");
+                assert_eq!(got["line"], 2, "{got}");
+            }
+            let got = report(&project_in(&root, &[("main.lua", "\nerror('boom')")]));
+            assert_eq!(got["file"], path_in(&root, "main.lua"), "{got}");
+            assert_eq!(got["message"], "boom");
+        }
+    }
+
+    #[test]
+    fn a_report_names_no_file_when_the_shortened_path_fits_two() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let same = "same".repeat(20);
+        let (a, b) = (format!("a/{same}.lua"), format!("b/{same}.lua"));
+        let main = format!("require('a.{same}')\nrequire('b.{same}')");
+        let got = report(&project_in(
+            dir.path(),
+            &[("main.lua", &main), (&a, ""), (&b, "error('boom')")],
+        ));
+        assert_eq!(got["message"], "boom");
+        assert_eq!((&got["file"], &got["line"]), (&Value::Null, &Value::Null));
+        // A syntax error still says which: `require` names the module.
+        let got = report(&project_in(dir.path(), &[(&b, "local = 1")]));
+        assert_eq!(got["file"], path_in(dir.path(), &b), "{got}");
+    }
+
+    #[test]
+    fn a_report_of_a_hang_has_no_file_or_line() {
+        for (phase, main) in [
+            ("load", "while true do end"),
+            ("_update", "function _update() while true do end end"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            assert_eq!(
+                report(&project_in(dir.path(), &[("main.lua", main)])),
+                json!({
+                    "status": "script_error",
+                    "phase": phase,
+                    "message": "check timed out after 0.5 s",
+                    "file": null,
+                    "line": null,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn a_report_gives_the_first_error_when_a_failed_load_breaks_init_too() {
+        let main = "function _init() Player.x = 1 end\nerror('boom')\nPlayer = {}";
+        let got = report(&project(main));
+        assert_eq!((&got["phase"], &got["line"]), (&json!("load"), &json!(2)));
+    }
+
+    #[test]
+    fn a_report_of_a_bad_config_value_has_no_line() {
+        let got = report(&project("function _config() return { max_fps = -1 } end"));
+        assert_eq!(got["phase"], "_config");
+        assert_eq!(
+            got["message"],
+            "max_fps must be a positive whole number, got -1"
+        );
+        assert_eq!(got["line"], Value::Null);
+    }
+
+    #[test]
+    fn a_passing_check_reports_ok() {
+        for main in ["", "function _init() neko.quit() end"] {
+            assert_eq!(report(&project(main)), json!({ "status": "ok" }));
+        }
+    }
+
+    #[test]
+    fn a_check_replaces_the_report_file_whether_or_not_it_can_run() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("report.json");
+        std::fs::write(&file, "from an earlier check").unwrap();
+        let game = dir.path().join("game");
+
+        let missing = run(game.to_str().unwrap(), 1, Some(&file)).unwrap_err();
+        let got: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            got,
+            json!({ "status": "not_run", "message": missing.to_string() })
+        );
+
+        project_in(&game, &[("main.lua", "error('boom')")]);
+        let failed = run(game.to_str().unwrap(), 1, Some(&file)).unwrap_err();
+        assert_eq!(failed.to_string(), "check failed before the first frame");
+        let got: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(got["message"], "boom");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

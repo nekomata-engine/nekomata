@@ -90,6 +90,8 @@ mod render;
 mod reset_debounce;
 mod sample;
 mod save;
+#[cfg(desktop)]
+mod script_error;
 mod sends;
 mod session;
 mod shader;
@@ -230,6 +232,11 @@ enum Command {
         /// How many frames to run.
         #[arg(long, default_value_t = 60)]
         frames: u32,
+        /// Also write how the check went to this file, as JSON, for
+        /// another program to read: the error's phase, message, file and
+        /// line. Replaces the file.
+        #[arg(long, value_name = "FILE")]
+        report: Option<std::path::PathBuf>,
     },
     /// Bootstrap a new project (main.lua, .luarc.json, .gitignore, LSP
     /// stubs, embedded docs, agent guidance). Defaults to the current
@@ -465,9 +472,11 @@ pub fn main() -> ExitCode {
             Some(Command::Dev { path, fullscreen }) => {
                 start_session(path.as_deref().unwrap_or("."), true, fullscreen)
             }
-            Some(Command::Check { path, frames }) => {
-                check::run(path.as_deref().unwrap_or("."), frames)
-            }
+            Some(Command::Check {
+                path,
+                frames,
+                report,
+            }) => check::run(path.as_deref().unwrap_or("."), frames, report.as_deref()),
             Some(Command::Init { path }) => init::run(path.as_deref().unwrap_or(".")),
             Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
@@ -831,12 +840,13 @@ mod tests {
             cli.command,
             Some(Command::Check {
                 path: None,
-                frames: 60
+                frames: 60,
+                report: None,
             })
         ));
         let cli = Cli::try_parse_from(["nekomata", "check", "game", "--frames", "5"]).unwrap();
         assert!(
-            matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5 }) if p == "game")
+            matches!(cli.command, Some(Command::Check { path: Some(p), frames: 5, .. }) if p == "game")
         );
     }
 

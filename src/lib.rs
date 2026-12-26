@@ -162,6 +162,8 @@ mod jit_handoff;
 #[cfg(desktop)]
 mod launcher;
 #[cfg(desktop)]
+mod lsp;
+#[cfg(desktop)]
 mod macos_app;
 #[cfg(desktop)]
 mod refresh;
@@ -256,6 +258,11 @@ enum Command {
         /// Tools use this to locate sprites.png, sfx/, etc.
         path: Option<String>,
     },
+    /// Start the language server, for a code editor to connect to: it
+    /// speaks the Language Server Protocol over standard input and output.
+    /// It checks a project when you save one of its Lua files, and marks
+    /// the script error on its line.
+    Lsp,
     /// Inspect or wipe the local template cache.
     Templates {
         #[command(subcommand)]
@@ -485,6 +492,7 @@ pub fn main() -> ExitCode {
                 init::run(path.as_deref().unwrap_or("."), editor)
             }
             Some(Command::Tools { path }) => tools::run(Some(path.as_deref().unwrap_or("."))),
+            Some(Command::Lsp) => lsp::run(),
             Some(Command::Templates { cmd }) => run_templates_cmd(cmd),
             Some(Command::Export {
                 path,

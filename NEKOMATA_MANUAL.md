@@ -206,7 +206,8 @@ Run with:
   right. The game runs as under `nekomata dev` (`neko.IS_DEV` is true), on a
   save of its own that starts empty, so your saved game is never touched.
   Loading the game and `_init`, or any one `_update` or `_draw`, running over
-  10 seconds fails as a hang. Takes a `.neko` bundle too.
+  10 seconds fails as a hang. All checks share that save, so a check waits for
+  one that already runs. Takes a `.neko` bundle too.
   `--report FILE` also writes the result to `FILE` as JSON, for a program
   that marks errors in your code. `status` is `"ok"`, `"script_error"` or
   `"not_run"` (no game there to check). A script error has a `phase`
@@ -220,6 +221,9 @@ Run with:
 - `nekomata tools [path]` opens the Nekomata tools window (instrument and
   song editors, palette, sheet editor, animation editor, save inspector).
   See the **Tools** section below.
+- `nekomata lsp` is for your code editor to run, not you: it marks script
+  errors in your code. See
+  [Script errors in your code editor](#script-errors-in-your-code-editor).
 - `nekomata migrate [path]` brings a project's files up to date: it moves its
   patch files from before instruments into `instruments/` as instrument files,
   turns its patterns' step slides into `PSL` glides, writes a song file
@@ -266,6 +270,51 @@ The tasks use the `nekomata` on your `PATH`. The file is yours to edit:
 `nekomata refresh` never adds or changes it. If the project already has a
 `.zed/tasks.json`, `init` leaves it alone and says it skipped it; delete it and
 run the command again to get nekomata's.
+
+### Script errors in your code editor
+
+`nekomata lsp` is a language server: a program your code editor starts and
+talks to while you work. When you save one of a project's Lua files, it runs
+`nekomata check` on the project and marks the script error on its line, in the
+file it comes from. The mark says in which phase the error happened, such as
+`_update: attempt to index a nil value`, and goes away once a check passes. A
+game that hangs is marked at the top of `main.lua`.
+
+It runs beside lua-language-server, which gives completion and docs for
+Nekomata's API, and doesn't replace it.
+
+A few things to know:
+
+- It works in projects made with `nekomata init`: a file belongs to the nearest
+  folder above it that has both `main.lua` and `meta/nekomata.lua`. Other
+  files, such as a LÖVE project's or a single-file game, are left alone.
+- A check runs your game's code on every save. It stops at the first error, so
+  one error is marked at a time.
+- Saving again replaces a check that is still running.
+- The setting `checkOnSave` turns the check on save off. It's on by default.
+
+#### Connecting a code editor
+
+Any code editor that can run a language server works. Give it:
+
+- the command `nekomata lsp`, for Lua files, with the project's folder as the
+  root. It talks over standard input and output.
+- to turn the check on save off, `{ "checkOnSave": false }` as the
+  initialization options. A code editor that sends changed settings to a
+  running server (`workspace/didChangeConfiguration`) can also set
+  `nekomata.checkOnSave` there, without a restart.
+
+In Neovim 0.11 or newer, that is this in your `init.lua`:
+
+```lua
+vim.lsp.config("nekomata", {
+  cmd = { "nekomata", "lsp" },
+  filetypes = { "lua" },
+  root_markers = { "meta/nekomata.lua" },
+  -- init_options = { checkOnSave = false },
+})
+vim.lsp.enable("nekomata")
+```
 
 ## Working with Coding Agents
 

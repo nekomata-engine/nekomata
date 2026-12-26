@@ -367,11 +367,10 @@ pub(crate) fn declared_lua_vm_with(
 }
 
 /// Why [`declared_lua_vm_with`] couldn't read a game's `_config()`.
+#[cfg_attr(not(desktop), expect(dead_code, reason = "only a check reads it"))]
 pub(crate) struct UnreadConfig {
     /// The phase that failed, as the session's error text names it.
-    #[cfg_attr(not(desktop), expect(dead_code, reason = "only a check reads it"))]
     pub(crate) phase: &'static str,
-    #[cfg_attr(not(desktop), expect(dead_code, reason = "only a check reads it"))]
     pub(crate) error: LuaError,
 }
 

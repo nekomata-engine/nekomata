@@ -4,7 +4,7 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Not built yet.
+Accepted. Built so far: `nekomata lsp` with the check on save.
 
 ## Context
 
@@ -81,6 +81,9 @@ managers install whole repositories. Each plug-in has its own version number.
   of the language server reach them through an engine update.
 - `check` stops at the first error, so it marks one error at a time.
 - A single-file project gets no check on save.
+- Checks take turns, whichever process starts them: they share one save, and
+  Neovim starts a server per project. A file lock beside that save does it, so
+  a `nekomata check` in a terminal waits too.
 - Color swatches need a code editor that shows colors from a language server,
   which Neovim does from 0.12.
 - The VS Code plug-in brings the Lua language server extension with it, as one

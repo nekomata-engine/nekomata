@@ -115,13 +115,13 @@ enable-ansi-support = "0.3"
 # into the activity's Java side, such as hiding the system bars.
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.3"
-# Signal handling (sigaction) and the async-signal-safe calls the crash
-# report makes from a signal handler.
-libc = "0.2"
 
-# The crash report's host tests (src/android/crash_report.rs) run on any
+# Everywhere on Unix but the web: the error code of a TCP connect that is
+# under way (`src/net/native.rs`). On Android also signal handling
+# (sigaction) and the async-signal-safe calls the crash report makes from a
+# signal handler; its host tests (src/android/crash_report.rs) run on any
 # Unix.
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(all(unix, not(target_os = "emscripten")))'.dependencies]
 libc = "0.2"
 
 # Desktop and Android: what a connection runs on (ADR 0019). The web uses
@@ -131,6 +131,9 @@ tungstenite = "0.30"
 # Lets a connection's I/O thread sleep until its socket is ready or the game
 # has something to send.
 polling = "3"
+# Starts a TCP connect without waiting for it, which `std` can't, so an
+# abandoned one can be dropped.
+socket2 = "0.6"
 
 # Desktop-only deps: this table is the `desktop` alias spelled out.
 # Target tables can't see the `build.rs` cfg aliases, so this file is the

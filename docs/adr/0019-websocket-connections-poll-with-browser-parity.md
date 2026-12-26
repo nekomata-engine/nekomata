@@ -73,5 +73,11 @@ Limits and lifetime:
 - An I/O thread sleeps on its socket and on a wake-up from the game's side
   at once, through the `polling` crate, so a send goes out immediately and
   nothing polls on a timer.
+- An I/O thread ends as soon as the game lets go of its connection, even
+  one still connecting, without waiting for the server. The exception is a
+  thread looking up the host's name: the system call can't be cancelled, so
+  the thread ends when the lookup does.
+- Quitting waits at most 100 ms for the open connections' last bytes to
+  reach the system, and never for a server.
 - `nekomata check` never connects: every connection there gives `error`,
   then `close`.

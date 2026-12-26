@@ -359,7 +359,8 @@ impl Game {
 impl Game {
     /// **Reset**: stops every sounding **voice** and every playing
     /// **song** (no voice id survives to stop them later), silences
-    /// the **sends'** tails, clears **menu items**, running **effects** and
+    /// the **sends'** tails, closes every **connection**, clears **menu
+    /// items**, running **effects** and
     /// **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
     /// or upvalue from the previous run survives, and runs `_init` again
@@ -378,6 +379,7 @@ impl Game {
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
         self.link.input.players.borrow_mut().clear();
+        self.link.net.close_all();
         crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
         let link = self.link.clone();
         let fresh = match Game::build(&self.vfs, self.dev, self.config.lua_vm, move |_| Ok(link)) {

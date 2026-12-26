@@ -9,12 +9,15 @@
 //!   close or a failure gives, and in what order.
 //! - `transport::Link` moves the bytes. There is one per platform
 //!   (`native.rs` on desktop and Android, `web.rs` in a browser), each with
-//!   the same three functions: `open`, `send` and `close`. It reports what
-//!   happens to the [`Inbox`], from any thread, and never sees Lua. `open`
-//!   gives `None` when it couldn't start, after reporting the failure.
-//!   Dropping a link ends the connection.
+//!   the same functions: `open`, `send`, `close` and `finish`. It reports
+//!   what happens to the [`Inbox`], from any thread, and never sees Lua.
+//!   `open` gives `None` when it couldn't start, after reporting the
+//!   failure. Dropping a link ends the connection without waiting, and
+//!   `finish` does the same but lets its last bytes leave the process.
 //!
-//! [`Connections`] belongs to the engine link, so it outlives a **reset**.
+//! [`Connections`] belongs to the engine link, so it outlives a **reset**,
+//! which closes every connection. **Live reload** and pauses don't touch
+//! them: events wait in the [`Inbox`] until the game reads them.
 //! `args.rs` checks what a game passes, and `lua.rs` is the binding.
 
 mod args;
@@ -39,6 +42,7 @@ use web as transport;
 use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use inbox::{Event, Inbox, Status};
 
@@ -58,6 +62,14 @@ struct Request {
     #[cfg_attr(web, expect(dead_code, reason = "the web transport isn't in yet"))]
     protocols: Vec<String>,
 }
+
+/// The close code of a connection that simply ends. A browser lets a page
+/// send no other the protocol defines.
+const NORMAL_CLOSE: u16 = 1000;
+
+/// How long quitting may take to hand every connection's last bytes to the
+/// system. It takes far less unless the machine is overloaded.
+const QUIT_GRACE: Duration = Duration::from_millis(100);
 
 /// Every **connection** a **session** opened.
 pub(crate) struct Connections {
@@ -117,6 +129,36 @@ impl Connections {
         held.retain(|c| c.strong_count() > 0);
         held.push(Rc::downgrade(&connection));
         connection
+    }
+
+    /// Closes every connection, for a **reset**, and stops counting them:
+    /// what the next run opens starts from none. A game that still holds
+    /// one reads its `close`.
+    pub(crate) fn close_all(&self) {
+        for connection in self.take_held() {
+            connection.close(Some(NORMAL_CLOSE), String::new());
+        }
+    }
+
+    /// Closes every connection as the game quits, and gives what they still
+    /// had to send a moment to leave the process, at most [`QUIT_GRACE`].
+    /// Never waits for a server.
+    pub(crate) fn quit(&self) {
+        let by = Instant::now() + QUIT_GRACE;
+        let held = self.take_held();
+        for connection in &held {
+            connection.close(Some(NORMAL_CLOSE), String::new());
+        }
+        for connection in &held {
+            if let Some(link) = connection.link.take() {
+                link.finish(by);
+            }
+        }
+    }
+
+    fn take_held(&self) -> Vec<Rc<Connection>> {
+        let held = self.held.take();
+        held.iter().filter_map(Weak::upgrade).collect()
     }
 }
 

@@ -2,6 +2,7 @@
 //! a [`TestServer`] and reads what the game logged.
 
 mod arguments;
+mod lifecycle;
 mod messages;
 
 use std::rc::Rc;

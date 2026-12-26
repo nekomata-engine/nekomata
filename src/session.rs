@@ -2447,6 +2447,7 @@ pub fn run(vfs: Rc<dyn VirtualFs>, dev: bool, force_fullscreen: bool) -> crate::
     {
         let mut session = session;
         while session.frame() {}
+        session.game.link().net.quit();
         Ok(())
     }
 }
@@ -2493,8 +2494,9 @@ extern "C" fn frame_callback(arg: *mut std::ffi::c_void) {
     // Skipped callbacks don't touch raylib, so the next frame's `dt` is
     // the real time since the last frame that ran.
     let now = unsafe { emscripten_get_now() } / 1000.0;
-    if web_loop.pacer.tick(now) {
-        web_loop.session.frame();
+    // The loop goes on after the game quits, so nothing drops the session.
+    if web_loop.pacer.tick(now) && !web_loop.session.frame() {
+        web_loop.session.game.link().net.quit();
     }
 }
 

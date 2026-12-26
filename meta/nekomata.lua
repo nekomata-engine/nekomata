@@ -2243,7 +2243,9 @@ net = {}
 ---@return Nekomata.Connection
 function net.connect(url, opts) end
 
----A connection, from `net.connect`. Dropping the last reference closes it.
+---A connection, from `net.connect`. It stays open through live reloads and
+---pauses; a reset closes it. Dropping the last reference closes it once Lua
+---collects it.
 ---@class Nekomata.Connection
 ---@field status "connecting"|"open"|"closing"|"closed"  read-only. May be ahead of the events: `"closed"` while messages that came before the close wait to be read
 local Connection = {}

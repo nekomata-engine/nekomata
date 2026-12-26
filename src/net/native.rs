@@ -2,19 +2,22 @@
 //! **connection**.
 //!
 //! The thread owns the socket. The game's side queues [`Order`]s on a
-//! channel and wakes it; it reports to the [`Inbox`]. After connecting, the
-//! socket never blocks: the thread sleeps in [`Wire::rest`] until the
-//! socket is ready or an order comes, so nothing waits on a slow server.
+//! channel and wakes it; it reports to the [`Inbox`]. The socket never
+//! blocks, not even to connect: the thread sleeps in [`Wire::rest`] until
+//! the socket is ready or an order comes, so nothing waits on a slow server
+//! and a dropped connection's thread ends at once. The exception is looking
+//! up the host's name ([`connect_tcp`]).
 
 use std::cell::Cell;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use polling::{Events, Poller};
+use socket2::{Domain, SockRef, Type};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::error::ProtocolError;
 use tungstenite::handshake::HandshakeError;
@@ -43,6 +46,8 @@ enum Order {
 pub(super) struct Link {
     orders: Sender<Order>,
     poller: Arc<Poller>,
+    /// Disconnects when the thread ends.
+    ended: Receiver<()>,
 }
 
 impl Link {
@@ -51,12 +56,20 @@ impl Link {
         let start = || -> io::Result<Self> {
             let poller = Arc::new(Poller::new()?);
             let (orders, receiver) = channel();
+            let (running, ended) = channel::<()>();
             let thread_poller = Arc::clone(&poller);
             let thread_inbox = Arc::clone(&inbox);
             std::thread::Builder::new()
                 .name("nekomata-net".into())
-                .spawn(move || run(&request, &thread_inbox, &receiver, thread_poller))?;
-            Ok(Self { orders, poller })
+                .spawn(move || {
+                    let _running = running;
+                    run(&request, &thread_inbox, &receiver, thread_poller);
+                })?;
+            Ok(Self {
+                orders,
+                poller,
+                ended,
+            })
         };
         start()
             .map_err(|e| inbox.failed(format!("can't start the connection: {e}")))
@@ -69,6 +82,16 @@ impl Link {
 
     pub(super) fn close(&self, code: Option<u16>, reason: String) {
         self.order(Order::Close(code, reason));
+    }
+
+    /// Ends the connection as dropping the link does, but waits for the
+    /// thread, until `by` at the latest, so that its last bytes are with
+    /// the system if the process ends next. An open connection's thread
+    /// never waits for the server once told to end.
+    pub(super) fn finish(self, by: Instant) {
+        self.order(Order::Abandon);
+        let left = by.saturating_duration_since(Instant::now());
+        let _ = self.ended.recv_timeout(left);
     }
 
     fn order(&self, order: Order) {
@@ -121,10 +144,11 @@ fn connect_and_talk(
         ));
     }
     let handshake = handshake_request(request).map_err(|e| describe(&e))?;
-    let wire = connect_tcp(&request.url)
-        .and_then(|tcp| Wire::new(tcp, poller))
+    let wire = connect_tcp(&request.url, &poller, orders)
         .map_err(|e| format!("can't connect to {}: {e}", request.url))?;
-    let wire = Rc::new(wire);
+    let Some(wire) = wire.map(Rc::new) else {
+        return Ok(Ending::Abandoned);
+    };
     let stream = Socket(Rc::clone(&wire));
     let Some(mut socket) = shake_hands(handshake, stream, &wire, orders)? else {
         return Ok(Ending::Abandoned);
@@ -145,8 +169,17 @@ fn handshake_request(request: &Request) -> Result<Handshake, Error> {
     Ok(handshake)
 }
 
-/// Opens the TCP connection. The only step that blocks the thread.
-fn connect_tcp(url: &http::Uri) -> io::Result<TcpStream> {
+/// Opens the TCP connection, trying each of the host's addresses in turn.
+/// `None` when the game dropped the connection meanwhile.
+///
+/// Looking up the host's name is the only step that blocks the thread: the
+/// system can't be told to give it up. A thread dropped there ends as soon
+/// as the lookup does, without connecting.
+fn connect_tcp(
+    url: &http::Uri,
+    poller: &Arc<Poller>,
+    orders: &Receiver<Order>,
+) -> io::Result<Option<Wire>> {
     // The brackets round an IPv6 address are the URL's, not the address's.
     let host = url.host().unwrap_or_default();
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -155,7 +188,60 @@ fn connect_tcp(url: &http::Uri) -> io::Result<TcpStream> {
     } else {
         80
     };
-    TcpStream::connect((host, url.port_u16().unwrap_or(default)))
+    let mut failure = io::Error::new(ErrorKind::NotFound, "the host has no address");
+    for addr in (host, url.port_u16().unwrap_or(default)).to_socket_addrs()? {
+        if is_abandoned(orders) {
+            return Ok(None);
+        }
+        match connect_to(addr, Arc::clone(poller), orders) {
+            Err(e) => failure = e,
+            done => return done,
+        }
+    }
+    Err(failure)
+}
+
+/// [`connect_tcp`] to one address.
+fn connect_to(
+    addr: SocketAddr,
+    poller: Arc<Poller>,
+    orders: &Receiver<Order>,
+) -> io::Result<Option<Wire>> {
+    let tcp = socket2::Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    let wire = Wire::new(tcp.into(), poller)?;
+    match SockRef::from(&wire.tcp).connect(&addr.into()) {
+        Err(e) if !is_under_way(&e) => return Err(e),
+        _ => {}
+    }
+    loop {
+        if let Some(e) = wire.tcp.take_error()? {
+            return Err(e);
+        }
+        if wire.tcp.peer_addr().is_ok() {
+            return Ok(Some(wire));
+        }
+        // The socket takes writes once it has connected or failed.
+        wire.write_blocked.set(true);
+        wire.rest(None)?;
+        if is_abandoned(orders) {
+            return Ok(None);
+        }
+    }
+}
+
+/// Whether a connect that returned `error` goes on in the background.
+fn is_under_way(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EINPROGRESS) {
+        return true;
+    }
+    error.kind() == ErrorKind::WouldBlock
+}
+
+/// Whether the game dropped a connection that hasn't opened: until it has,
+/// the only order is [`Order::Abandon`].
+fn is_abandoned(orders: &Receiver<Order>) -> bool {
+    next_order(orders).is_some()
 }
 
 /// Completes the WebSocket handshake over `stream`, whose bytes travel on
@@ -172,8 +258,7 @@ fn shake_hands<S: Read + Write>(
             Ok((socket, _response)) => return Ok(Some(socket)),
             Err(HandshakeError::Failure(e)) => return Err(describe(&e)),
             Err(HandshakeError::Interrupted(unfinished)) => {
-                // Until the connection opens the only order is `Abandon`.
-                if !matches!(orders.try_recv(), Err(TryRecvError::Empty)) {
+                if is_abandoned(orders) {
                     return Ok(None);
                 }
                 wire.rest(None).map_err(|e| describe(&e.into()))?;
@@ -193,12 +278,12 @@ fn talk<S: Read + Write>(
 ) -> Result<Ending, Error> {
     let mut close_by: Option<Instant> = None;
     loop {
-        loop {
-            match orders.try_recv() {
-                Ok(Order::Send(message)) => {
+        while let Some(order) = next_order(orders) {
+            match order {
+                Order::Send(message) => {
                     unless_blocked(socket.write(message.into()))?;
                 }
-                Ok(Order::Close(code, reason)) => {
+                Order::Close(code, reason) => {
                     let frame = code.map(|code| CloseFrame {
                         code: code.into(),
                         reason: reason.into(),
@@ -206,15 +291,15 @@ fn talk<S: Read + Write>(
                     unless_blocked(socket.close(frame))?;
                     close_by = Some(Instant::now() + CLOSE_GRACE);
                 }
-                Ok(Order::Abandon) | Err(TryRecvError::Disconnected) => {
+                Order::Abandon => {
                     // Tells the server if the wire takes it, without waiting.
                     let _ = socket.close(Some(CloseFrame {
                         code: CloseCode::Normal,
                         reason: "".into(),
                     }));
+                    wire.hang_up();
                     return Ok(Ending::Abandoned);
                 }
-                Err(TryRecvError::Empty) => break,
             }
         }
         unless_blocked(socket.flush())?;
@@ -226,7 +311,7 @@ fn talk<S: Read + Write>(
                 inbox.message(Message::Binary(bytes.into()));
             }
             Ok(tungstenite::Message::Close(frame)) => {
-                answer_close(socket, wire);
+                answer_close(socket, wire, orders);
                 return Ok(Ending::Closed(frame));
             }
             Ok(_) => {}
@@ -242,14 +327,31 @@ fn talk<S: Read + Write>(
     }
 }
 
-/// Sends the answer to the server's close, for as long as [`CLOSE_GRACE`].
-fn answer_close<S: Read + Write>(socket: &mut WebSocket<S>, wire: &Wire) {
+/// Sends the answer to the server's close, for as long as [`CLOSE_GRACE`]
+/// and while the game holds the connection.
+fn answer_close<S: Read + Write>(socket: &mut WebSocket<S>, wire: &Wire, orders: &Receiver<Order>) {
     let by = Instant::now() + CLOSE_GRACE;
     while socket.flush().is_err_and(|e| is_blocked(&e)) {
+        // The server hears nothing more, so a message or a close is dropped.
+        while let Some(order) = next_order(orders) {
+            if matches!(order, Order::Abandon) {
+                return;
+            }
+        }
         let left = by.saturating_duration_since(Instant::now());
         if left.is_zero() || wire.rest(Some(left)).is_err() {
             return;
         }
+    }
+}
+
+/// The next order waiting, if any. The game's side going away is an
+/// [`Order::Abandon`].
+fn next_order(orders: &Receiver<Order>) -> Option<Order> {
+    match orders.try_recv() {
+        Ok(order) => Some(order),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Order::Abandon),
     }
 }
 
@@ -323,6 +425,22 @@ impl Wire {
         self.poller.modify(&self.tcp, interest)?;
         self.poller.wait(&mut Events::new(), timeout)?;
         Ok(())
+    }
+
+    /// Ends the TCP connection without waiting. Closing a socket with
+    /// something left to read resets the connection, which can cost the
+    /// server the last bytes sent to it, so this first reads what is there.
+    fn hang_up(&self) {
+        /// Enough for full socket buffers, so a server that never stops
+        /// sending can't keep the thread.
+        const MOST_READS: usize = 256;
+        let _ = self.tcp.shutdown(Shutdown::Write);
+        let mut unread = [0; 32 * 1024];
+        for _ in 0..MOST_READS {
+            if !matches!((&self.tcp).read(&mut unread), Ok(1..)) {
+                return;
+            }
+        }
     }
 }
 

@@ -3795,6 +3795,13 @@ end
   UTF-8. Anything else raises an error.
 - **`conn.status`** is `"connecting"`, `"open"`, `"closing"` or `"closed"`.
 
+A connection stays open through a [live reload](#writing-reload-friendly-scripts), and a handle kept
+in `State` still works after it. It also stays open while the game is paused, by
+the pause menu or by losing focus: its events wait for the next `_update`. A
+[reset](#reset) closes every connection, and so does quitting. A connection your
+game no longer refers to closes when Lua collects it, so call `conn:close()`
+when you want it closed right away.
+
 `wss://` URLs, and every connection in a web build, don't work yet: they give
 `error`, then `close`. `nekomata check` never touches the network, so there
 every connection does the same.
@@ -4115,6 +4122,7 @@ What a reset clears:
 - In-flight engine effects (`effect.flash`, `effect.screen_shake`,
   `effect.hitstop`, `effect.slow_mo`) and `neko.debug` rows.
 - Playing songs and held synth voices.
+- [Connections](#net), which all close.
 - The pause menu, which closes so the fresh run isn't paused behind it.
 
 What a reset leaves alone:

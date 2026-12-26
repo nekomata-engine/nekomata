@@ -39,7 +39,7 @@ local function describe_close(e)
 end
 
 function _init()
-  State = { conn = net.connect(ECHO_URL), stage = "echo", messages = 0, frames_left = FRAMES_AFTER }
+  State = { conn = net.connect(ECHO_URL), stage = "echo", echoed = 0, frames_left = FRAMES_AFTER }
 end
 
 local function on_close()
@@ -59,8 +59,8 @@ function _update(_dt)
       State.conn:send_binary(BINARY)
     elseif e.type == "message" then
       report(State.stage .. ": " .. describe_message(e))
-      State.messages = State.messages + 1
-      if State.messages == 2 then
+      State.echoed = State.echoed + 1
+      if State.echoed == 2 then
         State.conn:close(3000, "séen")
       end
     elseif e.type == "error" then

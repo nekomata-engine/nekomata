@@ -4083,7 +4083,8 @@ Each event is a table with a `type`:
   server. `binary` is `true` for a binary message and `false` for text.
 - `{ type = "error", message = "..." }`: the connection failed, and `message`
   says why. A `close` always follows. In a browser the message is vague about a
-  failed connection, because browsers hide the cause from the page.
+  failed connection, because browsers hide the cause from the page. The
+  browser's console often says more.
 - `{ type = "close", code = 1000, reason = "...", clean = true }`: the connection
   ended, and this is its last event. `code` and `reason` are what the server
   sent; without them, `code` is `nil` and `reason` is `""`. `clean` is `true` when
@@ -4131,11 +4132,12 @@ These leave it open:
 
 - A [live reload](#writing-reload-friendly-scripts). A connection kept in `State`
   carries on where it was.
-- Any pause: the pause menu, the window losing focus, or an Android app in the
-  background. `_update` doesn't run then, so events wait until the game
-  resumes, and a server that sends a lot can go over the limit meanwhile.
-  Android may also drop the connection of an app in the background: the game
-  reads its `close` when it resumes, and can connect again.
+- Any pause: the pause menu, the window losing focus, an Android app in the
+  background, or a web build in a hidden browser tab. `_update` doesn't run
+  then, so events wait until the game resumes, and a server that sends a lot
+  can go over the limit meanwhile. Android may also drop the connection of an app
+  in the background: the game reads its `close` when it resumes, and can connect
+  again.
 
 #### `ws://` or `wss://`
 
@@ -4145,7 +4147,14 @@ on itch.io, needs it: browsers block `ws://` from there, and the connection give
 
 Use `ws://` for a server on your own machine or network. On desktop and Android,
 `wss://` trusts a fixed list of public certificate authorities that ships with
-the engine, not the operating system's, so a self-signed certificate fails.
+the engine, not the operating system's, so a self-signed certificate fails. In a
+web build the browser decides which certificates it trusts.
+
+To try a web build with a server on your computer, open the page from
+`localhost` too, as `just serve-web` serves it. A browser can block a page from
+anywhere else, such as itch.io or your computer's network address, from
+connecting to `localhost`, and Chromium does: the game gets `error`, then
+`close`, and the browser's console says it was blocked.
 
 On a phone, `localhost` is the phone itself. To reach a server on your computer
 over a USB cable, run `adb reverse tcp:8080 tcp:8080` first.

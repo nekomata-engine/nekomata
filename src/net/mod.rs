@@ -86,13 +86,16 @@ struct Request {
     /// A `ws://` or `wss://` URL with a host.
     url: http::Uri,
     /// The subprotocols to offer the server, most wanted first.
-    #[cfg_attr(web, expect(dead_code, reason = "the web transport isn't in yet"))]
     protocols: Vec<String>,
 }
 
 /// The close code of a connection that simply ends. A browser lets a page
 /// send no other the protocol defines.
 const NORMAL_CLOSE: u16 = 1000;
+
+/// How long the server gets to answer a close before the connection ends
+/// without its answer.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// How long quitting may take to hand every connection's last bytes to the
 /// system. It takes far less unless the machine is overloaded.

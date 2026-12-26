@@ -160,7 +160,6 @@ impl Inbox {
 /// The transport's side.
 impl Inbox {
     /// The connection is ready.
-    #[cfg_attr(web, expect(dead_code, reason = "the web transport isn't in yet"))]
     pub(super) fn opened(&self) {
         let mut state = self.state();
         if state.status == Status::Connecting {
@@ -172,7 +171,6 @@ impl Inbox {
     /// A message arrived. One that arrives while closing is dropped, as in
     /// a browser. One that no longer fits fails the connection, which the
     /// transport must then end.
-    #[cfg_attr(web, expect(dead_code, reason = "the web transport isn't in yet"))]
     pub(super) fn message(&self, message: Message) {
         let mut state = self.state();
         if state.status != Status::Open {
@@ -200,7 +198,6 @@ impl Inbox {
 
     /// Both sides closed the connection, with the code (if any) and reason
     /// the server sent.
-    #[cfg_attr(web, expect(dead_code, reason = "the web transport isn't in yet"))]
     pub(super) fn closed(&self, code: Option<u16>, reason: String) {
         let mut state = self.state();
         if state.status != Status::Closed {

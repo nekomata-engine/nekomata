@@ -29,11 +29,7 @@ use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Error, WebSocket};
 
 use super::inbox::{self, Inbox, Status};
-use super::{Message, Request, tls};
-
-/// How long the server gets to answer a close before the connection ends
-/// without its answer, as browsers do.
-const CLOSE_GRACE: Duration = Duration::from_secs(2);
+use super::{CLOSE_GRACE, Message, Request, tls};
 
 /// How many bytes of messages go to the WebSocket together. The next ones
 /// wait until these are on the wire, so that `unsent` counts down as they

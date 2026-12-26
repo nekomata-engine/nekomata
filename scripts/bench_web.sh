@@ -36,6 +36,7 @@ flags=(
   --js-library=web/neko_save.js
   --js-library=web/neko_fullscreen.js
   --js-library=web/neko_touch.js
+  --js-library=web/neko_net.js
 )
 rustflags=""
 for f in "${flags[@]}"; do rustflags+="-C link-arg=$f "; done

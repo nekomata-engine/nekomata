@@ -1,12 +1,13 @@
 {
   "name": "nekomata-web-smoke",
   "private": true,
-  "description": "Loads the web build in headless Chromium, Firefox and WebKit and checks that audio starts. Run it with `just web-smoke`.",
+  "description": "Loads the web build in headless Chromium, Firefox and WebKit and checks that audio starts and connections work. Run it with `just web-smoke`.",
   "type": "module",
   "scripts": {
     "test": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1"
+    "@playwright/test": "1.65.1",
+    "ws": "8.23.4"
   }
 }

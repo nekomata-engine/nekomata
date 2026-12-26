@@ -3819,9 +3819,8 @@ authorities that ships with the engine, not the operating system's. A server
 with a self-signed certificate gives `error`, then `close`; use `ws://` for a
 local server.
 
-Connections in a web build don't work yet: they give `error`, then `close`.
-`nekomata check` never touches the network, so there every connection does the
-same.
+`nekomata check` never touches the network, so there every connection gives
+`error`, then `close`.
 
 ### Shaders (advanced)
 

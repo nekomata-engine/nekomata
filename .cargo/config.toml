@@ -48,6 +48,8 @@ rustflags = [
   # Raw touch points on web come from the browser's touch events, not
   # raylib's 8-slot touch state (see the file for why).
   "-C", "link-arg=--js-library=web/neko_touch.js",
+  # Connections (`net`) go through the browser's own WebSocket.
+  "-C", "link-arg=--js-library=web/neko_net.js",
   # Baked into nekomata.js so custom shells inherit it: suspends Web Audio
   # when the tab is hidden (see the file for why).
   "-C", "link-arg=--pre-js=web/neko_audio_focus.js",

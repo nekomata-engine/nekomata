@@ -1,0 +1,35 @@
+// Web smoke test for connections: net-game talks to the echo server through
+// the browser's WebSocket, then fails to reach a server that isn't there. Run
+// it with `just web-smoke`; see DEVELOPING.md.
+import { expect, test } from "@playwright/test";
+
+test("a game talks to a server, and outlives one it can't reach", async ({ page }) => {
+  const game_lines = [];
+  const problems = [];
+  page.on("console", (msg) => {
+    const text = msg.text();
+    if (text.startsWith("net: ")) game_lines.push(text.slice("net: ".length));
+    if (/abort|unreachable executed|\[nekomata\].*error/i.test(text)) problems.push(text);
+  });
+  page.on("pageerror", (err) => problems.push(String(err)));
+
+  await page.addInitScript(() => {
+    window.NEKOMATA_BUNDLE_URL = "net.neko";
+  });
+  await page.goto("/");
+  const start = page.locator("#start");
+  await expect(start).toBeEnabled({ timeout: 30_000 });
+  await start.click();
+
+  await expect
+    .poll(() => [...game_lines, ...problems], { timeout: 20_000 })
+    .toEqual([
+      "echo: open",
+      "echo: text came back",
+      "echo: binary came back",
+      "echo: close 3000 'séen' clean",
+      expect.stringMatching(/^unreachable: error can't connect to ws:\/\/127\.0\.0\.1:3538\/?: \S/),
+      "unreachable: close nil '' unclean",
+      "still running",
+    ]);
+});

@@ -120,14 +120,8 @@ pub(crate) struct Game {
     /// game restarts.
     config: Config,
     link: EngineLink,
-    /// The latest script error, for the on-screen overlay. Script errors
-    /// never fail the build.
-    last_error: Option<String>,
-    /// The first script error of the last load: the build, or a **live
-    /// reload** since. A failed one can break `_config` or a **lifecycle
-    /// callback** too, whose error then replaces it as the last.
-    #[cfg(desktop)]
-    load_error: Option<String>,
+    /// Script errors never fail the build.
+    errors: Errors,
     vfs: Rc<dyn VirtualFs>,
     /// When the project's files last changed, for **live reload**. `None`
     /// when live reload is off: outside dev mode, or on a VFS that can't
@@ -136,6 +130,39 @@ pub(crate) struct Game {
     /// Whether the game was built in **dev mode**; a reset builds the
     /// fresh game the same way.
     dev: bool,
+}
+
+/// A game's script errors.
+#[derive(Default)]
+struct Errors {
+    /// The latest one, for the on-screen overlay.
+    last: Option<String>,
+    /// The first one of the last load: the build, or a **live reload**
+    /// since. A failed one can break `_config` or a **lifecycle callback**
+    /// too, whose error then replaces it as the last.
+    #[cfg(desktop)]
+    of_load: Option<String>,
+}
+
+impl Errors {
+    /// Those of a load that failed with `error`.
+    fn failed_load(error: String) -> Self {
+        let mut errors = Self {
+            last: Some(error),
+            ..Self::default()
+        };
+        errors.after_load_step();
+        errors
+    }
+
+    /// A step of a load is done: its error is the load's first one, unless
+    /// an earlier step failed.
+    fn after_load_step(&mut self) {
+        #[cfg(desktop)]
+        if self.of_load.is_none() {
+            self.of_load.clone_from(&self.last);
+        }
+    }
 }
 
 /// The frame loop's borrow of a [`Game`], to run `_update` / `_draw` and
@@ -262,20 +289,18 @@ impl Game {
         if dev {
             set_chunk_dialect(&lua, lua_vm);
         }
-        let mut last_error: Option<String> = None;
+        let mut errors = Errors::default();
         watch.enter("initial load");
         record_err(
-            &mut last_error,
+            &mut errors.last,
             "initial load",
             load_script(&lua, vfs.as_ref()),
         );
-        #[cfg(desktop)]
-        let load_error = last_error.clone();
+        errors.after_load_step();
         watch.enter("_config");
-        let parsed = read_config(&lua, &mut last_error);
+        let parsed = read_config(&lua, &mut errors.last);
         watch.leave();
-        #[cfg(desktop)]
-        let config_error = last_error.clone();
+        errors.after_load_step();
         if let Some(notice) = lua_vm_change_notice(lua_vm, parsed.lua_vm) {
             crate::msg::warn!("{notice}");
         }
@@ -296,8 +321,9 @@ impl Game {
 
         watch.enter("_init");
         if let Ok(init) = lua.globals().get::<LuaFunction>("_init") {
-            record_err(&mut last_error, "_init", init.call::<()>(()));
+            record_err(&mut errors.last, "_init", init.call::<()>(()));
         }
+        errors.after_load_step();
 
         let callbacks = Callbacks::bind(&lua);
         Ok(Self {
@@ -305,9 +331,7 @@ impl Game {
             callbacks,
             config,
             link,
-            #[cfg(desktop)]
-            load_error: load_error.or(config_error).or_else(|| last_error.clone()),
-            last_error,
+            errors,
             vfs: vfs.clone(),
             reload: (dev && vfs.supports_reload()).then(|| ReloadClock::start(vfs.as_ref())),
             dev,
@@ -342,13 +366,13 @@ impl Game {
 
     /// The latest script error, as the error overlay shows it.
     pub(crate) fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
+        self.errors.last.as_deref()
     }
 
     /// The text behind [`Game::first_error`].
     #[cfg(desktop)]
     pub(crate) fn first_error_text(&self) -> Option<&str> {
-        self.load_error.as_deref().or(self.last_error())
+        self.errors.of_load.as_deref().or(self.last_error())
     }
 
     /// The first script error since the game was built or last reloaded,
@@ -387,7 +411,7 @@ impl Game {
         FrameBorrow {
             lua: &self.lua,
             callbacks: &mut self.callbacks,
-            last_error: &mut self.last_error,
+            last_error: &mut self.errors.last,
         }
     }
 }
@@ -449,19 +473,15 @@ impl Game {
                 self.link.menu_items.borrow_mut().clear();
                 let msg = format!("reset: {e}");
                 crate::msg::err!("{msg}");
-                self.last_error = Some(msg);
+                self.errors.last = Some(msg);
                 return false;
             }
         };
         warn_config_changes(&self.config, &fresh.config);
         self.lua = fresh.lua;
         self.callbacks = fresh.callbacks;
-        self.last_error = fresh.last_error;
-        #[cfg(desktop)]
-        {
-            self.load_error = fresh.load_error;
-        }
-        if self.last_error.is_none() {
+        self.errors = fresh.errors;
+        if self.last_error().is_none() {
             crate::msg::info!("reset");
         }
         true
@@ -496,7 +516,7 @@ impl Game {
             Err(e) => {
                 let msg = format!("menu_item callback: {e}");
                 crate::msg::err!("{msg}");
-                self.last_error = Some(msg);
+                self.errors.last = Some(msg);
                 false
             }
         }
@@ -622,21 +642,13 @@ impl Game {
                     self.vfs.script_name()
                 );
                 clock.lua_reloaded = lua_now;
-                self.last_error = None;
-                #[cfg(desktop)]
-                {
-                    self.load_error = None;
-                }
+                self.errors = Errors::default();
                 crate::song_registry::stop_all();
             }
             failed => {
                 let msg = failed.to_string();
                 crate::msg::err!("{msg}");
-                #[cfg(desktop)]
-                {
-                    self.load_error = Some(msg.clone());
-                }
-                self.last_error = Some(msg);
+                self.errors = Errors::failed_load(msg);
             }
         }
         outcome

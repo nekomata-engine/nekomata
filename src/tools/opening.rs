@@ -1,28 +1,36 @@
-//! What `nekomata tools` opens: a project, or one of its **editor files**
-//! in the tab that edits it.
+//! What `nekomata tools` opens: a project, or one of its instrument, song
+//! and animation files, in the tab that edits it. The other **editor files**
+//! each have one place in their tab, which opens on them by itself.
 
 use std::path::{Path, PathBuf};
 
-use super::Tool;
 use super::instrument_rename::lua_files;
 
+/// The tabs that list the files of a project folder and open one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListTab {
+    Instruments,
+    Songs,
+    Animations,
+}
+
 /// The project folders whose files a tab opens, and that tab.
-const FOLDERS: [(&str, Tool); 3] = [
-    ("instruments", Tool::Instruments),
-    ("songs", Tool::Songs),
-    ("animations", Tool::Animations),
+const FOLDERS: [(&str, ListTab); 3] = [
+    ("instruments", ListTab::Instruments),
+    ("songs", ListTab::Songs),
+    ("animations", ListTab::Animations),
 ];
 
 /// An instrument, song or animation file of a project.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EditorFile {
+pub(crate) struct ListedFile {
     pub(super) project: PathBuf,
-    pub(super) tool: Tool,
+    pub(super) tab: ListTab,
     pub(super) name: String,
 }
 
-impl EditorFile {
-    /// The editor file at `path`, which is absolute. `None` when no tab
+impl ListedFile {
+    /// The file at `path`, which is absolute. `None` when no tab
     /// lists it: it isn't there, or it's another kind of file.
     pub(crate) fn at(path: &Path) -> Option<Self> {
         let folder = path.parent()?;
@@ -33,7 +41,7 @@ impl EditorFile {
         // Windows and macOS find a file by any spelling of its case, and
         // the tab knows it by one.
         let folder = folder.file_name()?.to_str()?;
-        let (folder, tool) = FOLDERS
+        let (folder, tab) = FOLDERS
             .into_iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(folder))?;
         let file = path.file_name()?.to_str()?;
@@ -49,7 +57,7 @@ impl EditorFile {
         })?;
         Some(Self {
             project: project.to_path_buf(),
-            tool,
+            tab,
             name: names.swap_remove(at),
         })
     }
@@ -64,7 +72,7 @@ pub(super) struct Opening {
     /// `None` opens the window with no project loaded.
     pub(super) project_dir: Option<PathBuf>,
     /// The file to show. `None` starts on the first tab.
-    pub(super) file: Option<EditorFile>,
+    pub(super) file: Option<ListedFile>,
 }
 
 impl Opening {
@@ -87,7 +95,7 @@ impl Opening {
         }
         let script = crate::cli::resolve_script_path(arg);
         let absolute = absolute(script.as_ref().map_or(path, Path::new));
-        if let Some(file) = EditorFile::at(&absolute) {
+        if let Some(file) = ListedFile::at(&absolute) {
             return Ok(Self {
                 project_path: file.project.to_str().map(String::from),
                 project_dir: Some(file.project.clone()),
@@ -156,17 +164,17 @@ mod tests {
             "songs/boss.lua",
             "animations/cat.lua",
         ]);
-        for (path, tool, name) in [
-            ("instruments/kick.lua", Tool::Instruments, "kick"),
-            ("songs/boss.lua", Tool::Songs, "boss"),
-            ("animations/cat.lua", Tool::Animations, "cat"),
+        for (path, tab, name) in [
+            ("instruments/kick.lua", ListTab::Instruments, "kick"),
+            ("songs/boss.lua", ListTab::Songs, "boss"),
+            ("animations/cat.lua", ListTab::Animations, "cat"),
             // `run` and `check` take a script without its ending too.
-            ("songs/boss", Tool::Songs, "boss"),
+            ("songs/boss", ListTab::Songs, "boss"),
         ] {
             let opening = open(&dir, path).unwrap();
             assert_eq!(opening.project_dir.as_deref(), Some(dir.path()), "{path}");
             let file = opening.file.unwrap();
-            assert_eq!((file.tool, file.name.as_str()), (tool, name), "{path}");
+            assert_eq!((file.tab, file.name.as_str()), (tab, name), "{path}");
         }
     }
 
@@ -174,7 +182,7 @@ mod tests {
     fn an_instrument_named_main_is_an_instrument() {
         let dir = folder(&["main.lua", "instruments/main.lua"]);
         let file = open(&dir, "instruments/main.lua").unwrap().file.unwrap();
-        assert_eq!(file.tool, Tool::Instruments);
+        assert_eq!(file.tab, ListTab::Instruments);
     }
 
     #[test]

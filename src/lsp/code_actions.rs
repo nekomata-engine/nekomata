@@ -9,7 +9,7 @@ use gen_lsp_types as lt;
 
 use super::documents::Documents;
 use super::uri;
-use crate::tools::EditorFile;
+use crate::tools::ListedFile;
 
 /// Takes the file's URI.
 const OPEN_IN_TOOLS: &str = "nekomata.openInToolsWindow";
@@ -39,7 +39,7 @@ pub(super) fn answer(
     }
     let uri = &params.text_document.uri;
     documents.in_project(uri)?;
-    EditorFile::at(&uri::to_path(uri)?)?;
+    ListedFile::at(&uri::to_path(uri)?)?;
     let title = "Open in the tools window";
     let command = lt::Command::new(
         title.into(),
@@ -66,7 +66,7 @@ pub(super) fn execute(nekomata: &Path, params: &lt::ExecuteCommandParams) -> Res
         return Err(format!("{OPEN_IN_TOOLS} needs the file to open"));
     };
     let path = uri::to_path(&file.to_string().into())
-        .filter(|path| EditorFile::at(path).is_some())
+        .filter(|path| ListedFile::at(path).is_some())
         .ok_or_else(|| format!("{file} isn't an instrument, song or animation file"))?;
     start_tools(nekomata, &path)
         .map_err(|e| format!("nekomata couldn't start the tools window: {e}"))

@@ -146,8 +146,8 @@ mod mixer_handoff;
 mod game_id;
 
 // Export + templates aren't reachable from the wasm runtime (no CLI on
-// web) and their dep chain (ureq -> rustls -> ring) doesn't build for
-// emscripten anyway. Native-only.
+// web, and an Android game has none either) and their dep chain (ureq ->
+// rustls -> ring) doesn't build for emscripten anyway. Desktop-only.
 #[cfg(desktop)]
 mod android_export;
 #[cfg(desktop)]

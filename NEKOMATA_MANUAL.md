@@ -3802,9 +3802,14 @@ the pause menu or by losing focus: its events wait for the next `_update`. A
 game no longer refers to closes when Lua collects it, so call `conn:close()`
 when you want it closed right away.
 
-`wss://` URLs, and every connection in a web build, don't work yet: they give
-`error`, then `close`. `nekomata check` never touches the network, so there
-every connection does the same.
+On desktop and Android, `wss://` trusts a fixed list of public certificate
+authorities that ships with the engine, not the operating system's. A server
+with a self-signed certificate gives `error`, then `close`; use `ws://` for a
+local server.
+
+Connections in a web build don't work yet: they give `error`, then `close`.
+`nekomata check` never touches the network, so there every connection does the
+same.
 
 ### Shaders (advanced)
 

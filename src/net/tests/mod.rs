@@ -4,6 +4,7 @@
 mod arguments;
 mod lifecycle;
 mod messages;
+mod tls;
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};

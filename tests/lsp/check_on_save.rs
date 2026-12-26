@@ -89,8 +89,10 @@ fn a_mark_covers_the_code_on_its_line() {
     let mut server = Server::start(Value::Null);
     let range = |server: &mut Server| {
         server.save(&path);
-        let marks = server.wait_for(is_marks);
-        marks["params"]["diagnostics"][0]["range"].clone()
+        // On Windows the opened file's URI is spelled in another way than
+        // the server's own, whose mark goes away in a message before.
+        let range = |m: &Value| m["params"]["diagnostics"][0]["range"].clone();
+        range(&server.wait_for(|m| is_marks(m) && range(m).is_object()))
     };
     let columns = |start: u32, end: u32| {
         json!({
@@ -196,7 +198,7 @@ fn a_save_in_another_project_only_delays_a_check() {
 }
 
 /// A game that writes a line to `runs` each time it's loaded.
-const COUNTED: &str = "local runs = io.open('runs', 'a')\n\
+const COUNTED: &str = "local runs = io.open('runs', 'ab')\n\
                        runs:write('run\\n')\n\
                        runs:close()\n\
                        error('boom')\n";

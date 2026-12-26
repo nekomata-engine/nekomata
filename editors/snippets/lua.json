@@ -1,0 +1,176 @@
+{
+  "Nekomata _config": {
+    "prefix": "nekoconfig",
+    "description": "The `_config` callback: the game's settings, read once at start.",
+    "body": [
+      "function _config()",
+      "  ---@type Nekomata.Config",
+      "  return { name = \"${1:Game}\", game_id = \"${2:com.nekomata.YOURGAMENAME}\" }",
+      "end"
+    ]
+  },
+  "Nekomata _init": {
+    "prefix": "nekoinit",
+    "description": "The `_init` callback: runs at start and on reset. Everything that changes while the game runs goes in `State`.",
+    "body": [
+      "function _init()",
+      "  State = {",
+      "    $0",
+      "  }",
+      "end"
+    ]
+  },
+  "Nekomata _update": {
+    "prefix": "nekoupdate",
+    "description": "The `_update` callback: the game's logic, every frame. `dt` is the seconds since the last one.",
+    "body": [
+      "function _update(dt)",
+      "  $0",
+      "end"
+    ]
+  },
+  "Nekomata _draw": {
+    "prefix": "nekodraw",
+    "description": "The `_draw` callback: draws the game, every frame.",
+    "body": [
+      "function _draw(dt)",
+      "  gfx.clear(gfx.COLOR_BLACK)",
+      "  $0",
+      "end"
+    ]
+  },
+  "Nekomata module": {
+    "prefix": "nekomodule",
+    "description": "A module for one kind of object, in a file of its own such as `enemy.lua`. Keep the objects in `State`: they follow your edits.",
+    "body": [
+      "local ${1:Enemy} = {}",
+      "${1:Enemy}.__index = ${1:Enemy}",
+      "",
+      "function ${1:Enemy}.new(x, y)",
+      "  return setmetatable({ x = x, y = y }, ${1:Enemy})",
+      "end",
+      "",
+      "function ${1:Enemy}:update(dt)",
+      "  $0",
+      "end",
+      "",
+      "return ${1:Enemy}"
+    ]
+  },
+  "Nekomata timer": {
+    "prefix": "nekotimer",
+    "description": "In `_update`: does something every few seconds. Without the `reset`, it happens once.",
+    "body": [
+      "State.${1:spawn} = State.${1:spawn} or util.timer(${2:2})",
+      "if State.${1:spawn}:update(dt) then",
+      "  State.${1:spawn}:reset()",
+      "  $0",
+      "end"
+    ]
+  },
+  "Nekomata cooldown": {
+    "prefix": "nekocooldown",
+    "description": "In `_update`: does something while a button is held, at most once per cooldown.",
+    "body": [
+      "State.${1:gun} = State.${1:gun} or util.cooldown(${2:0.25})",
+      "State.${1:gun}:update(dt)",
+      "if input.held(input.${3:BTN1}) and State.${1:gun}:ready() then",
+      "  State.${1:gun}:reset()",
+      "  $0",
+      "end"
+    ]
+  },
+  "Nekomata state machine": {
+    "prefix": "nekomachine",
+    "description": "At the top level of a file: a state machine with one state. Put an object in it with `machine:change(object, \"idle\")`, then call `machine:update(object, dt)` every frame.",
+    "body": [
+      "local ${1:machine} = util.state_machine({",
+      "  ${2:idle} = {",
+      "    update = function(${3:owner}, dt)",
+      "      $0",
+      "    end,",
+      "  },",
+      "})"
+    ]
+  },
+  "Nekomata machine state": {
+    "prefix": "nekostate",
+    "description": "In the table of a `util.state_machine`: one more state. `enter` and `update` can return a state's name to change to it. Delete the callbacks you don't need.",
+    "body": [
+      "${1:walk} = {",
+      "  enter = function(${2:owner}, from)",
+      "  end,",
+      "  update = function(${2:owner}, dt)",
+      "    $0",
+      "  end,",
+      "  draw = function(${2:owner})",
+      "  end,",
+      "  exit = function(${2:owner}, to)",
+      "  end,",
+      "},"
+    ]
+  },
+  "Nekomata menu item": {
+    "prefix": "nekomenu",
+    "description": "At the top level of a file: an item in the pause menu, up to 3. Return `true` to keep the menu open.",
+    "body": [
+      "neko.menu_item(\"${1:Restart Level}\", function()",
+      "  $0",
+      "end)"
+    ]
+  },
+  "Nekomata save": {
+    "prefix": "nekosave",
+    "description": "Saves the game. Call it when there is something new to keep, not every frame. It replaces the whole save, so list everything in it.",
+    "body": [
+      "neko.save({ ${1:best} = State.${1:best} })"
+    ]
+  },
+  "Nekomata load": {
+    "prefix": "nekoload",
+    "description": "In `_init`, after `State` is set: reads what `neko.save` kept, or a default on the first run.",
+    "body": [
+      "local saved = neko.load() or {}",
+      "State.${1:best} = saved.${1:best} or ${2:0}"
+    ]
+  },
+  "Nekomata sound effect": {
+    "prefix": "nekosfx",
+    "description": "Plays a sound effect, here a synth jump. For a WAV file in `sfx/`, use `{ sample = \"name\", freq = 261.63 }`.",
+    "body": [
+      "synth.sfx({ freq = ${1:440}, slide = ${2:12}, decay = ${3:120} })"
+    ]
+  },
+  "Nekomata music": {
+    "prefix": "nekomusic",
+    "description": "In `_init`: loops a music file, such as `music/theme.ogg`.",
+    "body": [
+      "music.loop(\"${1:theme}\")"
+    ]
+  },
+  "Nekomata song": {
+    "prefix": "nekosong",
+    "description": "In `_update`: plays a synth song on a loop for as long as this code runs. Call `song.stop(Song)` once it no longer does.",
+    "body": [
+      "-- Live reload stops every song; this starts it again with your edits.",
+      "if not (Song and song.row(Song)) then",
+      "  Song = song.compile({",
+      "    bpm = ${1:120},",
+      "    instruments = {",
+      "      lead = { decay = 150 },",
+      "    },",
+      "    phrases = {",
+      "      [\"01\"] = { steps = \"${2:C4, -, E4, -, G4, -, E4, -}\", instrument = \"lead\" },",
+      "    },",
+      "    chains = {",
+      "      [\"01\"] = { \"01\" },",
+      "    },",
+      "    rows = {",
+      "      { \"01\", loop_back = true },",
+      "    },",
+      "  })",
+      "  song.play(Song)",
+      "end"
+    ]
+  }
+}

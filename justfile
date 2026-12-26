@@ -115,6 +115,10 @@ check-zed:
     cd editors/zed && cargo clippy --release --locked --target wasm32-wasip2 -- -D warnings
     cd editors/zed && cargo build --release --locked --target wasm32-wasip2
 
+# Copy the completion snippets (editors/snippets/lua.json) into each editor plug-in that has a copy. A test in `just ok` fails when one differs.
+snippets:
+    for copy in editors/*/snippets/lua.json; do cp editors/snippets/lua.json "$copy"; done
+
 # Open the Nekomata tools window. Optional path is forwarded to `nekomata tools`.
 
 # Example: `just tools examples/spr`.

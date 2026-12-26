@@ -171,6 +171,22 @@ See `justfile` for the full list of recipes.
   the model init tests measure (`src/tools/measure.rs`). For tuning model
   inits and factory presets by numbers before listening.
 
+## Completion snippets
+
+The snippets the editor plug-ins offer are in `editors/snippets/lua.json`, in
+the VS Code snippet format. Edit only that file, then run `just snippets` to
+update the copies the plug-ins have committed.
+
+- The body keeps to what VS Code, Zed and Neovim all read: blanks are
+  `${1:default}`, and `$0` is where the cursor ends. Repeat a blank with its
+  default (`${1:Enemy}` each time, not `$1`), or Zed leaves the repeats empty.
+- The default values must run in a new project. `src/snippet_tests.rs` inserts
+  each snippet into one and runs `nekomata check` on it, looks for engine names
+  that don't exist, and live-reloads them all together. A new snippet needs its
+  line in `SNIPPETS` there, which says where it goes, and a row in the manual's
+  "Completion snippets".
+- `just lint-lua` doesn't read them, so check the Lua style by eye.
+
 ## Adding Lua API bindings
 
 Every Rust callback exposed to user Lua (anything registered with
@@ -365,7 +381,8 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
   now (the first parent of GitHub's merge commit), so commits merged into
   `main` after the PR opened don't count as its changes.
   `NEKOMATA_MANUAL.md` and `THIRD_PARTY_LICENSES.md` are compiled into the binary,
-  so changing them runs everything.
+  so changing them runs everything. So does changing the completion snippets
+  (`editors/snippets/`) or a plug-in's copy: the engine's tests run them.
 - `changelog`: checks `CHANGELOG.md` against a fresh `git-cliff` run. Always
   runs.
 - `lint`: `just check-cfg` (no raw `target_os` gate in Rust code) and

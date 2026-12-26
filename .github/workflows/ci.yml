@@ -18,7 +18,9 @@ jobs:
     # (`editors/**`, not part of the engine's build) skips them, and so do the issue forms. Two top-level markdown files are
     # compiled into the binary (`NEKOMATA_MANUAL.md` via `include_str!`
     # in init.rs, `THIRD_PARTY_LICENSES.md` in export.rs), so they count
-    # as code. Nothing compiles examples in, but a changed example still
+    # as code. So do the completion snippets and the plug-ins' copies
+    # (`editors/snippets/`, `editors/*/snippets/`): the engine's tests run
+    # them, on both Lua VMs. Nothing compiles examples in, but a changed example still
     # gets the `examples` parse job below. Manual runs, new branches and
     # anything unexpected run everything.
     #
@@ -68,7 +70,7 @@ jobs:
           changed=$(git diff --name-only "$base" HEAD)
           echo "Changed files:"; echo "$changed"
           code=$( { printf '%s\n' "$changed" | grep -vE '^docs/|^examples/|^site/|^editors/|^\.github/(workflows/site(-build)?\.yml$|ISSUE_TEMPLATE/)|^\.gitmodules$|^[^/]+\.md$'; \
-                    printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md'; } \
+                    printf '%s\n' "$changed" | grep -xE 'NEKOMATA_MANUAL\.md|THIRD_PARTY_LICENSES\.md|editors/([^/]+/)?snippets/.+'; } \
                   | grep -c . || true)
           examples=$(printf '%s\n' "$changed" | grep -cE '^examples/' || true)
           if [ "$examples" -gt 0 ]; then

@@ -4,8 +4,8 @@ Date: 2026-12-26
 
 ## Status
 
-Accepted. Built so far: all of the language server's features below, and the
-plug-in for Zed.
+Accepted. Built so far: all of the language server's features below, the
+completion snippets, and the plug-in for Zed.
 
 ## Context
 
@@ -49,7 +49,9 @@ runs on save in an untrusted folder, because a check executes the game's code.
 
 **The snippets cover nekomata patterns only**, from one source file shared by
 the three plug-ins. Their names start with `neko`, because they are offered in
-every Lua file, nekomata project or not.
+every Lua file, nekomata project or not. The source is
+`editors/snippets/lua.json`. A plug-in that is installed straight from its
+folder, as Zed's is, has its copy committed, and a test fails when it differs.
 
 **A project is the nearest folder above the open file with both `main.lua` and
 `meta/nekomata.lua`.** LÖVE projects have a `main.lua` too. A single-file game

@@ -23,7 +23,7 @@ in the manual describes each one.
 You need:
 
 - Neovim 0.11.0 or newer.
-- An engine newer than v4.0.0, which has no `nekomata lsp` command. To use one
+- nekomata v4.1.0 or later, the first with the `nekomata lsp` command. To use one
   that isn't on your `PATH`, [set its path](#settings).
 
 With [lazy.nvim](https://github.com/folke/lazy.nvim):

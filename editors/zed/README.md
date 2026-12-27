@@ -26,7 +26,7 @@ the first Tab picks from the list and the next one moves on.
 
 You need:
 
-- An engine newer than v4.0.0, which has no `nekomata lsp` command. To use one
+- nekomata v4.1.0 or later, the first with the `nekomata lsp` command. To use one
   that isn't on your `PATH`, [set its path](#settings).
 - Zed's **Lua** extension, which brings the Lua language and
   lua-language-server. Without it this plug-in never starts.

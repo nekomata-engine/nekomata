@@ -97,7 +97,7 @@ save and while `nekomata dev` runs. They also complete image, music and sample
 names, show your palette's colors beside `gfx.COLOR_*`, and add completion
 snippets. [More](NEKOMATA_MANUAL.md#nekomata-in-your-code-editor)
 
-They need an engine newer than v4.0.0. Each plug-in's README says how to install
+They need nekomata v4.1.0 or later. Each plug-in's README says how to install
 it.
 
 ## Who it's for

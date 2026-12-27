@@ -4085,8 +4085,10 @@ library, `os.execute` and `io` included, so it can run programs, read files and
 reach the network whatever `_config` says. Run, check or export someone else's
 project only when you trust it.
 
-Games on the nekomata website can't open connections to other servers: there,
-`net.connect` gives `error`, then `close`.
+Games on the nekomata website can connect to one server only, the project's own
+[leaderboard server](https://github.com/nekomata-engine/leaderboard), which keeps
+scores for the games it lists. For any other address, `net.connect` gives
+`error`, then `close` there.
 
 #### Connections
 

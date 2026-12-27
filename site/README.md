@@ -102,11 +102,15 @@ touch. On touch devices a game also gets buttons under its screen, for the
 keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
 `touch_stick` in `_config` has its own on screen and gets none.
 
-A game on the site can't go online: `player.html` has a Content Security Policy
-with `connect-src 'self'`. Without it, a link with code in it (`#code=`) or a
-community game could connect from the visitor's browser, to services on the
-visitor's own computer too. The game gets `error`, then `close`, from
-`net.connect`. The pages `nekomata export` writes have no such limit.
+A game on the site can connect to one server, the
+[leaderboard server](https://github.com/nekomata-engine/leaderboard), and only
+over `wss://` (ADR 0043). `player.html` has a Content Security Policy that blocks
+every other address. Without it, a link with code in it (`#code=`) or a community
+game could connect from the visitor's browser, to services on the visitor's own
+computer too. For a blocked address, the game gets `error`, then `close`, from
+`net.connect`. The policy is the same for every game here, and the leaderboard
+server refuses the ones it doesn't list. The pages `nekomata export` writes have
+no such limit.
 
 ## Tests of the pages
 

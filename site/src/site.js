@@ -52,6 +52,13 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+// --- A game's controls, for the gamepad that is in use ---
+
+addEventListener("gamepadconnected", () => document.documentElement.classList.add("has-gamepad"));
+addEventListener("gamepaddisconnected", () => {
+  if (!navigator.getGamepads().some(Boolean)) document.documentElement.classList.remove("has-gamepad");
+});
+
 // --- The community shelf's search and kinds ---
 
 const itemSearch = document.getElementById("item-search");

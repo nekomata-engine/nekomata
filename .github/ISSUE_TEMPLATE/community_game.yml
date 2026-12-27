@@ -92,6 +92,15 @@ body:
     validations:
       required: true
 
+  - type: textarea
+    id: controls
+    attributes:
+      label: Controls
+      description: Optional. How to play with the keyboard and mouse, one control on each line. The game's page shows them before it starts.
+      placeholder: |
+        WASD: Move
+        Space: Jump
+
   - type: checkboxes
     id: mine
     attributes:

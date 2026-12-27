@@ -4,5 +4,19 @@
   "license": "MIT OR Apache-2.0",
   "description": "A nekomata hops from roof to roof and collects lanterns. Hold the jump button to jump higher.",
   "tags": ["endless runner", "one button"],
-  "engine": "4.0.0"
+  "engine": "4.0.0",
+  "controls": {
+    "keyboard": [
+      ["J, Space or click", "Jump"],
+      ["Hold", "Jump higher"]
+    ],
+    "gamepad": [
+      ["A", "Jump"],
+      ["Hold A", "Jump higher"]
+    ],
+    "touch": [
+      ["Tap", "Jump"],
+      ["Hold", "Jump higher"]
+    ]
+  }
 }

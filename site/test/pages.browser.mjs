@@ -117,6 +117,26 @@ test("a community game runs on the engine it names, until Stop", () =>
     assert.ok(await page.locator(".start").isVisible());
   }));
 
+test("a game's cover shows the controls of the device, and all of it on a phone", async () => {
+  const controls = (page) => page.locator(".controls:visible").evaluateAll((lists) => lists.map((l) => l.className));
+  await visit("community/games/obsi.html", desktop, async (page) => {
+    assert.deepEqual(await controls(page), ["controls for-keyboard"]);
+    await page.evaluate(() => dispatchEvent(new Event("gamepadconnected")));
+    assert.deepEqual(await controls(page), ["controls for-gamepad"]);
+  });
+  await visit("community/games/obsi.html", { ...phone, hasTouch: true, isMobile: engine !== "firefox" }, async (page) => {
+    await page.locator("h1").tap();
+    assert.deepEqual(await controls(page), ["controls for-touch"]);
+    const cover = await page.locator(".cover").boundingBox();
+    const list = await page.locator(".controls:visible").boundingBox();
+    assert.ok((await page.locator("h1").boundingBox()).y >= cover.y);
+    assert.ok(list.y + list.height <= cover.y + cover.height);
+    await page.locator(".start").tap();
+    await page.locator(".screen.started").waitFor();
+    assert.equal(await page.locator(".cover").isVisible(), false);
+  });
+});
+
 test("an error in the code shows under the game", () =>
   visit("play/snake.html", desktop, async (page) => {
     await run(page, "function _update() nothing.here = 1 end", "click");

@@ -3,8 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { PNG } from "pngjs";
 import { changelogFrom, entryText, parseChangelog } from "../lib/changelog.mjs";
 import { loadCommunity } from "../lib/community.mjs";
+import { paletteColors } from "../lib/cover.mjs";
 import { SITE, submodules } from "../lib/engine.mjs";
 import { html } from "../lib/html.mjs";
 import { makeSlugger, parseCheatsheet, parseManual } from "../lib/manual.mjs";
@@ -141,6 +143,25 @@ test("a game's mistakes are named", () => {
   assert.match(gameAfter({ more: { folder: "../../.." } }), /must be inside/);
   assert.match(gameAfter({ change: (dir) => writeFileSync(join(dir, "main.lua"), "") }), /belong in its own repository/);
   assert.match(gameAfter({ change: (dir) => symlinkSync("/etc/hosts", join(dir, "source/src/hosts.txt")) }), /src.hosts\.txt: a game can't have symbolic links/);
+});
+
+test("a game's cover needs controls it can show, and colors that can be read", () => {
+  const controls = { keyboard: [["WASD", "Move"]] };
+  const png = PNG.sync.write(new PNG({ width: 1, height: 1 }));
+  const withPicture = (bytes) => (dir) => writeFileSync(join(dir, "cover.png"), bytes);
+  assert.deepEqual(gameAfter({ more: { controls }, change: withPicture(png) }).controls, controls);
+  assert.match(gameAfter({ change: withPicture(png) }), /cover\.png needs "controls"/);
+  assert.match(gameAfter({ more: { controls }, change: withPicture("") }), /cover\.png: not a readable PNG/);
+  for (const wrong of [null, [], {}, { touch: [["Tap", "Jump"]] }, { keyboard: [] }, { keyboard: [["WASD"]] }, { ...controls, wheel: controls.keyboard }]) {
+    assert.match(gameAfter({ more: { controls: wrong } }), /"controls" needs "keyboard"/);
+  }
+  assert.match(gameAfter({ more: { controls, cover_colors: { background: "red", accent: "#ffffff" } } }), /"cover_colors" needs/);
+  assert.match(gameAfter({ more: { controls, cover_colors: { background: "#ffffff", accent: "#ffff00" } } }), /hard to read/);
+});
+
+test("a cover without its own colors takes them from the palette", () => {
+  assert.deepEqual(paletteColors(["#888888", "#101010", "#ff2020", "#300000", "#ffffff"]), { background: "#101010", accent: "#ff2020" });
+  assert.equal(paletteColors(["#101010", "#202020"]), undefined);
 });
 
 test("a game gets touch buttons for the keys it reads, unless it brings its own", () => {

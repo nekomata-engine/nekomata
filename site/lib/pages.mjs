@@ -5,6 +5,7 @@ import { REPO } from "./engine.mjs";
 import { entryText } from "./changelog.mjs";
 import { html, raw } from "./html.mjs";
 import { KINDS, LICENSES } from "./community.mjs";
+import { DEVICES } from "./cover.mjs";
 import { codeBlock } from "./manual.mjs";
 import { highlight } from "../src/highlight.mjs";
 import { VISUALS, soundButton } from "./visuals.mjs";
@@ -57,14 +58,25 @@ function page({ title, description, prefix = "", here, body, version }) {
 </html>`}\n`;
 }
 
-/** A game's screen: its picture, and a button that swaps in the real thing. */
-function screen(game, prefix, label = "Play") {
+/** A game's screen: its picture or its cover, and a button that swaps in the
+    real thing. */
+function screen(game, prefix, label = "Play", cover) {
+  const start = html`<button type="button" class="start">${label}</button>`;
   return html`<div class="screen" data-bundle="${prefix}${game.bundle}" data-player="${prefix}${game.player}" data-title="${game.title}">
-    <img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
-    <button type="button" class="start">${label}</button>
+    ${cover ? cover(start) : html`<img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
+    ${start}`}
     ${game.pad && touchPad(game.pad)}
   </div>`;
 }
+
+/** What a community game shows before it starts: its title, what it is and
+    how to play it, in its own colors. `start` is the play button. */
+const cover = (item, prefix) => (start) => html`<div class="cover" style="--paper:${item.cover.background};--accent:${item.cover.accent};--text:${item.cover.text}">
+    <img src="${prefix}${item.cover.picture}" alt="">
+    <div><h1>${item.title}</h1><p>${item.description}</p></div>
+    <div class="go">${start}</div>
+    ${DEVICES.filter((d) => item.cover.controls[d]).map((d) => html`<ul class="controls for-${d}" aria-label="Controls, ${d}">${item.cover.controls[d].map(([input, action]) => html`<li><kbd>${input}</kbd> ${action}</li>`)}</ul>`)}
+  </div>`;
 
 /** Buttons under the screen on touch devices, for a game without its own. */
 function touchPad({ arrows, keys }) {
@@ -367,11 +379,11 @@ function gamePage({ item, version }) {
     here: "games",
     version,
     body: html`<div class="wrap">
-  <p class="crumb"><a href="../index.html">Community</a> / <a href="../index.html#games">${item.kind.title}</a></p>
-  <h1>${item.title}</h1>
-  <p class="lead">${item.description}</p>
+  <p class="crumb"><a href="../index.html">Community</a> / <a href="../index.html#games">${item.kind.title}</a>${item.cover && html` / ${item.title}`}</p>
+  ${!item.cover && html`<h1>${item.title}</h1>
+  <p class="lead">${item.description}</p>`}
   <div class="theater">
-    ${screen(item.game, "../../")}
+    ${screen(item.game, "../../", "Play", item.cover && cover(item, "../../"))}
     <div class="bar">
       <button type="button" data-do="full">Full screen</button>
       <button type="button" data-do="stop">Stop</button>

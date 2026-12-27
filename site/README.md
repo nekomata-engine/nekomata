@@ -49,6 +49,10 @@ npm run test:games     # starts every game on the site
   `engine/<version>/`. See ADR 0041. To try a newer commit of a game, check it
   out in its `source/` folder: the build leaves it there.
 
+- **A community game's cover** comes from the `controls`, `cover_colors` and
+  `cover.png` beside its submodule (`lib/cover.mjs`). A game without `controls`
+  shows its picture instead.
+
 The games in `games/` belong to the site: the small one beside the editor, and
 the player that wraps a tune. The front page's game is the community game
 Rooftops, on the latest release.

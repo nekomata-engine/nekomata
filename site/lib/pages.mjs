@@ -122,7 +122,7 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
         ${install("unix", "Linux, macOS", `curl -fsSL ${REPO}/raw/main/scripts/install.sh | sh`, true)}
         ${install("windows", "Windows", `irm ${REPO}/raw/main/scripts/install.ps1 | iex`, false)}
       </div>
-      <p><a class="button" href="manual/getting-started.html">Get started</a> <a class="button quiet" href="play/index.html">Try the examples</a></p>
+      <p><a class="button" href="manual/getting-started.html">Get started</a> <a class="button quiet" href="play/index.html">Try the examples</a> <a class="button quiet" href="community/index.html#games">Play the games</a></p>
     </div>
     <div class="frame">${screen(hero, "", "Play Rooftops")}</div>
   </div>
@@ -178,7 +178,7 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
 <section class="field">
   <div class="wrap">
     <h2>Community</h2>
-    <p class="lead">Snippets, libraries, sounds, tunes, palettes and sprite sheets you can use in your games. You can also share yours.</p>
+    <p class="lead">Games to play, and snippets, libraries, sounds, tunes, palettes and sprite sheets you can use in your own. You can also share yours.</p>
     <ul class="cards items">${picks.map((i) => itemCard(i, ""))}</ul>
     <p><a href="community/index.html">See everything</a></p>
   </div>
@@ -358,7 +358,7 @@ function gamePage({ item, version }) {
     here: "games",
     version,
     body: html`<div class="wrap">
-  <p class="crumb"><a href="../index.html">Community</a> / ${item.kind.title}</p>
+  <p class="crumb"><a href="../index.html">Community</a> / <a href="../index.html#games">${item.kind.title}</a></p>
   <h1>${item.title}</h1>
   <p class="lead">${item.description}</p>
   <div class="theater">

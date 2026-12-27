@@ -117,7 +117,7 @@ test("a game connects to the leaderboard server and nowhere else", () =>
     await run(page, PROBE, "click");
     await logs(page, "running");
     const allowed = "wss://leaderboard.nekomata-engine.workers.dev/";
-    const refused = ["wss://example.com/", "wss://other.nekomata-engine.workers.dev/", "ws://localhost:9/"];
+    const refused = ["wss://example.com/", "wss://other.nekomata-engine.workers.dev/", "ws://localhost:8787/"];
     const connect = (url) => `net.connect("${url}")`;
     await run(page, `
 function _config() return { name = "Online", network = true } end

@@ -913,9 +913,17 @@ mod tests {
         let (thread, orders) = thread();
         let wire = Rc::new(Wire::new(tcp, Arc::clone(&thread.poller), 0).unwrap());
         let mut full = Socket(Rc::clone(&wire));
-        // Again after a moment: the system moves some on to the server's side.
-        while full.write(&[0; 1]).is_ok() {
-            while full.write(&[0; 32 << 10]).is_ok() {}
+        // Full only once it stays so for a while: the system moves some on to
+        // the server's side, and can make its buffers bigger.
+        let mut full_for = 0;
+        while full_for < 5 {
+            full_for += 1;
+            while full.write(&[0; 32 << 10]).is_ok() {
+                full_for = 0;
+            }
+            while full.write(&[0; 1]).is_ok() {
+                full_for = 0;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
         sending.write_all(&[0x88, 0]).unwrap();
@@ -940,8 +948,9 @@ mod tests {
         writes.set(0);
         thread.answer_close(&mut socket, &wire);
         game.join().unwrap();
-        // Once finds the socket full, and once more after the order came.
-        assert!((2..20).contains(&writes.get()), "{} writes", writes.get());
+        // Once finds the socket full, and once more after the order came. A
+        // system that found room after all takes the first one.
+        assert!(writes.get() < 20, "{} writes", writes.get());
     }
 
     #[test]

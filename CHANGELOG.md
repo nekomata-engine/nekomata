@@ -7,6 +7,16 @@ not edit by hand. The commits left out are in `git log`.
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.2.0] - 2026-12-27
+
+### Highlights
+
+- **Mouse kept in the game:** `input.set_mouse_grabbed` holds the mouse inside the game view, so a game that aims with it no longer loses it past the window's sides. It works on desktop and web, and the pause menu gives the mouse back.
+
+### Input
+
+- keep the mouse inside the game with input.set_mouse_grabbed
+
 ## [4.1.0] - 2026-12-27
 
 ### Highlights

@@ -10,3 +10,6 @@
 [submodule "site/community/games/geoarena/source"]
 	path = site/community/games/geoarena/source
 	url = https://github.com/adamico/geoarena-nekomata
+[submodule "site/community/games/mypong/source"]
+	path = site/community/games/mypong/source
+	url = https://github.com/adamico/mypong-nekomata

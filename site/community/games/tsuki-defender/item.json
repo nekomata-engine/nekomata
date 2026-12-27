@@ -2,21 +2,39 @@
   "title": "Tsuki Defender",
   "author": "kc00l",
   "url": "https://github.com/adamico",
-  "license": "MIT, art and sounds CC-BY-4.0",
-  "description": "A rat defends its cheese Moon. Pull and push invaders with a gravity gun, away from the soft side.",
+  "license": "MIT, art and sounds CC-BY-4.0, the rat CC-BY-SA-4.0",
+  "description": "A rat defends its cheese Moon. Pull and push invaders with a gravity staff, away from the soft side.",
   "tags": [
     "arcade",
     "physics"
   ],
-  "engine": "4.0.0",
+  "engine": "4.2.0",
   "controls": {
     "keyboard": [
-      ["WASD", "Move"],
-      ["Mouse", "Aim"],
-      ["Left button", "Pull"],
-      ["Right button", "Push"],
-      ["Space", "Pause"]
+      [
+        "WASD",
+        "Fly"
+      ],
+      [
+        "Mouse",
+        "Aim"
+      ],
+      [
+        "Left button",
+        "Pull"
+      ],
+      [
+        "Right button",
+        "Push"
+      ],
+      [
+        "Space",
+        "Pause"
+      ]
     ]
   },
-  "cover_colors": { "background": "#1a1c2c", "accent": "#ffcd75" }
+  "cover_colors": {
+    "background": "#1a1c2c",
+    "accent": "#ffcd75"
+  }
 }

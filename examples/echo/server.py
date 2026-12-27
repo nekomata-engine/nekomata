@@ -10,6 +10,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8080
+MAX_LENGTH = 1 << 20  # the longest message it takes, in bytes
 CLOSE, PING, PONG = 0x8, 0x9, 0xA
 
 
@@ -19,6 +20,7 @@ class Echo(BaseHTTPRequestHandler):
     def do_GET(self):
         """Turns the HTTP request into a WebSocket connection (RFC 6455)."""
         self.close_connection = True
+        # Any web page may connect. A real server checks the Origin header.
         key = self.headers.get("Sec-WebSocket-Key")
         if key is None:
             self.send_error(426, "This is a WebSocket server")
@@ -44,6 +46,10 @@ class Echo(BaseHTTPRequestHandler):
             length = int.from_bytes(self.read(2), "big")
         elif length == 127:
             length = int.from_bytes(self.read(8), "big")
+        if length > MAX_LENGTH:
+            # A close with 1009, "message too big".
+            self.wfile.write(bytes([0x80 | CLOSE, 2]) + (1009).to_bytes(2, "big"))
+            return False
         mask = self.read(4)
         data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.read(length)))
 

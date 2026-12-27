@@ -1602,6 +1602,20 @@ mouse. Hold its menu button (≡) for about half a second to switch it to gamepa
 mode, before you launch the game: the hold also sends Escape and Start, which open
 the pause menu. L2 and R2 are on or off, with no half pull.
 
+**Steam Deck in Desktop Mode.** The Deck's controls act as a mouse and keyboard.
+Hold its menu button (≡) for about a second to switch them to gamepad mode, before
+you start the game: ≡ is also Start, which opens the pause menu. Hold it again to
+switch back. A custom desktop layout in Steam can stop the switch from working.
+
+For a web game in a browser, press any button once the page is open: browsers hide
+a gamepad until it is used. If the game still gets no input and the browser is a
+Flatpak, the browser may not be allowed to look for gamepads. For Chromium, run
+this, then quit it and open it again:
+
+```sh
+flatpak --user override --filesystem=/run/udev:ro org.chromium.Chromium
+```
+
 **Nintendo Switch face-button swap.** When a Switch pad is connected, BTN1 fires
 from the A button (east face) and BTN2 from the B button (south face), matching
 Nintendo's "A confirms, B cancels" convention. BTN3, BTN4 and the shoulder

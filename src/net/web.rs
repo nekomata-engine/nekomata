@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::inbox::{self, Inbox, Status};
-use super::{CLOSE_GRACE, Message, Request};
+use super::{CLOSE_GRACE, MESSAGE_OVERHEAD, Message, Request};
 
 unsafe extern "C" {
     // Defined by `web/neko_net.js` and linked via `--js-library`. The
@@ -29,7 +29,7 @@ unsafe extern "C" {
     ) -> i32;
     fn neko_net_read(to: *mut u8);
     fn neko_net_send(listener: *const c_void, bytes: *const u8, len: usize, binary: i32);
-    fn neko_net_unsent(listener: *const c_void) -> usize;
+    fn neko_net_unsent(listener: *const c_void, overhead: usize) -> usize;
     fn neko_net_close(
         listener: *const c_void,
         code: i32,
@@ -114,10 +114,10 @@ impl Link {
         unsafe { neko_net_send(self.key(), bytes.as_ptr(), bytes.len(), binary) }
     }
 
-    /// What the browser has buffered and not sent.
+    /// What the messages the browser hasn't sent count for.
     pub(super) fn unsent(&self) -> usize {
         // SAFETY: only reads the browser's side.
-        unsafe { neko_net_unsent(self.key()) }
+        unsafe { neko_net_unsent(self.key(), MESSAGE_OVERHEAD) }
     }
 
     pub(super) fn close(&self, code: Option<u16>, reason: String) {

@@ -4136,8 +4136,8 @@ The limits are the same on every platform, and fixed:
   connection fails, so read `conn:events()` every frame. What was waiting is
   still there to read, before the `error` and the `close`. 16 MiB is also the
   largest message a game can receive.
-- **16 MiB of sent messages waiting for the network.** A send that goes over
-  returns `false`, and the connection fails.
+- **16 MiB of sent messages waiting for the network**, counting 64 bytes more for
+  each. A send that goes over returns `false`, and the connection fails.
 - **1 MiB of answers to the server's pings.** The engine answers pings by itself.
   On desktop and Android, the connection fails when a server keeps sending them
   and doesn't read the answers.

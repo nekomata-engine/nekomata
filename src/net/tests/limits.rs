@@ -284,6 +284,9 @@ fn deaf() -> TestServer {
     TestServer::websocket(|_client| std::thread::sleep(PATIENCE * 2))
 }
 
+const TOO_MUCH_UNSENT: &str = "error more than 16 MiB of sent messages were waiting for \
+    the network, counting 64 bytes more for each; send less, or less often";
+
 /// Sends far more than the cap to a `server` that doesn't read. More than
 /// the cap and what the system buffers for a socket together.
 #[track_caller]
@@ -301,17 +304,12 @@ fn assert_sending_closes_at_the_cap(server: &TestServer) {
     let started = Instant::now();
     assert_eq!(
         game.events_until_close(),
-        [
-            "open",
-            "error more than 16 MiB of sent messages were waiting for the network; \
-             send less, or less often",
-            "close nil '' unclean"
-        ]
+        ["open", TOO_MUCH_UNSENT, "close nil '' unclean"]
     );
     assert!(started.elapsed() < PATIENCE, "a send waited for the server");
     assert_eq!(game.eval::<String>("After"), "closed");
     let sent: usize = game.eval("Sent");
-    assert!((16..64).contains(&sent), "{sent} messages were queued");
+    assert!((15..64).contains(&sent), "{sent} messages were queued");
 }
 
 #[test]
@@ -326,6 +324,37 @@ fn sending_too_much_over_tls_closes_at_the_cap_too() {
         Identity::trusted("127.0.0.1"),
         |_client| std::thread::sleep(PATIENCE * 2),
     ));
+}
+
+#[test]
+fn empty_messages_count_towards_the_cap() {
+    let server = deaf();
+    // The first message fills what the system buffers, so that the empty ones
+    // all wait.
+    let mut game = Online::log(
+        &server.url(),
+        "Sent = 0\n\
+         function On_event(e)\n\
+         \x20 if e.type ~= 'open' then return end\n\
+         \x20 Conn:send(('x'):rep(15000000))\n\
+         \x20 while Sent < 1000000 and Conn:send('') do Sent = Sent + 1 end\n\
+         end",
+    );
+    assert_eq!(
+        game.events_until_close(),
+        ["open", TOO_MUCH_UNSENT, "close nil '' unclean"]
+    );
+}
+
+#[test]
+fn nothing_counts_as_unsent_once_every_message_went_out() {
+    let server = TestServer::echo();
+    let mut game = Online::log(&server.url(), "");
+    game.step_until("#Log == 1");
+    game.eval::<()>("Conn:send(''), Conn:send('hi'), Conn:send_binary('')");
+    game.step_until("#Log == 4");
+    let connection = game.game.link().net.held.borrow()[0].upgrade().unwrap();
+    wait_until(|| connection.link.borrow().as_ref().unwrap().unsent() == 0);
 }
 
 #[test]

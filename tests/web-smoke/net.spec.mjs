@@ -1,6 +1,6 @@
 // Web smoke test for connections: net-game talks to the echo server through
-// the browser's WebSocket, then fails to reach a server that isn't there. Run
-// it with `just web-smoke`; see DEVELOPING.md.
+// the browser's WebSocket, floods it with empty messages, then fails to reach a
+// server that isn't there. Run it with `just web-smoke`; see DEVELOPING.md.
 import { expect, test } from "@playwright/test";
 
 /** Runs net-game and expects it to print `lines`, and nothing to go wrong. */
@@ -33,6 +33,10 @@ test("a game talks to a server, and outlives one it can't reach", async ({ page 
     "echo: text came back",
     "echo: binary came back",
     "echo: close 3000 'séen' clean",
+    "flood: open",
+    "flood: error more than 16 MiB of sent messages were waiting for the network, " +
+      "counting 64 bytes more for each; send less, or less often",
+    "flood: close nil '' unclean",
     expect.stringMatching(/^unreachable: error can't connect to ws:\/\/127\.0\.0\.1:3538\/?: \S/),
     "unreachable: close nil '' unclean",
     "still running",

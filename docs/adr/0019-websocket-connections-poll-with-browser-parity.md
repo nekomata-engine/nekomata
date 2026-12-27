@@ -85,6 +85,9 @@ Limits and lifetime:
 - A server can't use up memory or hold a thread. An I/O thread stops reading
   after 1 MiB to look at its orders, and ends the connection when over 1 MiB of
   answers to pings waits because the server doesn't read them.
+- A message waiting to be sent counts for 64 bytes besides its own, so that a
+  game can't fill the memory with empty ones. A browser's `bufferedAmount` doesn't
+  tell how many messages wait, so there the page keeps count.
 - An `error` names the server by scheme, host and port only, because a URL can
   hold a token. An invalid URL isn't quoted at all.
 - tungstenite replaces a close code that the protocol doesn't allow (1016 to

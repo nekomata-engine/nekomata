@@ -28,7 +28,9 @@ mergeInto(LibraryManager.library, {
     LOST: 4,
     REFUSED: 5,
 
-    // By listener: { socket, report, timer }.
+    // By listener: { socket, report, timer, sent, ends, settling }. `sent` is
+    // how many bytes of messages the socket was given, and `ends` what it was
+    // after each message that may still wait.
     links: {},
     incoming: null,
 
@@ -45,6 +47,18 @@ mergeInto(LibraryManager.library, {
       var goes_on = !ABORT && {{{ makeDynCall('iiiii', 'report') }}}(listener, kind, len, code);
       nekoNet.incoming = null;
       if (!goes_on) nekoNet.end(listener);
+    },
+
+    // Drops the messages that went out from `ends`. `bufferedAmount` counts no
+    // message, only bytes, and goes down only once the page's script lets the
+    // browser run, so this runs in a task of its own.
+    settle: function (link) {
+      link.settling = false;
+      var gone = link.sent - link.socket.bufferedAmount;
+      var waiting = link.ends.findIndex(function (end) {
+        return end > gone;
+      });
+      link.ends = waiting < 0 ? [] : link.ends.slice(waiting);
     },
 
     // Forgets the connection and closes its socket, which first sends what
@@ -97,7 +111,7 @@ mergeInto(LibraryManager.library, {
         }
       }, 0);
     };
-    nekoNet.links[listener] = { socket: socket, report: report, timer: 0 };
+    nekoNet.links[listener] = { socket: socket, report: report, timer: 0, sent: 0, ends: [], settling: false };
     return 1;
   },
 
@@ -113,12 +127,20 @@ mergeInto(LibraryManager.library, {
     if (!link) return;
     // `slice`: the browser may read the bytes after this returns.
     link.socket.send(binary ? HEAPU8.slice(ptr, ptr + len) : nekoNet.text(ptr, len));
+    link.sent += len;
+    link.ends.push(link.sent);
+    if (!link.settling) {
+      link.settling = true;
+      setTimeout(function () {
+        nekoNet.settle(link);
+      }, 0);
+    }
   },
 
   neko_net_unsent__deps: ["$nekoNet"],
-  neko_net_unsent: function (listener) {
+  neko_net_unsent: function (listener, overhead) {
     var link = nekoNet.links[listener];
-    return link ? link.socket.bufferedAmount : 0;
+    return link ? link.socket.bufferedAmount + link.ends.length * overhead : 0;
   },
 
   // Starts the closing handshake; `code` is 0 for none. The connection is

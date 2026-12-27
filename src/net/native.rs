@@ -31,7 +31,7 @@ use tungstenite::{Error, WebSocket};
 use super::inbox::{self, Inbox, Status};
 use super::{CLOSE_GRACE, Message, Request, tls};
 
-/// How many bytes of messages go to the WebSocket together. The next ones
+/// How many bytes of messages, as `unsent` counts them, go to the WebSocket together. The next ones
 /// wait until these are on the wire, so that `unsent` counts down as they
 /// leave.
 const BATCH_BYTES: usize = 64 << 10;
@@ -76,7 +76,7 @@ pub(super) struct Link {
     poller: Arc<Poller>,
     /// Disconnects when the thread ends.
     ended: Receiver<()>,
-    /// The size of the messages ordered and not yet on the wire.
+    /// What the messages ordered and not yet on the wire count for.
     unsent: Arc<AtomicUsize>,
 }
 
@@ -114,7 +114,8 @@ impl Link {
     }
 
     pub(super) fn send(&self, message: Message) {
-        self.unsent.fetch_add(message.len(), Ordering::Relaxed);
+        self.unsent
+            .fetch_add(message.unsent_len(), Ordering::Relaxed);
         self.order(Order::Send(message));
     }
 
@@ -474,7 +475,7 @@ enum Outgoing {
 /// What the game sent, in order, until the wire takes it.
 struct Outbox {
     waiting: VecDeque<Outgoing>,
-    /// The size of the messages the WebSocket is writing.
+    /// What the messages the WebSocket is writing count for.
     writing: usize,
     /// The size of the answers to pings since the wire last took everything.
     pongs: usize,
@@ -534,7 +535,7 @@ impl Outbox {
     ) -> Result<(), Error> {
         unless_blocked(match next {
             Outgoing::Message(message) => {
-                self.writing += message.len();
+                self.writing += message.unsent_len();
                 socket.write(message.into())
             }
             Outgoing::Close(frame) => socket.close(frame),

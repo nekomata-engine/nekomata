@@ -1,7 +1,8 @@
 -- The web smoke test's second game (see net.spec.mjs). It sends a text and a
 -- binary message to the echo server (echo.mjs), closes the connection once
--- both are back, then connects where no server listens. It prints what
--- happens for the test to read in the browser's console.
+-- both are back, floods a second one with empty messages, then connects where
+-- no server listens. It prints what happens for the test to read in the
+-- browser's console.
 
 function _config()
   return { name = "Web net smoke test", network = true }
@@ -20,6 +21,11 @@ for byte = 0, 255 do
   BYTES[#BYTES + 1] = string.char(byte)
 end
 local BINARY = table.concat(BYTES)
+
+-- A message that almost fills what may wait to be sent, and more empty ones
+-- than still fit.
+local BIG = ("x"):rep(15000000)
+local EMPTY_MESSAGES = 50000
 
 -- How many frames the game runs after its last event before it says so.
 local FRAMES_AFTER = 30
@@ -42,8 +48,26 @@ function _init()
   State = { conn = net.connect(ECHO_URL), stage = "echo", echoed = 0, frames_left = FRAMES_AFTER }
 end
 
+local function on_open()
+  report(State.stage .. ": open")
+  if State.stage == "flood" then
+    State.conn:send_binary(BIG)
+    for _ = 1, EMPTY_MESSAGES do
+      if not State.conn:send("") then
+        break
+      end
+    end
+  else
+    State.conn:send(TEXT)
+    State.conn:send_binary(BINARY)
+  end
+end
+
 local function on_close()
-  if State.stage == "echo" then
+  if State.stage == "echo" and State.echoed == 2 then
+    State.stage = "flood"
+    State.conn = net.connect(ECHO_URL)
+  elseif State.stage ~= "unreachable" then
     State.stage = "unreachable"
     State.conn = net.connect(UNREACHABLE_URL)
   else
@@ -54,9 +78,7 @@ end
 function _update(_dt)
   for e in State.conn:events() do
     if e.type == "open" then
-      report(State.stage .. ": open")
-      State.conn:send(TEXT)
-      State.conn:send_binary(BINARY)
+      on_open()
     elseif e.type == "message" then
       report(State.stage .. ": " .. describe_message(e))
       State.echoed = State.echoed + 1

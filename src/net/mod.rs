@@ -10,7 +10,8 @@
 //! - `transport::Link` moves the bytes. There is one per platform
 //!   (`native.rs` on desktop and Android, `web.rs` in a browser), each with
 //!   the same functions: `open`, `send`, `close`, `finish`, and `unsent`,
-//!   how many bytes of messages it hasn't handed to the network. It
+//!   what the messages it hasn't handed to the network count for
+//!   ([`Message::unsent_len`]). It
 //!   reports what happens to the [`Inbox`], from any thread, and never sees
 //!   Lua. `open` gives `None` when it couldn't start, after reporting the
 //!   failure. A link keeps the `running` it gets until it has ended, so that
@@ -69,8 +70,13 @@ const MAX_RUNNING: usize = 64;
 /// How long a connection has to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How many bytes of messages wait to be sent at most.
+/// How many bytes of messages wait to be sent at most, each with its
+/// [`MESSAGE_OVERHEAD`].
 const MAX_UNSENT_BYTES: usize = 16 << 20;
+
+/// What a message waiting to be sent counts for besides its own bytes: about
+/// what keeping it takes, so that empty ones can't fill the memory.
+const MESSAGE_OVERHEAD: usize = 64;
 
 /// A message, either way: text and binary stay apart, as WebSocket keeps
 /// them.
@@ -87,6 +93,11 @@ impl Message {
             Self::Text(text) => text.len(),
             Self::Binary(bytes) => bytes.len(),
         }
+    }
+
+    /// What it counts for while it waits to be sent.
+    fn unsent_len(&self) -> usize {
+        self.len() + MESSAGE_OVERHEAD
     }
 }
 
@@ -318,10 +329,10 @@ impl Connection {
         }
         let mut held = self.link.borrow_mut();
         let Some(link) = &*held else { return false };
-        if link.unsent() + message.len() > MAX_UNSENT_BYTES {
+        if link.unsent() + message.unsent_len() > MAX_UNSENT_BYTES {
             self.inbox.failed(format!(
-                "more than {} MiB of sent messages were waiting for the network; \
-                 send less, or less often",
+                "more than {} MiB of sent messages were waiting for the network, \
+                 counting {MESSAGE_OVERHEAD} bytes more for each; send less, or less often",
                 MAX_UNSENT_BYTES >> 20
             ));
             *held = None;

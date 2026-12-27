@@ -55,7 +55,7 @@ mergeInto(LibraryManager.library, {
       delete nekoNet.links[listener];
       clearInterval(link.timer);
       var socket = link.socket;
-      socket.onopen = socket.onmessage = socket.onclose = null;
+      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
       // Does nothing on one already closing or closed.
       socket.close(1000);
     },
@@ -83,9 +83,19 @@ mergeInto(LibraryManager.library, {
     socket.onmessage = function (e) {
       tell(typeof e.data === "string" ? nekoNet.TEXT : nekoNet.BINARY, e.data, 0);
     };
-    // Also follows every `error` event, which says nothing more.
+    // Also follows the `error` event, which says nothing more.
     socket.onclose = function (e) {
       tell(e.wasClean ? nekoNet.CLOSED : nekoNet.LOST, e.reason, e.code);
+    };
+    // Except in Chromium when the page's Content Security Policy blocks the
+    // connection: no `close` comes. One that does comes before the timeout.
+    socket.onerror = function () {
+      setTimeout(function () {
+        var link = nekoNet.links[listener];
+        if (link && link.socket === socket && socket.readyState === 3) {
+          tell(nekoNet.LOST, "", 0);
+        }
+      }, 0);
     };
     nekoNet.links[listener] = { socket: socket, report: report, timer: 0 };
     return 1;

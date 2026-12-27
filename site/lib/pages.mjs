@@ -105,6 +105,8 @@ const install = (id, name, command, on) => html`<div class="install"${!on && raw
 export function homePage({ hero, demo, sounds, examples, items, version }) {
   // One of each kind that has a picture and can be used in a game.
   const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound && i.kind.id !== "games").slice(0, 5);
+  // Rooftops already plays at the top of the page.
+  const games = items.filter((i) => i.kind.id === "games" && i.id !== "games/rooftops").slice(0, 4);
   return page({
     version,
     description: "A small 2D engine for pixel-art games in Lua, with live reload, a built-in synth and export to desktop, web and Android.",
@@ -128,6 +130,13 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
   </div>
   <div class="street" role="presentation"></div>
 </section>
+
+${games.length > 0 && html`<section class="wrap" id="games">
+  <h2>Games made with Nekomata</h2>
+  <p class="lead">These are full games. You can play them in the browser and read their source.</p>
+  <ul class="cards">${games.map((i) => itemCard(i, ""))}</ul>
+  <p><a href="community/index.html#games">See all the games</a></p>
+</section>`}
 
 <section class="wrap">
   <h2>Try it here</h2>

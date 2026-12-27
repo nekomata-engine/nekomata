@@ -96,6 +96,17 @@ test("the front page's game starts with a tap and moves", () =>
     assert.notEqual(await picture(), before);
   }));
 
+test("the front page shows games besides the one at its top, and each opens its page", () =>
+  visit("", desktop, async (page) => {
+    const games = page.locator("#games [data-kind=games]");
+    assert.ok((await games.count()) > 0);
+    assert.equal(await games.filter({ hasText: "Rooftops" }).count(), 0);
+    const title = await games.first().locator("b").textContent();
+    await games.first().locator("a").click();
+    await page.waitForURL("**/community/games/*.html");
+    assert.equal(await page.locator("h1").textContent(), title);
+  }));
+
 test("a community game runs on the engine it names, until Stop", () =>
   visit("community/games/rooftops.html", desktop, async (page) => {
     await page.locator(".start").click();

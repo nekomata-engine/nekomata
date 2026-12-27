@@ -75,8 +75,9 @@ which adds new games too.
 ### Covers
 
 A cover shows your game's title, its description and its controls, in your
-game's colors, until someone presses Play. Add `controls` to `item.json` to get
-one. Without it, the page shows a screenshot.
+game's colors, until someone presses Play. Lists of games show its picture and
+title. Add `controls` to `item.json` to get
+one. Without it, both show a screenshot.
 
 ```json
   "controls": {

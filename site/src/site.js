@@ -52,6 +52,17 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+// --- Room for the menu ---
+
+// Anchors and the manual's contents keep clear of it. Large text on a phone
+// can give it a second row.
+const menu = document.querySelector(".top");
+new ResizeObserver(() => {
+  const { position, top } = getComputedStyle(menu);
+  const covers = position === "sticky" ? menu.offsetHeight + parseFloat(top) : 0;
+  document.documentElement.style.setProperty("--menu", `${covers}px`);
+}).observe(menu);
+
 // --- A game's controls, for the gamepad that is in use ---
 
 addEventListener("gamepadconnected", () => document.documentElement.classList.add("has-gamepad"));

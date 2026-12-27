@@ -315,6 +315,38 @@ for (const [name, size] of Object.entries({ desktop, phone })) {
     }));
 }
 
+for (const width of [360, 390, 412]) {
+  test(`the menu's links stay apart on a phone ${width} px wide with larger text`, () =>
+    visit("manual/input.html", { viewport: { width, height: 780 } }, async (page) => {
+      // What Android's font size setting does to a page.
+      const enlarge = (by) => page.locator(".top nav").evaluate((nav, by) => {
+        nav.style.fontSize = "";
+        nav.style.fontSize = `${parseFloat(getComputedStyle(nav).fontSize) * by}px`;
+      }, by);
+      const links = () => page.locator(".top nav a").evaluateAll((all) => all.map((a) => {
+        const range = document.createRange();
+        range.selectNodeContents(a);
+        const { left, right, top } = range.getBoundingClientRect();
+        return { left, right, top };
+      }));
+      for (const [by, rows] of [[1, 1], [1.2, 1], [1.6, 2]]) {
+        await enlarge(by);
+        const all = await links();
+        assert.equal(new Set(all.map((l) => l.top)).size, rows, `rows at ${by}`);
+        for (const [i, l] of all.entries()) {
+          assert.ok(l.right <= width);
+          if (i && l.top === all[i - 1].top) assert.ok(l.left - all[i - 1].right >= 5, `link ${i} at ${by}`);
+        }
+      }
+      const link = page.locator(".toc a").last();
+      const heading = page.locator(`[id="${(await link.getAttribute("href")).slice(1)}"]`);
+      await link.click();
+      await page.waitForFunction(() => scrollY > 200);
+      const menu = await page.locator(".top").boundingBox();
+      assert.ok((await heading.boundingBox()).y >= menu.y + menu.height);
+    }));
+}
+
 test("the menu scrolls away on a phone held sideways", () =>
   visit("manual/input.html", { viewport: { width: 844, height: 390 } }, async (page) => {
     await page.evaluate(() => scrollTo(0, 900));

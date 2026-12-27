@@ -69,9 +69,11 @@ function screen(game, prefix, label = "Play", cover) {
   </div>`;
 }
 
+const coverStyle = ({ cover }) => `--paper:${cover.background};--accent:${cover.accent};--text:${cover.text}`;
+
 /** What a community game shows before it starts: its title, what it is and
     how to play it, in its own colors. `start` is the play button. */
-const cover = (item, prefix) => (start) => html`<div class="cover" style="--paper:${item.cover.background};--accent:${item.cover.accent};--text:${item.cover.text}">
+const cover = (item, prefix) => (start) => html`<div class="cover" style="${coverStyle(item)}">
     <img src="${prefix}${item.cover.picture}" alt="">
     <div><h1>${item.title}</h1><p>${item.description}</p></div>
     <div class="go">${start}</div>
@@ -324,7 +326,9 @@ function itemCard(item, prefix) {
     ? html`<span class="tilebox"><img src="${prefix}${item.sheet.src}" alt="" loading="lazy"></span>`
     : item.sound
       ? null
-      : html`<img src="${prefix}${item.shot}" alt="" loading="lazy" width="320" height="180">`;
+      : item.cover
+        ? html`<span class="poster" style="${coverStyle(item)}"><img src="${prefix}${item.cover.picture}" alt="" loading="lazy"><em aria-hidden="true">${item.title}</em></span>`
+        : html`<img src="${prefix}${item.shot}" alt="" loading="lazy" width="320" height="180">`;
   return html`<li data-kind="${item.kind.id}" data-text="${[item.title, item.author, item.description, ...item.tags].join(" ").toLowerCase()}">
     ${item.sound && soundButton({ ...item.sound, title: "Listen" }, prefix)}
     <a class="card" href="${prefix}${item.page}">${picture}${item.colors && strip(item.colors)}

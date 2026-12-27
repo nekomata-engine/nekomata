@@ -22,7 +22,8 @@
   --card: light-dark(#ffffff, #1d2b53);
   --link: light-dark(#b8004a, #ff9cc0);
   --gutter: max(16px, 5vw, calc((100vw - 1240px) / 2));
-  /* How much of the window the menu covers while the page scrolls. */
+  /* How much of the window the menu covers while the page scrolls. site.js
+     corrects it when large text makes the menu taller. */
   --menu: 72px;
   /* Corners cut in steps, like the logo card's. */
   --s: 4px;
@@ -64,7 +65,7 @@ button { cursor: pointer; }
 
 /* --- Header and footer --- */
 
-.top { position: sticky; top: 0; z-index: 5; min-height: var(--menu); background: var(--night); color: var(--cream); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 32px; padding: 12px var(--gutter); }
+.top { position: sticky; top: 0; z-index: 5; min-height: 72px; background: var(--night); color: var(--cream); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 32px; padding: 12px var(--gutter); }
 .logo { display: flex; align-items: center; gap: 12px; font-size: 32px; color: inherit; text-decoration: none; margin-right: auto; }
 .logo img { image-rendering: pixelated; }
 .top nav { display: flex; flex-wrap: wrap; gap: 4px 24px; }
@@ -151,11 +152,16 @@ button { cursor: pointer; }
 .card span:last-child { color: var(--soft); }
 .field .card span:last-child { color: inherit; }
 .card:hover b { color: var(--link); text-decoration: underline; }
-.card:hover img, .card:hover .tilebox, .card:hover .blank { box-shadow: 0 0 0 4px var(--pink); }
+.card:hover img, .card:hover .tilebox, .card:hover .poster, .card:hover .blank { box-shadow: 0 0 0 4px var(--pink); }
 .small .card span { display: none; }
 .blank { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--night); color: var(--peach); font: 32px/1 Monogram, monospace; text-align: center; padding: 8px; }
 .tilebox { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--night); padding: 8px; overflow: hidden; }
 .card .tilebox img { width: auto; height: 128px; aspect-ratio: auto; background: none; box-shadow: none; }
+/* A game's cover in a list: its picture and its title. */
+.poster { display: grid; position: relative; isolation: isolate; container-type: inline-size; aspect-ratio: 16 / 9; overflow: hidden; background: var(--paper); }
+.poster::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(var(--paper) 10%, transparent 75%); }
+.card .poster img { position: absolute; inset: 0; z-index: -2; height: 100%; object-fit: cover; box-shadow: none; }
+.poster em { padding: 7cqw 6cqw; text-align: center; text-wrap: balance; color: var(--accent); font: 400 clamp(20px, 13cqw, 48px)/0.9 Monogram, monospace; text-shadow: 2px 2px var(--paper), -2px 2px var(--paper), 2px -2px var(--paper), -2px -2px var(--paper); }
 .strip { display: grid; grid-template-columns: repeat(16, 1fr); }
 .strip i { aspect-ratio: 1; background: var(--c); }
 .items .sound svg { height: 64px; }
@@ -361,10 +367,12 @@ td code { overflow-wrap: normal; }
 @media (max-width: 600px) {
   /* The logo gets its own row here, and scrolls away: only the links stay. */
   :root { --menu: 52px; --logo-row: 48px; }
-  .top { top: calc(-1 * var(--logo-row)); min-height: 0; padding-block: 0; gap: 0; }
+  .top { top: calc(-1 * var(--logo-row)); min-height: 0; padding: 0 10px; gap: 0; }
   .top:has(.logo:focus-visible) { top: 0; }
   .logo { width: 100%; height: var(--logo-row); }
-  .top nav { width: 100%; height: var(--menu); flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 8px; }
+  /* One row, also with the phone's text set a fifth larger. Past that, two. */
+  .top nav { width: 100%; min-height: 52px; justify-content: space-between; align-items: center; gap: 0 6px; font-size: clamp(14px, 3.9vw, 16px); }
+  .top nav a { flex: none; }
   body { font-size: 16px; }
   .sounds.big { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 14px; }

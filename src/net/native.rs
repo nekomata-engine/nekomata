@@ -261,7 +261,7 @@ impl IoThread {
             }
             for wire in &trying {
                 wire.write_blocked.set(true);
-                wire.wake_when_ready()?;
+                wire.wake_when_ready(true)?;
             }
             let left = more.then(|| next_at.saturating_duration_since(Instant::now()));
             let mut events = Events::new();
@@ -383,7 +383,8 @@ impl IoThread {
     }
 
     /// Sends the answer to the server's close, for as long as
-    /// [`CLOSE_GRACE`] and while the game holds the connection.
+    /// [`CLOSE_GRACE`] and while the game holds the connection. Nothing is
+    /// read any more, and TLS needs no reads to send once it is connected.
     fn answer_close<S: Read + Write>(&self, socket: &mut WebSocket<S>, wire: &Wire) {
         let by = Instant::now() + CLOSE_GRACE;
         while socket.flush().is_err_and(|e| is_blocked(&e)) {
@@ -395,7 +396,7 @@ impl IoThread {
                 }
             }
             let left = by.saturating_duration_since(Instant::now());
-            if left.is_zero() || wire.rest(Some(left)).is_err() {
+            if left.is_zero() || wire.rest_without_reading(left).is_err() {
                 return;
             }
         }
@@ -691,16 +692,24 @@ impl Wire {
     /// reading short: the system still has the rest, and the poller looks at
     /// what is there, not at what arrives.
     fn rest(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.wake_when_ready()?;
+        self.wake_when_ready(true)?;
         self.poller.wait(&mut Events::new(), timeout)?;
         self.readable.set(READ_BYTES);
         Ok(())
     }
 
-    /// Has the poller's next wait end when the socket is ready, as
-    /// [`rest`](Self::rest) says.
-    fn wake_when_ready(&self) -> io::Result<()> {
-        let interest = polling::Event::new(self.key, true, self.write_blocked.take());
+    /// [`rest`](Self::rest) for a thread that reads nothing more: what the
+    /// server still sends would end every rest at once.
+    fn rest_without_reading(&self, timeout: Duration) -> io::Result<()> {
+        self.wake_when_ready(false)?;
+        self.poller.wait(&mut Events::new(), Some(timeout))?;
+        Ok(())
+    }
+
+    /// Has the poller's next wait end when the socket takes writes again, if
+    /// one was blocked, or, with `reading`, has something to read.
+    fn wake_when_ready(&self, reading: bool) -> io::Result<()> {
+        let interest = polling::Event::new(self.key, reading, self.write_blocked.take());
         self.poller.modify(&self.tcp, interest)
     }
 
@@ -873,6 +882,65 @@ mod tests {
             let blocked = Socket(Rc::clone(&wire)).read(&mut read).unwrap_err();
             assert_eq!(blocked.kind(), ErrorKind::WouldBlock);
         }
+    }
+
+    /// The WebSocket's stream, counting how often it is written to.
+    struct Counted(Socket, Rc<Cell<usize>>);
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for Counted {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    #[test]
+    fn answering_a_close_sleeps_while_the_server_reads_nothing_and_sent_more() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut sending, _) = server.accept().unwrap();
+        let (thread, orders) = thread();
+        let wire = Rc::new(Wire::new(tcp, Arc::clone(&thread.poller), 0).unwrap());
+        let mut full = Socket(Rc::clone(&wire));
+        // Again after a moment: the system moves some on to the server's side.
+        while full.write(&[0; 1]).is_ok() {
+            while full.write(&[0; 32 << 10]).is_ok() {}
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        sending.write_all(&[0x88, 0]).unwrap();
+        let writes = Rc::new(Cell::new(0));
+        let mut socket = WebSocket::from_raw_socket(
+            Counted(full, Rc::clone(&writes)),
+            tungstenite::protocol::Role::Client,
+            None,
+        );
+        while !matches!(socket.read(), Ok(tungstenite::Message::Close(_))) {
+            wire.rest(None).unwrap();
+        }
+        // More than the close, which nobody reads.
+        sending.write_all(&[0; 1000]).unwrap();
+
+        let poller = Arc::clone(&thread.poller);
+        let game = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            orders.send(Order::Abandon).unwrap();
+            poller.notify().unwrap();
+        });
+        writes.set(0);
+        thread.answer_close(&mut socket, &wire);
+        game.join().unwrap();
+        // Once finds the socket full, and once more after the order came.
+        assert!((2..20).contains(&writes.get()), "{} writes", writes.get());
     }
 
     #[test]

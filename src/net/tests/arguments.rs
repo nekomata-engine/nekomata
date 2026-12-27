@@ -71,6 +71,68 @@ fn a_bad_url_raises() {
 }
 
 #[test]
+fn a_bad_urls_error_keeps_its_secrets() {
+    for url in [
+        "ws://me:hunter2@example.com",
+        "ws://example.com/?token=hunter2#top",
+        "ws://example.com:0/?token=hunter2",
+        "http://example.com/?token=hunter2",
+    ] {
+        let error = error_of("network = true", &format!("net.connect('{url}')"));
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+}
+
+#[test]
+fn a_url_and_subprotocols_over_8_kib_raise() {
+    let url = "ws://127.0.0.1:1/";
+    for (path, protocol) in [(8193 - url.len(), 0), (8092 - url.len(), 101)] {
+        let protocols = if protocol == 0 {
+            String::new()
+        } else {
+            format!("('p'):rep({protocol})")
+        };
+        assert_raises(
+            &format!(
+                "net.connect('{url}' .. ('x'):rep({path}), {{ protocols = {{ {protocols} }} }})"
+            ),
+            "net.connect: the URL and protocols are 8193 bytes long together, and 8192 is the most",
+        );
+    }
+}
+
+#[test]
+fn the_longest_url_connects() {
+    use super::super::test_server::{Identity, echo};
+    let secure = TestServer::tls(Identity::trusted("127.0.0.1"), echo);
+    for server in [TestServer::echo(), secure] {
+        let start = format!("{}/?token=", server.url());
+        let url = format!("{start}{}", "x".repeat(8192 - start.len()));
+        let mut game = Online::log(&url, "");
+        game.step_until("#Log > 0");
+        assert_eq!(game.events(), ["open"]);
+    }
+}
+
+#[test]
+fn a_connection_whose_insides_were_overwritten_raises() {
+    for inside in ["1", "'x'", "io.stdout", "{}"] {
+        for call in [
+            "conn:send('x')",
+            "conn:send_binary('x')",
+            "conn:close()",
+            "conn:events()",
+            "local s = conn.status",
+        ] {
+            assert_raises(
+                &format!("{CONN} for k in pairs(conn) do conn[k] = {inside} end {call}"),
+                "isn't a connection",
+            );
+        }
+    }
+}
+
+#[test]
 fn an_argument_of_the_wrong_type_raises() {
     assert_raises("net.connect()", "bad argument #1 to 'net.connect'");
     assert_raises(

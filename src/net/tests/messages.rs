@@ -227,6 +227,18 @@ fn an_unreachable_server_gives_an_error_then_a_close() {
 }
 
 #[test]
+fn a_failed_connections_error_names_the_server_and_no_more_of_the_url() {
+    let server = unreachable_url();
+    for server in [server.clone(), server.replace("ws://", "wss://")] {
+        let mut game = Online::log(&format!("{server}/room?token=hunter2"), "");
+        let error = game.events_until_close().remove(0);
+        let expected = format!("error can't connect to {server}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+}
+
+#[test]
 fn a_server_that_isnt_a_websocket_one_gives_an_error_naming_its_answer() {
     let server = TestServer::tcp(|mut stream| {
         let _ = stream.read(&mut [0; 4096]);
@@ -244,7 +256,13 @@ fn a_server_that_isnt_a_websocket_one_gives_an_error_naming_its_answer() {
 
 #[test]
 fn status_follows_the_connections_life() {
-    let server = TestServer::echo();
+    // Answers the close only once the game has read its status.
+    let (read, reads) = channel::<()>();
+    let reads = std::sync::Mutex::new(reads);
+    let server = TestServer::websocket(move |client| {
+        reads.lock().unwrap().recv().unwrap();
+        super::super::test_server::echo(client);
+    });
     let mut game = Online::log(
         &server.url(),
         &once_open("Opened = Conn.status; Conn:close(); Closing = Conn.status"),
@@ -252,6 +270,8 @@ fn status_follows_the_connections_life() {
     // `_init` connected, and nothing has been read since.
     let first: String = game.eval("Conn.status");
     assert!(first == "connecting" || first == "open", "{first}");
+    game.step_until("Closing");
+    read.send(()).unwrap();
     game.events_until_close();
     assert_eq!(game.eval::<String>("Opened"), "open");
     assert_eq!(game.eval::<String>("Closing"), "closing");

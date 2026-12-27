@@ -9,13 +9,19 @@ use mlua::prelude::*;
 /// the code.
 const MAX_REASON: usize = 123;
 
+/// The most bytes a URL and the subprotocols hold together. Servers take
+/// little more in a handshake, and the TLS layer keeps only so much while it
+/// connects.
+const MAX_REQUEST: usize = 8 << 10;
+
 /// The characters HTTP keeps out of a token, which a subprotocol is.
 const SEPARATORS: &[u8] = b"()<>@,;:\\\"/[]?={}";
 
 /// Checks a connection's URL. The one returned has its scheme in lowercase:
-/// a URL's may be in any case, and the transports compare it.
+/// a URL's may be in any case, and the transports compare it. The errors
+/// don't quote it, because it can hold a password or a token.
 pub(super) fn url(text: &str) -> Result<http::Uri, String> {
-    let bad = |why: &str| format!("bad URL {text:?}: {why}");
+    let bad = |why: &str| format!("bad URL: {why}");
     let (scheme, rest) = text.split_once("://").unwrap_or_default();
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "ws" && scheme != "wss" {
@@ -93,6 +99,17 @@ pub(super) fn protocols(opts: Option<LuaTable>) -> LuaResult<Vec<String>> {
         protocols.push(name);
     }
     Ok(protocols)
+}
+
+/// Checks that `url` and `protocols` aren't too long together.
+pub(super) fn length(url: &LuaString, protocols: &[String]) -> Result<(), String> {
+    let length = url.as_bytes().len() + protocols.iter().map(String::len).sum::<usize>();
+    if length > MAX_REQUEST {
+        return Err(format!(
+            "the URL and protocols are {length} bytes long together, and {MAX_REQUEST} is the most"
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a close's code and reason. A reason goes with a code, so one

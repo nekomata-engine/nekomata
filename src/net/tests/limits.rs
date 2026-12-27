@@ -1,6 +1,8 @@
 //! The fixed limits: how long connecting takes, how many connections are
 //! open, and how much waits to be read or sent.
 
+use std::sync::Arc;
+
 use super::*;
 
 /// Connects to `url` with half a second to open, and expects the time to run
@@ -360,4 +362,135 @@ fn closing_ends_even_with_messages_the_server_wont_read() {
          end",
     );
     assert_eq!(game.events_until_close(), ["open", "close nil '' unclean"]);
+}
+
+/// Servers, one over `ws://` and one over `wss://`, that send `start` and
+/// then `endless` for as long as the client is there, and read nothing. Each
+/// says when its client hung up.
+fn flooding(start: &'static [u8], endless: &'static [u8]) -> [(TestServer, Receiver<()>); 2] {
+    use super::super::test_server::Identity;
+    use std::io::Write;
+    fn flood(stream: &mut impl Write, start: &[u8], endless: &[u8]) {
+        let endless = endless.repeat((64 << 10) / endless.len());
+        let _ = stream.write_all(start);
+        while stream.write_all(&endless).is_ok() {}
+    }
+    let (hung_up, hangups) = channel();
+    let plain = TestServer::websocket(move |client| {
+        flood(client.get_mut(), start, endless);
+        let _ = hung_up.send(());
+    });
+    let (hung_up, tls_hangups) = channel();
+    let tls = TestServer::tls(Identity::trusted("127.0.0.1"), move |client| {
+        flood(client.get_mut(), start, endless);
+        let _ = hung_up.send(());
+    });
+    [(plain, hangups), (tls, tls_hangups)]
+}
+
+/// A ping of the biggest size there is.
+const PING: [u8; 127] = {
+    let mut ping = [b'x'; 127];
+    ping[0] = 0x89;
+    ping[1] = 125;
+    ping
+};
+
+#[test]
+fn a_server_that_pings_and_never_reads_the_answers_loses_the_connection() {
+    for (server, hangups) in flooding(&[], &PING) {
+        let mut game = Online::log(&server.url(), "");
+        assert_eq!(
+            game.events_until_close(),
+            [
+                "open",
+                "error the connection was lost: the server sends pings \
+                 but doesn't read the answers",
+                "close nil '' unclean"
+            ]
+        );
+        hangups.recv_timeout(PATIENCE).expect("the client hangs up");
+    }
+}
+
+#[test]
+fn a_server_that_pings_all_the_time_and_reads_keeps_the_connection() {
+    // Far more answers than may wait at once.
+    const PINGS: usize = 40_000;
+    let server = TestServer::websocket(|client| {
+        let mut sending = client.get_ref().try_clone().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for _ in 0..PINGS / 100 {
+                    std::io::Write::write_all(&mut sending, &PING.repeat(100)).unwrap();
+                }
+            });
+            let mut pongs = 0;
+            while pongs < PINGS && client.read().is_ok_and(|m| m.is_pong()) {
+                pongs += 1;
+            }
+            let _ = client.send(format!("{pongs} pongs").into());
+        });
+        while client.read().is_ok() {}
+    });
+    let mut game = Online::log(&server.url(), "");
+    game.step_until("#Log == 2");
+    assert_eq!(game.events(), ["open", "text 40000 pongs"]);
+}
+
+/// The start of a text message, then nothing but its empty next frames: a
+/// message that never ends and never grows.
+fn endless_message() -> [(TestServer, Receiver<()>); 2] {
+    flooding(&[0x01, 0], &[0x00, 0])
+}
+
+#[test]
+fn a_message_that_never_ends_cant_hold_up_a_close() {
+    for (server, _hangups) in endless_message() {
+        let mut game = Online::log(
+            &server.url(),
+            "function On_event(e) if e.type == 'open' then Conn:close() end end",
+        );
+        assert_eq!(game.events_until_close(), ["open", "close nil '' unclean"]);
+    }
+}
+
+#[test]
+fn a_message_that_never_ends_cant_keep_a_dropped_connection() {
+    for (server, hangups) in endless_message() {
+        let mut game = Online::log(&server.url(), "");
+        game.step_until("#Log == 1");
+        std::thread::sleep(Duration::from_millis(50));
+        drop(game);
+        hangups.recv_timeout(PATIENCE).expect("the client hangs up");
+    }
+}
+
+#[test]
+fn closed_connections_still_ending_are_limited_too() {
+    let server = TestServer::echo();
+    let mut game = Online::log(&server.url(), "");
+    let net = Rc::clone(&game.game.link().net);
+    // Stands in for closed connections that are still looking up a name.
+    let mut ending = vec![Arc::clone(&net.running); 63];
+    let connect = format!("select(2, pcall(net.connect, {:?}))", server.url());
+    let error: String = game.eval(&connect);
+    assert!(
+        error.contains("net.connect: 64 connections are still running in the background"),
+        "{error}"
+    );
+    ending.pop();
+    assert!(game.eval::<bool>(&format!("type({connect}) == 'table'")));
+}
+
+#[test]
+fn a_connections_thread_stops_counting_once_it_ends() {
+    let server = TestServer::echo();
+    let mut game = Online::log(&server.url(), "");
+    game.step_until("#Log == 1");
+    let net = Rc::clone(&game.game.link().net);
+    assert_eq!(Arc::strong_count(&net.running), 2);
+    game.eval::<()>("Conn:close()");
+    game.events_until_close();
+    wait_until(|| Arc::strong_count(&net.running) == 1);
 }

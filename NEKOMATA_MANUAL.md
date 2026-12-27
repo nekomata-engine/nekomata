@@ -4042,6 +4042,14 @@ It also decides what an Android export asks for: the APK has the internet
 permission only when the game sets `network = true`. Android grants that
 permission at install, without asking the player.
 
+It isn't a safety barrier on a computer. A game there has Lua's full standard
+library, `os.execute` and `io` included, so it can run programs, read files and
+reach the network whatever `_config` says. Run, check or export someone else's
+project only when you trust it.
+
+Games on the nekomata website can't open connections to other servers: there,
+`net.connect` gives `error`, then `close`.
+
 #### Connections
 
 - **`net.connect(url, opts)`** returns a connection at once and connects in the
@@ -4089,6 +4097,9 @@ Each event is a table with a `type`:
   ended, and this is its last event. `code` and `reason` are what the server
   sent; without them, `code` is `nil` and `reason` is `""`. `clean` is `true` when
   both sides closed it, and `false` when it failed, was lost or never opened.
+  On desktop and Android, a code that the WebSocket protocol doesn't allow, such
+  as `2000`, arrives as `1002` with the reason `"Protocol violation"`: have your
+  server use `1000` or `3000` to `4999`.
 
 So you can handle every ending in `close`, and use `error` for logging.
 
@@ -4100,8 +4111,9 @@ it arrives as an `error` event, then `close`. These raise:
 - `net.connect` with an invalid URL (anything but `ws://` or `wss://`, or one with
   spaces, a `#` fragment or a user name), or with a malformed or repeated
   subprotocol.
+- `net.connect` with a URL and subprotocols over 8192 bytes together.
 - `net.connect` in a game without network access.
-- `net.connect` with 8 connections open already.
+- `net.connect` with 8 connections open already, or 64 running in the background.
 - `conn:send` with text that isn't valid UTF-8. `send_binary` takes any bytes.
 - `conn:close` with another code, or a reason that is too long or isn't UTF-8.
 
@@ -4112,6 +4124,10 @@ The limits are the same on every platform, and fixed:
 - **8 connections at once**, counting those still connecting or closing. A closed
   one frees its place. Close a connection you're done with: one you only stop
   referencing keeps its place until Lua collects it.
+- **64 connections running in the background.** On desktop and Android, one you
+  close while it still looks up its server's name goes on until the lookup is
+  over, which can take most of a minute without a working network. Only a game
+  that keeps connecting and closing many times a second gets there.
 - **30 seconds to connect.** A connection that hasn't opened by then fails.
 - **2 seconds to answer `conn:close()`.** They start over as long as the server
   still takes what you sent before the close, so a slow network doesn't cut it
@@ -4122,6 +4138,9 @@ The limits are the same on every platform, and fixed:
   largest message a game can receive.
 - **16 MiB of sent messages waiting for the network.** A send that goes over
   returns `false`, and the connection fails.
+- **1 MiB of answers to the server's pings.** The engine answers pings by itself.
+  On desktop and Android, the connection fails when a server keeps sending them
+  and doesn't read the answers.
 
 #### What closes a connection
 

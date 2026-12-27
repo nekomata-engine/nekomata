@@ -2236,8 +2236,9 @@ net = {}
 ---Starts connecting to a `ws://` or `wss://` URL and returns the connection
 ---at once. A failure to connect arrives as events, never as a Lua error.
 ---Raises an error for an invalid URL, a malformed or repeated subprotocol, a
----game without network access, and a ninth connection while 8 are open. One
----that hasn't opened after 30 seconds fails. `nekomata check` never touches the
+---URL and subprotocols over 8192 bytes together, a game without network
+---access, a ninth connection while 8 are open, and one more while 64 still
+---run in the background, those already closed included. One that hasn't opened after 30 seconds fails. `nekomata check` never touches the
 ---network: there, the connection gives `error`, then `close`.
 ---@param url string
 ---@param opts? Nekomata.ConnectOpts
@@ -2296,7 +2297,7 @@ function Connection:close(code, reason) end
 ---The connection ended. Always its last event.
 ---@class Nekomata.CloseEvent
 ---@field type "close"
----@field code integer?  the code the server sent, or nil if it sent none
+---@field code integer?  the code the server sent, or nil if it sent none. On desktop and Android, one the protocol doesn't allow (such as 2000) arrives as 1002 with the reason `"Protocol violation"`
 ---@field reason string  the reason the server sent, or `""`
 ---@field clean boolean  true = both sides closed it; false = it failed, was lost, or never opened
 

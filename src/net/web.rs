@@ -61,7 +61,10 @@ const NO_CODE: i32 = 1005;
 /// Who hears what happens to a browser's WebSocket.
 struct Listener {
     inbox: Arc<Inbox>,
-    url: http::Uri,
+    /// What an error calls the server.
+    server: String,
+    /// Held until the connection is over.
+    _running: Arc<()>,
 }
 
 /// The game's end of a browser's WebSocket. Dropping it closes the
@@ -74,12 +77,13 @@ pub(super) struct Link {
 impl Link {
     /// Starts connecting. The browser refuses some connections right away,
     /// such as `ws://` from a page loaded over HTTPS.
-    pub(super) fn open(request: Request, inbox: Arc<Inbox>) -> Option<Self> {
+    pub(super) fn open(request: Request, inbox: Arc<Inbox>, running: Arc<()>) -> Option<Self> {
         let url = request.url.to_string();
         let protocols = request.protocols.join(",");
         let listener = Rc::new(Listener {
             inbox,
-            url: request.url,
+            server: request.server(),
+            _running: running,
         });
         // SAFETY: the listener stays where it is until `drop` has the
         // browser's side forget it. A refused one is already forgotten.
@@ -146,7 +150,7 @@ impl Drop for Link {
 /// ended it: it opened too late, or a message didn't fit.
 extern "C" fn report(listener: *const c_void, kind: i32, len: usize, code: i32) -> i32 {
     // SAFETY: the browser's side forgets a listener before it goes away.
-    let Listener { inbox, url } = unsafe { &*listener.cast::<Listener>() };
+    let Listener { inbox, server, .. } = unsafe { &*listener.cast::<Listener>() };
     match kind {
         kind::OPENED => inbox.opened(),
         // Before making room for it.
@@ -159,9 +163,16 @@ extern "C" fn report(listener: *const c_void, kind: i32, len: usize, code: i32) 
             let code = u16::try_from(code).ok().filter(|_| code != NO_CODE);
             inbox.closed(code, incoming_text(len));
         }
-        kind::REFUSED => inbox.failed(format!("can't connect to {url}: {}", incoming_text(len))),
+        kind::REFUSED => {
+            let mut why = incoming_text(len);
+            // The browser quotes the URL, which may hold a token.
+            if why.contains("://") {
+                why = "the browser refuses the URL".into();
+            }
+            inbox.failed(format!("can't connect to {server}: {why}"));
+        }
         kind::LOST if inbox.status() == Status::Connecting => inbox.failed(format!(
-            "can't connect to {url}: the server can't be reached or refused the connection"
+            "can't connect to {server}: the server can't be reached or refused the connection"
         )),
         _ => inbox.failed("the connection was lost".into()),
     }

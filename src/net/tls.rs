@@ -19,7 +19,7 @@ pub(super) fn secure<S: Read + Write>(request: &Request, under: S) -> Result<Tls
     let tls = ServerName::try_from(request.host().to_owned())
         .map_err(|e| e.to_string())
         .and_then(|name| ClientConnection::new(config(), name).map_err(|e| e.to_string()))
-        .map_err(|e| format!("can't connect to {}: {e}", request.url))?;
+        .map_err(|e| format!("can't connect to {}: {e}", request.server()))?;
     Ok(TlsStream { tls, under })
 }
 
@@ -74,7 +74,12 @@ impl<S: Read + Write> Write for TlsStream<S> {
         // TLS keeps a limited amount unsent, so make room first.
         self.send_ready()?;
         // The flush that follows sends it.
-        self.tls.writer().write(buf)
+        match self.tls.writer().write(buf)? {
+            // Until the TLS handshake is over it keeps that amount and takes
+            // no more. To the WebSocket layer a 0 would be a broken stream.
+            0 if !buf.is_empty() => Err(ErrorKind::WouldBlock.into()),
+            written => Ok(written),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {

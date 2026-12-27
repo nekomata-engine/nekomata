@@ -13,8 +13,10 @@
 //!   how many bytes of messages it hasn't handed to the network. It
 //!   reports what happens to the [`Inbox`], from any thread, and never sees
 //!   Lua. `open` gives `None` when it couldn't start, after reporting the
-//!   failure. Dropping a link ends the connection without waiting, and
-//!   `finish` does the same but lets its last bytes leave the process.
+//!   failure. A link keeps the `running` it gets until it has ended, so that
+//!   closed ones still count. Dropping a link ends the connection without
+//!   waiting, and `finish` does the same but lets its last bytes leave the
+//!   process.
 //!
 //! The fixed limits are on the neutral side too: how many connections are
 //! open, how long one has to open and how much waits to be sent here, how
@@ -57,6 +59,13 @@ use inbox::{Event, Inbox, Status};
 /// connecting or closing included.
 const MAX_OPEN: usize = 8;
 
+/// How many connections a **session** has running at once, those that are
+/// closed and haven't ended yet included. A native one that was looking up its
+/// server's name when the game closed it goes on until the lookup is over,
+/// which can take most of a minute. Far more than a game reaches that gives up
+/// on a server after a few seconds and tries again.
+const MAX_RUNNING: usize = 64;
+
 /// How long a connection has to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -87,6 +96,16 @@ struct Request {
     url: http::Uri,
     /// The subprotocols to offer the server, most wanted first.
     protocols: Vec<String>,
+}
+
+impl Request {
+    /// The server as an error names it: the URL's scheme, host and port. The
+    /// rest of a URL can hold a token, and players post errors in public.
+    fn server(&self) -> String {
+        let scheme = self.url.scheme_str().unwrap_or_default();
+        let server = self.url.authority().map_or("", |a| a.as_str());
+        format!("{scheme}://{server}")
+    }
 }
 
 /// Where a transport that opens its own sockets connects to.
@@ -134,6 +153,9 @@ pub(crate) struct Connections {
     connect_timeout: Duration,
     /// The connections games still hold.
     held: RefCell<Vec<Weak<Connection>>>,
+    /// Every transport at work holds a clone, a closed connection's too
+    /// until it has ended.
+    running: Arc<()>,
 }
 
 impl Connections {
@@ -143,6 +165,7 @@ impl Connections {
             access: OnceCell::new(),
             connect_timeout: CONNECT_TIMEOUT,
             held: RefCell::default(),
+            running: Arc::default(),
         }
     }
 
@@ -201,9 +224,16 @@ impl Connections {
                  close the ones it no longer uses with conn:close()"
             ));
         }
+        // One is this side's own.
+        if Arc::strong_count(&self.running) > MAX_RUNNING {
+            return Err(format!(
+                "{MAX_RUNNING} connections are still running in the background, those the \
+                 game closed included; wait longer before connecting again"
+            ));
+        }
         let inbox = Arc::new(Inbox::new(self.connect_timeout));
         let link = if self.reachable {
-            transport::Link::open(request, Arc::clone(&inbox))
+            transport::Link::open(request, Arc::clone(&inbox), Arc::clone(&self.running))
         } else {
             inbox.failed("nekomata check doesn't connect to the network".into());
             None

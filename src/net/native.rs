@@ -51,6 +51,16 @@ const SEND_BYTES: usize = 64 << 10;
 /// was sent: nothing wakes the thread for that.
 const GLANCE: Duration = Duration::from_millis(100);
 
+/// How many bytes the thread reads before it looks at its orders again. A
+/// server can send without end what makes no message, and the layers above
+/// the socket would go on reading that.
+const READ_BYTES: usize = 1 << 20;
+
+/// How many bytes of answers to pings wait to be sent at most. Only a server
+/// that pings without reading gets there: that is over 8000 of the biggest
+/// pings.
+const MAX_UNSENT_PONGS: usize = 1 << 20;
+
 /// What the game's side asks of the I/O thread.
 enum Order {
     Send(Message),
@@ -72,11 +82,11 @@ pub(super) struct Link {
 
 impl Link {
     /// Starts connecting on a new I/O thread.
-    pub(super) fn open(request: Request, inbox: Arc<Inbox>) -> Option<Self> {
+    pub(super) fn open(request: Request, inbox: Arc<Inbox>, running: Arc<()>) -> Option<Self> {
         let start = || -> io::Result<Self> {
             let poller = Arc::new(Poller::new()?);
             let (orders, receiver) = channel();
-            let (running, ended) = channel::<()>();
+            let (ending, ended) = channel::<()>();
             let unsent = Arc::new(AtomicUsize::new(0));
             let thread = IoThread {
                 request,
@@ -88,7 +98,7 @@ impl Link {
             std::thread::Builder::new()
                 .name("nekomata-net".into())
                 .spawn(move || {
-                    let _running = running;
+                    let _until_it_ends = (running, ending);
                     thread.run();
                 })?;
             Ok(Self {
@@ -177,7 +187,7 @@ impl IoThread {
         let handshake = handshake_request(&self.request).map_err(|e| describe(&e))?;
         let wire = self
             .connect_tcp()
-            .map_err(|e| format!("can't connect to {}: {e}", self.request.url))?;
+            .map_err(|e| format!("can't connect to {}: {e}", self.request.server()))?;
         let Some(wire) = wire.map(Rc::new) else {
             return Ok(Ending::Abandoned);
         };
@@ -328,6 +338,7 @@ impl IoThread {
                     self.answer_close(&mut socket, wire);
                     return Ok(Ending::Closed(frame));
                 }
+                Ok(tungstenite::Message::Ping(data)) => self.outbox.answers(data.len())?,
                 Ok(_) => {}
                 Err(e) if is_blocked(&e) => idle = true,
                 Err(e) => return Err(e),
@@ -464,6 +475,8 @@ struct Outbox {
     waiting: VecDeque<Outgoing>,
     /// The size of the messages the WebSocket is writing.
     writing: usize,
+    /// The size of the answers to pings since the wire last took everything.
+    pongs: usize,
     /// What [`Link::unsent`] reads.
     unsent: Arc<AtomicUsize>,
 }
@@ -473,8 +486,23 @@ impl Outbox {
         Self {
             waiting: VecDeque::new(),
             writing: 0,
+            pongs: 0,
             unsent,
         }
+    }
+
+    /// Counts the answer the WebSocket gives a ping that came with `len`
+    /// bytes. Fails when too many are waiting: nothing else limits them.
+    fn answers(&mut self, len: usize) -> io::Result<()> {
+        /// A small frame's header and mask.
+        const HEADER: usize = 6;
+        self.pongs += HEADER + len;
+        if self.pongs > MAX_UNSENT_PONGS {
+            return Err(io::Error::other(
+                "the server sends pings but doesn't read the answers",
+            ));
+        }
+        Ok(())
     }
 
     /// Writes as much as the wire takes without blocking.
@@ -486,6 +514,7 @@ impl Outbox {
             }
             self.unsent.fetch_sub(self.writing, Ordering::Relaxed);
             self.writing = 0;
+            self.pongs = 0;
             if self.waiting.is_empty() {
                 return Ok(());
             }
@@ -582,6 +611,8 @@ struct Wire {
     write_failed: Cell<bool>,
     /// How many bytes the system took.
     written: Cell<u64>,
+    /// How many more bytes may be read before the next rest.
+    readable: Cell<usize>,
 }
 
 impl Wire {
@@ -598,6 +629,7 @@ impl Wire {
             write_blocked: Cell::new(false),
             write_failed: Cell::new(false),
             written: Cell::new(0),
+            readable: Cell::new(READ_BYTES),
         })
     }
 
@@ -655,10 +687,13 @@ impl Wire {
 
     /// Sleeps until the socket has something to read, takes writes again
     /// (when one was blocked), an order comes, or `timeout` passes. May
-    /// also wake for nothing.
+    /// also wake for nothing. Ends at once when [`READ_BYTES`] cut the
+    /// reading short: the system still has the rest, and the poller looks at
+    /// what is there, not at what arrives.
     fn rest(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.wake_when_ready()?;
         self.poller.wait(&mut Events::new(), timeout)?;
+        self.readable.set(READ_BYTES);
         Ok(())
     }
 
@@ -698,8 +733,16 @@ impl Drop for Wire {
 struct Socket(Rc<Wire>);
 
 impl Read for Socket {
+    /// Says it is blocked after [`READ_BYTES`], until the thread rests.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&self.0.tcp).read(buf)
+        let readable = &self.0.readable;
+        let most = buf.len().min(readable.get());
+        if most == 0 && !buf.is_empty() {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let read = (&self.0.tcp).read(&mut buf[..most])?;
+        readable.set(readable.get() - read);
+        Ok(read)
     }
 }
 
@@ -809,6 +852,27 @@ mod tests {
         assert_eq!(first_of(&[refused, live]).unwrap(), live);
         let error = first_of(&[refused, refused]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn a_rest_ends_at_once_while_something_is_left_to_read() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut sending, _) = server.accept().unwrap();
+        let wire = Rc::new(Wire::new(tcp, Arc::new(Poller::new().unwrap()), 0).unwrap());
+        sending.write_all(&[7; 100]).unwrap();
+        // The first rest waits for the bytes. Those left are old news to the
+        // next ones, which must still see them.
+        for _ in 0..3 {
+            let started = Instant::now();
+            wire.rest(Some(Duration::from_secs(20))).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(10), "slept on");
+            wire.readable.set(10);
+            let mut read = [0; 50];
+            assert_eq!(Socket(Rc::clone(&wire)).read(&mut read).unwrap(), 10);
+            let blocked = Socket(Rc::clone(&wire)).read(&mut read).unwrap_err();
+            assert_eq!(blocked.kind(), ErrorKind::WouldBlock);
+        }
     }
 
     #[test]

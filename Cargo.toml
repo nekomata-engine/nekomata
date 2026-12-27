@@ -119,8 +119,10 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.3"
 
-# Everywhere on Unix but the web: the error code of a TCP connect that is
-# under way (`src/net/native.rs`). On Android also signal handling
+# Everywhere on Unix but the web, for connections (`src/net/native.rs`): the
+# error code of a TCP connect that is under way, and the `ioctl` (Linux,
+# Android) or `getsockopt` (Apple) that says how many sent bytes the other
+# side hasn't confirmed. On Android also signal handling
 # (sigaction) and the async-signal-safe calls the crash report makes from a
 # signal handler; its host tests (src/android/crash_report.rs) run on any
 # Unix.

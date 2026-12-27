@@ -215,19 +215,28 @@ Each plug-in has its own version, apart from the engine's. One that needs
 something new in the engine waits for the engine's release. #543, #544 and #545
 have the steps for the first time: the accounts, keys and names.
 
-- **Neovim**: raise `version` in `editors/neovim/package.json`. Once that is on
-  `main`, the workflow above does the rest.
-- **VS Code**: raise `version` in `editors/vscode/package.json` and run
-  `npm install` there to update the lock file. From `main`, run
-  `just build-vscode`. Upload the `.vsix` on the
-  [Marketplace's publisher page](https://marketplace.visualstudio.com/manage),
-  then send the same file to Open VSX:
-  `npx ovsx publish editors/vscode/nekomata-<version>.vsix -p <token>`.
-- **Zed**: raise `version` in `editors/zed/extension.toml`. Once that is on
-  `main`, open a pull request to
-  [zed-industries/extensions](https://github.com/zed-industries/extensions) that
-  moves the `extensions/nekomata` submodule to that commit and changes `version`
-  in `extensions.toml`. Its checks need the license files in `editors/zed`.
+1. Raise the version, and merge that to `main`:
+   - **Neovim**: `version` in `editors/neovim/package.json`. The workflow above
+     then publishes it, and there is nothing more to do.
+   - **VS Code**: `version` in `editors/vscode/package.json`, then `npm install`
+     there to update the lock file.
+   - **Zed**: `version` in `editors/zed/extension.toml`.
+2. Run `scripts/publish_editor_plugins.sh`. It compares `main` with the stores and
+   takes you through what is missing. It can be stopped and run again.
+
+The wizard builds the VS Code plug-in from `main`, has you try it, opens the
+[Marketplace's publisher page](https://marketplace.visualstudio.com/manage) for
+the upload, and sends the same file to Open VSX with a token you paste.
+
+For Zed, it prepares a pull request to
+[zed-industries/extensions](https://github.com/zed-industries/extensions) in
+`../zed-extensions`, a clone of your fork (`ZED_CLONE` sets another folder). The
+change moves the `extensions/nekomata` submodule to `main`'s commit and raises
+`version` in `extensions.toml`. Zed's checks need the license files in
+`editors/zed`. Test the plug-in in Zed at that commit, and write the pull request
+and your answers to reviewers yourself: Zed's
+[AI policy](https://github.com/zed-industries/extensions/blob/main/AI_POLICY.md)
+refuses AI-written ones, and agents.
 
 ## Adding Lua API bindings
 

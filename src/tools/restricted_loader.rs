@@ -396,6 +396,14 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>, String> {
         lx.skip_space()?;
         let line = lx.line;
         let tok = lx.token()?;
+        // The editors draw what a file holds, and raylib takes no zero byte.
+        if let Tok::Str(s) | Tok::Other(s) = &tok
+            && s.contains('\0')
+        {
+            return Err(format!(
+                "it holds a zero byte on line {line}, which the editors can't show"
+            ));
+        }
         let end = tok == Tok::Eof;
         toks.push((tok, line));
         if end {
@@ -877,5 +885,24 @@ return {
     fn a_key_set_twice_is_refused() {
         let reason = read("return { freq = 1, freq = 2 }").unwrap_err();
         assert_eq!(reason, "it sets `freq` twice");
+    }
+
+    /// The editors show a file's names, strings and errors, and raylib takes
+    /// no zero byte.
+    #[test]
+    fn a_zero_byte_is_refused_with_a_reason() {
+        for text in [
+            r#"return { event = "a\0b" }"#,
+            r#"return { ["a\x00b"] = 1 }"#,
+            "return {\n\n event = [[a\0b]] }",
+            "return { \0 }",
+        ] {
+            let line = if text.contains('\n') { 3 } else { 1 };
+            assert_eq!(
+                read_plain(text).unwrap_err(),
+                format!("it holds a zero byte on line {line}, which the editors can't show"),
+                "{text:?}"
+            );
+        }
     }
 }

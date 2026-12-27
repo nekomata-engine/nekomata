@@ -370,15 +370,16 @@ pub const GFX_TEXT_EX_ARGS: &[&str] = &[
     "any", "number", "number", "number", "number", "i32", "number", "number",
 ];
 
-/// The string `gfx.text` / `gfx.text_ex` draw for a `text` argument of
-/// any type: Lua's `tostring` result, or empty when that fails (a
-/// `__tostring` that errors).
+/// The string `gfx.text` / `gfx.text_ex` draw and `neko.measure_text`
+/// measures for a `text` argument of any type: Lua's `tostring` result, or
+/// empty when that fails (a `__tostring` that errors). What can't be drawn
+/// becomes replacement characters.
 pub fn text_arg(value: &LuaValue) -> String {
-    match value {
+    crate::font::drawable(match value {
         // Lossy, so a non-UTF-8 string still draws instead of erroring.
         LuaValue::String(s) => s.to_string_lossy(),
         other => other.to_string().unwrap_or_default(),
-    }
+    })
 }
 
 /// Installs the Lua-facing globals: `gfx`, `input`, `synth`, `nekomata`. Each is a
@@ -1221,6 +1222,18 @@ mod tests {
             *drawn.borrow(),
             ["10", "false", "nil", "hi", "faded", "1.5", "true", "nil"]
         );
+    }
+
+    /// raylib's strings end at a zero byte, and sola-raylib panics on one.
+    #[test]
+    fn text_with_a_zero_byte_or_no_utf8_draws_a_replacement_character() {
+        let lua = Lua::new();
+        for text in [r#""hi\0bye""#, r#""hi\xffbye""#] {
+            let value: LuaValue = lua.load(text).eval().unwrap();
+            assert_eq!(text_arg(&value), "hi\u{fffd}bye", "{text}");
+        }
+        let named = r#"setmetatable({}, { __tostring = function() return "a\0b" end })"#;
+        assert_eq!(text_arg(&lua.load(named).eval().unwrap()), "a\u{fffd}b");
     }
 
     #[test]

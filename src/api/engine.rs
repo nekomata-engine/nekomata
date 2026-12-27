@@ -53,15 +53,15 @@ pub(crate) fn sprite_batch(
 pub(crate) fn register_nekomata_measure_text(lua: &Lua, font: &'static Font) -> LuaResult<()> {
     let neko: LuaTable = lua.globals().get("neko")?;
     let measure = lua.create_function(
-        move |_, (s, scale, spacing): (LuaString, Option<f32>, Option<f32>)| {
-            // `LuaString` + `to_string_lossy` instead of `s: String`: a
+        move |_, (s, scale, spacing): (LuaValue, Option<f32>, Option<f32>)| {
+            // `LuaValue` + `text_arg` instead of `s: String`: a
             // Lua string containing non-UTF-8 bytes (e.g. `string.char(200)`)
             // would otherwise fail mlua's FromLua conversion at the FFI
             // boundary, and that Err path crashes on Windows MSVC
             // (longjmp through Rust frames) like the wrap helper guards
             // against. Replacement chars render visibly so the issue is
             // discoverable rather than silent.
-            let s = s.to_string_lossy();
+            let s = crate::api::text_arg(&s);
             let size = crate::font::text_size(
                 font.base_size(),
                 scale.unwrap_or(1.0),

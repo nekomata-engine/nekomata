@@ -70,7 +70,11 @@ impl DebugRows {
     pub fn overlay_lines(&self, fps: u32, dev: bool) -> Vec<String> {
         let mut lines = vec![format!("FPS: {fps}")];
         if dev {
-            lines.extend(self.rows.iter().map(|(k, v)| format!("{k}: {v}")));
+            lines.extend(
+                self.rows
+                    .iter()
+                    .map(|(k, v)| crate::font::drawable(format!("{k}: {v}"))),
+            );
         }
         lines
     }
@@ -110,5 +114,20 @@ mod tests {
         rows.set("x", "1".into());
         assert_eq!(rows.overlay_lines(60, false), vec!["FPS: 60"]);
         assert_eq!(rows.get("x"), Some("1"), "get still works");
+    }
+
+    #[test]
+    fn a_zero_byte_in_a_row_shows_as_a_replacement_character() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let store = DebugStore::default();
+        register_api(&lua, &store).unwrap();
+        lua.load(r#"neko.debug.set("a\0b", "c\0d")"#)
+            .exec()
+            .unwrap();
+        assert_eq!(
+            store.borrow().overlay_lines(60, true),
+            ["FPS: 60", "a\u{fffd}b: c\u{fffd}d"]
+        );
     }
 }

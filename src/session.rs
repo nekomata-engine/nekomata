@@ -3111,6 +3111,14 @@ mod tests {
         );
     }
 
+    /// raylib takes C strings, which end at a zero byte. It is drawn as one
+    /// replacement character, as other bytes that aren't text are.
+    #[test]
+    fn measure_text_measures_a_zero_byte_as_one_character() {
+        assert_eq!(measure_hello(r#"neko.measure_text("hi\0bye")"#), (36, 12));
+        assert_eq!(measure_hello(r#"neko.measure_text("hi\xffbye")"#), (36, 12));
+    }
+
     #[test]
     fn measure_text_rejects_a_non_number_scale() {
         let vfs = project(&[(

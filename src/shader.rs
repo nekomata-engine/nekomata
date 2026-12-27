@@ -15,6 +15,7 @@
 //! available) so that GPU resource creation and uniform writes happen
 //! on the render thread.
 
+use crate::font::drawable;
 use crate::vfs::VirtualFs;
 use sola_raylib::prelude::*;
 use std::collections::HashMap;
@@ -81,7 +82,7 @@ impl ShaderManager {
     }
 
     pub fn queue_uniform(&mut self, name: String, value: ShaderValue) {
-        self.pending_uniforms.push((name, value));
+        self.pending_uniforms.push((drawable(name), value));
     }
 
     /// Drains pending requests. Call once per frame, before drawing.
@@ -159,7 +160,7 @@ impl ShaderManager {
         };
         let vs_pair = read_with_fallback(vfs, name, "vs");
         let fs_src = match std::str::from_utf8(&fs_bytes) {
-            Ok(s) => s.to_string(),
+            Ok(s) => drawable(s.to_string()),
             Err(e) => {
                 crate::msg::err!("shader '{name}': fragment source not valid utf-8: {e}");
                 self.active = None;
@@ -168,7 +169,7 @@ impl ShaderManager {
         };
         let vs_src = match vs_pair.as_ref() {
             Some((_, bytes)) => match std::str::from_utf8(bytes) {
-                Ok(s) => Some(s.to_string()),
+                Ok(s) => Some(drawable(s.to_string())),
                 Err(e) => {
                     crate::msg::err!("shader '{name}': vertex source not valid utf-8: {e}");
                     self.active = None;
@@ -305,5 +306,12 @@ mod tests {
         let mut m = ShaderManager::new();
         m.request_set(None);
         assert!(matches!(m.pending_shader, Some(None)));
+    }
+
+    #[test]
+    fn a_uniform_name_never_holds_a_zero_byte() {
+        let mut m = ShaderManager::new();
+        m.queue_uniform("u_\0x".into(), ShaderValue::Float(1.0));
+        assert_eq!(m.pending_uniforms[0].0, "u_\u{fffd}x");
     }
 }

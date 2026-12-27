@@ -113,7 +113,7 @@ pub(crate) fn integer(value: &mlua::Value) -> Option<i64> {
 /// A table key as warnings name it.
 pub(crate) fn key_name(key: &mlua::Value) -> String {
     match key {
-        mlua::Value::String(s) => s.to_string_lossy(),
+        mlua::Value::String(s) => crate::font::drawable(s.to_string_lossy()),
         mlua::Value::Integer(i) => format!("[{i}]"),
         other => format!("[{}]", other.type_name()),
     }
@@ -174,5 +174,12 @@ mod tests {
         assert_eq!(error_of("while true do end"), TOO_LONG);
         let doubled = "local s = 'x' while true do s = s .. s end";
         assert_eq!(error_of(doubled), TOO_MUCH_MEMORY);
+    }
+
+    #[test]
+    fn a_key_with_a_zero_byte_is_named_with_a_replacement_character() {
+        let lua = mlua::Lua::new();
+        let key = mlua::Value::String(lua.create_string("a\0b").unwrap());
+        assert_eq!(key_name(&key), "a\u{fffd}b");
     }
 }

@@ -66,7 +66,7 @@ pub fn register_api(lua: &Lua, store: &MenuItemStore) -> LuaResult<()> {
     let s = Rc::clone(store);
     let menu_item = lua.create_function(move |lua, (label, cb): (LuaString, LuaFunction)| {
         let mut items = s.borrow_mut();
-        let label = label.to_string_lossy();
+        let label = crate::font::drawable(label.to_string_lossy());
         if let Some(item) = items.iter_mut().find(|i| i.label == label) {
             let old = std::mem::replace(&mut item.callback, lua.create_registry_value(cb)?);
             lua.remove_registry_value(old)?;
@@ -98,4 +98,21 @@ pub fn register_api(lua: &Lua, store: &MenuItemStore) -> LuaResult<()> {
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_byte_in_a_label_shows_as_a_replacement_character() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let store = new_store();
+        register_api(&lua, &store).unwrap();
+        lua.load(r#"neko.menu_item("Join\0Bob", function() end)"#)
+            .exec()
+            .unwrap();
+        assert_eq!(snapshot_labels(&store), ["Join\u{fffd}Bob"]);
+    }
 }

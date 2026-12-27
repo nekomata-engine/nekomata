@@ -1,9 +1,10 @@
 //! Display + filesystem-safe rendering of a game's project name.
-//! `display()` is the verbatim user string for the window title, macOS
-//! `.app/` directory, and Info.plist *Name keys. `slug()` is the ASCII
-//! kebab-case form for archive filenames, exe names, and the bundle
-//! binary. Source of truth is `_config().name`, with the project
-//! directory name (passed by the caller) as fallback.
+//! `display()` is the user's string (with a zero byte replaced, which
+//! raylib can't take) for the window title, macOS `.app/` directory, and
+//! Info.plist *Name keys. `slug()` is the ASCII kebab-case form for archive
+//! filenames, exe names, and the bundle binary. Source of truth is
+//! `_config().name`, with the project directory name (passed by the caller)
+//! as fallback.
 
 const FALLBACK_DISPLAY: &str = "Nekomata";
 const FALLBACK_SLUG: &str = "game";
@@ -22,7 +23,7 @@ impl ProjectName {
 
         let display = configured
             .or(hint)
-            .map(String::from)
+            .map(|name| crate::font::drawable(name.to_string()))
             .unwrap_or_else(|| FALLBACK_DISPLAY.to_string());
 
         // Slug from the display first; if that has nothing slug-able
@@ -143,5 +144,12 @@ mod tests {
     fn resolve_falls_back_to_game_when_nothing_slugable_anywhere() {
         let p = ProjectName::resolve(Some("!!!"), Some("???"));
         assert_eq!(p.slug(), FALLBACK_SLUG);
+    }
+
+    #[test]
+    fn a_zero_byte_in_the_name_shows_as_a_replacement_character() {
+        let p = ProjectName::resolve(Some("My\0Game"), None);
+        assert_eq!(p.display(), "My\u{fffd}Game");
+        assert_eq!(p.slug(), "my-game");
     }
 }

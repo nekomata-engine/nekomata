@@ -1,0 +1,14 @@
+{
+  "title": "Mypong",
+  "author": "kc00l",
+  "url": "https://github.com/adamico",
+  "license": "MIT",
+  "description": "Pong with Twists, Smashes and Blocks: wind your Paddle up, let it swing into the Ball and set it on fire, against a CPU opponent that adapts to you or a friend.",
+  "tags": [
+    "pong",
+    "arcade",
+    "two players",
+    "gamepad"
+  ],
+  "engine": "4.0.0"
+}

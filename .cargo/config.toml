@@ -48,6 +48,9 @@ rustflags = [
   # Raw touch points on web come from the browser's touch events, not
   # raylib's 8-slot touch state (see the file for why).
   "-C", "link-arg=--js-library=web/neko_touch.js",
+  # Pointer lock for `input.set_mouse_grabbed`, adding up every movement
+  # event (see the file for why).
+  "-C", "link-arg=--js-library=web/neko_mouse.js",
   # Connections (`net`) go through the browser's own WebSocket.
   "-C", "link-arg=--js-library=web/neko_net.js",
   # Baked into nekomata.js so custom shells inherit it: suspends Web Audio

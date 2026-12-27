@@ -1391,6 +1391,23 @@ function input.set_mouse_visible(visible) end
 ---@return boolean
 function input.mouse_visible() end
 
+---Keep the mouse inside the game view, or let it go. While it is held, the
+---OS cursor is hidden, and `input.mouse()` still follows the movement but
+---stops at the sides of the view, so draw a cursor of your own.
+---
+---The engine lets go by itself in the pause menu, on a script error and
+---while another window is in front, then takes the mouse again. A reset
+---lets go for good. On the web the browser gives the mouse on the next
+---click or key press, and Esc takes it back and opens the pause menu.
+---@param grabbed boolean  true to hold the mouse, false to let it go
+function input.set_mouse_grabbed(grabbed) end
+
+---Returns true while the mouse is held inside the game view. After
+---`input.set_mouse_grabbed(true)` it turns true on the next frame, or on
+---the web once the browser agrees: until then, ask the player to click.
+---@return boolean
+function input.mouse_grabbed() end
+
 ---Engine-level info. The per-domain APIs (`gfx`, `input`) are top-level
 ---globals, not fields on this table.
 ---@class Nekomata

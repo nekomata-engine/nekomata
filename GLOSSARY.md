@@ -343,6 +343,11 @@ details, no specs.
   for no player in particular is fired by anyone's device.
   _Avoid_: pad number, gamepad slot (a slot can change when a pad
   reconnects).
+- **Mouse grab** — the game holding the mouse inside its view while it
+  is played, so it can't reach another window. The player gets it back in
+  the pause menu.
+  _Avoid_: mouse capture (a capture is a screenshot or GIF), mouse lock
+  (the mouse still moves).
 - **Touch point** — one finger currently on a touch screen, addressed by
   a 1-based index it keeps until it lifts, and reported in **game-space
   pixels**. On the **web build** a tap also counts as a mouse press.

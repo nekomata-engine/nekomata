@@ -254,11 +254,7 @@ impl PauseMenu {
 
         if !self.open {
             if inputs.toggle {
-                self.open = true;
-                self.view = View::Top;
-                self.top_selected = 0;
-                self.key_config = None;
-                self.pad_config = None;
+                self.show();
             }
             return None;
         }
@@ -342,6 +338,15 @@ impl PauseMenu {
             self.reported_open = self.open;
             self.open
         })
+    }
+
+    /// Opens the menu on its first row.
+    pub fn show(&mut self) {
+        self.open = true;
+        self.view = View::Top;
+        self.top_selected = 0;
+        self.key_config = None;
+        self.pad_config = None;
     }
 
     pub fn just_closed(&self) -> bool {

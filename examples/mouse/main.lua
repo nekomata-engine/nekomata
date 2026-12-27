@@ -65,6 +65,9 @@ function _update(dt)
   if input.pressed(input.BTN3) then
     input.set_mouse_visible(not input.mouse_visible())
   end
+  if input.pressed(input.BTN4) then
+    input.set_mouse_grabbed(not input.mouse_grabbed())
+  end
 
   -- Scroll up / down to cycle spark color. Match on > 0 / < 0 rather
   -- than equality with 1 / -1 since trackpads emit fractional per-frame
@@ -110,8 +113,8 @@ function _draw(_dt)
 
   local mx, my = input.mouse()
   -- Only draw the custom cursor when the OS cursor is hidden, so the
-  -- two don't overlap and double-render.
-  if not input.mouse_visible() then
+  -- two don't overlap and double-render. A grabbed mouse hides it too.
+  if not input.mouse_visible() or input.mouse_grabbed() then
     draw_cursor(mx, my)
   end
 
@@ -119,9 +122,12 @@ function _draw(_dt)
   gfx.text("Left click: burst   Right click: clear", 4, 14, gfx.COLOR_LIGHT_GRAY)
   local b3 = input.mapping_for(input.BTN3) or "BTN3"
   gfx.text(b3 .. " toggles OS cursor", 4, 24, gfx.COLOR_LIGHT_GRAY)
-  gfx.text("Scroll: spark color", 4, 34, gfx.COLOR_LIGHT_GRAY)
+  local b4 = input.mapping_for(input.BTN4) or "BTN4"
+  gfx.text(b4 .. " keeps the mouse in the game: " .. tostring(input.mouse_grabbed()), 4, 34,
+    gfx.COLOR_LIGHT_GRAY)
+  gfx.text("Scroll: spark color", 4, 44, gfx.COLOR_LIGHT_GRAY)
   local over = mouse_in_game()
-  gfx.text("mouse_over: " .. tostring(over), 4, 44,
+  gfx.text("mouse_over: " .. tostring(over), 4, 54,
     over and gfx.COLOR_GREEN or gfx.COLOR_RED)
 
   -- Swatch row: one filled square per color, white outline around the

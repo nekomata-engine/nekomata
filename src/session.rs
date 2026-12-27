@@ -341,6 +341,8 @@ struct Session {
     sprites: SpriteSheet,
     /// Textures behind the `gfx.img*` draw calls.
     image_textures: ImageTextures,
+    /// Holds the mouse inside the game view when the game asks.
+    mouse_grab: crate::mouse_grab::MouseGrab,
     /// The **game** this session runs. Its engine link owns the active
     /// post-process `Shader` (a GPU resource), so the game must drop
     /// before `rl`, for the same reason `rt` does: its `Drop`
@@ -561,6 +563,7 @@ impl Session {
             camera: std::cell::Cell::new(Camera::default()),
             pause: PauseMenu::new(),
             gamepad_probe: input::GamepadProbe::new(),
+            mouse_grab: crate::mouse_grab::MouseGrab::default(),
             pad_history,
             input_swallow: input::InputSwallow::new(),
             finger_tracker: crate::touch::FingerTracker::new(),
@@ -1001,6 +1004,15 @@ impl Session {
         if self.should_quit {
             return false;
         }
+        // The browser keeps the Esc that takes the mouse back from the
+        // game, so the menu that press asks for opens here.
+        if self.mouse_grab.take_broken()
+            && self.game.config().pause_menu
+            && !self.pause.open
+            && !self.pause.just_closed()
+        {
+            self.pause.show();
+        }
 
         let screen_w = self.rl.get_screen_width();
         let screen_h = self.rl.get_screen_height();
@@ -1050,6 +1062,7 @@ impl Session {
                 prior_pad: prior_state.last_pad(),
             },
         );
+        self.update_mouse_grab(&mut sampled);
         sampled.set_touches(
             &touches,
             self.rl.get_screen_width(),
@@ -1091,8 +1104,11 @@ impl Session {
 
         // Apply any cursor-visibility toggle that user Lua requested
         // last frame (or during `_init`). Done here while `&mut rl` is
-        // free, before `begin_texture_mode` borrows it.
-        if let Some(visible) = self.game.link().input.pending_cursor.take() {
+        // free, before `begin_texture_mode` borrows it. A grabbed mouse
+        // waits: showing or hiding it would let it go.
+        if !self.mouse_grab.held()
+            && let Some(visible) = self.game.link().input.pending_cursor.take()
+        {
             input::set_mouse_visible(&mut self.rl, visible);
         }
 
@@ -1173,6 +1189,34 @@ impl Session {
         // single bool check.
         self.diag.record(dt, self.game.frame().lua);
         true
+    }
+
+    /// Holds the mouse for a game that asked, and only while it is being
+    /// played: the pause menu, a script error and another window each get
+    /// the mouse back.
+    fn update_mouse_grab(&mut self, sampled: &mut input::InputState) {
+        let config = self.game.config();
+        let bridge = &self.game.link().input;
+        let request = crate::mouse_grab::GrabRequest {
+            asked: bridge.grab_wanted.get(),
+            playing: !self.pause.open
+                && self.game.last_error().is_none()
+                && self.rl.is_window_focused(),
+        };
+        self.mouse_grab.update(
+            &mut self.rl,
+            request,
+            crate::mouse_grab::GrabFrame {
+                res: config.resolution,
+                pixel_perfect: config.pixel_perfect,
+                mouse: sampled.mouse_position(),
+                cursor_visible: bridge.cursor_visible.get(),
+            },
+        );
+        bridge.grabbed.set(self.mouse_grab.held());
+        if let Some(at) = self.mouse_grab.position() {
+            sampled.hold_mouse_at(at);
+        }
     }
 
     /// Emits the verbose-mode startup snapshot. One-shot, called from

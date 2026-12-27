@@ -1210,6 +1210,14 @@ impl InputState {
         }
     }
 
+    /// Puts the mouse at game-space `(x, y)`, where the **mouse grab**
+    /// holds it: raylib's own position means nothing meanwhile.
+    pub fn hold_mouse_at(&mut self, (x, y): (i32, i32)) {
+        self.mouse_x = x;
+        self.mouse_y = y;
+        self.cursor_on_screen = true;
+    }
+
     /// Test-only snapshot with the mouse at game-space `(x, y)`.
     #[cfg(test)]
     pub fn with_mouse_for_test(x: i32, y: i32, cursor_on_screen: bool) -> Self {

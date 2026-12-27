@@ -710,6 +710,8 @@ input.mouse_released(button)
 input.mouse_scroll()
 input.set_mouse_visible(visible)
 input.mouse_visible()
+input.set_mouse_grabbed(grabbed)
+input.mouse_grabbed()
 
 input.MOUSE_LEFT, input.MOUSE_RIGHT, input.MOUSE_MIDDLE
 
@@ -1750,6 +1752,28 @@ is a two-player game with a join screen.
 - `input.mouse_visible()` — true when the OS cursor is currently shown. Reflects
   the latest `set_mouse_visible` call synchronously, so toggling reads
   consistently: `input.set_mouse_visible(not input.mouse_visible())`.
+- `input.set_mouse_grabbed(grabbed)` — keep the mouse inside the game view, or
+  let it go. For games that aim with the mouse, where a click outside the window
+  would switch to another program. While the mouse is held:
+  - the OS cursor is hidden, whatever `set_mouse_visible` says, so draw your own;
+  - `input.mouse()` follows the movement and stops at the sides of the view, so
+    it never reports the letterbox bars.
+
+  The engine lets go in the pause menu, on a script error and while another
+  window is in front, and takes the mouse again afterwards, where it was. A reset
+  lets go for good. There is nothing to hold on Android.
+- `input.mouse_grabbed()` — true while the mouse is held.
+
+  **On the web, the browser decides.** It gives the mouse only on a click or a
+  key press, so a call made in `_init` takes effect at the player's next one. Esc
+  takes the mouse back and opens the pause menu. Some pages that embed a game
+  don't allow it at all. Show a hint while the mouse is free:
+
+  ```lua
+  if not input.mouse_grabbed() then
+    gfx.text("Click to play", 8, 8, gfx.COLOR_WHITE)
+  end
+  ```
 
 #### Direct keyboard (if you really need it)
 

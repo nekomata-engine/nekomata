@@ -7,6 +7,54 @@ not edit by hand. The commits left out are in `git log`.
 Pre-fork history (upstream usagi releases through 1.1.0-dev) lives in
 `git log` and the upstream repository.
 
+## [4.1.0] - 2026-12-27
+
+### Highlights
+
+- **Online games:** `net.connect` links your game to a WebSocket server, with the same code on desktop, web and Android.
+- **Nekomata in your code editor:** plug-ins for VS Code, Zed and Neovim mark script errors, complete asset names and show your palette's colors.
+- **Local versus on Android:** each gamepad joins as its own player.
+- **Full games on the website:** the community page plays games from their own repositories.
+
+### Tools window
+
+- `nekomata tools` opens an instrument, song or animation file in its tab, also from your code editor
+
+### Input
+
+- **Fixed:** the Amazon Luna over Bluetooth and the 2026 Steam Controller work on Linux
+
+### Lua API
+
+- games go online: `net.connect` opens a WebSocket connection to your server, on desktop, web and Android
+- **Fixed:** text with a zero byte no longer crashes the game
+
+### Command line and export
+
+- `nekomata init --editor zed` adds nekomata's commands as Zed tasks
+- `nekomata check --report` writes the script error to a file as JSON
+- `nekomata lsp` marks script errors in your code editor when you save and while `nekomata dev` runs
+- your code editor completes image, music and sample names, and VS Code and Zed show the image beside its name
+- your code editor shows the project's own color beside each `gfx.COLOR_*`
+- plug-ins for VS Code, Zed and Neovim mark script errors, run nekomata's commands and add completion snippets
+- **Fixed:** killing nekomata on Windows also ends the LuaJIT game it runs
+- **Fixed:** `nekomata check` reports a game that hangs in a coroutine, inside one call such as `os.execute`, on Windows or on LuaJIT
+- **Fixed:** `nekomata check` runs that overlap no longer change each other's save
+- **Fixed:** `sends.lua`, `sends/` and the palette and sheet edits can't call Lua functions, open other files or use up all memory
+
+### Platforms
+
+- on Android, each gamepad can join as its own player, and frees its number when it disconnects
+
+### Examples
+
+- the echo example exchanges messages with its own small server
+
+### Website
+
+- the website has a changelog page for the latest release
+- the community page has full games, played on the site from their own repositories
+
 ## [4.0.0] - 2026-12-24
 
 ### Highlights

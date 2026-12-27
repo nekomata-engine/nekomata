@@ -72,6 +72,10 @@ builds: `just check-zed` does. `editors/vscode` is a Node package that
 `just build-vscode` builds into its `.vsix`. `editors/neovim` is Lua for Neovim,
 not for nekomata: `just check-neovim` lints it, and `just lint-lua` leaves it out.
 
+`site/` is the website and its community games: Node, apart from the engine's
+build, published by each merge to `main`. The `website` skill has its rules; a
+game's `source` submodule moves only through the "Share a game" issue.
+
 ### Platform gating
 
 Gate on the cfg aliases `build.rs` defines, never on a raw `target_os`

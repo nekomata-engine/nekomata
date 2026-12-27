@@ -253,6 +253,42 @@ file onto it and Nekomata runs it like `nekomata run`.
 You can also run Nekomata commands without a path to have them run in the current
 directory, like `nekomata dev` or `nekomata export`.
 
+### Checking a game on GitHub
+
+If your game is in a GitHub repository, GitHub can check it on every pull
+request. Add `.github/workflows/check.yml`:
+
+```yaml
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: nekomata-engine/nekomata/.github/workflows/game-check.yml@main
+```
+
+It installs Nekomata, runs `./run_tests.sh` if your repository has one, then
+`nekomata check` on the game. The version it installs is the one in a file named
+`.nekomata-version`, such as `4.2.0`, or the latest release without that file.
+
+Two settings go under `with:`, below `uses:`, when you need them:
+
+```yaml
+    with:
+      folder: game
+      more: |
+        nekomata check --frames 1500 play_through.lua
+        nekomata check sounds
+```
+
+- `folder` is where `main.lua`, `run_tests.sh` and `.nekomata-version` are, if
+  they aren't at the root of the repository.
+- `more` is more commands to run, one per line, from that folder.
+
 ### Zed tasks
 
 `nekomata init --editor zed` also writes `.zed/tasks.json`, so you can start

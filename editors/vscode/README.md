@@ -26,7 +26,7 @@ and the rest keeps working.
 
 ## Install
 
-You need an engine newer than v4.0.0, which has no `nekomata lsp` command. To use
+You need nekomata v4.1.0 or later, the first with the `nekomata lsp` command. To use
 one that isn't on your `PATH`, [set its path](#settings).
 
 1. In VS Code, open the Extensions panel (**Ctrl+Shift+X**, **Cmd+Shift+X** on

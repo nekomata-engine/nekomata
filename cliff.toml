@@ -66,6 +66,20 @@ sort_commits = "oldest"
 # one standing for several commits, the others skipped below. A pattern
 # quotes enough of the subject to match no later commit, and ends in `.*`.
 commit_preprocessors = [
+  # 4.1.0
+  { pattern = '^feat\(api\): games open ws:// connections and exchange messages on.*', replace = "feat(api): games go online: `net.connect` opens a WebSocket connection to your server, on desktop, web and Android" },
+  { pattern = '^feat\(tools\): nekomata tools opens an instrument, song or animation.*', replace = "feat(tools): `nekomata tools` opens an instrument, song or animation file in its tab, also from your code editor" },
+  { pattern = '^feat\(cli\): nekomata lsp marks a script error in your code editor when.*', replace = "feat(cli): `nekomata lsp` marks script errors in your code editor when you save and while `nekomata dev` runs" },
+  { pattern = '^feat\(cli\): a plug-in for VS Code marks script errors and runs.*', replace = "feat(cli): plug-ins for VS Code, Zed and Neovim mark script errors, run nekomata's commands and add completion snippets" },
+  { pattern = '''^feat\(cli\): your code editor completes the project's image, music and.*''', replace = "feat(cli): your code editor completes image, music and sample names, and VS Code and Zed show the image beside its name" },
+  { pattern = '''^feat\(cli\): your code editor shows the project's own color beside each.*''', replace = "feat(cli): your code editor shows the project's own color beside each `gfx.COLOR_*`" },
+  { pattern = '^feat\(cli\): nekomata check --report writes the script error to a file.*', replace = "feat(cli): `nekomata check --report` writes the script error to a file as JSON" },
+  { pattern = '^fix\(cli\): nekomata check reports a hang in a coroutine, and in a game.*', replace = "fix(cli): `nekomata check` reports a game that hangs in a coroutine, inside one call such as `os.execute`, on Windows or on LuaJIT" },
+  { pattern = '''^fix\(cli\): checks that overlap no longer change each other's save.*''', replace = "fix(cli): `nekomata check` runs that overlap no longer change each other's save" },
+  { pattern = '^fix\(cli\): killing nekomata on Windows also ends the luajit game it.*', replace = "fix(cli): killing nekomata on Windows also ends the LuaJIT game it runs" },
+  { pattern = '''^fix\(cli\): a project's edits and sends files can't open other files or.*''', replace = "fix(cli): `sends.lua`, `sends/` and the palette and sheet edits can't call Lua functions, open other files or use up all memory" },
+  { pattern = '^feat\(android\): each gamepad can join as its own player, and frees its.*', replace = "feat(android): on Android, each gamepad can join as its own player, and frees its number when it disconnects" },
+  { pattern = '^docs\(api\): an echo example with its own server, and a full manual.*', replace = "feat(examples): the echo example exchanges messages with its own small server" },
   # 4.0.0
   { pattern = '^feat\(song\)!: HOP ends its phrase and starts the next one at step.*', replace = "feat(song)!: HOP ends its phrase and starts the next one at step xx, as on the M8, and HOPFF stops the track; `nekomata migrate` lists the songs to check" },
   { pattern = '''^feat\(song\): nekomata migrate turns a song's loop into a loop back.*''', replace = "feat(song)!: a song's `loop` field goes; `nekomata migrate` turns it into a loop back on the song's last row" },
@@ -121,6 +135,13 @@ commit_parsers = [
   # covers: `Changelog: skip` at the end of the commit message.
   { footer = '^[Cc]hangelog: *skip', skip = true },
   # The same, for commits already on main without that line.
+  # 4.1.0
+  { field = "id", skip = true, pattern = '''(?x)^(
+    231fde5e361e|24b843094e55|2de69439eec4|3d43bd2876f1|3f75cbf0717b|
+    42b58d2f6263|4d5972d746e1|5024cadfaa5a|536d1e13a557|924be7b85576|
+    9ab544b32e8b|a26068b52df6|b7a8756e0227|bafb396ab126|bc45a29c84a1|
+    cfbab6f84573|d95f2b963eb8|e28e6c84e47e|eab05da6d429
+  )''' },
   # 4.0.0
   { field = "id", skip = true, pattern = '''(?x)^(
     0423e7a86b42|042c1febdae9|059b73187398|067e3b1c95f9|0b285983cc9c|

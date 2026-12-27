@@ -30,8 +30,10 @@ You need nekomata v4.1.0 or later, the first with the `nekomata lsp` command. To
 one that isn't on your `PATH`, [set its path](#settings).
 
 1. In VS Code, open the Extensions panel (**Ctrl+Shift+X**, **Cmd+Shift+X** on
-   macOS), search for **Nekomata** and install it. If it isn't there,
-   [install it from a file](#install-from-a-file).
+   macOS), search for **Nekomata** and install it. It's in the
+   [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=nekomata-engine.nekomata),
+   and on [Open VSX](https://open-vsx.org/extension/nekomata-engine/nekomata)
+   for VSCodium and other code editors built on VS Code.
 2. Open your project's folder. If VS Code asks whether you trust it, say yes if
    it's a project whose code you'd run.
 

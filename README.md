@@ -91,7 +91,8 @@ Bring your own sprite editor, map editor and `.wav` sound tools.
 
 ## In your code editor
 
-Plug-ins for [VS Code](editors/vscode/README.md), [Zed](editors/zed/README.md)
+Plug-ins for [VS Code](https://marketplace.visualstudio.com/items?itemName=nekomata-engine.nekomata),
+[Zed](editors/zed/README.md)
 and [Neovim](https://github.com/nekomata-engine/nekomata.nvim) mark script
 errors on their line when you save and while `nekomata dev` runs. They also
 complete image, music and sample names, show your palette's colors beside

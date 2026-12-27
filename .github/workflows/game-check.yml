@@ -36,8 +36,12 @@ jobs:
           if [ -f .nekomata-version ]; then
             version="v$(tr -d '[:space:]' < .nekomata-version)"
           fi
-          curl -fsSL "https://raw.githubusercontent.com/nekomata-engine/nekomata/${version:-main}/scripts/install.sh" -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" ${version:+"$version"}
+          install() {
+            curl -fsSL "https://raw.githubusercontent.com/nekomata-engine/nekomata/${version:-main}/scripts/install.sh" -o "$RUNNER_TEMP/install.sh" &&
+              sh "$RUNNER_TEMP/install.sh" ${version:+"$version"}
+          }
+          # GitHub's downloads sometimes answer with a passing 503.
+          install || { sleep 10; install; } || { sleep 30; install; }
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run the game's tests

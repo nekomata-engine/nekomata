@@ -60,7 +60,7 @@ jobs:
       - name: Test the pages in WebKit, Safari's engine
         run: npm run test:browser
         env:
-          BROWSER: webkit
+          SITE_BROWSER: webkit
 
       - name: Start every game in Chromium
         run: npm run test:games

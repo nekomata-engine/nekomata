@@ -1,5 +1,5 @@
 // Opens the built site in a real browser: `npm run build`, then
-// `npm run test:browser`. BROWSER picks chromium (the default), webkit
+// `npm run test:browser`. SITE_BROWSER picks chromium (the default), webkit
 // (Safari's engine) or firefox. Needs Playwright, like shots.mjs.
 
 import assert from "node:assert/strict";

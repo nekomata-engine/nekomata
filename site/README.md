@@ -113,7 +113,7 @@ visitor's own computer too. The game gets `error`, then `close`, from
 `npm run test:browser` opens the built site and plays: by keyboard, by the
 touch buttons and by touching the game. It also tries the editor's buttons,
 the searches, the sounds and the copy buttons. It needs Playwright, like the
-pictures. `BROWSER=webkit npm run test:browser` picks another browser; the
+pictures. `SITE_BROWSER=webkit npm run test:browser` picks another browser; the
 workflow runs Chromium and WebKit.
 
 `npm run test:games` starts every game once, in Chromium. It fails if a game

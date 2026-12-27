@@ -77,3 +77,20 @@ fn the_echo_example_says_when_the_connection_is_lost() {
     online.step_until("State.scene == 'offline'");
     assert_eq!(online.eval::<String>("State.problem"), "Connection lost");
 }
+
+/// A server may say more than the game asked for.
+#[test]
+fn the_echo_example_ignores_a_message_it_didnt_wait_for() {
+    let server = TestServer::websocket(|client| {
+        let _ = client.send("surprise".into());
+        let _ = client.close(None);
+        while client.read().is_ok() {}
+    });
+    let mut online = example(&server.url());
+    online.step_until("State.scene == 'offline'");
+    assert_eq!(
+        online.eval::<String>("State.problem"),
+        "Closed by the server"
+    );
+    assert_eq!(online.eval::<usize>("State.echoes"), 0);
+}

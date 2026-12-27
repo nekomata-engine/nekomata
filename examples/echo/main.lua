@@ -59,11 +59,14 @@ local function on_event(e)
     State.scene = "online"
   elseif e.type == "message" then
     -- Messages arrive in the order they were sent, so this is the echo of
-    -- the oldest one still waiting.
-    State.echoes += 1
-    local message = State.messages[State.echoes]
-    message.echo = e.data
-    message.took = neko.elapsed - message.sent_at
+    -- the oldest one still waiting. Another server may send what nobody
+    -- waits for, which has no place here.
+    local message = State.messages[State.echoes + 1]
+    if message then
+      State.echoes += 1
+      message.echo = e.data
+      message.took = neko.elapsed - message.sent_at
+    end
   elseif e.type == "error" then
     -- `e.message` is for the developer. The player gets a plain sentence.
     print(e.message)

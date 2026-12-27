@@ -12,6 +12,7 @@ import { VISUALS, soundButton } from "./visuals.mjs";
 const NAV = [
   ["manual", "Manual", "manual/index.html"],
   ["play", "Examples", "play/index.html"],
+  ["games", "Games", "community/index.html#games"],
   ["community", "Community", "community/index.html"],
 ];
 
@@ -332,7 +333,7 @@ export function communityIndex({ items, version }) {
     </div>
   </div>
   <p id="item-none" hidden>No results.</p>
-  ${kinds.map((k) => html`<section class="kind"><h2>${k.title}</h2><p>${k.blurb}</p><ul class="cards items">${k.items.map((i) => itemCard(i, "../"))}</ul></section>`)}
+  ${kinds.map((k) => html`<section class="kind" id="${k.id}"><h2>${k.title}</h2><p>${k.blurb}</p><ul class="cards items">${k.items.map((i) => itemCard(i, "../"))}</ul></section>`)}
 </div>
 <section class="field" id="share">
   <div class="wrap">
@@ -354,7 +355,7 @@ function gamePage({ item, version }) {
     title: item.title,
     description: item.description,
     prefix: "../../",
-    here: "community",
+    here: "games",
     version,
     body: html`<div class="wrap">
   <p class="crumb"><a href="../index.html">Community</a> / ${item.kind.title}</p>

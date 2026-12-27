@@ -260,6 +260,37 @@ test("the community page finds items by word and by kind", () =>
     assert.equal(await shown.count(), all);
   }));
 
+test("the menu's Games link shows the games, also after a search hid them", () =>
+  visit("community/", desktop, async (page) => {
+    const games = page.locator("#games");
+    await page.locator("#item-search").fill("coyote");
+    await page.locator('[data-filter="palettes"]').click();
+    assert.equal(await games.isVisible(), false);
+    await page.locator(".top nav a", { hasText: "Games" }).click();
+    assert.ok(await games.isVisible());
+    assert.equal(new URL(page.url()).hash, "#games");
+  }));
+
+for (const [name, size] of Object.entries({ desktop, phone })) {
+  test(`the menu stays at the top while the page scrolls, clear of the heading a link goes to, on a ${name}`, () =>
+    visit("manual/input.html", size, async (page) => {
+      const link = page.locator(".toc a").last();
+      const heading = page.locator(`[id="${(await link.getAttribute("href")).slice(1)}"]`);
+      await link.click();
+      await page.waitForFunction(() => scrollY > 200);
+      const menu = await page.locator(".top nav").boundingBox();
+      assert.ok(menu.y >= 0 && menu.y + menu.height < 100, `the menu is at ${menu.y}`);
+      assert.ok((await heading.boundingBox()).y >= menu.y + menu.height);
+    }));
+}
+
+test("the menu scrolls away on a phone held sideways", () =>
+  visit("manual/input.html", { viewport: { width: 844, height: 390 } }, async (page) => {
+    await page.evaluate(() => scrollTo(0, 900));
+    await page.waitForFunction(() => scrollY > 200);
+    assert.ok((await page.locator(".top").boundingBox()).y < -100);
+  }));
+
 test("the cheatsheet's search narrows it", () =>
   visit("manual/cheatsheet.html", desktop, async (page) => {
     const shown = page.locator(".sheet dl > div:visible");

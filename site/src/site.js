@@ -73,12 +73,16 @@ if (itemSearch) {
     }
     document.getElementById("item-none").hidden = any;
   };
-  for (const chip of chips) {
-    chip.addEventListener("click", () => {
-      for (const c of chips) c.setAttribute("aria-pressed", c === chip);
-      update();
-    });
-  }
+  const pick = (chip) => {
+    for (const c of chips) c.setAttribute("aria-pressed", c === chip);
+    update();
+  };
+  for (const chip of chips) chip.addEventListener("click", () => pick(chip));
+  // The menu's Games link has nowhere to go while a search hides the games.
+  document.querySelector('.top a[href$="#games"]').addEventListener("click", () => {
+    itemSearch.value = "";
+    pick(chips[0]);
+  });
   itemSearch.addEventListener("input", update);
   update(); // the browser may have kept the last search
 }

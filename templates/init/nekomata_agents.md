@@ -113,3 +113,27 @@ to check it.
 - With `lua-language-server` installed,
   `lua-language-server --check=. --checklevel=Information` lints the project
   against `meta/nekomata.lua` (`lowercase-global` reports at Information).
+- On GitHub, Nekomata has a workflow that runs these checks on each pull
+  request: the manual's `### Checking a game on GitHub`. Call it rather than
+  writing one.
+
+## Publishing
+
+`nekomata export` makes the builds players download: the manual's `## Export`.
+
+Nekomata's website has a page of games people play in the browser. It plays one
+commit of the game's public repository, on one engine version, until a new one is
+asked for. Adding a game and updating it go the same way, and only this way:
+
+1. Tag the release in the game's repository and push the tag.
+2. The developer opens an issue with
+   [the form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml).
+   Give them each answer, ready to paste: the tag, the engine version the game is
+   tested on, and for an update only what changed. The Rights box is theirs to tick.
+3. A comment on the issue says what to fix, or that the check passed. To fix
+   something, edit the same issue: it is checked again.
+4. Nekomata's maintainer reads the code, plays the game and accepts it. The issue
+   closes when the version is on the site.
+
+What a game needs to be accepted (size, `game_id`, cover):
+<https://github.com/nekomata-engine/nekomata/blob/main/site/community/README.md#games>.

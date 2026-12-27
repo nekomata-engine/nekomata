@@ -82,6 +82,11 @@ that its author opened.
    in a temporary folder and opens the game.
 6. **Merge it.** That publishes the game and closes the issue.
 
+Only these pull requests move a game to another commit. `ci ok` fails on any
+other branch of this repository that adds a game or changes its `source`
+(`scripts/check_game_moves.sh`). Removing a game, GitHub's "Revert" button and
+an author's own fork are fine.
+
 Accepting an issue again replaces its pull request's branch, and any change
 made there by hand.
 

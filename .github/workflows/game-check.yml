@@ -1,0 +1,58 @@
+name: game check
+
+# Reusable: tests a game in its own repository, without a window. Games call
+# it at @main (NEKOMATA_MANUAL.md, "Checking a game on GitHub"), so its inputs
+# have to keep working. ci.yml tries it on an example.
+
+on:
+  workflow_call:
+    inputs:
+      folder:
+        description: Where main.lua is, if it isn't at the root
+        type: string
+        default: .
+      more:
+        description: More commands to run in that folder, one per line
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  game:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.folder }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nekomata
+        run: |
+          version=""
+          if [ -f .nekomata-version ]; then
+            version="v$(tr -d '[:space:]' < .nekomata-version)"
+          fi
+          curl -fsSL "https://raw.githubusercontent.com/nekomata-engine/nekomata/${version:-main}/scripts/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" ${version:+"$version"}
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run the game's tests
+        run: |
+          if [ -f run_tests.sh ]; then
+            bash run_tests.sh
+          else
+            echo "No run_tests.sh here."
+          fi
+
+      - name: Start the game without a window
+        run: nekomata check .
+
+      - name: Run the game's other checks
+        if: inputs.more != ''
+        env:
+          MORE: ${{ inputs.more }}
+        run: bash -exo pipefail -c "$MORE"

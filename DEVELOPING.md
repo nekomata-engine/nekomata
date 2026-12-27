@@ -466,6 +466,14 @@ Linux arm64 runs live in `platforms.yml` (below). Jobs:
 - `site`: `site-build.yml` builds the website and tests its pages and games in
   browsers. Runs on a PR that touches `site/**`, its workflows or the "Share a
   game" form. On `main`, `site.yml` runs the same before it publishes.
+- `game-moves` (check name `community games`): `scripts/check_game_moves.sh`
+  fails a PR from a branch of this repository that adds a community game or
+  moves its `source`, unless the branch is `community-game/<issue>` (from the
+  `accept-game` label or `just add-game`) or a `revert-` one. Runs the script's
+  own tests first.
+- `game-check`: `game-check.yml`, the workflow that games in other repositories
+  call to test themselves, on one example. Runs on a change to that file. Games
+  call it at `@main`, so a merge changes their CI at once.
 - `zed` (check name `zed plug-in`): `just check-zed`, on a change to
   `editors/zed/**`, the justfile or `ci.yml`.
 - `vscode` (check name `vs code plug-in`): `just build-vscode`, on a change to

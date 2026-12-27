@@ -81,4 +81,4 @@ export const EXAMPLE_GROUPS = [
   },
 ];
 
-export const SKIP = ["luajit", "resolution", "diagnostics", "pixel_perfect", "sprites"];
+export const SKIP = ["luajit", "resolution", "diagnostics", "pixel_perfect", "sprites", "echo"];

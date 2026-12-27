@@ -1543,6 +1543,7 @@ function neko.debug.get(key) end
 ---@field pause_menu? boolean  true (default) = engine handles Esc/P/Enter/Start to open the built-in pause overlay; false = those keys flow through to user code so games can roll their own menu. With it off you also give up keyboard remap UI, the Input Tester, and gamepad-driven menu nav. `neko.menu_item` registrations no longer render. Suitable for keyboard-driven prototypes.
 ---@field initial_fullscreen? boolean  false (default) = launch windowed; true = launch fullscreen on a player's first run. Only the default: once the player toggles fullscreen, their saved choice wins.
 ---@field pause_on_focus_lost? boolean  true (default) = `_update` stops while the window is unfocused, resuming on refocus; `_draw` keeps running and audio keeps playing. false = keep updating in the background (e.g. idle games). Either way the gamepad is ignored while unfocused.
+---@field network? boolean  false (default); true = network access: the game may open connections with `net.connect`
 ---@field max_fps? integer  the frame cap: the most frames per second the game runs, a positive whole number (default 60). No uncapped value. `dt` stays the real frame time, so game speed doesn't depend on it. Applied on every platform. On web, frames run on a subset of the display's refreshes, so where the refresh rate isn't a multiple of the cap (144 Hz at 60) frames show for an uneven number of refreshes, a slight judder; a display slower than the cap runs at its own rate
 ---@field touch_buttons? integer[]  input actions (`input.LEFT` … `input.SELECT`) to show as on-screen touch buttons: a d-pad bottom-left, the BTN1–4 face diamond bottom-right (BTN1 south, BTN2 east, BTN3 north, BTN4 west), L1/R1 in the top corners with L2/R2 just inside them, and SELECT left of the pause button, appearing on the first touch and pressing actions like a gamepad. A finger that lands on a button is absent from `input.touch` and the mouse. An image named `touch_<ACTION>` (e.g. `touch_BTN1`) replaces that button's default look, stretched to fit. With the pause menu on, a pause button sits top-centre and opens it like Esc (skin: `touch_PAUSE`); the overlay d-pad and BTN1/BTN2 navigate the menu. Missing or empty = no overlay
 ---@field touch_stick? boolean  false (default); true = the touch stick on the touch overlay feeds `input.stick(2)`, whatever the input source. A finger landing in the right half of the screen, off every button, becomes the stick's centre, and its drag reads through the pad's radial deadzone, full tilt about an eighth of the short side away. One finger at a time; it's absent from `input.touch` and the mouse and presses no button. It rests, and doesn't start, while the pause menu is open. Skins: `touch_STICK` (base) and `touch_KNOB`. With it, the overlay and its pause button appear even without `touch_buttons`
@@ -2223,6 +2224,87 @@ function effect.slow_mo(time, scale) end
 ---F5 / Ctrl+R already call this internally; this is the manual
 ---escape hatch.
 function effect.stop() end
+
+---Connections: outgoing WebSocket links to a server, on every platform. The
+---game must declare network access with `network = true` in `_config`.
+---@class Nekomata.Net
+net = {}
+
+---@class Nekomata.ConnectOpts
+---@field protocols? string[]  subprotocols to offer the server, most wanted first
+
+---Starts connecting to a `ws://` or `wss://` URL and returns the connection
+---at once. A failure to connect arrives as events, never as a Lua error.
+---Raises an error for an invalid URL, a malformed or repeated subprotocol, a
+---URL and subprotocols over 8192 bytes together, a game without network
+---access, a ninth connection while 8 are open, and one more while 64 still
+---run in the background, those already closed included. One that hasn't opened after 30 seconds fails. `nekomata check` never touches the
+---network: there, the connection gives `error`, then `close`.
+---@param url string
+---@param opts? Nekomata.ConnectOpts
+---@return Nekomata.Connection
+function net.connect(url, opts) end
+
+---A connection, from `net.connect`. It stays open through live reloads and
+---pauses; a reset closes it. Dropping the last reference closes it once Lua
+---collects it.
+---@class Nekomata.Connection
+---@field status "connecting"|"open"|"closing"|"closed"  read-only. May be ahead of the events: `"closed"` while messages that came before the close wait to be read
+local Connection = {}
+
+---Iterates over the events that arrived since they were last read, oldest
+---first, taking each off the queue:
+---`for e in conn:events() do ... end`. Read them every frame: the connection
+---fails when more than 1024 events or 16 MiB of messages wait.
+---@return fun(): Nekomata.ConnectionEvent?
+function Connection:events() end
+
+---Queues a text message, without blocking. Raises an error if `s` isn't
+---valid UTF-8. The connection fails when more than 16 MiB wait to go out.
+---@param s string
+---@return boolean queued  false if the connection isn't open, or just failed
+function Connection:send(s) end
+
+---Queues a binary message, without blocking. `s` holds any bytes. The
+---connection fails when more than 16 MiB wait to go out.
+---@param s string
+---@return boolean queued  false if the connection isn't open, or just failed
+function Connection:send_binary(s) end
+
+---Closes the connection, after sending what is queued. Its `close` event
+---comes once the server answers, or 2 seconds after the server last took some
+---of what was queued. One still connecting closes at once. Does nothing if it's
+---already closing or closed.
+---@param code? integer  1000 (a normal close) or 3000 to 4999; any other raises an error
+---@param reason? string  at most 123 bytes of UTF-8; without a code, sent with 1000
+function Connection:close(code, reason) end
+
+---@alias Nekomata.ConnectionEvent
+---| Nekomata.OpenEvent
+---| Nekomata.MessageEvent
+---| Nekomata.CloseEvent
+---| Nekomata.ErrorEvent
+
+---The connection is ready to send.
+---@class Nekomata.OpenEvent
+---@field type "open"
+
+---@class Nekomata.MessageEvent
+---@field type "message"
+---@field data string
+---@field binary boolean  true = a binary message, false = text
+
+---The connection ended. Always its last event.
+---@class Nekomata.CloseEvent
+---@field type "close"
+---@field code integer?  the code the server sent, or nil if it sent none. On desktop and Android, one the protocol doesn't allow (such as 2000) arrives as 1002 with the reason `"Protocol violation"`
+---@field reason string  the reason the server sent, or `""`
+---@field clean boolean  true = both sides closed it; false = it failed, was lost, or never opened
+
+---The connection failed. A `close` event always follows.
+---@class Nekomata.ErrorEvent
+---@field type "error"
+---@field message string
 
 ---LuaJIT's BitOp library. **Only in games that declare
 ---`lua_vm = "luajit"`**, on both Lua VMs (native on LuaJIT, the engine's

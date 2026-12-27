@@ -218,8 +218,9 @@ build-web-release:
 [doc("""
 Web smoke test: build the release wasm runtime, then load it in headless
 Chromium, Firefox and WebKit with a game that plays a sound on its first
-frame. Fails if the wasm aborts, the AudioContext doesn't reach `running`,
-or no audio signal arrives. Needs node; installs Playwright and its
+frame, and one that talks to a local WebSocket server. Fails if the wasm
+aborts, the AudioContext doesn't reach `running`, no audio signal arrives, or
+a connection's events aren't the expected ones. Needs node; installs Playwright and its
 browsers under tests/web-smoke/ on first run. Extra args go to Playwright.
 Example: `just web-smoke --project firefox`. See DEVELOPING.md.
 """)]
@@ -439,5 +440,6 @@ examples:
     just example to_json
     just example catmark
     just example pixel_perfect
+    just example echo
     just example luajit
     NEKOMATA_VERBOSE=1 just example diagnostics

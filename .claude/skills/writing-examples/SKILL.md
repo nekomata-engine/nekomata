@@ -14,10 +14,10 @@ An example is a small game that shows one part of the engine off, and it is what
 
 1. **Layout**: a single `examples/<name>.lua`, or `examples/<name>/main.lua` when it carries assets (`band` has instruments, songs and sends; `snake` has sfx).
 2. **List it** in the justfile's `examples` recipe.
-3. **Test it headless** in `src/session.rs`'s tests: `load_example("examples/<name>...")`, step `_update` from Lua, and assert on `State`. Name the test for what the example does (`the_scrolling_example_keeps_its_camera_inside_the_level`).
+3. **Test it headless** in `src/session.rs`'s tests: `load_example("examples/<name>...")`, step `_update` from Lua, and assert on `State`. Name the test for what the example does (`the_scrolling_example_keeps_its_camera_inside_the_level`). An example that connects to a server is tested in `src/net/tests/example.rs` instead, against a `TestServer`.
 
 ## Done
 
-- The behaviour test in `session.rs` passes and goes red when the example breaks; `every_example_script_parses` alone doesn't count.
+- The behaviour test passes and goes red when the example breaks; `every_example_script_parses` alone doesn't count.
 - `just ok` green, with its `lint-lua` run (it checks the Lua against `meta/nekomata.lua`) or its skip reported: it is skipped without lua-language-server.
 - Run it with `just example <name>` when a display is available; otherwise say it was tested headless only.

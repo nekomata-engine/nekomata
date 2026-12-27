@@ -884,6 +884,7 @@ impl Boot {
             // `Game::build` reads the samples; the mixer holds them until
             // it is attached.
             samples: crate::sample::bank::SampleBank::shared(crate::audio_engine::engine()),
+            net: Rc::new(crate::net::Connections::new()),
         };
         Ok((
             Self {
@@ -2453,6 +2454,7 @@ pub fn run(vfs: Rc<dyn VirtualFs>, dev: bool, force_fullscreen: bool) -> crate::
                 record.update(&session.game, std::time::Instant::now());
             }
         }
+        session.game.link().net.quit();
         Ok(())
     }
 }
@@ -2511,8 +2513,9 @@ extern "C" fn frame_callback(arg: *mut std::ffi::c_void) {
     // Skipped callbacks don't touch raylib, so the next frame's `dt` is
     // the real time since the last frame that ran.
     let now = unsafe { emscripten_get_now() } / 1000.0;
-    if web_loop.pacer.tick(now) {
-        web_loop.session.frame();
+    // The loop goes on after the game quits, so nothing drops the session.
+    if web_loop.pacer.tick(now) && !web_loop.session.frame() {
+        web_loop.session.game.link().net.quit();
     }
 }
 
@@ -3108,6 +3111,14 @@ mod tests {
         );
     }
 
+    /// raylib takes C strings, which end at a zero byte. It is drawn as one
+    /// replacement character, as other bytes that aren't text are.
+    #[test]
+    fn measure_text_measures_a_zero_byte_as_one_character() {
+        assert_eq!(measure_hello(r#"neko.measure_text("hi\0bye")"#), (36, 12));
+        assert_eq!(measure_hello(r#"neko.measure_text("hi\xffbye")"#), (36, 12));
+    }
+
     #[test]
     fn measure_text_rejects_a_non_number_scale() {
         let vfs = project(&[(
@@ -3196,6 +3207,7 @@ mod tests {
                 "neko.read_json", "neko.measure_text", "neko.toggle_fullscreen",
                 "neko.quit", "neko.debug.set", "neko.debug.get", "util.clamp",
                 "gfx.spr_batch", "gfx.spr_batch_ex", "anim.frame", "anim.events",
+                "net", "net.connect",
               }) do has(p) end
             end
             "#,
@@ -3203,7 +3215,7 @@ mod tests {
         let mut game = build_game_for(&vfs, false, headless_link).unwrap();
         assert!(game.last_error().is_none(), "{:?}", game.last_error());
         let present: Vec<String> = game.frame().lua.load("return Present").eval().unwrap();
-        assert_eq!(present.len(), 29, "missing from _init: {present:?}");
+        assert_eq!(present.len(), 31, "missing from _init: {present:?}");
     }
 
     #[test]

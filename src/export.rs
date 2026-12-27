@@ -432,6 +432,7 @@ fn export_android(
         version_code: config.android_version_code,
         version_name: &config.android_version_name,
         orientation: config.orientation,
+        network: config.network,
     });
     // The configured sprite tile, else the engine icon. Unlike the macOS
     // icon this isn't optional: an APK without one can't target API 30.
@@ -1587,6 +1588,38 @@ mod tests {
         let again = dir.path().join("again.apk");
         export_android(&hello_bundle(), &name, &test_opts(&offline), &again).unwrap();
         assert!(again.is_file());
+    }
+
+    #[test]
+    fn android_export_asks_for_internet_only_when_the_game_declares_network_access() {
+        let Some(jar) = crate::android_export::tests::sdk_android_jar() else {
+            eprintln!("skipped: no API 34 android.jar (set ANDROID_HOME)");
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        cache_android_template(&cache, "9.9.9", &jar);
+        let source = offline_source(&cache);
+        let name = crate::project_name::ProjectName::resolve(Some("Hello"), None);
+        let asks_for_internet = |network| {
+            let config = crate::config::Config {
+                network,
+                ..Default::default()
+            };
+            let opts = Opts {
+                config: &config,
+                ..test_opts(&source)
+            };
+            let apk = dir.path().join("hello.apk");
+            export_android(&hello_bundle(), &name, &opts, &apk).unwrap();
+            // The compiled manifest keeps its strings as UTF-8 or UTF-16.
+            let manifest =
+                crate::android_export::tests::apk_entry_bytes(&apk, "AndroidManifest.xml");
+            let text: Vec<u8> = manifest.into_iter().filter(|b| *b != 0).collect();
+            String::from_utf8_lossy(&text).contains("android.permission.INTERNET")
+        };
+        assert!(asks_for_internet(true));
+        assert!(!asks_for_internet(false));
     }
 
     #[test]

@@ -61,6 +61,19 @@ pub fn text_size(base_size: i32, scale: f32, spacing: f32) -> TextSize {
     }
 }
 
+/// `text` as raylib can take it: a zero byte, which would end a C string
+/// and makes sola-raylib panic, becomes the replacement character that bytes
+/// that aren't UTF-8 also show as. Any text a game can choose goes through
+/// here before it is drawn, measured or handed to raylib another way: it may
+/// come from a server.
+pub fn drawable(text: String) -> String {
+    if text.contains('\0') {
+        text.replace('\0', "\u{fffd}")
+    } else {
+        text
+    }
+}
+
 pub fn load_bundled(rl: &mut RaylibHandle, thread: &RaylibThread) -> Font {
     let json = extract_embedded_metadata(BUNDLED_PNG)
         .expect("bundled monogram.png should carry the zTXt metadata chunk");

@@ -84,11 +84,14 @@ pub(crate) struct EngineLink {
     /// reads them from the project; [`Game::reload_samples`] reads the
     /// changed ones again.
     pub(crate) samples: crate::sample::bank::SharedSamples,
+    /// The **connections** `net.connect` opened.
+    pub(crate) net: Rc<crate::net::Connections>,
 }
 
 impl EngineLink {
-    /// A link with no window, no font and no audio device behind it.
-    /// Every API still registers; calls that need a device are no-ops.
+    /// A link with no window, no font, no audio device and no network
+    /// behind it. Every API still registers; calls that need a device are
+    /// no-ops, and a **connection** fails.
     /// `nekomata check` runs games on one.
     #[cfg(desktop)]
     pub(crate) fn headless(game_id: crate::game_id::GameId) -> Self {
@@ -106,6 +109,7 @@ impl EngineLink {
             images: Rc::default(),
             spaces: crate::spaces::Spaces::headless(),
             samples: crate::sample::bank::SampleBank::headless(),
+            net: Rc::new(crate::net::Connections::unreachable()),
         }
     }
 }
@@ -444,7 +448,8 @@ impl Game {
 impl Game {
     /// **Reset**: stops every sounding **voice** and every playing
     /// **song** (no voice id survives to stop them later), silences
-    /// the **sends'** tails, clears **menu items**, running **effects** and
+    /// the **sends'** tails, closes every **connection**, clears **menu
+    /// items**, running **effects** and
     /// **debug overlay** rows, then builds a fresh
     /// Lua state against the same engine link, so no global, loaded module
     /// or upvalue from the previous run survives, and runs `_init` again
@@ -463,6 +468,7 @@ impl Game {
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
         self.link.input.players.borrow_mut().clear();
+        self.link.net.close_all();
         crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
         let link = self.link.clone();
         let fresh = match Game::build(&self.vfs, self.dev, self.config.lua_vm, move |_| Ok(link)) {
@@ -695,6 +701,7 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
         pause_menu,
         initial_fullscreen,
         pause_on_focus_lost,
+        network,
         touch_buttons,
         touch_stick,
         max_fps,
@@ -725,6 +732,7 @@ fn changed_config_fields(started: &Config, fresh: &Config) -> Vec<&'static str> 
             "pause_on_focus_lost",
             *pause_on_focus_lost != fresh.pause_on_focus_lost,
         ),
+        ("network", *network != fresh.network),
         ("touch_buttons", *touch_buttons != fresh.touch_buttons),
         ("touch_stick", *touch_stick != fresh.touch_stick),
         ("max_fps", *max_fps != fresh.max_fps),
@@ -803,6 +811,8 @@ fn register_engine_apis(lua: &Lua, link: &EngineLink, config: &Config) -> crate:
     register_quit_api(lua, &link.quit_requested).map_err(ctx("neko.quit"))?;
     register_image_api(lua, &link.images).map_err(ctx("gfx.img* API"))?;
     crate::spaces::register_api(lua, &link.spaces).map_err(ctx("synth.space"))?;
+    link.net.declare_access(config.network);
+    crate::net::register_api(lua, &link.net).map_err(ctx("net.* API"))?;
     register_sprite_batch_api(lua).map_err(ctx("gfx.spr_batch*"))?;
 
     let neko: LuaTable = lua.globals().get("neko")?;
@@ -935,6 +945,34 @@ mod tests {
             .unwrap();
         assert!(read_config(&lua, &mut err).pause_on_focus_lost);
         assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_network_defaults_off_and_reads_true() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        let mut err = None;
+        assert!(!read_config(&lua, &mut err).network);
+
+        lua.load("function _config() return { network = true } end")
+            .exec()
+            .unwrap();
+        assert!(read_config(&lua, &mut err).network);
+        assert!(err.is_none());
+    }
+
+    #[test]
+    fn config_network_bad_type_is_an_error() {
+        let lua = Lua::new();
+        crate::api::setup_api_lua55(&lua);
+        lua.load(r#"function _config() return { network = "yes" } end"#)
+            .exec()
+            .unwrap();
+        let mut err = None;
+        let config = read_config(&lua, &mut err);
+        assert!(!config.network, "bad type keeps the default");
+        let msg = err.expect("bad type should be recorded");
+        assert!(msg.contains("network must be a boolean"), "{msg}");
     }
 
     fn touch_buttons_of(src: &str) -> (u32, Option<String>) {
@@ -2632,7 +2670,7 @@ mod tests {
                   Apis = {}
                   for _, t in ipairs({
                     "gfx", "input", "sfx", "music", "synth", "song", "effect",
-                    "neko", "util", "anim",
+                    "neko", "util", "anim", "net",
                   }) do
                     if type(_G[t]) == "table" then table.insert(Apis, t) end
                   end
@@ -2643,7 +2681,7 @@ mod tests {
             assert!(game.reset(), "the reset ran");
             assert!(game.last_error().is_none(), "{:?}", game.last_error());
             let apis: Vec<String> = game.frame().lua.load("return Apis").eval().unwrap();
-            assert_eq!(apis.len(), 10, "missing after reset: {apis:?}");
+            assert_eq!(apis.len(), 11, "missing after reset: {apis:?}");
         }
 
         const MENU: &str = r#"
@@ -2711,6 +2749,15 @@ mod tests {
             assert_eq!(
                 reset_warnings("max_fps = 60", "max_fps = 30"),
                 vec!["reset: _config changes apply on restart: max_fps"]
+            );
+        }
+
+        #[cfg(desktop)]
+        #[test]
+        fn a_reset_names_changed_network_access() {
+            assert_eq!(
+                reset_warnings("", "network = true"),
+                vec!["reset: _config changes apply on restart: network"]
             );
         }
 

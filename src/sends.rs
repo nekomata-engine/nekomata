@@ -186,7 +186,7 @@ fn read_section(
 /// A table key as the warnings name it.
 fn key_name(key: &mlua::Value) -> String {
     match key {
-        mlua::Value::String(s) => s.to_string_lossy(),
+        mlua::Value::String(s) => crate::font::drawable(s.to_string_lossy()),
         other => format!("[{}]", other.type_name()),
     }
 }

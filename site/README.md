@@ -102,6 +102,12 @@ touch. On touch devices a game also gets buttons under its screen, for the
 keys its Lua reads (`lib/pad.mjs`). A game that sets `touch_buttons` or
 `touch_stick` in `_config` has its own on screen and gets none.
 
+A game on the site can't go online: `player.html` has a Content Security Policy
+with `connect-src 'self'`. Without it, a link with code in it (`#code=`) or a
+community game could connect from the visitor's browser, to services on the
+visitor's own computer too. The game gets `error`, then `close`, from
+`net.connect`. The pages `nekomata export` writes have no such limit.
+
 ## Tests of the pages
 
 `npm run test:browser` opens the built site and plays: by keyboard, by the

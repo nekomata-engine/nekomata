@@ -91,7 +91,7 @@ impl State {
         }
         match crate::save::read_save(id) {
             Ok(s) => {
-                self.content = s;
+                self.content = s.map(crate::font::drawable);
                 self.error = None;
             }
             Err(e) => self.error = Some(format!("read: {e}")),
@@ -273,6 +273,7 @@ pub(super) fn draw(
     y = btn_y + 56.0;
 
     if let Some(err) = &state.error {
+        let err = &crate::font::drawable(err.clone());
         d.draw_text_ex(font, err, Vector2::new(30.0, y), SMALL, 0.0, theme::DANGER);
         y += 24.0;
     }

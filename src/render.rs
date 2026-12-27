@@ -165,6 +165,13 @@ fn wrap_to_width<M: Fn(&str) -> f32>(measure: M, text: &str, max_w: f32) -> Vec<
     out
 }
 
+/// The error overlay's lines for `err` in text of `size`, at most `max_w`
+/// pixels wide.
+fn error_lines(font: &Font, err: &str, size: f32, max_w: f32) -> Vec<String> {
+    let err = crate::font::drawable(err.to_owned());
+    wrap_to_width(|s| font.measure_text(s, size, 0.0).x, &err, max_w)
+}
+
 /// Draws a full-width error banner at the bottom of the window. Shown only
 /// when user Lua has errored; cleared on successful reload or F5 reset.
 pub fn draw_error_overlay(
@@ -183,7 +190,7 @@ pub fn draw_error_overlay(
     const MAX_LINES: usize = 8;
 
     let max_w = ((screen_w - PADDING * 2).max(0)) as f32;
-    let wrapped = wrap_to_width(|s| font.measure_text(s, MSG_SIZE, 0.0).x, err, max_w);
+    let wrapped = error_lines(font, err, MSG_SIZE, max_w);
     let shown = wrapped.len().min(MAX_LINES) as f32;
     let truncated = wrapped.len() > MAX_LINES;
     let footer = "fix & save to reload   \u{00b7}   Ctrl+R or F5 to reset";
@@ -410,5 +417,15 @@ mod tests {
         assert_eq!(scale, 2.0);
         let (scale, _, _) = game_view_transform(480, 270, RES, false);
         assert_eq!(scale, 1.5);
+    }
+
+    /// What `error(e.data)` gives with a server's message.
+    #[test]
+    fn an_error_with_a_zero_byte_wraps_with_a_replacement_character() {
+        let font = crate::font::bundled_for_measuring();
+        assert_eq!(
+            error_lines(font, "_update: hi\0bye\nmore", 24.0, 1000.0),
+            ["_update: hi\u{fffd}bye", "more"]
+        );
     }
 }

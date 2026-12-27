@@ -75,6 +75,7 @@ mod input;
 mod lua_limit;
 mod lua_vm;
 mod modulator;
+mod mouse_grab;
 mod msg;
 mod net;
 mod palette;

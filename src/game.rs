@@ -468,6 +468,7 @@ impl Game {
         self.link.effects.borrow_mut().reset();
         self.link.debug.borrow_mut().clear();
         self.link.input.players.borrow_mut().clear();
+        self.link.input.grab_wanted.set(false);
         self.link.net.close_all();
         crate::menu_items::drain_into_lua(&self.link.menu_items, &self.lua);
         let link = self.link.clone();
@@ -2591,6 +2592,25 @@ mod tests {
                 vec!["Title"],
                 "only the new _init's menu item is registered"
             );
+        }
+
+        #[test]
+        fn a_game_asks_for_the_mouse_until_it_lets_go_or_resets() {
+            let _audio = crate::audio_engine::lock_engine_for_test();
+            let vfs = stateful_project();
+            let mut game = build(&vfs);
+            let grab = |game: &mut Game, lua: &str| {
+                game.frame().lua.load(lua).exec().unwrap();
+                game.link().input.grab_wanted.get()
+            };
+            assert!(grab(&mut game, "input.set_mouse_grabbed(true)"));
+            // Nothing holds the mouse without a window.
+            assert!(grab(&mut game, "assert(input.mouse_grabbed() == false)"));
+            assert!(!grab(&mut game, "input.set_mouse_grabbed(false)"));
+
+            assert!(grab(&mut game, "input.set_mouse_grabbed(true)"));
+            assert!(game.reset(), "the reset ran");
+            assert!(!game.link().input.grab_wanted.get(), "reset lets go");
         }
 
         #[test]

@@ -105,6 +105,11 @@ pub(crate) struct InputBridge {
     /// `&mut RaylibHandle`) while still toggling actual raylib state
     /// before the first draw call sees the new visibility.
     pub(crate) pending_cursor: Rc<std::cell::Cell<Option<bool>>>,
+    /// Whether the game asked for the mouse with `input.set_mouse_grabbed`.
+    /// The session holds it only while the game is being played.
+    pub(crate) grab_wanted: Rc<std::cell::Cell<bool>>,
+    /// Whether the mouse is held this frame. Read by `input.mouse_grabbed`.
+    pub(crate) grabbed: Rc<std::cell::Cell<bool>>,
 }
 
 impl InputBridge {
@@ -114,6 +119,8 @@ impl InputBridge {
             players: Rc::default(),
             cursor_visible: Rc::new(std::cell::Cell::new(true)),
             pending_cursor: Rc::new(std::cell::Cell::new(None)),
+            grab_wanted: Rc::default(),
+            grabbed: Rc::default(),
         }
     }
 }
@@ -408,6 +415,23 @@ pub(crate) fn register_input_api(lua: &Lua, bridge: &InputBridge) -> LuaResult<(
     input.set(
         "mouse_visible",
         wrap(lua, is_visible, "input.mouse_visible", &[])?,
+    )?;
+
+    let wanted = Rc::clone(&bridge.grab_wanted);
+    let set_grabbed = lua.create_function(move |_, grabbed: bool| {
+        wanted.set(grabbed);
+        Ok(())
+    })?;
+    input.set(
+        "set_mouse_grabbed",
+        wrap(lua, set_grabbed, "input.set_mouse_grabbed", &["boolean"])?,
+    )?;
+
+    let grabbed = Rc::clone(&bridge.grabbed);
+    let is_grabbed = lua.create_function(move |_, ()| Ok(grabbed.get()))?;
+    input.set(
+        "mouse_grabbed",
+        wrap(lua, is_grabbed, "input.mouse_grabbed", &[])?,
     )?;
 
     Ok(())

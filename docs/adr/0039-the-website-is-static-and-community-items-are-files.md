@@ -5,7 +5,8 @@ Date: 2026-12-24
 ## Status
 
 Accepted. Extended by ADR 0041: a community game is a submodule, and runs
-on the release it names.
+on the release it names. Extended by ADR 0043: online leaderboards need a
+server, which stays apart from the site.
 
 ## Context
 

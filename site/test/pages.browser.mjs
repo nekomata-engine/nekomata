@@ -112,6 +112,41 @@ test("an error in the code shows under the game", () =>
     await logs(page, "nothing");
   }));
 
+test("a game connects to the leaderboard server and nowhere else", () =>
+  visit("play/snake.html", desktop, async (page) => {
+    await run(page, PROBE, "click");
+    await logs(page, "running");
+    const allowed = "wss://leaderboard.nekomata-engine.workers.dev/";
+    const refused = ["wss://example.com/", "wss://other.nekomata-engine.workers.dev/", "ws://localhost:8787/"];
+    const connect = (url) => `net.connect("${url}")`;
+    await run(page, `
+function _config() return { name = "Online", network = true } end
+function _init()
+  State = { links = { ${[...refused, allowed].map(connect).join(", ")} }, closed = 0 }
+end
+function _update()
+  for _, link in ipairs(State.links) do
+    for event in link:events() do
+      if event.type == "open" then print("one opened") end
+      if event.type == "close" then
+        State.closed = State.closed + 1
+        if State.closed == ${refused.length + 1} then print("all closed") end
+      end
+    end
+  end
+end
+function _draw() gfx.clear(1) end`, "click");
+    await logs(page, "all closed");
+    const player = page.frames().find((f) => f.url().endsWith("player.html"));
+    assert.deepEqual(await player.evaluate(() => globalThis.blocked), refused);
+  }, async (page) => {
+    // The browser reports what the page's policy blocks, before it uses the network.
+    await page.addInitScript(() => {
+      globalThis.blocked = [];
+      document.addEventListener("securitypolicyviolation", (e) => globalThis.blocked.push(new URL(e.blockedURI).href));
+    });
+  }));
+
 // --- The editor's buttons ---
 
 const editor = (page) => page.locator(".edit textarea");

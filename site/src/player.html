@@ -2,9 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- Keeps the games here offline, WebSockets included: a link can hold any
-         code. The engine only fetches its own files. See the site's README. -->
-    <meta http-equiv="Content-Security-Policy" content="connect-src 'self'" />
+    <!-- Lets the games here connect to the leaderboard server and nowhere else: a
+         link can hold any code. The engine only fetches its own files. See the
+         site's README. -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' wss://leaderboard.nekomata-engine.workers.dev" />
     <title>Nekomata player</title>
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }

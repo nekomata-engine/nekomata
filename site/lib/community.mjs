@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { extname, join, relative, sep } from "node:path";
-import { PNG } from "pngjs";
+import { checkCover } from "./cover.mjs";
+import { pngSize } from "./png.mjs";
 
 export const LICENSES = {
   "CC0-1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -19,6 +20,7 @@ export const LICENSES = {
 };
 
 const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_COVER_BYTES = 1024 * 1024;
 const MAX_GAME_BYTES = 20 * 1024 * 1024;
 // The first release a game can stay on.
 const FIRST_ENGINE = 4;
@@ -91,19 +93,6 @@ function walk(dir, base = dir) {
   });
 }
 
-/** Every pixel of a PNG in reading order, as `rrggbb`. */
-export function pngColors(path) {
-  const { data } = PNG.sync.read(readFileSync(path));
-  const colors = [];
-  for (let i = 0; i < data.length; i += 4) colors.push(data.subarray(i, i + 3).toString("hex"));
-  return colors;
-}
-
-export function pngSize(path) {
-  const { width, height } = PNG.sync.read(readFileSync(path));
-  return { width, height };
-}
-
 /** The first symbolic link under `dir`: it could bundle a file from outside
     the game. */
 function findLink(dir) {
@@ -127,10 +116,25 @@ function bundledBytes(project) {
     .reduce((n, f) => n + statSync(join(project, f)).size, 0);
 }
 
+function checkPng(path, name, problem) {
+  try {
+    pngSize(path);
+  } catch (e) {
+    problem(`${name}: not a readable PNG (${e.message})`);
+  }
+}
+
 /** Checks a game. `missing` marks one whose repository wasn't fetched. */
 function readGame(item, repos, problem) {
-  const extra = readdirSync(item.dir).filter((f) => f !== "item.json" && f !== "source");
+  const extra = readdirSync(item.dir).filter((f) => !["item.json", "cover.png", "source"].includes(f));
   if (extra.length) problem(`${extra.join(", ")}: the game's files belong in its own repository`);
+  checkCover(item, problem);
+  const picture = join(item.dir, "cover.png");
+  if (existsSync(picture)) {
+    if (!item.controls) problem(`cover.png needs "controls" in item.json, to show with it`);
+    if (statSync(picture).size > MAX_COVER_BYTES) problem(`cover.png is over ${MAX_COVER_BYTES / 1024 / 1024} MB`);
+    checkPng(picture, "cover.png", problem);
+  }
   const repo = repos.get(item.id);
   if (!repo) problem(`needs the game's repository: git submodule add <address> site/community/${item.id}/source`);
   else if (!/^https:\/\//.test(repo)) problem("the submodule's address must start with https://");
@@ -194,11 +198,7 @@ function readItem(root, repos, kind, slug, problem) {
   const wrong = kind.check(item);
   if (wrong) problem(wrong);
   for (const png of names.filter((f) => f.endsWith(".png"))) {
-    try {
-      pngSize(join(dir, png));
-    } catch (e) {
-      problem(`${png}: not a readable PNG (${e.message})`);
-    }
+    checkPng(join(dir, png), png, problem);
   }
   return item;
 }

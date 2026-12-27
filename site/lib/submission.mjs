@@ -25,10 +25,11 @@ export const FIELDS = {
   url: "Your link",
   tags: "Tags",
   license: "License",
+  controls: "Controls",
 };
 export const UPDATE = "A new version of a game on the site";
 // What goes into item.json, in the order it's written.
-const ITEM = ["title", "author", "url", "license", "description", "tags", "engine", "folder"];
+const ITEM = ["title", "author", "url", "license", "description", "tags", "engine", "folder", "controls", "cover_colors"];
 
 const GAMES = "site/community/games";
 const sourceOf = (slug) => `${GAMES}/${slug}/source`;
@@ -115,9 +116,12 @@ function problemsIn(dir, slug, repo) {
  */
 export function readSubmission(text, { root = ROOT, commit, isRelease = isPublished } = {}) {
   const form = parseForm(text);
+  // "WASD: Move" on each line.
+  const keyboard = form.controls.split("\n").filter((line) => line.trim()).map((line) => line.split(/:(?=\s)(.*)/, 2).map((part) => part.trim()));
   for (const key of Object.keys(form)) form[key] = form[key].replace(/\s+/g, " ").trim();
   const ref = commit ?? form.ref;
   const problems = [];
+  if (keyboard.some((row) => row.length < 2)) problems.push(`"${FIELDS.controls}" has a line that isn't like "WASD: Move"`);
 
   let repo;
   try {
@@ -144,7 +148,10 @@ export function readSubmission(text, { root = ROOT, commit, isRelease = isPublis
     tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean),
   };
   const before = known?.[1];
-  const item = Object.fromEntries(ITEM.map((key) => [key, answers[key].length ? answers[key] : before?.item[key]]).filter(([, value]) => value !== undefined));
+  // The form only has the keyboard's. A pull request can add the others.
+  answers.controls = keyboard.length ? { ...before?.item.controls, keyboard } : [];
+  answers.cover_colors = [];
+  const item = Object.fromEntries(ITEM.map((key) => [key, answers[key].length !== 0 ? answers[key] : before?.item[key]]).filter(([, value]) => value !== undefined));
 
   const scratch = mkdtempSync(join(tmpdir(), "nekomata-game-"));
   try {

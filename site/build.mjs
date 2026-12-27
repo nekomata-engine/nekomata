@@ -4,7 +4,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { basename, dirname, extname, join } from "node:path";
 import { changelogFrom, parseChangelog } from "./lib/changelog.mjs";
 import { GROUPS, LEFT_OUT } from "./lib/chapters.mjs";
-import { loadCommunity, pngColors, pngSize } from "./lib/community.mjs";
+import { loadCommunity } from "./lib/community.mjs";
+import { coverOf } from "./lib/cover.mjs";
+import { pngColors, pngSize } from "./lib/png.mjs";
 import { CACHE, ROOT, SITE, loadEngine, loadPinnedEngine, submodules } from "./lib/engine.mjs";
 import { EXAMPLE_GROUPS, SKIP } from "./lib/examples.mjs";
 import { parseManual } from "./lib/manual.mjs";
@@ -119,6 +121,12 @@ function describe(item) {
   if (item.kind.id === "games") {
     item.game = makeGame({ ...shared, path: item.project, on: pinnedEngine(item.engine), player: `engine/${item.engine}/player.html` });
     item.shot = item.game.shot;
+    item.cover = coverOf(item);
+    if (item.cover) {
+      const picture = `community/${item.id}.png`;
+      if (existsSync(file("cover.png"))) copy(file("cover.png"), picture);
+      item.cover.picture = existsSync(file("cover.png")) ? picture : item.shot;
+    }
     return;
   }
   item.zip = `community/${item.id}.zip`;

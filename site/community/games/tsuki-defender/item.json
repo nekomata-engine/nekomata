@@ -8,5 +8,15 @@
     "arcade",
     "physics"
   ],
-  "engine": "4.0.0"
+  "engine": "4.0.0",
+  "controls": {
+    "keyboard": [
+      ["WASD", "Move"],
+      ["Mouse", "Aim"],
+      ["Left button", "Pull"],
+      ["Right button", "Push"],
+      ["Space", "Pause"]
+    ]
+  },
+  "cover_colors": { "background": "#1a1c2c", "accent": "#ffcd75" }
 }

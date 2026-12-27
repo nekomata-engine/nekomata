@@ -8,5 +8,22 @@
     "puzzle",
     "shooter"
   ],
-  "engine": "4.0.0"
+  "engine": "4.0.0",
+  "controls": {
+    "keyboard": [
+      ["WASD", "Move"],
+      ["Hold Space", "Capture"],
+      ["U, O", "Turn"],
+      ["E", "Buy a power"],
+      ["I, J, K, L", "Fire the laser"]
+    ],
+    "gamepad": [
+      ["D-pad", "Move"],
+      ["Hold right trigger", "Capture"],
+      ["Bumpers", "Turn"],
+      ["Left trigger", "Buy a power"],
+      ["Face buttons", "Fire the laser"]
+    ]
+  },
+  "cover_colors": { "background": "#000000", "accent": "#29adff" }
 }

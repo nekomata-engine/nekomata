@@ -278,6 +278,10 @@ details, no specs.
   **pinned engine**. A small jam game is one; a prototype or a tech demo
   isn't.
   _Avoid_: example (those teach the engine and ship with it), demo.
+- **Cover** — what a **community game**'s page shows until the game starts:
+  its title, description and controls, over a picture, in the game's own
+  colors. Lists show its picture and title.
+  _Avoid_: title screen (that is part of the game), splash, thumbnail.
 - **Pinned engine** — the engine release a **community game** names and
   keeps running on after newer ones come out. It changes only when the
   author asks.

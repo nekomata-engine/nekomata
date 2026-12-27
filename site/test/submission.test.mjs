@@ -73,6 +73,19 @@ test("a new game is added as a submodule at its tag's commit, with its item.json
 
 const problems = (more, options) => read(more, options).problems.join("\n");
 
+test("the form's controls are the keyboard's, and an update keeps the others", () => {
+  const { problems, game } = read({ Controls: "WASD: Move\nSpace: Jump: twice" });
+  assert.deepEqual(problems, []);
+  assert.deepEqual(game.item.controls, { keyboard: [["WASD", "Move"], ["Space", "Jump: twice"]] });
+  const touch = [["Tap", "Jump"]];
+  applySubmission({ ...game, item: { ...game.item, controls: { ...game.item.controls, touch } } }, site);
+  git(site, "commit", "-qm", "x");
+  const update = (more) => read({ "What is it?": UPDATE, "Commit or tag to publish": commit(hop, { "main.lua": "-- new" }), ...more }).game.item.controls;
+  assert.deepEqual(update({ Controls: "J: Jump" }), { keyboard: [["J", "Jump"]], touch });
+  assert.deepEqual(update({}), { ...game.item.controls, touch });
+  assert.match(read({ Controls: "Move with WASD" }).problems.join(), /"Controls" has a line that isn't like/);
+});
+
 test("each mistake in a submission is named", () => {
   assert.match(problems({ Repository: "git@example.com:hop" }), /"Repository" must be an address that starts with https/);
   assert.match(problems({ Repository: "https://me:secret@example.com/hop" }), /"Repository" must be/);

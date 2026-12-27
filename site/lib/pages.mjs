@@ -5,6 +5,7 @@ import { REPO } from "./engine.mjs";
 import { entryText } from "./changelog.mjs";
 import { html, raw } from "./html.mjs";
 import { KINDS, LICENSES } from "./community.mjs";
+import { DEVICES } from "./cover.mjs";
 import { codeBlock } from "./manual.mjs";
 import { highlight } from "../src/highlight.mjs";
 import { VISUALS, soundButton } from "./visuals.mjs";
@@ -12,6 +13,7 @@ import { VISUALS, soundButton } from "./visuals.mjs";
 const NAV = [
   ["manual", "Manual", "manual/index.html"],
   ["play", "Examples", "play/index.html"],
+  ["games", "Games", "community/index.html#games"],
   ["community", "Community", "community/index.html"],
 ];
 
@@ -56,14 +58,27 @@ function page({ title, description, prefix = "", here, body, version }) {
 </html>`}\n`;
 }
 
-/** A game's screen: its picture, and a button that swaps in the real thing. */
-function screen(game, prefix, label = "Play") {
+/** A game's screen: its picture or its cover, and a button that swaps in the
+    real thing. */
+function screen(game, prefix, label = "Play", cover) {
+  const start = html`<button type="button" class="start">${label}</button>`;
   return html`<div class="screen" data-bundle="${prefix}${game.bundle}" data-player="${prefix}${game.player}" data-title="${game.title}">
-    <img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
-    <button type="button" class="start">${label}</button>
+    ${cover ? cover(start) : html`<img src="${prefix}${game.shot}" alt="${game.title}, a screenshot" width="640" height="360">
+    ${start}`}
     ${game.pad && touchPad(game.pad)}
   </div>`;
 }
+
+const coverStyle = ({ cover }) => `--paper:${cover.background};--accent:${cover.accent};--text:${cover.text}`;
+
+/** What a community game shows before it starts: its title, what it is and
+    how to play it, in its own colors. `start` is the play button. */
+const cover = (item, prefix) => (start) => html`<div class="cover" style="${coverStyle(item)}">
+    <img src="${prefix}${item.cover.picture}" alt="">
+    <div><h1>${item.title}</h1><p>${item.description}</p></div>
+    <div class="go">${start}</div>
+    ${DEVICES.filter((d) => item.cover.controls[d]).map((d) => html`<ul class="controls for-${d}" aria-label="Controls, ${d}">${item.cover.controls[d].map(([input, action]) => html`<li><kbd>${input}</kbd> ${action}</li>`)}</ul>`)}
+  </div>`;
 
 /** Buttons under the screen on touch devices, for a game without its own. */
 function touchPad({ arrows, keys }) {
@@ -104,6 +119,8 @@ const install = (id, name, command, on) => html`<div class="install"${!on && raw
 export function homePage({ hero, demo, sounds, examples, items, version }) {
   // One of each kind that has a picture and can be used in a game.
   const picks = KINDS.map((k) => items.find((i) => i.kind.id === k.id)).filter((i) => i && !i.sound && i.kind.id !== "games").slice(0, 5);
+  // Rooftops already plays at the top of the page.
+  const games = items.filter((i) => i.kind.id === "games" && i.id !== "games/rooftops").slice(0, 4);
   return page({
     version,
     description: "A small 2D engine for pixel-art games in Lua, with live reload, a built-in synth and export to desktop, web and Android.",
@@ -121,12 +138,19 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
         ${install("unix", "Linux, macOS", `curl -fsSL ${REPO}/raw/main/scripts/install.sh | sh`, true)}
         ${install("windows", "Windows", `irm ${REPO}/raw/main/scripts/install.ps1 | iex`, false)}
       </div>
-      <p><a class="button" href="manual/getting-started.html">Get started</a> <a class="button quiet" href="play/index.html">Try the examples</a></p>
+      <p><a class="button" href="manual/getting-started.html">Get started</a> <a class="button quiet" href="play/index.html">Try the examples</a> <a class="button quiet" href="community/index.html#games">Play the games</a></p>
     </div>
     <div class="frame">${screen(hero, "", "Play Rooftops")}</div>
   </div>
   <div class="street" role="presentation"></div>
 </section>
+
+${games.length > 0 && html`<section class="wrap" id="games">
+  <h2>Games made with Nekomata</h2>
+  <p class="lead">These are full games. You can play them in the browser and read their source.</p>
+  <ul class="cards">${games.map((i) => itemCard(i, ""))}</ul>
+  <p><a href="community/index.html#games">See all the games</a></p>
+</section>`}
 
 <section class="wrap">
   <h2>Try it here</h2>
@@ -177,7 +201,7 @@ export function homePage({ hero, demo, sounds, examples, items, version }) {
 <section class="field">
   <div class="wrap">
     <h2>Community</h2>
-    <p class="lead">Snippets, libraries, sounds, tunes, palettes and sprite sheets you can use in your games. You can also share yours.</p>
+    <p class="lead">Games to play, and snippets, libraries, sounds, tunes, palettes and sprite sheets you can use in your own. You can also share yours.</p>
     <ul class="cards items">${picks.map((i) => itemCard(i, ""))}</ul>
     <p><a href="community/index.html">See everything</a></p>
   </div>
@@ -302,7 +326,9 @@ function itemCard(item, prefix) {
     ? html`<span class="tilebox"><img src="${prefix}${item.sheet.src}" alt="" loading="lazy"></span>`
     : item.sound
       ? null
-      : html`<img src="${prefix}${item.shot}" alt="" loading="lazy" width="320" height="180">`;
+      : item.cover
+        ? html`<span class="poster" style="${coverStyle(item)}"><img src="${prefix}${item.cover.picture}" alt="" loading="lazy"><em aria-hidden="true">${item.title}</em></span>`
+        : html`<img src="${prefix}${item.shot}" alt="" loading="lazy" width="320" height="180">`;
   return html`<li data-kind="${item.kind.id}" data-text="${[item.title, item.author, item.description, ...item.tags].join(" ").toLowerCase()}">
     ${item.sound && soundButton({ ...item.sound, title: "Listen" }, prefix)}
     <a class="card" href="${prefix}${item.page}">${picture}${item.colors && strip(item.colors)}
@@ -332,7 +358,7 @@ export function communityIndex({ items, version }) {
     </div>
   </div>
   <p id="item-none" hidden>No results.</p>
-  ${kinds.map((k) => html`<section class="kind"><h2>${k.title}</h2><p>${k.blurb}</p><ul class="cards items">${k.items.map((i) => itemCard(i, "../"))}</ul></section>`)}
+  ${kinds.map((k) => html`<section class="kind" id="${k.id}"><h2>${k.title}</h2><p>${k.blurb}</p><ul class="cards items">${k.items.map((i) => itemCard(i, "../"))}</ul></section>`)}
 </div>
 <section class="field" id="share">
   <div class="wrap">
@@ -354,14 +380,14 @@ function gamePage({ item, version }) {
     title: item.title,
     description: item.description,
     prefix: "../../",
-    here: "community",
+    here: "games",
     version,
     body: html`<div class="wrap">
-  <p class="crumb"><a href="../index.html">Community</a> / ${item.kind.title}</p>
-  <h1>${item.title}</h1>
-  <p class="lead">${item.description}</p>
+  <p class="crumb"><a href="../index.html">Community</a> / <a href="../index.html#games">${item.kind.title}</a>${item.cover && html` / ${item.title}`}</p>
+  ${!item.cover && html`<h1>${item.title}</h1>
+  <p class="lead">${item.description}</p>`}
   <div class="theater">
-    ${screen(item.game, "../../")}
+    ${screen(item.game, "../../", "Play", item.cover && cover(item, "../../"))}
     <div class="bar">
       <button type="button" data-do="full">Full screen</button>
       <button type="button" data-do="stop">Stop</button>

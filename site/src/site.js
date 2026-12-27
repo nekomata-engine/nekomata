@@ -52,6 +52,24 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+// --- Room for the menu ---
+
+// Anchors and the manual's contents keep clear of it. Large text on a phone
+// can give it a second row.
+const menu = document.querySelector(".top");
+new ResizeObserver(() => {
+  const { position, top } = getComputedStyle(menu);
+  const covers = position === "sticky" ? menu.offsetHeight + parseFloat(top) : 0;
+  document.documentElement.style.setProperty("--menu", `${covers}px`);
+}).observe(menu);
+
+// --- A game's controls, for the gamepad that is in use ---
+
+addEventListener("gamepadconnected", () => document.documentElement.classList.add("has-gamepad"));
+addEventListener("gamepaddisconnected", () => {
+  if (!navigator.getGamepads().some(Boolean)) document.documentElement.classList.remove("has-gamepad");
+});
+
 // --- The community shelf's search and kinds ---
 
 const itemSearch = document.getElementById("item-search");
@@ -73,12 +91,16 @@ if (itemSearch) {
     }
     document.getElementById("item-none").hidden = any;
   };
-  for (const chip of chips) {
-    chip.addEventListener("click", () => {
-      for (const c of chips) c.setAttribute("aria-pressed", c === chip);
-      update();
-    });
-  }
+  const pick = (chip) => {
+    for (const c of chips) c.setAttribute("aria-pressed", c === chip);
+    update();
+  };
+  for (const chip of chips) chip.addEventListener("click", () => pick(chip));
+  // The menu's Games link has nowhere to go while a search hides the games.
+  document.querySelector('.top a[href$="#games"]').addEventListener("click", () => {
+    itemSearch.value = "";
+    pick(chips[0]);
+  });
   itemSearch.addEventListener("input", update);
   update(); // the browser may have kept the last search
 }

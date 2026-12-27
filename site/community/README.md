@@ -64,12 +64,41 @@ Then add `site/community/games/your-game/item.json`:
 - `url` and `tags` work as for the other items.
 - Set `game_id` in the game's `_config`, so its saves don't mix with another
   game's.
+- `controls` gives the game a cover on its page: see [Covers](#covers).
 - The bundled game can be up to 20 MB. It can't have symbolic links.
 
 To publish a new version, open a pull request that moves the submodule to its
 commit, and changes `engine` if the game needs it. You can also ask for it with
 [the games form](https://github.com/nekomata-engine/nekomata/issues/new?template=community_game.yml),
 which adds new games too.
+
+### Covers
+
+A cover shows your game's title, its description and its controls, in your
+game's colors, until someone presses Play. Lists of games show its picture and
+title. Add `controls` to `item.json` to get
+one. Without it, both show a screenshot.
+
+```json
+  "controls": {
+    "keyboard": [["WASD", "Move"], ["Mouse", "Aim"]],
+    "gamepad": [["Left stick", "Move"], ["Right stick", "Aim"]],
+    "touch": [["Drag", "Move"]]
+  },
+  "cover_colors": { "background": "#1a1c2c", "accent": "#ffcd75" }
+```
+
+- `keyboard` is for the keyboard and mouse. `gamepad` and `touch` are optional,
+  and replace it for people who play that way. Each has up to 8 controls.
+- `cover_colors` is optional. Without it, the colors come from your
+  `palette.png`.
+- `cover.png`, next to `item.json`, is an optional picture for the background,
+  up to 1 MB. 16:9 fits best, at your game's own pixel size. Without it, the
+  background is a screenshot. Text covers the top and the bottom, so keep what
+  matters in the middle.
+
+The form asks for the keyboard's controls only. For the rest, open a pull
+request.
 
 After you send the form, a comment tells you if something has to be fixed. Edit
 the issue to fix it, and it's checked again. Then I read the game's code and

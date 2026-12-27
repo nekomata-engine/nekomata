@@ -414,8 +414,13 @@ Nekomata's plug-in for VS Code starts `nekomata lsp` for you and adds the
 command palette to start `dev`, `run`, `check`, `tools`, `export`, `refresh` or
 `init` in VS Code's terminal. In a folder you haven't trusted, nothing is checked
 when you save.
+
+Install it from the
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=nekomata-engine.nekomata),
+or from [Open VSX](https://open-vsx.org/extension/nekomata-engine/nekomata)
+for VSCodium and other code editors built on VS Code.
 [Its README](https://github.com/nekomata-engine/nekomata/blob/main/editors/vscode/README.md)
-says how to install it.
+has the steps and the settings.
 
 #### Neovim
 

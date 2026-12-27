@@ -6,7 +6,8 @@ import { after } from "node:test";
 import { serve } from "../serve.mjs";
 
 const { devices, ...browsers } = createRequire(import.meta.url)("playwright");
-const engine = process.env.BROWSER ?? "chromium";
+// Not BROWSER: Linux desktops set that to the default browser.
+const engine = process.env.SITE_BROWSER ?? "chromium";
 export { devices, engine };
 
 const server = await serve(0);

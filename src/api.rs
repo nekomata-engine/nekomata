@@ -2407,6 +2407,12 @@ mod tests {
         );
     }
 
+    /// Every stepper method has a stub in `meta/nekomata.lua`.
+    #[test]
+    fn every_stepper_method_is_declared_in_meta_nekomata_lua() {
+        assert_methods_declared_in_meta(&[("util.stepper(60)", "Stepper")], 1);
+    }
+
     /// A 1 s timer fires on the one update that reaches 1 s, and never
     /// again until it is reset.
     #[test]
@@ -2570,6 +2576,174 @@ mod tests {
             (
                 "local cd = util.cooldown(1); cd.duration = -3; cd:reset()",
                 "util.cooldown:reset: duration must be 0 or more, got -3",
+            ),
+        ];
+        assert_errors_at_game_line(cases);
+    }
+
+    /// A stepper turns the time passed into whole steps and keeps the
+    /// rest, however the time is cut into frames.
+    #[test]
+    fn stepper_returns_the_whole_steps_and_carries_the_rest() {
+        run_util_lua(
+            "stepper",
+            r#"
+            local s = util.stepper(60)
+            assert(s.progress == 0, "a new stepper is between no steps")
+            assert(s:update(0) == 0, "no time, no step")
+            assert(s:update(0.1) == 6, "0.1 s at 60 is 6 steps")
+            local t = util.stepper(10)
+            assert(t:update(0.05) == 0, "half a step is none")
+            feq(t.progress, 0.5, "half way into a step")
+            assert(t:update(0.07) == 1, "the half is carried")
+            feq(t.progress, 0.2, "and so is what is left")
+            assert(t:update(0.33) == 3, "several steps in one frame")
+            feq(t.progress, 0.5, "left after several")
+            "#,
+        );
+    }
+
+    /// Lua for the stepper runs below. `run(s, hz, frames, jitter, check)`
+    /// feeds `s` the frame times of a display at `hz` whose every frame
+    /// shows up to `jitter` seconds early or late, and calls
+    /// `check(steps, i, time)` after each. Returns the steps it ran and
+    /// the time that passed.
+    const STEPPER_RUN: &str = r#"
+        math.randomseed(515)
+        local function run(s, hz, frames, jitter, check)
+          local total, last = 0, 0
+          for i = 1, frames do
+            local now = i / hz + (math.random() * 2 - 1) * jitter
+            local n = s:update(now - last)
+            last = now
+            total = total + n
+            assert(s.progress >= 0 and s.progress < 1, hz .. " Hz: progress " .. s.progress)
+            if check then check(n, i, total - now * s.rate) end
+          end
+          return total, last
+        end
+    "#;
+
+    /// The steps follow the time passed on any display, never two or
+    /// more off, with even and with slightly uneven frames.
+    #[test]
+    fn stepper_follows_the_time_passed_at_any_frame_rate() {
+        run_util_lua(
+            "stepper rates",
+            &format!(
+                "{STEPPER_RUN}{}",
+                r#"
+                for _, rate in ipairs({ 30, 60, 120 }) do
+                  for _, hz in ipairs({ 30, 59.94, 60, 60.06, 75, 100, 144, 240 }) do
+                    for _, jitter in ipairs({ 0, 0.0005 }) do
+                      run(util.stepper(rate), hz, math.floor(hz * 60), jitter, function(_, i, off)
+                        assert(math.abs(off) < 2,
+                          rate .. " at " .. hz .. " Hz, frame " .. i .. ": off by " .. off)
+                      end)
+                    end
+                  end
+                end
+                "#
+            ),
+        );
+    }
+
+    /// Where a frame lasts a whole number of steps, every frame runs that
+    /// number though frame times waver, and does again after a slow one,
+    /// wherever between two steps that one leaves the game.
+    #[test]
+    fn stepper_gives_a_steady_display_a_steady_count() {
+        run_util_lua(
+            "stepper steady",
+            &format!(
+                "{STEPPER_RUN}{}",
+                r#"
+                for hz, want in pairs({ [60] = 1, [30] = 2 }) do
+                  local function steady(n, i)
+                    assert(n == want, hz .. " Hz, frame " .. i .. ": " .. n .. " steps")
+                  end
+                  run(util.stepper(60), hz, hz * 60, 0.0005, steady)
+                  for slow = 1 / hz, 0.1, 0.0005 do
+                    local s = util.stepper(60)
+                    run(s, hz, 30, 0.0005, steady)
+                    s:update(slow)
+                    run(s, hz, hz * 10, 0.0005, function(n, i)
+                      if i > 1 then steady(n, i) end
+                    end)
+                  end
+                end
+                "#
+            ),
+        );
+    }
+
+    /// A display just under the rate runs one step a frame, and now and
+    /// then two to keep up with real time, never none.
+    #[test]
+    fn stepper_catches_up_on_a_display_just_under_the_rate() {
+        run_util_lua(
+            "stepper 59.94 Hz",
+            &format!(
+                "{STEPPER_RUN}{}",
+                r#"
+                for _, jitter in ipairs({ 0, 0.0005 }) do
+                  local doubles = 0
+                  run(util.stepper(60), 59.94, 3596, jitter, function(n, i)
+                    assert(n == 1 or n == 2, "frame " .. i .. ": " .. n .. " steps")
+                    if n == 2 then doubles = doubles + 1 end
+                  end)
+                  -- 60 s owe 3600 steps in 3596 frames.
+                  assert(doubles >= 2 and doubles <= 5, doubles .. " frames of 2 steps")
+                end
+                "#
+            ),
+        );
+    }
+
+    /// Bad arguments, and fields the game broke, raise at the game's own
+    /// line. A step count that isn't finite would hang the game's loop.
+    #[test]
+    fn stepper_rejects_bad_arguments_at_the_calling_line() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "util.stepper()",
+                "util.stepper: rate must be a number, got nil",
+            ),
+            (
+                "util.stepper(0)",
+                "util.stepper: rate must be above 0, got 0",
+            ),
+            (
+                "util.stepper(-60)",
+                "util.stepper: rate must be above 0, got -60",
+            ),
+            (
+                "util.stepper(math.huge)",
+                "util.stepper: rate must be finite, got inf",
+            ),
+            (
+                "util.stepper(0/0)",
+                "util.stepper: rate must be above 0, got ",
+            ),
+            (
+                "util.stepper(60):update()",
+                "util.stepper:update: dt must be a number, got nil",
+            ),
+            (
+                "util.stepper(60):update(-0.1)",
+                "util.stepper:update: dt must be 0 or more, got -0.1",
+            ),
+            (
+                "util.stepper(60):update(math.huge)",
+                "util.stepper:update: dt must be finite, got inf",
+            ),
+            (
+                "local s = util.stepper(60); s.rate = 'x'; s:update(0.1)",
+                "util.stepper:update: rate must be a number, got string",
+            ),
+            (
+                "local s = util.stepper(60); s.carry = nil; s:update(0.1)",
+                "util.stepper:update: carry must be a number, got nil",
             ),
         ];
         assert_errors_at_game_line(cases);

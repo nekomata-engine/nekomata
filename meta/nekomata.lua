@@ -2039,6 +2039,42 @@ function Cooldown:ready() end
 ---@param duration? number  seconds, 0 or more
 function Cooldown:reset(duration) end
 
+---A stepper: tells a game whose rules are counted in frames how many
+---fixed steps to run in each `_update`, so it plays at the same speed on
+---any display. Keep it in `State`. It holds only plain fields and no
+---callback, so it survives live reload.
+---
+---Read `input.pressed` in `_update` and keep the press until a step has
+---used it: a frame can run no step, or several.
+---```lua
+---function _init() State = { clock = util.stepper(60), jump = false } end
+---function _update(dt)
+---  if input.pressed(input.BTN1) then State.jump = true end
+---  for _ = 1, State.clock:update(dt) do
+---    step()  -- uses State.jump, then sets it to false
+---  end
+---end
+---```
+---@class Nekomata.Stepper
+---@field rate number  steps a second, above 0
+---@field carry number  the time not yet run, in steps; can be a little below 0 or above 1
+---@field progress number  how far the time is into the next step, at least 0 and below 1, for drawing between two steps
+local Stepper = {}
+
+---Returns a stepper of `rate` steps a second. Raises an error when
+---`rate` isn't a finite number above 0.
+---@param rate number  steps a second, above 0
+---@return Nekomata.Stepper
+function util.stepper(rate) end
+
+---Adds `dt` seconds and returns how many whole steps to run now, 0 or
+---more. The rest is carried to the next call, never lost. On a display
+---that keeps pace with the steps the number is the same every frame,
+---though frame times vary slightly.
+---@param dt number  seconds, 0 or more
+---@return integer steps
+function Stepper:update(dt) end
+
 ---One state of a state machine: optional callbacks, each given the
 ---owner first. `update` and `enter` may return a state name to change to.
 ---@class Nekomata.MachineState

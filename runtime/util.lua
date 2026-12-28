@@ -500,6 +500,71 @@ function util.cooldown(duration)
   return setmetatable({ duration = duration, left = 0 }, Cooldown)
 end
 
+-- Steppers: a game-owned table like a timer, which turns the real time
+-- of each frame into a number of fixed steps, for a game whose rules
+-- are counted in frames. Like a timer, it holds only plain fields:
+-- `carry` is the time not yet run, in steps.
+
+-- A frame within this many steps of a whole number is taken to last
+-- that number: the display keeps pace with the steps, and the
+-- difference is its frame times wavering.
+local STEADY_FRAME = 0.2
+
+-- How far below 0 or above 1 such frames may take `carry` before a
+-- frame runs one step less or more. The time left over sits wherever
+-- the last slow frame put it, often right at 0 or 1, where wavering
+-- would otherwise run 0 steps in one frame and 2 in the next. Wider
+-- than STEADY_FRAME, so one frame can't use it all up.
+local STEADY_CARRY = 0.3
+
+-- The largest `progress`, which stays below 1.
+local MAX_PROGRESS = 1 - 1e-9
+
+-- Raises at `level` when `v`, which has passed `check_positive`, is
+-- infinite: that many steps would hang the loop that runs them.
+local function check_finite(v, name, fn_name, level)
+  if v < math.huge then return end
+  error(string.format("util.%s: %s must be finite, got %s", fn_name, name, v), level)
+end
+
+-- Raises at the game's line (level 4: the checker, this helper, the
+-- util function, the game) unless `rate` is a finite number above 0.
+local function check_rate(rate, fn_name)
+  check_number(rate, "rate", fn_name, false, 4)
+  check_positive(rate, "rate", fn_name, false, 4)
+  check_finite(rate, "rate", fn_name, 4)
+end
+
+local Stepper = {}
+Stepper.__index = Stepper
+
+--- Adds `dt` seconds. Returns how many whole steps to run now, 0 or
+--- more, and carries the rest to the next call.
+function Stepper:update(dt)
+  check_seconds(dt, "dt", "stepper:update", 3)
+  check_finite(dt, "dt", "stepper:update", 3)
+  check_rate(self.rate, "stepper:update")
+  check_number(self.carry, "carry", "stepper:update")
+  local frame = dt * self.rate
+  local total = self.carry + frame
+  local steps = math.floor(frame + 0.5)
+  local carry = total - steps
+  if steps < 1 or math.abs(frame - steps) >= STEADY_FRAME
+    or carry <= -STEADY_CARRY or carry >= 1 + STEADY_CARRY then
+    steps = math.max(0, math.floor(total))
+    carry = total - steps
+  end
+  self.carry = carry
+  self.progress = util.clamp(carry, 0, MAX_PROGRESS)
+  return steps
+end
+
+--- Returns a stepper of `rate` steps a second.
+function util.stepper(rate)
+  check_rate(rate, "stepper")
+  return setmetatable({ rate = rate, carry = 0, progress = 0 }, Stepper)
+end
+
 -- State machines (ADR 0034). A machine is built once, in module code,
 -- from a table of states by name, and keeps no per-object data between
 -- calls: each owner keeps only the name of its state, in one string field. Saving

@@ -57,6 +57,12 @@ details, no specs.
 - **Cooldown** — a game-owned countdown that gates something that
   repeats (an action, or a hit landing): ready until the game resets it, then ready again once its duration has
   passed. Lives in the game's state like a **timer**.
+- **Stepper** — a game-owned count of the fixed steps a game owes: it
+  turns the real time of each update into a whole number of steps at a
+  set rate and carries the rest. Lives in the game's state like a
+  **timer**. One of its steps is one frame of the game's own rules, not
+  the **step** of a **phrase**.
+  _Avoid_: fixed update, tick, accumulator.
 - **State machine** — a named set of **states** shared by every object
   that runs it. Each object keeps only the name of the state it is in,
   and is in exactly one state of a machine at a time; one object can run

@@ -839,6 +839,12 @@ cd:update(dt)                   -- true on the one call it expires
 cd:ready()                      -- true when expired (or never reset)
 cd:reset(duration?)             -- start cooling down
 
+-- Util -- stepper (fixed steps on any display; advance in _update)
+
+s = util.stepper(rate)          -- rate in steps a second
+s:update(dt)                    -- how many steps to run now, 0 or more
+s.progress                      -- 0 up to 1: how far into the next step
+
 -- Util -- state machines (build in module code, never in State)
 
 m = util.state_machine(states, {field=}?) -- states: { name = { enter=, exit=, update=, draw= } }
@@ -3733,6 +3739,77 @@ end
 - `duration` and `dt` must be `0` or more. A bad argument raises an error at
   your call site, such as `util.timer: duration must be 0 or more, got -1`.
 
+**Fixed steps:**
+
+`_update` runs once per rendered frame, so a game that runs one frame of its
+rules in each `_update` plays faster or slower with the display.
+`util.stepper(rate)` returns a **Stepper**, which tells such a game how many
+steps to run in each `_update` to keep `rate` steps a second. Use one when your
+rules are counted in frames ("2.5 pixels a frame", "a charge takes 60 frames"),
+as in most Pico-8 games, or when you want exact, repeatable steps. A game that
+multiplies its speeds by `dt` doesn't need one.
+
+```lua
+function _init()
+  State = { clock = util.stepper(60), x = 0, vy = 0, jump = false }
+end
+
+-- One frame of the rules.
+local function step()
+  if input.held(input.RIGHT) then State.x = State.x + 2.5 end
+  if State.jump then
+    State.vy = -4
+    State.jump = false
+  end
+end
+
+function _update(dt)
+  if input.pressed(input.BTN1) then State.jump = true end
+  for _ = 1, State.clock:update(dt) do step() end
+end
+```
+
+Keep each press until a step has used it, as `State.jump` does above. Input
+is read once per rendered frame, but that frame can run no step, or several. A
+step that reads `input.pressed` itself misses a press when its frame runs no
+step, and sees it twice when its frame runs two. The same goes for
+`input.released`. `input.held` is safe to read in a step.
+
+- `s:update(dt)` returns `0` or more whole steps and carries the time left over
+  to the next call, so the game keeps to real time on any display. On a 60 Hz
+  display at 60 steps a second, every frame runs exactly one step, though real
+  frame times vary slightly.
+- There is no limit on the steps in one call. The engine caps `dt` at 0.1 s, so
+  after a stall a game at 60 steps a second runs at most 6 or 7 at once.
+- Like a timer, a stepper is a plain table: keep it in `State`, so it survives
+  live reload. It slows with `effect.slow_mo` and stops during hitstop and the
+  pause menu.
+- `rate` must be a finite number above `0`, and `dt` a number of `0` or more. A
+  bad argument raises an error at your call site, such as
+  `util.stepper: rate must be above 0, got 0`.
+
+Drawing between two steps is optional. Where a display shows more frames
+than the game runs steps, things move only on some of them. To smooth that out,
+keep where a thing was before the last step and draw it part of the way to where
+it is now. `s.progress` says how far the time is into the next step, from `0` up
+to but not including `1`:
+
+```lua
+-- at the start of step():
+State.last_x = State.x
+
+function _draw()
+  gfx.clear(gfx.COLOR_BLACK)
+  local x = util.lerp(State.last_x, State.x, State.clock.progress)
+  gfx.spr(1, util.round(x), 100)
+end
+```
+
+This shows the game up to one step late. Set `last_x` in `_init` too, and
+whenever something jumps to a new place, or it is drawn sliding there. `max_fps`
+is `60` unless you raise it in [`_config`](#_config), so a game that wants
+smoother drawing on a faster display must do that too.
+
 **State machines:**
 
 `util.state_machine(states)` returns a **state machine** (ADR 0034): a table of
@@ -4476,6 +4553,9 @@ end
 -- draw a sprite from sprites.png
 spr(0, 20, 30)
 ```
+
+If your game counts in frames, as most Pico-8 games do, run its rules in
+fixed steps with [`util.stepper`](#util), so it plays at the same speed on any display.
 
 ## Shortcuts
 

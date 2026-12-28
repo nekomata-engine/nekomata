@@ -2474,6 +2474,59 @@ mod tests {
                 .unwrap();
         }
 
+        /// The manual's pattern for a game that runs in fixed steps: a
+        /// press is kept until a step has used it, so one press is one
+        /// jump, whether its frame runs no step or several.
+        #[test]
+        fn a_press_kept_for_the_next_step_is_one_jump_however_many_steps_its_frame_runs() {
+            let vfs = project(&[(
+                "main.lua",
+                r#"
+                function _init()
+                  State = { clock = util.stepper(60), jump = false, steps = 0, jumps = 0 }
+                end
+
+                local function step()
+                  State.steps = State.steps + 1
+                  if State.jump then
+                    State.jumps = State.jumps + 1
+                    State.jump = false
+                  end
+                end
+
+                function _update(dt)
+                  if input.pressed(input.BTN1) then State.jump = true end
+                  for _ = 1, State.clock:update(dt) do step() end
+                end
+                "#,
+            )]);
+            let mut game = build(&vfs);
+            // Runs one frame and returns the steps and jumps so far.
+            let mut frame = |dt: f64, pressed: bool| -> (i32, i32) {
+                let btn1 = u32::from(pressed) << (input::ACTION_BTN1 - 1);
+                game.link().input.state.set(input::InputState::for_test(
+                    btn1,
+                    btn1,
+                    0,
+                    input::InputSource::Keyboard,
+                    input::GamepadFamily::Xbox,
+                ));
+                let frame = game.frame();
+                let update = frame.callbacks.update.as_ref().unwrap();
+                update.call::<()>(dt).unwrap();
+                frame
+                    .lua
+                    .load("return State.steps, State.jumps")
+                    .eval()
+                    .unwrap()
+            };
+
+            assert_eq!(frame(0.005, true), (0, 0), "no step yet: the press waits");
+            assert_eq!(frame(0.015, false), (1, 1), "the next step uses it");
+            assert_eq!(frame(0.055, true), (4, 2), "three steps, one jump");
+            assert_eq!(frame(0.05, false), (7, 2), "and it is used up");
+        }
+
         #[test]
         fn a_bad_player_number_is_an_error_at_the_games_line() {
             let vfs = project(&[("main.lua", "function _init() end")]);

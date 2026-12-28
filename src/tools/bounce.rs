@@ -1,5 +1,5 @@
 //! **Bounce**: printing to WAV files. A **song** goes to `bounces/`: see
-//! [`song`](self::song). The rest of this module prints each **instrument
+//! [`song`]. The rest of this module prints each **instrument
 //! file** of a project, played at one note, to a WAV file in `sfx/`:
 //! `instruments/<name>.lua` becomes
 //! `sfx/<name>.wav`, where a sample part (`sample = "<name>"`)

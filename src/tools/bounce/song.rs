@@ -24,8 +24,8 @@
 //!   or bundled.
 
 use super::{
-    BLOCK, FLOOR, MAX_MS, QUIET_MS, WET_QUIET_MS, file_name, frames, is_hand_made, load_samples,
-    project_dir, project_sends, write_wav,
+    BLOCK, FLOOR, MAX_MS, QUIET_MS, WET_QUIET_MS, frames, is_hand_made, load_samples, project_dir,
+    project_sends, write_wav,
 };
 use crate::audio_engine::{AudioEngine, Event};
 use crate::error::Error;
@@ -89,6 +89,8 @@ pub(crate) enum SongFile {
     Written { ms: usize },
     /// An earlier bounce of a track that makes no sound now: removed.
     Removed,
+    /// Not written: the song makes no sound above the bounce's floor.
+    Silent,
     /// Left alone: no bounce wrote the file that is there.
     HandMade,
     /// Not written, and why.
@@ -108,6 +110,7 @@ impl SongReport {
         match outcome {
             SongFile::Written { ms } => format!("bounced to {file} (stereo, {ms} ms)"),
             SongFile::Removed => format!("removed {file}: the track makes no sound"),
+            SongFile::Silent => format!("skipped {file}: the song makes no sound"),
             SongFile::HandMade => format!("skipped {file}: it wasn't written by a bounce"),
             SongFile::Failed(why) => format!("skipped {file}: {why}"),
         }
@@ -123,6 +126,7 @@ impl SongReport {
 /// `nekomata bounce --song`: bounces song `name` of the project at `path`
 /// and says what became of each file. Fails when one wasn't written.
 pub(crate) fn run(path: &str, name: &str, opts: &SongOptions) -> crate::error::Result<()> {
+    let name = song_name(name).map_err(Error::Cli)?;
     let report = bounce_song(project_dir(path), name, opts).map_err(Error::Cli)?;
     for (file, outcome) in &report.files {
         let line = SongReport::line(file, outcome);
@@ -144,6 +148,19 @@ pub(crate) fn run(path: &str, name: &str, opts: &SongOptions) -> crate::error::R
     }
 }
 
+/// The song `--song`'s value names: a name as it is, dots and all, or a
+/// file's in a `songs/` folder. An error for one in another folder.
+fn song_name(value: &str) -> Result<&str, String> {
+    let path = Path::new(value.strip_suffix(".lua").unwrap_or(value));
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(name) if folder.is_none_or(|f| f.ends_with("songs")) => Ok(name),
+        _ => Err(format!(
+            "{value} isn't a song: songs are the files in songs/"
+        )),
+    }
+}
+
 /// Bounces `songs/<name>.lua` of the project at `dir` (see the module doc).
 /// An error is one that leaves nothing to bounce, naming the song.
 pub(crate) fn bounce_song(
@@ -151,7 +168,6 @@ pub(crate) fn bounce_song(
     name: &str,
     opts: &SongOptions,
 ) -> Result<SongReport, String> {
-    let name = file_name(name);
     let source = format!("songs/{name}.lua");
     if !dir.join(&source).is_file() {
         return Err(format!("no {source} in {}", dir.display()));
@@ -170,15 +186,15 @@ pub(crate) fn bounce_song(
         sends_warnings: Vec::new(),
     };
     let folder = format!("bounces/{name}");
-    // Prints `take` to the folder's `stem`.wav: `None` when it makes no
+    // Prints the take to the folder's `stem`.wav: `None` when it makes no
     // sound.
-    let print = |stem: &str, sends, track| {
+    let bounce = |stem: &str, sends, track| {
         let file = format!("{folder}/{stem}.wav");
         let path = dir.join(&file);
-        if !opts.force && is_hand_made(&path) {
-            return (file, Some(SongFile::HandMade));
-        }
-        let outcome = take.render(&samples, sends, track).map(|stereo| {
+        let outcome = take.print(&samples, sends, track).map(|stereo| {
+            if !opts.force && is_hand_made(&path) {
+                return SongFile::HandMade;
+            }
             match write_wav(&path, 2, &stereo, &source) {
                 Ok(ms) => SongFile::Written { ms },
                 Err(why) => SongFile::Failed(why),
@@ -191,12 +207,11 @@ pub(crate) fn bounce_song(
         report.sends_warnings = warnings;
         sends
     });
-    let (file, mix) = print(if opts.only_loop { "loop" } else { "mix" }, sends, None);
-    let mix = mix.ok_or_else(|| named("it makes no sound".into()))?;
-    report.files.push((file, mix));
+    let (file, mix) = bounce(if opts.only_loop { "loop" } else { "mix" }, sends, None);
+    report.files.push((file, mix.unwrap_or(SongFile::Silent)));
     if opts.tracks {
         for track in 0..MAX_TRACKS {
-            let (file, outcome) = print(&format!("track_{}", track + 1), None, Some(track));
+            let (file, outcome) = bounce(&format!("track_{}", track + 1), None, Some(track));
             let path = dir.join(&file);
             let outcome = match outcome {
                 None if path.exists() && !is_hand_made(&path) => {
@@ -259,7 +274,9 @@ struct Take {
 impl Take {
     /// `song` once through from its starting row.
     fn once_through(song: &Song, opts: &SongOptions) -> Result<Self, String> {
-        let song = song.of_rows(&song.pass_from(opts.row));
+        // An empty row's own markers count, as the game follows them.
+        let from = song.settle(Some(opts.row));
+        let song = song.of_rows(&from.map_or(Vec::new(), |row| song.pass_from(row)));
         let end = row_starts(&song, opts.seed)?.last().map_or(0, |s| s.frame);
         Ok(Self {
             song,
@@ -273,7 +290,9 @@ impl Take {
     /// The second pass of the first loop `song` reaches from its starting
     /// row.
     fn of_loop(song: &Song, opts: &SongOptions) -> Result<Self, String> {
-        let (before, round) = song.loop_from(opts.row).ok_or_else(|| {
+        let from = song.settle(Some(opts.row));
+        let looped = from.and_then(|row| song.loop_from(row));
+        let (before, round) = looped.ok_or_else(|| {
             format!(
                 "played from row {}, it ends in place of looping: a loop needs a loop back",
                 opts.row
@@ -301,7 +320,7 @@ impl Take {
     /// The take's samples, interleaved stereo: through `sends`, or dry
     /// without, and of `track` alone when one is given. `None` when they
     /// never rise above the bounce's floor.
-    fn render(
+    fn print(
         &self,
         samples: &Samples,
         sends: Option<Sends>,
@@ -510,6 +529,31 @@ mod tests {
             bounce_song(dir.path(), "theme", &from(3)).unwrap_err(),
             "songs/theme.lua: row 3 is past the song's 3 rows (0 to 2)"
         );
+    }
+
+    #[test]
+    fn an_empty_row_given_sends_it_where_its_loop_back_does() {
+        let dir = with_song(&song(
+            &["\"C4\", \"-\""],
+            "{ \"a\" }, { false, loop_back = true }",
+        ));
+        let from_empty = SongOptions { row: 1, ..all() };
+        assert_eq!(steps(&mix(&dir, &from_empty).samples[0]), "x.");
+    }
+
+    #[test]
+    fn a_song_is_named_by_its_whole_name_or_its_file_in_songs() {
+        for (value, name) in [
+            ("theme", "theme"),
+            ("boss.2", "boss.2"),
+            ("boss.2.lua", "boss.2"),
+            ("game/songs/theme.lua", "theme"),
+        ] {
+            assert_eq!(song_name(value), Ok(name));
+        }
+        for value in ["sub/theme", "songs/sub/theme.lua", "..", ""] {
+            assert!(song_name(value).is_err(), "{value}");
+        }
     }
 
     #[test]
@@ -790,13 +834,32 @@ mod tests {
                 force,
                 ..all()
             };
-            bounce_song(dir.path(), "theme", &opts).unwrap();
+            let report = bounce_song(dir.path(), "theme", &opts).unwrap();
+            assert!(
+                report.files.iter().all(|(_, o)| o.is_done()),
+                "a hand-made file in a silent track's place isn't in the way: {report:?}"
+            );
             assert!(folder.join("track_1.wav").exists());
             assert!(!folder.join("track_2.wav").exists());
             for hand_made in ["track_3.wav", "track_4.wav"] {
                 assert_eq!(std::fs::read(folder.join(hand_made)).unwrap(), b"mine");
             }
         }
+        // The whole song falls silent: so does track 1.
+        let text = song(&["\"-\""], "{ \"a\" }");
+        std::fs::write(dir.path().join("songs/theme.lua"), text).unwrap();
+        let opts = SongOptions {
+            tracks: true,
+            ..all()
+        };
+        let report = bounce_song(dir.path(), "theme", &opts).unwrap();
+        assert_eq!(
+            report.files,
+            [
+                ("bounces/theme/mix.wav".to_string(), SongFile::Silent),
+                ("bounces/theme/track_1.wav".to_string(), SongFile::Removed),
+            ]
+        );
     }
 
     #[test]
@@ -850,10 +913,6 @@ mod tests {
             why
         };
         assert_eq!(
-            why(&song(&["\"-\", \"-\""], "{ \"a\" }")),
-            "songs/theme.lua: it makes no sound"
-        );
-        assert_eq!(
             why("return 3\n"),
             "songs/theme.lua: it doesn't return a table"
         );
@@ -864,6 +923,12 @@ mod tests {
             why(&slow),
             "songs/theme.lua: it plays for more than an hour"
         );
+        let dir = with_song(&song(&["\"-\", \"-\""], "{ \"a\" }"));
+        assert_eq!(
+            bounce_song(dir.path(), "theme", &all()).unwrap().summary(),
+            "skipped bounces/theme/mix.wav: the song makes no sound"
+        );
+        assert!(run(dir.path().to_str().unwrap(), "theme", &all()).is_err());
         let dir = project(&[("instruments/organ.lua", PLUCK)]);
         let gone = bounce_song(dir.path(), "theme", &all()).unwrap_err();
         assert!(gone.starts_with("no songs/theme.lua in "), "{gone}");

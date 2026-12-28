@@ -97,6 +97,11 @@ bouncing again gives the same take. `--seed <n>` picks another.
 - **The track files don't add up exactly to the mix.** The mixer soft-clips
   the sum of the voices, so a loud mix is rounder than its tracks. The
   manual says so.
+- `--tracks` removes the file an earlier bounce wrote for a track that makes
+  no sound now, so the folder never mixes two versions of a song. A file
+  without the marker is never removed.
+- A song that would play for more than an hour is refused, so a tempo near 0
+  can't fill the memory.
 - A track file never loses a note to the voice limit, where a very dense mix
   may.
 - The song player takes a seed and a track filter. Games keep a fresh seed

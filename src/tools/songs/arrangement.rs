@@ -10,8 +10,8 @@
 //!
 //! What a key does is [`State::arrange`], plain Rust, so every key is
 //! tested without a window; only [`handle_input`] and [`draw`] touch
-//! raylib. A refused action changes nothing, shows nothing, and writes
-//! one line to the log.
+//! raylib. A refused edit changes nothing, shows nothing, and writes one
+//! line to the log; Bounce, which edits nothing, always toasts.
 
 use super::super::encoder::{self, Entry};
 use super::super::song_doc::{self, Cells, ChainEntry, Command, Song};

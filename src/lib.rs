@@ -362,12 +362,13 @@ enum Command {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
     },
-    /// Bounce instruments, or a song (`--song`), to WAV files: each
+    /// Bounce instruments, or a song (`--song`), to WAV files. Each
     /// `instruments/<name>.lua`, played at one note, becomes
-    /// `sfx/<name>.wav`. A one-shot rings out; a sustained instrument is
-    /// held, then released; each file ends once the sound dies away (at
-    /// most 10 s). Dry and mono unless `--wet`. A file a bounce didn't
-    /// write is skipped unless `--force`.
+    /// `sfx/<name>.wav`: a one-shot rings out, a sustained instrument is
+    /// held, then released, and the file ends once the sound dies away (at
+    /// most 10 s), mono unless `--wet`. A song becomes a stereo
+    /// `bounces/<name>/mix.wav`. A file a bounce didn't write is skipped
+    /// unless `--force`.
     Bounce {
         /// Path to the project root. Defaults to ".".
         path: Option<String>,
@@ -381,7 +382,7 @@ enum Command {
         #[arg(long, default_value_t = tools::bounce::DEFAULT_HOLD_MS)]
         hold: usize,
         /// Bounce the reverb and delay too, as the project's `sends.lua`
-        /// sets them: stereo files.
+        /// sets them: an instrument's file is then stereo.
         #[arg(long)]
         wet: bool,
         /// Overwrite a file that a bounce didn't write.

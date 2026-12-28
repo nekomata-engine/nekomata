@@ -191,7 +191,8 @@ impl Hop {
     }
 }
 
-/// A track's dice for `CHA`, seeded afresh for every playback.
+/// A track's dice for `CHA`, seeded afresh for every playback but a
+/// **bounce**'s (ADR 0038).
 #[derive(Debug, Clone, Copy)]
 struct Chance(Xorshift32);
 

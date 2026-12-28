@@ -366,8 +366,8 @@ pub(super) fn load_samples(
 
 /// The level a bounce ends below: -60 dBFS, linear.
 const FLOOR: f32 = 0.001;
-/// The longest a bounce runs, in ms, so a sound that never dies away
-/// still ends.
+/// The longest an instrument's bounce runs, and a song's after the song
+/// has ended, in ms, so a sound that never dies away still ends.
 const MAX_MS: usize = 10_000;
 /// How long a bounce renders on past the last audible sample before it
 /// decides the sound has ended, in ms.

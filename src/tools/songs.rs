@@ -118,7 +118,8 @@
 //! file. `Ctrl+D` (clone) is refused here. `Space` plays the phrase alone,
 //! as `song.play` would, at the song's bpm, and stops it. As on the
 //! arrangement screen, a refused action changes nothing and logs one line;
-//! only a refused file name is a toast, and its box stays open.
+//! only a refused file name is a toast, and its box stays open. (Bounce
+//! edits nothing: it always toasts.)
 //!
 //! Every change saves the whole file at once ([`editor_file`]); a file
 //! that isn't plain song data, or doesn't compile, opens read-only with
@@ -695,19 +696,16 @@ impl State {
     }
 
     /// **Bounces** the open song, as saved, to `bounces/<song>/mix.wav`:
-    /// the toast says what was written, or why nothing was. Renders on an
+    /// the toast says what was written, or why nothing was. Plays on an
     /// engine of its own, so it needs no audio device.
     fn press_bounce(&mut self) {
-        if self.refuses_mid_turn("bounce the song") {
-            return;
-        }
         let project = self.files.dir().and_then(Path::parent);
         let (Some(project), Some(name)) = (project, self.files.open_name()) else {
             self.toast = Some(self.no_song());
             return;
         };
         self.toast = Some(if self.files.is_unsaved() {
-            format!("not bounced: songs/{name}.lua couldn't be saved with its latest edits")
+            format!("not bounced: songs/{name}.lua isn't saved with its latest edits")
         } else {
             match bounce_song(project, name, &SongOptions::default()) {
                 Ok(report) => report.summary(),
@@ -3200,7 +3198,7 @@ mod tests {
         state.press_bounce();
         assert_eq!(
             state.toast.take().unwrap(),
-            "not bounced: songs/tune.lua: it makes no sound"
+            "skipped bounces/tune/mix.wav: the song makes no sound"
         );
         let (dir_2, mut state) = with_note();
         std::fs::create_dir_all(bounced(&dir_2).parent().unwrap()).unwrap();
@@ -3226,7 +3224,7 @@ mod tests {
         state.press_bounce();
         assert_eq!(
             state.toast.take().unwrap(),
-            "not bounced: songs/tune.lua couldn't be saved with its latest edits"
+            "not bounced: songs/tune.lua isn't saved with its latest edits"
         );
     }
 

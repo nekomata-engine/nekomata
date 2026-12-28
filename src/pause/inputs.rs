@@ -111,6 +111,29 @@ pub fn tap_y(touches: &TouchFrame, owned: u8) -> Option<f32> {
     })
 }
 
+/// The keys pressed this frame, as raylib's key codes. raylib clears its
+/// queue of them every frame, and nothing else in a running game reads it.
+pub(super) struct QueuedKeys(Vec<u32>);
+
+impl QueuedKeys {
+    pub(super) fn take(rl: &mut RaylibHandle) -> Self {
+        Self(std::iter::from_fn(|| rl.get_key_pressed_number()).collect())
+    }
+
+    /// Whether Android's Back is among them. Only the queue tells:
+    /// Android sends the Back gesture's press and release together, which
+    /// `is_key_pressed` never sees, and sola-raylib's `get_key_pressed`
+    /// doesn't know the key.
+    pub(super) fn has_system_back(&self) -> bool {
+        self.0.contains(&(KeyboardKey::KEY_BACK as u32))
+    }
+
+    /// The keys sola-raylib knows, oldest press first.
+    pub(super) fn keys(&self) -> impl Iterator<Item = KeyboardKey> {
+        self.0.iter().filter_map(|&code| key_from_i32(code as i32))
+    }
+}
+
 /// Raw key state for the Key Config capture/undo gestures. Bundled to
 /// keep `update_with`'s arity reasonable.
 #[derive(Default, Clone, Copy)]
@@ -322,6 +345,23 @@ mod tests {
             f.pads[0].buttons_pressed.insert(*b);
         }
         f
+    }
+
+    /// What raylib queues for Android's Back (`KEY_BACK` in raylib.h).
+    const BACK_CODE: u32 = 4;
+
+    #[test]
+    fn androids_back_is_found_in_the_key_queue() {
+        assert!(QueuedKeys(vec![BACK_CODE]).has_system_back());
+        assert!(QueuedKeys(vec![65, BACK_CODE]).has_system_back());
+        assert!(!QueuedKeys(vec![65]).has_system_back());
+        assert!(!QueuedKeys(vec![]).has_system_back());
+    }
+
+    #[test]
+    fn a_key_queued_after_androids_back_is_still_read() {
+        let keys = QueuedKeys(vec![BACK_CODE, 65]);
+        assert_eq!(keys.keys().next(), Some(KeyboardKey::KEY_A));
     }
 
     #[test]

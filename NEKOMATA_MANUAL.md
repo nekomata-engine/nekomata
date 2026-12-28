@@ -4489,7 +4489,9 @@ spr(0, 20, 30)
 - Press **Esc**, **P**, **Enter**, or gamepad **Start** to pause. **Esc**, **P**,
   **Start** and **BTN2** close the menu; inside it, **Enter** picks the
   selected item. On Android, the system's **Back** button or gesture opens the
-  menu, goes back one page and closes it. On a touch screen, tap a row to choose
+  menu, goes back one page and closes it. The system bars are hidden, so with
+  gestures the first swipe shows them and the second one is Back. On a touch
+  screen, tap a row to choose
   it: a tap on a volume makes it one step louder, and silent comes after 100%.
   While paused, `_update` is skipped but `_draw` still
   runs each frame, with the pause overlay rendered on top. Music pauses on menu

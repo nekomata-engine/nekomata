@@ -49,8 +49,8 @@ use crate::settings::Settings;
 #[cfg(test)]
 use crate::touch_overlay::OverlayPresses;
 use inputs::{
-    CaptureInputs, KeyConfigInputs, MenuInputs, PadConfigInputs, pad_config_inputs, read_inputs,
-    snapshot_tester,
+    CaptureInputs, KeyConfigInputs, MenuInputs, PadConfigInputs, QueuedKeys, pad_config_inputs,
+    read_inputs, snapshot_tester,
 };
 pub use inputs::{Maps, PauseFrame, TouchPresses, tap_y};
 use key_config::{KeyConfigState, is_reserved_key};
@@ -178,13 +178,9 @@ impl PauseMenu {
         let device_inputs = read_inputs(rl, controls, &frame.maps.bindings, history, self.open);
         self.touch_last = touch_pressed_last(self.touch_last, &device_inputs, touch);
 
-        // raylib clears its key queue every frame, and nothing else in a
-        // running game reads it.
-        let keys: Vec<KeyboardKey> = std::iter::from_fn(|| rl.get_key_pressed()).collect();
+        let keys = QueuedKeys::take(rl);
         let menu_inputs = MenuInputs {
-            // From the queue: Android sends the Back gesture's press and
-            // release together, which `is_key_pressed` never sees.
-            system_back: keys.contains(&KeyboardKey::KEY_BACK),
+            system_back: keys.has_system_back(),
             tap_y: touch.tap_y,
             ..device_inputs.with_overlay(touch.overlay)
         };
@@ -195,7 +191,7 @@ impl PauseMenu {
 
         // Key Config takes the first supported, non-reserved key.
         let captured_key = keys
-            .into_iter()
+            .keys()
             .find(|k| !is_reserved_key(*k) && keymap::key_label(*k).is_some())
             .filter(|_| self.view == View::KeyConfig);
         let kc = KeyConfigInputs {
